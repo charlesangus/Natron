@@ -45,6 +45,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
 - `m602_viewer_toolbars.py`'s node-handle checks: owned by M864 - USDEditTransform Handles After Rename.
 - `m80_raw.py` and `m76_write.py` failures in M308's gate 5: being diagnosed on the M308 branch.
 - `m748_usdrender_progressive.py`: passed on main, failed once in M750's gate; watch only.
+- `m148_splinewarp.py` "the slid correspondence changes the warp": failed once in F25 - Overlay Flow gate 6 (run 50457699216) with no cause found in code; the check now polls for the re-render. Watch only: a second failure is a real warp or viewer refresh bug (inbox 2026-12-19).
 - `m709_unthreaded_viewer_close.py`'s float timing: owner M845 (done).
 - Every ctest flake: M906 - Gate Flakes Round 2.
 

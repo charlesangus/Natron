@@ -38,13 +38,13 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 
 ## Phase 524.1: Vertical Node
 
-- [ ] M524.P1.T1 — Add VerticalLayout
+- [x] M524.P1.T1 — Add VerticalLayout
   - files: `Gui/VerticalLayout.{h,cpp}`, `Gui/CMakeLists.txt`, `Tests/VerticalLayout_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: a `ConnectorLayout` subclass (M351.P4.T2's interface: `inputAnchor(i)`, `outputAnchor(name)`, approach direction, hit test). Keep the geometry in a pure function taking body size, input count, which inputs are masks, whether the node is variadic, and output names, returning anchors, tangents and the widened body width, so it is unit-testable. Inputs spaced at a minimum spacing across the top (tangent up), masks down the right edge (tangent right), outputs across the bottom (tangent down), one spare connector after variadic inputs.
   - verify: gtest — 1, 2 and 10 inputs give evenly spaced top anchors and a body width that grows past the default at 10; a mask lands on the right edge; a variadic node gets one extra anchor; hit test finds the nearest connector and nothing outside its radius.
   - size: M
 
-- [ ] M524.P1.T2 — Draw VerticalNodeGui
+- [x] M524.P1.T2 — Draw VerticalNodeGui
   - files: `Gui/VerticalNodeGui.{h,cpp}`, `Gui/NodeGraph.cpp` (`createNodeGUI` dispatch, ~line 659), `Gui/NodeGui.{h,cpp}`, `Gui/CMakeLists.txt`, `Tests/gui/vertical_node_style.py`
   - approach: a `NodeGui` subclass using `VerticalLayout`: compact rounded body with the plugin icon, name and info label to the right, error/warning text below them (reusing the text F29 - UI Polish Batch's node error display produces), Classic state indicators on the body, connector dots on the body edges with the input name as a hover tooltip-style label (also shown while a pipe is dragged near). Dispatch picks it when the node's family style is Vertical (a temporary hardcoded Geometry → Vertical until P3.T1 adds the preferences).
   - verify: an Xvfb script at 1920x1080 creates GeoTransform and GeoMerge (3 inputs), asserts the item type, body width growth with inputs, and the hover label text; screenshots of each node, plain and in error, go to the user, one file each.
@@ -94,3 +94,4 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-11-22 — **Pipe shape is a preference (user):** one Pipe Shape preference, Bezier by default, for pipes touching non-Classic nodes.
 - 2026-11-22 — **All gestures, live restyle, placement below (user):** every main-graph gesture works on Vertical; style changes restyle open graphs keeping positions; Vertical nodes auto-place below their input.
 - 2026-11-22 — **Port networks stay Ports (user):** no Vertical inside builders.
+- 2026-12-20 — **Phase 1 extras:** `ConnectorLayout` gains hooks to hide an input and to re-lay out on connection changes. Hover labels are driven from `NodeGraph::mouseMoveEvent` (the graph does not forward hover to node items). GeoTransform has no scriptable error state, so the error shots use a GeoMerge warning and a GeoWrangle compile error. Code: 2d92cb9e9f on milestone/m524-vertical-node-style (not yet gated).

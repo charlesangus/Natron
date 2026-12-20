@@ -68,6 +68,12 @@ public:
                                                        const GeoKernelParameters* parameters = nullptr) const;
 
     virtual std::string getName() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::string getId() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return kKernelContextIdGeometry;
+    }
+
     virtual std::unique_ptr<KernelBinding> createBinding(int domain) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const std::vector<KernelContextBuiltin>& getBuiltins() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const std::vector<KernelContextAttribute>& getStandardAttributes() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -114,19 +120,19 @@ public:
         return 0;
     }
 
-    virtual std::string getPluginID() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    virtual std::string getPluginID() const OVERRIDE WARN_UNUSED_RETURN
     {
         return PLUGINID_NATRON_GEOKERNELGRAPH;
     }
 
-    virtual std::string getPluginLabel() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    virtual std::string getPluginLabel() const OVERRIDE WARN_UNUSED_RETURN
     {
         return "Geo Kernel Graph";
     }
 
-    virtual std::string getPluginDescription() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual std::string getPluginDescription() const OVERRIDE WARN_UNUSED_RETURN;
 
-    virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE FINAL;
+    virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE;
 
     virtual DataKindEnum getOutputDataKind() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -138,13 +144,13 @@ public:
         return eDataKindGeometry;
     }
 
-    virtual const KernelContext& getKernelContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    virtual const KernelContext& getKernelContext() const OVERRIDE WARN_UNUSED_RETURN
     {
         return GeoKernelContext::instance();
     }
 
-    // A new graph holds its Input 0 and Input 1 side by side, with the Output below.
-    virtual void populateNewGraph() OVERRIDE FINAL;
+    // A new graph holds an Input node for each input of its context, in a column, with the Output to their right.
+    virtual void populateNewGraph() OVERRIDE;
 
     virtual int getGraphInputCount() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -173,6 +179,13 @@ public:
      * had (see useCookedAttributes()). Main thread.
      **/
     CodeSnapshot getCodeSnapshot() const WARN_UNUSED_RETURN;
+
+protected:
+    /** @brief True to hide Run Over and always run over points. */
+    virtual bool runsOverPointsOnly() const
+    {
+        return false;
+    }
 
 private:
     // A persistent message a cook posted on an inner node.

@@ -227,6 +227,7 @@ GeoKernelGraph::initializeKnobs()
     runOver->populateChoices(options);
     runOver->setDefaultValue(0);
     runOver->setAnimationEnabled(false);
+    runOver->setSecret(runsOverPointsOnly());
     page->addKnob(runOver);
     _runOver = runOver;
 
@@ -305,7 +306,7 @@ GeoKernelGraph::getCodeSnapshot() const
     KernelGenOptions options;
     options.time = getCurrentTime();
     useCookedAttributes(&options, nullptr);
-    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    const KernelGenResult generated = generateKernelCode(*this, getKernelContext(), options);
     CodeSnapshot snapshot;
     snapshot.source = generated.source;
     for (const std::pair<const NodePtr, std::vector<int>>& entry : generated.nodeLines) {
@@ -353,7 +354,7 @@ GeoKernelGraph::clearFixedCodeError()
     if (!options.attributeExists) {
         return;
     }
-    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    const KernelGenResult generated = generateKernelCode(*this, getKernelContext(), options);
     // Code that reads an attribute the last cook never looked up may differ on the real input.
     if (unknown || generated.hasErrors()) {
         return;
@@ -437,8 +438,8 @@ GeoKernelGraph::populateNewGraph()
     if (!graph || getNInputs() > 0) {
         return;
     }
-    const GeoKernelContext& context = GeoKernelContext::instance();
-    const auto create = [this, &graph](const char* pluginId, const std::string& name) {
+    const KernelContext& context = getKernelContext();
+    const auto create = [this, &graph](const std::string& pluginId, const std::string& name) {
         CreateNodeArgs args(pluginId, graph);
         args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
@@ -452,13 +453,13 @@ GeoKernelGraph::populateNewGraph()
     };
     std::vector<NodePtr> inputs;
     for (int i = 0; i < context.getInputCount(); ++i) {
-        const NodePtr input = create(PLUGINID_KERNEL_GRAPHINPUT, "Input" + std::to_string(i));
+        const NodePtr input = create(kernelContextPluginId(context, KernelContextPlugin::GraphInput), "Input" + std::to_string(i));
         if (input) {
             input->setLabel(context.getInputLabel(i));
             inputs.push_back(input);
         }
     }
-    const NodePtr output = create(PLUGINID_KERNEL_OUTPUT, std::string());
+    const NodePtr output = create(kernelContextPluginId(context, KernelContextPlugin::Output), std::string());
 
     // Without a GUI the nodes have no size, so a typical one keeps them apart.
     const double fallbackWidth = 120.;
@@ -491,7 +492,7 @@ GeoKernelGraph::populateNewGraph()
 int
 GeoKernelGraph::getGraphInputCount() const
 {
-    return GeoKernelContext::instance().getInputCount();
+    return getKernelContext().getInputCount();
 }
 
 std::string
@@ -500,12 +501,15 @@ GeoKernelGraph::getInputLabel(int inputNb) const
     const NodePtr input = getGroupInputNode(inputNb);
     const std::string label = (input && input->isActivated()) ? input->getLabel_mt_safe() : std::string();
 
-    return label.empty() ? GeoKernelContext::instance().getInputLabel(inputNb) : label;
+    return label.empty() ? getKernelContext().getInputLabel(inputNb) : label;
 }
 
 GeoAttribClassEnum
 GeoKernelGraph::runOver() const
 {
+    if (runsOverPointsOnly()) {
+        return eGeoAttribClassPoint;
+    }
     KnobChoicePtr knob = _runOver.lock();
     const int index = knob ? knob->getValue() : 0;
 
@@ -615,7 +619,7 @@ RenderContextReadSet
 GeoKernelGraph::getExtraContextReads() const
 {
     RenderContextReadSet reads = NetworkBuilder::getExtraContextReads();
-    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance());
+    const KernelGenResult generated = generateKernelCode(*this, getKernelContext());
 
     // A text match rather than a compile: it may read loop.dt when it does not, never the reverse.
     if (generated.source.find("TimeInc") != std::string::npos) {
@@ -633,7 +637,7 @@ GeoKernelGraph::getPreferredMetadataAt(double time,
     KernelGenOptions options;
     options.time = time;
     options.view = view;
-    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    const KernelGenResult generated = generateKernelCode(*this, getKernelContext(), options);
     if (generated.hasErrors() || isBlank(generated.source)) {
         return eStatusOK;
     }
@@ -706,7 +710,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
 
         return exists;
     };
-    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    const KernelGenResult generated = generateKernelCode(*this, getKernelContext(), options);
     const auto record = [this, &generated, &attributes, cls, editsAtStart](int errorLine,
                                                                            bool codeError) {
         CookedCode cooked;

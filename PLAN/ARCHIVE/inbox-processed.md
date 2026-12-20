@@ -3180,3 +3180,8 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · info · refs: M500** — Gate run 50578353521 (M500 - USDProject3D Lens Maps, e04a1f14ff). `USDWriteProjectionTest.ABakedProjectionThroughALensBakesTheLensIntoItsUVs` failed because it expected 4 UVs and the mesh has 256; this is a branch test bug and is being fixed. Flake: `Rows/EdgePolicyMatrixTest` timed out (300.2 s) and passed on retry.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the USDWriteProjection failure was branch-only
+
+### 2026-12-20T05:00:00Z — info
+- refs: none
+- Flake (natron-executor-2), M222 - User Control Of GPU Placement gate run 50577985105 (220e3eb970): `NatronUtilityRasterPart4` failed in ctest shard 2 and passed on retry. M222 touches no utility-renderer code.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2

@@ -317,6 +317,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: in M897 gate 4 50528395892 (D L262).
 - Part4: 300.8 s timeout, retry, in the F34 main-merge gate 50561528018 (D L316).
 - Part4: retry in M573 release gate 50568191992 (2da14da3b0), shard 1 (D L327).
+- Part4: retry in M222 gate 50577985105 (220e3eb970), shard 2 (D L340).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).

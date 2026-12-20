@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-20 — retry flakes in M628 - Texture Budget For Small Devices gate g1
+- type: change-request
+- refs: M628
+- from: natron-executor-2
+
+Gate g1 (run 50676211369, release, 1edb599a2b) ctest shard 1: `NatronUtilityRasterPart4` and `NatronUtilitySamplingDelegate` failed and passed on retry. M628 changes only the Storm texture budget (GpuTextureBudget/StormTextureBudget), not the Natron utility renderer. Route to the current flakes milestone.
+
 
 ### change-request — 2026-12-18 — natron-executor-3
 - refs: M317

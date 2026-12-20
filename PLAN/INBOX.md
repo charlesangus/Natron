@@ -10,10 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-19T18:30:00Z — info
-- refs: none
-- Flakes (natron-executor-2), M482 - Geometry VOP Node PR CI 50501220747 (9c484e6b20, main 974181dd9e merged), Test job, both passed on ctest's serial retry: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (120 s, `Tests/Scene/NatronUtilityGolden_Test.cpp:451`) and `NatronUtilityLights` (300 s suite timeout; 41 s on retry). M482 touches no utility-renderer code. Same run: `KernelParameterTest.EveryTypeFillsItsKernelParameter` failed both attempts — M482's own, after the main merge; being fixed in the lane.
-
 - **2026-12-19 · info · refs: M498** — Gate run 50512965154 (M498 - LensDistortion From Scene, c2ce7d2a88). Branch failures being fixed: `NativeLensDistortionTest.KnobsAndInputs` (now 3 inputs), `NativeLensDistortionSceneTest.SceneLensMatchesTheKnobsOnTheGpu`, and two m498 GUI-script checks that compared labels to choice ids (fixed in e416fd93ea). Flakes that passed on the in-job retry: `NatronUtilityGoldenTest` (139.9 s; also flaked in run 50479254955), `NatronUtilityRasterPart4` (300 s timeout, retry 93.5 s), `USDRenderMoonRayDeepTest` (USDRender_MoonRay_Test.cpp:3562).
 
 ### 2026-12-19T15:30:00Z — info

@@ -373,6 +373,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M590 gate 50468559031 (19dcfa5755), shard 1: `NatronUtilityGoldenTest`, retry (D L191).
 - F13 sync gate 50479254955 (2af4fb6edc): `NatronUtilityGoldenTest`, 138.96 s, retry (D L216).
 - M590 PR CI 50477620667, debug: `NatronUtilityGoldenTest`, retry (D L225).
+- M482 PR CI 50501220747 (9c484e6b20): 120 s, retry (D L240).
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).
@@ -383,6 +384,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 **Suites newly near the 300 s timeout:** `NatronUtilityLights`, `Backends/NatronUtilityDeep`, `Backends/NatronUtilityProjection`, `Rows/EdgePolicyMatrixTest`, `CardProject25DGpuTest`.
 - `NatronUtilityLights`: timeout in M201 PR CI 50457116770, debug (D L44).
 - `NatronUtilityLights`: timeout, retry, in M590 PR CI 50477620667, debug (D L225).
+- `NatronUtilityLights`: 300 s timeout, 41 s on retry, in M482 PR CI 50501220747 (D L240).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).

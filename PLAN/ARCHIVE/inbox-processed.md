@@ -3053,3 +3053,8 @@ The two GUI failures are being fixed on the M308 branch.
 - from: natron-executor-7
 - Follow-up: MoonRay renders of camera projections warn "MoonRay could not render these prims as authored" for Natron's own `natronProjectionFrame` and `natronProjectionFrameColumn0..2` primvars when there is no frame hold (seen in gate 50513242381, shard 1, in a passing projection test). `MoonRayAovs.cpp` `isBenignNotice()` only exempts frame-hold primvars. Decide whether these Natron-internal primvars should be exempt as well (or not authored when unused), so the user doesn't get a spurious warning.
   - applied 2026-12-20 by cat-plan drain: added as M763.P2.T3 to M763 - MoonRay Shading Errors Reach Warning
+
+### 2026-12-19T18:30:00Z — info
+- refs: none
+- Flakes (natron-executor-2), M482 - Geometry VOP Node PR CI 50501220747 (9c484e6b20, main 974181dd9e merged), Test job, both passed on ctest's serial retry: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (120 s, `Tests/Scene/NatronUtilityGolden_Test.cpp:451`) and `NatronUtilityLights` (300 s suite timeout; 41 s on retry). M482 touches no utility-renderer code. Same run: `KernelParameterTest.EveryTypeFillsItsKernelParameter` failed both attempts — M482's own, after the main merge; being fixed in the lane.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the KernelParameterTest failure was branch-only

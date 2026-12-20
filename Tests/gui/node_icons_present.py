@@ -34,7 +34,7 @@ PROP_GROUPING = "natronGrouping"
 KNOWN_MISSING = frozenset({
     "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
     "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
-    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroPostProcess",
+    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroMerge", "PyroPostProcess",
     "PyroSolver", "PyroSource", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy", "TypedPassthrough", "VDBAnalysis",
     "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
     "VDBReshapeSDF", "VDBSmoothSDF", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen",

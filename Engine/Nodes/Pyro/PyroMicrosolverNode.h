@@ -1,0 +1,112 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Pyro_PyroMicrosolverNode_h
+#define Engine_Nodes_Pyro_PyroMicrosolverNode_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_ENTER
+
+/** @brief What a microsolver's side inputs hold at the substep a step is made for. */
+struct PyroMicrosolverInputs {
+    // Indexed by input number; null for an input that is not a side input or is not connected.
+    std::vector<GeoDetailConstPtr> geometry;
+};
+
+/**
+ * @brief The base of the nodes that run inside PyroSolver's substep. A microsolver joins other
+ * pyro microsolvers only, through input 0, and PyroSolver collects them by walking upstream.
+ **/
+class PyroMicrosolverNode
+    : public NativeEffectBase {
+public:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Input", .kind = eDataKindNetwork, .optional = true },
+    };
+
+    /** @brief The spec of a microsolver: a network node with input 0 as its main input, in the Pyro group. */
+    static constexpr NodeSpec makeSpec(std::string_view id,
+                                       std::string_view label,
+                                       std::string_view description)
+    {
+        NodeSpec spec = {
+            .id = id,
+            .label = label,
+            .description = description,
+            .grouping = PLUGIN_GROUP_PYRO,
+            .outputKind = eDataKindNetwork,
+            .inputs = kInputs,
+        };
+        spec.mainInput = 0;
+
+        return spec;
+    }
+
+    /**
+     * @brief The step that runs this node's operation for the substep at @p substepTime, its
+     * parameters read at that time. Null for a node with nothing to run. Throws std::exception
+     * to fail the frame.
+     **/
+    virtual PyroMicrosolverStepConstPtr makeStep(double substepTime,
+                                                 ViewIdx view,
+                                                 const PyroMicrosolverInputs& inputs) const
+        = 0;
+
+    /** @brief The numbers of the inputs that carry geometry makeStep() reads. None by default. */
+    virtual std::vector<int> sideInputs() const;
+
+    virtual bool refusesInputNode(int inputNb,
+                                  const Node& upstream,
+                                  std::string* reason) const OVERRIDE WARN_UNUSED_RETURN;
+
+protected:
+    explicit PyroMicrosolverNode(NodePtr node);
+    virtual ~PyroMicrosolverNode();
+};
+
+/** @brief Whether @p node, seen through Dots, may join a pyro microsolver input. */
+bool pyroIsMicrosolverChainNode(const Node& node);
+
+/**
+ * @brief Whether a microsolver chain input refuses @p upstream, seen through Dots; when it does,
+ * @p reason says why.
+ **/
+bool pyroRefusesMicrosolverChainInput(const Node& upstream,
+                                      std::string* reason);
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Pyro_PyroMicrosolverNode_h

@@ -505,6 +505,9 @@ private:
         return &_spec;
     }
 
+    virtual bool refusesInputNode(int inputNb,
+                                  const Node& upstream,
+                                  std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual int getNInputs() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool isInputOptional(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;

@@ -336,6 +336,7 @@ bool
 PyroStepper::substep(const PyroStepSettings& settings,
                      const PyroStepHooks& hooks,
                      const PyroSubstep& sub,
+                     bool onGpu,
                      PyroStepStats* stats,
                      std::string* error)
 {
@@ -417,7 +418,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
     const bool correct = collide && settings.correctCollisions && !settings.correctFields.empty();
     const bool speed = settings.fields.calculateSpeed;
 #ifdef NATRON_HAVE_GPU
-    if (_runtime) {
+    if (onGpu && _runtime) {
         if (!deviceStage(error)) {
             return false;
         }
@@ -445,6 +446,25 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
         if (s && correct) {
             s = pyroCorrectCollisionsGpu(*ctx, _field, _device, settings.correctFields);
+        }
+        if (s && !hooks.microsolvers.empty()) {
+            PyroMicrosolverGpu recorder(*_runtime, ctx, hooks.aborted);
+            for (const PyroMicrosolverStepConstPtr& step : hooks.microsolvers) {
+                if (hooks.aborted && hooks.aborted()) {
+                    // What was submitted before the stop, such as the diffusion, may have changed the device copy.
+                    _hostCurrent = false;
+
+                    return true;
+                }
+                if (!step) {
+                    continue;
+                }
+                s = step->recordGpu(recorder, _field, _device, sub);
+                if (!s) {
+                    break;
+                }
+                ctx->computeBarrier();
+            }
         }
         if (s) {
             s = ctx->submitAndWait(30'000'000'000ull, hooks.aborted);
@@ -474,6 +494,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
         return true;
     }
 #endif
+    (void)onGpu;
     // A stop part way returns with the field half stepped; step() sees the abort and reports it.
     const auto stopped = [&hooks]() {
         return hooks.aborted && hooks.aborted();
@@ -486,6 +507,14 @@ PyroStepper::substep(const PyroStepSettings& settings,
         pyroAdvectFields(_field, sub.dt, settings.advect, names);
         if (correct) {
             pyroCorrectCollisions(_field, settings.correctFields);
+        }
+        for (const PyroMicrosolverStepConstPtr& step : hooks.microsolvers) {
+            if (stopped()) {
+                return true;
+            }
+            if (step) {
+                step->applyCpu(_field, sub);
+            }
         }
         if (stopped()) {
             return true;
@@ -556,6 +585,27 @@ PyroStepper::step(int frame,
         clearCollisionFields(_field);
         _collisionWritten = false;
     }
+    if (pyroMicrosolverFieldsMissing(_field, hooks.microsolvers)) {
+        if (!hostStage(error)) {
+            return PyroStepResult::eFailed;
+        }
+        try {
+            pyroAddMicrosolverFields(_field, hooks.microsolvers);
+        } catch (const std::exception& e) {
+            (void)fail(error, e.what());
+
+            return PyroStepResult::eFailed;
+        }
+    }
+    bool onGpu = usesGpu();
+    std::string refusal;
+    if (onGpu && !pyroMicrosolversRunOnGpu(hooks.microsolvers, &refusal)) {
+        if (!hostStage(error)) {
+            return PyroStepResult::eFailed;
+        }
+        onGpu = false;
+        out->cpuReason = refusal;
+    }
 
     const double globalDt = settings.timeScale / settings.framesPerSecond / settings.globalSubsteps;
     int index = 0;
@@ -581,7 +631,7 @@ PyroStepper::step(int frame,
             sub.fraction = (g + end) / settings.globalSubsteps;
             sub.index = index++;
             sub.dt = quantize ? globalDt * (end - begin) : globalDt / count;
-            const bool stepped = substep(settings, hooks, sub, out, error);
+            const bool stepped = substep(settings, hooks, sub, onGpu, out, error);
             // The substep polls the callback too and may have stopped part way, with or without a
             // failure; the stopped substep counts as run because it may have touched the field.
             if (hooks.aborted && hooks.aborted()) {

@@ -59,6 +59,7 @@
 
 #define kNetworkKindTestNodeID "test.natron.built-in.NetworkKindNode"
 #define kNetworkKindTestSceneSinkID "test.natron.built-in.NetworkKindSceneSink"
+#define kNetworkKindTestRefusingNodeID "test.natron.built-in.NetworkKindRefusingNode"
 
 NATRON_NAMESPACE_ENTER
 
@@ -104,6 +105,54 @@ private:
         ++networkRenders;
 
         return eStatusFailed;
+    }
+};
+
+// A network node whose input refuses a NetworkKindTestNode and takes any other network node.
+class NetworkKindTestRefusingNode
+    : public NativeEffectBase {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new NetworkKindTestRefusingNode(n);
+    }
+
+    explicit NetworkKindTestRefusingNode(NodePtr n)
+        : NativeEffectBase(n)
+    {
+    }
+
+    virtual bool getMakeSettingsPanel() const OVERRIDE FINAL { return false; }
+
+    virtual bool refusesInputNode(int /*inputNb*/,
+                                  const Node& upstream,
+                                  std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        if (upstream.getPluginID() != kNetworkKindTestNodeID) {
+            return false;
+        }
+        if (reason) {
+            *reason = "the plain test node is refused";
+        }
+
+        return true;
+    }
+
+private:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "in", .kind = eDataKindNetwork, .role = InputRole::Aux, .optional = true },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = kNetworkKindTestRefusingNodeID,
+        .label = "Test Network Kind Refusing Node",
+        .outputKind = eDataKindNetwork,
+        .inputs = kInputs,
+    };
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
     }
 };
 
@@ -164,6 +213,7 @@ registerNetworkKindTestPluginsOnce()
 
     std::call_once(once, []() {
         registerNetworkKindTestPlugin<NetworkKindTestNode>();
+        registerNetworkKindTestPlugin<NetworkKindTestRefusingNode>();
         registerNetworkKindTestPlugin<NetworkKindTestSceneSink>();
     });
 }
@@ -209,6 +259,58 @@ TEST_F(NetworkKindTest, NetworkJoinsNetworkOnly)
     EXPECT_EQ(Node::eCanConnectInput_ok, downstream->canConnectInput(upstream, 0));
     EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, downstream->canConnectInput(imageSource, 0));
     EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, downstream->canConnectInput(deepSource, 0));
+}
+
+TEST_F(NetworkKindTest, AnInputRefusesTheNodeClassItNames)
+{
+    NodePtr plain = createNetworkNode();
+    NodePtr refusing = createNode(QString::fromUtf8(kNetworkKindTestRefusingNodeID));
+    NodePtr otherRefusing = createNode(QString::fromUtf8(kNetworkKindTestRefusingNodeID));
+
+    ASSERT_TRUE(plain && refusing && otherRefusing);
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, refusing->canConnectInput(plain, 0));
+    EXPECT_EQ(Node::eCanConnectInput_ok, refusing->canConnectInput(otherRefusing, 0));
+    EXPECT_EQ(Node::eCanConnectInput_ok, plain->canConnectInput(refusing, 0));
+
+    std::string reason;
+    EXPECT_TRUE(refusing->refusesInputNode(plain, 0, &reason));
+    EXPECT_EQ(std::string("the plain test node is refused"), reason);
+    EXPECT_FALSE(refusing->refusesInputNode(otherRefusing, 0));
+}
+
+TEST_F(NetworkKindTest, AnInputRefusesTheNodeClassThroughDots)
+{
+    NodePtr plain = createNetworkNode();
+    NodePtr refusing = createNode(QString::fromUtf8(kNetworkKindTestRefusingNodeID));
+    NodePtr otherRefusing = createNode(QString::fromUtf8(kNetworkKindTestRefusingNodeID));
+    NodePtr dotOnPlain = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    NodePtr dotOnOther = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    NodePtr secondDot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+
+    ASSERT_TRUE(plain && refusing && otherRefusing && dotOnPlain && dotOnOther && secondDot);
+    ASSERT_TRUE(dotOnPlain->connectInput(plain, 0));
+    ASSERT_TRUE(dotOnOther->connectInput(otherRefusing, 0));
+    ASSERT_TRUE(secondDot->connectInput(dotOnPlain, 0));
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, refusing->canConnectInput(dotOnPlain, 0));
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, refusing->canConnectInput(secondDot, 0));
+    EXPECT_EQ(Node::eCanConnectInput_ok, refusing->canConnectInput(dotOnOther, 0));
+}
+
+// A NetworkNode joins NetworkNodes only; another node producing the network kind is refused.
+TEST_F(NetworkKindTest, ANetworkNodeRefusesAnotherNodeOfTheNetworkKind)
+{
+    NodePtr shader = createShaderNode(getApp(), "cycles_principled_bsdf", getApp()->getProject());
+    NodePtr otherShader = createShaderNode(getApp(), "cycles_principled_bsdf", getApp()->getProject());
+    NodePtr plain = createNetworkNode();
+    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+
+    ASSERT_TRUE(shader && otherShader && plain && dot);
+    ASSERT_TRUE(dot->connectInput(plain, 0));
+    const int baseColor = shader->getInputNumberFromLabel("base_color");
+    ASSERT_GE(baseColor, 0);
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, shader->canConnectInput(plain, baseColor));
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, shader->canConnectInput(dot, baseColor));
+    EXPECT_NE(Node::eCanConnectInput_refusedNode, shader->canConnectInput(otherShader, baseColor));
 }
 
 TEST_F(NetworkKindTest, ImageAndSceneInputsRefuseANetworkNode)

@@ -37,6 +37,7 @@
 #include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroFields.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroProject.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileResize.h"
@@ -57,9 +58,9 @@ NATRON_NAMESPACE_ENTER
  * into as many substeps as the CFL condition asks for, up to Max Substeps. Every substep runs
  *
  *   source -> resize (the Bounds) -> collision -> expansion -> forces -> field updates ->
- *   advect the fields -> correct collisions -> project the velocity -> speed
+ *   advect the fields -> correct collisions -> microsolvers -> project the velocity -> speed
  *
- * where source, collision and forces are hooks the caller fills, and the fields are advected by the
+ * where source, collision, forces and the microsolvers are hooks the caller fills, and the fields are advected by the
  * velocity as it stands before the projection step advects it. With a collision hook or a closed
  * ground plane the collision fields (PyroCollision.h) are written on the host every substep that
  * needs it, and the projection takes them as its solid distance and solid velocity. The expansion is written on the host, from
@@ -139,7 +140,10 @@ struct PyroStepHooks {
     // the one it was uploaded from.
     std::function<gpu::GpuStatus(gpu::GpuRecordContext&, const SparseTileField&, SparseTileFieldGpu&, const PyroSubstep&)> forcesGpu;
 #endif
-    // Polled between substeps and between the phases and solver iterations inside one; true stops the frame.
+    // Run in order, on whichever of the host and device copies the substep solves on. With a GPU
+    // runtime set, a step that does not run on the GPU makes the whole frame solve on the CPU.
+    std::vector<PyroMicrosolverStepConstPtr> microsolvers;
+    // Polled between substeps and between the phases, microsolvers and solver iterations inside one; true stops the frame.
     std::function<bool()> aborted;
 };
 
@@ -149,6 +153,8 @@ struct PyroStepStats {
     bool converged = true;
     // A projection removed the mean of the goal divergence over a region with no open side.
     bool removedNetDivergence = false;
+    // Set when a GPU runtime was set but a microsolver made the frame solve on the CPU: its reason.
+    std::string cpuReason;
 };
 
 enum class PyroStepResult {
@@ -214,6 +220,7 @@ private:
     bool substep(const PyroStepSettings& settings,
                  const PyroStepHooks& hooks,
                  const PyroSubstep& sub,
+                 bool onGpu,
                  PyroStepStats* stats,
                  std::string* error);
 

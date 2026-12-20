@@ -59,11 +59,34 @@ bool collectLights(const PXR_NS::UsdStageRefPtr& stage,
 /**
  * @brief The paths of the lights of stage that pattern selects, inactive ones and those inside
  * native instances included. Returns false with *errorMessage set when pattern does not parse.
+ * What resolving the pattern's collection references warned about goes to *warnings when set.
  **/
 bool selectLights(const PXR_NS::UsdStageRefPtr& stage,
                   const std::string& pattern,
                   std::vector<PXR_NS::SdfPath>* paths,
-                  std::string* errorMessage);
+                  std::string* errorMessage,
+                  std::vector<std::string>* warnings = nullptr);
+
+/**
+ * @brief The members of a light group on stage: the lights includes selects that excludes does
+ * not (selectLights()), in traversal order. Both the table and the authored layer use it, so a
+ * light the table lists under a group is the light the group's masters reach. Returns false
+ * with *errorMessage set when a pattern does not parse.
+ **/
+bool selectGroupMembers(const PXR_NS::UsdStageRefPtr& stage,
+                        const std::string& includes,
+                        const std::string& excludes,
+                        std::vector<PXR_NS::SdfPath>* members,
+                        std::string* errorMessage,
+                        std::vector<std::string>* warnings = nullptr);
+
+/**
+ * @brief Whether an override on path has its light on stage, whatever Light Pattern selects: the
+ * prim there is a light, or nothing is there and the nearest prim above is an unloaded payload,
+ * which may hold the light once loaded. An override failing this is missing.
+ **/
+bool isOnStage(const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& path);
 } // namespace USDLightMixerLights
 
 NATRON_NAMESPACE_EXIT

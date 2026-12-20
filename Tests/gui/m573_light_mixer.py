@@ -289,7 +289,6 @@ try:
         require(base_key is not None and base_fill is not None,
                 "both lights have an input intensity (%r, %r)" % (base_key, base_fill))
 
-        # 1. The table.
         ok = yield from open_panel()
         require(ok, "the USDLightMixer panel opens")
         ok = yield ("until", listed, POLL_TIMEOUT_S)
@@ -340,7 +339,6 @@ try:
         check(visibility(read_stage(), FILL) == UsdGeom.Tokens.inherited, "after undo fill is visible again")
         graph_view()
 
-        # 2. Groups.
         ok = yield ("until", listed, POLL_TIMEOUT_S)
         select_rows([light_row(KEY), light_row(FILL)])
         button = named(QPushButton, "LightMixerNewGroup")
@@ -380,7 +378,6 @@ try:
         yield ("sleep", SETTLE_MS)
         gt.shot("m573_groups.png")
 
-        # 3. Delete Group from the context menu.
         def choose_delete_group():
             menu = QApplication.activePopupWidget()
             if isinstance(menu, QMenu):
@@ -409,7 +406,6 @@ try:
         graph_view()
 
 
-        # 4. Viewer selection.
         select_rows([light_row(FILL)])
         ok = yield ("until", lambda: viewer_selection() == [FILL], POLL_TIMEOUT_S)
         check(ok, "selecting the fill row selects only %s in the viewer (%r)" % (FILL, viewer_selection()))

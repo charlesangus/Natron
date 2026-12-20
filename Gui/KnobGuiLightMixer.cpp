@@ -598,7 +598,7 @@ KnobGuiLightMixer::refreshStatus()
         text = tr("Updating…");
     } else if (!_state->message.isEmpty()) {
         text = _state->message;
-    } else if (_state->listed && _state->rows.empty()) {
+    } else if (_state->listed && std::none_of(_state->rows.begin(), _state->rows.end(), [](const LightMixerRow& row) { return row.matched; })) {
         text = tr("The Light Pattern matches no light of the input scene.");
     }
     _status->setText(text);

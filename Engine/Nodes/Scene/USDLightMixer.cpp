@@ -46,7 +46,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/AuthoredKnobSet.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDLightMixerLights.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -63,8 +65,6 @@ namespace {
 const bool kHideByActive = false;
 
 const U64 kLightFilterKey = 0x4c4d584c49474854ULL;
-const U64 kGroupIncludesFilterKey = 0x4c4d58494e434cULL;
-const U64 kGroupExcludesFilterKey = 0x4c4d584558434cULL;
 const int kMaxWarnings = 20;
 const int kMaxMissingNamed = 5;
 
@@ -134,21 +134,6 @@ bool
 isLightPrim(const PXR_NS::UsdPrim& prim)
 {
     return USDLightMixerLights::isLight(prim);
-}
-
-// Whether the nearest ancestor of path the stage holds is an unloaded payload, which may hold the prim once loaded.
-bool
-isUnderUnloadedPayload(const PXR_NS::UsdStageRefPtr& stage,
-                       const PXR_NS::SdfPath& path)
-{
-    for (PXR_NS::SdfPath parent = path.GetParentPath(); !parent.IsEmpty() && (parent != PXR_NS::SdfPath::AbsoluteRootPath()); parent = parent.GetParentPath()) {
-        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(parent);
-        if (prim) {
-            return prim.HasAuthoredPayloads() && !prim.IsLoaded();
-        }
-    }
-
-    return false;
 }
 
 bool
@@ -306,8 +291,6 @@ struct LightSet {
 
 struct GroupSet {
     LightMixerGroup knobs;
-    PrimPatternCache includesMatches;
-    PrimPatternCache excludesMatches;
 };
 
 namespace {
@@ -960,6 +943,10 @@ USDLightMixer::makeListing(LightMixerListing* listing)
     listing->time = getCurrentTime();
     AppInstancePtr app = getApp();
     listing->framesPerSecond = app ? app->getProjectFrameRate() : 0.;
+    listing->overridePaths.clear();
+    for (const LightMixerOverrides& set : getLightOverrides()) {
+        listing->overridePaths.push_back(set.path);
+    }
     listing->groups.clear();
     for (const LightMixerGroup& group : getLightGroups()) {
         LightMixerListing::GroupPatterns patterns;
@@ -1011,26 +998,43 @@ USDLightMixer::listLights(const LightMixerListing& listing,
         return false;
     }
     for (const LightMixerListing::GroupPatterns& group : listing.groups) {
-        std::vector<PXR_NS::SdfPath> included;
-        std::vector<PXR_NS::SdfPath> excluded;
+        std::vector<PXR_NS::SdfPath> members;
         std::string error;
-        if ((!PrimSelector::isBlank(group.includes) && !USDLightMixerLights::selectLights(stage, group.includes, &included, &error)) || (!PrimSelector::isBlank(group.excludes) && !USDLightMixerLights::selectLights(stage, group.excludes, &excluded, &error))) {
+        if (!USDLightMixerLights::selectGroupMembers(stage, group.includes, group.excludes, &members, &error)) {
             continue;
         }
-        std::set<std::string> members;
-        for (const PXR_NS::SdfPath& path : included) {
-            members.insert(path.GetString());
-        }
-        for (const PXR_NS::SdfPath& path : excluded) {
-            members.erase(path.GetString());
-        }
+        const std::set<PXR_NS::SdfPath> memberSet(members.begin(), members.end());
         for (LightMixerRow& row : *rows) {
-            if (members.count(row.path)) {
+            if (memberSet.count(PXR_NS::SdfPath(row.path))) {
                 row.groups.push_back(group.index);
             }
         }
     }
     std::sort(rows->begin(), rows->end(), [](const LightMixerRow& a, const LightMixerRow& b) { return a.path < b.path; });
+    std::set<std::string> listed;
+    for (const LightMixerRow& row : *rows) {
+        listed.insert(row.path);
+    }
+    for (const std::string& pathText : listing.overridePaths) {
+        if (listed.count(pathText) || !PXR_NS::SdfPath::IsValidPathString(pathText)) {
+            continue;
+        }
+        const PXR_NS::SdfPath path(pathText);
+        if (!path.IsAbsolutePath() || !path.IsPrimPath() || !USDLightMixerLights::isOnStage(stage, path)) {
+            continue;
+        }
+        LightMixerRow row;
+        row.path = pathText;
+        row.matched = false;
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        if (prim) {
+            row.typeName = prim.GetTypeName().GetString();
+            row.instanceProxy = prim.IsInstanceProxy();
+            row.values = USDLightMixerLights::readValues(prim, time);
+        }
+        rows->push_back(row);
+        listed.insert(pathText);
+    }
 
     return true;
 } // USDLightMixer::listLights
@@ -1148,9 +1152,10 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
     }
 
     SceneQueryPool::Lease lease;
-    const bool anySolo = std::any_of(lights.begin(), lights.end(), [](const LightState& light) { return light.soloed; });
+    // Whether Solo hides anything is only known once the soloed lights are checked on the stage below.
+    const bool soloRequested = std::any_of(lights.begin(), lights.end(), [](const LightState& light) { return light.soloed; });
     SceneNodeAuthoring::PatternMatches soloMatches;
-    if (anySolo && !PrimSelector::isBlank(lightPattern)) {
+    if (soloRequested && !PrimSelector::isBlank(lightPattern)) {
         if (!SceneNodeAuthoring::matchPattern(&_imp->lightMatches, upstream, lightPattern, args.context, kLightFilterKey, isLightPrim, &lease, &soloMatches, errorMessage)) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
@@ -1158,38 +1163,6 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
         }
         if (!soloMatches.warnings.empty()) {
             warnings += QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(soloMatches));
-        }
-    }
-    std::vector<std::vector<PXR_NS::SdfPath>> groupMembers(groups.size());
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-        GroupState& group = groups[g];
-        SceneNodeAuthoring::PatternMatches included;
-        SceneNodeAuthoring::PatternMatches excluded;
-        if (!PrimSelector::isBlank(group.includes)
-            && !SceneNodeAuthoring::matchPattern(&group.set->includesMatches, upstream, group.includes, args.context, kGroupIncludesFilterKey, isLightPrim, &lease, &included, errorMessage)) {
-            setPersistentMessage(eMessageTypeError, *errorMessage);
-
-            return eStatusFailed;
-        }
-        if (!PrimSelector::isBlank(group.excludes)
-            && !SceneNodeAuthoring::matchPattern(&group.set->excludesMatches, upstream, group.excludes, args.context, kGroupExcludesFilterKey, isLightPrim, &lease, &excluded, errorMessage)) {
-            setPersistentMessage(eMessageTypeError, *errorMessage);
-
-            return eStatusFailed;
-        }
-        const std::set<PXR_NS::SdfPath> left(excluded.paths.begin(), excluded.paths.end());
-        for (const PXR_NS::SdfPath& path : included.paths) {
-            if (!left.count(path)) {
-                groupMembers[g].push_back(path);
-            }
-        }
-        if (groupMembers[g].empty()) {
-            warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(group.includes, included,
-                                                                                   tr("light group %1 has no member, so its collection is authored empty")
-                                                                                       .arg(QString::fromStdString(group.name))
-                                                                                       .toStdString()));
-        } else if (!included.warnings.empty()) {
-            warnings += QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(included));
         }
     }
     if (!lease.isValid()) {
@@ -1216,6 +1189,34 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
         args.context.reach->add(paths);
     }
 
+    std::vector<std::vector<PXR_NS::SdfPath>> groupMembers(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        const GroupState& group = groups[g];
+        if (args.context.reach) {
+            for (const std::string* pattern : { &group.includes, &group.excludes }) {
+                PrimSelector::Reach reach;
+                std::string reachError;
+                if (!PrimSelector::isBlank(*pattern) && PrimSelector::getReach(*pattern, &reach, &reachError)) {
+                    args.context.reach->add(SceneOps::getLoadReach(stage, reach.prefixes));
+                }
+            }
+        }
+        SceneNodeAuthoring::PatternMatches matches;
+        if (!USDLightMixerLights::selectGroupMembers(stage, group.includes, group.excludes, &groupMembers[g], errorMessage, &matches.warnings)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        if (groupMembers[g].empty()) {
+            warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(group.includes, matches,
+                                                                                   tr("light group %1 has no member, so its collection is authored empty")
+                                                                                       .arg(QString::fromStdString(group.name))
+                                                                                       .toStdString()));
+        } else if (!matches.warnings.empty()) {
+            warnings += QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(matches));
+        }
+    }
+
     std::map<PXR_NS::SdfPath, Target> targets;
     std::set<PXR_NS::SdfPath> soloed;
     QStringList missing;
@@ -1226,7 +1227,7 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
             warnings += tr("%1 is inside a native instance, whose prims cannot be edited, so its overrides author nothing.").arg(pathText);
             continue;
         }
-        if ((!prim || !isLightPrim(prim)) && !(!prim && isUnderUnloadedPayload(stage, light.path))) {
+        if (!USDLightMixerLights::isOnStage(stage, light.path)) {
             missing += pathText;
             continue;
         }
@@ -1242,7 +1243,7 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
         target.active = light.active;
         target.hide = light.muted;
     }
-    if (anySolo) {
+    if (!soloed.empty()) {
         for (const PXR_NS::SdfPath& path : soloMatches.paths) {
             if (soloed.count(path)) {
                 continue;
@@ -1266,6 +1267,12 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
             continue;
         }
         for (const PXR_NS::SdfPath& path : groupMembers[g]) {
+            if (stage->GetPrimAtPath(path).IsInstanceProxy()) {
+                warnings += tr("%1 is inside a native instance, whose prims cannot be edited, so light group %2 leaves it unchanged.")
+                                .arg(QString::fromStdString(path.GetString()))
+                                .arg(QString::fromStdString(groups[g].name));
+                continue;
+            }
             Target& target = targets[path];
             target.path = path;
             if (intensity) {

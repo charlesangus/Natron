@@ -98,6 +98,11 @@ struct LightMixerRow {
     std::string typeName;
     // Inside a native instance, where no override can reach it.
     bool instanceProxy = false;
+    /**
+     * False for an overridden light the input has that Light Pattern does not select: listed only
+     * so that its override is not taken for a missing one, and not shown in the table.
+     **/
+    bool matched = true;
     LightMixerValues values;
     // The indices of the node's groups holding the light (USDLightMixer::listLights()).
     std::vector<int> groups;
@@ -141,6 +146,8 @@ struct LightMixerListing {
     std::string pattern;
     double time = 0.;
     double framesPerSecond = 0.;
+    // The paths of the node's light overrides, looked up on the input whether the pattern selects them or not.
+    std::vector<std::string> overridePaths;
     struct GroupPatterns {
         int index = 0;
         std::string includes;
@@ -224,7 +231,7 @@ public:
 
     /**
      * @brief Fills *listing with the input, the showing viewer's evaluation context, the Light
-     * Pattern, the current time and the groups' patterns. Returns false when nothing is
+     * Pattern, the current time, the overrides' paths and the groups' patterns. Returns false when nothing is
      * connected or no viewer shows the node, whose load set the listing would otherwise lack.
      * Main thread only.
      **/
@@ -232,7 +239,8 @@ public:
 
     /**
      * @brief The lights listing's input scene holds that its pattern matches, sorted by path, with
-     * their values at its time and the groups holding them. Evaluates the input: call it off the
+     * their values at its time and the groups holding them, followed by the overridden lights the
+     * input holds that the pattern does not match, with matched false (USDLightMixerLights::isOnStage()). Evaluates the input: call it off the
      * main thread. Returns false with *errorMessage set when the input fails to evaluate or a
      * pattern does not parse.
      **/

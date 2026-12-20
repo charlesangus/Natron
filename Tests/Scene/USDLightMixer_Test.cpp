@@ -81,6 +81,27 @@ const char* const kLightsScene = "#usda 1.0\n"
                                  "}\n"
                                  "def Cube \"geo\"\n{\n}\n";
 
+const char* const kLightsSceneWithoutKey2 = "#usda 1.0\n"
+                                            "def Scope \"lights\"\n{\n"
+                                            "    def SphereLight \"key1\"\n    {\n"
+                                            "    }\n"
+                                            "    def SphereLight \"key3\"\n    {\n"
+                                            "    }\n"
+                                            "    def RectLight \"fill\"\n    {\n"
+                                            "        float inputs:intensity = 4\n"
+                                            "    }\n"
+                                            "}\n";
+
+const char* const kInactiveLightScene = "#usda 1.0\n"
+                                        "def Scope \"lights\"\n{\n"
+                                        "    def SphereLight \"on\"\n    {\n"
+                                        "        float inputs:intensity = 2\n"
+                                        "    }\n"
+                                        "    def SphereLight \"off\" (\n        active = false\n    )\n    {\n"
+                                        "        float inputs:intensity = 3\n"
+                                        "    }\n"
+                                        "}\n";
+
 template <typename KNOB>
 std::shared_ptr<KNOB>
 getKnob(const NodePtr& node,
@@ -594,4 +615,115 @@ TEST_F(USDLightMixerTest, GroupMastersScaleOffsetAndTintTheirMembers)
     EXPECT_FLOAT_EQ(0.25f, color[0]);
     EXPECT_FLOAT_EQ(0.5f, color[1]);
     EXPECT_FLOAT_EQ(1.f, color[2]);
+}
+
+TEST_F(USDLightMixerTest, ASoloOnALightRemovedUpstreamHidesNothing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader = createSceneReader(dir, "lights.usda", kLightsScene);
+    NodePtr mixer = createMixer(reader);
+    USDLightMixer* effect = getMixer(mixer);
+    ASSERT_TRUE(effect != NULL);
+
+    effect->ensureLightOverrides("/lights/key2").solo->setValue(true);
+    PXR_NS::UsdStageRefPtr stage = evaluateStage(mixer);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, getVisibility(stage, "/lights/key1"));
+
+    NodePtr without = createSceneReader(dir, "without-key2.usda", kLightsSceneWithoutKey2);
+    ASSERT_TRUE(mixer->replaceInput(without, 0));
+    stage = evaluateStage(mixer);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/lights/key2")).IsValid());
+    for (const char* path : { "/lights/key1", "/lights/key3", "/lights/fill" }) {
+        EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, getVisibility(stage, path)) << path;
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+        EXPECT_FALSE(PXR_NS::UsdGeomImageable(prim).GetVisibilityAttr().HasAuthoredValue()) << path;
+    }
+    const std::string message = getMessage(mixer);
+    EXPECT_NE(std::string::npos, message.find("/lights/key2")) << message;
+}
+
+TEST_F(USDLightMixerTest, GroupMastersReachTheInactiveLightsTheTableLists)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader = createSceneReader(dir, "inactive.usda", kInactiveLightScene);
+    NodePtr mixer = createMixer(reader);
+    USDLightMixer* effect = getMixer(mixer);
+    ASSERT_TRUE(effect != NULL);
+
+    const LightMixerGroup all = effect->addLightGroup("all", "/lights/*");
+    ASSERT_TRUE(bool(all.masterIntensity));
+    all.masterIntensity->setValue(2.);
+
+    LightMixerListing listing;
+    listing.input = reader->getEffectInstance();
+    listing.pattern = "//*";
+    listing.time = 1.;
+    LightMixerListing::GroupPatterns patterns;
+    patterns.index = all.index;
+    patterns.includes = "/lights/*";
+    listing.groups.push_back(patterns);
+    std::vector<LightMixerRow> rows;
+    std::string error;
+    ASSERT_TRUE(USDLightMixer::listLights(listing, &rows, &error)) << error;
+    const std::vector<LightMixerRow>::const_iterator off = std::find_if(rows.begin(), rows.end(), [](const LightMixerRow& row) { return row.path == "/lights/off"; });
+    ASSERT_TRUE(off != rows.end());
+    EXPECT_FALSE(off->values.active);
+    EXPECT_NE(off->groups.end(), std::find(off->groups.begin(), off->groups.end(), all.index));
+
+    ScenePayload payload;
+    ASSERT_TRUE(evaluate(mixer, &payload));
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    std::vector<std::string> expected;
+    expected.push_back("/lights/off");
+    expected.push_back("/lights/on");
+    EXPECT_EQ(expected, getCollectionIncludes(stage, "all"));
+    EXPECT_FLOAT_EQ(4.f, getFloat(getLight(stage, "/lights/on").GetIntensityAttr()));
+    const PXR_NS::SdfLayerRefPtr top = getTopLayer(payload);
+    ASSERT_TRUE(bool(top));
+    const PXR_NS::SdfAttributeSpecHandle offIntensity = top->GetAttributeAtPath(PXR_NS::SdfPath("/lights/off.inputs:intensity"));
+    ASSERT_TRUE(bool(offIntensity));
+    const PXR_NS::VtValue authored = offIntensity->GetDefaultValue();
+    ASSERT_TRUE(authored.IsHolding<float>());
+    EXPECT_FLOAT_EQ(6.f, authored.UncheckedGet<float>());
+}
+
+TEST_F(USDLightMixerTest, AnOverrideOutsideTheLightPatternIsNotMissing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader = createSceneReader(dir, "lights.usda", kLightsScene);
+    NodePtr mixer = createMixer(reader);
+    USDLightMixer* effect = getMixer(mixer);
+    ASSERT_TRUE(effect != NULL);
+    getKnob<KnobString>(mixer, kUSDLightMixerParamLightPattern)->setValue(std::string("/lights/key*"));
+
+    effect->ensureLightOverrides("/lights/fill").intensity->setValue(9.);
+    effect->ensureLightOverrides("/lights/gone").intensity->setValue(7.);
+    const PXR_NS::UsdStageRefPtr stage = evaluateStage(mixer);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FLOAT_EQ(9.f, getFloat(getLight(stage, "/lights/fill").GetIntensityAttr()));
+    const std::string message = getMessage(mixer);
+    EXPECT_NE(std::string::npos, message.find("(1)")) << message;
+    EXPECT_NE(std::string::npos, message.find("/lights/gone")) << message;
+    EXPECT_EQ(std::string::npos, message.find("/lights/fill")) << message;
+
+    LightMixerListing listing;
+    listing.input = reader->getEffectInstance();
+    listing.pattern = "/lights/key*";
+    listing.time = 1.;
+    listing.overridePaths.push_back("/lights/fill");
+    listing.overridePaths.push_back("/lights/gone");
+    std::vector<LightMixerRow> rows;
+    std::string error;
+    ASSERT_TRUE(USDLightMixer::listLights(listing, &rows, &error)) << error;
+    const std::vector<LightMixerRow>::const_iterator fill = std::find_if(rows.begin(), rows.end(), [](const LightMixerRow& row) { return row.path == "/lights/fill"; });
+    ASSERT_TRUE(fill != rows.end());
+    EXPECT_FALSE(fill->matched);
+    EXPECT_TRUE(std::none_of(rows.begin(), rows.end(), [](const LightMixerRow& row) { return row.path == "/lights/gone"; }));
+    EXPECT_EQ(3, std::count_if(rows.begin(), rows.end(), [](const LightMixerRow& row) { return row.matched; }));
 }

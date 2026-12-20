@@ -193,12 +193,20 @@ groupKnobOf(const LightMixerGroup& group,
 }
 
 bool
+isHiddenInInput(const LightMixerValues& values)
+{
+    return values.visibility == "invisible";
+}
+
+bool
 inputBool(const LightMixerValues& values,
           int column)
 {
     switch (column) {
     case LightMixerModel::eColumnEnable:
         return values.active;
+    case LightMixerModel::eColumnMute:
+        return isHiddenInInput(values);
     case LightMixerModel::eColumnColorTemperature:
         return values.enableColorTemperature;
     case LightMixerModel::eColumnNormalize:
@@ -386,6 +394,10 @@ struct LightMixerModel::Implementation {
         const LightMixerOverrides* set = overridesOf(entry.row.path);
         KnobBoolPtr knob = set ? std::dynamic_pointer_cast<KnobBool>(lightKnobOf(*set, column, true)) : KnobBoolPtr();
 
+        // Unmuting authors no visibility, so a light the input hides stays hidden whatever Mute holds.
+        if ((column == eColumnMute) && !entry.missing && isHiddenInInput(entry.row.values)) {
+            return true;
+        }
         if (showsKnob(entry, knob)) {
             return knob->getValue();
         }
@@ -484,7 +496,7 @@ struct LightMixerModel::Implementation {
             std::vector<int> members;
             for (std::size_t e = 0; e < entries.size(); ++e) {
                 const LightEntry& entry = entries[e];
-                if (!entry.missing && passesFilter(entry.row.path)
+                if (!entry.missing && entry.row.matched && passesFilter(entry.row.path)
                     && (std::find(entry.row.groups.begin(), entry.row.groups.end(), groups[g].index) != entry.row.groups.end())) {
                     members.push_back(int(e));
                 }
@@ -504,7 +516,8 @@ struct LightMixerModel::Implementation {
         }
         for (std::size_t e = 0; e < entries.size(); ++e) {
             const LightEntry& entry = entries[e];
-            if (!passesFilter(entry.row.path)) {
+            // An override outside Light Pattern still authors; it is neither listed nor missing.
+            if (!entry.row.matched || !passesFilter(entry.row.path)) {
                 continue;
             }
             bool grouped = false;
@@ -877,6 +890,9 @@ LightMixerModel::data(const QModelIndex& index,
         if (entry->row.instanceProxy) {
             return tr("This light is inside an instance, which cannot take overrides.");
         }
+        if ((column == eColumnMute) && isHiddenInInput(entry->row.values)) {
+            return tr("The input scene already hides this light. Mute only hides lights, so it cannot show this one.");
+        }
         if (column == eColumnPath) {
             return QString::fromStdString(entry->row.path);
         }
@@ -1036,7 +1052,8 @@ LightMixerModel::flags(const QModelIndex& index) const
     if (!entry || entry->row.instanceProxy) {
         return flags;
     }
-    if (isBoolColumn(column) || (column == eColumnColorTemperature)) {
+    const bool fixedMute = (column == eColumnMute) && !entry->missing && isHiddenInInput(entry->row.values);
+    if ((isBoolColumn(column) || (column == eColumnColorTemperature)) && !fixedMute) {
         flags |= Qt::ItemIsUserCheckable;
     }
     if (isNumberColumn(column)) {

@@ -25,6 +25,8 @@
 
 #include "USDLightMixerLights.h"
 
+#include <set>
+
 #include <pxr/usd/usdLux/meshLightAPI.h>
 
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -109,14 +111,15 @@ bool
 selectLights(const PXR_NS::UsdStageRefPtr& stage,
              const std::string& pattern,
              std::vector<PXR_NS::SdfPath>* paths,
-             std::string* errorMessage)
+             std::string* errorMessage,
+             std::vector<std::string>* warnings)
 {
     paths->clear();
     if (!stage) {
         return true;
     }
     std::vector<PXR_NS::SdfPath> matches;
-    if (!SceneOps::selectPrimsWithPredicate(stage, pattern, &matches, errorMessage, listPredicate())) {
+    if (!SceneOps::selectPrimsWithPredicate(stage, pattern, &matches, errorMessage, listPredicate(), warnings)) {
         return false;
     }
     for (const PXR_NS::SdfPath& path : matches) {
@@ -126,6 +129,51 @@ selectLights(const PXR_NS::UsdStageRefPtr& stage,
     }
 
     return true;
+}
+
+bool
+selectGroupMembers(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::string& includes,
+                   const std::string& excludes,
+                   std::vector<PXR_NS::SdfPath>* members,
+                   std::string* errorMessage,
+                   std::vector<std::string>* warnings)
+{
+    members->clear();
+    std::vector<PXR_NS::SdfPath> included;
+    std::vector<PXR_NS::SdfPath> excluded;
+    if (!selectLights(stage, includes, &included, errorMessage, warnings) || !selectLights(stage, excludes, &excluded, errorMessage, warnings)) {
+        return false;
+    }
+    const std::set<PXR_NS::SdfPath> left(excluded.begin(), excluded.end());
+    for (const PXR_NS::SdfPath& path : included) {
+        if (!left.count(path)) {
+            members->push_back(path);
+        }
+    }
+
+    return true;
+}
+
+bool
+isOnStage(const PXR_NS::UsdStageRefPtr& stage,
+          const PXR_NS::SdfPath& path)
+{
+    if (!stage) {
+        return false;
+    }
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+    if (prim) {
+        return isLight(prim);
+    }
+    for (PXR_NS::SdfPath parent = path.GetParentPath(); !parent.IsEmpty() && (parent != PXR_NS::SdfPath::AbsoluteRootPath()); parent = parent.GetParentPath()) {
+        const PXR_NS::UsdPrim above = stage->GetPrimAtPath(parent);
+        if (above) {
+            return above.HasAuthoredPayloads() && !above.IsLoaded();
+        }
+    }
+
+    return false;
 }
 
 bool

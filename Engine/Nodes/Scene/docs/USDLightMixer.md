@@ -37,6 +37,8 @@ edited are written; the others are left as the input has them.
   a light that is neither muted nor hidden by solo, so the input's visibility passes
   through. A light that is both soloed and muted stays hidden. Solo hides the lights of
   the stage that renders, so a light that only appears at render time is hidden too.
+  Only a soloed light the input still has counts: a solo left on a missing light, or on
+  a light inside a native instance, hides nothing.
 - Intensity authors `inputs:intensity`, Exposure `inputs:exposure` and Color
   `inputs:color`, which is in the project working space and written unchanged. Color
   opens the colour picker.
@@ -46,7 +48,8 @@ edited are written; the others are left as the input has them.
   (`inputs:normalize`) are hidden until Show Diffuse, Show Specular or Show Normalize
   is turned on.
 
-The Mute cell does not show the input's own visibility: it is off until edited.
+The Mute cell of a light the input already makes invisible is on and cannot be
+turned off: unmuting writes nothing, so it could not show the light.
 
 ## Override knobs
 
@@ -70,7 +73,10 @@ Solo; select the member rows for those. Right-click a group row and choose Delet
 to remove the group; its lights stay in the table.
 
 Each group authors `collection:<name>` on `/collections`, with the lights Includes
-selects and Excludes does not, and expansion rule `explicitOnly`. `/collections` is
+selects and Excludes does not, and expansion rule `explicitOnly`. Groups find their
+lights the way the table lists them, inactive lights and lights inside native
+instances included, so a light shown under a group is a member of its collection.
+The masters skip a member inside a native instance, which cannot be edited, and warn. `/collections` is
 defined as a Scope when the input does not have it. The name must be a USD identifier
 and unique among the groups, or the node fails. A group that matches no light authors
 an empty collection and sets a warning.
@@ -90,6 +96,10 @@ An override whose light the input no longer has keeps its row, greyed out and ma
 Missing, and authors nothing. The node shows a warning naming how many are missing,
 and the first few. Right-click the row and choose Remove Override to delete it. A
 renamed light is a new light: its overrides stay on the missing row.
+
+An override on a light the input has but the Light Pattern does not match is not
+missing: it keeps authoring, and its light has no row until the pattern matches it
+again.
 
 A light inside a native instance (an instance proxy) cannot be edited. Its row is
 read-only, and the tooltip says so. An override that targets one authors nothing and

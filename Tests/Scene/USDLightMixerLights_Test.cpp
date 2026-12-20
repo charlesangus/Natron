@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -162,4 +163,30 @@ TEST(USDLightMixerLights, AnUnparsablePatternFails)
 
     EXPECT_FALSE(USDLightMixerLights::collectLights(stage, "/lights/(key", UsdTimeCode(1.), &rows, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST(USDLightMixerLights, GroupMembersFollowTheListingsTraversal)
+{
+    const UsdStageRefPtr stage = buildStage();
+    std::vector<SdfPath> members;
+    std::string error;
+
+    ASSERT_TRUE(USDLightMixerLights::selectGroupMembers(stage, "//*", "/lights/key /lights/fill", &members, &error)) << error;
+    std::vector<SdfPath> expected;
+    expected.push_back(SdfPath("/lights/sun"));
+    expected.push_back(SdfPath("/lights/panel"));
+    expected.push_back(SdfPath("/props/lamp/bulb"));
+    std::sort(members.begin(), members.end());
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(expected, members);
+}
+
+TEST(USDLightMixerLights, AnOverrideIsOnStageOnlyWhereALightIs)
+{
+    const UsdStageRefPtr stage = buildStage();
+
+    EXPECT_TRUE(USDLightMixerLights::isOnStage(stage, SdfPath("/lights/sun")));
+    EXPECT_TRUE(USDLightMixerLights::isOnStage(stage, SdfPath("/props/lamp/bulb")));
+    EXPECT_FALSE(USDLightMixerLights::isOnStage(stage, SdfPath("/props/table")));
+    EXPECT_FALSE(USDLightMixerLights::isOnStage(stage, SdfPath("/lights/gone")));
 }

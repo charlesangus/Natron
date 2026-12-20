@@ -66,7 +66,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: M
   - deps: none
 
-- [ ] M222.P1.T2 — Add the Execution knob and its Group-inherited effective value
+- [x] M222.P1.T2 — Add the Execution knob and its Group-inherited effective value
   - files: `Engine/Node.cpp` (`createNodePage`, after Force Caching ~4368-4380; `onEffectKnobValueChanged`; `getCurrentOpenGLRenderSupport`, the CPU step from T1), `Engine/Node.h`, `Engine/NodePrivate.h`, `Tests/ExecutionKnob_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach:
     - **Knob:** `KnobChoice`, label "Execution", name `execution`, option IDs `auto`/`cpu`/`gpu` labelled Auto/CPU/GPU, default Auto. Not animated, hash-exempt, `setEvaluateOnChange(false)`, persistent.
@@ -255,3 +255,4 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 - 2026-12-19 — Defaults (user, all as recommended): forced GPU bypasses the pixel floor; changing Execution does not invalidate the cache; a forced-GPU node that can't run on the GPU falls back to the CPU with a visible reason (logged in farm/background renders), never fails the render; Group nodes get the Execution knob and Auto children inherit the Group's value; the OFX-era node `enableGPURendering` and project `gpuRendering` knobs are deleted so there is one control.
 - 2026-12-19 — Elaborated by an Opus consultant against origin/main 182bf19d6d. Execution=CPU also turns OFX OpenGL rendering off for that node (PM call): it is the per-node off switch the deleted `enableGPURendering` provided, and "CPU" should mean CPU for every render path. A forced-GPU candidate whose region join would form a cycle starts its own one-task region and still runs on the GPU, so the only cycle fallback is a whole-graph cycle. Identity tasks never get a fallback badge, to keep Dots inside forced Groups quiet.
 - 2026-12-19 — P1.T1 410b8068c4 (m222-user-control-of-gpu-placement): knobs deleted; OFX GL tests use GPUContextPool::setRenderingEnabledForTests. Build/test verify batched into the phase gate.
+- 2026-12-19 — P1.T2 1860b35524: Execution knob (hash-exempt, not animated), getEffectiveExecution walks enclosing Groups, Execution=CPU also disables OFX GL. Phase 1 gate m222-g1 (run 50558408519).

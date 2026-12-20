@@ -41,7 +41,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 
 ## Phase 222.1: One control: delete the OFX-era knobs, add Execution
 
-- [ ] M222.P1.T1 — Delete the node `enableGPURendering` and project `gpuRendering` knobs and everything that reads only them
+- [x] M222.P1.T1 — Delete the node `enableGPURendering` and project `gpuRendering` knobs and everything that reads only them
   - files:
     - `Engine/Node.cpp`: knob block ~4467-4478, `getCurrentOpenGLRenderSupport` 527-554, the `openglRenderingEnabledKnob` branch 9561-9562, `onOpenGLEnabledKnobChangedOnProject` 9615-9626
     - `Engine/Node.h:1205`, `Engine/NodePrivate.h:523`, `Engine/NodeMain.cpp:182`
@@ -254,3 +254,4 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 - 2026-12-19 — Control model (user): **Execution knob only** — per-node Execution (`execution`) Auto/CPU/GPU. No GPU Region cut knob, no Begin/End nodes.
 - 2026-12-19 — Defaults (user, all as recommended): forced GPU bypasses the pixel floor; changing Execution does not invalidate the cache; a forced-GPU node that can't run on the GPU falls back to the CPU with a visible reason (logged in farm/background renders), never fails the render; Group nodes get the Execution knob and Auto children inherit the Group's value; the OFX-era node `enableGPURendering` and project `gpuRendering` knobs are deleted so there is one control.
 - 2026-12-19 — Elaborated by an Opus consultant against origin/main 182bf19d6d. Execution=CPU also turns OFX OpenGL rendering off for that node (PM call): it is the per-node off switch the deleted `enableGPURendering` provided, and "CPU" should mean CPU for every render path. A forced-GPU candidate whose region join would form a cycle starts its own one-task region and still runs on the GPU, so the only cycle fallback is a whole-graph cycle. Identity tasks never get a fallback badge, to keep Dots inside forced Groups quiet.
+- 2026-12-19 — P1.T1 410b8068c4 (m222-user-control-of-gpu-placement): knobs deleted; OFX GL tests use GPUContextPool::setRenderingEnabledForTests. Build/test verify batched into the phase gate.

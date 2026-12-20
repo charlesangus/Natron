@@ -2684,6 +2684,100 @@ TEST_F(ParticleSolverGpuGraphTest, AGraphReadingInputOneMatchesTheCpu)
 #endif
 }
 
+/*
+ * Read Attribute heat, which the particles lack, -> Write Attribute warmth. Before any cook of the
+ * graph its GPU compile is of code reading heat, while the particles call for the default: the first
+ * frame must run on the CPU rather than compile while recording, and the next ones on the GPU.
+ */
+TEST_F(ParticleSolverGpuGraphTest, AGraphReadingAMissingAttributeWaitsForItsCompile)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    const NodePtr graph = kernelGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr read = createInner(graph, PLUGINID_KERNEL_READATTRIBUTE);
+    const NodePtr write = createInner(graph, PLUGINID_KERNEL_WRITEATTRIBUTE);
+    ASSERT_TRUE(read != NULL);
+    ASSERT_TRUE(write != NULL);
+    const KnobStringPtr readName = std::dynamic_pointer_cast<KnobString>(networkOf(read)->getAttributeKnob(kKernelContextNodeParamName));
+    const KnobStringPtr writeName = std::dynamic_pointer_cast<KnobString>(networkOf(write)->getAttributeKnob(kKernelContextNodeParamName));
+    const KnobDoublePtr fallback = std::dynamic_pointer_cast<KnobDouble>(networkOf(read)->getAttributeKnob(kKernelReadAttributeParamDefaultValue));
+    ASSERT_TRUE(readName != NULL);
+    ASSERT_TRUE(writeName != NULL);
+    ASSERT_TRUE(fallback != NULL);
+    readName->setValue(std::string("heat"));
+    writeName->setValue(std::string("warmth"));
+    chooseAttribute(read, kKernelContextNodeParamType, "float");
+    chooseAttribute(write, kKernelContextNodeParamType, "float");
+    fallback->setValue(2.5);
+    ASSERT_TRUE(connectPortTo(write, kKernelWriteAttributeValuePort, read, kKernelValueOutput));
+
+    NodePtr sim = sourceAndGravity(graph);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    const int first = 2;
+    const int last = 8;
+
+    std::vector<GeoDetail> gpuFrames;
+    std::uint64_t gpuSolved = 0;
+    {
+        ForcedGpuContext gpu;
+        if (!gpu.installed()) {
+            reportNoGpu(gpu.reason());
+
+            return;
+        }
+        ForcedGpuPlacement placement;
+        for (int frame = first; frame <= last; ++frame) {
+            const std::string what = "frame " + std::to_string(frame);
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << what << ": " << error;
+            ASSERT_TRUE(result != NULL) << what;
+            gpuFrames.push_back(defragmented(*result));
+            if (frame == first) {
+                EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+                QString message;
+                int type = -1;
+                sim->getPersistentMessage(&message, &type, false);
+                EXPECT_EQ((int)eMessageTypeInfo, type);
+                EXPECT_TRUE(message.contains(QString::fromUtf8(graph->getFullyQualifiedName().c_str()))) << message.toStdString();
+                EXPECT_TRUE(message.contains(QString::fromUtf8("not compiled for the GPU yet"))) << message.toStdString();
+            }
+        }
+        gpuSolved = end->getGpuSolvedFrameCount();
+        EXPECT_EQ((std::uint64_t)(last - first), gpuSolved);
+    }
+
+    const GeoDetail& lastFrame = gpuFrames.back();
+    const GeoAttribute* warmth = lastFrame.findAttribute(eGeoAttribClassPoint, "warmth");
+    ASSERT_TRUE(warmth != nullptr);
+    ASSERT_GT(lastFrame.pointCount(), (GeoIndex)0);
+    for (std::size_t i = 0; i < (std::size_t)lastFrame.pointCount(); ++i) {
+        EXPECT_EQ(2.5f, warmth->get<float>(i)) << i;
+    }
+
+    end->resetSimulation();
+    for (int frame = first; frame <= last; ++frame) {
+        const std::string what = "frame " + std::to_string(frame);
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << what << ": " << error;
+        ASSERT_TRUE(result != NULL) << what;
+        const GeoDetail cpu = defragmented(*result);
+        const GeoDetail& got = gpuFrames[(std::size_t)(frame - first)];
+        EXPECT_TRUE(pointAttributeNames(cpu) == pointAttributeNames(got)) << what;
+        expectSameParticles(cpu, got, what);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+    }
+    EXPECT_EQ(gpuSolved, end->getGpuSolvedFrameCount());
+#endif
+}
+
 TEST_F(ParticleSolverGpuGraphTest, AGraphWithALoopRunsTheBlockOnTheCpu)
 {
 #ifndef NATRON_HAVE_GPU

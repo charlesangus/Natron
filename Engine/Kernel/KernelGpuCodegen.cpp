@@ -643,7 +643,6 @@ private:
     const KernelGpuTarget& _target;
     KernelGpuPlan& _plan;
     bool _noise = false;
-    // Set once a call needs kernelnoise_glsl.
     bool _kernelNoise = false;
     bool _rand = false;
     bool _invert3 = false;

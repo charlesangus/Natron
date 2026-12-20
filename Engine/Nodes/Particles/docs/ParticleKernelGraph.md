@@ -18,7 +18,8 @@ keeps its value.
 - **Particles** (Input 0) are the particles the program reads and changes, usually the output of
   the ParticleSolverBegin above or of the nodes before this one.
 - **Second** (Input 1) is optional geometry the program can read but not change, through the
-  Input 1 node and Read Attribute: targets to steer to or a surface to sample.
+  Input 1 node, or a Read From Input node with its Input control on Input 1: targets to steer to
+  or a surface to sample. Read Attribute reads the particle itself, from Input 0.
 
 ## Controls
 

@@ -221,6 +221,18 @@ ParticleKernelGpuForm::resident(const std::shared_ptr<const KernelProgram>& prog
     return _resident;
 }
 
+std::shared_ptr<const ParticleKernelGpuForm::Resident>
+ParticleKernelGpuForm::compiledResident(const std::shared_ptr<const KernelProgram>& program) const
+{
+    std::lock_guard<std::mutex> lock(_residentLock);
+    if (!_resident || (_resident->program != program) || !_resident->compiled.valid()
+        || (_resident->compiled.wait_for(std::chrono::seconds(0)) != std::future_status::ready) || !_resident->compiled.get().compiles) {
+        return std::shared_ptr<const Resident>();
+    }
+
+    return _resident;
+}
+
 void
 ParticleKernelGpuForm::gpuResidentAttributes(double time,
                                              ViewSpec view,
@@ -374,6 +386,15 @@ ParticleKernelGpuForm::recordGpuForm(ParticleGpuState& state,
 
         return eParticleGpuFailed;
     }
+    // Recording the plan of any other program would compile it here, holding up the solve.
+    const std::shared_ptr<const Resident> plan = compiledResident(setup.program);
+    if (!plan) {
+        if (error) {
+            *error = "the code generated for the particles' attributes is not compiled for the GPU yet";
+        }
+
+        return eParticleGpuDeclined;
+    }
     GeoDetailConstPtr second;
     const EffectInstancePtr input = _owner->getInput(1);
     if (input && input->producesGeometryData()) {
@@ -392,14 +413,6 @@ ParticleKernelGpuForm::recordGpuForm(ParticleGpuState& state,
 
             return eParticleGpuFailed;
         }
-    }
-    const std::shared_ptr<const Resident> plan = resident(setup.program);
-    if (!plan->problem.empty()) {
-        if (error) {
-            *error = plan->problem;
-        }
-
-        return eParticleGpuFailed;
     }
 
     return geoKernelRecordResident(*setup.program, plan->plan, state, context, second.get(), setup.options, error);

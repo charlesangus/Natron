@@ -101,6 +101,12 @@ private:
      **/
     std::shared_ptr<Resident> resident(const std::shared_ptr<const KernelProgram>& program) const;
 
+    /**
+     * @brief The plan of @p program when gpuFormReady() made it and its GPU compile succeeded,
+     * otherwise null. Makes no plan.
+     **/
+    std::shared_ptr<const Resident> compiledResident(const std::shared_ptr<const KernelProgram>& program) const;
+
     const EffectInstance* const _owner;
     const Setup _setup;
     const std::string _uncompiled;

@@ -1732,6 +1732,18 @@ Settings::initializeKnobsNodeGraph()
                                     "node; the nub also adds a connection to a node that already feeds others."));
     _nodegraphTab->addKnob(_outputStyle);
 
+    _pipeShape = AppManager::createKnob<KnobChoice>(this, tr("Pipe Shape"));
+    _pipeShape->setName("pipeShape");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("straight", "Straight", tr("A straight line between the two connectors.").toStdString()));
+        entries.push_back(ChoiceOption("bezier", "Bezier", tr("A curve that leaves and enters each connector along its direction.").toStdString()));
+        _pipeShape->populateChoices(entries);
+    }
+    _pipeShape->setHintToolTip(tr("How a pipe is drawn when either of its nodes is drawn in the Ports or Vertical style. Pipes "
+                                  "between two Classic nodes are always straight."));
+    _nodegraphTab->addKnob(_pipeShape);
+
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>(this, tr("Merge Connect To A"));
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
     _useInputAForMergeAutoConnect->setHintToolTip( tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
@@ -2209,6 +2221,7 @@ Settings::setDefaultValues()
     _disconnectedArrowLength->setDefaultValue(35);
     _outputStubLength->setDefaultValue(20);
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
+    _pipeShape->setDefaultValue((int)ePipeShapeBezier);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -4195,6 +4208,12 @@ Settings::OutputStyleEnum
 Settings::getOutputStyle() const
 {
     return (OutputStyleEnum)_outputStyle->getValue();
+}
+
+Settings::PipeShapeEnum
+Settings::getPipeShape() const
+{
+    return (PipeShapeEnum)_pipeShape->getValue();
 }
 
 std::string

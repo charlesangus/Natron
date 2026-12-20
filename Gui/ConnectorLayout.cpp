@@ -57,7 +57,13 @@ ConnectorLayout::hitEdge(const Edge* edge,
                          double danglingGrabRadius,
                          double* dist2) const
 {
-    return hitEdgeLine(edge, scenePos, grabRadius, danglingGrabRadius, dist2);
+    if (!edge->isPipe()) {
+        return hitEdgeLine(edge, scenePos, grabRadius, danglingGrabRadius, dist2);
+    }
+    // A pipe is reached along the path it is drawn as, which joins two connected nodes.
+    *dist2 = Edge::dist2ToPath(edge->mapToScene(edge->getPipePath()), scenePos);
+
+    return edge->isScenePointOnArrowhead(scenePos) || !(*dist2 > grabRadius * grabRadius);
 }
 
 bool

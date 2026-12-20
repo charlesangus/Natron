@@ -84,13 +84,19 @@ public:
     static double dist2ToPath(const QPainterPath& path, const QPointF& point);
 
     /**
-     * @brief Whether the edge is drawn as a curve between two ports, which happens when both of its
-     * nodes lay their connectors out as port lists.
+     * @brief Whether the edge is drawn as a path between the connectors of its two nodes, which
+     * happens when either of them is not a classic node. The Pipe Shape preference makes the path a
+     * curve or a straight line.
      **/
     bool isPipe() const;
 
-    // The curve of a pipe in item coordinates, empty when the edge is not one.
+    // The path of a pipe in item coordinates, from the source to the destination; empty when the
+    // edge is not one.
     QPainterPath getPipePath() const;
+
+    // The bend point in item coordinates, where a Ctrl+click inserts a Dot; meaningful only while
+    // the edge is connected at both ends.
+    QPointF getBendPoint() const;
 
     /**
      * @brief The distance in viewport pixels from which an edge can be grabbed, grown with the
@@ -228,8 +234,12 @@ public:
     QPen getDrawnPen() const;
 
 private:
-    // Lays the edge out as a pipe when both of its nodes are port lists; false otherwise.
+    // Lays the edge out as a pipe when either of its nodes is not a classic node; false otherwise.
     bool buildPipe(const NodeGuiPtr& source, const NodeGuiPtr& dest);
+
+    // Lays out again the curves on the far side of a Dot this edge ends at, whose direction through
+    // the Dot depends on this edge.
+    void relayDotNeighbourPipes();
 
     void dropPipe();
 

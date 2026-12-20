@@ -157,6 +157,17 @@ public:
     // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
     // node's port attribute ends; empty when no such pipe is drawn.
     Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
+
+    // Test hook for GUI scripts: the named node's input edge inputNb (-1 for its output edge) as laid
+    // out, in scene coordinates: [isPipe, visible, bendX, bendY], then type, x and y for each element
+    // of its path from the source end (QPainterPath::ElementType values). An edge that is not a pipe
+    // is a move to its source end and a line to its node end. Empty when there is no such edge.
+    Q_INVOKABLE QVariantList edgeGeometry(const QString& scriptName, int inputNb) const;
+
+    // Test hook for GUI scripts: [x, y, tx, ty], the scene anchor and unit direction of the named
+    // node's input inputNb (-1 for its main output) from its connector layout. Empty when there is no
+    // such node.
+    Q_INVOKABLE QVariantList connectorAnchor(const QString& scriptName, int inputNb) const;
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);

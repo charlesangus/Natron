@@ -127,6 +127,11 @@ public:
         eOutputStyleNub
     };
 
+    enum PipeShapeEnum {
+        ePipeShapeStraight = 0,
+        ePipeShapeBezier
+    };
+
     // When the 3D viewer draws boxes in place of the scene.
     enum SceneStandInModeEnum {
         eSceneStandInModeOff = 0,
@@ -299,6 +304,8 @@ public:
     int getOutputStubLength() const;
 
     OutputStyleEnum getOutputStyle() const;
+
+    PipeShapeEnum getPipeShape() const;
 
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
@@ -848,6 +855,7 @@ private:
     KnobIntPtr _disconnectedArrowLength;
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
+    KnobChoicePtr _pipeShape;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;

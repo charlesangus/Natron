@@ -2965,3 +2965,6 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M590
 - Flake (natron-executor-1): gate run 50448330547 on milestone/m590-non-modal-notifications (b064c67003), fast, shard 1: `WarpChainAbortLatencyTest` failed once, passed on retry. Unrelated to M590 - Non-Modal Notifications.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2
+
+- **2026-12-19 · info · refs: M477** — Gate run 50441692965 (M477 - Lens Cross-Section Panel, a1a3b9db93): the ctest leg hit the 45-minute step cap for the third run in a row at 1348/1352, all passing. Never reached: NativeDenoiseProfiledReferenceTest (174 s on the last full run), NativeLoopFoldGpuTest, NativeVectorGeneratorGpuTest, StagedImageEffectTiming. The full suite took 40.6 min on 2026-12-18, so the fast ctest leg needs a higher cap or a split; it is no longer a one-off.
+  - applied 2026-12-20 by cat-plan drain: added to M962 - Fast Ctest Leg Within Its Step Cap

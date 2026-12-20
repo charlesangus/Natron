@@ -23,13 +23,13 @@ USDProject3D's projections follow the projector's lens (design: `PLAN/DESIGN/202
 
 ## Phase 500.1: Lens and bake
 
-- [ ] M500.P1.T1 — Lens menu and resolution
+- [x] M500.P1.T1 — Lens menu and resolution
   - files: `Engine/Nodes/Scene/USDProject3D.{h,cpp}`, `Engine/Nodes/Scene/SceneProjectionCameras.{h,cpp}`, `Tests/Scene/USDProject3D_Test.cpp`
   - approach: add the lens menu, and record the choice next to `natron:projectionCamera` (as a `natron:projectionLens` token) so the rendering-stage path resolves the lens through `SceneLens` on that stage at the hold or current time.
   - verify: gtest: the hold frame picks the held lens sample; rendering-stage resolution finds a lens that only exists downstream.
   - size: M
 
-- [ ] M500.P1.T2 — Internal undistort-map bake as a live image
+- [x] M500.P1.T2 — Internal undistort-map bake as a live image
   - files: `Engine/Nodes/Scene/USDProject3D.cpp`, new `Engine/Nodes/Scene/SceneLensMapBake.{h,cpp}`, `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (if a non-graph producer needs an entry point), `Tests/Scene/USDProject3D_Test.cpp`
   - approach: bake an STMap-convention undistort map (RG = normalised distorted plate position, A = valid) at the plate size, with a data window grown to `undistortedBounds`. Serve it under a stable `natron://` URI keyed by the lens-sample hash, and author it on the projection shader's `lensMap` input. Run the bake off the main thread and make it cancellable.
   - verify: gtest: baked texels equal the model's forward map within 1e-5; an unchanged lens reuses the cached entry.
@@ -72,3 +72,4 @@ USDProject3D's projections follow the projector's lens (design: `PLAN/DESIGN/202
 **Verification gate:** full build and ctest green, PR CI green, a remote GUI gate including `Tests/gui/scene_projection_delegates.py` and `Tests/gui/m234_projection.py`. Storm, Cycles and MoonRay projections through a barrel lens shared one file each.
 - 2026-12-20 — Branched from M499 - Scene Lens In Projection Nodes's head (bfccb937d1) to pick up its shared SceneLensSource helpers. F34 is merged in once PR #735 lands. LiveTextureStore is edited only if the bake has no other entry point, since M879 - Texture Painting UAT Round 2 (natron-executor-3) is working in that file.
 - 2026-12-20 — The lens map is a new kind of `LiveTextureSource`. `LiveTextureStore::prepare()` bakes it (off the main thread, cancellable, deduplicated by URI) on the consumer's thread (viewport sync worker, USDRender, USDWrite export), as plates are. No bake inside `renderScene`, no explicit erase; lifetime follows the store's pinning and LRU. On the downstream-camera path, the stage returns lens-map sources beside its unresolved projections, and consumers prepare them before Hydra reads the stage. This replaces phase 1's in-evaluation bake, which could not bake animated downstream lenses, could not be aborted inside stage composition, and raced concurrent renders when it erased entries. (Opus consultant, from the code's threading and live-texture model.) It adds a source kind to LiveTextureStore, which M879 - Texture Painting UAT Round 2 also edits; the change is additive.
+- 2026-12-20 — Phase 1 landed in 3b7d0885cc and 201d63b552 (unbuilt). P3.T1 is mostly done in 201d63b552: export writes `lensMap_<hash>.exr` and rewrites the paths. Still open: UV-baked projections ignore the lens, and there is no USDWrite test. The viewport prepares downstream lens maps after `syncScene`, so Storm may draw once before the map exists.

@@ -136,6 +136,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M308 gate 5 50366898993 (3e8828033e): both (O L6).
   - M678 repeat 50379153183: the same 0.0807 (M678 Decisions, 2026-12-18).
   - M500 PR CI 50594338145, debug: deep and flat repeat tolerance 0.0251 against 0.0231 (:3526-3527), both (D L377).
+  - M324 gate 4 50542593249 (6ccc0aa10e): 5.3 s, retry (D L28).
 - `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`:
   - M777 PR CI 49538740955 (PR #664, fda19b05fd): both, rmse 0.00142882 against 6e-4 (:3750) (O L430-434).
   - M363 gate 15 50038311954: failed on the retry of HeldOut… below (O L46).

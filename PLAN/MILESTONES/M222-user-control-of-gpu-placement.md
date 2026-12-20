@@ -119,7 +119,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: L
   - deps: none
 
-- [ ] M222.P2.T2 — Feed Execution into render placement and record forced-GPU fallbacks on the node, with a log line
+- [x] M222.P2.T2 — Feed Execution into render placement and record forced-GPU fallbacks on the node, with a log line
   - files: `Engine/GpuPlacement.cpp` (`makeRenderPlacementInputs` ~1103, `placeRenderGraph` ~1157, `placeExtensionGraph` ~1177), `Engine/Node.h`, `Engine/Node.cpp`, `Tests/ExecutionKnob_Test.cpp`
   - approach:
     - **Input:** `inputs.userPlacement` maps `task.key.node->getEffectiveExecution()`, with Auto when there is no node.
@@ -140,7 +140,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: M
   - deps: M222.P1.T2, M222.P2.T1
 
-- [ ] M222.P2.T3 — Record runtime VRAM and device-loss fallbacks of forced-GPU members
+- [x] M222.P2.T3 — Record runtime VRAM and device-loss fallbacks of forced-GPU members
   - files: `Engine/RenderScheduler.cpp` (~2570-2608), `Tests/GpuRegionFallback_Test.cpp`
   - approach:
     - Where a `RegionFallback` is pushed, set the runtime slot of each non-identity forced-GPU member to `report.cpuFallback`, or "device lost".
@@ -157,7 +157,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 
 ## Phase 222.3: The node graph shows where nodes run
 
-- [ ] M222.P3.T1 — Carry per-node device tallies in the GPU placement snapshot
+- [x] M222.P3.T1 — Carry per-node device tallies in the GPU placement snapshot
   - files: `Engine/ViewerInstance.h` (`GpuPlacementSnapshot` 126-180), `Engine/ViewerInstance.cpp` (`build` ~2630-2800, `sameGpuPlacement` ~2885, `withEarlierRuns` ~2919, `composeGpuPlacement` ~2972), `Tests/Native/ViewerRootOnDevice_Test.cpp`
   - approach:
     - Add `struct NodeDevice {NodeWPtr node; bool cpu; bool gpu;}` and `std::vector<NodeDevice> devices`, filled from the existing `NodeTally` in `build()`. It follows the shadow plan, as regions do.
@@ -173,7 +173,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: M
   - deps: M222.P2.T1
 
-- [ ] M222.P3.T2 — Draw per-node device badges and the forced marker in the GPU overlay
+- [x] M222.P3.T2 — Draw per-node device badges and the forced marker in the GPU overlay
   - files: `Gui/GpuOverlay.h`, `Gui/GpuOverlay.cpp` (`remap` ~655, `drawRegion`, `publishCounts` ~970), `Tests/GpuOverlayMapping_Test.cpp`
   - approach:
     - **Mapping:** map `snapshot->devices` through `mapNodeToCollection`. A Group node merges its children.
@@ -189,7 +189,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: M
   - deps: M222.P3.T1, M222.P1.T2
 
-- [ ] M222.P3.T3 — Show the red "forced GPU, ran CPU" badge on nodes, whether the overlay is on or off
+- [x] M222.P3.T3 — Show the red "forced GPU, ran CPU" badge on nodes, whether the overlay is on or off
   - files: `Gui/NodeGui.h`, `Gui/NodeGui.cpp`, `Tests/NodeGuiForcedBadge_Test.cpp` (new, GuiTests), `Tests/CMakeLists.txt` (`GuiTests_SOURCES`)
   - approach:
     - A `QGraphicsTextItem` child with objectName `forcedGpuFallbackBadge`, red, below the node box and above pipes.
@@ -201,7 +201,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: M
   - deps: M222.P2.T2
 
-- [ ] M222.P3.T4 — GUI script for the Execution knob, the badges and the overlay
+- [x] M222.P3.T4 — GUI script for the Execution knob, the badges and the overlay
   - files: `Tests/gui/m222_execution_knob.py` (new)
   - approach:
     - **Model and setup:** modelled on `Tests/gui/m116_gpu_overlay.py` (overlay item properties, `hold()` for wrappers) and `m302_device_dots.py` (`gpu_expected()` from `natron.log`). 1920x1080.
@@ -225,7 +225,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 
 ## Phase 222.4: Record the decision
 
-- [ ] M222.P4.T1 — Write the decision record for user control of GPU placement
+- [x] M222.P4.T1 — Write the decision record for user control of GPU placement
   - files: `docs/decisions/2026-12-19-user-control-of-gpu-placement.md` (new)
   - approach: summarise this milestone's Decisions and `.local/tmp/m222-control-models.md`. Cover:
     - Execution knob only;
@@ -257,3 +257,4 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 - 2026-12-19 — P1.T1 410b8068c4 (m222-user-control-of-gpu-placement): knobs deleted; OFX GL tests use GPUContextPool::setRenderingEnabledForTests. Build/test verify batched into the phase gate.
 - 2026-12-19 — P1.T2 1860b35524: Execution knob (hash-exempt, not animated), getEffectiveExecution walks enclosing Groups, Execution=CPU also disables OFX GL. Phase 1 gate m222-g1 (run 50558408519).
 - 2026-12-19 — P2.T1 7b02c14412: forced GPU wraps the region gain (accepted on first judgement, never shrunk); a forced-GPU candidate blocked by a cycle starts its own one-task region and stays on the GPU. Gate m222-g2 (run 50558803418) replaces the cancelled g1.
+- 2026-12-19 — P2.T2 21be39827c, P2.T3 8c705b2393, P3.T1 4ea9365b62, P3.T2 387b33cfc2, P3.T3 5781ef439f, P3.T4+P4.T1 68fb4abbeb; g2 failed on a missing GPUContextPool include (611da411e7). Implemented without a local compiler (no Docker); gate m222-g3 (run 50559872892) is the first build of P2.T2 onward. The GUI script forces cache misses by nudging Grade multiply (1.0 ↔ 1.0000001), since Execution changes don't invalidate the cache.

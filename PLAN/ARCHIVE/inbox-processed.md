@@ -3010,3 +3010,9 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-19 · info · refs: M497** — Gate run 50485806696 (M497 - Lens Schema And Camera Authoring, 38c6bbf46a): `KnobLabelsTest.LabelsMatchScriptNames` failed on USDCamera's new lens knobs. The shared lens-model knobs carry LensDistortion's exempted labels, and the group label didn't match `lensDistortionGroup`. Fixed on the branch in 5986095da8. Run 50482103946 before it failed to compile `SceneLens_Test.cpp:737` (old gtest, no AssertionResult from a UsdGeomCamera); fixed in 38c6bbf46a.
   - applied 2026-12-20 by cat-plan drain: the PM's own branch-only failure, archived
+
+- type: change-request
+  refs: M888
+  date: 2026-12-19
+  body: Flakes in PR CI (debug ctest) for M888 - Volume Blur And Sharpen, run 50473051921 attempt 1, unrelated to the change: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (USDRenderMoonRay_Test.cpp:644, abort took 1.34 s vs < 1 s under debug) and USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore (:3517-3518, noise 0.0251 vs bound 0.0231/0.0232). Re-ran failed jobs.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M958 - MoonRay Deep Fog Test Flakes

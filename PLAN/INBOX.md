@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-19 · info · refs: F13** — Gate run 50479254955 (main merged into F13 - ZDefocus Rework on sync/f13-main-20261219, 2af4fb6edc) had two failures. `KnobLabelsTest.LabelsMatchScriptNames` rejected ZDefocus/Defocus `caRedBlue`/`caGreenMagenta` ("CA …" labels) under main's label check; fixed with exemption lines in 88f5d4ebb9. `NatronUtilityGoldenTest` failed once (138.96 s) and passed on the in-job retry, so it is a flake.
-
 ### 2026-12-19T14:00:00Z — info
 - refs: F38
 - from: natron-executor-7

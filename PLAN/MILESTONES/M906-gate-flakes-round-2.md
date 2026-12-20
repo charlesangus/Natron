@@ -370,6 +370,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M324 gate 5 50550285791 (d5c976ce86): after 121 s, retry (D L24).
 - M324 gate 3 50536294381 (6b801bae82): after 122 s, retry (D L32).
 - M590 gate 50468559031 (19dcfa5755), shard 1: `NatronUtilityGoldenTest`, retry (D L191).
+- F13 sync gate 50479254955 (2af4fb6edc): `NatronUtilityGoldenTest`, 138.96 s, retry (D L216).
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).

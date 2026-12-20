@@ -3022,3 +3022,6 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed again in PR CI (debug ctest) for M891 - Volume Visualize, run 50469577702 attempt 1: abort took 1.25 s vs < 1 s (USDRenderMoonRay_Test.cpp:644). Second F35-branch PR in a row (M888 run 50473051921 hit 1.34 s), so this looks systematic under debug, not a one-off; the 1 s bound may need a debug allowance or the abort path a look. Re-ran failed jobs.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel
+
+- **2026-12-19 · info · refs: F13** — Gate run 50479254955 (main merged into F13 - ZDefocus Rework on sync/f13-main-20261219, 2af4fb6edc) had two failures. `KnobLabelsTest.LabelsMatchScriptNames` rejected ZDefocus/Defocus `caRedBlue`/`caGreenMagenta` ("CA …" labels) under main's label check; fixed with exemption lines in 88f5d4ebb9. `NatronUtilityGoldenTest` failed once (138.96 s) and passed on the in-job retry, so it is a flake.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the knob-label exemptions were fixed on the F13 branch

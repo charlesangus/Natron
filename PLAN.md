@@ -1018,6 +1018,7 @@ future core work has solid ground to build on.
 | M964 | Scene Graph Honours Hidden Metadata | todo | M564 |  | E27 |  |  | [M964-scene-graph-honours-hidden-metadata.md](PLAN/MILESTONES/M964-scene-graph-honours-hidden-metadata.md) |
 | M965 | Cancellable Scene Stage Borrowing | todo | - |  | E9 | F34 |  | [M965-cancellable-scene-stage-borrowing.md](PLAN/MILESTONES/M965-cancellable-scene-stage-borrowing.md) |
 | M966 | Graph VDB Map Export Follow-ups | todo | M897 |  | E22 |  |  | [M966-graph-vdb-map-export-follow-ups.md](PLAN/MILESTONES/M966-graph-vdb-map-export-follow-ups.md) |
+| M967 | Project Path Change Invalidates Anchored Nodes | todo | M569 |  | E27 |  |  | [M967-project-path-change-invalidates-anchored-nodes.md](PLAN/MILESTONES/M967-project-path-change-invalidates-anchored-nodes.md) |
 
 # Epics
 

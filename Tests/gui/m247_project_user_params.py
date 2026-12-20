@@ -66,7 +66,7 @@ def notification_rows():
     p = notification_popup()
     if p is None:
         return []
-    found = [r for r in p.findChildren(QWidget, "notificationRow") if r.isVisible()]
+    found = [r for r in p.findChildren(QWidget, "notificationCard") if r.isVisible()]
     found.sort(key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
     # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
     # the label texts are read while p is still held.

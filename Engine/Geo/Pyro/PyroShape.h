@@ -31,8 +31,10 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Engine/Geo/Pyro/PyroFields.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroNoise.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Global/GlobalDefines.h"
@@ -191,6 +193,135 @@ gpu::GpuStatus pyroApplyShapeGpu(gpu::GpuRecordContext& ctx,
                                  double time,
                                  const PyroShapeSettings& settings);
 #endif
+
+/*
+ * Each shaping force as a pass of its own: pyroApplyShape() with only that force's settings, the
+ * others at a zero amount, gives the same velocity bit for bit. A pass given a guide field name also
+ * writes the force's mask to that scalar field at every voxel centre of the active tiles, adding the
+ * field at 0 when it is missing: the threshold weight times the control weight for disturbance and
+ * turbulence, and f * c for shredding (f and c as above), 0 where the threshold field has no gradient
+ * to shred along. A force at a zero amount, or shredding without its threshold field, writes 0.
+ * Disturbance and turbulence weigh a face by the same function evaluated at the face, so on a face
+ * whose index position is a voxel centre along the axes the fields vary on, the acceleration is the
+ * guide times the unmasked one. Engine/Gpu/Kernels/pyro_shape.slang has an entry per pass and one
+ * for the guide.
+ *
+ * Throws std::invalid_argument when the guide field names the threshold or control field the pass
+ * reads, since the pass would then overwrite its own input.
+ */
+
+void pyroApplyDisturbance(SparseTileField& field,
+                          double dt,
+                          double time,
+                          const PyroDisturbanceSettings& settings,
+                          const std::string& guideField = std::string());
+
+void pyroApplyTurbulence(SparseTileField& field,
+                         double dt,
+                         double time,
+                         const PyroTurbulenceSettings& settings,
+                         const std::string& guideField = std::string());
+
+void pyroApplyShredding(SparseTileField& field,
+                        double dt,
+                        double time,
+                        const PyroShreddingSettings& settings,
+                        const std::string& guideField = std::string());
+
+#ifdef NATRON_HAVE_GPU
+/**
+ * @brief Records the pass of @p force in @p settings, whose other forces are not read, on
+ * @p device, @p field being the host field it was uploaded from. A guide field, when named, must
+ * already be a scalar field of both. Ends with a compute barrier.
+ **/
+gpu::GpuStatus pyroApplyShapePassGpu(gpu::GpuRecordContext& ctx,
+                                     const SparseTileField& field,
+                                     SparseTileFieldGpu& device,
+                                     PyroShapeForceKind force,
+                                     double dt,
+                                     double time,
+                                     const PyroShapeSettings& settings,
+                                     const std::string& guideField = std::string());
+#endif
+
+/**
+ * @brief The noise time of @p sub, in seconds: (frame - 1 + fraction) * @p secondsPerFrame, so a
+ * frame's substeps and a resumed solve see the same noise.
+ **/
+double pyroShapeNoiseTime(const PyroSubstep& sub,
+                          double secondsPerFrame);
+
+/**
+ * @brief One shaping force as a microsolver step, run at the substep's dt and noise time. The
+ * guide field, when named, is resident and listed by guideFields(). Threshold and control fields
+ * are only read, so the step does not add them: a missing one leaves its weight at 1, and a missing
+ * shredding threshold field makes the step leave the velocity alone, which note() reports.
+ **/
+class PyroShapeStep : public PyroMicrosolverStep {
+public:
+    std::vector<PyroResidentField> residentFields() const override;
+
+    bool writesVelocity() const override;
+
+    bool gpuRuns(std::string* why) const override;
+
+    void applyCpu(SparseTileField& field,
+                  const PyroSubstep& sub) const override;
+
+#ifdef NATRON_HAVE_GPU
+    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
+                             const SparseTileField& field,
+                             SparseTileFieldGpu& device,
+                             const PyroSubstep& sub) const override;
+#endif
+
+    std::vector<std::string> guideFields() const override;
+
+    PyroShapeForceKind force() const { return _force; }
+
+    /** @brief Settings with only force()'s amount non-zero. */
+    const PyroShapeSettings& settings() const { return _settings; }
+
+    /**
+     * @brief What the step does differently on @p field than its settings say: a threshold or
+     * control field it lacks, or a Base Block Size below the voxel size. Empty when nothing is.
+     **/
+    std::string note(const SparseTileField& field) const;
+
+protected:
+    /** @brief Throws std::invalid_argument as the passes do for @p guideField. */
+    PyroShapeStep(PyroShapeForceKind force,
+                  const PyroShapeSettings& settings,
+                  double secondsPerFrame,
+                  std::string guideField);
+
+private:
+    PyroShapeForceKind _force;
+    PyroShapeSettings _settings;
+    double _secondsPerFrame;
+    std::string _guideField;
+};
+
+class PyroDisturbanceStep : public PyroShapeStep {
+public:
+    PyroDisturbanceStep(const PyroDisturbanceSettings& settings,
+                        double secondsPerFrame,
+                        std::string guideField = std::string());
+};
+
+class PyroTurbulenceStep : public PyroShapeStep {
+public:
+    PyroTurbulenceStep(const PyroTurbulenceSettings& settings,
+                       double secondsPerFrame,
+                       std::string guideField = std::string());
+};
+
+class PyroShreddingStep : public PyroShapeStep {
+public:
+    PyroShreddingStep(const PyroShreddingSettings& settings,
+                      double secondsPerFrame,
+                      std::string guideField = std::string());
+};
 
 NATRON_NAMESPACE_EXIT
 

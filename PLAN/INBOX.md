@@ -9,11 +9,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - On a blue screen, ColorDifferenceKeyer gives infinite white (and negative infinite white) a NaN alpha, because the colour difference is inf − inf. Should a NaN difference key nothing?
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
-### 2026-12-19T02:10:00Z — change-request
-- refs: M835
-- from: natron-executor-7
-- Flake: `USDRenderMoonRayDeepTest.FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` failed on both attempts in M471 - Lens Browser Previews' fast gate 50418501895 (a82cb02387, shard 1). M471 touches no MoonRay or deep code. Same MoonRay deep family, for M835 - Gate Flakes And Weak Checks.
-
 ### 2026-12-19T02:50:00Z — change-request
 - refs: none
 - from: natron-executor-7

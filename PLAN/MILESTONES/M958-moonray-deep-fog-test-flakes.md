@@ -149,6 +149,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
 - `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog`:
   - M363 gate 15 50038311954: 3.3 s, then the retry failed Flattens… (O L46).
   - M491 gate 1 50039434306: the same test, retry (O L46).
+  - M471 fast gate 50418501895 (a82cb02387), shard 1: both (D L120).
 - Suite only, case not recorded:
   - M852 gate 49216251270 (f08761c2f9), shard 1 (L242).
   - M547 gate 49229751942: retry (L250).

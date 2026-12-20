@@ -1015,6 +1015,7 @@ future core work has solid ground to build on.
 | M961 | LensFlare Ghosts For Small-Pupil Lenses | todo | - |  | E24 | F31 |  | [M961-lensflare-ghosts-for-small-pupil-lenses.md](PLAN/MILESTONES/M961-lensflare-ghosts-for-small-pupil-lenses.md) |
 | M962 | Fast Ctest Leg Within Its Step Cap | todo | - |  | E2 |  |  | [M962-fast-ctest-leg-within-its-step-cap.md](PLAN/MILESTONES/M962-fast-ctest-leg-within-its-step-cap.md) |
 | M963 | Photo Thumbnail Renderer Surfaces Child Errors | todo | - |  | E29 | F45 |  | [M963-photo-thumbnail-renderer-surfaces-child-errors.md](PLAN/MILESTONES/M963-photo-thumbnail-renderer-surfaces-child-errors.md) |
+| M964 | Scene Graph Honours Hidden Metadata | todo | M564 |  | E27 |  |  | [M964-scene-graph-honours-hidden-metadata.md](PLAN/MILESTONES/M964-scene-graph-honours-hidden-metadata.md) |
 
 # Epics
 

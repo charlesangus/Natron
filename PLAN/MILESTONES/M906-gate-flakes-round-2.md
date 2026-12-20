@@ -334,6 +334,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M776 gate B 49316535667 (f8ca556563), shard 2: retry (L281).
 - M548 g5 on 77cf52baa0, shard 2: retry (L285).
 - M570 gate 4 on 9dd3a575a1: `LoweringParallelRendersMidRenderFinishes`, retry (L618).
+- M308 gate 11 50423679686 (1c359b94cf): `LoweringParallelRendersMidRenderFinishes`, retry (D L56).
 
 **GeoWrangleGpuTest.**
 - M548 release gate 49343956030 (0f1437d142), shard 1: retry (L303).
@@ -375,6 +376,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `PhotoFilterPerf.Query100kUnder200ms`: M861 gates 48320354000 and 48343612350 (554 ms against 200); M862 gate 48458643631 (678.3 ms against 500) (L169, L188). F45 branch only.
 - `USDTexturePaintSyncTest.PenUpLandsIdleBeforeItsPagesSync`: M845 run 49202647171 (4f5e7d955c), 3410 ms against 3000 (:7941) (L222). F11 branch only.
 - `USDTexturePaintTest`: M878 debug gate 49684829971 (78953d27cc), retry (L497). F11 branch only.
+- `USDRenderMoonRayEveryShader1Test`: M308 gate 11 50423679686, timeout, retry (D L56).
 
 ## Decisions
 

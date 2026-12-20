@@ -1,10 +1,6 @@
 ## Pending
 
 
-### change-request — 2026-12-18 — natron-executor-5
-- refs: M201
-Follow-up from M201 - Trimap Removal review finding 9: `RenderSchedulerConcurrentTest.ViewerAndWriterAtDifferentFramesShareOneEntry` (`Tests/RenderSchedulerConcurrent_Test.cpp`) has no latch. `control()` doesn't apply to Constant or Grade, so nothing makes the viewer and writer renders overlap, and the test can pass with them running one after the other. Put a latched test effect upstream of Grade, or assert overlap with an in-flight counter. Also: gate 8 (run 50422540675) had `RenderIsolation` fail once and pass on retry (flake).
-
 ### info — 2026-12-18 — natron-executor-5
 - refs: M308
 Test failures in M308 - Knob Label Cleanup gate 10 (run 50412291549, commit 3416a71189):

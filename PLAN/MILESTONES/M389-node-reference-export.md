@@ -72,6 +72,12 @@ Context:
   - verify: The new test passes in the remote `fast` build with `--tests`, and fails if the hidden-plug-in filter is removed (check by temporarily reverting it locally and running syntax-check plus the test in the build).
   - size: M
 
+- [ ] M389.P1.T4 — Export the kernel language reference page
+  - files: the `exportDocs` code changed in M389.P1.T1, `tools/docs/build.sh`
+  - approach: when M953 - Kernel Language Reference is on main, also write `reference/kernel-language.md`: the guide resource (`:/Docs/Kernel/KernelLanguage.md`) followed by `KernelCatalogue::renderReference` for each context under its own `##` heading, and link it from the wrangle node pages. If M953 is not on main yet, skip this task and note it in the PR.
+  - verify: the export writes the page; `tools/docs/build.sh --binary … --out build/docs/site` passes `--strict` with it in the nav.
+  - size: M
+
 **Verification gate:**
 - The remote `fast` build and full ctest pass, including the new export test.
 - `tools/docs/build.sh --binary …` passes `--strict` with the node reference filled.

@@ -10,11 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-19T14:00:00Z — info
-- refs: F38
-- from: natron-executor-7
-- M568 - USD Render Geometry Settings moved from F38 - Scene Authoring And Lighting to F26 - MaterialX Rendering (user, 2026-12-19), with natron-executor-7 claiming it. F26 needs the MoonRay/Cycles per-object settings before its next UAT. M494 - Delegate Subdivision is already done on main, so nothing else moved. F38's ship no longer includes M568.
-
 - **2026-12-19 · info · refs: F13** — `feature/f13-zdefocus-rework` now has main merged in (88f5d4ebb9; it was 49 commits behind). The merge conflicted in `.git-hooks/pre-commit`, `Engine/EffectInstance.cpp`, `Engine/Gpu/GpuDevice.{h,cpp}` and `Tests/CMakeLists.txt`. Its gate (run 50495121156) was green: ctest 1487/1487, m463 24/24, m477 39/39, m292 137/137. Open F13 lanes (M478 - Cinema And Vintage Lens Prescriptions, M294 - ZDefocus Engine Revisit) should rebase or merge onto it.
 
 ### 2026-12-19T12:00:00Z — info

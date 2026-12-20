@@ -31,7 +31,7 @@ SUBMENUS = [
                      "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
     ("Edit", ["USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
-    ("Render", ["USDRender", "USDRenderSettings"]),
+    ("Render", ["USDRender", "USDRenderGeometrySettings", "USDRenderSettings"]),
     ("IO", ["USDRead", "USDWrite"]),
 ]
 DISPLAY_TITLES = {"IO": "I/O"}

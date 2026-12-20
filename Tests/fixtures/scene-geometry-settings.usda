@@ -1,0 +1,116 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    renderSettingsPrimPath = "/Render/rendersettings"
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Ground" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-20, 0, -20), (-20, 0, 20), (20, 0, 20), (20, 0, -20)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Materials/Ground>
+    }
+
+    # Red, so that where the camera no longer sees it the grey ground behind shows as a colour change.
+    def Sphere "Ball" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 1
+        double3 xformOp:translate = (0, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Materials/Ball>
+    }
+
+    def Scope "Materials"
+    {
+        def Material "Ground"
+        {
+            token outputs:surface.connect = </World/Materials/Ground/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.6, 0.6, 0.6)
+                float inputs:roughness = 1
+                token outputs:surface
+            }
+        }
+
+        def Material "Ball"
+        {
+            token outputs:surface.connect = </World/Materials/Ball/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.8, 0.08, 0.05)
+                float inputs:roughness = 1
+                token outputs:surface
+            }
+        }
+
+        # Bound to the ball only by the caustics checks.
+        def Material "Glass"
+        {
+            token outputs:mtlx:surface.connect = </World/Materials/Glass/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:transmission_weight = 1
+                color3f inputs:transmission_color = (1, 1, 1)
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                token outputs:out
+            }
+        }
+    }
+
+    # Low on the left, so the ball's shadow falls on the ground to its right, where the camera sees
+    # it past the ball, with a glass ball's focus near the ground.
+    def SphereLight "Key"
+    {
+        float inputs:intensity = 300
+        float inputs:radius = 0.5
+        double3 xformOp:translate = (-6, 7, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DomeLight "Sky"
+    {
+        float inputs:intensity = 0.3
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 4, 10)
+        float xformOp:rotateX = -18
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+}
+
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel camera = </World/Cam>
+        uniform int2 resolution = (320, 180)
+    }
+}

@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <pxr/base/gf/vec2i.h>
@@ -793,4 +794,187 @@ TEST_F(SceneLensTest, AuthoringOverAnInputKeepsItsLensesFirstAndLeavesTheCameraA
     ASSERT_TRUE(SceneLens::authorLensOver(layerStage, kCamera, "lens", keyedRadialValues(), SceneLens::eAddModeReplace, existing, &error)) << error;
     const std::vector<std::string> replaced = { "/World/cam/lens" };
     EXPECT_EQ(replaced, candidateNames(composed, "/World/cam"));
+}
+
+TEST_F(SceneLensTest, TheMapAttributesCarryTheirFallbacks)
+{
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    const PXR_NS::UsdPrimDefinition* definition = lensDefinition();
+    ASSERT_TRUE(definition != nullptr);
+
+    PXR_NS::TfToken mapType;
+    ASSERT_TRUE(definition->GetAttributeFallbackValue(PXR_NS::TfToken(kSceneLensAttrMapType), &mapType));
+    EXPECT_EQ(std::string(kSceneLensMapTypeSTMap), mapType.GetString());
+    PXR_NS::VtTokenArray tokens;
+    ASSERT_TRUE(definition->GetPropertyMetadata(PXR_NS::TfToken(kSceneLensAttrMapType), PXR_NS::SdfFieldKeys->AllowedTokens, &tokens));
+    ASSERT_EQ(2u, tokens.size());
+    EXPECT_EQ(std::string(kSceneLensMapTypeSTMap), tokens[0].GetString());
+    EXPECT_EQ(std::string(kSceneLensMapTypeIDistort), tokens[1].GetString());
+    float idistortScale = 0.f;
+    ASSERT_TRUE(definition->GetAttributeFallbackValue(PXR_NS::TfToken(kSceneLensAttrIDistortScale), &idistortScale));
+    EXPECT_FLOAT_EQ(1.f, idistortScale);
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    ASSERT_TRUE(stage != nullptr);
+    const PXR_NS::UsdPrim prim = stage->DefinePrim(PXR_NS::SdfPath("/shot/plate"), PXR_NS::TfToken(kLensTypeName));
+    for (const char* name : { kSceneLensAttrUndistortMap, kSceneLensAttrRedistortMap }) {
+        const PXR_NS::UsdAttribute attribute = prim.GetAttribute(PXR_NS::TfToken(name));
+        ASSERT_TRUE(attribute.IsValid()) << name;
+        EXPECT_TRUE(PXR_NS::SdfValueTypeNames->Asset == attribute.GetTypeName()) << name;
+        EXPECT_FALSE(attribute.HasAuthoredValue()) << name;
+    }
+}
+
+TEST_F(SceneLensTest, ATimeSampledMapIsHeldBetweenItsFrames)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        def NatronLens \"plate\"\n        {\n"
+                                                   "            asset undistortMap.timeSamples = { 1001: @natron://Lens1/rgba?v=0000000000000001@, 1002: @natron://Lens1/rgba?v=0000000000000002@ }\n"
+                                                   "        }\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    const std::string first = "natron://Lens1/rgba?v=0000000000000001";
+    const std::string second = "natron://Lens1/rgba?v=0000000000000002";
+    const std::vector<std::pair<double, std::string>> expected = { { 1000., first }, { 1001., first }, { 1001.5, first }, { 1001.99, first }, { 1002., second }, { 1003., second } };
+    for (const std::pair<double, std::string>& at : expected) {
+        ASSERT_TRUE(SceneLens::resolve(stage, kCamera, kindOf(SceneLens::LensChoice::eKindDefault), PXR_NS::UsdTimeCode(at.first), &sample, &warning, &error)) << error;
+        EXPECT_EQ(at.second, sample.undistortMap) << at.first;
+        EXPECT_TRUE(sample.redistortMap.empty()) << at.first;
+        EXPECT_TRUE(sample.hasMap());
+        EXPECT_FALSE(sample.active);
+        EXPECT_EQ(std::string("/World/cam/plate"), sample.lens.GetString());
+        EXPECT_EQ(SceneLens::eMapTypeSTMap, sample.mapType);
+        EXPECT_DOUBLE_EQ(1., sample.idistortScale);
+    }
+}
+
+TEST_F(SceneLensTest, AMapOnlyLensIsValidAndAModelBesideMapsIsActive)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        def NatronLens \"maps\"\n        {\n"
+                                                   "            uniform token model = \"none\"\n"
+                                                   "            uniform token mapType = \"idistort\"\n"
+                                                   "            uniform float idistortScale = 2\n"
+                                                   "            uniform int2 referenceSize = (1920, 1080)\n"
+                                                   "            asset redistortMap = @/no/such/dir/redistort.exr@\n"
+                                                   "        }\n"
+                                                   "        def NatronLens \"both\"\n        {\n"
+                                                   "            uniform token model = \"nuke\"\n"
+                                                   "            float parameters:k1 = 0.1\n"
+                                                   "            asset undistortMap = @natron://Lens1/rgba?v=0000000000000003@\n"
+                                                   "        }\n"
+                                                   "        def NatronLens \"bare\"\n        {\n"
+                                                   "            uniform token model = \"none\"\n"
+                                                   "        }\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("maps"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_FALSE(sample.active);
+    EXPECT_TRUE(sample.hasMap());
+    EXPECT_EQ(std::string("/World/cam/maps"), sample.lens.GetString());
+    EXPECT_TRUE(sample.undistortMap.empty());
+    // A file the resolver cannot find keeps its authored path, so loading it names the file.
+    EXPECT_EQ(std::string("/no/such/dir/redistort.exr"), sample.redistortMap);
+    EXPECT_EQ(SceneLens::eMapTypeIDistort, sample.mapType);
+    EXPECT_DOUBLE_EQ(2., sample.idistortScale);
+    EXPECT_EQ(1920, sample.referenceWidth);
+    EXPECT_EQ(1080, sample.referenceHeight);
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("both"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+    EXPECT_EQ(LensModels::eModelNuke, sample.model);
+    EXPECT_NEAR(0.1, sample.params[LensModelParams::eParamK1][0], 1e-6);
+    EXPECT_TRUE(sample.hasMap());
+    EXPECT_EQ(std::string("natron://Lens1/rgba?v=0000000000000003"), sample.undistortMap);
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("bare"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_FALSE(sample.active);
+    EXPECT_FALSE(sample.hasMap());
+    EXPECT_EQ(std::string("/World/cam/bare"), sample.lens.GetString());
+}
+
+TEST_F(SceneLensTest, AnUnknownMapTypeIsAnErrorOnlyWithAMap)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n"
+                                                   "        def NatronLens \"mapped\"\n        {\n"
+                                                   "            uniform token mapType = \"uvmap\"\n"
+                                                   "            asset undistortMap = @natron://Lens1/rgba?v=0000000000000004@\n"
+                                                   "        }\n"
+                                                   "        def NatronLens \"unmapped\"\n        {\n"
+                                                   "            uniform token model = \"nuke\"\n"
+                                                   "            uniform token mapType = \"uvmap\"\n"
+                                                   "        }\n"
+                                                   "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+
+    EXPECT_FALSE(SceneLens::resolve(stage, kCamera, named("mapped"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error));
+    EXPECT_NE(std::string::npos, error.find("uvmap")) << error;
+    EXPECT_FALSE(sample.hasMap());
+    EXPECT_TRUE(sample.lens.IsEmpty());
+
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("unmapped"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+}
+
+TEST_F(SceneLensTest, AuthoredMapsRoundTripAndARewriteClearsThem)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage(kCameraOnly);
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensValues values;
+    values.hasModel = false;
+    values.mapType = SceneLens::eMapTypeIDistort;
+    values.idistortScale = 0.5;
+    values.referenceWidth = 1920;
+    values.referenceHeight = 1080;
+    values.undistortMap.times = { 1001., 1002. };
+    values.undistortMap.paths = { "natron://Lens1/rgba?v=0000000000000005", "natron://Lens1/rgba?v=0000000000000006" };
+    values.redistortMap.paths = { "natron://Lens1/rgba?v=0000000000000007" };
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "lens", values, SceneLens::eAddModeAppend, &error)) << error;
+
+    const PXR_NS::UsdPrim lens = stage->GetPrimAtPath(kCamera.AppendChild(PXR_NS::TfToken("lens")));
+    ASSERT_TRUE(lens.IsValid());
+    PXR_NS::TfToken model;
+    ASSERT_TRUE(lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrModel)).Get(&model));
+    EXPECT_EQ(std::string(kSceneLensModelNone), model.GetString());
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        EXPECT_FALSE(lens.GetAttribute(PXR_NS::TfToken(std::string(kSceneLensAttrParametersPrefix) + def.name)).HasAuthoredValue()) << def.name;
+    }
+
+    SceneLens::LensSample sample;
+    std::string warning;
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("lens"), PXR_NS::UsdTimeCode(1001.5), &sample, &warning, &error)) << error;
+    EXPECT_FALSE(sample.active);
+    EXPECT_EQ(values.undistortMap.paths[0], sample.undistortMap);
+    EXPECT_EQ(values.redistortMap.paths[0], sample.redistortMap);
+    EXPECT_EQ(SceneLens::eMapTypeIDistort, sample.mapType);
+    EXPECT_DOUBLE_EQ(0.5, sample.idistortScale);
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("lens"), PXR_NS::UsdTimeCode(1002.), &sample, &warning, &error)) << error;
+    EXPECT_EQ(values.undistortMap.paths[1], sample.undistortMap);
+
+    ASSERT_TRUE(SceneLens::authorLens(stage, kCamera, "lens", keyedRadialValues(), SceneLens::eAddModeAppend, &error)) << error;
+    for (const char* name : { kSceneLensAttrMapType, kSceneLensAttrIDistortScale, kSceneLensAttrUndistortMap, kSceneLensAttrRedistortMap }) {
+        EXPECT_FALSE(lens.GetAttribute(PXR_NS::TfToken(name)).HasAuthoredValue()) << name;
+    }
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamera, named("lens"), PXR_NS::UsdTimeCode(1.), &sample, &warning, &error)) << error;
+    EXPECT_TRUE(sample.active);
+    EXPECT_FALSE(sample.hasMap());
+
+    SceneLens::LensValues bad = values;
+    bad.undistortMap.times.push_back(1003.);
+    EXPECT_FALSE(SceneLens::authorLens(stage, kCamera, "lens", bad, SceneLens::eAddModeAppend, &error));
+    bad = values;
+    bad.redistortMap.paths = { std::string() };
+    EXPECT_FALSE(SceneLens::authorLens(stage, kCamera, "lens", bad, SceneLens::eAddModeAppend, &error));
 }

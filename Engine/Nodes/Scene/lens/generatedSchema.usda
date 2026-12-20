@@ -93,4 +93,25 @@ class NatronLens "NatronLens" (
             string userDocBrief = """The pixel aspect ratio of referenceSize."""
         }
     )
+    uniform token mapType = "stmap" (
+        allowedTokens = ["stmap", "idistort"]
+        customData = {
+            string userDocBrief = """How undistortMap and redistortMap hold positions: stmap for normalised positions in red and green, idistort for displacements in reference pixels times idistortScale."""
+        }
+    )
+    asset undistortMap (
+        customData = {
+            string userDocBrief = """A map over undistorted space holding the distorted plate position each pixel reads. Its display window is the reference format; overscan lives in its data window; alpha 0 means no solution. Samples are held between their times."""
+        }
+    )
+    asset redistortMap (
+        customData = {
+            string userDocBrief = """A map over distorted space holding undistorted positions, with the conventions of undistortMap. With only one map authored, the other direction is its numerical inverse."""
+        }
+    )
+    uniform float idistortScale = 1 (
+        customData = {
+            string userDocBrief = """The factor idistort maps' displacements are multiplied by."""
+        }
+    )
 }

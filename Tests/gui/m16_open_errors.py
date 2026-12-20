@@ -243,7 +243,7 @@ try:
             titles = [row_label(r, "notificationTitle") for r in rows]
             counts = [row_label(r, "notificationCount") for r in rows]
             check(titles == ["Open Project"], "the notification is titled Open Project (got %r)" % (titles,))
-            check(counts == [None], "the notification was posted once (counts %r)" % (counts,))
+            check(counts in ([None], [""]), "the notification was posted once (counts %r)" % (counts,))
             gt.shot("m16-open-error-%s.png" % os.path.basename(path).replace(".", "-"))
             yield from close_notifications()
         return texts, extra

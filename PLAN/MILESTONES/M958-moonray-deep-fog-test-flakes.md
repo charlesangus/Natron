@@ -185,6 +185,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M500 gate 50583799830: 34.9 s, retry (D L350).
   - M500 gate 50589758277: 24.5 s, retry (D L352).
   - M563 release gate 50587271009 (e70f3439a0), shard 2: retry (D L364).
+  - M524 gate 50600183791: both (D L370).
 - Related: M290 gate 49972854380. After a reaped 4096-sample session, the next render took 40.8 s with "3451 passes" although `pixelSamples(2)` was set (`ctest-shard1.log` ~2103-2117) (L61-67).
 
 ## Decisions

@@ -2887,3 +2887,9 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: none
 - Flake again in the M477 - Lens Cross-Section Panel remote gate (run 50390289145, fast), which touches no USD or render-viewer code: `USDRenderViewerRefineTest.AnEngineLostTwiceRendersTheFinalSamplesWithAWarning` at `Tests/Scene/USDRender_Test.cpp:4341`, 57 refine samples where 64 were expected. Same viewer refine flake already filed; add the occurrence.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2
+
+### 2026-12-19T01:40:00Z — change-request
+- refs: M835
+- from: natron-executor-7
+- Flake: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed on both attempts (including ctest's retry) in M950 - Background Take Thumbnails' fast gate 50410443192 (8a98ef6e58, shard 2). M950 and the F45 - Photo Library fixes under it touch no MoonRay or deep code. This is the same MoonRay deep family as the earlier entries for M835 - Gate Flakes And Weak Checks.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes

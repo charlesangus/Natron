@@ -29,7 +29,18 @@
 #include <cctype>
 #include <list>
 
+#include "Engine/OSGLContext.h"
+
 NATRON_NAMESPACE_ENTER
+
+namespace {
+std::uint64_t
+freeLessHeadroom(std::uint64_t freeBytes,
+                 std::uint64_t headroomBytes)
+{
+    return (freeBytes > headroomBytes) ? (freeBytes - headroomBytes) : 0;
+}
+}
 
 GpuTextureBudget::GpuTextureBudget(std::uint64_t limitBytes)
     : _limit(limitBytes)
@@ -79,7 +90,7 @@ GpuTextureBudget::limitLocked() const
         return _limit;
     }
 
-    return (_freeWithoutTextures > _headroom) ? (_freeWithoutTextures - _headroom) : 0;
+    return freeLessHeadroom(_freeWithoutTextures, _headroom);
 }
 
 std::uint64_t
@@ -469,15 +480,7 @@ automaticGpuTextureHeadroom(std::uint64_t videoMemoryBytes)
 bool
 gpuRendererIsSoftware(const std::string& rendererName)
 {
-    std::string lower = rendererName;
-    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    for (const char* name : { "llvmpipe", "softpipe", "swrast" }) {
-        if (lower.find(name) != std::string::npos) {
-            return true;
-        }
-    }
-
-    return false;
+    return OSGLContext::isSoftwareRendererName(rendererName);
 }
 
 std::uint64_t
@@ -491,9 +494,8 @@ automaticGpuTextureLimit(std::uint64_t videoMemoryBytes,
     if (freeBytes == 0) {
         return automaticGpuTextureBudget(videoMemoryBytes);
     }
-    const std::uint64_t headroom = automaticGpuTextureHeadroom(videoMemoryBytes);
 
-    return (freeBytes > headroom) ? (freeBytes - headroom) : 0;
+    return freeLessHeadroom(freeBytes, automaticGpuTextureHeadroom(videoMemoryBytes));
 }
 
 bool

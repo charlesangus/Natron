@@ -1,15 +1,4 @@
-"""A file texture shows in the viewer on software GL: the automatic GPU texture budget used to refuse
-every texture on llvmpipe, so a textured USD scene drew untextured.
-
-Graph: USDPreviewSurface (Diffuse Texture = a solid green PNG the script writes) into USDCard's Material
-input, merged with USDCamera and USDLight into USDRenderSettings into USDRender (Renderer Storm), which
-feeds Viewer1. In a 1920x1080 window the script waits for the viewer's image to be current and steady,
-checks the colour at the viewer's centre is green (g > 0.1, g > 5r, g > 5b, in 0..1 display values),
-and saves m628_textured_viewer.png.
-
-Run through Tests/gui/run-gui-test.sh, at 1920x1080. Screenshots, the PNG and results.txt go to
-$NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
-"""
+"""A file texture shows in the viewer on software GL. Run through Tests/gui/run-gui-test.sh at 1920x1080."""
 import os
 import struct
 import sys

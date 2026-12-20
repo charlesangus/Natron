@@ -112,7 +112,7 @@ refreshLimit()
     }
     const std::uint64_t videoMemory = g_videoMemoryBytes.load();
     if (g_softwareRenderer.load()) {
-        StormTextureBudget::budget().setLimit(automaticGpuTextureLimit(videoMemory, 0, true));
+        StormTextureBudget::budget().setAutomatic(automaticGpuTextureLimit(videoMemory, 0, true), 0);
 
         return;
     }
@@ -259,7 +259,12 @@ report()
         : QCoreApplication::translate("StormTextureBudget", "%1 textures are not loaded, and their materials use the textures' fallback values.")
               .arg((qulonglong)refused);
     message += QLatin1Char(' ');
-    if (basis.automatic && basis.freeMemoryKnown) {
+    if (basis.automatic && g_softwareRenderer.load()) {
+        message += QCoreApplication::translate("StormTextureBudget", "The software renderer keeps textures within %1 MB, of which %2 MB are loaded. "
+                                                                     "A GPU Texture Budget preference other than 0 sets a fixed budget instead.")
+                       .arg((qulonglong)(basis.limitBytes >> 20))
+                       .arg(usedMB);
+    } else if (basis.automatic && basis.freeMemoryKnown) {
         message += QCoreApplication::translate("StormTextureBudget", "Loading more would leave less than %1 MB of the graphics card's memory free: "
                                                                      "%2 MB of textures are loaded and about %3 MB is free. "
                                                                      "A GPU Texture Budget preference other than 0 sets a fixed budget instead.")

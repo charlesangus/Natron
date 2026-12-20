@@ -29,6 +29,8 @@ future core work has solid ground to build on.
 
 - **Stop Docker containers gracefully (user, 2026-10-27):** never `docker kill`, `docker rm -f` or SIGKILL a running natron-dev (or any Natron) container; `docker stop` (SIGTERM, a timeout of 30 s or more) and then `docker rm`. Killed containers left GPU/driver memory held on the host, which looked like M225's "memory not released" bug.
 
+- **Kernel builtins need catalogue entries (user, 2026-12-20):** from M952 - Kernel Function Catalogue on, every kernel-language builtin, builtin variable and context is described in `Engine/Kernel/KernelCatalogue.json`, and ctest fails without it; a new kernel-code knob calls `setAsKernelCode(<context>)` (from M954 - Kernel Code Editor And Highlighting). See `DECISIONS/2026-12-20-kernel-catalogue-single-source.md`.
+
 | | |
 |---|---|
 | **From** | Qt5.15 / C++17 |
@@ -1025,6 +1027,12 @@ future core work has solid ground to build on.
 | M971 | Renderer Switch Mid-Render Leaves Viewer Stuck | todo | - |  | E9 |  |  | [M971-renderer-switch-mid-render-leaves-viewer-stuck.md](PLAN/MILESTONES/M971-renderer-switch-mid-render-leaves-viewer-stuck.md) |
 | M972 | Denoised MoonRay Grain And Cycles Dark Arc | todo | M513 |  | E9 |  |  | [M972-denoised-moonray-grain-and-cycles-dark-arc.md](PLAN/MILESTONES/M972-denoised-moonray-grain-and-cycles-dark-arc.md) |
 | M973 | Vertical Node Style GUI Bench | todo | M524 |  | E10 |  |  | [M973-vertical-node-style-gui-bench.md](PLAN/MILESTONES/M973-vertical-node-style-gui-bench.md) |
+| M952 | Kernel Function Catalogue | todo | - |  | E32 |  |  | [M952-kernel-function-catalogue.md](PLAN/MILESTONES/M952-kernel-function-catalogue.md) |
+| M953 | Kernel Language Reference | todo | M952 |  | E32 |  |  | [M953-kernel-language-reference.md](PLAN/MILESTONES/M953-kernel-language-reference.md) |
+| M954 | Kernel Code Editor And Highlighting | todo | M952 |  | E32 | F54 |  | [M954-kernel-code-editor-and-highlighting.md](PLAN/MILESTONES/M954-kernel-code-editor-and-highlighting.md) |
+| M955 | Kernel Autocompletion | todo | M954 |  | E32 | F54 |  | [M955-kernel-autocompletion.md](PLAN/MILESTONES/M955-kernel-autocompletion.md) |
+| M956 | Kernel Signature Help And Hover Docs | todo | M955 |  | E32 | F54 |  | [M956-kernel-signature-help-and-hover-docs.md](PLAN/MILESTONES/M956-kernel-signature-help-and-hover-docs.md) |
+| M957 | Sub-Graphs Open Framed | todo | - |  | E32 |  |  | [M957-sub-graphs-open-framed.md](PLAN/MILESTONES/M957-sub-graphs-open-framed.md) |
 
 # Epics
 
@@ -1061,6 +1069,7 @@ future core work has solid ground to build on.
 | E29 | Photo Library | Use the app as a photo library and raw developer: a catalog with culling, keywords and collections, XMP sidecars, versioned per-image edit projects and batch export. |
 | E30 | Environment Set Dressing | Close the Clarisse set-dressing gaps: hands-on instance painting, picking and surface placement, one-node scattering, instance editing and retiming, overlap removal and image-driven attributes. |
 | E31 | Anchors And Links | Organise and navigate big graphs with native named anchors, hidden-edge links and local links, a picker and back/forward history. |
+| E32 | Kernel Authoring Tools | Make writing kernel code pleasant: a full language reference, a code editor with highlighting, completion and signature help, and sub-graphs that open framed. |
 
 # Features
 
@@ -1119,6 +1128,7 @@ future core work has solid ground to build on.
 | F51 | UI Polish Batch IV | open |  |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
 | F52 | Geometry Groups And Cleanup | open | natron-executor-6 |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
 | F53 | Anchors And Links | open |  |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
+| F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
 

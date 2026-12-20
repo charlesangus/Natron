@@ -57,13 +57,13 @@ USDProject3D's projections follow the projector's lens (design: `PLAN/DESIGN/202
 
 ## Phase 500.3: Bake and GUI
 
-- [ ] M500.P3.T1 — USDWrite projection bake carries lensMap
+- [x] M500.P3.T1 — USDWrite projection bake carries lensMap
   - files: `Engine/Nodes/Scene/USDWrite.cpp` (`authorResolvedProjector`, :838), `Tests/Scene/USDWrite_Test.cpp`
   - approach: resolve `lensMap` like the plate: Export Live Textures writes it as an EXR and rewrites the asset path.
   - verify: gtest: the written file has `lensMap` pointing to an EXR on disk whose texels match the bake; reading it back renders the same projection in Storm.
   - size: M
 
-- [ ] M500.P3.T2 — GUI check and docs
+- [x] M500.P3.T2 — GUI check and docs
   - files: `Tests/gui/scene_projection_delegates.py`, `Engine/Nodes/Scene/docs/USDProject3D.md`
   - approach: extend the delegates script with a lens on the projector across Storm, Cycles and MoonRay. Document Lens.
   - verify: the script passes locally and in the remote `--gui` gate.
@@ -75,3 +75,4 @@ USDProject3D's projections follow the projector's lens (design: `PLAN/DESIGN/202
 - 2026-12-20 — Phase 1 landed in 3b7d0885cc and 201d63b552 (unbuilt). P3.T1 is mostly done in 201d63b552: export writes `lensMap_<hash>.exr` and rewrites the paths. Still open: UV-baked projections ignore the lens, and there is no USDWrite test. The viewport prepares downstream lens maps after `syncScene`, so Storm may draw once before the map exists.
 - 2026-12-20 — The lens map is wired the way the plate is. Storm only builds a texture accessor for an input wired to a texture node, so each network (Storm, Cycles, MoonRay) gets a `LensMapTexture` node (closest filtering, raw colour, black wrap) whose `file` carries the `natron://` address. Its `rgba` feeds the shader's `lensMap` input, with a `hasLensMap` flag. `lensMapTransform` stays a Float4, spread through `lensMapValues()` for Cycles and MoonRay as `plateValues()` does. Whether a lens is used is part of the topology hash. The outside/crop test uses the undistorted plate position (the map's RG, then `plateTransform`), with alpha 0 meaning outside. This replaces phase 1's asset input on the shader.
 - 2026-12-20 — Phase 2 landed in 4dbd1e0fdb (unbuilt). Each delegate test compares its own render through the lens with its own render of a LensDistortion-undistorted plate; Cycles and MoonRay are tied to Storm only through the existing plate-parity tests. MoonRay has no nearest filter for the lens map, so it samples bilinearly and treats alpha > 0.5 as on the plate.
+- 2026-12-20 — Gate: run 50583799830 on 1949f181f7 passed ctest (four flakes, all passed on retry) plus GUI m234 and m499. The delegates script passed 94/94 in GUI-only run 50587654698 on bfd151b24a. Three lens shots shared, one per renderer, looking through the projector.

@@ -3157,3 +3157,6 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: Deferred from the M882 - Pyro Microsolver Interface review (PR #734): let the GPU memory pool evict and later re-upload cached pyro side-input buffers (the GPU field type cannot mark its buffers evictable yet, and eviction must protect buffers a running solve is using). Also: the side-input cache holds no reference to a GpuRuntime; each runtime must outlive the cache (documented in PyroSideInputCache.h) — revisit if runtimes can be torn down while a solver lives.
   - applied 2026-12-20 by cat-plan drain: new row M970 - Pyro Side-Input GPU Buffer Eviction
+
+- **2026-12-20 · info · refs: M499** — Flake: `USDRenderMoonRayDeepTest` failed (25.9 s) and passed on retry in remote gate run 50571689480 (M499 - Scene Lens In Projection Nodes, bfccb937d1). It also failed in run 50512965154 on 2026-12-19.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes

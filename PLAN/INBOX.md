@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-20 · info · refs: M499** — Flake: `USDRenderMoonRayDeepTest` failed (25.9 s) and passed on retry in remote gate run 50571689480 (M499 - Scene Lens In Projection Nodes, bfccb937d1). It also failed in run 50512965154 on 2026-12-19.
-
 - **2026-12-20 · info · refs: M879, M500** — M500 - USDProject3D Lens Maps (natron-executor-4) is making small additive edits in `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (a lens-map `LiveTextureSource` kind, baked in `prepare()`) and `Gui/SceneViewport.cpp` (prepares downstream lens-map sources in the sync worker). M879 - Texture Painting UAT Round 2 also lists these files. Expect textual conflicts only; whichever lands second resolves them.
 
 ### 2026-12-19T22:40:00Z — flake

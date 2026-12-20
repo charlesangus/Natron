@@ -540,3 +540,65 @@ TEST_F(USDProjectUVTest, ABarrelLensMovesEveryGridVertexUVByTheModelsForwardMap)
     EXPECT_GT(largest, 1e-3);
     EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
 }
+
+// The camera holds still; only its lens animates, and every frame's UVs follow that frame's lens.
+TEST_F(USDProjectUVTest, AnAnimatedLensAuthorsEachFramesDistortion)
+{
+    double first = 0., last = 0.;
+    getApp()->getFrameRange(&first, &last);
+    ASSERT_LE(first, 1.);
+    ASSERT_GE(last, 11.);
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensValues values = barrelLens();
+    values.params[LensModelParams::eParamK1].times = { 1., 11. };
+    values.params[LensModelParams::eParamK1].values = { { 0., 0. }, { -0.1, 0. } };
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "barrel", values, SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(stage);
+    ASSERT_TRUE(bool(projector));
+
+    SceneLens::LensSample sample;
+    std::string warning;
+    ASSERT_TRUE(SceneLens::resolve(stage, kLensCamera, SceneLens::choiceFromId(SceneLensSource::defaultLensId()), PXR_NS::UsdTimeCode(11.),
+                                   &sample, &warning, &error))
+        << error;
+    ASSERT_TRUE(sample.active);
+    const LensModels::Frame format = { 0., 0., 2000., 1000., 1. };
+    LensModels::Model atLastModel;
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kLensCamera)), PXR_NS::UsdTimeCode(11.), format, &atLastModel, &error))
+        << error;
+
+    setLens(SceneLensSource::noneLensId());
+    const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ((std::size_t)32, undistorted.size());
+
+    setLens(SceneLensSource::defaultLensId());
+    PXR_NS::UsdStageRefPtr projected = composeNode(projector);
+    ASSERT_TRUE(bool(projected));
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(projected->GetPrimAtPath(kGrid)).GetPrimvar(PXR_NS::TfToken("st"));
+    ASSERT_TRUE(static_cast<bool>(primvar));
+    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), primvar.GetAttr().GetNumTimeSamples());
+
+    // K1 is 0 at frame 1: no distortion there.
+    expectSameUVs(undistorted, getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(1.)), 1e-5f);
+    const PXR_NS::VtVec2fArray atLast = getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(11.));
+    ASSERT_EQ(undistorted.size(), atLast.size());
+    double largest = 0.;
+    for (std::size_t i = 0; i < undistorted.size(); ++i) {
+        LensModels::Sample expected;
+        ASSERT_TRUE(atLastModel.map(LensModels::eDirectionDistort, (double)undistorted[i][0] * 2000., (double)undistorted[i][1] * 1000., &expected)) << "face vertex " << i;
+        EXPECT_NEAR(expected.x / 2000., (double)atLast[i][0], 1e-6) << "face vertex " << i;
+        EXPECT_NEAR(expected.y / 1000., (double)atLast[i][1], 1e-6) << "face vertex " << i;
+        largest = std::max(largest, std::abs((double)atLast[i][0] - (double)undistorted[i][0]) + std::abs((double)atLast[i][1] - (double)undistorted[i][1]));
+    }
+    EXPECT_GT(largest, 1e-3);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+
+    // Held, every frame takes the lens at the hold frame.
+    getKnob<KnobBool>(projector, kUSDProjectUVParamUseFrameHold)->setValue(true);
+    getKnob<KnobDouble>(projector, kUSDProjectUVParamFrameHold)->setValue(11.);
+    projected = composeNode(projector);
+    ASSERT_TRUE(bool(projected));
+    expectSameUVs(atLast, getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(1.)), 1e-5f);
+}

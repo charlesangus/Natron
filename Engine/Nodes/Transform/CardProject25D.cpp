@@ -243,17 +243,10 @@ lensMove(const LensModels::Model& model,
     return true;
 }
 
-// SceneLensSource words a pass-through for an image node, whose Source then passes through; here
-// only one side of the projection goes undistorted.
 std::string
 lensSideMessage(const QString& side,
-                std::string message)
+                const std::string& message)
 {
-    const std::string suffix = " The Source passes through.";
-    if ((message.size() >= suffix.size()) && (message.compare(message.size() - suffix.size(), suffix.size(), suffix) == 0)) {
-        message.erase(message.size() - suffix.size());
-    }
-
     return EffectInstance::tr("%1: %2").arg(side, QString::fromStdString(message)).toStdString();
 }
 
@@ -268,44 +261,6 @@ appendLine(std::string* text,
         *text += "\n";
     }
     *text += line;
-}
-
-// The lens menu of a camera, from a menu refresh's lens ids and labels.
-void
-applyLensMenu(const KnobChoicePtr& lens,
-              const std::vector<std::string>& ids,
-              const std::vector<std::string>& labels)
-{
-    if (!lens) {
-        return;
-    }
-    const std::string chosen = lens->getActiveEntry().id;
-    std::vector<ChoiceOption> options;
-    bool listed = false;
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-        options.push_back(ChoiceOption(ids[i], (i < labels.size()) ? labels[i] : ids[i], ""));
-        listed = listed || (ids[i] == chosen);
-    }
-    if (options.empty()) {
-        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
-        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
-        listed = (chosen == SceneLensSource::defaultLensId()) || (chosen == SceneLensSource::noneLensId());
-    }
-    // A lens the camera lacks is kept, for a lens that arrives upstream later.
-    if (!chosen.empty() && !listed) {
-        options.push_back(ChoiceOption(chosen,
-                                       EffectInstance::tr("%1 (missing)").arg(QString::fromStdString(chosen)).toStdString(),
-                                       EffectInstance::tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString()));
-    }
-    // Repopulating an unchanged menu would move the node's hash and come back here.
-    const std::vector<ChoiceOption> current = lens->getEntries_mt_safe();
-    bool same = current.size() == options.size();
-    for (std::size_t i = 0; same && (i < options.size()); ++i) {
-        same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
-    }
-    if (!same) {
-        lens->populateChoices(options);
-    }
 }
 
 void
@@ -785,7 +740,7 @@ CardProject25D::knobChanged(KnobI* k,
         std::string error;
         if (placeInFrontOfCamera(&error)) {
             clearPersistentMessage(false);
-        } else {
+        } else if (!error.empty()) {
             setPersistentMessage(eMessageTypeWarning, tr("Place In Front Of Camera: %1").arg(QString::fromStdString(error)).toStdString());
         }
 
@@ -1008,7 +963,8 @@ CardProject25D::refreshCameraMenu(CameraMenu* menu,
         const SceneMenuJob::Result result = job->getResult();
         const std::vector<std::string> none;
         menu->knobs.refreshMenu(result.lists.empty() ? none : result.lists[0], false, result.unsearched, job->hasNoViewer());
-        applyLensMenu(menu->lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none);
+        SceneLensSource::applyLensMenu(menu->lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none,
+                                       tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString());
     };
 
     return menu->refresh.start(this, context, noViewer, work, apply);
@@ -1139,8 +1095,9 @@ CardProject25D::evaluateScenes(double time,
         return false;
     }
     std::string sceneError;
-    if (render->evaluateScene(EvaluateSceneArgs(time, view), &scenes->render, &sceneError) != eRenderRoIRetCodeOk) {
-        *error = tr("The Render scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
+    const RenderRoIRetCode renderCode = render->evaluateScene(EvaluateSceneArgs(time, view), &scenes->render, &sceneError);
+    if (renderCode != eRenderRoIRetCodeOk) {
+        *error = (renderCode == eRenderRoIRetCodeAborted) ? std::string() : tr("The Render scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
 
         return false;
     }
@@ -1151,8 +1108,9 @@ CardProject25D::evaluateScenes(double time,
 
         return true;
     }
-    if (projection->evaluateScene(EvaluateSceneArgs(time, view), &scenes->projection, &sceneError) != eRenderRoIRetCodeOk) {
-        *error = tr("The Projection scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
+    const RenderRoIRetCode projectionCode = projection->evaluateScene(EvaluateSceneArgs(time, view), &scenes->projection, &sceneError);
+    if (projectionCode != eRenderRoIRetCodeOk) {
+        *error = (projectionCode == eRenderRoIRetCodeAborted) ? std::string() : tr("The Projection scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
 
         return false;
     }
@@ -1319,7 +1277,7 @@ CardProject25D::resolveLenses(const Scenes& scenes,
             }
             break;
         case SceneLensSource::Resolved::eStatusError:
-            *error = resolved.message.empty() ? std::string() : lensSideMessage(side.label, resolved.message);
+            *error = lensSideMessage(side.label, resolved.message.empty() ? tr("The lens could not be read.").toStdString() : resolved.message);
 
             return false;
         }
@@ -1335,20 +1293,21 @@ CardProject25D::postRenderMessage(MessageTypeEnum type,
     // Held through the node update too: concurrent frames would otherwise post in another order
     // than they recorded, leaving shown a message the record no longer names.
     std::lock_guard<std::mutex> lock(_renderMessageLock);
-    if (message == _postedRenderMessage) {
+    NodePtr node = getNode();
+    QString current;
+    int currentType = 0;
+    if (node) {
+        node->getPersistentMessage(&current, &currentType, false);
+    }
+    // Anything else may have cleared or replaced the posted message since: only a message still
+    // shown needs no posting.
+    const bool postedShown = !_postedRenderMessage.empty() && (current == QString::fromUtf8(_postedRenderMessage.c_str()));
+    if ((message == _postedRenderMessage) && (message.empty() || postedShown)) {
         return;
     }
-    std::string posted;
-    posted.swap(_postedRenderMessage);
     _postedRenderMessage = message;
-    NodePtr node = getNode();
-    if (!posted.empty() && node) {
-        QString current;
-        int currentType = 0;
-        node->getPersistentMessage(&current, &currentType, false);
-        if (current == QString::fromUtf8(posted.c_str())) {
-            node->clearPersistentMessage(false);
-        }
+    if (postedShown && node) {
+        node->clearPersistentMessage(false);
     }
     if (!message.empty()) {
         setPersistentMessage(type, message);
@@ -2729,9 +2688,10 @@ CardProject25D::renderOp(const RenderActionArgs& args,
         return status;
     }
     // A lone map's inverse stands in for a side with no lens of its own.
-    if (undistort && !redistort && !renderLens) {
+    const int inverseOf = inverseMapInput(singleMapInput(), projectionLens, renderLens);
+    if ((inverseOf == kCardProject25DInputUndistort) && undistort) {
         status = invertedMap(undistort, &redistort);
-    } else if (redistort && !undistort && !projectionLens) {
+    } else if ((inverseOf == kCardProject25DInputRedistort) && redistort) {
         status = invertedMap(redistort, &undistort);
     }
     if (status != eStatusOK) {
@@ -3091,11 +3051,10 @@ CardProject25D::canRenderOpOnGpu(const GpuQuery& query) const
         return false;
     }
     // A single map's inverse, solved on the CPU, goes up whole in one scratch buffer.
-    const bool undistort = (bool)getInput(kCardProject25DInputUndistort);
-    const bool redistort = (bool)getInput(kCardProject25DInputRedistort);
-    if (undistort != redistort) {
+    const int inverseOf = const_cast<CardProject25D*>(this)->inverseMapInputAt(query.time, query.view);
+    if (inverseOf >= 0) {
         MapGrid grid;
-        if (mapGrid(undistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort, query.time, query.view, query.mappedScale, &grid)) {
+        if (mapGrid(inverseOf, query.time, query.view, query.mappedScale, &grid)) {
             const uint64_t bytes = (uint64_t)grid.window.width() * (uint64_t)grid.window.height() * 2 * sizeof(float);
             if ((bytes / sizeof(float) > (uint64_t)INT32_MAX) || (bytes > query.maxScratchBytes)) {
                 return false;
@@ -3211,6 +3170,45 @@ CardProject25D::singleMapInput() const
     return undistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort;
 }
 
+int
+CardProject25D::inverseMapInput(int singleMap,
+                                bool projectionLens,
+                                bool renderLens)
+{
+    if (((singleMap == kCardProject25DInputUndistort) && renderLens) || ((singleMap == kCardProject25DInputRedistort) && projectionLens)) {
+        return -1;
+    }
+
+    return singleMap;
+}
+
+int
+CardProject25D::inverseMapInputAt(double time,
+                                  ViewIdx view)
+{
+    const int singleMap = singleMapInput();
+    if (singleMap < 0) {
+        return -1;
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Frames frames;
+    std::vector<CardProjectMath::Projection> samples;
+    std::vector<SampleLenses> lenses;
+    std::string error;
+    if (!getFrames(time, view, &frames) || !buildSamples(time, view, settings, frames, &samples, &error, &lenses)) {
+        return -1;
+    }
+    bool projectionLens = false;
+    bool renderLens = false;
+    for (const SampleLenses& lens : lenses) {
+        projectionLens = projectionLens || lens.projection;
+        renderLens = renderLens || lens.render;
+    }
+
+    return inverseMapInput(singleMap, projectionLens, renderLens);
+}
+
 bool
 CardProject25D::offersRenderContinuation() const
 {
@@ -3227,7 +3225,7 @@ bool
 CardProject25D::getRenderContinuation(const RenderContinuationArgs& args,
                                       RenderContinuation* continuation)
 {
-    const int inputNb = singleMapInput();
+    const int inputNb = inverseMapInputAt(args.time, args.view);
     if (inputNb < 0) {
         return false;
     }
@@ -3295,10 +3293,7 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
     // solved before the region started recording. A miss fails the render, which the region then
     // renders on the CPU: reading the map here would render upstream while the region holds its
     // device buffers. A side with a lens of its own needs no inverse.
-    int singleMap = singleMapInput();
-    if (((singleMap == kCardProject25DInputUndistort) && renderLens) || ((singleMap == kCardProject25DInputRedistort) && projectionLens)) {
-        singleMap = -1;
-    }
+    const int singleMap = inverseMapInput(singleMapInput(), projectionLens, renderLens);
     MapFieldConstPtr inverse;
     int inverseSide = -1;
     if (singleMap >= 0) {

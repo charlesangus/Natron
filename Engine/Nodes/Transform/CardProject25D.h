@@ -465,6 +465,13 @@ private:
     // The connected map when exactly one is, else -1.
     int singleMapInput() const WARN_UNUSED_RETURN;
 
+    // singleMapInput() when its inverse stands in for the other side, -1 when that side has a lens.
+    static int inverseMapInput(int singleMap, bool projectionLens, bool renderLens) WARN_UNUSED_RETURN;
+
+    // inverseMapInput() with the lenses buildSamples() resolves at time; -1 when they do not resolve,
+    // as the render then fails before it needs the inverse.
+    int inverseMapInputAt(double time, ViewIdx view) WARN_UNUSED_RETURN;
+
     virtual bool getOpGpuInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,
                                     double time,
@@ -490,6 +497,7 @@ private:
 
     bool getFrames(double time, ViewIdx view, Frames* frames) WARN_UNUSED_RETURN;
 
+    // False with the reason when a scene does not evaluate; an aborted evaluation leaves it empty.
     bool evaluateScenes(double time, ViewIdx view, Scenes* scenes, std::string* error) WARN_UNUSED_RETURN;
 
     CardProjectMath::Card readCard(double time, ViewIdx view) const WARN_UNUSED_RETURN;

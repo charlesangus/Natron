@@ -189,54 +189,9 @@ joinPaths(const std::vector<std::string>& paths)
 
 const double kTwoPi = 2. * M_PI;
 
-// The lens menu, from a menu refresh's lens ids and labels.
-void
-applyLensMenu(const KnobChoicePtr& lens,
-              const std::vector<std::string>& ids,
-              const std::vector<std::string>& labels)
-{
-    if (!lens) {
-        return;
-    }
-    const std::string chosen = lens->getActiveEntry().id;
-    std::vector<ChoiceOption> options;
-    bool listed = false;
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-        options.push_back(ChoiceOption(ids[i], (i < labels.size()) ? labels[i] : ids[i], ""));
-        listed = listed || (ids[i] == chosen);
-    }
-    if (options.empty()) {
-        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
-        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
-        listed = (chosen == SceneLensSource::defaultLensId()) || (chosen == SceneLensSource::noneLensId());
-    }
-    // A lens the camera lacks is kept, for a lens that arrives upstream later.
-    if (!chosen.empty() && !listed) {
-        options.push_back(ChoiceOption(chosen,
-                                       EffectInstance::tr("%1 (missing)").arg(QString::fromStdString(chosen)).toStdString(),
-                                       EffectInstance::tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString()));
-    }
-    // Repopulating an unchanged menu would move the node's hash and come back here.
-    const std::vector<ChoiceOption> current = lens->getEntries_mt_safe();
-    bool same = current.size() == options.size();
-    for (std::size_t i = 0; same && (i < options.size()); ++i) {
-        same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
-    }
-    if (!same) {
-        lens->populateChoices(options);
-    }
-} // applyLensMenu
-
-// SceneLensSource words a pass-through for an image node, whose Source passes through; here the
-// UVs go undistorted.
 QString
-lensMessage(std::string message)
+lensMessage(const std::string& message)
 {
-    const std::string suffix = " The Source passes through.";
-    if ((message.size() >= suffix.size()) && (message.compare(message.size() - suffix.size(), suffix.size(), suffix) == 0)) {
-        message.erase(message.size() - suffix.size());
-    }
-
     return EffectInstance::tr("Lens: %1").arg(QString::fromStdString(message));
 }
 } // anonymous namespace
@@ -297,6 +252,8 @@ struct USDProjectUV::Result {
     std::size_t pointsBehind = 0;
     // Points the lens has no distorted position for, whose UVs stay undistorted.
     std::size_t pointsUndistorted = 0;
+    // What the lens warns of at any frame it is read at.
+    std::vector<std::string> lensWarnings;
     // Camera Path, when the camera scene has no camera there: no mesh gets UVs.
     std::string missingCamera;
     // What the result's reads reach, given to every evaluation that takes the result.
@@ -859,7 +816,8 @@ USDProjectUV::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     const SceneMenuJob::Result result = job->getResult();
     const std::vector<std::string> none;
     _camera.refreshMenu(result.lists.empty() ? none : result.lists[0], false, result.unsearched, job->hasNoViewer());
-    applyLensMenu(_lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none);
+    SceneLensSource::applyLensMenu(_lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none,
+                                   tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString());
 
     return true;
 }
@@ -1000,36 +958,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
 
-    // The lens at the node's frame, or at Frame Hold when held.
-    SceneLensSource::Resolved lens;
-    QStringList lensWarnings;
-    if ((settings.projection == eProjectionPerspective) && (settings.lensId != SceneLensSource::noneLensId()) && !cameraScene.isEmpty()) {
-        const bool cameraApart = cameraInput && !SceneNodeAuthoring::getCameraInputContext(SceneEvaluationContext(), settings.cameraPath).includesEverything();
-        const SceneEvaluationContext lensContext(args.context.id, cameraApart ? args.getInputContext(1).loadSet : args.context.loadSet, std::shared_ptr<SceneLoadReach>());
-        const SceneEvaluationContext::Scope scope(lensContext);
-        const LensModels::Frame format = { 0., 0., settings.formatWidth, settings.formatHeight, settings.formatPar };
-        lens = SceneLensSource::resolveScene(cameraScene, settings.useFrameHold ? settings.frameHold : args.time, layerKey.framesPerSecond,
-                                             settings.cameraPath, settings.lensId, format, (int)settings.fit, &_imp->lenses);
-        switch (lens.status) {
-        case SceneLensSource::Resolved::eStatusModel:
-            if (!lens.message.empty()) {
-                lensWarnings.push_back(lensMessage(lens.message));
-            }
-            break;
-        case SceneLensSource::Resolved::eStatusPassThrough:
-            // Most cameras have no lens: only a lens the user named is worth a warning.
-            if (settings.lensId != SceneLensSource::defaultLensId()) {
-                lensWarnings.push_back(lensMessage(lens.message));
-            }
-            break;
-        case SceneLensSource::Resolved::eStatusError:
-            *errorMessage = lens.message.empty() ? tr("Lens: the lens could not be read.").toStdString() : lensMessage(lens.message).toStdString();
-            setPersistentMessage(eMessageTypeError, *errorMessage);
-
-            return eStatusFailed;
-        }
-    }
-    const bool lensActive = lens.status == SceneLensSource::Resolved::eStatusModel;
+    const bool lensWanted = (settings.projection == eProjectionPerspective) && (settings.lensId != SceneLensSource::noneLensId()) && !cameraScene.isEmpty();
 
     ContentHasher keyHasher;
     keyHasher.appendU64(layerKey.nodeDigest);
@@ -1041,14 +970,10 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
     keyHasher.appendU64(cameraScene.getContentHash());
     keyHasher.appendString(settings.cameraPath);
     keyHasher.appendDouble(settings.aspect);
+    // The lens is read from the camera scene, whose hash covers its animation.
     keyHasher.appendString(settings.lensId);
-    keyHasher.appendBool(lensActive);
-    if (lensActive) {
-        keyHasher.appendI64((std::int64_t)lens.type);
-        for (const std::array<double, 2>& values : lens.params) {
-            keyHasher.appendDouble(values[0]);
-            keyHasher.appendDouble(values[1]);
-        }
+    keyHasher.appendBool(lensWanted);
+    if (lensWanted) {
         keyHasher.appendDouble(settings.formatWidth);
         keyHasher.appendDouble(settings.formatHeight);
         keyHasher.appendDouble(settings.formatPar);
@@ -1162,6 +1087,45 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
             }
         }
 
+        // The lens at the frames the camera is read at, Frame Hold when held. A lens's model and
+        // whether the camera has one never animate, so only a modelled lens is read at every frame.
+        std::vector<SceneLensSource::Resolved> lensSamples;
+        if (lensWanted && computed->missingCamera.empty()) {
+            const bool cameraApart = cameraInput && !SceneNodeAuthoring::getCameraInputContext(SceneEvaluationContext(), settings.cameraPath).includesEverything();
+            const SceneEvaluationContext lensContext(args.context.id, cameraApart ? args.getInputContext(1).loadSet : args.context.loadSet, std::shared_ptr<SceneLoadReach>());
+            const SceneEvaluationContext::Scope scope(lensContext);
+            const LensModels::Frame format = { 0., 0., settings.formatWidth, settings.formatHeight, settings.formatPar };
+            const std::vector<double> lensFrames = settings.useFrameHold ? std::vector<double>(1, settings.frameHold) : frames;
+            bool lensVaries = false;
+            for (double frame : lensFrames) {
+                SceneLensSource::Resolved resolved = SceneLensSource::resolveScene(cameraScene, frame, fps, settings.cameraPath, settings.lensId, format, (int)settings.fit, &_imp->lenses);
+                if (resolved.status == SceneLensSource::Resolved::eStatusError) {
+                    *errorMessage = lensMessage(resolved.message).toStdString();
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
+                }
+                const bool named = settings.lensId != SceneLensSource::defaultLensId();
+                // Most cameras have no lens: only a lens the user named is worth a warning.
+                if (!resolved.message.empty() && ((resolved.status == SceneLensSource::Resolved::eStatusModel) || named)
+                    && (std::find(computed->lensWarnings.begin(), computed->lensWarnings.end(), resolved.message) == computed->lensWarnings.end())) {
+                    computed->lensWarnings.push_back(resolved.message);
+                }
+                if (!lensSamples.empty()) {
+                    lensVaries = lensVaries || (resolved.type != lensSamples.front().type) || (resolved.params != lensSamples.front().params);
+                }
+                const bool modelled = resolved.status == SceneLensSource::Resolved::eStatusModel;
+                lensSamples.push_back(std::move(resolved));
+                if (!modelled) {
+                    break;
+                }
+            }
+            if (!lensVaries) {
+                lensSamples.resize(1);
+            }
+            cameraVaries = cameraVaries || lensVaries;
+        }
+
         SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches matches;
         if (computed->missingCamera.empty() && !SceneNodeAuthoring::matchPattern(&_imp->matches, upstream, settings.pattern, context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &matches, errorMessage)) {
@@ -1227,6 +1191,8 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 const double frame = meshFrames[f];
                 const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(upstream, frame, fps));
                 const CameraSample& camera = cameraSamples[(cameraSamples.size() == 1) ? 0 : std::min(f, cameraSamples.size() - 1)];
+                const SceneLensSource::Resolved* lens = lensSamples.empty() ? nullptr : &lensSamples[std::min(f, lensSamples.size() - 1)];
+                const bool lensActive = lens && (lens->status == SceneLensSource::Resolved::eStatusModel);
                 PXR_NS::VtVec3fArray points;
                 PXR_NS::VtIntArray counts;
                 PXR_NS::VtIntArray faceVertexIndices;
@@ -1259,7 +1225,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                     if (lensActive && !isBehind) {
                         // The projection lands on the undistorted aperture; the plate is distorted.
                         LensModels::Sample distorted;
-                        if (lens.model.map(LensModels::eDirectionDistort, uv[0] * settings.formatWidth, uv[1] * settings.formatHeight, &distorted)
+                        if (lens->model.map(LensModels::eDirectionDistort, uv[0] * settings.formatWidth, uv[1] * settings.formatHeight, &distorted)
                             && std::isfinite(distorted.x) && std::isfinite(distorted.y)) {
                             uv[0] = distorted.x / settings.formatWidth;
                             uv[1] = distorted.y / settings.formatHeight;
@@ -1380,7 +1346,10 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         args.context.reach->add(result->loadReach);
     }
 
-    QStringList warnings = lensWarnings;
+    QStringList warnings;
+    for (const std::string& lensWarning : result->lensWarnings) {
+        warnings.push_back(lensMessage(lensWarning));
+    }
     if (!result->missingCamera.empty()) {
         warnings.push_back(tr("No camera at %1 on the camera scene yet; the scene is passed through unchanged.")
                                .arg(QString::fromStdString(result->missingCamera)));

@@ -30,6 +30,7 @@
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -62,7 +63,7 @@ namespace {
                 Resolved* resolved)
     {
         resolved->status = Resolved::eStatusPassThrough;
-        resolved->message = message + " The Source passes through.";
+        resolved->message = message;
     }
 
     void
@@ -126,7 +127,7 @@ namespace {
         if (path.empty()) {
             const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
             if (cameras.empty()) {
-                passThrough("The Scene input has no camera to read a lens from.", resolved);
+                passThrough("There is no camera to read a lens from.", resolved);
 
                 return;
             }
@@ -140,7 +141,7 @@ namespace {
         const PXR_NS::SdfPath camera(path);
         const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(camera);
         if (!prim || !prim.IsA<PXR_NS::UsdGeomCamera>()) {
-            passThrough("The Scene input has no camera at " + path + ".", resolved);
+            passThrough("There is no camera at " + path + ".", resolved);
 
             return;
         }
@@ -150,7 +151,7 @@ namespace {
         std::string warning;
         std::string error;
         if (!SceneLens::resolve(stage, camera, choice, time, &sample, &warning, &error)) {
-            fail(error, resolved);
+            fail(error.empty() ? std::string("The lens could not be read.") : error, resolved);
 
             return;
         }
@@ -172,7 +173,7 @@ namespace {
         const LensModels::Frame frame = (fitMode < 0) ? format : conformedAperture(geomCamera, time, format, fitMode);
         SceneLens::ParamValues params;
         if (!SceneLens::buildModel(sample, geomCamera, time, frame, &resolved->model, &error, &params)) {
-            fail(error, resolved);
+            fail(error.empty() ? std::string("The lens could not be read.") : error, resolved);
 
             return;
         }
@@ -212,6 +213,41 @@ noneLensId()
 {
     return kSceneLensChoiceNone;
 }
+
+void
+applyLensMenu(const KnobChoicePtr& lens,
+              const std::vector<std::string>& ids,
+              const std::vector<std::string>& labels,
+              const std::string& missingHint)
+{
+    if (!lens) {
+        return;
+    }
+    const std::string chosen = lens->getActiveEntry().id;
+    std::vector<ChoiceOption> options;
+    bool listed = false;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        options.push_back(ChoiceOption(ids[i], (i < labels.size()) ? labels[i] : ids[i], ""));
+        listed = listed || (ids[i] == chosen);
+    }
+    if (options.empty()) {
+        options.push_back(ChoiceOption(defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(noneLensId(), "None", ""));
+        listed = (chosen == defaultLensId()) || (chosen == noneLensId());
+    }
+    // A lens the camera lacks is kept, for a lens that arrives upstream later.
+    if (!chosen.empty() && !listed) {
+        options.push_back(ChoiceOption(chosen, EffectInstance::tr("%1 (missing)").arg(QString::fromStdString(chosen)).toStdString(), missingHint));
+    }
+    const std::vector<ChoiceOption> current = lens->getEntries_mt_safe();
+    bool same = current.size() == options.size();
+    for (std::size_t i = 0; same && (i < options.size()); ++i) {
+        same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
+    }
+    if (!same) {
+        lens->populateChoices(options);
+    }
+} // applyLensMenu
 
 bool
 Cache::find(U64 key,
@@ -281,7 +317,7 @@ resolveScene(const ScenePayload& scene,
 {
     Resolved resolved;
     if (scene.isEmpty()) {
-        passThrough("The Scene input holds no scene.", &resolved);
+        passThrough("There is no scene to read a lens from.", &resolved);
 
         return resolved;
     }
@@ -310,7 +346,7 @@ resolveScene(const ScenePayload& scene,
     SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, loadSet, &error);
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     if (!stage) {
-        fail(error.empty() ? std::string("USD could not compose the Scene input.") : error, &resolved);
+        fail(error.empty() ? std::string("USD could not compose the camera's scene.") : error, &resolved);
 
         return resolved;
     }

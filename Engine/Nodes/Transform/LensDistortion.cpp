@@ -600,37 +600,8 @@ LensDistortion::applyScene(const std::shared_ptr<SceneMenuJob>& job)
     const SceneLensSource::MenuFound found = SceneLensSource::readMenuResult(result);
     _camera.refreshMenu(found.cameras, false, result.unsearched, job->hasNoViewer());
 
-    KnobChoicePtr lens = _lens.lock();
-    if (lens) {
-        const std::string chosen = lens->getActiveEntry().id;
-        std::vector<ChoiceOption> options;
-        bool listed = false;
-        for (std::size_t i = 0; i < found.lensIds.size(); ++i) {
-            const std::string label = (i < found.lensLabels.size()) ? found.lensLabels[i] : found.lensIds[i];
-            options.push_back(ChoiceOption(found.lensIds[i], label, ""));
-            listed = listed || (found.lensIds[i] == chosen);
-        }
-        if (options.empty()) {
-            options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
-            options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
-            listed = (chosen == SceneLensSource::defaultLensId()) || (chosen == SceneLensSource::noneLensId());
-        }
-        // A lens the camera lacks is kept, for a lens that arrives upstream later.
-        if (!chosen.empty() && !listed) {
-            options.push_back(ChoiceOption(chosen,
-                                           tr("%1 (missing)").arg(QString::fromStdString(chosen)).toStdString(),
-                                           tr("The camera has no lens of this name: the Source passes through until it has one.").toStdString()));
-        }
-        // Repopulating an unchanged menu would move the node's hash and come back here.
-        const std::vector<ChoiceOption> current = lens->getEntries_mt_safe();
-        bool same = current.size() == options.size();
-        for (std::size_t i = 0; same && (i < options.size()); ++i) {
-            same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
-        }
-        if (!same) {
-            lens->populateChoices(options);
-        }
-    }
+    SceneLensSource::applyLensMenu(_lens.lock(), found.lensIds, found.lensLabels,
+                                   tr("The camera has no lens of this name: the Source passes through until it has one.").toStdString());
 
     if (found.resolved && modelFromScene(getCurrentTime(), ViewIdx(0))) {
         showSceneValues(found);
@@ -1043,7 +1014,7 @@ LensDistortion::sceneModel(double time,
         postSceneMessage(eMessageTypeWarning, resolved.message);
         break;
     case SceneLensSource::Resolved::eStatusPassThrough:
-        postSceneMessage(eMessageTypeWarning, resolved.message);
+        postSceneMessage(eMessageTypeWarning, tr("%1 The Source passes through.").arg(QString::fromStdString(resolved.message)).toStdString());
         break;
     case SceneLensSource::Resolved::eStatusError:
         // An aborted evaluation has no message: the render replacing it posts its own.

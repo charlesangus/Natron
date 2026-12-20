@@ -328,3 +328,9 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-20T05:00:00Z — info
 - refs: none
 - Flake (natron-executor-2), M222 - User Control Of GPU Placement gate run 50577985105 (220e3eb970): `NatronUtilityRasterPart4` failed in ctest shard 2 and passed on retry. M222 touches no utility-renderer code.
+
+### 2026-12-20T03:30:00Z — change-request
+- refs: F26
+- from: natron-executor-7
+- **Bug (viewer freeze on renderer switch).** On the F26 - MaterialX Rendering build (f947f95435), running the GUI under local Xvfb with the shader ball, switching the 3D viewer's renderer from Cycles to MoonRay while Cycles was at 30/64 samples left the viewer stuck on "30 / 64 samples" for 240 s. The MoonRay result never appeared, and the frame still showed the Cycles image. Seen once; not reproduced since (later runs let each render finish before switching). This breaks "UI stays responsive, renders cancel fast". Reproduce with the scripts in `.local/tmp/f26-shots/` (run.sh, scripts/ball.py): switch the renderer mid-render several times, and check whether it happens on main too.
+- **Minor, from the same screenshots:** the MoonRay render with denoise on still looks grainy at 3 pixel samples (check that denoise is applied). There is also an unexplained dark arc at the top right of the Cycles shader-ball render with camera visibility off (`.local/tmp/f26-shots/out/geomset/f26_geomsettings_cycles_camera_off_render.png`).

@@ -39,6 +39,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - `scene_viewer_budget.py` "[out of view] Polygon Limit 5600, framed: no kept unit is farther than a demoted one" (inbox L274-276);
   - `m376_geo_playback.py`'s wrap (inbox L143-145).
 - The panel-open viewer-toolbar race (inbox L21-22). Audit the GUI scripts that measure or press in the viewer right after opening a node panel whose node has a viewer toolbar, and give them a shared wait.
+- The deprecated `QMouseEvent` overload in `Tests/gui/classic_graph_shift_drop.py` and `Tests/gui/port_graph_util.py`, which fails any script that checks for Python errors (inbox 2026-12-18).
 
 **Out:**
 - `m211_retouch.py` itself: fixed on the M308 - Knob Label Cleanup branch (the check waits for the "Reset Clone Offset" button). This milestone covers the other scripts only.
@@ -194,6 +195,12 @@ One task per script. Where the failure is a real product bug, the task fixes the
     - **No off-frame failure:** record it in Decisions and change nothing.
     - **An off-frame failure on a wrap:** drop the samples after the wrap in `at_end`'s window as well.
   - verify: three passes in one gate with zero FAIL lines, run id in Decisions.
+  - size: M
+
+- [ ] M907.P2.T6 — Build QMouseEvent with the non-deprecated constructor in the graph helpers
+  - files: `Tests/gui/classic_graph_shift_drop.py` (~80), `Tests/gui/port_graph_util.py` (~60)
+  - approach: both build `QMouseEvent(etype, QPointF(pos), button, buttons, modifiers)`, an overload PySide6 deprecates. Any script that checks for Python errors then fails on the DeprecationWarning, as `connection_cycle.py` did in M491 - Extra Input Picker gate 1 (run 50430366020). Pass the local and the global position (`QMouseEvent(etype, local, global, button, buttons, modifiers)`, global from the widget's `mapToGlobal`). Grep `Tests/gui/` for other uses of the old overload and change them the same way.
+  - verify: one remote GUI gate over `connection_cycle.py` and every script that imports the two helpers, with zero FAIL lines and no DeprecationWarning in the log.
   - size: M
 
 **Phase 907.2 gate:** one remote GUI gate over m177 (×3), m127, m600, scene_viewer_budget, m376 (×3) and every script P2.T4 changed, zero FAIL lines.

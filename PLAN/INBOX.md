@@ -2,10 +2,6 @@
 
 
 ### info — 2026-12-18 — natron-executor-5
-- refs: M491
-M491 - Extra Input Picker gate 1 (run 50430366020, eb35f82996): `NatronUtilityRasterPart4` failed and passed on retry (flake). Also: `Tests/gui/classic_graph_shift_drop.py` and `Tests/gui/port_graph_util.py` still build `QMouseEvent` with the deprecated PySide6 overload; any script that checks for Python errors fails on the DeprecationWarning (connection_cycle.py did). Move them to the local+global-position constructor.
-
-### info — 2026-12-18 — natron-executor-5
 - refs: M308
 M308 - Knob Label Cleanup gate 11 (run 50423679686, commit 1c359b94cf): `RenderIsolation.LoweringParallelRendersMidRenderFinishes` failed and passed on retry (second time today, also in M201 - Trimap Removal gate 8); `USDRenderMoonRayEveryShader1Test` timed out and passed on retry. `KernelGpuCodegenTest.UnsupportedBuiltinsNameThemselves` failed for real (stale parameter name in the test) and is fixed on the branch. Shard 2's first attempt and M201's packaging job were lost to GitHub submodule fetch timeouts (300 s, `SequenceParsing`/`tinydir`).
 

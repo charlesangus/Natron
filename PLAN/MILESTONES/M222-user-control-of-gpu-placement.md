@@ -15,3 +15,5 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-19 — Control-model comparison written (Opus consultant; report sent to the user, kept at .local/tmp/m222-control-models.md). Recommendation: per-node Execution knob (Auto/CPU/GPU, replacing the OFX-era enableGPURendering) plus a GPU Region knob (Auto/Start Here/End Here) as edge cuts in placeGraph; no Begin/End nodes. Awaiting the user's pick and answers to the open questions before elaboration.
+- 2026-12-19 — Control model (user): **Execution knob only** — per-node Execution (`execution`) Auto/CPU/GPU. No GPU Region cut knob, no Begin/End nodes.
+- 2026-12-19 — Defaults (user, all as recommended): forced GPU bypasses the pixel floor; changing Execution does not invalidate the cache; a forced-GPU node that can't run on the GPU falls back to the CPU with a visible reason (logged in farm/background renders), never fails the render; Group nodes get the Execution knob and Auto children inherit the Group's value; the OFX-era node `enableGPURendering` and project `gpuRendering` knobs are deleted so there is one control.

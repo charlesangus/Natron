@@ -11,7 +11,9 @@ Checks:
  2. Selecting both light rows and clicking New Group adds a group row named group1 with the two
     lights under it and authors collection:group1 on /collections over both. Setting the group's
     master intensity to 2 in its cell doubles both lights' output intensity.
- 3. Selecting the fill row selects /lights/fill, and only it, in the viewer.
+ 3. Choosing Delete Group from the group row's context menu removes the group row and
+    collection:group1, and puts both lights back as top-level rows.
+ 4. Selecting the fill row selects /lights/fill, and only it, in the viewer.
 
 Screenshots: m573_table.png (the table after the Solo edit), m573_groups.png (the group expanded).
 
@@ -35,8 +37,8 @@ EXPORT_FLATTENED = 2
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Q_ARG, QItemSelectionModel, QMetaObject, QModelIndex, Qt
-    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QMainWindow, QPushButton, QTabBar,
+    from PySide6.QtCore import Q_ARG, QItemSelectionModel, QMetaObject, QModelIndex, Qt, QTimer
+    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton, QTabBar,
                                    QTreeView)
     from pxr import Usd, UsdGeom
 
@@ -378,7 +380,36 @@ try:
         yield ("sleep", SETTLE_MS)
         gt.shot("m573_groups.png")
 
-        # 3. Viewer selection.
+        # 3. Delete Group from the context menu.
+        def choose_delete_group():
+            menu = QApplication.activePopupWidget()
+            if isinstance(menu, QMenu):
+                for a in menu.actions():
+                    if a.text() == "Delete Group":
+                        a.trigger()
+                        menu.close()
+                        return
+            QTimer.singleShot(50, choose_delete_group)
+
+        def delete_group_from_menu():
+            t = tree()
+            t.setCurrentIndex(group_row())
+            QTimer.singleShot(50, choose_delete_group)
+            t.customContextMenuRequested.emit(t.visualRect(group_row()).center())
+            QApplication.processEvents()
+
+        delete_group_from_menu()
+        ok = yield ("until", lambda: listed() and group_row() is None and light_row(KEY) is not None
+                    and light_row(FILL) is not None and group_members() == [], POLL_TIMEOUT_S)
+        check(ok, "Delete Group removes the group row and leaves both lights top-level (rows %r)" % entries())
+        deleted = read_stage()
+        holder = deleted.GetPrimAtPath("/collections") if deleted is not None else None
+        has_collection = holder is not None and holder.IsValid() and holder.HasAPI(Usd.CollectionAPI, "group1")
+        check(not has_collection, "collection:group1 is gone from /collections")
+        graph_view()
+
+
+        # 4. Viewer selection.
         select_rows([light_row(FILL)])
         ok = yield ("until", lambda: viewer_selection() == [FILL], POLL_TIMEOUT_S)
         check(ok, "selecting the fill row selects only %s in the viewer (%r)" % (FILL, viewer_selection()))

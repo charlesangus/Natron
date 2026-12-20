@@ -319,18 +319,22 @@ KnobGuiLightMixer::createWidget(QHBoxLayout* layout)
     _tree->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
     _tree->setContextMenuPolicy(Qt::CustomContextMenu);
     _tree->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    _tree->setMinimumHeight(TO_DPIY(260));
-    _tree->header()->setStretchLastSection(false);
-    _tree->header()->resizeSection(LightMixerModel::eColumnPath, TO_DPIX(200));
-    _tree->header()->resizeSection(LightMixerModel::eColumnType, TO_DPIX(80));
+    _tree->setMinimumHeight(_tree->fontMetrics().height() * 14);
+    _widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    layout->parentWidget()->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    QHeaderView* treeHeader = _tree->header();
+    treeHeader->setStretchLastSection(true);
+    treeHeader->setSectionResizeMode(QHeaderView::Interactive);
+    treeHeader->setSectionResizeMode(LightMixerModel::eColumnPath, QHeaderView::ResizeToContents);
+    treeHeader->setSectionResizeMode(LightMixerModel::eColumnType, QHeaderView::ResizeToContents);
     for (int c = LightMixerModel::eColumnEnable; c <= LightMixerModel::eColumnSolo; ++c) {
-        _tree->header()->resizeSection(c, TO_DPIX(50));
+        treeHeader->resizeSection(c, TO_DPIX(46));
     }
     for (int c = LightMixerModel::eColumnIntensity; c < LightMixerModel::eColumnCount; ++c) {
-        _tree->header()->resizeSection(c, TO_DPIX(70));
+        treeHeader->resizeSection(c, TO_DPIX(64));
     }
-    _tree->header()->resizeSection(LightMixerModel::eColumnColor, TO_DPIX(130));
-    _tree->header()->resizeSection(LightMixerModel::eColumnColorTemperature, TO_DPIX(90));
+    treeHeader->resizeSection(LightMixerModel::eColumnColor, TO_DPIX(110));
+    treeHeader->resizeSection(LightMixerModel::eColumnColorTemperature, TO_DPIX(80));
     QObject::connect(_tree->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]() {
         onRowsSelected();
     });
@@ -727,23 +731,35 @@ KnobGuiLightMixer::onContextMenu(const QPoint& pos)
         }
     }
     const QModelIndex clicked = _tree->indexAt(pos);
+    const int clickedGroup = clicked.isValid() ? _model->groupIndexOf(clicked) : -1;
     if (missing.empty() && _model->isMissing(clicked)) {
         missing.push_back(_model->pathOf(clicked).toStdString());
     }
-    if (missing.empty()) {
+    if (missing.empty() && (clickedGroup < 0)) {
         return;
     }
     const KnobIWPtr weakKnob = _knob;
     QMenu menu(getGui());
-    QAction* remove = menu.addAction(tr("Remove Override"));
-    remove->setToolTip(tr("Deletes the override knobs of the lights the input scene no longer has."));
+    QAction* remove = 0;
+    QAction* deleteGroup = 0;
+    if (!missing.empty()) {
+        remove = menu.addAction(tr("Remove Override"));
+        remove->setToolTip(tr("Deletes the override knobs of the lights the input scene no longer has."));
+    } else {
+        deleteGroup = menu.addAction(tr("Delete Group"));
+        deleteGroup->setToolTip(tr("Deletes this group. The lights stay in the table."));
+    }
     const QAction* chosen = menu.exec(_tree->viewport()->mapToGlobal(pos));
     USDLightMixer* mixer = mixerOf(weakKnob.lock());
-    if ((chosen != remove) || !mixer) {
+    if (!chosen || !mixer) {
         return;
     }
-    for (const std::string& path : missing) {
-        (void)mixer->removeLightOverrides(path);
+    if (chosen == remove) {
+        for (const std::string& path : missing) {
+            (void)mixer->removeLightOverrides(path);
+        }
+    } else if (chosen == deleteGroup) {
+        (void)mixer->removeLightGroup(clickedGroup);
     }
 }
 

@@ -725,11 +725,11 @@ USDLightMixer::createLightGroup(int index)
 
     PrimSelector includes;
     knobs.includes = includes.createDetached(this, groupKnobName(index, kUSDLightMixerIncludes), tr("Includes"),
-                                             tr("The lights the group holds, of those the input has."));
+                                             tr("A prim pattern selecting the lights in the group. Prims that are not lights are ignored."));
     (void)group->addKnob(knobs.includes);
     PrimSelector excludes;
     knobs.excludes = excludes.createDetached(this, groupKnobName(index, kUSDLightMixerExcludes), tr("Excludes"),
-                                             tr("The lights left out of the group even when Includes selects them."));
+                                             tr("A prim pattern selecting lights to leave out of the group, even when Includes selects them."));
     (void)group->addKnob(knobs.excludes);
 
     KnobDoublePtr masterIntensity = AppManager::createKnob<KnobDouble>(this, tr("Master Intensity"));

@@ -11,16 +11,19 @@ then MoonRay:
 A renderer this build lacks is reported as SKIP.
 
 Then, in Storm and in each of those renderers, a lens on the projector: USDCamera1's Lens Distortion
-on, Radial with K1 -0.1. The projection's Lens menu lists the camera's lens, and with it on Default
-the red patch changes shape against the lens-free one; set to None, it is the lens-free patch again.
+on, Radial with K1 -0.2, with a red and blue CheckerBoard as the plate and the view looking through
+that camera at a wider focal length that frames the card. The projection's Lens menu lists the
+camera's lens, and with it on Default the checker's lines bend against the lens-free ones; set to
+None, it is the lens-free picture again.
 
 The project format is small: every image lives in /dev/shm while a delegate may read it, and the 64 MB
 of a container's default holds only one 1920x1080 image with its mips.
 
-Screenshots, one file each, with a _viewer.png crop of the scene view beside each:
+Screenshots, with a _viewer.png crop of the scene view beside each of the first three:
 scene_projection_<renderer>_plate.png, scene_projection_<renderer>_moved.png and
 scene_projection_<renderer>_edited.png,
-and scene_projection_<renderer>_lens.png for Storm, Cycles and MoonRay.
+and scene_projection_<renderer>_lens.png for Storm, Cycles and MoonRay, a crop of the scene view
+through the lens with no crop beside it.
 
 Run through Tests/gui/run-gui-test.sh, at 1920x1080. Screenshots and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -42,18 +45,24 @@ FOCAL_LENGTH = 360.0
 CAMERA_SHIFT = 0.2
 # The view frames the card at a few hundred pixels across; a 0.2 unit move is tens of pixels.
 MIN_SHIFT_PX = 12.0
-# A barrel lens bends the patch's edges: at least this many of the grid cells change.
+# A barrel lens bends the checker's lines: at least this many of the grid cells change.
 MIN_LENS_CELLS = 12
 LENS_STEP_PX = 3
-LENS_K1 = -0.1
+LENS_K1 = -0.2
+# At 5 units a 144 mm lens on the 36 mm back frames 1.25 units, so the unit card fills most of the view.
+LENS_FOCAL_LENGTH = 144.0
+CHECKER_BOX_PX = 32
+VIEW_CONTROL = "sceneViewControl"
+FREE_CAMERA = "Free Camera"
 RED = (1.0, 0.0, 0.0, 1.0)
 GREEN = (0.0, 1.0, 0.0, 1.0)
+BLUE = (0.0, 0.0, 1.0, 1.0)
 
 try:
     from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QWidget
 
     from guitest import OUT, check, finish, plugin_problem, report, require, run, shot, widgets_of
 
@@ -74,6 +83,7 @@ try:
     project_format.setValue(next((i for i, o in enumerate(format_options) if "projectionPlate" in str(o)), len(format_options) - 1))
 
     constant = make("Constant", 0, 0)
+    checker = make("CheckerBoard", -200, 0)
     camera = make("USDCamera", 200, 0)
     project = make("USDProject3D", 0, 100)
     card = make("USDCard", 0, 200)
@@ -84,6 +94,10 @@ try:
     viewer.setPosition(0, 300)
 
     color = param(constant, "color")
+    param(checker, "boxSize").set(CHECKER_BOX_PX, CHECKER_BOX_PX)
+    param(checker, "lineWidth").set(0.0)
+    for name, colour in (("color0", RED), ("color1", BLUE), ("color2", RED), ("color3", BLUE)):
+        param(checker, name).set(*colour)
     translate = param(camera, "translate")
     param(camera, "focalLength").set(FOCAL_LENGTH)
     param(project, "crop").set(True)
@@ -158,6 +172,41 @@ try:
             image.save(path)
             report("SHOT " + path)
 
+    def save_view_only(name):
+        image = grab_view()
+        if image is not None:
+            path = os.path.join(OUT, name + ".png")
+            image.save(path)
+            report("SHOT " + path)
+
+    def view_control():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        _held.append(tabs[0])
+        top = tabs[0].findChild(QWidget, "sceneTopBar")
+        if top is None:
+            return None
+        found = [w for w in top.findChildren(QWidget) if w.objectName() == VIEW_CONTROL]
+        if found:
+            _held.append(found[0])
+        return found[0] if found else None
+
+    def pick_view(text):
+        c = view_control()
+        menu = c.menu() if c is not None else None
+        if menu is None:
+            return False
+        _held.append(menu)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.text().replace("&", "") == text:
+                _held.append(action)
+                action.trigger()
+                QApplication.processEvents()
+                return True
+        return False
+
     def activate_main_window():
         guis = [w for w in widgets_of("Gui") if w.isVisible()]
         if guis:
@@ -220,11 +269,22 @@ try:
         color.set(*RED)
         lens_menu = param(project, "lens")
         camera_lens = param(camera, "lensDistortion")
-        ok = yield ("until", lambda: scene_drawn() and patch("r") is not None, POLL_TIMEOUT_S)
-        check(ok, "%s shows the patch before the lens (error %r)" % (label, prop("natronSceneError")))
+        focal = param(camera, "focalLength")
+        camera_path = str(param(camera, "primPath").getValue())
+        focal.set(LENS_FOCAL_LENGTH)
+        require(project.connectInput(0, checker), "connect CheckerBoard1 to USDProject3D1's Image input")
+        looking = pick_view(camera_path)
+        check(looking, "the view control lists %s" % camera_path)
+        ok = yield ("until", lambda: scene_drawn() and patch("r") is not None
+                    and (not looking or prop("natronSceneLookThrough") == camera_path), POLL_TIMEOUT_S)
+        check(ok, "%s shows the checker before the lens (error %r)" % (label, prop("natronSceneError")))
         yield ("sleep", SETTLE_MS)
         plain = cells("r", LENS_STEP_PX)
         if not ok or plain is None:
+            if looking:
+                pick_view(FREE_CAMERA)
+            project.connectInput(0, constant)
+            focal.set(FOCAL_LENGTH)
             return
 
         param(camera, "model").set("Radial")
@@ -246,13 +306,13 @@ try:
 
         ok = yield ("until", reshaped, POLL_TIMEOUT_S)
         now = cells("r", LENS_STEP_PX) or set()
-        check(ok, "the camera's lens reshapes the patch in %s (%d of %d cells changed, error %r, projector %r)"
+        check(ok, "the camera's lens reshapes the checker in %s (%d of %d cells changed, error %r, projector %r)"
               % (label, len(now ^ plain), len(plain), prop("natronSceneError"), project.getPersistentMessage()))
         check(not prop("natronSceneError"), "no scene error through the lens in %s (%r)" % (label, prop("natronSceneError")))
         check(not prop("natronSceneRendererError"),
               "no renderer error through the lens in %s (%r)" % (label, prop("natronSceneRendererError")))
         yield ("sleep", SETTLE_MS)
-        save_shots("scene_projection_%s_lens" % slug)
+        save_view_only("scene_projection_%s_lens" % slug)
 
         if none_index >= 0:
             lens_menu.setValue(none_index)
@@ -262,9 +322,13 @@ try:
                 return scene_drawn() and back is not None and len(back ^ plain) < MIN_LENS_CELLS
 
             ok = yield ("until", plain_again, POLL_TIMEOUT_S)
-            check(ok, "Lens None shows the lens-free patch again in %s" % label)
+            check(ok, "Lens None shows the lens-free picture again in %s" % label)
             lens_menu.setValue(0)
         camera_lens.set(False)
+        if looking:
+            pick_view(FREE_CAMERA)
+        project.connectInput(0, constant)
+        focal.set(FOCAL_LENGTH)
         yield ("sleep", SETTLE_MS)
 
     def exercise(label, slug, renderer_id):

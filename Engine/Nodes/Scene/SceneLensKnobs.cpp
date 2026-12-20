@@ -50,11 +50,15 @@ setSecretAndDisabled(const KnobIPtr& knob,
 }
 
 std::vector<ChoiceOption>
-modelOptions()
+modelOptions(bool withNone)
 {
     std::vector<ChoiceOption> options;
     for (const LensModelParams::ModelOption& option : LensModelParams::modelOptions()) {
         options.push_back(ChoiceOption(option.id, option.label, EffectInstance::tr(option.hint).toStdString()));
+    }
+    if (withNone) {
+        options.push_back(ChoiceOption(kSceneLensModelNone, EffectInstance::tr("None").toStdString(),
+                                       EffectInstance::tr("No model: the lens is described by its maps alone.").toStdString()));
     }
 
     return options;
@@ -63,15 +67,17 @@ modelOptions()
 
 void
 SceneLensKnobs::create(KnobHolder* holder,
-                       const KnobGroupPtr& group)
+                       const KnobGroupPtr& group,
+                       bool withNone)
 {
+    offersNone = withNone;
     const auto tr = [](const char* text) { return EffectInstance::tr(text); };
 
     KnobChoicePtr modelKnob = AppManager::createKnob<KnobChoice>(holder, tr("Model"));
     modelKnob->setName("model");
     modelKnob->setHintToolTip(tr("Choice of the distortion model, i.e. the function that goes from distorted to undistorted image "
                                  "coordinates."));
-    modelKnob->populateChoices(modelOptions());
+    modelKnob->populateChoices(modelOptions(withNone));
     modelKnob->setDefaultValue((int)LensModels::eModelNuke);
     modelKnob->setAnimationEnabled(false);
     group->addKnob(modelKnob);
@@ -153,6 +159,14 @@ SceneLensKnobs::isModel(const KnobI* knob) const
 }
 
 bool
+SceneLensKnobs::isNone() const
+{
+    KnobChoicePtr modelKnob = model.lock();
+
+    return offersNone && modelKnob && (modelKnob->getValue() == LensModelParams::kModelCount);
+}
+
+bool
 SceneLensKnobs::fill(const SceneLayerEdit& edit,
                      SceneLens::LensValues* values,
                      std::string* error) const
@@ -168,13 +182,17 @@ SceneLensKnobs::fill(const SceneLayerEdit& edit,
         return false;
     }
     const int type = modelKnob->getValue();
-    if (type < 0 || type >= LensModelParams::kModelCount) {
+    const bool none = offersNone && (type == LensModelParams::kModelCount);
+    if (!none && (type < 0 || type >= LensModelParams::kModelCount)) {
         *error = EffectInstance::tr("The lens model is not valid.").toStdString();
 
         return false;
     }
     *values = SceneLens::LensValues();
-    values->model = (LensModels::ModelType)type;
+    values->hasModel = !none;
+    if (!none) {
+        values->model = (LensModels::ModelType)type;
+    }
     values->useCameraIntrinsics = intrinsics->getValue();
     values->referenceWidth = size->getValue(0);
     values->referenceHeight = size->getValue(1);
@@ -188,7 +206,7 @@ SceneLensKnobs::fill(const SceneLayerEdit& edit,
 
             return false;
         }
-        if (!LensModelParams::paramUsedBy(def.param, values->model)) {
+        if (!values->hasModel || !LensModelParams::paramUsedBy(def.param, values->model)) {
             continue;
         }
         SceneLens::ParamKeys& keys = values->params[def.param];

@@ -57,10 +57,19 @@ struct SceneLensKnobs {
     KnobBoolWPtr useCameraIntrinsics;
     KnobIntWPtr referenceSize;
     KnobDoubleWPtr pixelAspectRatio;
+    // Whether Model offers None, after the models, for a lens that only has maps.
+    bool offersNone = false;
 
-    /// Creates the knobs in @p group and shows those of the chosen model.
+    /**
+     * @brief Creates the knobs in @p group and shows those of the chosen model. With @p withNone,
+     * Model ends with None (id kSceneLensModelNone), which authors no model.
+     **/
     void create(KnobHolder* holder,
-                const KnobGroupPtr& group);
+                const KnobGroupPtr& group,
+                bool withNone = false);
+
+    /// True when Model is None.
+    bool isNone() const;
 
     /// Hides and disables the parameter knobs the chosen model does not use.
     void updateVisibility() const;
@@ -72,7 +81,8 @@ struct SceneLensKnobs {
      * @brief Reads the knobs into @p values for SceneLens::authorLens. A parameter of the chosen
      * model with an animated knob (keyframes or an expression) gets a key at every whole frame of
      * the project range, at its layer time code; any other keeps one default value, read at
-     * edit.firstFrame. Returns false, with *error set, when the knobs are gone.
+     * edit.firstFrame. None fills no model and no parameters. Returns false, with *error set,
+     * when the knobs are gone.
      **/
     bool fill(const SceneLayerEdit& edit,
               SceneLens::LensValues* values,

@@ -3007,3 +3007,6 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M590
 - Infra (natron-executor-1): PR CI run 50477620667 (PR #724, M590 - Non-Modal Notifications), job "Build · release": linking `Tests/Tests` died with `ld terminated with signal 9 [Killed]` (runner OOM). Not a code failure; re-running the failed job.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M916 - Tests Link Runner OOM
+
+- **2026-12-19 · info · refs: M497** — Gate run 50485806696 (M497 - Lens Schema And Camera Authoring, 38c6bbf46a): `KnobLabelsTest.LabelsMatchScriptNames` failed on USDCamera's new lens knobs. The shared lens-model knobs carry LensDistortion's exempted labels, and the group label didn't match `lensDistortionGroup`. Fixed on the branch in 5986095da8. Run 50482103946 before it failed to compile `SceneLens_Test.cpp:737` (old gtest, no AssertionResult from a UsdGeomCamera); fixed in 38c6bbf46a.
+  - applied 2026-12-20 by cat-plan drain: the PM's own branch-only failure, archived

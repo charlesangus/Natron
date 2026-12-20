@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-19 · info · refs: M497** — Gate run 50485806696 (M497 - Lens Schema And Camera Authoring, 38c6bbf46a): `KnobLabelsTest.LabelsMatchScriptNames` failed on USDCamera's new lens knobs. The shared lens-model knobs carry LensDistortion's exempted labels, and the group label didn't match `lensDistortionGroup`. Fixed on the branch in 5986095da8. Run 50482103946 before it failed to compile `SceneLens_Test.cpp:737` (old gtest, no AssertionResult from a UsdGeomCamera); fixed in 38c6bbf46a.
-
 - type: change-request
   refs: M888
   date: 2026-12-19

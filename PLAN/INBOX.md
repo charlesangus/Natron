@@ -2,10 +2,6 @@
 
 
 ### info — 2026-12-19 — natron-executor-5
-- refs: M201
-M201 - Trimap Removal PR CI (run 50457116770, debug test job, cb5fdec407): `CacheStressTest.NonHashedKnobSweep` aborted on `Image.cpp:945 Assertion '!bounds.isNull()'` in `pasteFromForDepth` (an M201 paste path; release gates are NDEBUG and never hit it; being fixed on the branch). Same job: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.85 s after abort, limit 1 s), `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed, and `NatronUtilityLights` and `USDRenderMoonRayLooksTest` timed out — MoonRay/utility tests under the debug build, likely load-related, to confirm on the re-run.
-
-### info — 2026-12-19 — natron-executor-5
 - refs: F25
 F25 - Overlay Flow gate 6 (run 50457699216, da299b323c, after merging main's M308 - Knob Label Cleanup): GUI `m434_interact_parity.py` ramp scene failed because M308 renamed Ramp's point labels to "Point0"/"Point1" and the reference still showed "Point 0"/"Point 1". main has the same stale reference until F25 lands (re-recorded in d4c82603ae). GUI `m148_splinewarp.py` "the slid correspondence changes the warp" failed once with no cause found in code (passed before the merge and in M308's own gate); the check now polls for the re-render. If it fails again, it's a real warp/viewer refresh bug.
 

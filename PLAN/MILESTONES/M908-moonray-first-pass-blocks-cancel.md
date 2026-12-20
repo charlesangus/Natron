@@ -140,7 +140,7 @@ A shorter first pass (one sample, small buckets) is not on the list. The scout s
 
 ## Evidence
 
-Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (Deep), all on branches that change no MoonRay code:
+Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (Deep), all on branches that change no MoonRay code: (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
 
 - **48274597761:** M856 gate, 2026-12-09. Deep 1.23 s, passed on rerun. This was M857's trigger.
 - **49961979438:** M857 timing gate. First pass 0.65-2.23 s, reaper wait 0 s, `newEngine` ≤ 0.011 s.
@@ -155,6 +155,7 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
 - **50268557063:** M866 fast gate. Large failed, including its retry.
 - **50372437503:** M852 PR CI. Large failed, then passed on retry. It also fails then passes in main's last three CI runs.
 - **50379153183:** M678 repeat run. Large failed on rerun, and the Deep repeat stopped at iteration 1. First pass 1.68-1.92 s under load, and the abort took 0.12 s on an idle runner.
+- **50457116770:** M201 PR CI (debug). Large returned 1.85 s after the abort (D L44).
 
 ## Phase 908.1: Investigate immediate-abort options
 

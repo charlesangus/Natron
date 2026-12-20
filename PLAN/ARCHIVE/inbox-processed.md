@@ -2985,3 +2985,9 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: On main, Tests/gui/node_icons_present.py likely fails since M290 - Native Cryptomatte Keyer (#694): the Cryptomatte node has no menu icon and is not in KNOWN_MISSING. Either add an icon for Cryptomatte or list it there. (Seen on the F35 branch, which is synced to main; fixed there by listing it.)
   - applied 2026-12-20 by cat-plan drain: quick fix M907.P2.T7 in M907 - Main GUI Script Failures, icon as M825.P1.T5 in M825 - Icons For Remaining Native Nodes (user, 2026-12-20)
+
+- type: change-request
+  refs: M888
+  date: 2026-12-19
+  body: VolumeBlur/VolumeSharpen (M888 - Volume Blur And Sharpen) now deep-copy each filtered grid twice to keep the input's active voxels and ignore inactive values; peak memory roughly triples per grid on large volumes. Rework to a single copy (e.g. filter into the tile field from active values only and write back into one copy) when the nodes move to the GPU path.
+  - applied 2026-12-20 by cat-plan drain: added to M960 - Volume Filter Memory And GPU Path

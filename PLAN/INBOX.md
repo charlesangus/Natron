@@ -9,11 +9,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - On a blue screen, ColorDifferenceKeyer gives infinite white (and negative infinite white) a NaN alpha, because the colour difference is inf − inf. Should a NaN difference key nothing?
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
-- type: change-request
-  refs: M888
-  date: 2026-12-19
-  body: VolumeBlur/VolumeSharpen (M888 - Volume Blur And Sharpen) now deep-copy each filtered grid twice to keep the input's active voxels and ignore inactive values; peak memory roughly triples per grid on large volumes. Rework to a single copy (e.g. filter into the tile field from active values only and write back into one copy) when the nodes move to the GPU path.
-
 
 ### 2026-12-19T09:00:00Z — info
 - refs: M590

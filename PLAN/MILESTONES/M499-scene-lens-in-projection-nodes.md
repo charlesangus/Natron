@@ -29,7 +29,7 @@ CardProject25D and USDProjectUV take lens distortion from the scene (design: `PL
   - size: L
 
 - [ ] M499.P1.T2 — GPU path
-  - files: `Engine/Gpu/Kernels/cardproject.slang`, `Engine/Nodes/Transform/CardProject25D.cpp`, `Tests/CardProject25D_Test.cpp`
+  - files: `Engine/Gpu/Kernels/cardproject.slang` (add `import lensmodels;`), `Engine/Nodes/Transform/CardProject25D.cpp` (`CardProjectGpuParams` ~:2578-2615 and its word-count asserts), `Engine/Nodes/Transform/LensModelsGpu.h` (include), `Tests/CardProject25D_Test.cpp`
   - approach: pass both models' parameter blocks through `LensModelsGpu.h` and evaluate them with `lensmodels.slang` in the kernel at the same stage as the CPU path.
   - verify: a GPU/CPU parity gtest with a 3DE anamorphic lens on both cameras, within the existing CardProject25D parity tolerance.
   - size: L
@@ -37,7 +37,7 @@ CardProject25D and USDProjectUV take lens distortion from the scene (design: `PL
 ## Phase 499.2: USDProjectUV
 
 - [ ] M499.P2.T1 — Per-vertex lens UVs
-  - files: `Engine/Nodes/Scene/USDProjectUV.{h,cpp}` (menu at :702-718, camera at :870), `Engine/Nodes/Scene/docs/USDProjectUV.md`, `Tests/Scene/USDProjectUV_Test.cpp`
+  - files: `Engine/Nodes/Scene/USDProjectUV.{h,cpp}` (camera menu knob ~:450, menu refresh ~:702-765, camera sampled ~:958-1000, render key ~:900; hold knobs `useFrameHold`/`frameHold`), `Engine/Nodes/Scene/docs/USDProjectUV.md`, `Tests/Scene/USDProjectUV_Test.cpp`
   - approach: add the lens menu. For each vertex, after the camera projection gives an undistorted aperture position, apply the distort direction and write the distorted plate UV. The lens is resolved at the node's frame (and at its hold frame when held). The tooltip carries the dense-mesh note.
   - verify: gtest: for a barrel lens, a grid's vertex UVs equal the model's forward map within 1e-6; lens None gives today's UVs.
   - size: M
@@ -53,3 +53,4 @@ CardProject25D and USDProjectUV take lens distortion from the scene (design: `PL
 ## Decisions
 
 - 2026-11-22 — A connected Undistort/Redistort map input wins over the scene lens, silently (user, grilling): connecting a map is an explicit override.
+- 2026-12-20 — Freshness check at claim: M437 has landed. CardProject25D has Hold Source and Projection Frame knobs, which give the held projection frame. Its GPU params are asserted word for word against `cardproject.slang`, which does not yet import `lensmodels`. The USDProjectUV line references were updated.

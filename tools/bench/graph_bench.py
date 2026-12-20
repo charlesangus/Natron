@@ -12,7 +12,7 @@
 #                 or the expression graphs exprchain | exprfan | exprmixed (N Grades whose Gain is an expression;
 #                 see README "Expression evaluation"), which also time every expression knob cold and warm
 #   BENCH_NODE    the node of the node and gxg topologies: transform (animated, motion blur per BENCH_MOTION_BLUR)
-#                 | blur (BENCH_BLUR_SIZE, BENCH_BLUR_FILTER) | erode (BENCH_ERODE_SIZE) | chromakeyer | edgedetect
+#                 | blur (BENCH_BLUR_SIZE, BENCH_BLUR_FILTER) | erode (BENCH_ERODE_SIZE) | screenkeyer | edgedetect
 #   BENCH_N       approximate number of processing nodes
 #   BENCH_SIZE    WxH: render generator-fed topologies at this size; BENCH_RES is then only the record's label
 #   BENCH_BLUR_SIZE  size parameter of the Blur nodes (default 3; sigma = size / 2.4)
@@ -433,9 +433,10 @@ def erode(inp):
     return n
 
 
-def chromakeyer(inp):
-    n = make("ChromaKeyer")
+def screenkeyer(inp):
+    n = make("ScreenKeyer")
     n.connectInput(0, inp)
+    param(n, "screenColor").set(0.1, 0.9, 0.1)
     return n
 
 
@@ -451,7 +452,7 @@ tweak_targets = {}
 
 def bench_node(inp):
     makers = {"transform": animated_transform, "blur": lambda i: blur(i, 0), "erode": erode,
-              "chromakeyer": chromakeyer, "edgedetect": edgedetect}
+              "screenkeyer": screenkeyer, "edgedetect": edgedetect}
     if NODE not in makers:
         raise RuntimeError("BENCH_NODE must be one of %s, got %r" % (", ".join(sorted(makers)), NODE))
     node = makers[NODE](inp)
@@ -684,7 +685,7 @@ NODE_TWEAKS = {
     "transform": ("scale", lambda k: (1.0 + 0.001 * k, 1.0 + 0.001 * k)),
     "blur": ("size", lambda k: (BLUR_SIZE * (1.0 + 0.002 * k),) * 2),
     "erode": ("size", lambda k: (ERODE_SIZE + k,) * 2),
-    "chromakeyer": ("acceptanceAngle", lambda k: (60.0 + 0.5 * k,)),
+    "screenkeyer": ("screenGain", lambda k: (1.0 + 0.002 * k,)),
     "edgedetect": ("blurSize", lambda k: (1.0 + 0.01 * k,)),
 }
 COMP_TWEAKS = {

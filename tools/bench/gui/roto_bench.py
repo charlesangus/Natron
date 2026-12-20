@@ -17,6 +17,24 @@ Ops, each with GUI_BENCH_REPS repetitions:
     add_shape      (topology roto-shapes, n = shapes) a new single-key shape among the n, timed
                    from its creation until the viewer shows it filled (read from the screen);
                    each rep removes it again
+    overlay_draw   (topology roto-overlay, n = shapes, for each ROTO_BENCH_OVERLAY_SHAPES count,
+                   and topology tracker-tracks, n = ROTO_BENCH_OVERLAY_TRACKS tracks on a Tracker
+                   over a CheckerBoard) a hover pass across the viewer, then a drag of the
+                   selected shape's top point or the middle track's centre; every shape has its
+                   feather and one stays selected; the headline is the overlay pass alone, read
+                   from NATRON_OVERLAY_DRAW_LOG, and the record also splits it into hover and drag
+    overlay_draw_all  (topology roto-overlay-all, n = shapes, for each ROTO_BENCH_OVERLAY_ALL_SHAPES
+                   count) overlay_draw with every shape and every point selected, so the hover
+                   lights feather bars on any shape and the drag moves all of them
+    overlay_warp   (topology roto-overlay-warp-<chain>, n = shapes, for each
+                   ROTO_BENCH_OVERLAY_WARP_SHAPES count and ROTO_BENCH_OVERLAY_WARP chain; runs only
+                   when named in GUI_BENCH_OPS) every shape and point selected on a Roto node that
+                   reaches the viewer through the chain (a LensDistortion, a SplineWarp, an STMap fed
+                   by a lens map, or all three; none is the matrix-only baseline). Records the
+                   GUI-thread time of the overlay mapping per frame (the probe's map_ms) over a hover
+                   pass and over unchanged redraws once the mapping has landed, the unchanged
+                   redraw's frame time, the time for the first mapping to land, and the same
+                   per-frame figures while a warp knob change is remapped
 
 Configured by the environment:
     GUI_BENCH_REPS, GUI_BENCH_OPS, GUI_BENCH_OP_TIMEOUT_S, GUI_BENCH_SEED, GUI_BENCH_OUT
@@ -32,6 +50,16 @@ Configured by the environment:
     ROTO_BENCH_PEN_INTERVAL_MS  pause between pen moves, as a tablet's report rate (default 8)
     ROTO_BENCH_DRAG_EVENTS  mouse moves per drag or hover pass (default 20)
     ROTO_BENCH_ADD_SHAPE_TIMEOUT_S  how long add_shape waits for the new shape (default 10)
+    ROTO_BENCH_OVERLAY_SHAPES  shape counts for overlay_draw (default 1,30,100)
+    ROTO_BENCH_OVERLAY_ALL_SHAPES  shape counts for overlay_draw_all (default 30)
+    ROTO_BENCH_OVERLAY_KEYS    keyframes per overlay_draw shape (default 1)
+    ROTO_BENCH_OVERLAY_TRACKS  tracks for overlay_draw's Tracker (default 50)
+    ROTO_BENCH_OVERLAY_WARP    warp chains for overlay_warp, from none, lens, spline, stmap, all
+                            (default all five)
+    ROTO_BENCH_OVERLAY_WARP_SHAPES  shape counts for overlay_warp (default 30,100,500)
+    ROTO_BENCH_OVERLAY_REDRAWS  unchanged redraws timed per rep of overlay_warp (default 20)
+    ROTO_BENCH_OVERLAY_LAND_TIMEOUT_S  how long overlay_warp waits for a mapping to land (default 60)
+    NATRON_OVERLAY_DRAW_LOG the overlay draw probe's log; overlay_draw needs it
     NATRON_ROTO_LATENCY_LOG the latency probe's log; without it no latency is reported
     NATRON_STALL_LOG        the stall monitor's log; stalls are attributed as in gui_bench.py
 
@@ -64,6 +92,8 @@ STARTUP_TIMEOUT_S = 120.0
 SETTLE_MS = 300
 RENDER_MS = 1500
 STALL_FLUSH_MS = 120
+# The stall monitor's heartbeat period.
+STALL_HEARTBEAT_MS = 10
 LATENCY_QUIET_MS = 400
 LATENCY_SETTLE_MAX_MS = 30000
 FORMATS = {"2k": "2K_DCP", "4k": "UHD_4K"}
@@ -77,13 +107,17 @@ def env_list(name, default):
     return [v.strip() for v in os.environ.get(name, default).split(",") if v.strip()]
 
 
-REPS = int(os.environ.get("GUI_BENCH_REPS", "5"))
+# run.sh passes "auto" when no --reps is given; an exception here, before the try below, would leave
+# Natron open and idle until the run's cap with nothing recorded, so "auto" means the default.
+_reps_env = os.environ.get("GUI_BENCH_REPS", "")
+REPS = int(_reps_env) if _reps_env.isdigit() else 5
 ONLY_OPS = set(env_list("GUI_BENCH_OPS", ""))
 OP_TIMEOUT_S = float(os.environ.get("GUI_BENCH_OP_TIMEOUT_S", "120"))
 SEED = int(os.environ.get("GUI_BENCH_SEED", "1"))
 WATCHDOG_S = int(os.environ.get("GUI_BENCH_WATCHDOG_S", str(6 * 3600)))
 STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 LATENCY_LOG = os.environ.get("NATRON_ROTO_LATENCY_LOG", "")
+OVERLAY_DRAW_LOG = os.environ.get("NATRON_OVERLAY_DRAW_LOG", "")
 BRUSHES = [int(v) for v in env_list("ROTO_BENCH_BRUSHES", "5,50,300")]
 FORMAT_KEYS = env_list("ROTO_BENCH_FORMATS", "2k,4k")
 UPSTREAM = [int(v) for v in env_list("ROTO_BENCH_UPSTREAM", "0,300")]
@@ -94,12 +128,43 @@ STROKE_EVENTS = int(os.environ.get("ROTO_BENCH_STROKE_EVENTS", "60"))
 PEN_INTERVAL_MS = int(os.environ.get("ROTO_BENCH_PEN_INTERVAL_MS", "8"))
 DRAG_EVENTS = int(os.environ.get("ROTO_BENCH_DRAG_EVENTS", "20"))
 ADD_SHAPE_TIMEOUT_S = float(os.environ.get("ROTO_BENCH_ADD_SHAPE_TIMEOUT_S", "10"))
+OVERLAY_SHAPE_COUNTS = sorted(int(v) for v in env_list("ROTO_BENCH_OVERLAY_SHAPES", "1,30,100"))
+OVERLAY_ALL_SHAPE_COUNTS = sorted(int(v) for v in env_list("ROTO_BENCH_OVERLAY_ALL_SHAPES", "30"))
+OVERLAY_KEYS = int(os.environ.get("ROTO_BENCH_OVERLAY_KEYS", "1"))
+OVERLAY_TRACKS = int(os.environ.get("ROTO_BENCH_OVERLAY_TRACKS", "50"))
+WARP_MODES = env_list("ROTO_BENCH_OVERLAY_WARP", "none,lens,spline,stmap,all")
+WARP_SHAPE_COUNTS = sorted(int(v) for v in env_list("ROTO_BENCH_OVERLAY_WARP_SHAPES", "30,100,500"))
+WARP_REDRAWS = int(os.environ.get("ROTO_BENCH_OVERLAY_REDRAWS", "20"))
+WARP_LAND_TIMEOUT_S = float(os.environ.get("ROTO_BENCH_OVERLAY_LAND_TIMEOUT_S", "60"))
+WARP_K1 = 0.3
+WARP_K1_NUDGE = 0.02
+WARP_AMOUNT_NUDGE = -0.02
+
+def _fatal(text):
+    """Records an error that ended the driver. Natron's embedded Python does not send a script's
+    stderr to the log, so the text also goes to driver-error.txt and the result file."""
+    out_dir = os.environ.get("NATRON_GUI_TEST_OUT", os.getcwd())
+    try:
+        if not os.path.isdir(out_dir):
+            os.makedirs(out_dir)
+        with open(os.path.join(out_dir, "driver-error.txt"), "a") as f:
+            f.write(text + "\n")
+    except OSError:
+        pass
+    try:
+        with open(os.environ.get("GUI_BENCH_OUT", os.path.join(out_dir, "roto_bench.jsonl")), "a") as f:
+            f.write(json.dumps({"type": "driver_error", "error": text}, sort_keys=True) + "\n")
+    except OSError:
+        pass
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QTreeWidget
 
     import gen_graph
     import guitest as gt
@@ -150,6 +215,7 @@ try:
             "natron_version": NatronEngine.natron.getNatronVersionString(),
             "stall_log": bool(STALL_LOG),
             "latency_log": bool(LATENCY_LOG),
+            "overlay_draw_log": bool(OVERLAY_DRAW_LOG),
             "reps": REPS,
             "seed": SEED,
             "op_timeout_s": OP_TIMEOUT_S,
@@ -190,6 +256,30 @@ try:
                 mine.append(duration)
         return {"count": len(mine), "max_ms": round(max(mine), 3) if mine else 0.0,
                 "total_ms": round(sum(mine), 3)}
+
+    def pen_records(windows):
+        """The draw probe's pen motion records that start in one of windows."""
+        if not OVERLAY_DRAW_LOG:
+            return []
+        return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
+                if "pen_ms" in r and any(t0 <= float(r["start_ms"]) <= t1 for t0, t1 in windows)]
+
+    def stalls_with_pen(windows, pens):
+        """Each stall whose midpoint falls in one of windows, with the pen motion records it
+        overlaps: the pen motion's own time and the part spent in Roto's hover handling."""
+        out = []
+        for s in read_jsonl(STALL_LOG):
+            try:
+                start, duration = float(s["start_ms"]), float(s["duration_ms"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not any(t0 <= start + duration / 2.0 <= t1 for t0, t1 in windows):
+                continue
+            hits = [r for r in pens if float(r["start_ms"]) < start + duration and float(r["end_ms"]) > start]
+            out.append({"stall_ms": round(duration, 3),
+                        "pen_ms": [round(float(r["pen_ms"]), 3) for r in hits],
+                        "roto_hover_ms": [round(float(r["roto_hover_ms"]), 3) for r in hits]})
+        return out
 
     def p95(values):
         ordered = sorted(values)
@@ -318,6 +408,26 @@ try:
         press(widget, pos, button, modifiers)
         release(widget, pos, button, modifiers)
 
+    def held_drag(gl, start, delta, into):
+        """A press, DRAG_EVENTS moves and a release, each repainted, one event per step."""
+        press(gl, start)
+        pos = start
+        try:
+            timed_repaint(gl, into)
+            yield None
+            for i in range(1, DRAG_EVENTS + 1):
+                pos = start + delta * (i / float(DRAG_EVENTS))
+                move(gl, pos, Qt.LeftButton)
+                timed_repaint(gl, into)
+                yield None
+        finally:
+            # run_op closes a rep cut by the op timeout mid-drag; the release still has to come,
+            # since the overlay edit's undo step stays open, and the Edit menu's Undo disabled,
+            # until it does.
+            release(gl, pos)
+        timed_repaint(gl, into)
+        yield None
+
     def send_key(widget, key, modifiers=Qt.NoModifier):
         QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, key, modifiers))
         QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyRelease, key, modifiers))
@@ -394,20 +504,121 @@ try:
     def viewer_node():
         return _state["viewer"]
 
-    def create(plugin_id, x, y):
+    def create(plugin_id, x, y, panel=True):
         # An open settings panel makes the node's viewer interact the active one.
-        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(panel)}
         node = app.createNode(plugin_id, -1, None, props)
         gt.require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
         node.setPosition(x, y)
         return node
 
+    def roto_panel_open():
+        for w in gt.widgets_of("RotoPanel"):
+            try:
+                if w.isVisible():
+                    return True
+            except RuntimeError:
+                continue
+        return False
+
+    def open_roto_panel(node):
+        """Opens node's settings panel, which makes its overlay interact the viewer's active one."""
+        graphs = gt.widgets_of("NodeGraph")
+        gt.require(len(graphs) > 0, "the node graph exists")
+        app.selectNode(node, True)
+        # The slot does not need the graph on screen, so any NodeGraph will do.
+        QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+        # The result of a nested "until" does not reach this generator, so the check is redone.
+        yield ("until", roto_panel_open, OP_TIMEOUT_S)
+        gt.require(roto_panel_open(), "the Roto's settings panel is open")
+
+    def tool_of(button):
+        act = button.defaultAction()
+        data = act.data() if act is not None else None
+        return data[1] if data and len(data) == 2 else None
+
+    def select_all_tools():
+        """The visible viewer tool buttons that hold the Roto's select-all tool, with its action."""
+        found = []
+        for button in gt.widgets_of("ViewerToolButton"):
+            try:
+                if not button.isVisible():
+                    continue
+                for act in button.actions():
+                    data = act.data()
+                    if data and len(data) == 2 and data[1] == "SelectAllTool":
+                        found.append((button, act))
+            except RuntimeError:
+                continue
+        return found
+
+    def select_tool():
+        """Makes the Roto's select-all tool the current one. Call it with the Roto's panel open and
+        the Roto viewed and rendered, so that the viewer shows the Roto's toolbar."""
+        yield ("sleep", SETTLE_MS)
+        tools = select_all_tools()
+        gt.require(len(tools) > 0, "the viewer shows the Roto's select-all tool")
+        # Not the Q shortcut: once the selection group is current, Q steps to the group's next tool,
+        # so a second count would measure the points tool and a third the shapes tool.
+        for _, act in tools:
+            act.trigger()
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        tools = select_all_tools()
+        gt.require(len(tools) > 0 and all(tool_of(b) == "SelectAllTool" for b, _ in tools),
+                   "the Roto's select-all tool is current")
+
+    def selected_shape_count():
+        """Shapes selected in the open Roto panel's item tree, which follows the roto selection on
+        every build, unlike the draw probe's lists field."""
+        counts = []
+        for panel in gt.widgets_of("RotoPanel"):
+            try:
+                if panel.isVisible():
+                    counts.extend(len(tree.selectedItems()) for tree in panel.findChildren(QTreeWidget))
+            except RuntimeError:
+                continue
+        return max(counts) if counts else None
+
+    def require_selected_shapes(want, total, what):
+        got = selected_shape_count()
+        if got != want:
+            raise RuntimeError("%s left %s of %d shapes selected, not %d" % (what, got, total, want))
+
+    def clear_tree_selection():
+        for panel in gt.widgets_of("RotoPanel"):
+            try:
+                if panel.isVisible():
+                    for tree in panel.findChildren(QTreeWidget):
+                        tree.clearSelection()
+            except RuntimeError:
+                continue
+        QApplication.processEvents()
+
+    def select_every_shape(sc, vmap):
+        """Selects every shape and then every point of them with Ctrl+A twice, from an empty
+        selection, with vmap calibrated for the viewer as it is now."""
+        total = len(sc.shapes)
+        click(sc.gl, sc.clear_spot(vmap))
+        # Creating a shape selects it alone, and with the grid full a press can still meet a shape;
+        # Ctrl+A only selects every shape when none is selected, so the tree empties the selection.
+        clear_tree_selection()
+        # The result of a nested "until" does not reach this generator, so each check is redone.
+        yield ("until", lambda: selected_shape_count() == 0, OP_TIMEOUT_S)
+        require_selected_shapes(0, total, "clearing the selection")
+        select_all_points(sc.gl)
+        yield ("until", lambda: selected_shape_count() == total, OP_TIMEOUT_S)
+        require_selected_shapes(total, total, "the first Ctrl+A")
+        select_all_points(sc.gl)
+        yield ("sleep", SETTLE_MS)
+        require_selected_shapes(total, total, "the select-all")
+
     def view(node):
         v = viewer_node()
         if v.getInput(0) is not None:
             v.disconnectInput(0)
-        if node is not None:
-            gt.require(v.connectInput(0, node), "the Viewer shows %s" % node.getLabel())
+        if node is not None and not v.connectInput(0, node):
+            raise RuntimeError("the Viewer shows %s" % node.getLabel())
         QApplication.processEvents()
 
     def set_format(key):
@@ -479,6 +690,7 @@ try:
         events_per_rep = 0
         status, error = "ok", None
         deadline = time.monotonic() + OP_TIMEOUT_S
+        state_start = viewer_render_state()
         try:
             if "setup" in op:
                 for cmd in steps_of(op["setup"](st)):
@@ -513,8 +725,14 @@ try:
                 windows.append((t0, t1))
                 events_per_rep = count
                 if "after" in op:
-                    for cmd in steps_of(op["after"](st, rep)):
-                        yield cmd
+                    # A rep the timeout cut still restores what it moved, though its checks may fail.
+                    try:
+                        for cmd in steps_of(op["after"](st, rep)):
+                            yield cmd
+                    except Exception:
+                        if status == "ok":
+                            raise
+                        error = "after the cut rep: " + short_error()
                 if status != "ok":
                     break
         except Exception:
@@ -533,6 +751,16 @@ try:
             "per_event_max_ms": round(event_max, 3),
             "stalls": attribute_stalls(windows),
         }
+        pens = pen_records(windows)
+        if pens:
+            spread(record, "pen", [float(r["pen_ms"]) for r in pens])
+            spread(record, "pen_roto_hover", [float(r["roto_hover_ms"]) for r in pens])
+            lookups = [int(r["box_lookups"]) for r in pens if "box_lookups" in r]
+            if lookups:
+                record["pen_box_lookups_p50"] = statistics.median(lookups)
+                record["pen_box_lookups_p95"] = p95(lookups)
+                record["pen_box_lookups_max"] = max(lookups)
+            record["stall_pen"] = stalls_with_pen(windows, pens)
         lat = latency_stats(windows)
         totals = lat.pop("_totals")
         record.update(lat)
@@ -554,6 +782,11 @@ try:
             record["overlay_p95_ms"] = round(p95(st["overlay"]), 3)
         if error:
             record["error"] = error
+        state_end = viewer_render_state()
+        for key, value in state_start.items():
+            record["viewer_%s_start" % key] = value
+        for key, value in state_end.items():
+            record["viewer_%s_end" % key] = value
         record.update(extra)
         record.update(st.get("record", {}))
         emit(record)
@@ -670,7 +903,7 @@ try:
             pts.append((x, y, x - tx * tangent, y - ty * tangent, x + tx * tangent, y + ty * tangent))
         return pts
 
-    def add_shape(roto, pts, t_first, wobble):
+    def add_shape(roto, pts, t_first, wobble, keys=None):
         bez = roto.createBezier(pts[0][0], pts[0][1], t_first)
         if bez is None:
             raise RuntimeError("createBezier failed")
@@ -678,7 +911,7 @@ try:
             bez.addControlPoint(p[0], p[1])
         bez.setCurveFinished(True)
         # Time-major, so the first point set at a frame keys the whole shape there once.
-        for k in range(KEYS):
+        for k in range(KEYS if keys is None else keys):
             t = t_first + k
             d = wobble * math.sin(0.1 * k)
             for i, p in enumerate(pts):
@@ -688,8 +921,10 @@ try:
         return bez
 
     class ShapeCtx(object):
-        def __init__(self, node, gl, vmap, t):
+        def __init__(self, node, gl, vmap, t, grid=(16, 12), keys=None):
             self.node = node
+            self.grid = grid
+            self.keys = keys
             self.roto = node.getRotoContext()
             self.gl = gl
             self.vmap = vmap
@@ -702,6 +937,8 @@ try:
             self.tangent_px = 0.33 * (2 * math.pi * self.radius_px / POINTS)
             ps = vmap.pixel_scale()
             cx, cy = vmap.to_canonical(self.centre)
+            self.centre_canonical = (cx, cy)
+            self.pixel_scale = ps
             self.target_pts = shape_points(cx, cy, self.radius_px * ps, self.tangent_px * ps)
             self.target = None
             self.shapes = []
@@ -709,7 +946,7 @@ try:
 
         def _cells(self, w, h):
             """Grid cell centres and radius for the other shapes, clear of the target."""
-            cols, rows = 16, 12
+            cols, rows = self.grid
             cw, ch = w / cols, h / rows
             r_px = 0.35 * min(cw, ch)
             keep_out = self.radius_px + self.tangent_px + 30.0
@@ -725,7 +962,7 @@ try:
         def grow(self, count):
             ps = self.vmap.pixel_scale()
             if self.target is None:
-                self.target = add_shape(self.roto, self.target_pts, self.t, 2.0 * ps)
+                self.target = add_shape(self.roto, self.target_pts, self.t, 2.0 * ps, self.keys)
                 self.shapes.append(self.target)
                 yield ("sleep", 0)
             cells, r_px = self.cells
@@ -735,7 +972,7 @@ try:
                     raise RuntimeError("the viewer has room for %d shapes only" % (len(cells) + 1))
                 cx, cy = self.vmap.to_canonical(cells[k])
                 pts = shape_points(cx, cy, r_px * ps, 0.25 * r_px * ps)
-                self.shapes.append(add_shape(self.roto, pts, self.t, 2.0 * ps))
+                self.shapes.append(add_shape(self.roto, pts, self.t, 2.0 * ps, self.keys))
                 yield ("sleep", 0)
 
         def snapshot(self):
@@ -750,6 +987,15 @@ try:
 
         def empty_spot(self):
             return QPointF(self.centre.x() + self.radius_px + 25.0, self.centre.y())
+
+        def clear_spot(self, vmap):
+            """Where vmap shows a spot no shape is near: past the target's rim, midway between two of
+            its points and so between their handles, on a diagonal, which leaves the other shapes'
+            cells farther off than on an axis of the target's keep-out square."""
+            a = math.pi / 2 - 2 * math.pi * (POINTS * 3 // 8 + 0.5) / POINTS
+            d = (self.radius_px + 25.0) * self.pixel_scale
+            cx, cy = self.centre_canonical
+            return vmap.to_widget(cx + d * math.cos(a), cy + d * math.sin(a))
 
     def same_snapshot(a, b):
         return all(abs(u - v) < 1e-6 for pa, pb in zip(a, b) for u, v in zip(pa, pb))
@@ -786,18 +1032,7 @@ try:
             st["start"], st["delta"] = start, delta
 
         def events(st, rep):
-            gl = sc.gl
-            start, delta = st["start"], st["delta"]
-            press(gl, start)
-            timed_repaint(gl, st["overlay"])
-            yield None
-            for i in range(1, DRAG_EVENTS + 1):
-                move(gl, start + delta * (i / float(DRAG_EVENTS)), Qt.LeftButton)
-                timed_repaint(gl, st["overlay"])
-                yield None
-            release(gl, start + delta)
-            timed_repaint(gl, st["overlay"])
-            yield None
+            yield from held_drag(sc.gl, st["start"], st["delta"], st["overlay"])
 
         def after(st, rep):
             yield ("sleep", SETTLE_MS)
@@ -892,6 +1127,631 @@ try:
 
         return {"before": before, "events": events, "after": after}
 
+    def overlay_draws(t0, t1):
+        """Durations of the overlay passes the draw probe logged between t0 and t1."""
+        out = []
+        for r in read_jsonl(OVERLAY_DRAW_LOG):
+            start, duration = r.get("start_ms"), r.get("duration_ms")
+            if start is not None and duration is not None and t0 <= start <= t1:
+                out.append(float(duration))
+        return out
+
+    def overlay_draw_op(gl, select, drag, restore):
+        """A hover pass across the viewer, then a drag from drag()'s (start, delta), with every
+        event forced through a synchronous repaint; the headline is the overlay pass itself, as
+        the draw probe times it, over both. select() runs before each rep and restore() after."""
+        def setup(st):
+            if not OVERLAY_DRAW_LOG:
+                raise RuntimeError("NATRON_OVERLAY_DRAW_LOG is not set")
+            st["hover_draws"], st["drag_draws"] = [], []
+            yield ("sleep", 0)
+
+        def before(st, rep):
+            for cmd in steps_of(select(st)):
+                yield cmd
+            yield ("sleep", SETTLE_MS)
+            st["start"], st["delta"] = drag(st)
+
+        def events(st, rep):
+            w, h = float(gl.width()), float(gl.height())
+            n = max(1, DRAG_EVENTS)
+            h0 = mono_ms()
+            for i in range(n + 1):
+                f = i / float(n)
+                move(gl, QPointF(0.05 * w + 0.9 * w * f, 0.5 * h + 0.4 * h * math.sin(2 * math.pi * f)))
+                timed_repaint(gl, st["overlay"])
+                yield None
+            st["hover_window"] = (h0, mono_ms())
+            start, delta = st["start"], st["delta"]
+            move(gl, start)
+            d0 = mono_ms()
+            st["drag_window"] = (d0, d0)
+            yield from held_drag(gl, start, delta, st["overlay"])
+            st["drag_window"] = (d0, mono_ms())
+
+        def after(st, rep):
+            hover = overlay_draws(*st["hover_window"])
+            dragged = overlay_draws(*st["drag_window"])
+            if not hover or not dragged:
+                raise RuntimeError("the draw probe logged %d hover and %d drag passes" % (len(hover), len(dragged)))
+            st["hover_draws"].extend(hover)
+            st["drag_draws"].extend(dragged)
+            st["headline"].extend(hover + dragged)
+            yield ("sleep", SETTLE_MS)
+            for cmd in steps_of(restore(st)):
+                yield cmd
+
+        def teardown(st):
+            rec = {}
+            for key in ("hover", "drag"):
+                values = st.get(key + "_draws") or []
+                rec["overlay_draw_%s_passes" % key] = len(values)
+                if values:
+                    rec["overlay_draw_%s_p50_ms" % key] = round(statistics.median(values), 4)
+                    rec["overlay_draw_%s_p95_ms" % key] = round(p95(values), 4)
+            st["record"] = rec
+            yield ("sleep", 0)
+
+        return {"setup": setup, "before": before, "events": events, "after": after,
+                "teardown": teardown, "headline": "values"}
+
+    def roto_overlay_draw_op(sc, every=False):
+        """overlay_draw on the Roto shapes: the target shape stays selected and its top point is
+        dragged; each rep is undone and checked. With every, all shapes and all their points are
+        selected instead, and the drag moves them all."""
+        def select(st):
+            st["original"] = sc.snapshot()
+            click(sc.gl, sc.empty_spot())
+            if every:
+                # The first Ctrl+A selects every shape, the second every point of them.
+                select_all_points(sc.gl)
+                select_all_points(sc.gl)
+                require_selected_shapes(len(sc.shapes), len(sc.shapes), "the select-all")
+            else:
+                top = sc.target_pts[0]
+                click(sc.gl, sc.widget_of(top[0], top[1]))
+                require_selected_shapes(1, len(sc.shapes), "the click on the target's top point")
+            yield ("sleep", 0)
+
+        def drag(st):
+            top = sc.target_pts[0]
+            return sc.widget_of(top[0], top[1]), QPointF(40.0, 0)
+
+        def restore(st):
+            def undo_enabled():
+                a = edit_action("undo")
+                return a is not None and a.isEnabled()
+            # The result of a nested "until" does not reach this generator, so the check is redone.
+            yield ("until", undo_enabled, 5.0)
+            if not undo_enabled():
+                raise RuntimeError("the overlay_draw drag left no undo step in the Edit menu")
+            if same_snapshot(sc.snapshot(), st["original"]):
+                raise RuntimeError("the overlay_draw drag did not move the shape")
+            for _ in range(DRAG_EVENTS + 3):
+                if same_snapshot(sc.snapshot(), st["original"]):
+                    break
+                trigger("undo")
+                QApplication.processEvents()
+            if not same_snapshot(sc.snapshot(), st["original"]):
+                raise RuntimeError("undo did not restore the shape after the overlay_draw drag")
+            yield ("sleep", SETTLE_MS)
+
+        return overlay_draw_op(sc.gl, select, drag, restore)
+
+    def overlay_shape_phase():
+        set_format(SHAPE_FORMAT)
+        gt.close_all_panels()
+        # While the panel is open the dope sheet rebuilds the rows of every shape on each shape
+        # created, so the shapes are built with it closed.
+        node = create("Roto", 0, 400, panel=False)
+        gt.require(node.getRotoContext() is not None, "the Roto node has a roto context")
+        view(node)
+        yield ("sleep", RENDER_MS)
+        gl = viewer_gl()
+        gt.require(gl is not None, "the viewer is visible")
+        fit_viewer(gl)
+        yield ("sleep", RENDER_MS)
+        vmap = ViewerMap(gl)
+        gt.require(vmap.ok, "calibrated the viewer for the overlay shapes")
+        # A finer grid than shape_phase's, so the largest count fits beside the target.
+        sc = ShapeCtx(node, gl, vmap, app.timelineGetTime(), grid=(32, 24), keys=OVERLAY_KEYS)
+        counts = OVERLAY_SHAPE_COUNTS if selected("overlay_draw") else []
+        all_counts = OVERLAY_ALL_SHAPE_COUNTS if selected("overlay_draw_all") else []
+        for count in sorted(set(counts) | set(all_counts)):
+            gt.section("overlay-shapes-%d" % count)
+            view(None)
+            gt.close_all_panels()
+            t0 = mono_ms()
+            for cmd in sc.grow(count):
+                yield cmd
+            emit({"type": "setup", "what": "overlay-shapes", "n": count, "points": POINTS,
+                  "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
+            yield from open_roto_panel(node)
+            view(node)
+            yield ("sleep", RENDER_MS)
+            yield from select_tool()
+            extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS, "keys": OVERLAY_KEYS}
+            if count in counts:
+                for cmd in run_op("overlay_draw", roto_overlay_draw_op(sc), "roto-overlay", count, extra):
+                    yield cmd
+            if count in all_counts:
+                for cmd in run_op("overlay_draw_all", roto_overlay_draw_op(sc, every=True), "roto-overlay-all",
+                                  count, extra):
+                    yield cmd
+        view(None)
+        node.destroy(False)
+        yield ("sleep", SETTLE_MS)
+
+    def record_op_error(op, topology, n, extra):
+        """Records the exception being handled as the op's result, so the run goes on to the next op."""
+        text = traceback.format_exc()
+        record = {"type": "op", "op": op, "kind": "roto", "topology": topology, "n": n, "status": "error",
+                  "error": text}
+        record.update(extra)
+        emit(record)
+        report("RESULT " + json.dumps(record, sort_keys=True))
+        check(False, "%s %s n=%d: error (%s)" % (op, topology, n, text.strip().splitlines()[-1]))
+
+    def overlay_passes_in(records, windows):
+        """Of records, read from the probe log, the overlay passes that started in one of windows."""
+        return [r for r in records
+                if r.get("start_ms") is not None and "pen_ms" not in r
+                and any(t0 <= r["start_ms"] <= t1 for t0, t1 in windows)]
+
+    def overlay_mark():
+        """The probe log's record count and the clock now, for overlay_passes_since."""
+        return len(read_jsonl(OVERLAY_DRAW_LOG)), mono_ms()
+
+    def overlay_passes_since(mark):
+        """Every probe record written after mark, whatever started it."""
+        count, t0 = mark
+        return [r for r in read_jsonl(OVERLAY_DRAW_LOG)[count:]
+                if r.get("start_ms") is not None and "pen_ms" not in r and r["start_ms"] >= t0]
+
+    def viewer_render_state():
+        """The viewer's stale flag and its stale transition count, where a viewer is visible."""
+        gl = viewer_gl()
+        if gl is None:
+            return {}
+        return {"stale": bool(gl.property("natronViewerStale")),
+                "stale_transitions": int(gl.property("natronViewerStaleTransitions"))}
+
+    def map_values(passes):
+        """The GUI-thread mapping time of each pass; a pass with no mapper in it (the matrix path) mapped for 0."""
+        return [float(r.get("map_ms", 0.0)) for r in passes]
+
+    def spread(rec, prefix, values):
+        rec[prefix + "_passes"] = len(values)
+        if values:
+            rec[prefix + "_p50_ms"] = round(statistics.median(values), 4)
+            rec[prefix + "_p95_ms"] = round(p95(values), 4)
+            rec[prefix + "_max_ms"] = round(max(values), 4)
+
+    def draw_split(rec, prefix, passes):
+        """Where the passes' time went: draw lists drawn, renderer time (uploads included) with its
+        setup part, the curve walk, the selected-points box, the tools and host overlays, the closing glFinish, the rest of the pass, and vertex uploads.
+        Logs from before the probe had these fields are skipped."""
+        split = [r for r in passes if "walk_ms" in r]
+        spread(rec, prefix + "_renderer", [float(r["renderer_ms"]) for r in split])
+        spread(rec, prefix + "_setup", [float(r["setup_ms"]) for r in split])
+        spread(rec, prefix + "_walk", [float(r["walk_ms"]) for r in split])
+        spread(rec, prefix + "_bbox", [float(r.get("bbox_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_tools", [float(r.get("tools_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_host", [float(r.get("host_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_finish", [float(r.get("finish_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) - float(r["walk_ms"]) - float(r.get("bbox_ms", 0.0)) - float(r.get("tools_ms", 0.0)) - float(r.get("host_ms", 0.0)) - float(r.get("finish_ms", 0.0)) for r in split])
+        for field in ("select", "sig", "dispatch", "key", "extras"):
+            spread(rec, prefix + "_walk_" + field, [float(r.get("walk_%s_ms" % field, 0.0)) for r in split])
+        gpu = [r for r in split if "gpu_lists_ms" in r]
+        spread(rec, prefix + "_gpu_lists", [float(r["gpu_lists_ms"]) for r in gpu])
+        spread(rec, prefix + "_gpu_other", [float(r["gpu_other_ms"]) for r in gpu])
+        if gpu:
+            rec[prefix + "_samples_p50"] = statistics.median([int(r["samples"]) for r in gpu])
+            rec[prefix + "_samples_max"] = max(int(r["samples"]) for r in gpu)
+        sized = [r for r in split if "vertices" in r]
+        if sized:
+            rec[prefix + "_vertices_p50"] = statistics.median([int(r["vertices"]) for r in sized])
+            rec[prefix + "_vertices_max"] = max(int(r["vertices"]) for r in sized)
+            rec[prefix + "_draw_calls_p50"] = statistics.median([int(r["draw_calls"]) for r in sized])
+            rec[prefix + "_draw_calls_max"] = max(int(r["draw_calls"]) for r in sized)
+        lists = [int(r["lists"]) for r in split]
+        uploads = [int(r["uploads"]) for r in split]
+        if split:
+            rec[prefix + "_lists_p50"] = statistics.median(lists)
+            rec[prefix + "_lists_max"] = max(lists)
+            rec[prefix + "_uploads"] = sum(uploads)
+            rec[prefix + "_uploads_max"] = max(uploads)
+
+    def warp_curve_square(ctx, pts, t):
+        bez = ctx.createBezier(pts[0][0], pts[0][1], t)
+        if bez is None:
+            raise RuntimeError("createBezier made no curve")
+        for p in pts[1:]:
+            bez.addControlPoint(p[0], p[1])
+        bez.setCurveFinished(True)
+        return bez
+
+    def build_warp_chain(mode, roto, x, y, made):
+        """Creates the chain's nodes below roto with their panels closed, so only the Roto draws an
+        overlay, appending each to made as it goes so a failure part way leaves them destroyable.
+        Returns (the node to view, the knob that nudges the chain)."""
+        def need(ok, label, detail=""):
+            if not ok:
+                raise RuntimeError(label + (" (" + detail + ")" if detail else ""))
+
+        def make(plugin_id):
+            node = app.createNode(plugin_id, -1, None,
+                                  {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)})
+            need(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
+            node.setPosition(x, y + 120 * (len(made) + 1))
+            made.append(node)
+            return node
+
+        def connect(node, index, source):
+            need(node.connectInput(index, source), "%s input %d reads %s" % (node.getScriptName(), index, source.getScriptName()))
+
+        def knob(node, name):
+            p = node.getParam(name)
+            need(p is not None, "%s has a parameter %s" % (node.getScriptName(), name))
+            return p
+
+        tail = roto
+        nudge = None
+        if mode in ("lens", "all"):
+            lens = make("LensDistortion")
+            knob(lens, "k1").set(WARP_K1)
+            connect(lens, 0, tail)
+            tail = lens
+            nudge = (knob(lens, "k1"), WARP_K1, WARP_K1 + WARP_K1_NUDGE)
+        if mode in ("spline", "all"):
+            warp = make("SplineWarp")
+            connect(warp, 0, tail)
+            ctx, sw = warp.getRotoContext(), warp.getSplineWarp()
+            need(ctx is not None and sw is not None, "the SplineWarp has curves and links")
+            w, h = (float(v) for v in xy_format_size())
+            half = 0.3 * h
+            t = app.timelineGetTime()
+            src_pts = [(w / 2 - half, h / 2 - half), (w / 2 + half, h / 2 - half),
+                       (w / 2 + half, h / 2 + half), (w / 2 - half, h / 2 + half)]
+            dst_pts = list(src_pts)
+            dst_pts[2] = (dst_pts[2][0] - 0.15 * half, dst_pts[2][1] - 0.15 * half)
+            src = warp_curve_square(ctx, src_pts, t)
+            dst = warp_curve_square(ctx, dst_pts, t)
+            need(sw.link(src, dst) is not None, "the SplineWarp links its source and destination curves")
+            tail = warp
+            if mode == "spline":
+                nudge = (knob(warp, "amount"), 1.0, 1.0 + WARP_AMOUNT_NUDGE)
+        if mode in ("stmap", "all"):
+            bg = make("Constant")
+            uv = make("LensDistortion")
+            knob(uv, "k1").set(WARP_K1)
+            connect(uv, 0, bg)
+            knob(uv, "outputMode").set("STMap")
+            stmap = make("STMap")
+            connect(stmap, 0, uv)
+            connect(stmap, 1, tail)
+            tail = stmap
+            if mode == "stmap":
+                nudge = (knob(uv, "k1"), WARP_K1, WARP_K1 + WARP_K1_NUDGE)
+        return tail, nudge
+
+    def xy_format_size():
+        fmt = FORMATS[SHAPE_FORMAT]
+        return {"2K_DCP": (2048, 1080), "UHD_4K": (3840, 2160)}[fmt]
+
+    def job_summary(prefix, passes):
+        """The Mapper jobs the probe logged in passes, as flat record fields: how many finished and how,
+        the wall time of their prepare and mapping, and per leg node how often it was prepared fresh (the
+        cache missed), its prepare time, and whether a leg ran per point."""
+        jobs = [j for r in passes for j in r.get("jobs", [])]
+        out = {prefix + "_jobs": len(jobs)}
+        for outcome in ("landed", "abandoned", "dropped"):
+            out[prefix + "_jobs_" + outcome] = sum(1 for j in jobs if j.get("outcome") == outcome)
+        out[prefix + "_jobs_unsettled"] = sum(1 for j in jobs if not j.get("settled", True))
+        out[prefix + "_jobs_prepare_ms"] = round(sum(j.get("prepare_ms", 0.0) for j in jobs), 3)
+        out[prefix + "_jobs_map_ms"] = round(sum(j.get("map_ms", 0.0) for j in jobs), 3)
+        out[prefix + "_jobs_map_max_ms"] = round(max([j.get("map_ms", 0.0) for j in jobs] or [0.0]), 3)
+        out[prefix + "_jobs_points"] = sum(j.get("points", 0) for j in jobs)
+        per_node = {}
+        for j in jobs:
+            for leg in j.get("legs", []):
+                acc = per_node.setdefault(leg.get("node", ""), {"fresh": 0, "ms": 0.0, "per_point": 0})
+                acc["fresh"] += 1 if leg.get("fresh") else 0
+                acc["ms"] += leg.get("ms", 0.0)
+                acc["per_point"] += 1 if leg.get("kind") == "per_point" else 0
+        out[prefix + "_legs"] = {n: {"fresh": a["fresh"], "ms": round(a["ms"], 3), "per_point": a["per_point"]}
+                                 for n, a in per_node.items()}
+        return out
+
+    def queue_wait_summary(prefix, passes):
+        """How long thread pool jobs waited to start, from the probe's per-pass queue_wait records, per
+        class (overlay, render_task, parallel_for, handoff): <prefix><class>_queue_wait_{count,max_ms,mean_ms}."""
+        out = {}
+        for cls in ("overlay", "render_task", "parallel_for", "handoff"):
+            waits = [r["queue_wait"][cls] for r in passes if cls in r.get("queue_wait", {})]
+            count = sum(w["count"] for w in waits)
+            out[prefix + cls + "_queue_wait_count"] = count
+            out[prefix + cls + "_queue_wait_max_ms"] = round(max([w["max_ms"] for w in waits] or [0.0]), 3)
+            out[prefix + cls + "_queue_wait_mean_ms"] = round(sum(w["sum_ms"] for w in waits) / count, 3) if count else 0.0
+        return out
+
+    def overlay_warp_op(sc, nudge):
+        """Every shape and point selected; times the overlay passes' mapping on the GUI thread over a
+        hover sweep and over unchanged redraws, and the unchanged redraw's frame time. The first mapping
+        is waited for before the first rep, and nudge's knob is changed and restored after the last."""
+        gl = sc.gl
+        last_mark = {}
+
+        def repaint_until_landed(deadline_s, passes_out=None, remap=False):
+            """Repaints, letting the pool and the event loop run, until a pass after the call began
+            reports every mapping landed. Every probe record since the call began counts, those of
+            paints the event loop made while this slept as well as of its own repaints. With remap,
+            only a complete pass after one that started mapping jobs or was incomplete counts, so a
+            change that has not reached the mapping yet is not taken for one that landed. passes_out
+            receives the records up to and including the landing pass, which is then its last. Returns
+            (landed, ms from the call to the first complete pass, whether an incomplete pass was seen)."""
+            mark = overlay_mark()
+            last_mark["ms"] = mark[1]
+            end = time.monotonic() + deadline_s
+            seen_incomplete = False
+            while time.monotonic() < end:
+                gl.repaint()
+                passes = overlay_passes_since(mark)
+                seen_incomplete = any(r.get("map_incomplete") for r in passes)
+                started = not remap
+                for k, r in enumerate(passes):
+                    started = started or bool(r.get("map_incomplete")) or bool(r.get("jobs"))
+                    if started and not r.get("map_incomplete"):
+                        if passes_out is not None:
+                            passes_out.extend(passes[:k + 1])
+                        return True, r["start_ms"] - mark[1], seen_incomplete
+                yield ("sleep", 10)
+            if passes_out is not None:
+                passes_out.extend(overlay_passes_since(mark))
+            return False, mono_ms() - mark[1], seen_incomplete
+
+        def setup(st):
+            if not OVERLAY_DRAW_LOG:
+                raise RuntimeError("NATRON_OVERLAY_DRAW_LOG is not set")
+            st["hover"], st["cached"], st["frames"], st["cached_overlay"] = [], [], [], []
+            st["hover_windows"], st["cached_windows"] = [], []
+            # The warp chain's view can sit differently from the Roto's when the shapes were laid out.
+            vmap = ViewerMap(gl)
+            if not vmap.ok:
+                raise RuntimeError("the viewer could not be calibrated for the select-all")
+            yield from select_every_shape(sc, vmap)
+            land_passes = []
+            ok, land_ms, _ = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, land_passes)
+            st["land"] = (ok, land_ms)
+            st["land_passes"] = land_passes
+            if not ok:
+                raise RuntimeError("the first overlay mapping did not land within %g s" % WARP_LAND_TIMEOUT_S)
+            # Every selected shape draws its own list, so far fewer lists than shapes means the
+            # select-all did not take and the op would time a different overlay.
+            lists = [int(r["lists"]) for r in land_passes if "lists" in r]
+            if lists and lists[-1] < len(sc.shapes) // 2:
+                raise RuntimeError("the overlay drew %d lists for %d shapes: the select-all did not select them"
+                                   % (lists[-1], len(sc.shapes)))
+
+        def events(st, rep):
+            w, h = float(gl.width()), float(gl.height())
+            n = max(1, DRAG_EVENTS)
+            h0 = mono_ms()
+            for i in range(n + 1):
+                f = i / float(n)
+                move(gl, QPointF(0.05 * w + 0.9 * w * f, 0.5 * h + 0.4 * h * math.sin(2 * math.pi * f)))
+                timed_repaint(gl, st["overlay"])
+                yield None
+            # Only the bounds: reading the probe log here would stall the GUI thread inside the
+            # timed window. teardown reads it once the reps are over.
+            st["hover_windows"].append((h0, mono_ms()))
+            move(gl, QPointF(w / 2.0, h / 2.0))
+            gl.repaint()
+            c0 = mono_ms()
+            for _ in range(max(1, WARP_REDRAWS)):
+                f0 = mono_ms()
+                gl.repaint()
+                st["frames"].append(mono_ms() - f0)
+                yield None
+            st["cached_windows"].append((c0, mono_ms()))
+
+        def teardown(st):
+            # A stall is stamped from the last heartbeat before it; letting two pass keeps a stall
+            # the log read below causes clear of the last rep's window.
+            yield ("sleep", 2 * STALL_HEARTBEAT_MS)
+            records = read_jsonl(OVERLAY_DRAW_LOG)
+            st["hover"].extend(overlay_passes_in(records, st.get("hover_windows", [])))
+            st["cached"].extend(overlay_passes_in(records, st.get("cached_windows", [])))
+            rec = {"overlay_warp_land_ms": round(st["land"][1], 3) if "land" in st else None}
+            rec.update(job_summary("overlay_warp_land", st.get("land_passes", [])))
+            cached_passes = st.get("cached", [])
+            hover, cached = map_values(st.get("hover", [])), map_values(cached_passes)
+            spread(rec, "overlay_warp_map_hover", hover)
+            spread(rec, "overlay_warp_map_cached", cached)
+            spread(rec, "overlay_warp_cached_frame", st.get("frames", []))
+            spread(rec, "overlay_warp_cached_overlay", [float(r["duration_ms"]) for r in cached_passes])
+            draw_split(rec, "overlay_warp_cached", cached_passes)
+            rec["overlay_warp_cached_incomplete"] = sum(1 for r in cached_passes if r.get("map_incomplete"))
+            st["headline"].extend(hover + cached)
+            if nudge is not None and "land" in st:
+                knob, base, moved = nudge
+                knob.set(moved)
+                remap = []
+                ok, land, saw = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, remap, remap=True)
+                rec["overlay_warp_remap_landed"] = bool(ok)
+                rec["overlay_warp_remap_saw_incomplete"] = bool(saw)
+                rec["overlay_warp_remap_land_ms"] = round(land, 3)
+                # The land time also holds the wait for the knob change to reach the chain's hash (a
+                # change made while the viewer renders is applied when the render ends) and the jobs'
+                # compute; these split it so that only what follows the last job is the mapper's own.
+                # A pass logs the jobs that ended while it drew, so the landing pass's jobs may end
+                # after it started: what follows them is measured to the end of that pass, when the
+                # remap was on screen.
+                drawn = None
+                if ok and remap and "end_ms" in remap[-1]:
+                    drawn = remap[-1]["end_ms"] - last_mark["ms"]
+                    rec["overlay_warp_remap_drawn_ms"] = round(drawn, 3)
+                remap_jobs = [j for r in remap for j in r.get("jobs", [])]
+                if remap_jobs:
+                    first_start = min(j["start_ms"] for j in remap_jobs) - last_mark["ms"]
+                    last_end = max(j["end_ms"] for j in remap_jobs) - last_mark["ms"]
+                    rec["overlay_warp_remap_first_job_ms"] = round(first_start, 3)
+                    rec["overlay_warp_remap_jobs_end_ms"] = round(last_end, 3)
+                    if drawn is not None:
+                        rec["overlay_warp_remap_after_jobs_ms"] = round(drawn - last_end, 3)
+                rec["overlay_warp_remap_probe_passes"] = len(remap)
+                rec["overlay_warp_remap_unmapped_passes"] = sum(1 for r in remap if "map_ms" not in r)
+                spread(rec, "overlay_warp_remap_map", map_values(remap))
+                rec.update(job_summary("overlay_warp_remap", remap))
+                rec.update(queue_wait_summary("overlay_warp_remap_", remap))
+                knob.set(base)
+                yield from repaint_until_landed(WARP_LAND_TIMEOUT_S)
+            st["record"] = rec
+            yield ("sleep", 0)
+
+        return {"setup": setup, "events": events, "teardown": teardown, "headline": "values"}
+
+    def overlay_warp_phase():
+        set_format(SHAPE_FORMAT)
+        gt.close_all_panels()
+        # While the panel is open the dope sheet rebuilds the rows of every shape on each shape
+        # created, so the shapes are built with it closed.
+        node = create("Roto", 0, 400, panel=False)
+        gt.require(node.getRotoContext() is not None, "the Roto node has a roto context")
+        view(node)
+        yield ("sleep", RENDER_MS)
+        gl = viewer_gl()
+        gt.require(gl is not None, "the viewer is visible")
+        fit_viewer(gl)
+        yield ("sleep", RENDER_MS)
+        vmap = ViewerMap(gl)
+        gt.require(vmap.ok, "calibrated the viewer for the overlay warp shapes")
+        sc = ShapeCtx(node, gl, vmap, app.timelineGetTime(), grid=(32, 24), keys=OVERLAY_KEYS)
+        for count in WARP_SHAPE_COUNTS:
+            gt.section("overlay-warp-shapes-%d" % count)
+            view(None)
+            gt.close_all_panels()
+            t0 = mono_ms()
+            try:
+                for cmd in sc.grow(count):
+                    yield cmd
+            except Exception:
+                for mode in WARP_MODES:
+                    record_op_error("overlay_warp", "roto-overlay-warp-" + mode, count,
+                                    {"warp": mode, "shapes": count, "phase": "grow"})
+                break
+            emit({"type": "setup", "what": "overlay-warp-shapes", "n": count, "points": POINTS,
+                  "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
+            yield from open_roto_panel(node)
+            view(node)
+            yield ("sleep", RENDER_MS)
+            yield from select_tool()
+            for mode in WARP_MODES:
+                made = []
+                t0 = mono_ms()
+                try:
+                    if mode not in ("none", "lens", "spline", "stmap", "all"):
+                        raise RuntimeError("overlay warp chain %s is unknown" % mode)
+                    tail, nudge = build_warp_chain(mode, node, 0, 400, made)
+                    view(tail)
+                    yield ("sleep", RENDER_MS)
+                    extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS,
+                             "keys": OVERLAY_KEYS, "warp": mode, "chain_build_ms": round(mono_ms() - t0, 3)}
+                    for cmd in run_op("overlay_warp", overlay_warp_op(sc, nudge), "roto-overlay-warp-" + mode,
+                                      count, extra):
+                        yield cmd
+                except Exception:
+                    record_op_error("overlay_warp", "roto-overlay-warp-" + mode, count, {"warp": mode, "shapes": count})
+                try:
+                    view(None)
+                    for made_node in made:
+                        made_node.destroy(False)
+                except Exception:
+                    record_op_error("overlay_warp", "roto-overlay-warp-" + mode, count,
+                                    {"warp": mode, "shapes": count, "phase": "cleanup"})
+                yield ("sleep", SETTLE_MS)
+        view(None)
+        node.destroy(False)
+        yield ("sleep", SETTLE_MS)
+
+    def xy(value):
+        if hasattr(value, "x") and hasattr(value, "y"):
+            return float(value.x), float(value.y)
+        return float(value[0]), float(value[1])
+
+    def overlay_track_phase():
+        set_format(SHAPE_FORMAT)
+        gt.close_all_panels()
+        source = app.createNode("CheckerBoard")
+        gt.require(source is not None, "create CheckerBoard", gt.plugin_problem("CheckerBoard"))
+        source.setPosition(0, 200)
+        node = create("Tracker", 0, 400)
+        gt.require(node.connectInput(0, source), "the CheckerBoard feeds the Tracker")
+        tracker = node.getTrackerContext()
+        gt.require(tracker is not None, "the Tracker has a tracker context")
+        view(node)
+        yield ("sleep", RENDER_MS)
+        gl = viewer_gl()
+        gt.require(gl is not None, "the viewer is visible")
+        fit_viewer(gl)
+        yield ("sleep", RENDER_MS)
+        vmap = ViewerMap(gl)
+        gt.require(vmap.ok, "calibrated the viewer for the tracks")
+        w, h = float(gl.width()), float(gl.height())
+        cols = max(1, int(math.ceil(math.sqrt(OVERLAY_TRACKS * w / h))))
+        rows = int(math.ceil(OVERLAY_TRACKS / float(cols)))
+        t = app.timelineGetTime()
+        tracks, centres, spots = [], [], []
+        view(None)
+        t0 = mono_ms()
+        for k in range(OVERLAY_TRACKS):
+            spot = QPointF((0.1 + 0.8 * ((k % cols) + 0.5) / cols) * w, (0.1 + 0.8 * ((k // cols) + 0.5) / rows) * h)
+            track = tracker.createTrack()
+            gt.require(track is not None, "created track %d" % k)
+            centre = track.getParam("centerPoint")
+            gt.require(centre is not None, "track %d has a centre parameter" % k)
+            centre.set(*vmap.to_canonical(spot))
+            tracks.append(track)
+            centres.append(centre)
+            spots.append(spot)
+            yield ("sleep", 0)
+        emit({"type": "setup", "what": "overlay-tracks", "n": OVERLAY_TRACKS, "build_ms": round(mono_ms() - t0, 3)})
+        view(node)
+        yield ("sleep", RENDER_MS)
+        target = OVERLAY_TRACKS // 2
+        empty = QPointF(0.05 * w, 0.05 * h)
+
+        def select(st):
+            st["original"] = xy(centres[target].get(float(t)))
+            click(gl, empty)
+            click(gl, spots[target])
+            yield ("sleep", 0)
+
+        def drag(st):
+            return spots[target], QPointF(25.0, 0)
+
+        def restore(st):
+            moved = xy(centres[target].get(float(t)))
+            ox, oy = st["original"]
+            if abs(moved[0] - ox) < 1e-6 and abs(moved[1] - oy) < 1e-6:
+                raise RuntimeError("the overlay_draw drag did not move the track")
+            centres[target].set(ox, oy)
+            QApplication.processEvents()
+            back = xy(centres[target].get(float(t)))
+            if abs(back[0] - ox) > 1e-6 or abs(back[1] - oy) > 1e-6:
+                raise RuntimeError("the track centre was not restored after the overlay_draw drag")
+            yield ("sleep", SETTLE_MS)
+
+        extra = {"format": FORMATS[SHAPE_FORMAT], "tracks": OVERLAY_TRACKS}
+        for cmd in run_op("overlay_draw", overlay_draw_op(gl, select, drag, restore), "tracker-tracks",
+                          OVERLAY_TRACKS, extra):
+            yield cmd
+        del tracks[:], centres[:]
+        view(None)
+        node.destroy(False)
+        source.destroy(False)
+        yield ("sleep", SETTLE_MS)
+
     def shape_phase():
         set_format(SHAPE_FORMAT)
         gt.close_all_panels()
@@ -933,12 +1793,20 @@ try:
         node.destroy(False)
         yield ("sleep", SETTLE_MS)
 
+    def guarded(op, phase):
+        """Runs a phase's commands; an exception is recorded as op's error and the run goes on."""
+        try:
+            for cmd in phase:
+                yield cmd
+        except Exception:
+            record_op_error(op, "phase", 0, {"phase": "setup"})
+
     def steps():
         # Written before any wait, so a run that never gets going still leaves a record of having started.
         emit(host_record())
         report("NOTE roto bench started; results in %s" % OUT_PATH)
-        ok = yield ("until", lambda: main_window() is not None and viewer_gl() is not None, STARTUP_TIMEOUT_S)
-        gt.require(ok, "the main window and viewer are up")
+        ok = yield ("until", lambda: main_window() is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the main window is up")
         gt.close_all_panels()
         activate()
         if not STALL_LOG:
@@ -950,8 +1818,11 @@ try:
             viewer = app.createNode("Viewer")
         gt.require(viewer is not None, "a Viewer node exists")
         _state["viewer"] = viewer
+        # A fresh project has no viewer: its widget exists only once the node does.
+        ok = yield ("until", lambda: viewer_gl() is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the viewer widget is up")
         if any(selected("stroke_%dpx" % b) for b in BRUSHES) or selected("pen_up"):
-            for cmd in stroke_phase():
+            for cmd in guarded("stroke", stroke_phase()):
                 yield cmd
             if not app.resetProject():
                 raise RuntimeError("resetProject failed")
@@ -960,15 +1831,28 @@ try:
             gt.require(viewer is not None, "a Viewer node exists after the reset")
             _state["viewer"] = viewer
         if any(selected(k) for k in ("drag_point", "drag_tangent", "drag_feather", "transform_box", "hover")):
-            for cmd in shape_phase():
+            for cmd in guarded("shapes", shape_phase()):
+                yield cmd
+        if selected("overlay_draw") or selected("overlay_draw_all"):
+            if not OVERLAY_DRAW_LOG:
+                report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_draw has nothing to measure")
+            for cmd in guarded("overlay_draw", overlay_shape_phase()):
+                yield cmd
+        if "overlay_warp" in ONLY_OPS:
+            if not OVERLAY_DRAW_LOG:
+                report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_warp has nothing to measure")
+            for cmd in guarded("overlay_warp", overlay_warp_phase()):
+                yield cmd
+        if selected("overlay_draw"):
+            for cmd in guarded("overlay_draw", overlay_track_phase()):
                 yield cmd
         _out.close()
 
     gt.run(steps())
 except Exception:
+    _fatal("roto_bench setup error: " + traceback.format_exc())
     try:
         check(False, "setup error: " + traceback.format_exc())
         gt.finish()
     except NameError:
-        traceback.print_exc()
         os._exit(1)

@@ -136,8 +136,12 @@ warp, or the whole warp with Invert Map on.
 - The gradient makes the Map be read one pixel past the render window. A hard Map edge between
   black and white tears the image along it where the warp is large; soften the Map to bend the
   image instead.
-- The Map scales where the Source is sampled, before Crop To Format and before a transform above
-  the Source is folded in. The cookie cutter mask on `outputMask` is scaled the same way.
+- The Map scales where the Source is sampled, before Crop To Format and before the transforms and
+  warps above the Source are folded in. The cookie cutter mask on `outputMask` is scaled the same
+  way. With the Map connected the node is not folded into a consumer below it, which would sample
+  through its field without the Map.
+- Overlays drawn through the node follow the Map: a point moves by its displacement scaled by the
+  Map value at the point.
 - The host mask and mix apply after the Map, blending the Map-scaled warp with the Source: the Map
   changes geometry, the mask changes pixels.
 - With motion blur the Map is read once, at the render time, and scales every sub-frame.
@@ -155,7 +159,7 @@ Tolerance:
 | SplineWarp (SplineWarp) | exact | `ParityTolerance::exact()` | Map: a black Map against the Source, a white Map and a disconnected Map against no Map, a Map of 0.5 (impulse) against `Resampler::interpolate()` halfway, the Map outside its image, Invert Map, an unresolved channel, two tiles against the whole window, a Mask after the Map against the Source and the unmasked render (`NativeSplineWarpMap_Test.cpp`) |
 | SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()`, exact for impulse | Map: mip 1 against the downscaled full-resolution render, a Ramp Map at mip 1 against `Resampler::interpolateSuper()` with the Map-scaled Jacobian, Mix 0.5 after the Map, a black Map with motion blur against the Source (`NativeSplineWarpMap_Test.cpp`) |
 | SplineWarp (SplineWarp) | measured | `kWarpTolerance` (1e-4, CPU) | Map: a Map of 0.5 with motion blur against the warp moved halfway, whose coordinates round differently (`NativeSplineWarpMap_Test.cpp`) |
-| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | the GPU against the CPU with a Map under each filter and solver, disconnected again, outside its image under Black and Stretch, inverted, an unresolved channel, gamma with Smooth and from another channel, motion blur, Mask and Mix, the outputMask plane (`NativeSplineWarpGpu_Test.cpp`) |
+| SplineWarp (SplineWarp) | resampling | `ParityTolerance::resampling()` | the GPU against the CPU with a Map under each filter and solver, disconnected again, outside its image under Black and Stretch, inverted, an unresolved channel, gamma with Smooth and from another channel, motion blur, Mask and Mix, the outputMask plane, a Transform or SplineWarp concatenated into a mapped warp, a mapped SplineWarp above another one (`NativeSplineWarpGpu_Test.cpp`) |
 
 **Transform page:** every curve and layer has its own transform, applied before the warp: a
 transformed destination curve moves the warp with it. The page shows and edits the selected item's
@@ -208,6 +212,12 @@ step. Correspondences keep their keys.
 
 ## Notes
 
+- SplineWarp concatenates: transforms and warps above the Source fold into its resample, and a
+  consumer below it samples through its field, so the image is resampled once. A mask, a mix below
+  1, a partial channel selection or motion blur over a non-matrix chain stops it, and a connected
+  Map stops the consumer below. The GPU does the
+  same with `warpchain.slang`, and the consumer weighs what SplineWarp would have
+  (`Tests/Native/NativeSplineWarpGpu_Test.cpp`, `Tests/WarpChainGpuPlacement_Test.cpp`).
 - `curveResolution` and `boundaryCurveResolution` are distances in pixels between samples (default
   4).
 - `solver` defaults to Thin Plate Spline; Mesh is the triangle mesh solver.

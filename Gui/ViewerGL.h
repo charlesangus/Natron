@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +56,12 @@ NATRON_NAMESPACE_ENTER
 
 enum StaleCueStyleEnum : int;
 
+namespace OverlayPointMap {
+class OverlayMapChain;
+class PreparedSurfacePath;
+typedef std::shared_ptr<const PreparedSurfacePath> PreparedSurfacePathConstPtr;
+}
+
 /**
  *@class ViewerGL
  *@brief The main viewport. This class is part of the ViewerTab GUI and handles all
@@ -68,6 +76,11 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
 // GUI test scripts map canonical coordinates to widget pixels with this: widget origin of the
 // canonical origin, then widget pixels per canonical unit in x and y (negative y: y points up).
 Q_PROPERTY(QVariantList natronCanonicalToWidget READ canonicalToWidget)
+// How many times this viewer has uploaded overlay draw-list geometry, so that GUI tests can check a
+// redraw of an unchanged overlay uploads nothing.
+Q_PROPERTY(qulonglong natronOverlayUploads READ overlayUploadCount)
+// The anchors of the overlays mapped through surfaces last drawn: [canonical x, y, source x, y] each.
+Q_PROPERTY(QVariantList natronSurfaceOverlayAnchors READ surfaceOverlayAnchors)
 // GUI test scripts read whether the stale cue is drawn, and whether the image it marks is out of
 // date, from these rather than from pixels.
 Q_PROPERTY(bool natronStaleCueVisible READ isStaleCueVisible)
@@ -76,6 +89,8 @@ Q_PROPERTY(int natronViewerStaleTransitions READ staleTransitionCount)
 
 public:
     QVariantList canonicalToWidget() const;
+    qulonglong overlayUploadCount() const;
+    QVariantList surfaceOverlayAnchors() const;
 
     /*3 different constructors, that all take a different parameter related to OpenGL or Qt widget parenting.
        When constructing a viewer for the 1st time in the app, you must pass a NULL shareWidget. Otherwise,you
@@ -265,6 +280,7 @@ public:
 
 public Q_SLOTS:
 
+    void onOverlayMapChanged();
 
     /**
      *@brief Slot used by the GUI to zoom at the current center the viewport.
@@ -423,7 +439,78 @@ public:
 #endif
 
     virtual void drawOverlayDrawList(const OverlayDrawList& list, const OverlayDrawState& state) OVERRIDE FINAL;
+    virtual void beginDrawListBatch() OVERRIDE FINAL;
+    virtual void endDrawListBatch() OVERRIDE FINAL;
 
+    /**
+     * @brief Until clearOverlayMapping(), draw lists are drawn as their copies mapped through chain
+     * at time and view, mapped off this thread, with the modelview current now; and a redraw follows
+     * when a leg's node reports its map changed. The modelview may change in between, for overlays
+     * that draw with raw GL.
+     **/
+    void setOverlayMapping(const OverlayPointMap::OverlayMapChain& chain, double time, ViewIdx view, const Node* node);
+    void clearOverlayMapping();
+
+    /**
+     * @brief Until clearOverlayMapping(), draw lists are drawn on the surfaces of path, a path
+     * through a scene into this viewer's render, mapped off this thread, with the modelview current
+     * now. A null path is still being prepared: the last mapping of each list is drawn meanwhile.
+     **/
+    void setOverlaySurfaceMapping(const OverlayPointMap::PreparedSurfacePathConstPtr& path, const Node* node);
+
+    /**
+     * @brief Until takeCollectedOverlays(), overlays drawn keep copies of their draw lists in place
+     * of drawing them, for a view that draws them itself; lists drawn in viewport space are left out.
+     **/
+    void beginOverlayCollection();
+    std::vector<OverlayDrawList> takeCollectedOverlays();
+
+    /**
+     * @brief Draws an overlay that draws with raw GL, which cannot be mapped point by point, through
+     * a non-linear chain: drawOverlay draws into a texture the size of the viewport with matrix
+     * applied, and the texture is drawn on a grid forward-mapped through chain, built off this
+     * thread. Until the grid is ready the overlay draws directly with matrix. The GL state is as
+     * it was on return.
+     **/
+    void drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chain,
+                                   double time,
+                                   ViewIdx view,
+                                   const Transform::Matrix3x3& matrix,
+                                   const NodePtr& node,
+                                   const std::function<void()>& drawOverlay);
+
+    /**
+     * @brief The source position of the point, handle or anchored-shape anchor nearest (x, y), in the
+     * viewed node's canonical space, among node's lists last drawn mapped, within radiusPx screen
+     * pixels.
+     **/
+    bool nearestMappedOverlayAnchor(const Node* node, double x, double y, double radiusPx, double* sourceX, double* sourceY) const;
+
+    /**
+     * @brief Makes getPixelScale() return xScale and yScale, the overlay space's canonical units per
+     * screen pixel where an event lands through a non-linear chain, until clearPixelScaleOverride().
+     **/
+    void setPixelScaleOverride(double xScale, double yScale);
+    void clearPixelScaleOverride();
+
+    // Mapped overlay geometry drawn in the last paint went through a pending leg.
+    bool isOverlayMappingPending() const;
+
+private:
+    void releaseUndrawnOverlayRenderers();
+
+    /**
+     * @brief Closes a draw list batch an overlay left open, restoring the state it saved.
+     **/
+    void closeOpenDrawListBatch();
+    void connectOverlayMapChanged(const OverlayPointMap::OverlayMapChain& chain);
+    /**
+     * @brief Draws list on the surfaces of the surface mapping, inside the open draw list batch
+     * if any. Returns the milliseconds the mapper's update took when the draw probe runs, else 0.
+     **/
+    double drawOverlayDrawListOnSurfaces(const OverlayDrawList& list, const OverlayDrawState& state);
+
+public:
     /**
      * @brief Returns the colour of the background (i.e: clear color) of the viewport.
      **/

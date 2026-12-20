@@ -437,7 +437,16 @@ RotoCurveContext::getNode() const
 int
 RotoCurveContext::getTimelineCurrentTime() const
 {
-    return getNode()->getApp()->getTimeLine()->currentFrame();
+    const NodePtr node = getNode();
+    // The viewer draws and edits an overlay held downstream at the held frame, which it sets as
+    // the node's action time around those calls; the timeline's frame is another one.
+    const EffectInstancePtr effect = node->getEffectInstance();
+    double actionTime = 0.;
+    if (effect && effect->getActionScopeTime(&actionTime)) {
+        return (int)std::floor(actionTime + 0.5);
+    }
+
+    return node->getApp()->getTimeLine()->currentFrame();
 }
 
 std::string
@@ -683,7 +692,8 @@ RotoCurveContext::isNearbyBezier(double x,
                                  int* index,
                                  double* t,
                                  bool* feather,
-                                 const std::function<bool(const BezierPtr&)>& accept) const
+                                 const std::function<bool(const BezierPtr&)>& accept,
+                                 OverlayHitLookups* lookups) const
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
@@ -696,7 +706,7 @@ RotoCurveContext::isNearbyBezier(double x,
             BezierPtr b = std::dynamic_pointer_cast<Bezier>(*it2);
             if (b && !b->isLockedRecursive() && (!accept || accept(b))) {
                 double param;
-                int i = b->isPointOnCurve(x, y, acceptance, &param, feather);
+                int i = b->isPointOnCurve(x, y, acceptance, &param, feather, lookups);
                 if (i != -1) {
                     nearbyBeziers.push_back(std::make_pair(b, std::make_pair(i, param)));
                 }

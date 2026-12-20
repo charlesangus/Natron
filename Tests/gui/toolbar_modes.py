@@ -96,7 +96,7 @@ try:
         button = mode_button(gui)
         if button is None or gt.menu_of(button) is None:
             return []
-        actions = [a for a in gt.menu_of(button).actions() if not a.isSeparator()]
+        actions = [a for a in gt.menu_of(button).actions() if not a.isSeparator() and a.isVisible()]
         _held.extend(actions)
         return actions
 

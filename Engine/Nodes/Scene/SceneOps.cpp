@@ -5185,6 +5185,8 @@ SceneLayerMemo::produce(const Key& key,
     edit.sublayerLinks = &sublayerLinks;
     LiveTextureSourceList liveTextures;
     edit.liveTextures = &liveTextures;
+    std::vector<std::shared_ptr<const GeoVDBGrid>> vdbGrids;
+    edit.vdbGrids = &vdbGrids;
     bool deferredProjections = false;
     edit.deferredProjections = &deferredProjections;
     std::shared_ptr<const SceneLayerDependencies> dependencies;
@@ -5217,6 +5219,9 @@ SceneLayerMemo::produce(const Key& key,
     entry.links = shareLinks(std::move(links));
     if (!liveTextures.empty()) {
         entry.liveTextures = std::make_shared<const LiveTextureSourceList>(std::move(liveTextures));
+    }
+    if (!vdbGrids.empty()) {
+        entry.vdbGrids = std::make_shared<const std::vector<std::shared_ptr<const GeoVDBGrid>>>(std::move(vdbGrids));
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;

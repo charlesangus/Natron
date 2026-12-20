@@ -677,8 +677,8 @@ Edge::buildPipe(const NodeGuiPtr& source,
         _imp->enoughSpaceToShowLabel = false;
     }
 
-    NetworkNode* sourceNetwork = sourceLayout->getNetworkNode();
-    NetworkNode* destNetwork = destLayout->getNetworkNode();
+    const NetworkPorts* sourceNetwork = sourceLayout->getNetworkPorts();
+    const NetworkPorts* destNetwork = destLayout->getNetworkPorts();
     const OutputPortDescriptor* output = sourceNetwork ? sourceNetwork->findOutput(outputName) : NULL;
     if (!output && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
         output = &sourceNetwork->getOutputPorts().front();

@@ -171,6 +171,10 @@ struct LiveTextureSource {
     NodeWPtr node;
     // The node whose layer authors the texture, which warns when it cannot be rendered.
     NodeWPtr consumer;
+    // The consumer's input the image is connected to, -1 when not known.
+    int inputNb = -1;
+    // The consumer's fully qualified script name, as SceneNodeAuthoring::markLiveTexture authors it.
+    std::string consumerName;
     // The source's fully qualified script name and the layer read, as the URI names them.
     std::string nodeName;
     std::string layer;
@@ -274,6 +278,9 @@ public:
     private:
         std::function<bool()> _outer;
     };
+
+    // The abort check the innermost ExportAbortScope of this thread set, empty outside any.
+    static std::function<bool()> currentExportAbort();
 
     // The name of the node whose image a file from exportToSharedMemory() holds, empty for any other.
     std::string getSourceOfFile(const std::string& path) const;

@@ -180,7 +180,7 @@ TEST_F(USDMaterialBuilderTextureTest, AnInputFeedsAnImageFilePortTheLiveTextureO
     NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
     ASSERT_TRUE(texture && input && constant);
     ASSERT_EQ(1, _builder->getNInputs());
-    EXPECT_EQ(eDataKindImage, _builder->getEffectInstance()->getInputDataKind(0));
+    EXPECT_EQ(eDataKindPolymorphic, _builder->getEffectInstance()->getInputDataKind(0));
     ASSERT_TRUE(connectShaderPort(input, texture, "filename"));
     ASSERT_TRUE(_builder->connectInput(constant, 0));
 

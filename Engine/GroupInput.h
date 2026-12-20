@@ -43,6 +43,7 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
 private:
     KnobBoolWPtr optional;
     KnobBoolWPtr mask;
+    KnobIntWPtr order;
 
 public:
 
@@ -81,6 +82,16 @@ public:
     {
         return true;
     }
+
+    virtual bool isGroupInputConnector() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool isGroupInputOptional() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool isGroupInputMask() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual int getGroupInputOrder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void setGroupInputOrder(int order) OVERRIDE FINAL;
 
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI * k,

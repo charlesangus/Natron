@@ -284,6 +284,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: retry in M289 gate 1 50085967287 (L37).
 - Part4: retry in M515 gate 6 (L618).
 - Part3 and Part4: retry in M201 gate 6 50373192833 (O L3).
+- Part4: retry in M483 gates 6 50589593437 and 9 50597054096 (D L8).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -335,6 +336,9 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M845 run 49392396971 (adec3cfeb0): both, `engineLost` true (:229) (L351).
 - F35 ship gate 49420331993 (91ce824768): retry (L391).
 - M369 gate 49691748164: suite, retry (L493).
+
+**NatronUtilityGoldenTest.TexturedSubdivisionGpu**, and `NatronUtilityGoldenTest` reports that name no case.
+- M483 gate 6 50589593437: retry (D L8).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).

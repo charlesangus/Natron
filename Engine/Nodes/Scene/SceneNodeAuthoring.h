@@ -40,6 +40,9 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
 
+#define kLiveTextureConsumerKey "natronLiveTextureConsumer"
+#define kLiveTextureInputKey "natronLiveTextureInput"
+
 NATRON_NAMESPACE_ENTER
 
 class ContentHasher;
@@ -186,6 +189,19 @@ void forgetDeletedTextureSourceIfConnected(const EffectInstance& consumer,
 // What a layer authoring source reads of it.
 void appendLiveTextureSource(const LiveTextureSource& source,
                              ContentHasher* h);
+
+/**
+ * @brief Names on the texture prim the consumer and input source comes through: one image fed to
+ * several nodes gives their textures the same URI, and layers composed into one stage are copies,
+ * so nothing else tells which node's texture a prim is.
+ **/
+bool markLiveTexture(const PXR_NS::UsdPrim& texture,
+                     const LiveTextureSource& source);
+
+// What markLiveTexture() named on texture; false when it named nothing.
+bool readLiveTextureMark(const PXR_NS::UsdPrim& texture,
+                         std::string* consumerName,
+                         int* inputNb);
 
 /**
  * @brief Records source as authored in edit's layer, over edit's frames, and returns it as

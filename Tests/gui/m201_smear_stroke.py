@@ -94,8 +94,8 @@ try:
         require(ctx is not None, "the RotoPaint node has a roto context")
         _keep["rp"] = rp
         require(rp.connectInput(0, checker), "connect the RotoPaint to the CheckerBoard")
-        rp.getParam("hardnessSpinbox").setValue(1.0)
-        rp.getParam("opacitySpinbox").setValue(1.0)
+        rp.getParam("strokeHardness").setValue(1.0)
+        rp.getParam("strokeOpacity").setValue(1.0)
         yield ("sleep", RENDER_MS)
 
         gl = rg.viewer_gl()
@@ -124,7 +124,7 @@ try:
         ]
         for label, size, interval, pts in plans:
             gt.section("smear-%s" % label)
-            rp.getParam("sizeSpinbox").setValue(size)
+            rp.getParam("strokeSize").setValue(size)
             QApplication.processEvents()
             yield from drag(gl, pts, interval)
             check(rg.viewer_gl() is not None, "%s: the viewer is still up after the stroke" % label)

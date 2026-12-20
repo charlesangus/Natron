@@ -64,7 +64,7 @@ PortAttributeList::compatibleAttributes(const NodePtr& target,
 {
     std::vector<PortAttributeEntry> entries;
     const NetworkNode* to = target ? dynamic_cast<const NetworkNode*>(target->getEffectInstance().get()) : nullptr;
-    const NetworkNode* from = source ? dynamic_cast<const NetworkNode*>(source->getEffectInstance().get()) : nullptr;
+    const NetworkPorts* from = source ? networkPortsOf(source) : nullptr;
     const OutputPortDescriptor* out = from ? from->findOutput(output) : nullptr;
 
     if (!to || !out || !target->checkIfConnectingInputIsOk(source.get())) {
@@ -81,7 +81,7 @@ PortAttributeList::compatibleAttributes(const NodePtr& target,
     for (const std::string& page : pages) {
         for (const NetworkAttribute& attribute : layout.attributes) {
             if ((attribute.page != page) || !NetworkNode::canShowPort(attribute)
-                || !canConnectPorts(from->layout().targets, *out, layout.targets, attribute.port)) {
+                || !canConnectPorts(from->getPortTargets(), *out, layout.targets, attribute.port)) {
                 continue;
             }
             PortAttributeEntry entry;

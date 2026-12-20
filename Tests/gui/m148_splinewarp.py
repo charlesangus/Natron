@@ -494,8 +494,10 @@ try:
         params = link.getCorrespondences(1.0)
         report("NOTE correspondences after the slide: %r" % (params,))
         check(len(params) == 1 and abs(params[0][1] - 1.8) < 1e-6, "slid the correspondence's destination end")
-        yield ("sleep", RENDER_MS)
-        check(region_difference(before, grab_viewer(), inside) > 0.5, "the slid correspondence changes the warp")
+        changed = yield ("until", lambda: region_difference(before, grab_viewer(), inside) > 0.5, POLL_TIMEOUT_S)
+        report("NOTE the slid correspondence changes the inside of the curve by %.2f"
+               % region_difference(before, grab_viewer(), inside))
+        check(changed, "the slid correspondence changes the warp")
         gt.shot("m148-correspondence-slid.png")
         report("NOTE the correspondence was added and slid through Python; the viewer tool is not driven")
 

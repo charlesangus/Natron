@@ -119,6 +119,17 @@ try:
                 continue
         return None
 
+    def click_picker_button(node):
+        # Reporting spins the event loop, which can retire a button the panel is replacing.
+        button = picker_button(node)
+        if button is None:
+            return False
+        try:
+            button.click()
+        except RuntimeError:
+            return False
+        return True
+
     def picker_menu():
         for w in QApplication.allWidgets():
             try:
@@ -176,8 +187,9 @@ try:
         gt.section("picker")
         require(selected(set_attr, "valueType") == "float", "Value Type starts at float (got %r)" % (selected(set_attr, "valueType"),))
         yield from open_panel(set_attr)
-        require(picker_button(set_attr) is not None, "the Attribute Name field has a picker button")
-        picker_button(set_attr).click()
+        ok = yield ("until", lambda: picker_button(set_attr) is not None, POLL_TIMEOUT_S)
+        require(ok, "the Attribute Name field has a picker button")
+        ok = yield ("until", lambda: picker_menu() is not None or click_picker_button(set_attr), POLL_TIMEOUT_S)
         ok = yield ("until", lambda: picker_entry("radius") is not None, POLL_TIMEOUT_S)
         require(ok, "the picker lists radius (%r)"
                 % ([a.text() for a in picker_menu().actions()] if picker_menu() is not None else None,))

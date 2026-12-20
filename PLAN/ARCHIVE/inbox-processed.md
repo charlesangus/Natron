@@ -3174,3 +3174,6 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: PR CI for M897 - MoonRay In-Memory VDB Maps (run 50560112893) failed in Build · release: linking Tests/Tests killed (ld signal 9, runner OOM). Infra, not code; reran failed jobs.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M916 - Tests Link Runner OOM
+
+- **2026-12-20 · info · refs: M499** — Flake: `USDRenderMoonRayTest` failed and then passed on retry (58.3 s) in PR CI run 50574807367 (PR #735, M499 - Scene Lens In Projection Nodes).
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2

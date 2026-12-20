@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-19 · info · refs: M498** — Remote build run 50512588152 (M498 - LensDistortion From Scene, 0a1ce23806) failed before building: the "Build · fast" job hit "Docker pull failed with exit code 1" starting the job container. Infrastructure, not code; relaunched.
-
 ### 2026-12-19T18:30:00Z — change-request
 - refs: M568
 - from: natron-executor-7

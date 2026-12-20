@@ -170,6 +170,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M515 gate 7 on 26cfdfdba2: retry (L618).
   - M678 gate 50362571387, shard 2: retry (O L727).
   - M717 gate 50369896305, shard 2: retry (O L727).
+  - M590 PR CI 50477620667, debug: retry (D L225).
 - Related: M290 gate 49972854380. After a reaped 4096-sample session, the next render took 40.8 s with "3451 passes" although `pixelSamples(2)` was set (`ctest-shard1.log` ~2103-2117) (L61-67).
 
 ## Decisions

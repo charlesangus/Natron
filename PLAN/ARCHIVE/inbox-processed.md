@@ -3034,3 +3034,8 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-19 · info · refs: F13** — `feature/f13-zdefocus-rework` now has main merged in (88f5d4ebb9; it was 49 commits behind). The merge conflicted in `.git-hooks/pre-commit`, `Engine/EffectInstance.cpp`, `Engine/Gpu/GpuDevice.{h,cpp}` and `Tests/CMakeLists.txt`. Its gate (run 50495121156) was green: ctest 1487/1487, m463 24/24, m477 39/39, m292 137/137. Open F13 lanes (M478 - Cinema And Vintage Lens Prescriptions, M294 - ZDefocus Engine Revisit) should rebase or merge onto it.
   - applied 2026-12-20 by cat-plan drain: info for the F13 - ZDefocus Rework lanes (M478, M294), archived
+
+### 2026-12-19T12:00:00Z — info
+- refs: M590
+- Flakes (natron-executor-1): PR CI run 50477620667 (PR #724, M590 - Non-Modal Notifications), debug Test job: `NatronUtilityGoldenTest`, `NatronUtilityLights` (timeout), `USDRenderMoonRayLooksTest` (timeout), `USDRenderMoonRayTest`, `USDRenderMoonRayDeepTest` failed first time; all 5 passed on retry and the job is green.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 and M958 - MoonRay Deep Fog Test Flakes

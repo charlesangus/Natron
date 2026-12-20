@@ -10,10 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-19T12:00:00Z — info
-- refs: M590
-- Flakes (natron-executor-1): PR CI run 50477620667 (PR #724, M590 - Non-Modal Notifications), debug Test job: `NatronUtilityGoldenTest`, `NatronUtilityLights` (timeout), `USDRenderMoonRayLooksTest` (timeout), `USDRenderMoonRayTest`, `USDRenderMoonRayDeepTest` failed first time; all 5 passed on retry and the job is green.
-
 ### 2026-12-19T14:30:00Z — change-request
 - refs: M564
 - Follow-up from M564 - USDConfigurePrim Node (natron-executor-1): the Scene Graph panel ignores USD `hidden` metadata (`Gui/SceneGraphModel.cpp` / `Gui/SceneGraphPanel.cpp` never read `UsdObject::IsHidden`). USDConfigurePrim's Hidden toggle authors `hidden`, which is meant to hide a prim in scene-graph trees while the viewer still draws it. New milestone "Scene Graph Honours Hidden Metadata": hide (or dim, with a "Show Hidden" toggle in the panel) prims whose composed `hidden` is true; GUI check that a USDConfigurePrim Hidden edit removes the prim from the panel and the toggle shows it again.

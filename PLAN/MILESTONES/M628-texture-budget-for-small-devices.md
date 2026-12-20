@@ -34,3 +34,4 @@ The automatic GPU texture budget refuses every file texture on software GL and o
 ## Decisions
 
 - 2026-12-20 — P1.T1+T2 in 1edb599a2b (branch m628-texture-budget-for-small-devices): headroom min(total/16, 1 GiB); software GL (GL_RENDERER llvmpipe/softpipe/swrast) gets a fixed 512 MiB; pure `automaticGpuTextureLimit(total, free, isSoftware)`. T2 test: `USDShaderTweakImageTest.StormDrawsAFileTextureUnderTheAutomaticBudget` (goes through HydraRender, so the automatic budget applies). Settings tooltip updated to the new rule. Gate g1 running.
+- 2026-12-20 — Gates green: ctest 1508/1508 (g1 run 50676211369), GUI `m628_textured_viewer.py` 29/29 remote (run 50690303881); grey (untextured) on a build without the fix. Draft PR #741; Codex review round 1: 2 minor, 2 nit, posted.

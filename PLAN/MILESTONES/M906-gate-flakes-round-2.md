@@ -388,9 +388,12 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `NatronUtilityLights`: timeout, retry, in M590 PR CI 50477620667, debug (D L225).
 - `NatronUtilityLights`: 300 s timeout, 41 s on retry, in M482 PR CI 50501220747 (D L240).
 
+**USDRenderNodeTest.**
+- M878 release gate 49617397065: retry (L460).
+- M897 gate 3 50520277813: retry (D L250).
+
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).
-- `USDRenderNodeTest`: M878 release gate 49617397065, retry (L460).
 - `USDRenderAovTest.TheLayersAndHashFollowTheRenderVarsOfTheRenderer`: M579 gate 3, retry (O L675-679).
 - `Seeds/LiveSessionConvergenceTest.ConcurrentRandomEditsConverge/17`: M145 gate 49657158811 (167a1a5464), shard 2, retry (L477).
 - `PhotoFilterPerf.Query100kUnder200ms`: M861 gates 48320354000 and 48343612350 (554 ms against 200); M862 gate 48458643631 (678.3 ms against 500) (L169, L188). F45 branch only.

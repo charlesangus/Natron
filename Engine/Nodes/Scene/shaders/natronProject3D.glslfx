@@ -29,6 +29,18 @@
             "default": [1.0, 1.0, 0.0, 0.0],
             "documentation": "Where the image's format lies in the plate texture, which covers the format and the data window around it: texture coordinates are the frame's 0..1 coordinates times xy plus zw."
         },
+        "lensMap": {
+            "default": [0.0, 0.0, 0.0, 1.0],
+            "documentation": "The lens's undistort map: at each point of the undistorted frame, in red and green the normalised position on the plate's format the lens puts it, in alpha 1, or 0 where the lens has no solution. Connect a texture's rgba output, sampled with nearest filtering."
+        },
+        "lensMapTransform": {
+            "default": [1.0, 1.0, 0.0, 0.0],
+            "documentation": "Where the frame lies in the lens map, which covers the undistorted plate: map coordinates are the frame's 0..1 coordinates times xy plus zw."
+        },
+        "hasLensMap": {
+            "default": 0,
+            "documentation": "1: the frame's coordinates go through lensMap to the plate. 0: they are the plate's."
+        },
         "projectionSpace": {
             "default": 0,
             "documentation": "0 World: the projection stays where the camera is. 1 Geometry: positions are taken on the object and carried through geometryFrame, so the projection moves with the object."
@@ -178,8 +190,19 @@ surfaceShader(vec4 Peye, vec3 Neye, vec4 color, vec4 patchCoord)
     vec4 c = vec4(mat4(HdGet_worldToProjector()) * Preference);
     // 0..1 across the format; the texture covers the format and the data window beyond it.
     vec2 frame = c.xy / ((c.w > 0.0) ? c.w : 1.0);
+    // Where the lens puts the frame's point on the plate's format.
+    vec2 platePosition = frame;
+    bool lensOutside = false;
+#if defined(HD_HAS_COORD_lensMap)
+    if (HdGet_hasLensMap() != 0) {
+        vec4 lensWindow = HdGet_lensMapTransform();
+        vec4 lens = HdGet_lensMap(frame * lensWindow.xy + lensWindow.zw);
+        platePosition = lens.xy;
+        lensOutside = lens.a < 0.5;
+    }
+#endif
     vec4 window = HdGet_plateTransform();
-    vec2 uv = frame * window.xy + window.zw;
+    vec2 uv = platePosition * window.xy + window.zw;
     bool crop = HdGet_crop() != 0;
     // Sampled before any fragment returns or discards: the texture's level of detail comes from
     // the coordinates' differences across the 2x2 fragment quad, which are undefined once a
@@ -209,7 +232,11 @@ surfaceShader(vec4 Peye, vec3 Neye, vec4 color, vec4 patchCoord)
     // always, as the 2D viewer shows it. Where nothing shows the fragment is discarded rather than
     // drawn transparent: Storm's pick applies no alpha threshold to translucent materials, so a
     // transparent fragment would still pick the prim and take its selection highlight.
-    if (crop && (any(lessThan(frame, vec2(0.0))) || any(greaterThan(frame, vec2(1.0))))) {
+    if (crop && (any(lessThan(platePosition, vec2(0.0))) || any(greaterThan(platePosition, vec2(1.0))))) {
+        discard;
+    }
+    // Where the lens has no solution the point is off the plate.
+    if (lensOutside) {
         discard;
     }
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || (plate.a <= 0.0)) {

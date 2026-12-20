@@ -80,6 +80,10 @@ bool computeProjector(const PXR_NS::UsdStageRefPtr& stage,
 #define kSceneProjectionCyclesPlateTexture "CyclesPlateTexture"
 #define kSceneProjectionCyclesReferencePoints "CyclesReferencePoints"
 #define kSceneProjectionCyclesReferencePresent "CyclesReferencePresent"
+#define kSceneProjectionCyclesLensMapTransform "CyclesLensMapTransform"
+#define kSceneProjectionCyclesLensMapTexture "CyclesLensMapTexture"
+#define kSceneProjectionCyclesLensMapSelect "CyclesLensMapSelect"
+#define kSceneProjectionCyclesLensMapValid "CyclesLensMapValid"
 std::string cyclesProjectorDot(int component);
 std::string cyclesProjectorOffset(int component);
 // The attribute node reading frameColumnPrimvar(..., column).
@@ -95,6 +99,12 @@ std::string cyclesFrameColumn(int column);
 #define kSceneProjectionMoonRayPlateOffset "MoonRayPlateOffset"
 #define kSceneProjectionMoonRayPlateTexture "MoonRayPlateTexture"
 #define kSceneProjectionMoonRayReferencePoints "MoonRayReferencePoints"
+#define kSceneProjectionMoonRayLensMapScale "MoonRayLensMapScale"
+#define kSceneProjectionMoonRayLensMapOffset "MoonRayLensMapOffset"
+#define kSceneProjectionMoonRayLensMapTexture "MoonRayLensMapTexture"
+#define kSceneProjectionMoonRayLensMapSelect "MoonRayLensMapSelect"
+#define kSceneProjectionMoonRayLensMapUse "MoonRayLensMapUse"
+#define kSceneProjectionMoonRayLensMapValid "MoonRayLensMapValid"
 std::string moonRayProjectorDot(int component);
 std::string moonRayProjectorOffset(int component);
 // The attribute map reading moonRayFramePrimvar(..., part).
@@ -117,6 +127,17 @@ std::vector<ShaderValue> projectorValues(const PXR_NS::GfMatrix4d& worldToProjec
 
 // As projectorValues(), for the plate's window: (scale u, scale v, offset u, offset v).
 std::vector<ShaderValue> plateValues(const PXR_NS::GfVec4f& plateTransform);
+
+/**
+ * @brief As plateValues(), for the lens map's window over the frame, (scale u, scale v, offset u,
+ * offset v), and whether the networks read the map. A network built for a lens map whose camera
+ * turns out to have none reads it disabled: the frame's coordinates are then the plate's.
+ **/
+std::vector<ShaderValue> lensMapValues(const PXR_NS::GfVec4f& lensMapTransform,
+                                       bool enabled);
+
+// The texture of each network that samples the lens map, by its name under the material.
+std::vector<PXR_NS::TfToken> lensMapTextures();
 
 /**
  * @brief Cycles reads no matrix primvar, so a prim's projection frame is also authored as three

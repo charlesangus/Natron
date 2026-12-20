@@ -62,6 +62,7 @@
 // The names of the prims the node authors under the material.
 #define kUSDProject3DShaderName "Projection"
 #define kUSDProject3DTextureName "PlateTexture"
+#define kUSDProject3DLensMapTextureName "LensMapTexture"
 #define kUSDProject3DReaderName "TexCoordReader"
 #define kUSDProject3DFrameReaderName "GeometryFrameReader"
 #define kUSDProject3DReferenceReaderName "ReferencePointsReader"
@@ -73,11 +74,13 @@
 #define kUSDProject3DInputPlateTransform "plateTransform"
 #define kUSDProject3DInputWorldToProjector "worldToProjector"
 #define kUSDProject3DInputProjectorOrigin "projectorOrigin"
-// The lens's undistort map (an STMap over the plate, served live under a natron:// URI) and, as
-// (scale x, scale y, translate x, translate y), what takes plate UVs to the map's UVs; neither is
-// authored without a lens.
+// The lens's undistort map: the rgba of the kUSDProject3DLensMapTextureName texture, whose file is
+// the map served live under a natron:// URI; as (scale x, scale y, translate x, translate y), what
+// takes the frame's 0..1 coordinates to the map's; and whether the map is read. None of them is
+// authored with Lens None or when the camera has no lens.
 #define kUSDProject3DInputLensMap "lensMap"
 #define kUSDProject3DInputLensMapTransform "lensMapTransform"
+#define kUSDProject3DInputHasLensMap "hasLensMap"
 // On the shader prim, when Use Frame Hold is on: the project frame the camera is held at.
 #define kUSDProject3DAttrFrameHold "natron:frameHold"
 // On the shader prim, when the camera is not on the Camera input: worldToProjector and

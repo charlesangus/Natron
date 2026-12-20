@@ -483,16 +483,42 @@ protected:
         return request;
     }
 
+    // The texture the shader's lens map input reads; invalid when it reads none.
+    static PXR_NS::UsdShadeShader getLensMapTexture(const PXR_NS::UsdShadeShader& shader)
+    {
+        const PXR_NS::UsdShadeInput input = shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap));
+        PXR_NS::UsdShadeConnectableAPI source;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        if (!input || !input.GetConnectedSource(&source, &sourceName, &sourceType)) {
+            return PXR_NS::UsdShadeShader();
+        }
+
+        return PXR_NS::UsdShadeShader(source.GetPrim());
+    }
+
     static std::string getLensMapUri(const PXR_NS::UsdShadeShader& shader,
                                      PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default())
     {
         PXR_NS::SdfAssetPath asset;
-        const PXR_NS::UsdShadeInput input = shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap));
+        const PXR_NS::UsdShadeShader texture = getLensMapTexture(shader);
+        EXPECT_TRUE(static_cast<bool>(texture));
+        EXPECT_EQ(std::string(kUSDProject3DLensMapTextureName), texture ? texture.GetPath().GetName() : std::string());
+        const PXR_NS::UsdShadeInput file = texture ? texture.GetInput(PXR_NS::TfToken("file")) : PXR_NS::UsdShadeInput();
 
-        EXPECT_TRUE(bool(input));
-        EXPECT_TRUE(input && input.Get(&asset, time));
+        EXPECT_TRUE(static_cast<bool>(file));
+        EXPECT_TRUE(file && file.Get(&asset, time));
 
         return asset.GetAssetPath();
+    }
+
+    // That shader reads no lens map, as without a lens: neither the texture nor its inputs.
+    static void expectNoLensMap(const PXR_NS::UsdShadeShader& shader)
+    {
+        for (const char* name : { kUSDProject3DInputLensMap, kUSDProject3DInputLensMapTransform, kUSDProject3DInputHasLensMap }) {
+            EXPECT_FALSE(static_cast<bool>(shader.GetInput(PXR_NS::TfToken(name)))) << name;
+        }
+        EXPECT_FALSE(shader.GetPrim().GetParent().GetChild(PXR_NS::TfToken(kUSDProject3DLensMapTextureName)).IsValid());
     }
 
     static constexpr double kDistance = 50. / 18.;
@@ -532,6 +558,22 @@ TEST_F(USDProject3DTest, TheMaterialRunsTheInstalledProjectionShader)
     EXPECT_EQ(0, getInt(shader, "clip"));
     EXPECT_EQ((int)USDProject3D::eOutsideBlack, getInt(shader, "outside"));
     EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+
+    // As are those a lens adds.
+    giveCameraALens(-0.1, -0.1);
+    stage = composeNode(projector);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader lensShader = getShader(stage, PXR_NS::SdfPath("/Project1"));
+    ASSERT_TRUE(bool(lensShader));
+    for (const char* name : { kUSDProject3DInputLensMap, kUSDProject3DInputLensMapTransform, kUSDProject3DInputHasLensMap }) {
+        EXPECT_TRUE(static_cast<bool>(lensShader.GetInput(PXR_NS::TfToken(name)))) << name;
+    }
+    for (const PXR_NS::UsdShadeInput& input : lensShader.GetInputs()) {
+        PXR_NS::SdrShaderPropertyConstPtr property = node->GetShaderInput(input.GetBaseName());
+        ASSERT_TRUE(property != NULL) << input.GetBaseName().GetString();
+        EXPECT_EQ(property->GetTypeAsSdfType().GetSdfType(), input.GetTypeName()) << input.GetBaseName().GetString();
+    }
+    EXPECT_EQ(1, getInt(lensShader, kUSDProject3DInputHasLensMap));
 }
 
 TEST_F(USDProject3DTest, TheCameraFramesTheOriginFromEdgeToEdge)
@@ -2282,7 +2324,7 @@ TEST_F(USDProject3DTest, AHeldProjectionTakesTheLensAtTheHold)
     PXR_NS::UsdStageRefPtr stage = composeNode(projector);
     PXR_NS::UsdShadeShader shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
     ASSERT_TRUE(bool(shader));
-    EXPECT_FALSE(bool(shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap))));
+    expectNoLensMap(shader);
 
     giveCameraALens(0.05, -0.1);
     const std::string atFirst = SceneLensMapBake::getUri(getLensMapRequest(1.));
@@ -2293,9 +2335,10 @@ TEST_F(USDProject3DTest, AHeldProjectionTakesTheLensAtTheHold)
     stage = composeNode(projector);
     shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
     ASSERT_TRUE(bool(shader));
-    const PXR_NS::UsdShadeInput lensMap = shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap));
-    ASSERT_TRUE(bool(lensMap));
-    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), lensMap.GetAttr().GetNumTimeSamples());
+    const PXR_NS::UsdShadeShader lensMap = getLensMapTexture(shader);
+    ASSERT_TRUE(static_cast<bool>(lensMap));
+    ASSERT_TRUE(static_cast<bool>(lensMap.GetInput(PXR_NS::TfToken("file"))));
+    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), lensMap.GetInput(PXR_NS::TfToken("file")).GetAttr().GetNumTimeSamples());
     EXPECT_EQ(atFirst, getLensMapUri(shader, PXR_NS::UsdTimeCode(1.)));
     EXPECT_EQ(atHold, getLensMapUri(shader, PXR_NS::UsdTimeCode(11.)));
 
@@ -2304,7 +2347,8 @@ TEST_F(USDProject3DTest, AHeldProjectionTakesTheLensAtTheHold)
     stage = composeNode(projector);
     shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
     ASSERT_TRUE(bool(shader));
-    EXPECT_EQ((std::size_t)0, shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap)).GetAttr().GetNumTimeSamples());
+    ASSERT_TRUE(static_cast<bool>(getLensMapTexture(shader)));
+    EXPECT_EQ((std::size_t)0, getLensMapTexture(shader).GetInput(PXR_NS::TfToken("file")).GetAttr().GetNumTimeSamples());
     EXPECT_EQ(atHold, getLensMapUri(shader));
     EXPECT_EQ(atHold, getLensMapUri(shader, PXR_NS::UsdTimeCode(1.)));
     double scale[2];
@@ -2323,8 +2367,7 @@ TEST_F(USDProject3DTest, AHeldProjectionTakesTheLensAtTheHold)
     stage = composeNode(projector);
     shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
     ASSERT_TRUE(bool(shader));
-    EXPECT_FALSE(bool(shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap))));
-    EXPECT_FALSE(bool(shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMapTransform))));
+    expectNoLensMap(shader);
 }
 
 // With the camera merged in below the projection, the lens is found where the camera is: on the
@@ -2393,7 +2436,7 @@ TEST_F(USDProject3DTest, ALensOnlyDownstreamResolvesOnTheRenderingStage)
     const PXR_NS::UsdShadeShader noneShader(stage->GetPrimAtPath(shader.GetPath()));
     ASSERT_TRUE(bool(noneShader));
     EXPECT_FALSE(noneShader.GetPrim().HasAttribute(PXR_NS::TfToken(kUSDProject3DAttrLens)));
-    EXPECT_FALSE(bool(noneShader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap))));
+    expectNoLensMap(noneShader);
 }
 
 // Each texel of the map holds where the lens's forward map puts the texel's centre on the plate,

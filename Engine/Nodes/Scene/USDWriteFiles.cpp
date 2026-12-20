@@ -560,10 +560,13 @@ authorResolvedProjector(const PXR_NS::UsdShadeShader& shader,
     }
     // The lens maps the stage resolved through the deferred camera, whose natron:// URIs the
     // export then writes out as live textures.
-    for (const char* name : { kUSDProject3DInputLensMap, kUSDProject3DInputLensMapTransform }) {
-        if (!copyInput(shader, PXR_NS::TfToken(name))) {
+    for (const SceneProjectionCameras::ShaderValue& lens : SceneProjectionCameras::lensMapValues(PXR_NS::GfVec4f(0.f), false)) {
+        if (!copyInput(PXR_NS::UsdShadeShader(scene->GetPrimAtPath(material.AppendChild(lens.shader))), lens.input)) {
             return false;
         }
+    }
+    if (!copyInput(PXR_NS::UsdShadeShader(scene->GetPrimAtPath(material.AppendChild(PXR_NS::TfToken(kUSDProject3DLensMapTextureName)))), PXR_NS::TfToken("file"))) {
+        return false;
     }
 
     return true;

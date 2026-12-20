@@ -123,28 +123,51 @@ namespace {
         if (projection.lensMaps.empty()) {
             return true;
         }
-        const PXR_NS::SdfPrimSpecHandle shader = PXR_NS::SdfCreatePrimInLayer(layer, projection.shader);
-        const PXR_NS::SdfAttributeSpecHandle lensMap = shader ? PXR_NS::SdfAttributeSpec::New(shader, "inputs:" kUSDProject3DInputLensMap, PXR_NS::SdfValueTypeNames->Asset)
-                                                              : PXR_NS::SdfAttributeSpecHandle();
-        const PXR_NS::SdfAttributeSpecHandle lensMapTransform = shader ? PXR_NS::SdfAttributeSpec::New(shader, "inputs:" kUSDProject3DInputLensMapTransform, PXR_NS::SdfValueTypeNames->Float4)
-                                                                       : PXR_NS::SdfAttributeSpecHandle();
-        if (!lensMap || !lensMapTransform) {
-            return false;
+        std::vector<PXR_NS::SdfAttributeSpecHandle> files;
+        for (const PXR_NS::TfToken& name : lensMapTextures()) {
+            const PXR_NS::SdfPrimSpecHandle texture = PXR_NS::SdfCreatePrimInLayer(layer, material.AppendChild(name));
+            const PXR_NS::SdfAttributeSpecHandle file = texture ? PXR_NS::SdfAttributeSpec::New(texture, "inputs:file", PXR_NS::SdfValueTypeNames->Asset) : PXR_NS::SdfAttributeSpecHandle();
+            if (!file) {
+                return false;
+            }
+            files.push_back(file);
         }
-        for (std::size_t i = 0; i < projection.lensMaps.size(); ++i) {
+        std::vector<std::vector<ShaderValue>> lensSamples;
+        for (const SceneLensMapBake::Request& request : projection.lensMaps) {
             double scale[2];
             double translation[2];
-            projection.lensMaps[i].window.getUvTransform(scale, translation);
-            const PXR_NS::VtValue uri(PXR_NS::SdfAssetPath(projection.lensMapUris[i]));
-            const PXR_NS::VtValue transform(PXR_NS::GfVec4f((float)scale[0], (float)scale[1], (float)translation[0], (float)translation[1]));
-            if (projection.lensTimes.empty()) {
-                if (!lensMap->SetDefaultValue(uri) || !lensMapTransform->SetDefaultValue(transform)) {
-                    return false;
-                }
-                continue;
+            request.window.getUvTransform(scale, translation);
+            lensSamples.push_back(lensMapValues(PXR_NS::GfVec4f((float)scale[0], (float)scale[1], (float)translation[0], (float)translation[1]), true));
+        }
+        std::vector<PXR_NS::SdfAttributeSpecHandle> lensInputs;
+        for (const ShaderValue& value : lensSamples.front()) {
+            const PXR_NS::SdfPrimSpecHandle owner = PXR_NS::SdfCreatePrimInLayer(layer, material.AppendChild(value.shader));
+            const PXR_NS::SdfAttributeSpecHandle attribute = owner ? PXR_NS::SdfAttributeSpec::New(owner, "inputs:" + value.input.GetString(), value.type) : PXR_NS::SdfAttributeSpecHandle();
+            if (!attribute) {
+                return false;
             }
-            layer->SetTimeSample(lensMap->GetPath(), projection.lensTimes[i].GetValue(), uri);
-            layer->SetTimeSample(lensMapTransform->GetPath(), projection.lensTimes[i].GetValue(), transform);
+            lensInputs.push_back(attribute);
+        }
+        for (std::size_t i = 0; i < projection.lensMaps.size(); ++i) {
+            const PXR_NS::VtValue uri(PXR_NS::SdfAssetPath(projection.lensMapUris[i]));
+            for (const PXR_NS::SdfAttributeSpecHandle& file : files) {
+                if (projection.lensTimes.empty()) {
+                    if (!file->SetDefaultValue(uri)) {
+                        return false;
+                    }
+                } else {
+                    layer->SetTimeSample(file->GetPath(), projection.lensTimes[i].GetValue(), uri);
+                }
+            }
+            for (std::size_t v = 0; v < lensInputs.size(); ++v) {
+                if (projection.lensTimes.empty()) {
+                    if (!lensInputs[v]->SetDefaultValue(lensSamples[i][v].value)) {
+                        return false;
+                    }
+                } else {
+                    layer->SetTimeSample(lensInputs[v]->GetPath(), projection.lensTimes[i].GetValue(), lensSamples[i][v].value);
+                }
+            }
         }
 
         return true;
@@ -275,6 +298,39 @@ plateValues(const PXR_NS::GfVec4f& plateTransform)
         { PXR_NS::TfToken(kSceneProjectionMoonRayPlateScale), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(plateTransform[0], plateTransform[1], 0.f)) },
         { PXR_NS::TfToken(kSceneProjectionMoonRayPlateOffset), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(plateTransform[2], plateTransform[3], 0.f)) },
     };
+}
+
+std::vector<ShaderValue>
+lensMapValues(const PXR_NS::GfVec4f& lensMapTransform,
+              bool enabled)
+{
+    const float f = enabled ? 1.f : 0.f;
+    const PXR_NS::TfToken surface(kUSDProject3DShaderName);
+    const PXR_NS::TfToken window(kSceneProjectionCyclesLensMapTransform);
+    const PXR_NS::TfToken valid(kSceneProjectionCyclesLensMapValid);
+    const PXR_NS::GfVec3f scale(lensMapTransform[0], lensMapTransform[1], 0.f);
+    const PXR_NS::GfVec3f offset(lensMapTransform[2], lensMapTransform[3], 0.f);
+
+    return {
+        { surface, PXR_NS::TfToken(kUSDProject3DInputLensMapTransform), PXR_NS::SdfValueTypeNames->Float4, PXR_NS::VtValue(lensMapTransform) },
+        { surface, PXR_NS::TfToken(kUSDProject3DInputHasLensMap), PXR_NS::SdfValueTypeNames->Int, PXR_NS::VtValue(enabled ? 1 : 0) },
+        { window, PXR_NS::TfToken("vector2"), PXR_NS::SdfValueTypeNames->Vector3f, PXR_NS::VtValue(scale) },
+        { window, PXR_NS::TfToken("vector3"), PXR_NS::SdfValueTypeNames->Vector3f, PXR_NS::VtValue(offset) },
+        { PXR_NS::TfToken(kSceneProjectionCyclesLensMapSelect), PXR_NS::TfToken("vector2"), PXR_NS::SdfValueTypeNames->Vector3f, PXR_NS::VtValue(PXR_NS::GfVec3f(f, f, 0.f)) },
+        { valid, PXR_NS::TfToken("value2"), PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(f) },
+        { valid, PXR_NS::TfToken("value3"), PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(1.f - f) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapScale), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(scale) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapOffset), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(offset) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapSelect), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(f, f, 0.f)) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapUse), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(f)) },
+        { PXR_NS::TfToken(kSceneProjectionMoonRayLensMapValid), PXR_NS::TfToken("op2"), PXR_NS::SdfValueTypeNames->Color3f, PXR_NS::VtValue(PXR_NS::GfVec3f(1.f - f)) },
+    };
+}
+
+std::vector<PXR_NS::TfToken>
+lensMapTextures()
+{
+    return { PXR_NS::TfToken(kUSDProject3DLensMapTextureName), PXR_NS::TfToken(kSceneProjectionCyclesLensMapTexture), PXR_NS::TfToken(kSceneProjectionMoonRayLensMapTexture) };
 }
 
 std::string

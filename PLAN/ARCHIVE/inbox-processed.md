@@ -3113,3 +3113,10 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: Flake in M897 - MoonRay In-Memory VDB Maps gate 6 (run 50543524062): USDRenderMoonRayDeepTest failed once and passed on retry (seen before in M891 - Volume Visualize gates).
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: Follow-up from M897 - MoonRay In-Memory VDB Maps review round 2. hdMoonray never deletes MoonRay objects, so when a volume is rebound to another material, the dropped bound-volume material copy keeps its OpenVdbMap and loaded grid until the render engine is torn down (grows with rebinding edits, not frames). Fix in the hdMoonray fork: on material/sprim removal, clear the bound maps (or reuse freed rdl objects) so their grids are released. Also verify in a long-lived session (no cache clearing between renders) that editing a volume reloads its bound map in place via the texture key.
+- Flakes (natron-executor-3): PR CI run 50536727588 (PR #712, M317 - Traditional Keyer, 01985187ae), debug ctest: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, both unrelated to the keyers and already known. The same run's `KnobLabelsTest.LabelsMatchScriptNames` failure was real (stale ChromaKeyer exemption) and is fixed on the branch.
+  - applied 2026-12-20 by cat-plan drain: new row M968 - hdMoonray Releases Dropped Volume Maps; the M317 PR CI flakes bullet (D L292) added to the evidence of M906 - Gate Flakes Round 2 and M908 - MoonRay First Pass Blocks Cancel

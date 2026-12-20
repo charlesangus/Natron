@@ -13,12 +13,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - type: change-request
   refs: M897
   date: 2026-12-19
-  body: Follow-up from M897 - MoonRay In-Memory VDB Maps review round 2. hdMoonray never deletes MoonRay objects, so when a volume is rebound to another material, the dropped bound-volume material copy keeps its OpenVdbMap and loaded grid until the render engine is torn down (grows with rebinding edits, not frames). Fix in the hdMoonray fork: on material/sprim removal, clear the bound maps (or reuse freed rdl objects) so their grids are released. Also verify in a long-lived session (no cache clearing between renders) that editing a volume reloads its bound map in place via the texture key.
-- Flakes (natron-executor-3): PR CI run 50536727588 (PR #712, M317 - Traditional Keyer, 01985187ae), debug ctest: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, both unrelated to the keyers and already known. The same run's `KnobLabelsTest.LabelsMatchScriptNames` failure was real (stale ChromaKeyer exemption) and is fixed on the branch.
-
-- type: change-request
-  refs: M897
-  date: 2026-12-19
   body: M897 - MoonRay In-Memory VDB Maps gate 7 (run 50550878598) failed USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples twice at exactly 0.125 (limit 0.01) and OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore once (0.074); USDRenderNodeTest passed on retry. The deep suite also flaked in gate 6 and in M891 - Volume Visualize gates. Code reading found no path from the M897 changes to that plain-volume scene; gate 8 re-checks. If it recurs, compare against the feature branch before calling it a flake.
 
 ### 2026-12-19T22:00:00Z — info

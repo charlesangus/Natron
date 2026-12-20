@@ -257,10 +257,9 @@ TEST_F(CacheGrowthTest, GrownCopyIsMarkedRenderedOverTheWholeWindow)
     EXPECT_TRUE(grownPixels == pixelsOver(*reference, frame)) << "the grown copy differs from a render of the whole window";
 }
 
-// A region another render has reserved in the cached image is still being written there when the image is grown, so
-// the copy holds whatever was in it at that moment: the render that grows the image must render that region itself
-// into the copy rather than trust the copied pixels.
-TEST_F(CacheGrowthTest, RegionsReservedInTheHeldImageAreRenderedAgainInTheCopy)
+// The copy carries the held image's bitmap with its pixels: a region the held image lacks holds whatever was in it, so
+// the render that grows the image must render that region itself rather than trust the copied pixels.
+TEST_F(CacheGrowthTest, RegionsUnrenderedInTheHeldImageAreRenderedInTheCopy)
 {
     NodePtr first;
     NodePtr second;
@@ -285,13 +284,13 @@ TEST_F(CacheGrowthTest, RegionsReservedInTheHeldImageAreRenderedAgainInTheCopy)
             std::fill(row, row + (std::size_t)box.width() * nComps, 1e30f);
         }
     }
-    held->markForRendering(box);
+    held->clearBitmap(box);
 
     const ImagePtr grown = renderThroughCache(second, frame);
     ASSERT_TRUE(grown.get() != 0);
     ASSERT_TRUE(grown != held) << "the cached image was not grown by copy";
 
-    EXPECT_TRUE(pixelsOver(*grown, box) == boxPixels) << "the grown copy kept the half-written pixels of the reserved region";
+    EXPECT_TRUE(pixelsOver(*grown, box) == boxPixels) << "the grown copy kept the unrendered pixels of the held image";
     std::list<RectI> rest;
     grown->getRestToRender(frame, rest);
     EXPECT_TRUE(rest.empty()) << "the grown copy is not marked rendered over the whole window";

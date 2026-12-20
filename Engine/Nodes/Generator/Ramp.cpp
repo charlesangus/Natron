@@ -77,10 +77,10 @@ void
 RampOp::createKnobs(KnobHolder* holder,
                     const KnobPagePtr& page)
 {
-    point0 = addPointKnob(holder, page, kRampParamPoint0, "Point 0", "Where the ramp is colour 0, in canonical coordinates.", 100., 100.);
-    color0 = ShapeGenerator::addColorKnob(holder, page, kRampParamColor0, "Color 0", "The colour at point 0 and before it.", ShapeGenerator::kColor0Default);
-    point1 = addPointKnob(holder, page, kRampParamPoint1, "Point 1", "Where the ramp is colour 1, in canonical coordinates.", 100., 200.);
-    color1 = ShapeGenerator::addColorKnob(holder, page, kRampParamColor1, "Color 1", "The colour at point 1 and beyond it.", ShapeGenerator::kColor1Default);
+    point0 = addPointKnob(holder, page, kRampParamPoint0, "Point0", "Where the ramp is colour 0, in canonical coordinates.", 100., 100.);
+    color0 = ShapeGenerator::addColorKnob(holder, page, kRampParamColor0, "Color0", "The colour at point 0 and before it.", ShapeGenerator::kColor0Default);
+    point1 = addPointKnob(holder, page, kRampParamPoint1, "Point1", "Where the ramp is colour 1, in canonical coordinates.", 100., 200.);
+    color1 = ShapeGenerator::addColorKnob(holder, page, kRampParamColor1, "Color1", "The colour at point 1 and beyond it.", ShapeGenerator::kColor1Default);
     falloff = ShapeGenerator::addFalloffKnob(holder, page, "The curve the ramp follows from colour 0 to colour 1.", ShapeFalloff::kFalloffLinear);
 }
 

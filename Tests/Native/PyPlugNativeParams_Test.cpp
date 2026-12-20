@@ -63,8 +63,10 @@
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
-#include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/Nodes/Keyer/Keyer.h"
+#include "Engine/Nodes/Keyer/ScreenKeyer.h"
+#include "Engine/Nodes/Keyer/ScreenPlate.h"
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Merge/Switch.h"
@@ -101,7 +103,9 @@ auditedIds()
         PLUGINID_NATRON_REFORMAT,
         PLUGINID_NATRON_BLUR,
         PLUGINID_NATRON_KEYER,
-        PLUGINID_NATRON_CHROMAKEYER,
+        PLUGINID_NATRON_SCREENKEYER,
+        PLUGINID_NATRON_SCREENPLATE,
+        PLUGINID_NATRON_COLORDIFFERENCEKEYER,
         PLUGINID_NATRON_ERODEDILATE,
         PLUGINID_NATRON_EDGEDETECT,
         PLUGINID_NATRON_COLORLOOKUP,

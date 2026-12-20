@@ -464,12 +464,12 @@ withVariables(ProjectSerialization project,
               const std::list<KnobSerialization>& variables)
 {
     GroupKnobSerialization page;
-    page.name = "rfvPage";
+    page.name = "variables";
     page.label = "Variables";
     GroupKnobChildSerialization group;
     group.isGroup = true;
-    group.group.name = "rfvVariables";
-    group.group.label = "Variables";
+    group.group.name = "projectVariables";
+    group.group.label = "Project Variables";
     group.group.isOpened = true;
     group.group.isRFVGroup = true;
     for (const KnobSerialization& variable : variables) {
@@ -536,15 +536,15 @@ TEST(SnapshotDiff, AddedVariablesPageTakesItsPlaceInThePageOrder)
     plain.userPages.push_back(extra);
 
     const ProjectSerialization withGain = withVariables(plain, { variable("gain", "Gain") });
-    ASSERT_EQ(withGain.userPages.front().name, "rfvPage");
+    ASSERT_EQ(withGain.userPages.front().name, "variables");
     checkedDiff(plain, withGain);
     checkedDiff(withGain, plain);
 
     ProjectSerialization moved = plain;
-    moved.pagesOrder = { "Settings", "Views", "Layers", "Color", "Info", "Python", "extraPage", "rfvPage" };
+    moved.pagesOrder = { "Settings", "Views", "Layers", "Color", "Info", "Python", "extraPage", "variables" };
     ProjectSerialization movedWithGain = withVariables(moved, { variable("gain", "Gain") });
     movedWithGain.userPages.splice(movedWithGain.userPages.end(), movedWithGain.userPages, movedWithGain.userPages.begin());
-    ASSERT_EQ(movedWithGain.userPages.back().name, "rfvPage");
+    ASSERT_EQ(movedWithGain.userPages.back().name, "variables");
     checkedDiff(moved, movedWithGain);
     checkedDiff(movedWithGain, moved);
 }
@@ -634,7 +634,7 @@ TEST(SnapshotDiff, OrdinaryKnobOnTheVariablesPage)
     const SetUserKnobsOp& op = std::get<SetUserKnobsOp>(added[0]);
     EXPECT_FALSE(op.nodeId.has_value());
     ASSERT_EQ(op.userPages.size(), 1u);
-    EXPECT_EQ(op.userPages.front().name, "rfvPage");
+    EXPECT_EQ(op.userPages.front().name, "variables");
     ASSERT_EQ(op.userPages.front().children.size(), 1u);
     EXPECT_EQ(op.userPages.front().children.front().knob.name, "mineKnob");
 

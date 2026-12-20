@@ -24,7 +24,7 @@
 # Environment:
 #   BENCH_ROUNDS         rounds per case (default 3)
 #   BENCH_KINDS          kinds to run (default "a-cold a-warm bc playback")
-#   BENCH_NODES          graph_bench cases (default "erode40 blur100 ck xf"; also xfmb blur25 iir25 iir100 erode6)
+#   BENCH_NODES          graph_bench cases (default "erode40 blur100 sk xf"; also xfmb blur25 iir25 iir100 erode6)
 #   BENCH_SIZES          WxH or "uhd", space separated (default "uhd 7680x4320 16384x16384 24576x24576")
 #   BENCH_COMPS          comps in tools/bench/comps (default "keying_grade cg_multipass defocus_retime")
 #   BENCH_COMP_SIZES     sizes of the comps (default "uhd 7680x4320"); the comps' own geometry stays UHD-sized
@@ -52,7 +52,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$(realpath -m "${2:-$REPO/build/bench/gpu-region}")
 ROUNDS=${BENCH_ROUNDS:-3}
 KINDS=${BENCH_KINDS:-a-cold a-warm bc playback}
-NODES=${BENCH_NODES:-erode40 blur100 ck xf}
+NODES=${BENCH_NODES:-erode40 blur100 sk xf}
 SIZES=${BENCH_SIZES:-uhd 7680x4320 16384x16384 24576x24576}
 COMPS=${BENCH_COMPS:-keying_grade cg_multipass defocus_retime}
 COMP_SIZES=${BENCH_COMP_SIZES:-uhd 7680x4320}
@@ -79,7 +79,7 @@ CASES[blur100]="BENCH_NODE=blur BENCH_BLUR_SIZE=240 BENCH_BLUR_FILTER=firgaussia
 CASES[iir100]="BENCH_NODE=blur BENCH_BLUR_SIZE=240 BENCH_BLUR_FILTER=quasigaussian"
 CASES[erode6]="BENCH_NODE=erode BENCH_ERODE_SIZE=6"
 CASES[erode40]="BENCH_NODE=erode BENCH_ERODE_SIZE=40"
-CASES[ck]="BENCH_NODE=chromakeyer"
+CASES[sk]="BENCH_NODE=screenkeyer"
 CASES[edge]="BENCH_NODE=edgedetect"
 
 # Runs argv and writes the largest resident set of the child tree (wait4 folds reaped descendants into it) to

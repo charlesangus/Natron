@@ -84,6 +84,8 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# Its camera menus list the scene inputs' cameras through the USD menu helpers.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Transform/CardProject25D.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 
 # Native node registration fragments (see Engine/Nodes/NativeRegistry.h), aggregated into
 # NativeRegistryAll.inc. Sorted so the registration order does not depend on the filesystem.
@@ -210,6 +212,16 @@ qt_add_resources(NatronEngine ShaderManifest
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_layout.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_map.json"
+)
+# The kernel node manifest and page layout Nodes/Network/Kernel/KernelNodeLibrary reads, as
+# :/Kernel/kernel.json and :/Kernel/kernel_layout.json.
+set(NatronEngine_KERNEL_MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Kernel/manifest")
+qt_add_resources(NatronEngine KernelManifest
+    PREFIX "/Kernel"
+    BASE "${NatronEngine_KERNEL_MANIFEST_DIR}"
+    FILES
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel.json"
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel_layout.json"
 )
 # The nodes whose docs/<PluginID>.md is a user-facing reference rather than a developer note
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's

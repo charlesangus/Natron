@@ -463,7 +463,7 @@ TEST_F(NativeKeyMixTest, SetBBoxChoosesTheRegion)
     ASSERT_TRUE(setKnobValue(keyMix, kKeyMixParamSetBBox, kKeyMixBBoxA));
     EXPECT_EQ(RectI(kAOriginX, kAOriginY, kParitySourceWidth + kAOriginX, kParitySourceHeight + kAOriginY), pixelRoD(keyMix));
 
-    // A mix of 0 is B, whatever setBBox says.
+    // A mix of 0 is B, whatever setBbox says.
     ASSERT_TRUE(setKnobValues(keyMix, "mix", { 0. }));
     EXPECT_EQ(RectI(0, 0, kParitySourceWidth, kParitySourceHeight), pixelRoD(keyMix));
 }

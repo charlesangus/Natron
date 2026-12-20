@@ -474,7 +474,7 @@ DeepNoise::initializeMatteKnobs(const KnobPagePtr& page)
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("cellValue", tr("Cell Value").toStdString(), tr("A random value per cell.").toStdString()));
         options.push_back(ChoiceOption("distance", tr("Distance").toStdString(), tr("The distance to the nearest cell centre.").toStdString()));
-        options.push_back(ChoiceOption("distance2", tr("Distance 2").toStdString(), tr("The distance to the cell centre picked by Cellular Distance Index 1.").toStdString()));
+        options.push_back(ChoiceOption("distance2", tr("Distance 2").toStdString(), tr("The distance to the cell centre picked by Cellular Distance Index1.").toStdString()));
         options.push_back(ChoiceOption("distance2Add", tr("Distance 2 Add").toStdString(), tr("The sum of the two indexed distances.").toStdString()));
         options.push_back(ChoiceOption("distance2Sub", tr("Distance 2 Sub").toStdString(), tr("The second indexed distance minus the first.").toStdString()));
         options.push_back(ChoiceOption("distance2Mul", tr("Distance 2 Mul").toStdString(), tr("The product of the two indexed distances.").toStdString()));
@@ -483,11 +483,11 @@ DeepNoise::initializeMatteKnobs(const KnobPagePtr& page)
                                           tr("The value Cellular noise returns."),
                                           options, (int)eDeepNoiseCellularTypeCellValue);
     }
-    _cellularDistanceIndex0 = createNoiseInt(createKnob<KnobInt>(tr("Cellular Distance Index 0")), cellular, kDeepNoiseParamCellularDistanceIndex0,
+    _cellularDistanceIndex0 = createNoiseInt(createKnob<KnobInt>(tr("Cellular Distance Index0")), cellular, kDeepNoiseParamCellularDistanceIndex0,
                                              tr("Which nearest cell centre, 0 being the nearest, gives the first distance of the "
                                                 "Distance 2 types. Held to 0..3."),
                                              0, 0, 3);
-    _cellularDistanceIndex1 = createNoiseInt(createKnob<KnobInt>(tr("Cellular Distance Index 1")), cellular, kDeepNoiseParamCellularDistanceIndex1,
+    _cellularDistanceIndex1 = createNoiseInt(createKnob<KnobInt>(tr("Cellular Distance Index1")), cellular, kDeepNoiseParamCellularDistanceIndex1,
                                              tr("Which nearest cell centre gives the second distance of the Distance 2 types. "
                                                 "Held to 0..3."),
                                              1, 0, 3);

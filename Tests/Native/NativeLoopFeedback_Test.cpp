@@ -425,7 +425,7 @@ protected:
         EXPECT_FALSE(m.any) << describe(m);
     }
 
-    // Sets, on end's Feedback LoopBegins, whether begin feeds back.
+    // Sets, on end's Feedback Loop Begins, whether begin feeds back.
     static bool setBeginFeedsBack(const NodePtr& end,
                                   const NodePtr& begin,
                                   bool feedsBack)
@@ -1294,7 +1294,7 @@ TEST_F(NativeLoopFeedbackTest, ThePairingFollowsRewiringAndRenames)
     expectValue(loop.end, 41.f, "after rewiring and renaming");
 }
 
-// Feedback LoopBegins lists LoopBegins by script name, which a LoopBegin inside a Group may share
+// Feedback Loop Begins lists LoopBegins by script name, which a LoopBegin inside a Group may share
 // with one outside it: a loop opened by two LoopBegins of one name is an error naming both.
 TEST_F(NativeLoopFeedbackTest, LoopBeginsOfOneLoopNeedDifferentNames)
 {

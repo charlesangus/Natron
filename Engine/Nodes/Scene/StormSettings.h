@@ -37,7 +37,9 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The settings Natron adds to USDRenderSettings' Storm page. Storm does not declare them:
- * USDRender reads them from the render settings prim and renders Storm's passes by them.
+ * USDRender reads Samples and Motion Blur from the render settings prim and renders Storm's passes
+ * by them, and Natron's light units filter reads Light Unit Parity. The delegate's own settings
+ * are grouped by their names.
  **/
 namespace StormSettings {
 const RenderSettingsKnobs::Curated& curated();

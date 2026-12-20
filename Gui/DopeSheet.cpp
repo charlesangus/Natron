@@ -650,8 +650,7 @@ DopeSheet::addNode(NodeGuiPtr nodeGui)
 
     // Discard specific nodes
     if (nodeType == eDopeSheetItemTypeCommon) {
-        if ( dynamic_cast<GroupInput *>( effectInstance.get() ) ||
-             dynamic_cast<GroupOutput *>( effectInstance.get() ) ) {
+        if (actsAsGroupInput(effectInstance.get()) || dynamic_cast<GroupOutput*>(effectInstance.get())) {
             return;
         }
 

@@ -148,9 +148,9 @@ protected:
         NeuralUpscale::downloaderForTesting() = _downloader.get();
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
+        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("cpu", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
 
     virtual void TearDown() OVERRIDE
@@ -161,9 +161,9 @@ protected:
         _downloader.reset();
         _realDownloader.reset();
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("auto", 0);
+        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string());
         BaseTest::TearDown();
     }
 

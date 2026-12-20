@@ -848,7 +848,7 @@ isWrappable(const NodePtr& node)
 {
     EffectInstancePtr effect = node->getEffectInstance();
 
-    return effect && !node->isEffectViewer() && !node->isOutputNode() && !dynamic_cast<GroupOutput*>(effect.get()) && !dynamic_cast<GroupInput*>(effect.get());
+    return effect && !node->isEffectViewer() && !node->isOutputNode() && !dynamic_cast<GroupOutput*>(effect.get()) && !actsAsGroupInput(effect.get());
 }
 
 // LoopBegin and LoopEnd read and produce images only. An unconstrained polymorphic output is

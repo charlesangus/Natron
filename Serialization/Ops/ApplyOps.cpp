@@ -453,7 +453,7 @@ namespace {
             _project->userPages = pages;
             _project->pagesOrder = op.pagesOrder;
             const bool variablesPage = std::any_of(pages.begin(), pages.end(), [](const GroupKnobSerialization& page) {
-                return page.name == "rfvPage";
+                return page.name == "variables";
             });
             // A save keeps the group, even empty, on a Variables page that holds other knobs.
             if (hadVariables || variablesPage) {

@@ -57,7 +57,7 @@
 #define kUSDRenderSettingsParamTransparentBackground "transparentBackground"
 #define kUSDRenderSettingsParamMakeActive "makeActive"
 #define kUSDRenderSettingsParamDefaultRenderer "defaultRenderer"
-#define kUSDRenderSettingsParamCustomAovs "customAovs"
+#define kUSDRenderSettingsParamCustomAovs "customAOVs"
 // The AOV checklist authors its RenderProduct under the first and its RenderVars in a scope under
 // the second, both named after the settings prim.
 #define kUSDRenderSettingsProductsPath "/Render/Products"

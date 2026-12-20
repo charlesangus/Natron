@@ -19,6 +19,7 @@ enable_language(C)
 include("${NATRON_GPU_CMAKE_DIR}/FetchSlang.cmake")
 include("${NATRON_GPU_CMAKE_DIR}/FetchGlslang.cmake")
 include("${NATRON_GPU_CMAKE_DIR}/SlangKernels.cmake")
+include("${NATRON_GPU_CMAKE_DIR}/SlangGlslFunctions.cmake")
 
 # Each Kernels/*.cmake holds the slang_add_kernel or slang_add_raster lines of the .slang it is named after.
 # Sorted so the generated GpuKernelId enum order does not depend on glob order.
@@ -31,6 +32,7 @@ endforeach()
 slang_write_kernel_table(NatronGpu OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gen/GpuKernels.inc")
 get_property(NatronGpu_KERNELS GLOBAL PROPERTY SLANG_REGISTRY_NatronGpu)
 get_property(NatronGpu_RASTERS GLOBAL PROPERTY SLANG_RASTER_REGISTRY_NatronGpu)
+get_property(NatronGpu_GLSL_FUNCTIONS GLOBAL PROPERTY SLANG_GLSL_FUNCTION_LIBRARIES)
 
 add_library(NatronGpu STATIC
     GpuDevice.cpp
@@ -71,6 +73,7 @@ target_link_libraries(NatronGpu
         Threads::Threads
         ${NatronGpu_KERNELS}
         ${NatronGpu_RASTERS}
+        ${NatronGpu_GLSL_FUNCTIONS}
     PRIVATE
         glslang
         glslang-default-resource-limits

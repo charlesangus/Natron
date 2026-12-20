@@ -76,7 +76,7 @@ def image(index):
     set_choice(noise, "type", "white")
     param(noise, "noiseSize").set(1, 1)
     param(noise, "reseedPerFrame").set(True)
-    param(noise, "decorrelate").set(True)
+    param(noise, "decorrelateChannels").set(True)
     param(noise, "seed").set(1000 * index)
     m = make("Merge")
     m.connectInput(0, cb)

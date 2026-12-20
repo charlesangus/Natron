@@ -83,8 +83,10 @@
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/KeyMix.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Transform/AdjustBBox.h"
 #include "Engine/Nodes/Transform/AutoStraighten.h"
+#include "Engine/Nodes/Transform/CardProject25D.h"
 #include "Engine/Nodes/Transform/CornerPin.h"
 #include "Engine/Nodes/Transform/CornerPinKnobs.h"
 #include "Engine/Nodes/Transform/Crop.h"
@@ -597,6 +599,16 @@ buildMatrixRows()
     }));
     rows.push_back(sourceRow("STMap", PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         return t.withInputs(PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP, { { kSTMapInputSource, b }, { kSTMapInputUV, t.source(3, 5) } });
+    }));
+    // The card fills the camera's frame and is turned about its normal, so taps past the box are
+    // read through a real homography.
+    rows.push_back(sourceRow("CardProject25D", PLUGINID_NATRON_CARDPROJECT25D, PLUGIN_MAJOR_NATRON_CARDPROJECT25D, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+        NodePtr n = t.withInputs(PLUGINID_NATRON_CARDPROJECT25D, PLUGIN_MAJOR_NATRON_CARDPROJECT25D, { { kCardProject25DInputSource, b }, { kCardProject25DInputRender, t.node(PLUGINID_NATRON_USDCAMERA, -1) } });
+        CardProject25D* card = n ? dynamic_cast<CardProject25D*>(n->getEffectInstance().get()) : NULL;
+        std::string error;
+        const bool placed = card && setKnobValues(n, kCardProject25DParamProjectionFrame, { kTime }) && setKnobValues(n, kCardProject25DParamFitMode, { 1. }) && card->placeInFrontOfCamera(&error);
+        EXPECT_TRUE(placed) << error;
+        return orNull(n, placed && setKnobValues(n, kCardProject25DParamRotate, { 0., 0., 7. }));
     }));
     rows.push_back(sourceRow("Blur", PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR, ParityTolerance::make(2e-6, 0.), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.on(PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR, b);

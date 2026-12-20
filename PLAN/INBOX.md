@@ -10,10 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-19T09:00:00Z — info
-- refs: M590
-- Flakes (natron-executor-1): gate run 50468559031 on milestone/m590-non-modal-notifications (19dcfa5755), fast: `NatronUtilityGoldenTest` (shard 1) and `USDRenderMoonRayTest` (shard 2) each failed once and passed on retry. Unrelated to M590 - Non-Modal Notifications.
-
 ### 2026-12-19T15:40:00Z — change-request
 - refs: F45
 - from: natron-executor-7

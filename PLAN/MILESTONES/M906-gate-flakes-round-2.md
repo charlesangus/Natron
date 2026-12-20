@@ -369,10 +369,12 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M483 gate 5 50584061577 (4ede013bc7): failed after 122 s, retry; the third time in two days (D L12).
 - M324 gate 5 50550285791 (d5c976ce86): after 121 s, retry (D L24).
 - M324 gate 3 50536294381 (6b801bae82): after 122 s, retry (D L32).
+- M590 gate 50468559031 (19dcfa5755), shard 1: `NatronUtilityGoldenTest`, retry (D L191).
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).
 - M308 gate 8 50395323599 (2aa661b776): suite, both shards and the rerun (D L76).
+- M590 gate 50468559031, shard 2: retry (D L191).
 
 **Suites newly near the 300 s timeout:** `NatronUtilityLights`, `Backends/NatronUtilityDeep`, `Backends/NatronUtilityProjection`, `Rows/EdgePolicyMatrixTest`, `CardProject25DGpuTest`.
 - `NatronUtilityLights`: timeout in M201 PR CI 50457116770, debug (D L44).

@@ -463,7 +463,37 @@ automaticGpuTextureBudget(std::uint64_t videoMemoryBytes)
 std::uint64_t
 automaticGpuTextureHeadroom(std::uint64_t videoMemoryBytes)
 {
-    return std::max(std::uint64_t(1) << 30, videoMemoryBytes / 16);
+    return std::min(std::uint64_t(1) << 30, videoMemoryBytes / 16);
+}
+
+bool
+gpuRendererIsSoftware(const std::string& rendererName)
+{
+    std::string lower = rendererName;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    for (const char* name : { "llvmpipe", "softpipe", "swrast" }) {
+        if (lower.find(name) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::uint64_t
+automaticGpuTextureLimit(std::uint64_t videoMemoryBytes,
+                         std::uint64_t freeBytes,
+                         bool isSoftware)
+{
+    if (isSoftware) {
+        return kSoftwareGpuTextureBudget;
+    }
+    if (freeBytes == 0) {
+        return automaticGpuTextureBudget(videoMemoryBytes);
+    }
+    const std::uint64_t headroom = automaticGpuTextureHeadroom(videoMemoryBytes);
+
+    return (freeBytes > headroom) ? (freeBytes - headroom) : 0;
 }
 
 bool

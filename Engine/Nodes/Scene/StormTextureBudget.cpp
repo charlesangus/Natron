@@ -94,6 +94,7 @@ const char kStormDisplayName[] = "GL";
 
 std::atomic<std::uint64_t> g_configuredBytes(0);
 std::atomic<std::uint64_t> g_videoMemoryBytes(0);
+std::atomic<bool> g_softwareRenderer(false);
 std::atomic<std::uint64_t> g_nextScope(1);
 
 // What one frame may add to the textures it streams in: Storm reads and uploads a texture in the
@@ -110,7 +111,12 @@ refreshLimit()
         return;
     }
     const std::uint64_t videoMemory = g_videoMemoryBytes.load();
-    StormTextureBudget::budget().setAutomatic(automaticGpuTextureBudget(videoMemory), automaticGpuTextureHeadroom(videoMemory));
+    if (g_softwareRenderer.load()) {
+        StormTextureBudget::budget().setLimit(automaticGpuTextureLimit(videoMemory, 0, true));
+
+        return;
+    }
+    StormTextureBudget::budget().setAutomatic(automaticGpuTextureLimit(videoMemory, 0, false), automaticGpuTextureHeadroom(videoMemory));
 }
 
 bool
@@ -193,7 +199,7 @@ queryVideoMemory(bool withTotal)
 void
 noteFreeMemory(const VideoMemory& memory)
 {
-    if (memory.freeBytes == 0) {
+    if ((memory.freeBytes == 0) || g_softwareRenderer.load()) {
         return;
     }
     StormTextureBudget::budget().noteFreeMemory(memory.freeBytes);
@@ -827,6 +833,10 @@ void
 noteCurrentGLContext()
 {
     const VideoMemory memory = queryVideoMemory(true);
+    if (glGetString(GL_VERSION)) {
+        const GLubyte* renderer = glGetString(GL_RENDERER);
+        g_softwareRenderer = renderer && gpuRendererIsSoftware(reinterpret_cast<const char*>(renderer));
+    }
     if (memory.totalBytes) {
         g_videoMemoryBytes = memory.totalBytes;
     }

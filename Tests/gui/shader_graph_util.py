@@ -21,6 +21,7 @@ BUILDER = "USDMaterialBuilder"
 MANIFEST_DIR = os.path.join(gt.ROOT, "Engine", "Nodes", "Scene", "Shaders", "manifest")
 RENDERERS = ("cycles", "moonray")
 SHADER_MANIFESTS = RENDERERS + ("preview",)
+MTLX_TARGET = "mtlx"
 
 
 def manifest_nodes(renderer):
@@ -29,11 +30,17 @@ def manifest_nodes(renderer):
 
 
 def shader_targets():
-    """{plugin ID: targets} of every shader node the manifests list."""
+    """{plugin ID: targets} of every shader node the manifests list and of every MaterialX node."""
     found = {}
     for manifest in SHADER_MANIFESTS:
         for node in manifest_nodes(manifest):
             found[node.get("plugin_id") or node["id"]] = tuple(node.get("targets", ()))
+    # MaterialX nodes are registered from the MaterialX library at startup, not from a manifest file;
+    # their IDs carry the target as a prefix.
+    for pid in NatronEngine.natron.getPluginIDs():
+        pid = str(pid)
+        if pid.startswith(MTLX_TARGET + "_"):
+            found[pid] = (MTLX_TARGET,)
     return found
 
 

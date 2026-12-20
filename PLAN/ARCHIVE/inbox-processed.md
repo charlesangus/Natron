@@ -2899,3 +2899,8 @@ The two GUI failures are being fixed on the M308 branch.
 - from: natron-executor-2
 - body: Test failure in the M482 - Geometry VOP Node gate g20 (run 50396462224, 9e833ea57f): `KernelCodegenTest.LoopPairsAreCreatedNamedWiredAndPlaced` failed both attempts — a stale expectation (End below Begin) after kernel loop pairs moved to left-to-right placement. Fixed in the lane; no main-side action.
   - applied 2026-12-20 by cat-plan drain: the PM's own branch-only failure, archived
+
+### 2026-12-19T01:20:00Z — info
+- refs: M563
+- Test failures (natron-executor-1): gate run 50411243449 on milestone/m563-usdsetattribute-tweak-modes (c1eb2d3a27, rebased on the F38 branch), release, shard 2. (1) `SetAttribute3DTest.AMissingAttributeUnderAnUnloadedPayloadSaysSo` — new M563 test; `/World/*` does not match a prim holding an unloaded payload ("1 unloaded branches not searched"), so the node passed through; being fixed on the branch. (2) `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` — USDRenderMoonRay_Test.cpp:3516, `worstDeep` 0.0140756 > `1.5 * repeatDeep + 2e-3` = 0.0125259 (two Full renders differed by 0.0070); unrelated to M563, looks like a noise-tolerance flake in the MoonRay deep test.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes; the SetAttribute3D failure was branch-only

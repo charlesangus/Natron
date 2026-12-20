@@ -139,6 +139,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M500 PR CI 50594338145, debug: deep and flat repeat tolerance 0.0251 against 0.0231 (:3526-3527), both (D L377).
   - M324 gate 4 50542593249 (6ccc0aa10e): 5.3 s, retry (D L28).
   - M201 PR CI 50457116770, debug (D L44).
+  - M563 gate 50411243449 (c1eb2d3a27), shard 2: worstDeep 0.0141 against 0.0125 (:3516) (D L116).
 - `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`:
   - M777 PR CI 49538740955 (PR #664, fda19b05fd): both, rmse 0.00142882 against 6e-4 (:3750) (O L430-434).
   - M363 gate 15 50038311954: failed on the retry of HeldOut… below (O L46).

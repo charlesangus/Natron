@@ -100,6 +100,7 @@
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDEmissiveMaterial.h"
 #include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDLightMixer.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
@@ -1914,6 +1915,54 @@ TEST_F(USDRenderStormTest, TheHeadlightLightsAnUnlitSceneOnlyWhenOn)
     const Coverage offAgain = renderCard(render, 1.);
     ASSERT_GT(offAgain.count, 500);
     EXPECT_LT(offAgain.rgb[0], 0.02) << "card colour, headlight off again " << offAgain.rgb[0];
+}
+
+// USDLightMixer hides a muted light with visibility = invisible, which holds only if Storm drops
+// invisible lights: a second light muted that way must leave the one-light render.
+TEST_F(USDRenderStormTest, ALightMutedByTheLightMixerLeavesTheOneLightRender)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    NodePtr constant;
+    NodePtr render = createLiveTextureGraph(&constant);
+    ASSERT_TRUE(render != nullptr);
+    KnobColor* color = knob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(color != nullptr);
+    color->setValue(0.5, ViewSpec::all(), 0);
+    color->setValue(0., ViewSpec::all(), 1);
+    color->setValue(0., ViewSpec::all(), 2);
+    color->setValue(1., ViewSpec::all(), 3);
+    NodePtr settings = render->getInput(0);
+    ASSERT_TRUE(bool(settings));
+    NodePtr merge = settings->getInput(0);
+    ASSERT_TRUE(bool(merge));
+
+    const Coverage oneLight = renderCard(render, 1.);
+    ASSERT_GT(oneLight.count, 500);
+    ASSERT_GT(oneLight.rgb[0], 0.02);
+
+    NodePtr fill = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr mixer = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTMIXER));
+    ASSERT_TRUE(fill && mixer);
+    ASSERT_TRUE(setString(fill, kSceneParamPrimPath, "/Fill"));
+    connectNodes(fill, mixer, 0, true);
+    connectNodes(mixer, merge, 3, true);
+    const Coverage twoLights = renderCard(render, 1.);
+    ASSERT_GT(twoLights.count, 500);
+    EXPECT_GT(twoLights.rgb[0], 1.3 * oneLight.rgb[0]) << "one light " << oneLight.rgb[0] << ", two " << twoLights.rgb[0];
+
+    USDLightMixer* effect = dynamic_cast<USDLightMixer*>(mixer->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const LightMixerOverrides overrides = effect->ensureLightOverrides("/Fill");
+    ASSERT_TRUE(bool(overrides.mute));
+    overrides.mute->setValue(true);
+    const Coverage muted = renderCard(render, 1.);
+    ASSERT_GT(muted.count, 500);
+    EXPECT_FALSE(mixer->hasPersistentMessage());
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(oneLight.rgb[c], muted.rgb[c], 0.01) << "channel " << c << ", one light " << oneLight.rgb[c] << ", muted " << muted.rgb[c];
+    }
 }
 
 // With no light and no headlight, the emissive material's card shows its input as it is.

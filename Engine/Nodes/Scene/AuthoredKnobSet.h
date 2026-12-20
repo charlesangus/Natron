@@ -83,6 +83,12 @@ public:
                     const KnobIPtr& knob,
                     SubjectEnum subject = eSubjectAttribute);
 
+    // add() placing the companion and knob in group instead of on a page.
+    KnobBoolPtr add(KnobHolder* holder,
+                    const KnobGroupPtr& group,
+                    const KnobIPtr& knob,
+                    SubjectEnum subject = eSubjectAttribute);
+
     /**
      * @brief Makes trigger, a knob the caller owns, drive valueKnob's companion as valueKnob does.
      * The set never deletes trigger. Returns false when valueKnob is not in the set.
@@ -120,6 +126,11 @@ private:
 
     bool findPair(const KnobI* knob,
                   Pair* found) const;
+
+    KnobBoolPtr addPlaced(KnobHolder* holder,
+                          const KnobIPtr& knob,
+                          SubjectEnum subject,
+                          const std::function<void(const KnobIPtr&)>& place);
 
     mutable std::mutex _lock;
     std::vector<Pair> _pairs;

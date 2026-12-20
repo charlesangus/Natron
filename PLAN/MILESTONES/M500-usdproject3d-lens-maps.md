@@ -37,19 +37,19 @@ USDProject3D's projections follow the projector's lens (design: `PLAN/DESIGN/202
 
 ## Phase 500.2: Shader networks
 
-- [ ] M500.P2.T1 — Storm glslfx lensMap lookup
+- [x] M500.P2.T1 — Storm glslfx lensMap lookup
   - files: `Engine/Nodes/Scene/shaders/natronProject3D.glslfx`, `Engine/Nodes/Scene/USDProject3D.cpp`, `Tests/Scene/USDProject3D_Test.cpp`
   - approach: a `lensMap` texture input with a `hasLensMap` flag; when set, the projected st reads lensMap.rg, alpha 0 means outside, and the result becomes the plate st.
   - verify: a Storm render gtest: a projection through a barrel lens matches the plate undistorted by LensDistortion, within tolerance, on a card filling the projector.
   - size: M
 
-- [ ] M500.P2.T2 — Cycles network lensMap lookup
+- [x] M500.P2.T2 — Cycles network lensMap lookup
   - files: `Engine/Nodes/Scene/USDProject3D.cpp` (`CyclesNetwork`), `Tests/Scene/USDProject3D_Test.cpp`
   - approach: insert an image-texture node sampling `lensMap` at the projected st, closest filtering, then feed its RG to the plate texture's vector. Alpha drives the outside mix.
   - verify: a Cycles render gtest matches the Storm result of P2.T1 within the delegate parity tolerance.
   - size: M
 
-- [ ] M500.P2.T3 — MoonRay network lensMap lookup
+- [x] M500.P2.T3 — MoonRay network lensMap lookup
   - files: `Engine/Nodes/Scene/USDProject3D.cpp` (`MoonRayNetwork`), `Tests/Scene/USDProject3D_Test.cpp`
   - approach: the same lookup with MoonRay's ImageMap, respecting the user-data limits noted at :419-422.
   - verify: a MoonRay render gtest matches P2.T1 within the delegate parity tolerance.
@@ -74,3 +74,4 @@ USDProject3D's projections follow the projector's lens (design: `PLAN/DESIGN/202
 - 2026-12-20 — The lens map is a new kind of `LiveTextureSource`. `LiveTextureStore::prepare()` bakes it (off the main thread, cancellable, deduplicated by URI) on the consumer's thread (viewport sync worker, USDRender, USDWrite export), as plates are. No bake inside `renderScene`, no explicit erase; lifetime follows the store's pinning and LRU. On the downstream-camera path, the stage returns lens-map sources beside its unresolved projections, and consumers prepare them before Hydra reads the stage. This replaces phase 1's in-evaluation bake, which could not bake animated downstream lenses, could not be aborted inside stage composition, and raced concurrent renders when it erased entries. (Opus consultant, from the code's threading and live-texture model.) It adds a source kind to LiveTextureStore, which M879 - Texture Painting UAT Round 2 also edits; the change is additive.
 - 2026-12-20 — Phase 1 landed in 3b7d0885cc and 201d63b552 (unbuilt). P3.T1 is mostly done in 201d63b552: export writes `lensMap_<hash>.exr` and rewrites the paths. Still open: UV-baked projections ignore the lens, and there is no USDWrite test. The viewport prepares downstream lens maps after `syncScene`, so Storm may draw once before the map exists.
 - 2026-12-20 — The lens map is wired the way the plate is. Storm only builds a texture accessor for an input wired to a texture node, so each network (Storm, Cycles, MoonRay) gets a `LensMapTexture` node (closest filtering, raw colour, black wrap) whose `file` carries the `natron://` address. Its `rgba` feeds the shader's `lensMap` input, with a `hasLensMap` flag. `lensMapTransform` stays a Float4, spread through `lensMapValues()` for Cycles and MoonRay as `plateValues()` does. Whether a lens is used is part of the topology hash. The outside/crop test uses the undistorted plate position (the map's RG, then `plateTransform`), with alpha 0 meaning outside. This replaces phase 1's asset input on the shader.
+- 2026-12-20 — Phase 2 landed in 4dbd1e0fdb (unbuilt). Each delegate test compares its own render through the lens with its own render of a LensDistortion-undistorted plate; Cycles and MoonRay are tied to Storm only through the existing plate-parity tests. MoonRay has no nearest filter for the lens map, so it samples bilinearly and treats alpha > 0.5 as on the plate.

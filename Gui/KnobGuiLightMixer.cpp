@@ -33,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include <QAction>
 #include <QApplication>
 #include <QCursor>
 #include <QHBoxLayout>
@@ -247,6 +248,7 @@ KnobGuiLightMixer::KnobGuiLightMixer(KnobIPtr knob,
     , _status(0)
     , _newGroup(0)
     , _tree(0)
+    , _deleteGroupAction(0)
     , _model(0)
     , _poll(new QTimer(this))
     , _nodeHash(0)
@@ -353,6 +355,13 @@ KnobGuiLightMixer::createWidget(QHBoxLayout* layout)
     });
     QObject::connect(_tree, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         onContextMenu(pos);
+    });
+    _deleteGroupAction = new QAction(tr("Delete Group"), _tree);
+    _deleteGroupAction->setObjectName(QString::fromUtf8("lightMixerDeleteGroup"));
+    _deleteGroupAction->setToolTip(tr("Deletes this group. The lights stay in the table."));
+    _tree->addAction(_deleteGroupAction);
+    QObject::connect(_deleteGroupAction, &QAction::triggered, this, [this]() {
+        onDeleteGroupTriggered();
     });
     column->addWidget(_tree, 1);
 
@@ -741,13 +750,12 @@ KnobGuiLightMixer::onContextMenu(const QPoint& pos)
     const KnobIWPtr weakKnob = _knob;
     QMenu menu(getGui());
     QAction* remove = 0;
-    QAction* deleteGroup = 0;
     if (!missing.empty()) {
         remove = menu.addAction(tr("Remove Override"));
         remove->setToolTip(tr("Deletes the override knobs of the lights the input scene no longer has."));
     } else {
-        deleteGroup = menu.addAction(tr("Delete Group"));
-        deleteGroup->setToolTip(tr("Deletes this group. The lights stay in the table."));
+        _tree->setCurrentIndex(clicked.sibling(clicked.row(), LightMixerModel::eColumnPath));
+        menu.addAction(_deleteGroupAction);
     }
     const QAction* chosen = menu.exec(_tree->viewport()->mapToGlobal(pos));
     USDLightMixer* mixer = mixerOf(weakKnob.lock());
@@ -758,9 +766,21 @@ KnobGuiLightMixer::onContextMenu(const QPoint& pos)
         for (const std::string& path : missing) {
             (void)mixer->removeLightOverrides(path);
         }
-    } else if (chosen == deleteGroup) {
-        (void)mixer->removeLightGroup(clickedGroup);
     }
+}
+
+void
+KnobGuiLightMixer::onDeleteGroupTriggered()
+{
+    if (!_tree || !_model) {
+        return;
+    }
+    const int group = _model->groupIndexOf(_tree->currentIndex());
+    USDLightMixer* mixer = mixerOf(_knob.lock());
+    if ((group < 0) || !mixer) {
+        return;
+    }
+    (void)mixer->removeLightGroup(group);
 }
 
 NATRON_NAMESPACE_EXIT

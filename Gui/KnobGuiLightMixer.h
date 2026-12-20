@@ -132,6 +132,7 @@ private:
     void onNewGroup();
     void onDoubleClicked(const QModelIndex& index);
     void onContextMenu(const QPoint& pos);
+    void onDeleteGroupTriggered();
     void openColorPicker(const QModelIndex& index);
 
     KnobIWPtr _knob;
@@ -141,6 +142,7 @@ private:
     QLabel* _status;
     QPushButton* _newGroup;
     QTreeView* _tree;
+    QAction* _deleteGroupAction;
     LightMixerModel* _model;
     QTimer* _poll;
     U64 _nodeHash;

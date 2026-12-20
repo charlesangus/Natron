@@ -37,8 +37,9 @@ EXPORT_FLATTENED = 2
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Q_ARG, QItemSelectionModel, QMetaObject, QModelIndex, Qt, QTimer
-    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton, QTabBar,
+    from PySide6.QtCore import Q_ARG, QItemSelectionModel, QMetaObject, QModelIndex, Qt
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QMainWindow, QPushButton, QTabBar,
                                    QTreeView)
     from pxr import Usd, UsdGeom
 
@@ -378,24 +379,12 @@ try:
         yield ("sleep", SETTLE_MS)
         gt.shot("m573_groups.png")
 
-        def choose_delete_group():
-            menu = QApplication.activePopupWidget()
-            if isinstance(menu, QMenu):
-                for a in menu.actions():
-                    if a.text() == "Delete Group":
-                        a.trigger()
-                        menu.close()
-                        return
-            QTimer.singleShot(50, choose_delete_group)
-
-        def delete_group_from_menu():
-            t = tree()
-            t.setCurrentIndex(group_row())
-            QTimer.singleShot(50, choose_delete_group)
-            t.customContextMenuRequested.emit(t.visualRect(group_row()).center())
-            QApplication.processEvents()
-
-        delete_group_from_menu()
+        tree().setCurrentIndex(group_row())
+        QApplication.processEvents()
+        delete_action = named(QAction, "lightMixerDeleteGroup")
+        require(delete_action is not None, "the tree carries the Delete Group action")
+        delete_action.trigger()
+        QApplication.processEvents()
         ok = yield ("until", lambda: listed() and group_row() is None and light_row(KEY) is not None
                     and light_row(FILL) is not None and group_members() == [], POLL_TIMEOUT_S)
         check(ok, "Delete Group removes the group row and leaves both lights top-level (rows %r)" % entries())

@@ -3148,3 +3148,6 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M573
 - M573 - USDLightMixer Node fast gate (run 50561731861, 384661e451): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (render() returned 1.055 s after the abort, limit 1 s) and `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` (worst 0.1016 vs 0.01) failed; the deep test passed on retry, the abort test failed its rerun too. Both seen before in M563/M564 runs; no MoonRay code touched by this lane beyond a new mute test, which passed.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M958 - MoonRay Deep Fog Test Flakes
+
+- **2026-12-20 · info · refs: M498** — Flake: `NatronUtilityRasterPart4` timed out (300.8 s) and passed on retry in remote gate run 50561528018 (F34 - Scene Lens Distortion main merge). It also timed out in run 50512965154 on 2026-12-19.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2

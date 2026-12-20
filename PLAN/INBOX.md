@@ -2,10 +2,6 @@
 
 
 ### info — 2026-12-20 — natron-executor-5
-- refs: M513
-M513 - MoonRay OIDN Denoiser: dev-image run 50603939639 built the image but failed `check_manifest_drift.sh` because moonray.json still named the old openmoonray commit (fixed 31b9fc4109 — any pin bump must update the manifest's commit field). Gate 1 (run 50609811310): a GeoWrangleGpuTest case passed only on retry.
-
-### info — 2026-12-20 — natron-executor-5
 - refs: M483
 M483 - Particle Kernel Graph Node gate 6 (run 50589593437): retries on NatronUtilityGoldenTest.TexturedSubdivisionGpu, USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull, NatronUtilityRasterPart4; the new particle_kernel_graph_workflow.py failed 2 script-side checks (generated-code poll before a cook; root-graph lookup without a wait), fixed in 3832819794. Gate 9 (run 50597054096): NatronUtilityRasterPart4 passed only on retry.
 

@@ -2772,3 +2772,8 @@ A 3D-viewer gizmo drag with the Owner target that ends where it started still co
 
 - **2026-12-20 · change-request · refs: M500, M524** — `USDRenderMoonRayDeepTest` now fails its ctest retry in debug PR CI and in fast gates on unrelated branches: M500 PR CI run 50594338145, both attempts (`USDRenderMoonRay_Test.cpp:3571` coverage 0.118 > 0.01; :3526-3527 deep and flat repeat tolerance 0.0251 > 0.0231), and M524 gate 50600183791, run and retry. Its subtests compare against tolerances that MoonRay's run-to-run noise exceeds on CI runners. Make it deterministic (fixed seeds, sample counts) or set its tolerances from measured noise. This blocks clean PR CI for every branch.
   - applied 2026-12-20 by cat-plan drain: split M906 - Gate Flakes Round 2 Phase 906.1 into new M958 - MoonRay Deep Fog Test Flakes, first todo row (user, 2026-12-20); evidence added there
+
+### info — 2026-12-20 — natron-executor-5
+- refs: M513
+M513 - MoonRay OIDN Denoiser: dev-image run 50603939639 built the image but failed `check_manifest_drift.sh` because moonray.json still named the old openmoonray commit (fixed 31b9fc4109 — any pin bump must update the manifest's commit field). Gate 1 (run 50609811310): a GeoWrangleGpuTest case passed only on retry.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the manifest-drift note is fixed (31b9fc4109)

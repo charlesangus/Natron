@@ -251,7 +251,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 
 ## Evidence
 
-Every inbox report filed against these tests, by run id. "retry" means it passed the ctest retry; "both" means it failed the run and the retry. Inbox line ranges are those of `PLAN/INBOX.md` on 2026-12-18 (O = the owned/pending block near the top of the file).
+Every inbox report filed against these tests, by run id. "retry" means it passed the ctest retry; "both" means it failed the run and the retry. Inbox line ranges are those of `PLAN/INBOX.md` on 2026-12-18 (O = the owned/pending block near the top of the file). (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
 
 **USDRenderMoonRayDeepTest, fog tolerance family:** moved to M958 - MoonRay Deep Fog Test Flakes's `## Evidence` (user, 2026-12-20).
 
@@ -321,6 +321,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M548 release gate 49343956030 (0f1437d142), shard 1: retry (L303).
 - M410 gate 49612931227: retry (L456).
 - M878 release gate 49654802733 (78953d27cc): retry (L489).
+- M513 gate 1 50609811310: a case, retry (D L4).
 
 **ParticleSolverGpuGraphTest.**
 - F25 gate 49625592939, shard 1: retry (L151).

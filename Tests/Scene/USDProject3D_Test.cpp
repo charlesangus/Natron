@@ -38,6 +38,7 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +53,7 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/KnobFile.h"
@@ -61,11 +63,15 @@
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
@@ -74,6 +80,8 @@
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -433,6 +441,58 @@ protected:
         EXPECT_TRUE(transform->connectInput(scene, 0));
 
         return transform;
+    }
+
+    // Gives the rig's camera a lens whose K1 goes from k1First at frame 1 to k1Last at frame 11.
+    void giveCameraALens(double k1First,
+                         double k1Last)
+    {
+        ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+        KnobBool* lensDistortion = getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion);
+        KnobDouble* k1 = getKnob<KnobDouble>(camera, kLensDistortionParamK1);
+        ASSERT_TRUE(lensDistortion != nullptr);
+        ASSERT_TRUE(k1 != nullptr);
+        lensDistortion->setValue(true);
+        if (k1First == k1Last) {
+            k1->setValue(k1First);
+        } else {
+            k1->setValueAtTime(1., k1First, ViewSpec::all(), 0);
+            k1->setValueAtTime(11., k1Last, ViewSpec::all(), 0);
+        }
+    }
+
+    // The undistort map of the camera's lens at frame, over the 2000 by 1000 plate as Fit Mode
+    // conforms the camera to it.
+    SceneLensMapBake::Request getLensMapRequest(double frame)
+    {
+        SceneLensMapBake::Request request;
+        const PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+        EXPECT_TRUE(bool(stage));
+        if (!stage) {
+            return request;
+        }
+        const RectI format(0, 0, 2000, 1000);
+        const LensModels::Frame frameFormat = { 0., 0., 2000., 1000., 1. };
+        SceneLensSource::Resolved resolved;
+        SceneLensSource::resolveOnStage(stage, getNodePath(camera).GetString(), SceneLensSource::defaultLensId(), PXR_NS::UsdTimeCode(frame), frameFormat,
+                                        getKnob<KnobChoice>(projector, kUSDProject3DParamFitMode)->getValue(), &resolved);
+        EXPECT_EQ(SceneLensSource::Resolved::eStatusModel, resolved.status) << resolved.message;
+        std::string error;
+        EXPECT_TRUE(SceneLensMapBake::makeRequest(resolved.model, format, 1., &request, &error)) << error;
+
+        return request;
+    }
+
+    static std::string getLensMapUri(const PXR_NS::UsdShadeShader& shader,
+                                     PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default())
+    {
+        PXR_NS::SdfAssetPath asset;
+        const PXR_NS::UsdShadeInput input = shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap));
+
+        EXPECT_TRUE(bool(input));
+        EXPECT_TRUE(input && input.Get(&asset, time));
+
+        return asset.GetAssetPath();
     }
 
     static constexpr double kDistance = 50. / 18.;
@@ -2176,4 +2236,213 @@ TEST_F(USDProject3DTest, MovingCurvesAndPointsTakeTheirPointsAtTheHold)
         expectPointsNear(quadPoints(expected.second, 0.f), primvars[0], expected.first);
         EXPECT_EQ((std::size_t)2, prim.GetAttribute(PXR_NS::UsdGeomTokens->widths).GetNumTimeSamples()) << expected.first;
     }
+}
+
+TEST_F(USDProject3DTest, TheLensMenuIsLabelledAndStartsWithDefaultAndNone)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    KnobChoice* lens = getKnob<KnobChoice>(projector, kUSDProject3DParamLens);
+    ASSERT_TRUE(lens != nullptr);
+    EXPECT_EQ(std::string("Lens"), lens->getLabel());
+    const std::vector<ChoiceOption> entries = lens->getEntries_mt_safe();
+    ASSERT_LE((std::size_t)2, entries.size());
+    EXPECT_EQ(SceneLensSource::defaultLensId(), entries[0].id);
+    EXPECT_EQ(SceneLensSource::noneLensId(), entries[1].id);
+    EXPECT_EQ(SceneLensSource::defaultLensId(), lens->getActiveEntry().id);
+}
+
+// An animated lens maps each frame through that frame's lens; held, every frame takes the lens at
+// the hold; None and a camera without a lens author no map.
+TEST_F(USDProject3DTest, AHeldProjectionTakesTheLensAtTheHold)
+{
+    double first = 0., last = 0.;
+    getApp()->getFrameRange(&first, &last);
+    ASSERT_LE(first, 1.);
+    ASSERT_GE(last, 11.);
+    createRig();
+    ASSERT_TRUE(bool(projector));
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(projector);
+    PXR_NS::UsdShadeShader shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
+    ASSERT_TRUE(bool(shader));
+    EXPECT_FALSE(bool(shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap))));
+
+    giveCameraALens(0.05, -0.1);
+    const std::string atFirst = SceneLensMapBake::getUri(getLensMapRequest(1.));
+    const SceneLensMapBake::Request atHoldRequest = getLensMapRequest(11.);
+    const std::string atHold = SceneLensMapBake::getUri(atHoldRequest);
+    ASSERT_NE(atFirst, atHold);
+
+    stage = composeNode(projector);
+    shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
+    ASSERT_TRUE(bool(shader));
+    const PXR_NS::UsdShadeInput lensMap = shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap));
+    ASSERT_TRUE(bool(lensMap));
+    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), lensMap.GetAttr().GetNumTimeSamples());
+    EXPECT_EQ(atFirst, getLensMapUri(shader, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_EQ(atHold, getLensMapUri(shader, PXR_NS::UsdTimeCode(11.)));
+
+    getKnob<KnobBool>(projector, kUSDProject3DParamUseFrameHold)->setValue(true);
+    getKnob<KnobDouble>(projector, kUSDProject3DParamFrameHold)->setValue(11.);
+    stage = composeNode(projector);
+    shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
+    ASSERT_TRUE(bool(shader));
+    EXPECT_EQ((std::size_t)0, shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap)).GetAttr().GetNumTimeSamples());
+    EXPECT_EQ(atHold, getLensMapUri(shader));
+    EXPECT_EQ(atHold, getLensMapUri(shader, PXR_NS::UsdTimeCode(1.)));
+    double scale[2];
+    double translation[2];
+    atHoldRequest.window.getUvTransform(scale, translation);
+    PXR_NS::GfVec4f transform;
+    ASSERT_TRUE(shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMapTransform)).Get(&transform));
+    EXPECT_NEAR(scale[0], transform[0], 1e-6);
+    EXPECT_NEAR(scale[1], transform[1], 1e-6);
+    EXPECT_NEAR(translation[0], transform[2], 1e-6);
+    EXPECT_NEAR(translation[1], transform[3], 1e-6);
+
+    KnobChoice* lens = getKnob<KnobChoice>(projector, kUSDProject3DParamLens);
+    ASSERT_TRUE(lens != nullptr);
+    lens->setValueFromID(SceneLensSource::noneLensId(), 0);
+    stage = composeNode(projector);
+    shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
+    ASSERT_TRUE(bool(shader));
+    EXPECT_FALSE(bool(shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap))));
+    EXPECT_FALSE(bool(shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMapTransform))));
+}
+
+// With the camera merged in below the projection, the lens is found where the camera is: on the
+// composed scene and on a stage synced to it.
+TEST_F(USDProject3DTest, ALensOnlyDownstreamResolvesOnTheRenderingStage)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    giveCameraALens(-0.1, -0.1);
+    const std::string expected = SceneLensMapBake::getUri(getLensMapRequest(1.));
+    projector->disconnectInput(kUSDProject3DInputCamera);
+    getKnob<KnobString>(projector, kUSDProject3DParamCameraPath)->setValue(getNodePath(camera).GetString());
+    NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(card && merge);
+    ASSERT_TRUE(card->connectInput(projector, 0));
+    ASSERT_TRUE(merge->connectInput(card, 0));
+    ASSERT_TRUE(merge->connectInput(camera, 1));
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(merge, &payload, &error)) << error;
+    ASSERT_TRUE(SceneOps::hasDeferredProjections(payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial bound = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(getNodePath(card))).ComputeBoundMaterial();
+    ASSERT_TRUE(bool(bound));
+    const PXR_NS::UsdShadeShader shader = bound.ComputeSurfaceSource();
+    ASSERT_TRUE(bool(shader));
+    PXR_NS::TfToken lensId;
+    ASSERT_TRUE(shader.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDProject3DAttrLens)).Get(&lensId));
+    EXPECT_EQ(SceneLensSource::defaultLensId(), lensId.GetString());
+    EXPECT_EQ(expected, getLensMapUri(shader));
+
+    SceneStage synced;
+    ASSERT_TRUE(synced.isValid());
+    EXPECT_TRUE(synced.sync(payload));
+    const PXR_NS::UsdShadeShader syncedShader(synced.getStage()->GetPrimAtPath(shader.GetPath()));
+    ASSERT_TRUE(bool(syncedShader));
+    EXPECT_EQ(expected, getLensMapUri(syncedShader));
+
+    // Lens None records no lens, and the composed scene authors no map.
+    getKnob<KnobChoice>(projector, kUSDProject3DParamLens)->setValueFromID(SceneLensSource::noneLensId(), 0);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(merge, &payload, &error)) << error;
+    stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader noneShader(stage->GetPrimAtPath(shader.GetPath()));
+    ASSERT_TRUE(bool(noneShader));
+    EXPECT_FALSE(noneShader.GetPrim().HasAttribute(PXR_NS::TfToken(kUSDProject3DAttrLens)));
+    EXPECT_FALSE(bool(noneShader.GetInput(PXR_NS::TfToken(kUSDProject3DInputLensMap))));
+}
+
+// Each texel of the map holds where the lens's forward map puts the texel's centre on the plate,
+// as LensDistortion's Undistort STMap does, over a window grown to the undistorted plate.
+TEST_F(USDProject3DTest, TheBakedLensMapIsTheLensesForwardMap)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    giveCameraALens(-0.1, -0.1);
+    const SceneLensMapBake::Request request = getLensMapRequest(1.);
+    const RectI& window = request.window.window;
+    EXPECT_TRUE(window.contains(RectI(0, 0, 2000, 1000)));
+    EXPECT_FALSE(window == RectI(0, 0, 2000, 1000));
+
+    LiveTextureBufferConstPtr buffer;
+    std::string error;
+    std::thread worker([&]() { buffer = SceneLensMapBake::bake(request, std::function<bool()>(), &error); });
+    worker.join();
+    ASSERT_TRUE(bool(buffer)) << error;
+    ASSERT_EQ(window.width(), buffer->getWidth());
+    ASSERT_EQ(window.height(), buffer->getHeight());
+    int valid = 0;
+    for (int j = 0; j < buffer->getHeight(); j += 37) {
+        const float* row = buffer->getRow(j);
+        for (int i = 0; i < buffer->getWidth(); i += 41) {
+            const float* texel = row + 4 * i;
+            LensModels::Sample s;
+            if (!request.model.map(LensModels::eDirectionDistort, window.x1 + i + 0.5, window.y1 + j + 0.5, &s)) {
+                EXPECT_EQ(0.f, texel[3]) << i << ", " << j;
+                continue;
+            }
+            const double u = s.x / 2000.;
+            const double v = s.y / 1000.;
+            EXPECT_NEAR(u, texel[0], 1e-5) << i << ", " << j;
+            EXPECT_NEAR(v, texel[1], 1e-5) << i << ", " << j;
+            EXPECT_EQ(0.f, texel[2]) << i << ", " << j;
+            const bool inside = (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.);
+            EXPECT_EQ(inside ? 1.f : 0.f, texel[3]) << i << ", " << j;
+            valid += inside ? 1 : 0;
+        }
+    }
+    EXPECT_GT(valid, 0);
+
+    // An abort before the first band bakes nothing and is not an error.
+    LiveTextureBufferConstPtr aborted;
+    std::thread abortedWorker([&]() { aborted = SceneLensMapBake::bake(request, []() { return true; }, &error); });
+    abortedWorker.join();
+    EXPECT_FALSE(bool(aborted));
+    EXPECT_TRUE(error.empty()) << error;
+}
+
+// The node serves the map of the frame it evaluates under the URI it authors; evaluating it again
+// with the lens unchanged reuses the stored map.
+TEST_F(USDProject3DTest, AnUnchangedLensReusesTheStoredMap)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    giveCameraALens(-0.1, -0.1);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.clear();
+
+    PXR_NS::UsdStageRefPtr stage;
+    std::thread worker([&]() { stage = composeNode(projector); });
+    worker.join();
+    const PXR_NS::UsdShadeShader shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
+    ASSERT_TRUE(bool(shader));
+    const std::string uri = getLensMapUri(shader);
+    EXPECT_EQ(SceneLensMapBake::getUri(getLensMapRequest(1.)), uri);
+    const LiveTextureBufferConstPtr served = store.find(uri);
+    ASSERT_TRUE(bool(served));
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+
+    std::thread again([&]() { stage = composeNode(projector); });
+    again.join();
+    EXPECT_EQ(uri, getLensMapUri(getShader(stage, PXR_NS::SdfPath("/Project1"))));
+    EXPECT_EQ(served.get(), store.find(uri).get());
+
+    // A changed lens replaces the map in the store.
+    getKnob<KnobDouble>(camera, kLensDistortionParamK1)->setValue(-0.05);
+    std::thread changed([&]() { stage = composeNode(projector); });
+    changed.join();
+    const std::string changedUri = getLensMapUri(getShader(stage, PXR_NS::SdfPath("/Project1")));
+    EXPECT_NE(uri, changedUri);
+    EXPECT_TRUE(store.contains(changedUri));
+    EXPECT_FALSE(store.contains(uri));
+    store.clear();
 }

@@ -244,6 +244,24 @@ bool authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
                     std::string* error) WARN_UNUSED_RETURN;
 } // namespace SceneLens
 
+namespace SceneLensSource {
+struct Resolved;
+
+/**
+ * @brief The lens of the camera at cameraPath (the stage's first camera when empty) by the
+ * menu id lensId, on a stage already composed, at time: built over format as fitMode
+ * (HydraRender::FitModeEnum) conforms the camera's aperture to it, or over format itself when
+ * fitMode is negative. resolveScene() is this on the stage a scene composes.
+ **/
+void resolveOnStage(const PXR_NS::UsdStageRefPtr& stage,
+                    const std::string& cameraPath,
+                    const std::string& lensId,
+                    PXR_NS::UsdTimeCode time,
+                    const LensModels::Frame& format,
+                    int fitMode,
+                    Resolved* resolved);
+} // namespace SceneLensSource
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Scene_SceneLens_h

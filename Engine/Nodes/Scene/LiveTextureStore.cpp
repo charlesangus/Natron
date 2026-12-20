@@ -537,6 +537,19 @@ LiveTextureStore::contains(const std::string& uri) const
 }
 
 void
+LiveTextureStore::erase(const std::string& uri)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::map<std::string, Entry>::iterator found = _entries.find(uri);
+    if (found == _entries.end()) {
+        return;
+    }
+    _byteSize -= found->second.buffer->getByteSize();
+    _uses.erase(found->second.use);
+    _entries.erase(found);
+}
+
+void
 LiveTextureStore::clear()
 {
     std::lock_guard<std::mutex> lock(_mutex);

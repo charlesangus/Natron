@@ -222,6 +222,8 @@ public:
     LiveTextureBufferConstPtr find(const std::string& uri);
 
     bool contains(const std::string& uri) const;
+    // Drops uri; a buffer a caller still holds stays valid.
+    void erase(const std::string& uri);
 
     void clear();
 

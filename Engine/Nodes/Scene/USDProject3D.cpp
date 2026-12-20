@@ -45,6 +45,9 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -589,6 +592,22 @@ private:
 
     static constexpr const char* kChannels[3] = { "R", "G", "B" };
 };
+
+QString
+lensMessage(const std::string& message)
+{
+    return EffectInstance::tr("Lens: %1").arg(QString::fromStdString(message));
+}
+
+PXR_NS::GfVec4f
+getLensMapTransform(const SceneLensMapBake::Request& request)
+{
+    double scale[2];
+    double translation[2];
+    request.window.getUvTransform(scale, translation);
+
+    return PXR_NS::GfVec4f((float)scale[0], (float)scale[1], (float)translation[0], (float)translation[1]);
+}
 } // anonymous namespace
 
 // The camera as the shader reads it, once, or at every frame of the project range.
@@ -606,6 +625,12 @@ struct USDProject3D::CameraSamples {
     // The camera read, the first one of the scene when Camera Path is empty.
     std::string cameraPath;
     U64 digest = 0;
+    // The lens's undistort maps: one authored as the default value when lensFrames is empty, else
+    // one per frame of lensFrames. None without a lens.
+    std::vector<double> lensFrames;
+    std::vector<SceneLensMapBake::Request> lensMaps;
+    std::vector<std::string> lensMapUris;
+    std::vector<std::string> lensWarnings;
 };
 
 // The last material topology built, which only a change to what shapes the networks replaces.
@@ -623,6 +648,8 @@ struct USDProject3D::Implementation {
     U64 samplesKey = 0;
     std::shared_ptr<const CameraSamples> samples;
     std::shared_ptr<ProjectionTopologyMemo> topology = std::make_shared<ProjectionTopologyMemo>();
+    // The lens map the store serves for the frame last evaluated.
+    SceneLensMapBake::Slot lensMap;
 };
 
 USDProject3D::USDProject3D(NodePtr node)
@@ -678,6 +705,24 @@ USDProject3D::initializeKnobs()
                       "scene is used. A path the Camera input does not have, or with nothing connected to it, is read "
                       "from the scene the projection renders in, such as a USDMerge with the camera below the "
                       "geometry; USDRender warns when that scene has no camera at the path."));
+
+    KnobChoicePtr lens = createKnob<KnobChoice>(tr("Lens"));
+    lens->setName(kUSDProject3DParamLens);
+    lens->setHintToolTip(tr("The camera's lens. The image is taken as shot through it: each point projects where the lens "
+                            "puts it on the image, its aperture conformed to the image's format by Fit Mode and read at "
+                            "Frame Hold under Use Frame Hold. Default is the camera's first lens; None and a camera with no "
+                            "lens distort nothing."));
+    lens->setMatchesExactID(true);
+    lens->setAnimationEnabled(false);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+        lens->populateChoices(options);
+    }
+    lens->setDefaultValue(0);
+    page->addKnob(lens);
+    _lens = lens;
 
     KnobChoicePtr projectionSpace = createKnob<KnobChoice>(tr("Projection Space"));
     projectionSpace->setName(kUSDProject3DParamProjectionSpace);
@@ -881,9 +926,10 @@ USDProject3D::refreshCameraMenu()
         }
         context.reach = std::make_shared<SceneLoadReach>();
     }
-    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
-                                                                                             SceneMenuJob::Result* result) {
-        result->lists.resize(1);
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context, cameraPath = _camera.getPath()](const SceneMenuJob& job,
+                                                                                                                             SceneMenuJob::Result* result) {
+        // The cameras, then the ids and labels of the Lens menu.
+        result->lists.resize(3);
         // The menu lists what the whole stage holds.
         if (context.reach) {
             context.reach->add(std::vector<std::string>(1, std::string("/")));
@@ -897,6 +943,15 @@ USDProject3D::refreshCameraMenu()
             result->lists[0].push_back(path.GetString());
         }
         result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
+        std::string camera = cameraPath;
+        if (camera.empty() && !result->lists[0].empty()) {
+            camera = result->lists[0].front();
+        }
+        const bool validPath = PXR_NS::SdfPath::IsValidPathString(camera) && PXR_NS::SdfPath(camera).IsAbsoluteRootOrPrimPath();
+        for (const SceneLens::MenuEntry& entry : SceneLens::menuEntries(lease.getStage(), validPath ? PXR_NS::SdfPath(camera) : PXR_NS::SdfPath())) {
+            result->lists[1].push_back(entry.id);
+            result->lists[2].push_back(entry.label);
+        }
     };
 
     return _cameraMenuRefresh.start(this, context, noViewer, work, [this](const std::shared_ptr<SceneMenuJob>& job) { applyCameraMenu(job); });
@@ -909,7 +964,10 @@ USDProject3D::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
         return false;
     }
     const SceneMenuJob::Result result = job->getResult();
-    _camera.refreshMenu(result.lists.empty() ? std::vector<std::string>() : result.lists[0], true, result.unsearched, job->hasNoViewer());
+    const std::vector<std::string> none;
+    _camera.refreshMenu(result.lists.empty() ? none : result.lists[0], true, result.unsearched, job->hasNoViewer());
+    SceneLensSource::applyLensMenu(_lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none,
+                                   tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString());
 
     return true;
 }
@@ -933,6 +991,32 @@ USDProject3D::getPlateAspect(double time) const
     getApp()->getProject()->getProjectDefaultFormat(&format);
 
     return (format.height() > 0) ? format.width() * format.getPixelAspectRatio() / format.height() : 1.;
+}
+
+void
+USDProject3D::getPlateFormat(double time,
+                             RectI* format,
+                             double* pixelAspectRatio) const
+{
+    EffectInstancePtr input = getInput(kUSDProject3DInputImage);
+    if (input) {
+        input = input->getNearestNonIdentity(time);
+    }
+    const NodeMetadataConstPtr metadata = input ? input->getMetadata(time, ViewIdx(0)) : NodeMetadataConstPtr();
+    if (metadata) {
+        const RectI& inputFormat = metadata->getOutputFormat();
+        const double par = metadata->getPixelAspectRatio(-1);
+        if ((inputFormat.width() > 0) && (inputFormat.height() > 0) && (par > 0.)) {
+            *format = inputFormat;
+            *pixelAspectRatio = par;
+
+            return;
+        }
+    }
+    Format projectFormat;
+    getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
+    *format = projectFormat;
+    *pixelAspectRatio = (projectFormat.getPixelAspectRatio() > 0.) ? projectFormat.getPixelAspectRatio() : 1.;
 }
 
 SceneEvaluationContext
@@ -982,7 +1066,8 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     KnobBoolPtr useFrameHoldKnob = _useFrameHold.lock();
     KnobDoublePtr frameHoldKnob = _frameHold.lock();
     KnobStringPtr primPathKnob = _primPath.lock();
-    if (!projectOnKnob || !cropKnob || !clipKnob || !outsideKnob || !fitKnob || !spaceKnob || !useFrameHoldKnob || !frameHoldKnob || !primPathKnob) {
+    KnobChoicePtr lensKnob = _lens.lock();
+    if (!projectOnKnob || !cropKnob || !clipKnob || !outsideKnob || !fitKnob || !spaceKnob || !useFrameHoldKnob || !frameHoldKnob || !primPathKnob || !lensKnob) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return eStatusFailed;
@@ -1013,6 +1098,14 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     const bool useFrameHold = useFrameHoldKnob->getValue();
     const double frameHold = frameHoldKnob->getValue();
     const double aspect = getPlateAspect(args.time);
+    std::string lensId = lensKnob->getActiveEntry().id;
+    if (lensId.empty()) {
+        lensId = SceneLensSource::defaultLensId();
+    }
+    const bool lensWanted = lensId != SceneLensSource::noneLensId();
+    RectI plateFormat;
+    double platePar = 1.;
+    getPlateFormat(args.time, &plateFormat, &platePar);
 
     ContentHasher keyHasher;
     keyHasher.appendU64(layerKey.nodeDigest);
@@ -1022,6 +1115,12 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     keyHasher.appendU64(cameraScene.getContentHash());
     keyHasher.appendString(cameraPath);
     keyHasher.appendDouble(aspect);
+    keyHasher.appendString(lensId);
+    keyHasher.appendI64(fitValue);
+    for (int side : { plateFormat.x1, plateFormat.y1, plateFormat.x2, plateFormat.y2 }) {
+        keyHasher.appendI64(side);
+    }
+    keyHasher.appendDouble(platePar);
     // Looking for the first camera searches the scene as the camera input loads it.
     if (cameraPath.empty()) {
         const SceneEvaluationContext& cameraContext = args.getInputContext(kUSDProject3DInputCamera);
@@ -1146,6 +1245,48 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 }
                 digest.appendU64(computed->frames.size());
                 computed->digest = digest.finalize();
+
+                // A lens's model and whether the camera has one never animate, so only a modelled
+                // lens is read at every frame.
+                if (lensWanted) {
+                    const LensModels::Frame lensFormat = { (double)plateFormat.x1, (double)plateFormat.y1, (double)plateFormat.x2, (double)plateFormat.y2, platePar };
+                    const std::vector<double> lensFrames = useFrameHold ? std::vector<double>(1, frameHold) : SceneNodeAuthoring::getSampleFrames(range);
+                    bool lensVaries = false;
+                    for (double frame : lensFrames) {
+                        SceneLensSource::Resolved resolved;
+                        SceneLensSource::resolveOnStage(stage, cameraPath, lensId, PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(cameraScene, frame, fps)), lensFormat, fitValue, &resolved);
+                        if (resolved.status == SceneLensSource::Resolved::eStatusError) {
+                            *errorMessage = lensMessage(resolved.message).toStdString();
+
+                            return fail();
+                        }
+                        // Most cameras have no lens: only a lens the user named is worth a warning.
+                        const bool named = lensId != SceneLensSource::defaultLensId();
+                        if (!resolved.message.empty() && ((resolved.status == SceneLensSource::Resolved::eStatusModel) || named)
+                            && (std::find(computed->lensWarnings.begin(), computed->lensWarnings.end(), resolved.message) == computed->lensWarnings.end())) {
+                            computed->lensWarnings.push_back(resolved.message);
+                        }
+                        if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
+                            break;
+                        }
+                        SceneLensMapBake::Request request;
+                        if (!SceneLensMapBake::makeRequest(resolved.model, plateFormat, platePar, &request, errorMessage)) {
+                            *errorMessage = lensMessage(*errorMessage).toStdString();
+
+                            return fail();
+                        }
+                        const std::string uri = SceneLensMapBake::getUri(request);
+                        lensVaries = lensVaries || (!computed->lensMapUris.empty() && (uri != computed->lensMapUris.front()));
+                        computed->lensMaps.push_back(request);
+                        computed->lensMapUris.push_back(uri);
+                    }
+                    if (lensVaries) {
+                        computed->lensFrames = lensFrames;
+                    } else if (!computed->lensMaps.empty()) {
+                        computed->lensMaps.resize(1);
+                        computed->lensMapUris.resize(1);
+                    }
+                }
             }
             lease.release();
         }
@@ -1166,6 +1307,18 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     const bool hasPlate = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDProject3DInputImage, kLiveTextureLayer, &plate);
     ContentHasher facts;
     facts.appendU64(samples->digest);
+    facts.appendString(lensId);
+    for (int side : { plateFormat.x1, plateFormat.y1, plateFormat.x2, plateFormat.y2 }) {
+        facts.appendI64(side);
+    }
+    facts.appendDouble(platePar);
+    facts.appendU64(samples->lensFrames.size());
+    for (double frame : samples->lensFrames) {
+        facts.appendDouble(frame);
+    }
+    for (const std::string& uri : samples->lensMapUris) {
+        facts.appendString(uri);
+    }
     facts.appendString(shaderPath);
     facts.appendU64((U64)space);
     facts.appendI64(fitValue);
@@ -1186,7 +1339,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
-    reads.frameRange = !samples->frames.empty() || (hasPlate && plate.varying);
+    reads.frameRange = !samples->frames.empty() || !samples->lensFrames.empty() || (hasPlate && plate.varying);
     reads.valuesRead = true;
     reads.valuesReadUnder = layerKey;
 
@@ -1305,7 +1458,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     };
     const std::shared_ptr<ProjectionTopologyMemo> topologyMemo = _imp->topology;
     SceneLayerMemo::AuthorFunc author = [samples, topologyMemo, authorTopology, path, shaderPath, space, useFrameHold, frameHold, projectOn, crop, clip, outside, hasPlate, plate, cameraPath, aspect, fitValue,
-                                         framesPerSecond](const SceneLayerEdit& edit, std::string* error) {
+                                         framesPerSecond, lensWanted, lensId, plateFormat, platePar](const SceneLayerEdit& edit, std::string* error) {
         PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!stage) {
             return false;
@@ -1380,6 +1533,13 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
             const PXR_NS::VtDoubleArray frames(samples->deferredFrames.begin(), samples->deferredFrames.end());
             ok = camera && camera.Set(cameraPath) && cameraAspect && cameraAspect.Set(aspect) && cameraFit && cameraFit.Set(fitValue) && cameraFrames && cameraFrames.Set(frames)
                 && cameraRate && cameraRate.Set(framesPerSecond);
+            if (ok && lensWanted) {
+                const PXR_NS::UsdAttribute lens = prim.CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrLens), PXR_NS::SdfValueTypeNames->Token, true);
+                const PXR_NS::UsdAttribute lensFormat = prim.CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrLensFormat), PXR_NS::SdfValueTypeNames->Int4, true);
+                const PXR_NS::UsdAttribute lensPar = prim.CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrLensPixelAspect), PXR_NS::SdfValueTypeNames->Double, true);
+                ok = lens && lens.Set(PXR_NS::TfToken(lensId)) && lensFormat && lensFormat.Set(PXR_NS::GfVec4i(plateFormat.x1, plateFormat.y1, plateFormat.x2, plateFormat.y2)) && lensPar
+                    && lensPar.Set(platePar);
+            }
             if (ok && edit.deferredProjections) {
                 *edit.deferredProjections = true;
             }
@@ -1396,6 +1556,18 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         if (ok && (space == (int)eProjectionSpaceGeometry) && useFrameHold) {
             const PXR_NS::UsdAttribute hold = shader.GetPrim().CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrFrameHold), PXR_NS::SdfValueTypeNames->Double, true);
             ok = hold && hold.Set(frameHold);
+        }
+        if (ok && !samples->lensMaps.empty()) {
+            const PXR_NS::UsdShadeInput lensMap = shader.CreateInput(PXR_NS::TfToken(kUSDProject3DInputLensMap), PXR_NS::SdfValueTypeNames->Asset);
+            const PXR_NS::UsdShadeInput lensMapTransform = shader.CreateInput(PXR_NS::TfToken(kUSDProject3DInputLensMapTransform), PXR_NS::SdfValueTypeNames->Float4);
+            ok = lensMap && lensMapTransform;
+            if (ok && samples->lensFrames.empty()) {
+                ok = lensMap.Set(PXR_NS::SdfAssetPath(samples->lensMapUris.front())) && lensMapTransform.Set(getLensMapTransform(samples->lensMaps.front()));
+            }
+            for (std::size_t i = 0; ok && (i < samples->lensFrames.size()); ++i) {
+                const PXR_NS::UsdTimeCode time = SceneNodeAuthoring::frameToTimeCode(edit, samples->lensFrames[i]);
+                ok = lensMap.Set(PXR_NS::SdfAssetPath(samples->lensMapUris[i]), time) && lensMapTransform.Set(getLensMapTransform(samples->lensMaps[i]), time);
+            }
         }
         if (!ok) {
             *error = tr("USD could not author the projection shader of the material at %1.").arg(pathString).toStdString();
@@ -1462,6 +1634,29 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
 
     // Checked on every evaluation: the layer can stay the same while the texture fails.
     QStringList warnings;
+    for (const std::string& lensWarning : samples->lensWarnings) {
+        warnings.push_back(lensMessage(lensWarning));
+    }
+    if (samples->lensMaps.empty()) {
+        _imp->lensMap.clear();
+    } else if (!SceneLensMapBake::mayBakeOnThisThread()) {
+        warnings.push_back(tr("The lens map is not baked on the main thread: the projection shows it once a render evaluates the node."));
+    } else {
+        // The frame shown: the maps of other frames are baked as they are evaluated, each
+        // replacing the last.
+        std::size_t index = 0;
+        while ((index + 1 < samples->lensFrames.size()) && (samples->lensFrames[index + 1] <= args.time)) {
+            ++index;
+        }
+        std::string bakeError;
+        const SceneLensMapBake::Slot::ResultEnum served = _imp->lensMap.serve(samples->lensMaps[index], [this]() { return aborted(); }, &bakeError);
+        if (served == SceneLensMapBake::Slot::eResultAborted) {
+            return eStatusFailed;
+        }
+        if (served == SceneLensMapBake::Slot::eResultFailed) {
+            warnings.push_back(lensMessage(bakeError));
+        }
+    }
     if (!hasPlate) {
         warnings.push_back(tr("Nothing is connected to the Image input: the projection is black."));
     } else {

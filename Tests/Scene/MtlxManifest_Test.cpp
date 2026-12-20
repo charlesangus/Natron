@@ -114,6 +114,16 @@ TEST(MtlxManifest, AddListsEveryTypeVariant)
     EXPECT_EQ("Add", layout->label);
 }
 
+TEST(MtlxManifest, LabelsKeepADimensionSuffixWhole)
+{
+    EXPECT_EQ("Convolution 2D", shaderLabelFromScriptName("convolution2d"));
+    EXPECT_EQ("Texture 3D", shaderLabelFromScriptName("texture3d"));
+    EXPECT_EQ("Cellnoise 2D", shaderLabelFromScriptName("cellnoise2d"));
+    EXPECT_EQ("Viewer 3D Snap", shaderLabelFromScriptName("viewer3DSnap"));
+    EXPECT_EQ("Combine 2", shaderLabelFromScriptName("combine2"));
+    EXPECT_EQ("Atan 2", shaderLabelFromScriptName("atan2"));
+}
+
 TEST(MtlxManifest, OpenPbrSurfaceHasEveryInputOfItsNodedef)
 {
     (void)registerBuiltinShaderPlugins();

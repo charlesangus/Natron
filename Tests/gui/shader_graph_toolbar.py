@@ -78,7 +78,8 @@ try:
     def kind_label(kind):
         """The category the toolbar lists a manifest kind under, as shaderLabelFromScriptName()
         gives it for the kinds the manifests carry."""
-        return " ".join(word.capitalize() for word in re.findall(r"[A-Za-z]+|[0-9]+", kind))
+        words = re.findall(r"[0-9]+[dD](?![a-z])|[A-Za-z]+|[0-9]+", kind)
+        return " ".join(word.upper() if word[0].isdigit() else word.capitalize() for word in words)
 
     def shader_kinds():
         found = {}

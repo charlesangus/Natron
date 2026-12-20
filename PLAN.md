@@ -1024,6 +1024,7 @@ future core work has solid ground to build on.
 | M970 | Pyro Side-Input GPU Buffer Eviction | todo | M882 |  | E22 |  |  | [M970-pyro-side-input-gpu-buffer-eviction.md](PLAN/MILESTONES/M970-pyro-side-input-gpu-buffer-eviction.md) |
 | M971 | Renderer Switch Mid-Render Leaves Viewer Stuck | todo | - |  | E9 |  |  | [M971-renderer-switch-mid-render-leaves-viewer-stuck.md](PLAN/MILESTONES/M971-renderer-switch-mid-render-leaves-viewer-stuck.md) |
 | M972 | Denoised MoonRay Grain And Cycles Dark Arc | todo | M513 |  | E9 |  |  | [M972-denoised-moonray-grain-and-cycles-dark-arc.md](PLAN/MILESTONES/M972-denoised-moonray-grain-and-cycles-dark-arc.md) |
+| M973 | Vertical Node Style GUI Bench | todo | M524 |  | E10 |  |  | [M973-vertical-node-style-gui-bench.md](PLAN/MILESTONES/M973-vertical-node-style-gui-bench.md) |
 
 # Epics
 

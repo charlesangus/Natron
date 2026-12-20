@@ -66,7 +66,7 @@ Acceptance sketch:
 
 ## Phase 483.3: Proof
 
-- [ ] M483.P3.T1 — Docs, menu check and GUI workflow script
+- [x] M483.P3.T1 — Docs, menu check and GUI workflow script
   - files: Engine/Nodes/Particles/docs/ParticleKernelGraph.md (new), Tests/gui/particle_kernel_graph_workflow.py (new), Tests/gui/m820_particle_menu.py
   - approach: Write fresh docs with a tolerance line like ParticleWrangle.md, and no other product named. Add `ParticleKernelGraph` after ParticleWrangle in `PARTICLES_ORDER` (m820_particle_menu.py:43-46). The GUI script reuses `shader_graph_util.py`: create a solver from the Particles menu, add ParticleKernelGraph in the body, dive in, check Tab lists the particle Context but not the geometry one, wire curl noise into force, play to frame 24 and check that P moves compared with the graph bypassed, then open View Code. Take 1920x1080 screenshots of the graph, the panel and View Code.
   - verify: `Tests/gui/particle_kernel_graph_workflow.py` and `Tests/gui/m820_particle_menu.py` pass under the remote `--gui` run.
@@ -85,3 +85,4 @@ Acceptance sketch:
 - 2026-12-19 — "Empty" default read as the geometry graph's: Input 0, Input 1 and Output with no processing nodes. With no Input nodes the graph has no inputs and cannot sit in a solver chain (implementer, P1.T2).
 - 2026-12-19 — Phase 483.1 done: 86c01417aa, 5fd2755ad4, 7072b0d0d4. Gate 3 (run 50576482666) 1509/1509 (USDRenderMoonRayDeepTest retry); gate 2 GUI m820/geo_kernel_graph_workflow/kernel_group_ports green. Emitters seed from the node's name (GeoParticleBirth.cpp ~187), so parity tests share one emitter and swap the body.
 - 2026-12-20 — Phase 483.2 done: 20c0ea410f, 4ede013bc7. Gate 5 (run 50584061577) 1509/1509 (NatronUtilityGoldenTest.TexturedSubdivisionGpu retry). curlnoise() GPU form follows the CPU line for line (central difference 1/1024); held to the fullnoise tolerance 1e-5.
+- 2026-12-20 — Phase 483.3 done: 864e2b12e2, 3832819794, a49f485a04. Gate 6 (run 50589593437) 1509/1509 (retries: NatronUtilityGoldenTest, USDRenderMoonRayDeepTest, NatronUtilityRasterPart4), m820 35/0, geo_kernel_graph_workflow 166/0, kernel_group_ports 49/0; particle_kernel_graph_workflow 75/0 on GUI re-gates 50595382043 and 50596057730. Screenshots sent to the user. Docs registered in NatronEngine_NODE_DOCS (the other Particles docs are not listed there).

@@ -3222,3 +3222,6 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · info · refs: M524** — Flakes in gate run 50600183791 (M524 - Vertical Node Style), which touches no renderer code: `USDRenderMoonRayDeepTest` failed both the run and its retry; `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed once (93 s).
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes and M908 - MoonRay First Pass Blocks Cancel
+
+- **2026-12-20 · info · refs: M524** — `Tests/gui/m159_group_kinds.py` has probably failed on main since F36 made Nub the default output style (e7e7b2f19c, 2026-12-01). Its `deep_ratio` samples the straight line between the two box centres, while a Nub-style pipe now leaves from the middle of the source's bottom edge, so the edge-colour checks see 0.17, 0.08 and 0.08. M524 - Vertical Node Style fixes the script. Under local Xvfb, the same failure reproduces on a main-era build from 2026-12-17.
+  - applied 2026-12-20 by cat-plan drain: the m159_group_kinds.py fix lands with M524 - Vertical Node Style

@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-20 · info · refs: M524** — `Tests/gui/m159_group_kinds.py` has probably failed on main since F36 made Nub the default output style (e7e7b2f19c, 2026-12-01). Its `deep_ratio` samples the straight line between the two box centres, while a Nub-style pipe now leaves from the middle of the source's bottom edge, so the edge-colour checks see 0.17, 0.08 and 0.08. M524 - Vertical Node Style fixes the script. Under local Xvfb, the same failure reproduces on a main-era build from 2026-12-17.
-
 - **2026-12-20 · info · refs: M524** — Flakes in gate run 50607428596 (M524 - Vertical Node Style), both of which timed out once at 300 s and passed on retry: `NatronUtilityRasterPart4` (fourth time) and `Backends/NatronUtilityDeep`.
 - **2026-12-20 · change-request · refs: M524** — Run the GUI bench rule for M524 - Vertical Node Style (`tools/bench/gui/run.sh --xvfb` against a fresh main AppImage, both in one sitting) on a host with Docker. The milestone shipped without it because the natron-executor-4 host has no Docker. Look for regressions in drag/move and graph redraw with many nodes, now that Edge chooses between curves and straight lines per pipe and the graph runs connector hit tests on mouse move.
 

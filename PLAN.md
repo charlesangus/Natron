@@ -1011,6 +1011,7 @@ future core work has solid ground to build on.
 | M950 | Background Take Thumbnails | done | - | natron-executor-7 | E29 | F45 |  | [M950-background-take-thumbnails.md](PLAN/MILESTONES/M950-background-take-thumbnails.md) |
 | M951 | Photo Print Colour Management Research | todo | M950 |  | E29 |  |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
 | M959 | RenderScheduler Concurrent Test Latch | todo | - |  | E14 |  |  | [M959-renderscheduler-concurrent-test-latch.md](PLAN/MILESTONES/M959-renderscheduler-concurrent-test-latch.md) |
+| M960 | Volume Filter Memory And GPU Path | todo | - |  | E22 | F35 |  | [M960-volume-filter-memory-and-gpu-path.md](PLAN/MILESTONES/M960-volume-filter-memory-and-gpu-path.md) |
 
 # Epics
 

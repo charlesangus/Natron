@@ -2870,3 +2870,9 @@ Test failures in M308 - Knob Label Cleanup gate 8 (run 50395323599, commit 2aa66
 - GUI `m114_global_undo.py`: "5: the 1 key connected the viewer to Blur2" failed (viewer input None).
 The two GUI failures are being fixed on the M308 branch.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the two GUI failures were fixed on the M308 branch
+
+### 2026-12-18T23:59:00Z — change-request
+- from: natron-executor-8
+- refs: none
+- Follow-up from M888 - Volume Blur And Sharpen (F35 - Pyro / E22 - Simulation And Solvers): `volumeFilterApply` (`Engine/Nodes/Geometry/VolumeFilterOps.cpp`) builds a sparse tile field that also allocates velocity storage it never uses, so filtering a large grid costs extra memory. Let the field be created scalar- or vector-only for filtering, and wire the nodes to the GPU path of `SparseTileFilter` (they run CPU only today). Small task; measure memory on a large grid before/after.
+  - applied 2026-12-20 by cat-plan drain: new row M960 - Volume Filter Memory And GPU Path (F35 - Pyro)

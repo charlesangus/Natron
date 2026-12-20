@@ -1,7 +1,7 @@
 # M906 - Gate Flakes Round 2
 
 Successor to M835 - Gate Flakes And Weak Checks (done, squash-merged 2026-12-18 as 0332904be6). Since M835 was planned, the inbox has collected about 90 flake reports from remote gates and PR CI on branches that do not touch the failing code. Most are retry-green, but a growing share fail the ctest retry as well and block gates outright. This milestone takes them one recurring test family at a time, roughly by report count:
-- the MoonRay deep fog tolerance family (about 47 reports);
+- the MoonRay deep fog tolerance family (about 47 reports), since moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20);
 - `WarpChainAbortLatencyTest` (11);
 - the NatronUtilityRaster suites (14);
 - `USDRenderViewerRefineTest` (8);
@@ -20,12 +20,6 @@ Every WarpChain and ViewerRefine report below comes from a branch whose head doe
 ## Scope
 
 **In:**
-- MoonRay deep fog family in `Tests/Scene/USDRenderMoonRay_Test.cpp` (`USDRenderMoonRayDeepTest`):
-  - `OpacityOnlyGivesFogTheCoverageOfFull` (~3522, bound ~3561);
-  - `VolumeCompressionResMergesFogSamples` (~3567, bound ~3622);
-  - `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (~3459, bound ~3516);
-  - `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` (~3851, bound ~3928);
-  - `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` (~3729, bound ~3845).
 - `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` (`Tests/Native/WarpChainAbortLatency_Test.cpp`, `measure()` ~549-680, assertion now ~670, was :641), checked on main first.
 - Suites that exceed or approach the 300 s ctest timeout under 4-way load: `NatronUtilityRasterPart3`, `NatronUtilityRasterPart4` and `NatronUtilityAovFilm`.
 - `Backends/NatronUtilityCancelLatency`: its suite timeouts, and the one `/4` (RasterFilm) case failure.
@@ -40,6 +34,7 @@ Every WarpChain and ViewerRefine report below comes from a branch whose head doe
 - The M835 negative-control gate runs (inbox 2026-12-18, low priority).
 
 **Out:**
+- The MoonRay deep fog family (`USDRenderMoonRayDeepTest`'s five fog tests): M958 - MoonRay Deep Fog Test Flakes, split out on 2026-12-20 (user).
 - `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond`. MoonRay's uncancellable first pass belongs to M908 - MoonRay First Pass Blocks Cancel. Their reports are not in `## Evidence`.
 - `PhotoFilterPerf.Query100kUnder200ms`: `Tests/PhotoFilter_Test.cpp` is not on main, only on `feature/f45-photo-library` and its milestones. Owner: F45 - Photo Library (inbox L169-171, L188-191).
 - `USDTexturePaintSyncTest.PenUpLandsIdleBeforeItsPagesSync` and `USDTexturePaintTest`: `Tests/Scene/USDTexturePaint_Test.cpp` is not on main. Owner: F11 - Texture Painting / M879 - Texture Painting UAT Round 2 (inbox L222-224, L497-499).
@@ -61,65 +56,16 @@ Every WarpChain and ViewerRefine report below comes from a branch whose head doe
 
 **Assumptions:**
 - `build.sh --tests --repeat-test <Suite>:<n> --repeat-parallel <k>` with `--repeat-env NATRON_TEST_PROBE=1` (added by M835) is how every repeat in this file runs. Repeats are remote (`qrun.sh` without `--slot`).
-- The MoonRay renders in these tests are seeded, so two renders of one scene with one sample count give the same pixels. The diagnosis in Phase 906.1 confirms or refutes this first: many fixes below depend on it.
+- The MoonRay renders in these tests are seeded, so two renders of one scene with one sample count give the same pixels. M958 - MoonRay Deep Fog Test Flakes' Phase 958.1 confirms or refutes this first: many fixes below depend on it.
 
 ## Phase 906.1: MoonRay deep fog tolerance family
 
-- [ ] M906.P1.T1 — Capture what each MoonRay deep render actually rendered
-  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`renderDeepAndColour` ~3376, `worstDifferences` ~3436, the five tests in Scope), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (the progressive pass loop ~3700-3990 and its MoonRay converged path; `moonRaySamplesOf` ~529-560; `readDeepResource` ~2967; the result readout ~3022-3060; the existing `[  PROBE   ]` line ~4013)
-  - approach:
-    - Behind `NATRON_TEST_PROBE`, print one line per MoonRay render with:
-      - the engine build count;
-      - the pixel-sample setting the engine was made with;
-      - `trace.passes` and `trace.samples`;
-      - the last `percentDone`, and whether `IsConverged` was true;
-      - an image/sequence counter or `totalClockTime` (`moonRayArrivalOf`) at the time the beauty and the deep resource were each read;
-      - a 64-bit hash of the beauty buffer and of the deep buffer.
-    - Hashes and counters only. Never dump pixel data.
-    - In the tests, print the worst pixel's samples on failure, as `FogBehindAPresenceCardHeldOutByACard...` already does (~3820-3838), for the other four tests too.
-    - Then run `--repeat-test USDRenderMoonRayDeepTest:30` with the two abort cases filtered out:
-      - once on release at `--repeat-parallel 8`;
-      - once on debug at `--repeat-parallel 6`;
-      - once on release at `--repeat-parallel 1`, to separate load from runner.
-    - Record each runner's CPU model and flags (`/proc/cpuinfo` model name and avx512 presence) in the log.
-    - Keep the logs under `.local/tmp/m906-p1-evidence/`.
-  - verify: the three repeat runs completed, and the evidence directory holds per-render probe lines for at least one failing iteration of each of the five tests, or the run shows 0 failures for a test (record that). A Decisions entry lists the per-test fail counts per configuration.
-  - size: L
+Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now fails its ctest retry and blocks PR CI on unrelated branches, so it runs first as its own milestone.
 
-- [ ] M906.P1.T2 — Name the cause of each deep failure mode
-  - files: the T1 evidence; `Engine/Nodes/Scene/HydraRenderImpl.cpp`; the hdMoonray deep AOV path (find it from `kHydraDeepAovSettingContent`, `kHydraDeepAovSettingFlatUnread`); `Engine/Nodes/Scene/MoonRaySettings*` (how `pixel_samples` and the deep-content setting reach a new engine)
-  - approach: decide, from T1's hashes and counters, which of these holds for each failure mode. Record the answer per test in Decisions, with the evidence. Do not change code here.
-    - **Early read** (the leading candidate): beauty or deep was read before MoonRay's last pass landed. That gives two buffers from different passes of one render, or a "converged" frame short of its samples, as M835 found for Cycles at 63 of 64. It would explain:
-      - `FogBehindAPresenceCardFlattens...` failing on deep against colour of the same render (rmse 0.00143 against 6e-4);
-      - `OpacityOnlyGivesFog...` and `VolumeCompression...` differing by 0.046-0.125 at a different pixel each time, which is pass-level noise at 2 spp.
-      Check whether `IsConverged`, which per the comment at ~529 says so only on the call after stats vanish, can be true while the deep resource still holds the previous image.
-    - **Setting carried over:** a setting carries over from the previous engine. This is the 40.8 s / "3451 passes" render after a reaped session in M290's gate (run 49972854380, `ctest-shard1.log` ~2103-2117), where the new engine seems to have kept the old 4096-sample setting. For `OpacityOnlyDrawsNoLight...`, check whether the Full render after Opacity Only inherits the opacity-only content. Its fixed 0.0807453 on some runners points to a deterministic difference, not noise.
-    - **Runner-dependent output:** the same scene renders differently on different CPU ISAs or core counts. Compare `before` and `after` hashes on a passing and a failing runner.
-    - **Genuine sampling noise** between two independent renders with different seeds. If this holds, the test compares two stochastic estimates with a bound below their noise, and the check is wrong, not the product.
-  - verify: the Decisions entry names, for each of the five tests, the failure mode with T1 evidence (the probe lines of a failing iteration), and says whether product or test is wrong.
-  - size: L
-
-- [ ] M906.P1.T3 — Fix the product cause T2 found
-  - files: as T2 names: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (MoonRay converged and readout path), the engine settings path, or the openmoonray/hdMoonray fork if the early publish is there
-  - approach:
-    - **Early read:** hold the read until the deep resource and the beauty belong to the same, final pass. This is MoonRay's analogue of M835's Cycles "Rendering Done" wait, stopping on cancel. Add a deterministic regression check: a `HydraRender` unit test that fakes MoonRay stats, as the `CyclesFrameCheck.*` tests do, or a MoonRay test asserting that the probe's beauty and deep pass ids match.
-    - **Setting carried over:** clear it when the engine is made, and add a test that renders Full after Opacity Only and checks the engine's effective content setting.
-    - **Runner-dependent output:** fix nothing in the product. Record it and go to T4.
-    - Never widen a bound in this task.
-    - If T2 found no product cause, mark this task done with "no product cause (T2)" in Decisions.
-  - verify: the new regression check fails with the fix reverted (record the run id in the commit message) and passes with it. `--repeat-test USDRenderMoonRayDeepTest:30` (abort cases filtered) on release at parallel 8 shows zero FAILED lines for every test whose cause was in the product.
-  - size: L
-
-- [ ] M906.P1.T4 — Make the remaining deep checks measure what they claim
-  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (the tests T2 found test-side)
-  - approach: for each test T2 judged test-side, change the check, not its number:
-    - **Two-render comparisons** (`OpacityOnlyGivesFogTheCoverageOfFull`, `VolumeCompressionResMergesFogSamples`) judge per-pixel alpha at 0.01 between two independent 2-spp renders. Compare against the measured noise of two Full renders of the same scene, as `OpacityOnlyDrawsNoLight...` already does with `repeatDeep`. Or compare per-pixel means over the fog region. Or raise the samples until the two estimates' noise is far below 0.01. Whichever is chosen, the test must still fail when Opacity Only drops the fog's transmittance; give it a check that a fog-less opacity render fails.
-    - **Runner-dependent output:** compare renders made on the same runner in the same process, which they already are. Find which half differs, and make the test pin what it compares: the same engine settings and thread count for `before`, `repeat` and `after`.
-    - Record each change and its reasoning in Decisions.
-  - verify: `--repeat-test USDRenderMoonRayDeepTest:30` (abort cases filtered) on release at parallel 8 and on debug at parallel 6, zero FAILED lines. For each changed check, a temporary mutation that breaks the property it guards (for example, Opacity Only rendering without the fog) makes it fail once (run id in the commit message).
-  - size: M
-
-**Phase 906.1 gate:** the two repeats in P1.T4's verify plus a release repeat at parallel 1, zero FAILED lines across all five tests.
+- [ ] ~~M906.P1.T1 — Capture what each MoonRay deep render actually rendered~~ (moved 2026-12-20 to M958.P1.T1)
+- [ ] ~~M906.P1.T2 — Name the cause of each deep failure mode~~ (moved 2026-12-20 to M958.P1.T2)
+- [ ] ~~M906.P1.T3 — Fix the product cause T2 found~~ (moved 2026-12-20 to M958.P1.T3)
+- [ ] ~~M906.P1.T4 — Make the remaining deep checks measure what they claim~~ (moved 2026-12-20 to M958.P1.T4)
 
 ## Phase 906.2: WarpChain Roto abort probe
 
@@ -300,7 +246,6 @@ Every WarpChain and ViewerRefine report below comes from a branch whose head doe
 
 **Verification gate:**
 - Every phase gate is met, counted in FAILED lines or "passed X of Y", never PASSED.
-- `USDRenderMoonRayDeepTest:30` (abort cases filtered) shows zero FAILED on release at parallel 8 and on debug at parallel 6.
 - Two consecutive full fast gates (`build.sh --tests`) list none of this milestone's tests in `test.sh`'s retried-case summary.
 - PR CI (debug, release) is green.
 
@@ -308,68 +253,7 @@ Every WarpChain and ViewerRefine report below comes from a branch whose head doe
 
 Every inbox report filed against these tests, by run id. "retry" means it passed the ctest retry; "both" means it failed the run and the retry. Inbox line ranges are those of `PLAN/INBOX.md` on 2026-12-18 (O = the owned/pending block near the top of the file).
 
-**USDRenderMoonRayDeepTest, fog tolerance family** (abort cases excluded, see Out):
-- `OpacityOnlyGivesFogTheCoverageOfFull`:
-  - PR #652 CI 48456722640 (a8a3c5f848): 0.0579 at 9,5 (:3391), retry (L186).
-  - M862 gate 48458643631 (ee710292d0): 0.0457 at 20,19, retry (L188).
-  - M547 gate 49229751942: once, retry (L258).
-  - M859 debug gate 49236407784: both, 0.0587 at 10,19, then 0.0580 at 11,26 (ctest-shard1.log 2376, 330391) (L258).
-  - M826 gate 49362386837 (34e62deeb1): 0.117 at 9,20, retry (L342).
-  - M734 gate on 15d8928edf: both, 0.1166 (L337).
-  - M482 gate on 96c668cd03: failed on retry (O L400).
-  - M410 gate 49599830089 (facaa80e55): both, 0.059 at 15,15 (L448).
-  - M867 gate 49714906260 (a0b6ba398e): both (L501).
-  - M822 gate 49725043957 (25abfe0e62): both (L505).
-  - M366 run 49940532277: both; ×12 repeat 49958915223 passed it 12/12 (L582).
-  - M857 gate 49952618548: repeat iteration, 0.117872 (L76).
-  - M875 PR CI 50059964060, debug (L42).
-  - M289 gate 1 50085967287: retry (L37).
-  - M852 PR CI 50372437503 (fbd3aab759, main 2c2bd159d6 merged): both (:3561) (L760).
-- `VolumeCompressionResMergesFogSamples`:
-  - M852 gate 48484036067 (74dc20013a), shard 1 (L208).
-  - M734 gate on 15d8928edf: both (L337).
-  - M482 gate on c7ad88725d (O L393).
-  - M410 gate 49631375167 (e68c7b3a0f): retry (L468).
-  - M369 gate 49656740682 (98e2147bee): both (L485).
-  - M836 PR CI 49943820036: 0.125 against 0.01 (~3532), retry (L72).
-  - M875 gate 50035071323: retry (L51).
-  - M289 gate 1 50085967287: retry (L37).
-  - M515 gate 8 on 346588155f: both (L635).
-- `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`:
-  - M776 gate C 49323580741 (f26fb320b5): both, worstDeep 0.0807 against 1.5×repeatDeep+2e-3 = 0.0231 (L288).
-  - M776 re-gate 49335287459 (7721deb93f): both, the identical 0.0807453; gates A and B on the same base passed (L295).
-  - M410 gate 49612931227 (19ae0803fc): both (L456).
-  - M875 gate 50035071323: retry (L51).
-  - M875 PR CI 50059964060, debug (L42).
-  - M566 gate 5 on a8161cfa8c: both (L624).
-  - M308 gate 5 50366898993 (3e8828033e): both (O L6).
-  - M678 repeat 50379153183: the same 0.0807 (M678 Decisions, 2026-12-18).
-- `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`:
-  - M777 PR CI 49538740955 (PR #664, fda19b05fd): both, rmse 0.00142882 against 6e-4 (:3750) (O L430-434).
-  - M363 gate 15 50038311954: failed on the retry of HeldOut… below (O L46).
-  - M289 gate 3 50117267996: retry (L35).
-  - M289 gate 4 50136106357: retry (L33).
-  - M852 gate 50354766156 (a768647251, main 699d5ad04f merged): both (O L701).
-- `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog`:
-  - M363 gate 15 50038311954: 3.3 s, then the retry failed Flattens… (O L46).
-  - M491 gate 1 50039434306: the same test, retry (O L46).
-- Suite only, case not recorded:
-  - M852 gate 49216251270 (f08761c2f9), shard 1 (L242).
-  - M547 gate 49229751942: retry (L250).
-  - M548 g2 49291897870 (ed424e6d83), shard 1: retry (L278).
-  - M548 g6 49331553520 (de8002ed05): both, release (L292).
-  - M548 gate 49359201667 (bf25803577): retry (L326).
-  - M777 g3 49367538927, openmoonray pin 0e88b18: retry (L333).
-  - F35 ship gate 49430526466 (756dd1efc2): retry (L398).
-  - M878 gate 49544606585 (646e044847): retry (L436-446).
-  - M323 fast gate 49827902844 (27934a874b), shard 2: retry (L542).
-  - M323 gate 49849776230 (6bfe42f7ce), shard 2: retry (L552).
-  - M363 gate 49855347701, shard 2: retry (L99).
-  - M366 gate 49921733739 (2b2d3d0514): retry; the output had "Message Dispatcher exiting: socket was disconnected" (L576-586).
-  - M515 gate 7 on 26cfdfdba2: retry (L618).
-  - M678 gate 50362571387, shard 2: retry (O L727).
-  - M717 gate 50369896305, shard 2: retry (O L727).
-- Related: M290 gate 49972854380. After a reaped 4096-sample session, the next render took 40.8 s with "3451 passes" although `pixelSamples(2)` was set (`ctest-shard1.log` ~2103-2117) (L61-67).
+**USDRenderMoonRayDeepTest, fog tolerance family:** moved to M958 - MoonRay Deep Fog Test Flakes's `## Evidence` (user, 2026-12-20).
 
 **WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort.** "Roto never reached RotoFeatherRows", `probe->units == 0` at the old :641. Every SHA checked lacks 0332904be6.
 - M862 gate 48478350326 (c0023a3f27): both (L193). Earlier in M835: F24 47686442809, M445 48112128879.
@@ -463,3 +347,4 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 ## Decisions
 
 - 2026-12-18 — **Ordering:** the WarpChain and ViewerRefine phases start with a repeat on main, because every report of those two families came from a branch whose head does not contain M835's squash merge 0332904be6, which already carries a fix for each. Planner, from `git merge-base --is-ancestor` on the recorded SHAs.
+- 2026-12-20 — (user) Phase 906.1, the MoonRay deep fog family, moved to its own milestone, M958 - MoonRay Deep Fog Test Flakes, placed first among todo rows, because the suite now fails its ctest retry and blocks PR CI on unrelated branches. Its tasks are struck through here with a pointer, and its evidence moved with it.

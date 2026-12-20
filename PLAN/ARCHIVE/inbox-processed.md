@@ -2856,3 +2856,8 @@ Test failures in M308 - Knob Label Cleanup gate 10 (run 50412291549, commit 3416
 - GUI `m114_global_undo.py` step 5 again: the 1 key left the viewer unconnected.
 The last two are being fixed on the M308 branch.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the GeoWrangleParams and m114 failures were fixed on the M308 branch
+
+### info — 2026-12-18 — natron-executor-5
+- refs: M201
+M201 - Trimap Removal gate 7 (run 50393846163, commit a239798a45): `RenderSchedulerConcurrentTest.ARenderWhoseEntryWasEvictedCachesWhatItCompleted` crashed with SIGSEGV on a worker thread, both on the first run and on rerun. The other 1436 tests and GUI `m201_smear_stroke.py` passed. Being fixed on the M201 branch.
+  - applied 2026-12-20 by cat-plan drain: the PM's own branch-only failure, archived (fixed before M201 - Trimap Removal merged)

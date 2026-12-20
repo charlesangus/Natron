@@ -602,6 +602,9 @@ struct ProjectionSpecs {
     WrittenSpecs prims;
 };
 
+// Texture coordinates of a point the lens does not put on the plate, whose texture reads black there.
+const double kOutsidePlate = -16.;
+
 struct ProjectionBake {
     std::vector<UnbakedProjection> unbaked;
     std::set<std::string> behind;
@@ -637,10 +640,20 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                 const std::vector<double>& times,
                 const WrittenSpecLocator& locator,
                 const WrittenPrimFunc& writes,
+                const LiveTextureSourceList& liveTextureSources,
                 ProjectionBake* result)
 {
     if (!scene || !output || times.empty()) {
         return;
+    }
+    // A baked UV has no texture to read: the lens model the maps are baked from is evaluated.
+    std::map<std::string, const SceneLensMapBake::Request*> lensRequests;
+    for (const LiveTextureSource& source : liveTextureSources) {
+        if (source.kind == LiveTextureSource::eKindLensMap) {
+            for (const LiveTextureLensMap& map : source.lensMaps) {
+                lensRequests[SceneLensMapBake::getUri(*map.request)] = map.request.get();
+            }
+        }
     }
     const auto everyPrim = PXR_NS::UsdTraverseInstanceProxies();
     std::map<PXR_NS::SdfPath, PXR_NS::UsdShadeShader> projections;
@@ -838,7 +851,10 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
         const auto mightVary = [](const PXR_NS::UsdShadeInput& input) {
             return input && input.GetAttr().ValueMightBeTimeVarying();
         };
-        const bool cameraVaries = mightVary(matrixInput) || mightVary(windowInput);
+        const PXR_NS::UsdShadeInput hasLensInput = shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputHasLensMap));
+        const PXR_NS::UsdShadeShader lensTexture(scene->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(kUSDProject3DLensMapTextureName))));
+        const PXR_NS::UsdShadeInput lensFile = lensTexture ? lensTexture.GetInput(PXR_NS::TfToken("file")) : PXR_NS::UsdShadeInput();
+        const bool cameraVaries = mightVary(matrixInput) || mightVary(windowInput) || mightVary(hasLensInput) || mightVary(lensFile);
         for (const PXR_NS::UsdPrim& prim : gprims) {
             const PXR_NS::UsdGeomMesh mesh(prim);
             const PXR_NS::UsdGeomPrimvar framePrimvar = frameOf(prim);
@@ -885,6 +901,18 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                 if (windowInput) {
                     windowInput.Get(&window, time);
                 }
+                const SceneLensMapBake::Request* lens = nullptr;
+                int hasLens = 0;
+                if (hasLensInput && hasLensInput.Get(&hasLens, time) && hasLens) {
+                    PXR_NS::SdfAssetPath file;
+                    const std::map<std::string, const SceneLensMapBake::Request*>::const_iterator found = (lensFile && lensFile.Get(&file, time)) ? lensRequests.find(file.GetAssetPath()) : lensRequests.end();
+                    if (found == lensRequests.end()) {
+                        result->failed = materialPath.GetString();
+
+                        return;
+                    }
+                    lens = found->second;
+                }
                 if (crop && ((window[0] < 1.f) || (window[1] < 1.f))) {
                     result->overscan.insert(materialPath.GetString());
                 }
@@ -911,8 +939,30 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                     // point would be in front, the face it is on wrong either way.
                     const double w = std::max(std::abs(c[3]), 1e-12);
                     depths[p] = c[3];
+                    double frameX = c[0] / w;
+                    double frameY = c[1] / w;
+                    if (lens) {
+                        // Where the lens puts the frame's point on the plate, as the shaders read it from
+                        // the map, and far outside the plate where the map has no valid texel.
+                        const RectI& format = lens->window.format;
+                        const double formatWidth = (double)format.width();
+                        const double formatHeight = (double)format.height();
+                        LensModels::Sample sample;
+                        double u = kOutsidePlate;
+                        double v = kOutsidePlate;
+                        if (lens->model.map(LensModels::eDirectionDistort, format.x1 + frameX * formatWidth, format.y1 + frameY * formatHeight, &sample) && std::isfinite(sample.x) && std::isfinite(sample.y)) {
+                            const double distortedX = (sample.x - format.x1) / formatWidth;
+                            const double distortedY = (sample.y - format.y1) / formatHeight;
+                            if ((distortedX >= 0.) && (distortedX < 1.) && (distortedY >= 0.) && (distortedY < 1.)) {
+                                u = distortedX;
+                                v = distortedY;
+                            }
+                        }
+                        frameX = u;
+                        frameY = v;
+                    }
                     // The camera's frame is the plate's format; the texture spans its data window.
-                    uvs[p] = PXR_NS::GfVec2f((float)(c[0] / w * window[0] + window[2]), (float)(c[1] / w * window[1] + window[3]));
+                    uvs[p] = PXR_NS::GfVec2f((float)(frameX * window[0] + window[2]), (float)(frameY * window[1] + window[3]));
                 }
                 std::size_t offset = 0;
                 for (const int count : counts) {
@@ -965,6 +1015,13 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
             result->failed = materialPath.GetString();
 
             return;
+        }
+        // The baked surface reads no lens map: its texture and inputs are no part of the export.
+        if (lensTexture) {
+            locator.addPrim(lensTexture.GetPrim(), &result->baked.prims);
+        }
+        for (const char* name : { kUSDProject3DInputHasLensMap, kUSDProject3DInputLensMap, kUSDProject3DInputLensMapTransform }) {
+            locator.addAttribute(shader.GetInput(PXR_NS::TfToken(name)).GetAttr(), &result->baked.properties);
         }
         recordSpecs(gprims, &result->baked);
     }
@@ -1373,7 +1430,7 @@ writeScene(const ScenePayload& scene,
                 };
             }
             const PXR_NS::UsdStageRefPtr composed = SceneOps::compose(scene);
-            bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, &projectionBake);
+            bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, liveTextureSources, &projectionBake);
             lensesOutsideStage = findLensesOutsideStage(composed);
             stacks[0].layout.output->SetSubLayerPaths(std::vector<std::string>());
             if (projectionBake.failed.empty()) {

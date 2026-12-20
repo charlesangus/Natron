@@ -70,6 +70,7 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -96,6 +97,8 @@
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -1047,6 +1050,38 @@ protected:
         return prim ? PXR_NS::UsdGeomPrimvarsAPI(prim).GetPrimvar(PXR_NS::TfToken("st")) : PXR_NS::UsdGeomPrimvar();
     }
 
+    // Gives the rig's camera a barrel lens, and returns its undistort-map request at frame 1 as the
+    // scene authors it.
+    bool giveCameraALens(const NodePtr& output,
+                         SceneLensMapBake::Request* request)
+    {
+        std::string error;
+        EXPECT_TRUE(SceneSchemas::registerLensSchema(&error)) << error;
+        KnobBool* lensDistortion = getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion);
+        KnobDouble* k1 = getKnob<KnobDouble>(camera, kLensDistortionParamK1);
+        EXPECT_TRUE(lensDistortion != NULL);
+        EXPECT_TRUE(k1 != NULL);
+        if (!lensDistortion || !k1) {
+            return false;
+        }
+        lensDistortion->setValue(true);
+        k1->setValue(-0.1);
+        ScenePayload payload;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  output->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+            << error;
+        for (const LiveTextureSource& source : SceneOps::getLiveTextures(payload)) {
+            if ((source.kind == LiveTextureSource::eKindLensMap) && !source.lensMaps.empty()) {
+                *request = *source.lensMaps.front().request;
+
+                return true;
+            }
+        }
+        ADD_FAILURE() << "the scene lists no lens map";
+
+        return false;
+    }
+
     static QString messageOf(const NodePtr& node)
     {
         QString message;
@@ -1306,6 +1341,117 @@ TEST_F(USDWriteProjectionTest, AProjectionIsBakedToUVsAndAPreviewSurface)
     const PXR_NS::UsdPrim projection = material.GetPrim().GetChild(PXR_NS::TfToken(kUSDProject3DShaderName));
     ASSERT_TRUE(projection.IsValid());
     EXPECT_FALSE(projection.IsActive());
+}
+
+// Through a lens, the baked UVs are where the lens puts the frame's corners on the plate, as the
+// shaders read them from the map, and the export carries no lens map.
+TEST_F(USDWriteProjectionTest, ABakedProjectionThroughALensBakesTheLensIntoItsUVs)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(bool(card));
+    SceneLensMapBake::Request request;
+    ASSERT_TRUE(giveCameraALens(card, &request));
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3));
+    EXPECT_FALSE(writer->hasPersistentMessage()) << messageOf(writer).toStdString();
+
+    EXPECT_EQ(QStringList() << QString::fromUtf8("Plate1_rgba.exr"), fileNames(tmp.path() + QString::fromUtf8("/scene_textures")));
+    for (const std::pair<const QString, QByteArray>& file : fileContents(tmp.path())) {
+        for (const char* needle : { kUSDProject3DLensMapTextureName, kUSDProject3DInputLensMap, kUSDProject3DInputLensMapTransform, kUSDProject3DInputHasLensMap, "lensMap_" }) {
+            EXPECT_FALSE(file.second.contains(needle)) << file.first.toStdString() << " holds " << needle;
+        }
+    }
+
+    const RectI& format = request.window.format;
+    std::vector<PXR_NS::GfVec2f> expected;
+    for (const PXR_NS::GfVec2f& corner : { PXR_NS::GfVec2f(0.f, 0.f), PXR_NS::GfVec2f(1.f, 0.f), PXR_NS::GfVec2f(1.f, 1.f), PXR_NS::GfVec2f(0.f, 1.f) }) {
+        LensModels::Sample sample;
+        ASSERT_TRUE(request.model.map(LensModels::eDirectionDistort, format.x1 + corner[0] * format.width(), format.y1 + corner[1] * format.height(), &sample));
+        const double u = (sample.x - format.x1) / format.width();
+        const double v = (sample.y - format.y1) / format.height();
+        const bool inside = (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.);
+        expected.push_back(inside ? PXR_NS::GfVec2f((float)u, (float)v) : PXR_NS::GfVec2f(-16.f, -16.f));
+    }
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar st = stOf(stage);
+    ASSERT_TRUE(bool(st));
+    PXR_NS::VtVec2fArray uvs;
+    ASSERT_TRUE(st.ComputeFlattened(&uvs));
+    ASSERT_EQ((std::size_t)4, uvs.size());
+    bool moved = false;
+    for (const PXR_NS::GfVec2f& uv : uvs) {
+        bool found = false;
+        for (const PXR_NS::GfVec2f& corner : expected) {
+            found = found || ((std::fabs(uv[0] - corner[0]) < 1e-4f) && (std::fabs(uv[1] - corner[1]) < 1e-4f));
+        }
+        EXPECT_TRUE(found) << uv[0] << " " << uv[1];
+        moved = moved || (std::fabs(uv[0] - std::floor(uv[0] + 0.5f)) > 1e-3f) || (std::fabs(uv[1] - std::floor(uv[1] + 0.5f)) > 1e-3f);
+    }
+    EXPECT_TRUE(moved);
+}
+
+// A projection that stays live exports its lens map as an EXR the written texture reads, whose
+// texels are the bake's, to the half floats the file holds.
+TEST_F(USDWriteProjectionTest, AnUnbakedProjectionThroughALensExportsItsLensMap)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        const PXR_NS::UsdGeomBasisCurves curves = PXR_NS::UsdGeomBasisCurves::Define(file, PXR_NS::SdfPath("/Curves"));
+        curves.CreateCurveVertexCountsAttr().Set(PXR_NS::VtIntArray(1, 4));
+        curves.CreatePointsAttr().Set(framePoints(0.f));
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Curves");
+    ASSERT_TRUE(bool(assign));
+    SceneLensMapBake::Request request;
+    ASSERT_TRUE(giveCameraALens(assign, &request));
+
+    const QString dir = tmp.path() + QString::fromUtf8("/out");
+    const PXR_NS::UsdStageRefPtr stage = writeAndOpen(assign, dir, USDWrite::eExportModeFlattened);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdShadeShader texture;
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        if (prim.GetName() == PXR_NS::TfToken(kUSDProject3DLensMapTextureName)) {
+            texture = PXR_NS::UsdShadeShader(prim);
+        }
+    }
+    ASSERT_TRUE(static_cast<bool>(texture));
+    PXR_NS::SdfAssetPath asset;
+    ASSERT_TRUE(texture.GetInput(PXR_NS::TfToken("file")).Get(&asset));
+    EXPECT_EQ(0u, asset.GetAssetPath().find("./")) << asset.GetAssetPath();
+    const QString exported = QDir::cleanPath(QString::fromStdString(asset.GetResolvedPath()));
+    ASSERT_TRUE(QFileInfo(exported).isFile()) << asset.GetAssetPath();
+    EXPECT_EQ(QString::fromUtf8("lensMap_%1.exr").arg((qulonglong)SceneLensMapBake::getHash(request), 16, 16, QLatin1Char('0')), QFileInfo(exported).fileName());
+
+    std::string bakeError;
+    LiveTextureBufferConstPtr baked = SceneLensMapBake::bake(request, std::function<bool()>(), &bakeError);
+    ASSERT_TRUE(static_cast<bool>(baked)) << bakeError;
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(exported.toStdString());
+    ASSERT_TRUE(static_cast<bool>(in));
+    const OIIO::ImageSpec& spec = in->spec();
+    ASSERT_EQ(baked->getWidth(), spec.width);
+    ASSERT_EQ(baked->getHeight(), spec.height);
+    ASSERT_EQ(4, spec.nchannels);
+    std::vector<float> row((std::size_t)spec.width * 4);
+    double worst = 0.;
+    for (int y = 0; y < spec.height; ++y) {
+        ASSERT_TRUE(in->read_scanline(y, 0, OIIO::TypeDesc::FLOAT, row.data()));
+        const float* expectedRow = baked->getRow(baked->getHeight() - 1 - y);
+        for (std::size_t i = 0; i < row.size(); ++i) {
+            worst = std::max(worst, (double)std::fabs(row[i] - expectedRow[i]));
+        }
+    }
+    in->close();
+    EXPECT_LT(worst, 5e-4);
 }
 
 // Exported, a projection keeps no Cycles or MoonRay network: those renderers resolve the material

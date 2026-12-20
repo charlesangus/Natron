@@ -73,12 +73,52 @@ namespace {
         resolved->message = message;
     }
 
+    // The camera's aperture placed over format the way HydraRender conforms it to the format's aspect.
+    LensModels::Frame
+    conformedAperture(const PXR_NS::UsdGeomCamera& camera,
+                      PXR_NS::UsdTimeCode time,
+                      const LensModels::Frame& format,
+                      int fitMode)
+    {
+        float horizontal = 0.f;
+        float vertical = 0.f;
+        camera.GetHorizontalApertureAttr().Get(&horizontal, time);
+        camera.GetVerticalApertureAttr().Get(&vertical, time);
+        const double width = (format.x2 - format.x1) * format.par;
+        const double height = format.y2 - format.y1;
+        if ((horizontal <= 0.f) || (vertical <= 0.f) || (width <= 0.) || (height <= 0.) || (format.par <= 0.)) {
+            return format;
+        }
+        const double apertureAspect = (double)horizontal / (double)vertical;
+        bool matchHorizontally = (fitMode == (int)HydraRender::eFitModeHorizontal);
+        if (fitMode == (int)HydraRender::eFitModeFill) {
+            matchHorizontally = apertureAspect <= width / height;
+        } else if (fitMode == (int)HydraRender::eFitModeExpand) {
+            matchHorizontally = apertureAspect >= width / height;
+        }
+        LensModels::Frame frame = format;
+        if (matchHorizontally) {
+            const double centre = 0.5 * (format.y1 + format.y2);
+            const double half = 0.5 * width / apertureAspect;
+            frame.y1 = centre - half;
+            frame.y2 = centre + half;
+        } else {
+            const double centre = 0.5 * (format.x1 + format.x2);
+            const double half = 0.5 * height * apertureAspect / format.par;
+            frame.x1 = centre - half;
+            frame.x2 = centre + half;
+        }
+
+        return frame;
+    } // conformedAperture
+
     void
     resolveOnStage(const PXR_NS::UsdStageRefPtr& stage,
                    const std::string& cameraPath,
                    const std::string& lensId,
                    PXR_NS::UsdTimeCode time,
-                   const LensModels::Frame& frame,
+                   const LensModels::Frame& format,
+                   int fitMode,
                    Resolved* resolved)
     {
         *resolved = Resolved();
@@ -129,6 +169,7 @@ namespace {
         }
 
         const PXR_NS::UsdGeomCamera geomCamera(prim);
+        const LensModels::Frame frame = (fitMode < 0) ? format : conformedAperture(geomCamera, time, format, fitMode);
         SceneLens::ParamValues params;
         if (!SceneLens::buildModel(sample, geomCamera, time, frame, &resolved->model, &error, &params)) {
             fail(error, resolved);
@@ -224,12 +265,26 @@ resolveInput(const EffectInstancePtr& sceneInput,
 
         return resolved;
     }
+
+    return resolveScene(scene, time, framesPerSecond, cameraPath, lensId, frame, -1, cache);
+} // resolveInput
+
+Resolved
+resolveScene(const ScenePayload& scene,
+             double time,
+             double framesPerSecond,
+             const std::string& cameraPath,
+             const std::string& lensId,
+             const LensModels::Frame& frame,
+             int fitMode,
+             Cache* cache)
+{
+    Resolved resolved;
     if (scene.isEmpty()) {
         passThrough("The Scene input holds no scene.", &resolved);
 
         return resolved;
     }
-
     const SceneLoadSetPtr& baseLoadSet = SceneEvaluationContext::current().loadSet;
     const SceneLoadSetPtr loadSet = cameraPath.empty() ? baseLoadSet : SceneLoadSet::withPaths(baseLoadSet, std::vector<std::string>(1, cameraPath));
     const double timeCode = SceneOps::frameToTimeCode(scene, time, framesPerSecond);
@@ -245,11 +300,13 @@ resolveInput(const EffectInstancePtr& sceneInput,
     hasher.appendDouble(frame.x2);
     hasher.appendDouble(frame.y2);
     hasher.appendDouble(frame.par);
+    hasher.appendI64(fitMode);
     const U64 key = hasher.finalize();
     if (cache && cache->find(key, &resolved)) {
         return resolved;
     }
 
+    std::string error;
     SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, loadSet, &error);
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     if (!stage) {
@@ -257,13 +314,13 @@ resolveInput(const EffectInstancePtr& sceneInput,
 
         return resolved;
     }
-    resolveOnStage(stage, cameraPath, lensId, PXR_NS::UsdTimeCode(timeCode), frame, &resolved);
+    resolveOnStage(stage, cameraPath, lensId, PXR_NS::UsdTimeCode(timeCode), frame, fitMode, &resolved);
     if (cache) {
         cache->insert(key, resolved);
     }
 
     return resolved;
-} // resolveInput
+} // resolveScene
 
 SceneEvaluationContext
 menuContext(const SceneEvaluationContext& viewerContext,
@@ -313,7 +370,7 @@ menuWork(const EffectInstanceWPtr& input,
             return;
         }
         Resolved resolved;
-        resolveOnStage(stage, path, lensId, PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(scene, time, framesPerSecond)), frame, &resolved);
+        resolveOnStage(stage, path, lensId, PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(scene, time, framesPerSecond)), frame, -1, &resolved);
         if (resolved.status != Resolved::eStatusModel) {
             return;
         }

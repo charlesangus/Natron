@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-20 · info · refs: M500** — PR CI run 50594338145 (M500 - USDProject3D Lens Maps): the release build was killed while linking `Tests/Tests` (`ld terminated with signal 9`, runner out of memory). It is an infrastructure failure, not a code failure; the failed jobs are being re-run.
-
 ### 2026-12-20T02:50:00Z — flake
 - refs: M569
 - M569 - USDInline Node PR CI (run 50586776084, 99873d7a96): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed; the lane touches no MoonRay code. Rerunning the failed job.

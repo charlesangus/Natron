@@ -36,6 +36,7 @@ Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after t
 - 2026-12-18, PR CI run 50407567114 for M579 - USD Value Clip Sequences, Build · release (D L130; filed twice, also D L136).
 - 2026-12-19, PR CI run 50477620667 for M590 - Non-Modal Notifications, Build · release (D L200).
 - 2026-12-19, PR CI run 50560112893 for M897 - MoonRay In-Memory VDB Maps, Build · release (D L331).
+- 2026-12-20, PR CI run 50594338145 for M500 - USDProject3D Lens Maps, Build · release (D L354).
 
 ## Phase 916.1: Measure and apply
 

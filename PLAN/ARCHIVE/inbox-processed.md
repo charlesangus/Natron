@@ -3198,3 +3198,6 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · info · refs: M500** — Flakes in gate run 50589758277 (M500 - USDProject3D Lens Maps, dab818e478), both passed on retry: `RenderIsolation` failed (1.7 s); `USDRenderMoonRayDeepTest` failed (24.5 s; fourth time in two days).
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 and M958 - MoonRay Deep Fog Test Flakes
+
+- **2026-12-20 · info · refs: M500** — PR CI run 50594338145 (M500 - USDProject3D Lens Maps): the release build was killed while linking `Tests/Tests` (`ld terminated with signal 9`, runner out of memory). It is an infrastructure failure, not a code failure; the failed jobs are being re-run.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M916 - Tests Link Runner OOM

@@ -3093,3 +3093,9 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: Deferred from the M897 - MoonRay In-Memory VDB Maps review (PR #730). (1) Time-varying graph VDBs over a USD export frame range: the natronvdb URI is authored once per layer edit, so USDWrite freezes a graph VDB at one frame; write one sidecar per frame (time samples on the texture input) with a two-frame USDWrite test. Per-frame authoring of time-varying graph VDBs over a USD export range (with a two-frame USDWrite test) is separable follow-up work on the export path. (2) A bound-volume map whose grid_name is absent from the volume's field files should warn on the node (Scope edge case); belongs in DelegateSupport::volumeWarningText once it can detect MoonRay bound-volume maps. A grid_name check for bound-volume maps against the volume's field files belongs in DelegateSupport::volumeWarningText and needs MoonRay bound-map detection there; separable follow-up. (3) USDWrite's sidecar .vdb write cannot be cancelled: writeScene has no abort hook.
   - applied 2026-12-20 by cat-plan drain: new row M966 - Graph VDB Map Export Follow-ups
+
+### 2026-12-19T21:40:00Z — info
+- refs: M835
+- from: natron-executor-7
+- Flake: `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed once and passed on retry: `worst` 0.117444 > 0.01 at USDRenderMoonRay_Test.cpp:3391. Gate run 50532527660, M568 - USD Render Geometry Settings (60f630f4bb, fast). M568 doesn't touch deep or fog code.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes

@@ -10,11 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-19T21:40:00Z — info
-- refs: M835
-- from: natron-executor-7
-- Flake: `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed once and passed on retry: `worst` 0.117444 > 0.01 at USDRenderMoonRay_Test.cpp:3391. Gate run 50532527660, M568 - USD Render Geometry Settings (60f630f4bb, fast). M568 doesn't touch deep or fog code.
-
 ### 2026-12-19T19:30:00Z — change-request
 - refs: M569
 - Follow-up from M569 - USDInline Node (natron-executor-1): nodes that anchor relative paths to the project directory (USDInline's text, and every `SceneNodeAuthoring::getAnchoredFilePath` caller) are not invalidated when the project path changes (Save As, or the first save of an unsaved project); the viewer keeps resolving against the old directory until something else changes. New milestone "Project Path Change Invalidates Anchored Nodes": an engine-wide project-path-changed notification that invalidates nodes whose cache key includes the anchor directory, with a test that a Save As to another directory re-resolves a relative sublayer.

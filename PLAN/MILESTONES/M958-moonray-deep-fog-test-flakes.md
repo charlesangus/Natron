@@ -132,6 +132,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M891 gate 1 50450669653 (:3623): retry (D L175).
   - M897 gate 7 50550878598: both, 0.125 (D L294).
   - M882 gate 3 50560594597: 0.125, on a branch without M897's VDB-map code; both reproduce on the `feature/f35-pyro` base (D L307).
+  - M573 fast gate 50561731861 (384661e451): 0.1016, retry (D L312).
 - `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`:
   - M776 gate C 49323580741 (f26fb320b5): both, worstDeep 0.0807 against 1.5×repeatDeep+2e-3 = 0.0231 (L288).
   - M776 re-gate 49335287459 (7721deb93f): both, the identical 0.0807453; gates A and B on the same base passed (L295).

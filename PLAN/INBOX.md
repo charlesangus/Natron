@@ -10,10 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-19T21:00:00Z — flake
-- refs: M573
-- M573 - USDLightMixer Node fast gate (run 50561731861, 384661e451): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (render() returned 1.055 s after the abort, limit 1 s) and `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` (worst 0.1016 vs 0.01) failed; the deep test passed on retry, the abort test failed its rerun too. Both seen before in M563/M564 runs; no MoonRay code touched by this lane beyond a new mute test, which passed.
-
 - **2026-12-20 · info · refs: M498** — Flake: `NatronUtilityRasterPart4` timed out (300.8 s) and passed on retry in remote gate run 50561528018 (F34 - Scene Lens Distortion main merge). It also timed out in run 50512965154 on 2026-12-19.
 
 - type: change-request

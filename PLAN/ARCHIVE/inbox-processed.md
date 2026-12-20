@@ -2943,3 +2943,9 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-18
   body: Test failures from M888 - Volume Blur And Sharpen gate 2 (run 50419329033): ctest VolumeFilterNodesTest.BlurKeepsTheGridMetadata (output grid named "value", input name lost); GUI f22_vdb_menu.py (pyro nodes listed in the VDB menu) and node_icons_present.py (five pyro nodes iconless) on the feature/f35-pyro base. Being fixed on the M888 branch / expected resolved by M881 - Pyro Toolbar Group.
   - applied 2026-12-20 by cat-plan drain: the VolumeFilterNodes failure was fixed on the M888 branch; the pyro icons arrived with M881 - Pyro Toolbar Group
+
+### 2026-12-19T07:40:00Z — change-request
+- refs: M835
+- from: natron-executor-7
+- Flake: `RenderIsolation` failed once and passed on retry in M471 - Lens Browser Previews' fast gate 50433718835 (616e3d0c60, shard 1). Unrelated to M471's change. For M835 - Gate Flakes And Weak Checks.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2

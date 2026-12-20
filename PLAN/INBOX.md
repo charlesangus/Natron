@@ -10,10 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-19T22:40:00Z — flake
-- refs: M573
-- M573 - USDLightMixer Node release gate (run 50568191992, 2da14da3b0): `NatronUtilityRasterPart4` failed in shard 1 and passed on retry. The lane touches no utility/raster code.
-
 - type: change-request
   refs: M897
   date: 2026-12-19

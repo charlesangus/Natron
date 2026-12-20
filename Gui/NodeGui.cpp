@@ -2805,6 +2805,17 @@ NodeGui::sceneFootprint() const
     return mapToScene(withMessageCaption(boundingRect())).boundingRect();
 }
 
+QRectF
+NodeGui::sceneFootprintWithName() const
+{
+    QRectF footprint = sceneFootprint();
+    if (_nameItem && _nameItem->isVisible()) {
+        footprint |= _nameItem->sceneBoundingRect();
+    }
+
+    return footprint;
+}
+
 double
 NodeGui::messageCaptionDrop() const
 {
@@ -3955,8 +3966,11 @@ NodeGui::refreshOutputEdgeVisibility()
 {
     if (_outputEdge) {
         NodePtr node = getNode();
-        // The nub stays on a connected output too, as the handle for pulling another pipe from it.
-        const bool showStub = node && (node->getGuiOutputs().empty() || (appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub));
+        // A classic node's nub stays on a connected output too, as the handle for pulling another
+        // pipe from it. Other nodes pull new pipes from their output connector instead.
+        const bool classic = dynamic_cast<RadialLayout*>(_connectorLayout.get()) != 0;
+        const bool nubStyle = appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub;
+        const bool showStub = node && (node->getGuiOutputs().empty() || (classic && nubStyle));
         if (showStub && isVisibleTo(parentItem())) {
             if ( !_outputEdge->isVisible() ) {
                 _outputEdge->setActive(true);

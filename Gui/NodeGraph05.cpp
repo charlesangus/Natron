@@ -34,11 +34,13 @@
 #include <algorithm> // min, max
 #include <stdexcept>
 
+#include "Engine/AppManager.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoDrawableItem.h"
+#include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/BackdropGui.h"
@@ -246,12 +248,33 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
             QPointF selectedNodeMiddlePos = selected->scenePos() +
                                             QPointF(selectedNodeSize.width() / 2, selectedNodeSize.height() / 2);
 
-            ///actually move the created node where the selected node is
-            position.setX(selectedNodeMiddlePos.x() - createdNodeSize.width() / 2);
-            const double captionDrop = selected->messageCaptionDrop();
-            position.setY(selectedNodeMiddlePos.y() + (selectedNodeSize.height() / 2) + captionDrop + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES);
+            const NodeGui::StyleEnum createdStyle = node->getStyle();
+            QRectF createdNodeRect;
+            if (createdStyle == NodeGui::eStyleVertical) {
+                // Under the body and whatever is drawn beside or below it, one output stub away, so
+                // the pipe between them is as long as an unconnected output's stub.
+                const QRectF selectedBody = selected->mapToScene(selected->bodyRect()).boundingRect();
+                const QRectF createdBody = node->bodyRect();
+                const double stubLength = TO_DPIY(appPTR->getCurrentSettings()->getOutputStubLength());
+                position.setX(selectedBody.center().x() - createdBody.center().x());
+                position.setY(selected->sceneFootprintWithName().bottom() + stubLength - createdBody.top());
+                // Downstream nodes it covers move down past it and the stub below it.
+                createdNodeRect = QRectF(position.x() + createdBody.left(), position.y() + createdBody.top(), createdBody.width(), createdBody.height() + stubLength);
+            } else if (createdStyle == NodeGui::eStylePorts) {
+                const QRectF selectedFootprint = selected->sceneFootprintWithName();
+                const QRectF selectedBody = selected->mapToScene(selected->bodyRect()).boundingRect();
+                const QRectF createdBody = node->bodyRect();
+                position.setX(selectedFootprint.right() + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES - createdBody.left());
+                position.setY(selectedBody.top() - createdBody.top());
+                createdNodeRect = QRectF(position.x() + createdBody.left(), position.y() + createdBody.top(), createdBody.width(), createdBody.height());
+            } else {
+                /// actually move the created node where the selected node is
+                position.setX(selectedNodeMiddlePos.x() - createdNodeSize.width() / 2);
+                const double captionDrop = selected->messageCaptionDrop();
+                position.setY(selectedNodeMiddlePos.y() + (selectedNodeSize.height() / 2) + captionDrop + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES);
 
-            QRectF createdNodeRect( position.x(), position.y(), createdNodeSize.width(), createdNodeSize.height() );
+                createdNodeRect = QRectF(position.x(), position.y(), createdNodeSize.width(), createdNodeSize.height());
+            }
 
             ///and move the selected node below recursively
             {

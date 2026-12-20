@@ -38,7 +38,10 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QMouseEvent>
+#include <QPainterPath>
+#include <QPolygonF>
 #include <QToolTip>
+#include <QTransform>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
@@ -50,6 +53,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Utils.h" // convertFromPlainText
 
 #include "Gui/BackdropGui.h"
+#include "Gui/ConnectorLayout.h"
 #include "Gui/Edge.h"
 #include "Gui/EdgeGeometry.h"
 #include "Gui/GuiApplicationManager.h"
@@ -57,6 +61,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraphKiss.h"
 #include "Gui/NodeGraphSplice.h"
 #include "Gui/NodeGui.h"
+#include "Gui/RadialLayout.h"
 
 #include "Global/QtCompat.h"
 
@@ -114,6 +119,30 @@ squaredDistanceToSegment(const QPointF& p,
     const double cy = closest.y() - p.y();
 
     return cx * cx + cy * cy;
+}
+
+// The pipe as drawn, in scene coordinates: its curve flattened into segments, or its line.
+std::vector<QLineF>
+pipeSceneSegments(const Edge* pipe)
+{
+    std::vector<QLineF> segments;
+    if (pipe->isPipe()) {
+        const QList<QPolygonF> polygons = pipe->getPipePath().toSubpathPolygons(pipe->sceneTransform());
+        for (const QPolygonF& polygon : polygons) {
+            for (int i = 1; i < polygon.size(); ++i) {
+                segments.push_back(QLineF(polygon[i - 1], polygon[i]));
+            }
+        }
+        if (!segments.empty()) {
+            return segments;
+        }
+    }
+    QLineF segment = pipe->line();
+    segment.setP1(pipe->mapToScene(segment.p1()));
+    segment.setP2(pipe->mapToScene(segment.p2()));
+    segments.push_back(segment);
+
+    return segments;
 }
 
 // The pipe is already connected, so canConnectInput() on its destination stops at
@@ -340,22 +369,25 @@ NodeGraph::checkForSpliceHint()
 
         // Every test a pipe has to pass is cheap next to finding whether its destination is on
         // screen, which tests the destination's items' shapes, so the cheap ones go first.
-        QLineF segment = pipe->line();
-        segment.setP1(pipe->mapToScene(segment.p1()));
-        segment.setP2(pipe->mapToScene(segment.p2()));
+        const std::vector<QLineF> segments = pipeSceneSegments(pipe);
 
         bool touches = false;
-        for (std::size_t r = 0; r < selectedRects.size(); ++r) {
-            if (segmentTouchesRect(segment, selectedRects[r])) {
-                touches = true;
-                break;
+        for (std::size_t r = 0; (r < selectedRects.size()) && !touches; ++r) {
+            for (std::size_t k = 0; k < segments.size(); ++k) {
+                if (segmentTouchesRect(segments[k], selectedRects[r])) {
+                    touches = true;
+                    break;
+                }
             }
         }
         if (!touches) {
             continue;
         }
 
-        const double distSq = squaredDistanceToSegment(selectionCentre, segment);
+        double distSq = squaredDistanceToSegment(selectionCentre, segments.front());
+        for (std::size_t k = 1; k < segments.size(); ++k) {
+            distSq = std::min(distSq, squaredDistanceToSegment(selectionCentre, segments[k]));
+        }
         if (bestPipe && (distSq >= bestDistSq)) {
             continue;
         }
@@ -456,6 +488,58 @@ kissConnectionIsOk(Node::CanConnectInputReturnValue ret)
     return (ret == Node::eCanConnectInput_ok) || (ret == Node::eCanConnectInput_differentPars) || (ret == Node::eCanConnectInput_differentFPS);
 }
 
+bool
+isClassicGui(const NodeGui* gui)
+{
+    return dynamic_cast<const RadialLayout*>(gui->getConnectorLayout()) != 0;
+}
+
+// Of the free inputs drawn on gui, the one whose connector lies nearest scenePoint, among those
+// source can feed when it is given; -1 for none.
+int
+nearestFreeConnector(NodeGui* gui,
+                     const QPointF& scenePoint,
+                     const NodePtr& source)
+{
+    ConnectorLayout* layout = gui->getConnectorLayout();
+    NodePtr node = gui->getNode();
+    if (!layout || !node) {
+        return -1;
+    }
+    const std::vector<Edge*>& arrows = gui->getInputsArrows();
+    int best = -1;
+    double bestDist2 = 0.;
+    for (int i = 0; i < (int)arrows.size(); ++i) {
+        if (!arrows[i] || arrows[i]->hasSource() || !layout->showsInput(i)) {
+            continue;
+        }
+        if (source && !kissConnectionIsOk(node->canConnectInput(source, i))) {
+            continue;
+        }
+        const QPointF delta = gui->mapToScene(layout->inputAnchor(i, gui).point) - scenePoint;
+        const double dist2 = QPointF::dotProduct(delta, delta);
+        if ((best < 0) || (dist2 < bestDist2)) {
+            best = i;
+            bestDist2 = dist2;
+        }
+    }
+
+    return best;
+}
+
+// Where pipes leave gui's output: the middle of a classic body's bottom edge, or the output connector.
+QPointF
+kissOutputPoint(NodeGui* gui)
+{
+    if (isClassicGui(gui)) {
+        const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
+
+        return QPointF(body.center().x(), body.bottom());
+    }
+
+    return gui->mapToScene(gui->getConnectorLayout()->outputAnchor(std::string(), gui).point);
+}
+
 } // anonymous namespace
 
 void
@@ -543,6 +627,10 @@ NodeGraph::updateKissPreview()
             if ((freeInput >= 0) && !gui->getInputArrow(freeInput)) {
                 freeInput = -1;
             }
+            // The plan then settles on the connector nearest the dragged output.
+            if (!isClassicGui(gui)) {
+                freeInput = nearestFreeConnector(gui, point, NodePtr());
+            }
             const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
             const KissNodeId id = reinterpret_cast<KissNodeId>(gui);
             nodesById[id] = gui->shared_from_this();
@@ -583,8 +671,7 @@ NodeGraph::updateKissPreview()
         }
 
         if (feedingNodes.find(gui.get()) == feedingNodes.end()) {
-            const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
-            const QPointF output(body.center().x(), body.bottom());
+            const QPointF output = kissOutputPoint(gui.get());
             outputs.push_back(KissOutput(id, output.x(), output.y()));
             outputNear.push_back(targetsNear(output));
         }
@@ -616,6 +703,15 @@ NodeGraph::updateKissPreview()
     NodeGuiPtr dragged = nodesById[plan.draggedId];
     NodeGuiPtr target = nodesById[plan.targetId];
     const bool fromOutput = (plan.end == eKissEndOutput);
+    if (fromOutput && !isClassicGui(target.get())) {
+        const int nearest = nearestFreeConnector(target.get(), kissOutputPoint(dragged.get()), dragged->getNode());
+        if (nearest < 0) {
+            clearKissPreview();
+
+            return;
+        }
+        plan.inputNb = nearest;
+    }
     Edge* preview = _imp->_kissPreviewEdge;
     const bool unchanged = (_imp->_kissDragged == dragged) && (_imp->_kissTarget == target) && (_imp->_kissInput == plan.inputNb) && (_imp->_kissFromOutput == fromOutput) && preview->isVisible();
     if (unchanged) {
@@ -803,10 +899,12 @@ NodeGraph::extendCutLine(const QPointF& scenePos)
         if (destEffect && destEffect->isInputRotoBrush(pipe->getInputNumber())) {
             continue;
         }
-        QLineF segment = pipe->line();
-        segment.setP1(pipe->mapToScene(segment.p1()));
-        segment.setP2(pipe->mapToScene(segment.p2()));
-        if (!segmentsIntersect(step, segment)) {
+        const std::vector<QLineF> segments = pipeSceneSegments(pipe);
+        bool crossed = false;
+        for (std::size_t k = 0; (k < segments.size()) && !crossed; ++k) {
+            crossed = segmentsIntersect(step, segments[k]);
+        }
+        if (!crossed) {
             continue;
         }
         if (_imp->_cutPipes[NodeGuiWPtr(destGui)].insert(pipe->getInputNumber()).second) {

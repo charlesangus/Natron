@@ -64,6 +64,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortListLayout.h"
 #include "Gui/PortNodeGui.h"
+#include "Gui/VerticalLayout.h"
 #include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
@@ -810,6 +811,81 @@ NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
 }
 
 bool
+NodeGraph::bodyConnectorAt(const QPoint& viewportPos,
+                           double reach,
+                           bool withPorts,
+                           NodeGuiPtr* node,
+                           ConnectorHit* hit)
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const int tolerance = (int)std::ceil(reach * zoomFactor) + 1;
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2 * tolerance, 2 * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
+    const QPointF scenePos = mapToScene(viewportPos);
+
+    std::set<NodeGui*> seen;
+    NodeGui* nearest = NULL;
+    ConnectorHit best;
+    for (QGraphicsItem* item : candidates) {
+        NodeGui* gui = isNodeGuiChild(item);
+        if (!gui || !gui->isVisible() || !seen.insert(gui).second) {
+            continue;
+        }
+        const ConnectorLayout* layout = gui->getConnectorLayout();
+        const bool vertical = dynamic_cast<const VerticalLayout*>(layout) != 0;
+        const bool ports = withPorts && (dynamic_cast<const PortListLayout*>(layout) != 0);
+        if (!vertical && !ports) {
+            continue;
+        }
+        const ConnectorHit candidate = layout->hitTest(scenePos, reach, reach);
+        if ((candidate.kind == eConnectorKindNone) || (nearest && (candidate.dist2 >= best.dist2))) {
+            continue;
+        }
+        nearest = gui;
+        best = candidate;
+    }
+    if (!nearest) {
+        return false;
+    }
+    *node = nearest->shared_from_this();
+    *hit = best;
+
+    return true;
+}
+
+bool
+NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    // No wider than the drawn dot and its hover ring, so a press on the body still moves the node.
+    const double reach = std::max(1.5 * VerticalLayout::connectorRadius(), TO_DPIX(3) / zoomFactor);
+    NodeGuiPtr node;
+    ConnectorHit hit;
+    if (!bodyConnectorAt(viewportPos, reach, false, &node, &hit)) {
+        return false;
+    }
+    Edge* arrow = (hit.kind == eConnectorKindInput) ? node->getInputArrow(hit.inputNb) : node->getOutputArrow();
+    if (!arrow) {
+        return false;
+    }
+    _imp->_arrowRevealed = false;
+    if (!arrow->isVisible()) {
+        if (!arrow->isOutputEdge()) {
+            return false;
+        }
+        arrow->setActive(true);
+        arrow->show();
+        _imp->_arrowRevealed = true;
+    }
+    _imp->_arrowSelected = arrow;
+
+    return true;
+}
+
+bool
 NodeGraph::portPressedAt(const QPoint& viewportPos,
                          NodeGuiPtr* node,
                          int* inputNb,
@@ -934,6 +1010,15 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         _imp->_evtState = eEventStateDraggingPortPipe;
 
         return;
+    }
+
+    if (groupEdited && buttonDownIsLeft(e) && !modCASIsControl(e) && !isPortGraph()) {
+        QPointF navigatorPos;
+        if (!isNearbyNavigator(e->pos(), navigatorPos) && beginConnectorDrag(e->pos())) {
+            _imp->_evtState = eEventStateDraggingArrow;
+
+            return;
+        }
     }
 
     NodeGui* nearbyNode = NULL;

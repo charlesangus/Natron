@@ -36,6 +36,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QFont>
 #include <QGraphicsItem>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -87,6 +88,28 @@ public:
         const double margin = 2. * VerticalLayout::connectorRadius() + 1.;
 
         return _node->bodyRect().adjusted(-margin, -margin, margin, margin);
+    }
+
+    // The dots alone, so that a press just outside one reaches the pipe leaving it.
+    virtual QPainterPath shape() const OVERRIDE FINAL
+    {
+        QPainterPath path;
+        const VerticalLayout* layout = _node->getVerticalLayout();
+        if (!layout) {
+            return path;
+        }
+        const double radius = 1.5 * VerticalLayout::connectorRadius();
+        const std::vector<Edge*>& inputs = _node->getInputsArrows();
+        for (int i = 0; i < (int)inputs.size(); ++i) {
+            QPointF point;
+            QPointF tangent;
+            if (layout->inputConnectorPosition(i, &point, &tangent)) {
+                path.addEllipse(point, radius, radius);
+            }
+        }
+        path.addEllipse(layout->outputConnectorPosition(), radius, radius);
+
+        return path;
     }
 
     virtual void paint(QPainter* painter,

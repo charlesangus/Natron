@@ -55,6 +55,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 class NodeGraphPrivate;
+struct ConnectorHit;
 
 class NodeGraph
     : public QGraphicsView, public NodeGraphI, public PanelWidget
@@ -671,6 +672,24 @@ private:
      * dist2, if given, receives the squared scene distance to the port.
      **/
     bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName, double* dist2 = NULL);
+
+    /**
+     * @brief The connector nearest viewportPos, within reach scene units, of a node that draws its
+     * connectors on its body: a vertical node, or with withPorts a port node too.
+     **/
+    bool bodyConnectorAt(const QPoint& viewportPos, double reach, bool withPorts, NodeGuiPtr* node, ConnectorHit* hit);
+
+    /**
+     * @brief Makes the pipe held by the vertical-node connector under viewportPos the dragged
+     * arrow: an input's pipe, or the output's stub, shown for the drag when it is hidden.
+     **/
+    bool beginConnectorDrag(const QPoint& viewportPos);
+
+    /**
+     * @brief Connects arrow through the connector it is dropped on at viewportPos. Returns false when
+     * no connector takes the drop; *connected then tells whether a connection was made.
+     **/
+    bool dropArrowOnConnector(Edge* arrow, const QPoint& viewportPos, bool* connected);
 
     /**
      * @brief The port a press at viewportPos picks a pipe up from, as portNearbyMouse() finds it,

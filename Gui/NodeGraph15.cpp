@@ -73,6 +73,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/PortNodeGui.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/VerticalLayout.h"
 
 #include "Global/QtCompat.h"
 
@@ -185,6 +186,45 @@ NodeGraph::connectInputArrowToNode(Edge* arrow,
     }
 
     return ok;
+}
+
+bool
+NodeGraph::dropArrowOnConnector(Edge* arrow,
+                                const QPoint& viewportPos,
+                                bool* connected)
+{
+    *connected = false;
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const double reach = std::max(Edge::grabRadiusPixels(false) / zoomFactor, VerticalLayout::connectorRadius());
+    NodeGuiPtr holder = arrow->isOutputEdge() ? arrow->getSource() : arrow->getDest();
+    NodeGuiPtr target;
+    ConnectorHit hit;
+    if (!holder || !bodyConnectorAt(viewportPos, reach, true, &target, &hit) || (target == holder)) {
+        return false;
+    }
+    if (!arrow->isOutputEdge()) {
+        if (hit.kind != eConnectorKindOutput) {
+            return false;
+        }
+        *connected = connectInputArrowToNode(arrow, target);
+
+        return true;
+    }
+    if (hit.kind != eConnectorKindInput) {
+        return false;
+    }
+    Edge* input = target->getInputArrow(hit.inputNb);
+    if (!input) {
+        return false;
+    }
+    if (handleConnectionError(target, holder, hit.inputNb)) {
+        pushUndoCommand(new ConnectCommand(this, input, input->getSource(), holder),
+                        NodesGuiList { target, input->getSource(), holder });
+        *connected = true;
+    }
+
+    return true;
 }
 
 // Connects the node owning an output stub to the target's preferred input, as one undo step.
@@ -1781,12 +1821,12 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
                                      _imp->_arrowSelected->getSource() : _imp->_arrowSelected->getDest();
         assert(nodeHoldingEdge);
 
-
-        NodeGui* nearbyNode;
-        Edge* nearbyEdge;
-        NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        const bool onConnector = dropArrowOnConnector(_imp->_arrowSelected, e->pos(), &foundSrc);
+        NodeGui* nearbyNode = NULL;
+        Edge* nearbyEdge = NULL;
+        NearbyItemEnum nearbyItemCode = onConnector ? eNearbyItemNone : hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
         // The dragged pipe's free end sits under the cursor, so it is always found near the drop.
-        const bool dropOnEmptySpace = (nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected));
+        const bool dropOnEmptySpace = !onConnector && ((nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected)));
 
         if (dropOnEmptySpace && modCASIsShift(e)) {
             if (launchClassicShiftDropMenu(_imp->_arrowSelected, mapToScene(e->pos()))) {
@@ -1820,6 +1860,10 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
 
 
         nodeHoldingEdge->refreshEdges();
+        if (_imp->_arrowRevealed) {
+            _imp->_arrowSelected->initLine();
+            nodeHoldingEdge->refreshOutputEdgeVisibility();
+        }
         scene()->update();
     } else if (state == eEventStateDraggingPortPipe) {
         releasePortPipe(e, arrowDragged);
@@ -1828,7 +1872,13 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
         // Moves short of the drag distance still dragged the drawn line; put it back first.
         arrow->initLine();
         PickUpButtonEnum button = triggerButtonIsLeft(e) ? ePickUpButtonLeft : ePickUpButtonOther;
-        if (shouldStartPickUp(button, arrowPressToRelease, arrowDragDistance)) {
+        if (_imp->_arrowRevealed) {
+            // A stub shown only for the drag cannot be carried, so a click puts it away again.
+            NodeGuiPtr holder = arrow->getSource();
+            if (holder) {
+                holder->refreshOutputEdgeVisibility();
+            }
+        } else if (shouldStartPickUp(button, arrowPressToRelease, arrowDragDistance)) {
             QPointF pressScene = mapToScene(_imp->_pressPos);
             PickUpEndEnum end = pickedUpEnd(pressScene, arrow->mapToScene(arrow->line().p1()), arrow->mapToScene(arrow->line().p2()));
             pickUpArrow(arrow, end);
@@ -1900,6 +1950,7 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
     resetSplicePlan();
     _imp->_nodesWithinBDAtPenDown.clear();
     _imp->_dragPickupPositions.clear();
+    _imp->_arrowRevealed = false;
 
     _imp->cursorSet = false;
     unsetCursor();

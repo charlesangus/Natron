@@ -393,6 +393,9 @@ public:
     QRectF sceneFootprint() const;
     double messageCaptionDrop() const;
 
+    // sceneFootprint() and the name, which can reach past it when drawn beside the body.
+    QRectF sceneFootprintWithName() const;
+
     /*this function does the painting, using QPainter, you can overload it to change the aspect of
        the node.*/
     virtual void paint(QPainter* painter, const QStyleOptionGraphicsItem* options, QWidget* parent) OVERRIDE;

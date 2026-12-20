@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -38,11 +39,14 @@
 
 #include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroControlField.h"
+#include "Engine/Geo/Pyro/PyroDiffuse.h"
 #include "Engine/Geo/Pyro/PyroDissipate.h"
 #include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
+#include "Engine/Geo/Pyro/PyroPressure.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Native/NativeGpuParity.h"
@@ -643,5 +647,230 @@ TEST_F(PyroFieldPasses, GpuMatchesCpu)
         s.color.control.remap.range = { 0.6, 0.6 };
         EXPECT_LT(cpuGpuDifference(*rt, dissipateStep(dissipateFrom(s))), 1e-5) << "dissipate";
     }
+#endif
+}
+
+namespace {
+
+// The middle of the solved voxels of makeField()'s cube, whose last voxel on each axis is not solved.
+constexpr int kCentre = (kN - 2) / 2;
+
+std::shared_ptr<const PyroMicrosolverStep>
+diffuseStep(const PyroDiffuseSettings& settings)
+{
+    return std::make_shared<PyroDiffuseStep>(settings);
+}
+
+PyroDiffuseSettings
+diffuseOne(const std::string& name,
+           double rate)
+{
+    PyroDiffuseSettings d;
+    PyroDiffuseField f;
+    f.name = name;
+    f.rate = rate;
+    d.fields.push_back(f);
+    d.tolerance = 1e-7;
+    d.maxIterations = 200;
+
+    return d;
+}
+
+// makeField()'s cube with Cd 0 but for @p value at the centre voxel.
+SparseTileField
+colourDelta(const SparseTileVec3f& value)
+{
+    SparseTileField field = pyroMakeField(kVoxel, 1.);
+    std::vector<SparseTileCoord> coords;
+    for (int x = 0; x < kTiles; ++x) {
+        for (int y = 0; y < kTiles; ++y) {
+            for (int z = 0; z < kTiles; ++z) {
+                coords.push_back({ x, y, z });
+            }
+        }
+    }
+    field.setActiveTiles(coords);
+    const int color = field.addVectorField(kPyroColorField, { 0.f, 0.f, 0.f });
+    (void)field.setVectorValue(color, kCentre, kCentre, kCentre, value);
+
+    return field;
+}
+
+struct ColourMoments {
+    std::array<double, 3> sum = { 0., 0., 0. };
+    // Per axis, of the first component about the centre voxel, in voxels squared.
+    std::array<double, 3> variance = { 0., 0., 0. };
+};
+
+ColourMoments
+colourMoments(const SparseTileField& field)
+{
+    ColourMoments m;
+    const int color = field.vectorFieldIndex(kPyroColorField);
+    for (int i = 0; i < kN; ++i) {
+        for (int j = 0; j < kN; ++j) {
+            for (int k = 0; k < kN; ++k) {
+                const SparseTileVec3f v = field.vectorValue(color, i, j, k);
+                for (int c = 0; c < 3; ++c) {
+                    m.sum[c] += v[c];
+                }
+                const double d[3] = { (double)(i - kCentre), (double)(j - kCentre), (double)(k - kCentre) };
+                for (int a = 0; a < 3; ++a) {
+                    m.variance[a] += v[0] * d[a] * d[a];
+                }
+            }
+        }
+    }
+    for (double& v : m.variance) {
+        v /= m.sum[0];
+    }
+
+    return m;
+}
+
+} // namespace
+
+TEST_F(PyroFieldPasses, TemperatureDiffusionEqualsTheRoundOneDiffusion)
+{
+    PyroTemperatureSettings t;
+    t.diffusion = 0.05;
+    t.tolerance = 1e-7;
+    t.maxIterations = 200;
+    SparseTileField expected = makeField();
+    PyroMultigrid multigrid;
+    const PyroSolveStats roundOne = pyroDiffuseTemperature(expected, kStep, t, multigrid);
+    EXPECT_TRUE(roundOne.converged);
+
+    SparseTileField field = makeField();
+    runCpu(diffuseStep(diffuseOne(kPyroTemperatureField, t.diffusion)), field, kStep);
+    EXPECT_LT(worstDifference(expected, field), 1e-6);
+    const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    EXPECT_NE(makeField().scalarValue(temperature, 5, 5, 5), field.scalarValue(temperature, 5, 5, 5));
+}
+
+TEST_F(PyroFieldPasses, AnyScalarDiffusesAsTemperatureDoes)
+{
+    SparseTileField density = makeField();
+    PyroMultigrid multigrid;
+    PyroSolveStats stats;
+    const std::string note = pyroApplyDiffuse(density, kStep, diffuseOne(kPyroDensityField, 0.05), multigrid, &stats);
+    EXPECT_TRUE(note.empty()) << note;
+    EXPECT_TRUE(stats.converged);
+    EXPECT_GT(stats.iterations, 0);
+    const int index = density.scalarFieldIndex(kPyroDensityField);
+    EXPECT_NE(makeField().scalarValue(index, 5, 5, 5), density.scalarValue(index, 5, 5, 5));
+    const int temperature = density.scalarFieldIndex(kPyroTemperatureField);
+    EXPECT_EQ(makeField().scalarValue(temperature, 5, 5, 5), density.scalarValue(temperature, 5, 5, 5));
+}
+
+TEST_F(PyroFieldPasses, ColourDiffusionOfADeltaSpreadsSymmetrically)
+{
+    const SparseTileVec3f delta = { 1.f, 0.5f, 0.25f };
+    SparseTileField field = colourDelta(delta);
+    PyroDiffuseSettings d = diffuseOne(kPyroColorField, 0.01);
+    runCpu(diffuseStep(d), field, 1.);
+    const int color = field.vectorFieldIndex(kPyroColorField);
+    const float peak = field.vectorValue(color, kCentre, kCentre, kCentre)[0];
+    EXPECT_LT(peak, 0.5f);
+    EXPECT_GT(peak, 0.f);
+    for (int r = 1; r <= 4; ++r) {
+        const float ref = field.vectorValue(color, kCentre + r, kCentre, kCentre)[0];
+        EXPECT_GT(ref, 0.f) << r;
+        const int around[6][3] = { { r, 0, 0 }, { -r, 0, 0 }, { 0, r, 0 }, { 0, -r, 0 }, { 0, 0, r }, { 0, 0, -r } };
+        for (const auto& o : around) {
+            const SparseTileVec3f v = field.vectorValue(color, kCentre + o[0], kCentre + o[1], kCentre + o[2]);
+            EXPECT_NEAR(v[0], ref, 1e-6) << r;
+            EXPECT_NEAR(v[1], ref * delta[1], 1e-6) << r;
+            EXPECT_NEAR(v[2], ref * delta[2], 1e-6) << r;
+        }
+    }
+    const ColourMoments m = colourMoments(field);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(m.sum[c], delta[c], 1e-3) << c;
+    }
+    EXPECT_NEAR(m.variance[0], m.variance[1], 1e-4);
+    EXPECT_NEAR(m.variance[0], m.variance[2], 1e-4);
+}
+
+TEST_F(PyroFieldPasses, ColourDiffusionSpreadsAsTheRoundOneBlur)
+{
+    PyroColorSettings blur;
+    blur.create = true;
+    blur.blur = true;
+    blur.blurRadius = 0.15;
+    // A second of blur spreads by the radius, here 1.5 voxels: both variances should be 2.25.
+    const double expected = (blur.blurRadius / kVoxel) * (blur.blurRadius / kVoxel);
+    SparseTileField roundOne = colourDelta({ 1.f, 1.f, 1.f });
+    pyroFilterColor(roundOne, 1., blur);
+    PyroDiffuseSettings d = diffuseOne(kPyroColorField, pyroDiffusionForBlur(blur.blurRadius));
+    d.tolerance = 1e-8;
+    SparseTileField field = colourDelta({ 1.f, 1.f, 1.f });
+    runCpu(diffuseStep(d), field, 1.);
+    const ColourMoments a = colourMoments(roundOne);
+    const ColourMoments b = colourMoments(field);
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_NEAR(a.variance[axis], expected, 0.02 * expected) << axis;
+        EXPECT_NEAR(b.variance[axis], expected, 0.02 * expected) << axis;
+    }
+    EXPECT_NEAR(b.sum[0], a.sum[0], 1e-3);
+}
+
+TEST_F(PyroFieldPasses, DiffusingAMissingFieldIsANoOpWithANote)
+{
+    PyroDiffuseSettings d = diffuseOne("fuel", 0.1);
+    const PyroDiffuseStep step(d);
+    EXPECT_TRUE(step.residentFields().empty());
+    EXPECT_FALSE(step.writesVelocity());
+    EXPECT_TRUE(step.gpuRuns(nullptr));
+    SparseTileField field = makeField();
+    EXPECT_NE(step.note(field).find("fuel"), std::string::npos) << step.note(field);
+    PyroMultigrid multigrid;
+    const std::string note = pyroApplyDiffuse(field, kStep, d, multigrid);
+    EXPECT_NE(note.find("fuel"), std::string::npos) << note;
+    EXPECT_LT(field.scalarFieldIndex("fuel"), 0);
+    EXPECT_LT(field.vectorFieldIndex("fuel"), 0);
+    EXPECT_EQ(worstDifference(field, makeField()), 0.);
+
+    SparseTileField zeroRate = makeField();
+    EXPECT_TRUE(pyroApplyDiffuse(zeroRate, kStep, diffuseOne(kPyroTemperatureField, 0.), multigrid).empty());
+    EXPECT_EQ(worstDifference(zeroRate, makeField()), 0.);
+}
+
+TEST_F(PyroFieldPasses, InvalidDiffuseSettingsAreRefused)
+{
+    PyroDiffuseSettings d = diffuseOne(kPyroTemperatureField, -0.1);
+    EXPECT_THROW(PyroDiffuseStep step(d), std::invalid_argument);
+    d.fields[0].rate = 0.1;
+    d.fields[0].name.clear();
+    EXPECT_THROW(PyroDiffuseStep step(d), std::invalid_argument);
+    d.fields[0].name = kSparseTileVelocityGridName;
+    EXPECT_THROW(PyroDiffuseStep step(d), std::invalid_argument);
+    d.fields[0].name = kPyroTemperatureField;
+    d.tolerance = 0.;
+    EXPECT_THROW(PyroDiffuseStep step(d), std::invalid_argument);
+    d.tolerance = 1e-5;
+    d.maxIterations = 0;
+    EXPECT_THROW(PyroDiffuseStep step(d), std::invalid_argument);
+    d.maxIterations = 1;
+    EXPECT_NO_THROW(PyroDiffuseStep step(d));
+}
+
+TEST_F(PyroFieldPasses, DiffuseGpuMatchesCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    PyroDiffuseSettings d = diffuseOne(kPyroTemperatureField, 0.05);
+    PyroDiffuseField density;
+    density.name = kPyroDensityField;
+    density.rate = 0.02;
+    d.fields.push_back(density);
+    PyroDiffuseField color;
+    color.name = kPyroColorField;
+    color.rate = pyroDiffusionForBlur(0.1);
+    d.fields.push_back(color);
+    EXPECT_LT(cpuGpuDifference(*rt, diffuseStep(d)), 1e-4);
 #endif
 }

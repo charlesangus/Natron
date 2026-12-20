@@ -113,12 +113,12 @@ struct RowSpec {
 };
 
 const RowSpec kRows[eRawColorCalibrationRowCount] = {
-    { kRawColorCalibrationParamRed, kRawColorCalibrationTabRed, "R", "Output R.", -2., 2., -2., 2. },
-    { kRawColorCalibrationParamGreen, kRawColorCalibrationTabGreen, "G", "Output G.", -2., 2., -2., 2. },
-    { kRawColorCalibrationParamBlue, kRawColorCalibrationTabBlue, "B", "Output B.", -2., 2., -2., 2. },
-    { kRawColorCalibrationParamSaturation, kRawColorCalibrationTabColorfulness, "Colorfulness", "Output colorfulness.", -2., 2., -1., 1. },
-    { kRawColorCalibrationParamLightness, kRawColorCalibrationTabBrightness, "Brightness", "Output brightness.", -2., 2., -1., 1. },
-    { kRawColorCalibrationParamGrey, kRawColorCalibrationTabGray, "Gray", "Output gray.", -2., 2., 0., 1. },
+    { kRawColorCalibrationParamRed, kRawColorCalibrationTabRed, "Red", "Output R.", -2., 2., -2., 2. },
+    { kRawColorCalibrationParamGreen, kRawColorCalibrationTabGreen, "Green", "Output G.", -2., 2., -2., 2. },
+    { kRawColorCalibrationParamBlue, kRawColorCalibrationTabBlue, "Blue", "Output B.", -2., 2., -2., 2. },
+    { kRawColorCalibrationParamSaturation, kRawColorCalibrationTabColorfulness, "Saturation", "Output colorfulness.", -2., 2., -1., 1. },
+    { kRawColorCalibrationParamLightness, kRawColorCalibrationTabBrightness, "Lightness", "Output brightness.", -2., 2., -1., 1. },
+    { kRawColorCalibrationParamGrey, kRawColorCalibrationTabGray, "Grey", "Output gray.", -2., 2., 0., 1. },
 };
 
 const char* const kRowHints[eRawColorCalibrationRowCount] = {
@@ -489,7 +489,7 @@ RawColorCalibrationOp::createKnobs(KnobHolder* knobHolder,
 
     KnobGroupPtr cat = addTab(knobHolder, page, kRawColorCalibrationTabCat, "CAT", "Chromatic adaptation transform.");
 
-    catOverride = addBool(knobHolder, cat, kRawColorCalibrationParamCatOverride, EffectInstance::tr("Override File Defaults"),
+    catOverride = addBool(knobHolder, cat, kRawColorCalibrationParamCatOverride, EffectInstance::tr("Override"),
                           EffectInstance::tr("Use the adaptation, illuminant and temperature below instead of the ones the source calls for: "
                                              "for a raw file, CAT16 on the camera's white balance, as a daylight, a black body or a custom illuminant; "
                                              "pipe and none when a RawColorCalibration upstream already adapts; D 5003 K otherwise."),
@@ -565,14 +565,14 @@ RawColorCalibrationOp::createKnobs(KnobHolder* knobHolder,
     chroma = chromaKnob;
 
     const double unbounded = 1e300;
-    KnobDoublePtr xKnob = addDouble(knobHolder, cat, kRawColorCalibrationParamX, EffectInstance::tr("Illuminant x"),
+    KnobDoublePtr xKnob = addDouble(knobHolder, cat, kRawColorCalibrationParamX, EffectInstance::tr("Illuminant X"),
                                     EffectInstance::tr("The CIE 1931 x chromaticity of the illuminant."),
                                     defaults.x, -unbounded, unbounded, 0., 1.);
     xKnob->setAnimationEnabled(false);
     xKnob->setSecret(true);
     x = xKnob;
 
-    KnobDoublePtr yKnob = addDouble(knobHolder, cat, kRawColorCalibrationParamY, EffectInstance::tr("Illuminant y"),
+    KnobDoublePtr yKnob = addDouble(knobHolder, cat, kRawColorCalibrationParamY, EffectInstance::tr("Illuminant Y"),
                                     EffectInstance::tr("The CIE 1931 y chromaticity of the illuminant."),
                                     defaults.y, -unbounded, unbounded, 0., 1.);
     yKnob->setAnimationEnabled(false);
@@ -583,7 +583,7 @@ RawColorCalibrationOp::createKnobs(KnobHolder* knobHolder,
                       EffectInstance::tr("Pull the most saturated colours toward white in CIE u'v', more strongly the larger the value, to bring colours the adaptation pushed outside the visible gamut back inside. 0 disables it."),
                       defaults.gamut, 0., 12., 0., 4.);
 
-    clip = addBool(knobHolder, cat, kRawColorCalibrationParamClip, EffectInstance::tr("Clip Negative RGB from Gamut"),
+    clip = addBool(knobHolder, cat, kRawColorCalibrationParamClip, EffectInstance::tr("Clip Negative RGB"),
                    EffectInstance::tr("Clip negative values to 0 at every step, in RGB, LMS and XYZ, and keep the gamut compression from producing negative chromaticities."),
                    defaults.clip);
 
@@ -596,11 +596,11 @@ RawColorCalibrationOp::createKnobs(KnobHolder* knobHolder,
         KnobGroupPtr tab = addTab(knobHolder, page, spec.tab, spec.tabLabel, spec.tabHint);
         for (int c = 0; c < 3; ++c) {
             rows[r][c] = addDouble(knobHolder, tab, rawColorCalibrationRowKnobName((RawColorCalibrationRowEnum)r, c),
-                                   EffectInstance::tr("Input %1").arg(QString::fromUtf8(kChannelNames[c])),
+                                   QString::fromUtf8(kChannelNames[c]),
                                    EffectInstance::tr(kRowHints[r]).arg(QString::fromUtf8(kChannelNames[c])),
                                    (*rowDefaults[r])[c], spec.minimum, spec.maximum, spec.displayMinimum, spec.displayMaximum);
         }
-        normalize[r] = addBool(knobHolder, tab, rawColorCalibrationNormalizeKnobName((RawColorCalibrationRowEnum)r), EffectInstance::tr("Normalize Channels"),
+        normalize[r] = addBool(knobHolder, tab, rawColorCalibrationNormalizeKnobName((RawColorCalibrationRowEnum)r), EffectInstance::tr("Normalize"),
                                (r == eRawColorCalibrationRowGrey)                                                          ? EffectInstance::tr("Divide the weights by their sum, so that the gray keeps the brightness of a neutral input.")
                                    : ((r == eRawColorCalibrationRowSaturation) || (r == eRawColorCalibrationRowLightness)) ? EffectInstance::tr("Subtract the weights' mean from each, so that the adjustment shifts the balance between channels without an overall change.")
                                                                                                                            : EffectInstance::tr("Divide the weights by their sum, so that a neutral input stays neutral."),
@@ -610,7 +610,7 @@ RawColorCalibrationOp::createKnobs(KnobHolder* knobHolder,
             versionOptions.push_back(ChoiceOption("v1", EffectInstance::tr("version 1 (2020)").toStdString(), std::string()));
             versionOptions.push_back(ChoiceOption("v2", EffectInstance::tr("version 2 (2021)").toStdString(), std::string()));
             versionOptions.push_back(ChoiceOption("v3", EffectInstance::tr("version 3 (Apr 2021)").toStdString(), std::string()));
-            KnobChoicePtr versionKnob = addChoice(knobHolder, tab, kRawColorCalibrationParamVersion, "Saturation Algorithm",
+            KnobChoicePtr versionKnob = addChoice(knobHolder, tab, kRawColorCalibrationParamVersion, "Version",
                                                   "The colorfulness algorithm. Version 3 keeps grey pixels grey and the norm of the colour unchanged; the earlier ones are kept for edits made with them.",
                                                   versionOptions, static_cast<int>(defaults.version));
             versionKnob->setSecret(true);

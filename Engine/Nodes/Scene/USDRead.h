@@ -43,9 +43,9 @@
 #define kUSDReadParamFile "filename"
 #define kUSDReadParamFrameOffset "frameOffset"
 #define kUSDReadParamReload "reload"
-#define kUSDReadParamMatchUpAxis "matchUpAxis"
-#define kUSDReadParamMatchUnits "matchUnits"
-#define kUSDReadParamUseFileMetrics "useFileMetrics"
+#define kUSDReadParamMatchUpAxis "matchProjectUpAxis"
+#define kUSDReadParamMatchUnits "matchProjectUnits"
+#define kUSDReadParamUseFileMetrics "useFileMetricsForProject"
 #define kUSDReadParamInitialDraw "initialDraw"
 #define kUSDReadParamLevels "levels"
 #define kUSDReadParamToKind "toKind"
@@ -150,7 +150,7 @@ private:
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
 
-    // Use File's Metrics For Project is enabled while the File knob names a single file.
+    // Use File Metrics For Project is enabled while the File knob names a single file.
     void refreshUseFileMetricsEnabled();
 
     // Levels and To Kind show only for the Initial Draw that reads them.

@@ -65,7 +65,7 @@ CLANG_DIAG_ON(deprecated)
 #define kDisableNodeKnobName "disableNode"
 #define kLifeTimeNodeKnobName "nodeLifeTime"
 #define kEnableLifeTimeNodeKnobName "enableNodeLifeTime"
-#define kUserLabelKnobName "userTextArea"
+#define kUserLabelKnobName "label"
 #define kEnableMaskKnobName "enableMask"
 #define kEnableInputKnobName "enableInput"
 #define kMaskChannelKnobName "maskChannel"
@@ -990,6 +990,9 @@ public:
     void setCurrentCanTransform(bool support);
     bool getCurrentCanTransform() const;
 
+    void setCurrentCanInverseWarp(bool support);
+    bool getCurrentCanInverseWarp() const;
+
     void setCurrentSupportTiles(bool support);
     bool getCurrentSupportTiles() const;
 
@@ -1113,7 +1116,7 @@ public:
         eCanConnectInput_differentFPS,
         eCanConnectInput_multiResNotSupported,
         eCanConnectInput_incompatibleDataKind,
-        // Both are network nodes, and NetworkNode::checkInputConnection() refuses the connection.
+        // The downstream node has network ports, and NetworkPorts::checkInputConnection() refuses the connection.
         eCanConnectInput_incompatiblePorts,
     };
 
@@ -1773,13 +1776,6 @@ public:
     bool tryLock(const ImagePtr& entry);
     void unlock(const ImagePtr& entry);
 
-
-    /**
-     * @brief DO NOT EVER USE THIS FUNCTION. This is provided for compatibility with plug-ins that
-     * do not respect the OpenFX specification.
-     **/
-    ImagePtr getImageBeingRendered(double time, unsigned int mipmapLevel, ViewIdx view);
-
     void beginInputEdition();
 
     /**
@@ -1920,6 +1916,15 @@ public:
 
     /*Initialises inputs*/
     void initializeInputs();
+
+    /**
+     * @brief Rearranges the connected inputs: slot i takes what slot sourceSlots[i] held, and is
+     * left empty for an index of -1 or out of range. The number of slots becomes
+     * sourceSlots.size(). A group calls it when its input connectors are inserted, removed or
+     * reordered, so each connection stays with the connector it was made to. The caller calls
+     * initializeInputs() afterwards. Main thread only.
+     **/
+    void reorderInputSlots(const std::vector<int>& sourceSlots);
 
     /**
      * @brief Forwarded to the live effect instance
@@ -2617,6 +2622,12 @@ public:
 
     void refreshIdentityState();
 
+    /**
+     * @brief Emits overlayMapChanged(). Safe from any thread: the signal is queued to receivers
+     * living on other threads.
+     **/
+    void notifyOverlayMapChanged();
+
     bool getHideInputsKnobValue() const;
     void setHideInputsKnobValue(bool hidden);
 
@@ -2939,6 +2950,12 @@ Q_SIGNALS:
     void hideInputsKnobChanged(bool hidden);
 
     void refreshIdentityStateRequested();
+
+    /**
+     * @brief The way this node maps overlay points between its inputs and its output changed
+     * without a knob or input change, for example when an asynchronous map image finished.
+     **/
+    void overlayMapChanged();
 
     void availableViewsChanged();
 

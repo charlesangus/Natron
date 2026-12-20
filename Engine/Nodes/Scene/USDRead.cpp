@@ -317,7 +317,7 @@ USDRead::initializeKnobs()
     page->addKnob(matchUnits);
     _matchUnits = matchUnits;
 
-    KnobButtonPtr useFileMetrics = createKnob<KnobButton>(tr("Use File's Metrics For Project"));
+    KnobButtonPtr useFileMetrics = createKnob<KnobButton>(tr("Use File Metrics For Project"));
     useFileMetrics->setName(kUSDReadParamUseFileMetrics);
     useFileMetrics->setHintToolTip(tr("Sets the project's Up Axis and Meters Per Unit to the file's, USD's fallbacks (Y, 0.01) for "
                                       "those it does not author, as one undoable edit. Only sets them once: later changes to the "
@@ -533,7 +533,7 @@ USDRead::useFileMetricsForProject()
     // A button runs inside its own undo step (KnobGui), which this joins; the step records each
     // knob's state before the edit, the same way a Python edit of the project is undone. The
     // refusals were checked above, so recordPythonKnobEdit() never needs the GIL here.
-    UndoStepGuard step(app, tr("Use File's Metrics For Project").toStdString());
+    UndoStepGuard step(app, tr("Use File Metrics For Project").toStdString());
     if (!recordPythonKnobEdit(upAxis) || !recordPythonKnobEdit(metersPerUnit)) {
         return;
     }

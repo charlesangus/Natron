@@ -4048,14 +4048,14 @@ OfxEffectInstance::onInteractViewportSelectionCleared()
     k->setValue(0);
 }
 
-
 void
-OfxEffectInstance::onInteractViewportSelectionUpdated(const RectD& rectangle, bool onRelease)
+OfxEffectInstance::onInteractViewportSelectionUpdated(const ViewportSelection& selection, bool onRelease)
 {
     KnobIntPtr k = _imp->selectionRectangleStateKnob.lock();
     if (!k) {
         return;
     }
+    const RectD& rectangle = selection.viewerRect();
     double propV[4] = {rectangle.x1, rectangle.y1, rectangle.x2, rectangle.y2};
     effectInstance()->getProps().setDoublePropertyN(kNatronOfxImageEffectSelectionRectangle, propV, 4);
     k->setValue(onRelease ? 2 : 1);

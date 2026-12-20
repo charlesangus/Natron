@@ -1,12 +1,12 @@
 """SplineWarp viewer tools: the panel's Role and Linked To columns and warp actions, a destination
 drag with a draft frame, open and single-point links, a feathered boundary, a correspondence, and
 the Show and Output Warped settings. Then Z smooths a linked curve, the viewer's right-click menu
-opens on every click and on a curve runs Duplicate and Link and Link, and the point tool makes a
+opens on every click and on a curve runs Duplicate And Link and Link, and the point tool makes a
 linked pair of points.
 
 A CheckerBoard feeds a SplineWarp feeding the viewer, with the SplineWarp's settings panel open.
 Curves are made through the node's Roto context; the links are made from the curve list's context
-menu (Duplicate and Link, Link, Toggle Boundary), which run the same actions as the viewer. The
+menu (Duplicate And Link, Link, Toggle Boundary), which run the same actions as the viewer. The
 destination of a closed curve is then dragged in the viewer, with a screenshot taken mid-drag (the
 draft frame) and after the pen is up. Saves screenshots of every step.
 
@@ -241,8 +241,8 @@ try:
         send_mouse(tree.viewport(), QEvent.MouseButtonRelease, pos, Qt.RightButton, Qt.NoButton)
 
     # The curve actions the viewer's right-click menu on a curve shares with the curve list.
-    CURVE_MENU_ACTIONS = ("Duplicate and Link", "Link", "Unlink", "Swap Source/Destination", "Toggle Boundary",
-                          "Toggle Cookie Cutter", "Link Transform to First", "Unlink Transform")
+    CURVE_MENU_ACTIONS = ("Duplicate And Link", "Link", "Unlink", "Swap Source And Destination", "Toggle Boundary",
+                          "Toggle Cookie Cutter", "Link Transform To First", "Unlink Transform")
 
     def menu_text(action):
         return action.text().replace("&", "").split("\t")[0].strip()
@@ -394,10 +394,10 @@ try:
         items = select_in_tree(tree, [closed])
         require(len(items) == 1, "selected the closed curve in the curve list")
         seen = {}
-        run_menu_action(tree, items[0], "Duplicate and Link", seen)
+        run_menu_action(tree, items[0], "Duplicate And Link", seen)
         ok = yield ("until", lambda: sw.getLink(closed) is not None, POLL_TIMEOUT_S)
-        check(seen.get("Duplicate and Link", False), "the context menu offers Duplicate and Link")
-        require(ok, "Duplicate and Link linked the closed curve")
+        check(seen.get("Duplicate And Link", False), "the context menu offers Duplicate And Link")
+        require(ok, "Duplicate And Link linked the closed curve")
         link = hold(sw.getLink(closed))
         dest = hold(link.getDestination())
         check(link.getSource().getScriptName() == closed.getScriptName(), "the original is the source")
@@ -494,8 +494,10 @@ try:
         params = link.getCorrespondences(1.0)
         report("NOTE correspondences after the slide: %r" % (params,))
         check(len(params) == 1 and abs(params[0][1] - 1.8) < 1e-6, "slid the correspondence's destination end")
-        yield ("sleep", RENDER_MS)
-        check(region_difference(before, grab_viewer(), inside) > 0.5, "the slid correspondence changes the warp")
+        changed = yield ("until", lambda: region_difference(before, grab_viewer(), inside) > 0.5, POLL_TIMEOUT_S)
+        report("NOTE the slid correspondence changes the inside of the curve by %.2f"
+               % region_difference(before, grab_viewer(), inside))
+        check(changed, "the slid correspondence changes the warp")
         gt.shot("m148-correspondence-slid.png")
         report("NOTE the correspondence was added and slid through Python; the viewer tool is not driven")
 
@@ -527,9 +529,9 @@ try:
         items = select_in_tree(tree, [point])
         require(len(items) == 1, "selected the single point in the curve list")
         seen = {}
-        run_menu_action(tree, items[0], "Duplicate and Link", seen)
+        run_menu_action(tree, items[0], "Duplicate And Link", seen)
         ok = yield ("until", lambda: sw.getLink(point) is not None, POLL_TIMEOUT_S)
-        check(ok, "Duplicate and Link linked the single point")
+        check(ok, "Duplicate And Link linked the single point")
         if ok:
             point_link = hold(sw.getLink(point))
             point_dest = hold(point_link.getDestination())
@@ -591,7 +593,7 @@ try:
         check(ok, "Z smoothed the linked destination and Natron came back")
         if not ok:
             report("NOTE Z did not reach the curve; running Smooth through its parameter")
-            warp.getParam("SmoothItemsAction").trigger()
+            warp.getParam("smoothSelectedItems").trigger()
             ok = yield ("until", lambda: tangents(dest) != before_smooth, POLL_TIMEOUT_S)
             check(ok, "Smooth on the linked destination came back and smoothed it")
         report("NOTE destination points before/after smoothing: %r -> %r" % (before_smooth[:1], tangents(dest)[:1]))
@@ -608,13 +610,13 @@ try:
         require(len(items) == 1, "selected a new closed curve")
         yield from check_menu_opens_repeatedly(to_viewer(100.0, 750.0), "a curve")
         seen = {}
-        run_viewer_menu_action(to_viewer(100.0, 750.0), "Duplicate and Link", seen)
+        run_viewer_menu_action(to_viewer(100.0, 750.0), "Duplicate And Link", seen)
         ok = yield ("until", lambda: sw.getLink(q1) is not None, POLL_TIMEOUT_S)
         report("NOTE the viewer menu on a curve: %r" % (seen,))
         check(all(name in seen for name in CURVE_MENU_ACTIONS), "the viewer menu lists the curve list's warp actions")
-        check(seen.get("Duplicate and Link") is True and seen.get("Link") is False,
-              "the viewer menu enables Duplicate and Link, not Link, for one curve")
-        check(ok, "Duplicate and Link from the viewer menu linked the curve")
+        check(seen.get("Duplicate And Link") is True and seen.get("Link") is False,
+              "the viewer menu enables Duplicate And Link, not Link, for one curve")
+        check(ok, "Duplicate And Link from the viewer menu linked the curve")
         if ok:
             check(sw.getLink(q1).getSource().getScriptName() == q1.getScriptName(),
                   "the clicked curve is the source")
@@ -627,8 +629,8 @@ try:
         run_viewer_menu_action(to_viewer(1600.0, 650.0), "Link", seen)
         ok = yield ("until", lambda: sw.getLink(q2) is not None, POLL_TIMEOUT_S)
         report("NOTE the viewer menu on two curves: %r" % (seen,))
-        check(seen.get("Link") is True and seen.get("Duplicate and Link") is False,
-              "the viewer menu enables Link, not Duplicate and Link, for two curves")
+        check(seen.get("Link") is True and seen.get("Duplicate And Link") is False,
+              "the viewer menu enables Link, not Duplicate And Link, for two curves")
         check(ok, "Link from the viewer menu linked the two curves")
         if ok:
             link23 = sw.getLink(q2)
@@ -645,13 +647,13 @@ try:
         require(len(items) == 1, "selected a new closed curve for the point menu")
         yield from check_menu_opens_repeatedly(to_viewer(700.0, 150.0), "a control point")
         seen = {}
-        run_viewer_menu_action(to_viewer(700.0, 150.0), "Duplicate and Link", seen)
+        run_viewer_menu_action(to_viewer(700.0, 150.0), "Duplicate And Link", seen)
         ok = yield ("until", lambda: sw.getLink(q4) is not None, POLL_TIMEOUT_S)
         report("NOTE the viewer menu on a control point: %r" % (seen,))
         check(all(name in seen for name in CURVE_MENU_ACTIONS), "the viewer menu on a control point lists the warp actions")
-        check(seen.get("Duplicate and Link") is True and seen.get("Link") is False,
-              "the point menu enables Duplicate and Link, not Link, for one curve")
-        check(ok, "Duplicate and Link from the point menu linked the point's curve")
+        check(seen.get("Duplicate And Link") is True and seen.get("Link") is False,
+              "the point menu enables Duplicate And Link, not Link, for one curve")
+        check(ok, "Duplicate And Link from the point menu linked the point's curve")
         yield ("sleep", RENDER_MS)
         gt.shot("m148-viewer-point-menu-duplicate.png")
 

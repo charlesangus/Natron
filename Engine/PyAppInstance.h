@@ -353,8 +353,9 @@ public:
                        const NodeCreationPropertyMap& props = NodeCreationPropertyMap()) const;
     /**
      * @brief Creates a loop's begin and end nodes together, the end fed by the begin and placed
-     * below it, all selected, as one undo step. kind is one of "GeoForEach", "GeoSolver", "Loop"
-     * and "ParticleSolver". A "ParticleSolver" also gets a ParticleEmit between its begin and end,
+     * below it, or to its right for a kernel graph's "ForLoop" and "WhileLoop", all selected, as
+     * one undo step. kind is one of "GeoForEach", "GeoSolver", "Loop"
+     * and "ParticleSolver", or, in a kernel graph, "ForLoop" and "WhileLoop". A "ParticleSolver" also gets a ParticleEmit between its begin and end,
      * with source on the emitter's Source, or a ParticleEmitImage and a 2D Space when source
      * outputs an image. Returns [begin, end, then the nodes the kind built between them], or an
      * empty list when kind names no loop pair or a node could not be created. group is as for
@@ -399,6 +400,16 @@ public:
      * is done, so a script calls this before getting a knob whose expression reads a scene.
      **/
     bool waitForSceneQueries(int timeoutMs = 60000);
+
+    /**
+     * @brief Runs the overlay warp bench of Engine/OverlayWarpBench.h in this app's project, which
+     * it resets, printing its OVERLAY_WARP_BENCH lines on stdout. With full, every approach is
+     * timed within a budget at 1, 100 and 500 shapes; otherwise each runs once over a single shape.
+     * The GPU approach uses the render context pool as the preferences configure it and falls back
+     * to c_emulated without one. Returns whether every accuracy and consistency check passed. Call
+     * it from the main thread.
+     **/
+    bool runOverlayWarpBench(bool full = true);
 
     void render(Effect* writeNode, int firstFrame, int lastFrame, int frameStep = 1);
     void render(const std::list<Effect*>& effects, const std::list<int>& firstFrames, const std::list<int>& lastFrames, const std::list<int>& frameSteps);

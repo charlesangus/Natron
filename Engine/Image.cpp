@@ -29,6 +29,9 @@
 #include <cassert>
 #include <cstddef>
 #include <cstring> // for std::memcpy, std::memset
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include <QDebug>
@@ -47,14 +50,10 @@ NATRON_NAMESPACE_ENTER
 
 #define BM_GET(i, j) (&_map[( i - _bounds.bottom() ) * _bounds.width() + ( j - _bounds.left() )])
 
-#define PIXEL_UNAVAILABLE 2
-
-template <int trimap>
-RectI
+static RectI
 minimalNonMarkedBbox_internal(const RectI& roi,
                               const RectI& _bounds,
-                              const std::vector<char>& _map,
-                              bool* isBeingRenderedElsewhere)
+                              const std::vector<char>& _map)
 {
     RectI bbox;
 
@@ -64,82 +63,36 @@ minimalNonMarkedBbox_internal(const RectI& roi,
     //find bottom
     for (int i = bbox.bottom(); i < bbox.top(); ++i) {
         const char* buf = BM_GET( i, bbox.left() );
-
-        if (trimap) {
-            const char* lineEnd = buf + bbox.width();
-            bool metUnavailablePixel = false;
-            while (buf < lineEnd) {
-                if (!*buf) {
-                    buf = 0;
-                    break;
-                } else if (*buf == PIXEL_UNAVAILABLE) {
-                    metUnavailablePixel = true;
-                }
-                ++buf;
-            }
-            if (!buf) {
+        const char* lineEnd = buf + bbox.width();
+        while (buf < lineEnd) {
+            if (!*buf) {
+                buf = 0;
                 break;
-            } else if (metUnavailablePixel) {
-                *isBeingRenderedElsewhere = true; //< only flag if the whole row is not 0
-                ++bbox.y1;
-            } else {
-                ++bbox.y1;
             }
+            ++buf;
+        }
+        if (!buf) {
+            break;
         } else {
-            const char* lineEnd = buf + bbox.width();
-            while (buf < lineEnd) {
-                if ( !*buf || (*buf == PIXEL_UNAVAILABLE) ) {
-                    buf = 0;
-                    break;
-                }
-                ++buf;
-            }
-            if (!buf) {
-                break;
-            } else {
-                ++bbox.y1;
-            }
+            ++bbox.y1;
         }
     }
 
     //find top (will do zero iteration if the bbox is already empty)
     for (int i = bbox.top() - 1; i >= bbox.bottom(); --i) {
         const char* buf = BM_GET( i, bbox.left() );
-
-        if (trimap) {
-            const char* lineEnd = buf + bbox.width();
-            bool metUnavailablePixel = false;
-            while (buf < lineEnd) {
-                if (!*buf) {
-                    buf = 0;
-                    break;
-                } else if (*buf == PIXEL_UNAVAILABLE) {
-                    metUnavailablePixel = true;
-                }
-                ++buf;
-            }
-            if (!buf) {
+        const char* lineEnd = buf + bbox.width();
+        while (buf < lineEnd) {
+            if (!*buf) {
+                buf = 0;
                 break;
-            } else if (metUnavailablePixel) {
-                *isBeingRenderedElsewhere = true; //< only flag if the whole row is not 0
-                --bbox.y2;
-            } else {
-                --bbox.y2;
             }
+            ++buf;
+        }
+        if (!buf) {
+            break;
         } else {
-            const char* lineEnd = buf + bbox.width();
-            while (buf < lineEnd) {
-                if ( !*buf || (*buf == PIXEL_UNAVAILABLE) ) {
-                    buf = 0;
-                    break;
-                }
-                ++buf;
-            }
-            if (!buf) {
-                break;
-            } else {
-                --bbox.y2;
-            }
+            --bbox.y2;
         }
     }
 
@@ -151,26 +104,15 @@ minimalNonMarkedBbox_internal(const RectI& roi,
     //find left
     for (int j = bbox.left(); j < bbox.right(); ++j) {
         const char* pix = BM_GET(bbox.bottom(), j);
-        bool metUnavailablePixel = false;
 
         for ( int i = bbox.bottom(); i < bbox.top(); ++i, pix += _bounds.width() ) {
             if (!*pix) {
                 pix = 0;
                 break;
-            } else if (*pix == PIXEL_UNAVAILABLE) {
-                if (trimap) {
-                    metUnavailablePixel = true;
-                } else {
-                    pix = 0;
-                    break;
-                }
             }
         }
         if (pix) {
             ++bbox.x1;
-            if (trimap && metUnavailablePixel) {
-                *isBeingRenderedElsewhere = true; //< only flag is the whole column is not 0
-            }
         } else {
             break;
         }
@@ -179,26 +121,15 @@ minimalNonMarkedBbox_internal(const RectI& roi,
     //find right
     for (int j = bbox.right() - 1; j >= bbox.left(); --j) {
         const char* pix = BM_GET(bbox.bottom(), j);
-        bool metUnavailablePixel = false;
 
         for ( int i = bbox.bottom(); i < bbox.top(); ++i, pix += _bounds.width() ) {
             if (!*pix) {
                 pix = 0;
                 break;
-            } else if (*pix == PIXEL_UNAVAILABLE) {
-                if (trimap) {
-                    metUnavailablePixel = true;
-                } else {
-                    pix = 0;
-                    break;
-                }
             }
         }
         if (pix) {
             --bbox.x2;
-            if (trimap && metUnavailablePixel) {
-                *isBeingRenderedElsewhere = true; //< only flag is the whole column is not 0
-            }
         } else {
             break;
         }
@@ -207,14 +138,11 @@ minimalNonMarkedBbox_internal(const RectI& roi,
     return bbox;
 } // minimalNonMarkedBbox_internal
 
-
-template <int trimap>
-void
-minimalNonMarkedRects_internal(const RectI & roi,
+static void
+minimalNonMarkedRects_internal(const RectI& roi,
                                const RectI& _bounds,
                                const std::vector<char>& _map,
-                               std::list<RectI>& ret,
-                               bool* isBeingRenderedElsewhere)
+                               std::list<RectI>& ret)
 {
     assert(ret.empty());
     ///Any out of bounds portion is pushed to the rectangles to render
@@ -248,8 +176,7 @@ minimalNonMarkedRects_internal(const RectI & roi,
         return;
     }
 
-    RectI bboxM = minimalNonMarkedBbox_internal<trimap>(intersection, _bounds, _map, isBeingRenderedElsewhere);
-    assert( (trimap && isBeingRenderedElsewhere) || (!trimap && !isBeingRenderedElsewhere) );
+    RectI bboxM = minimalNonMarkedBbox_internal(intersection, _bounds, _map);
 
     //#define NATRON_BITMAP_DISABLE_OPTIMIZATION
 #ifdef NATRON_BITMAP_DISABLE_OPTIMIZATION
@@ -289,36 +216,11 @@ minimalNonMarkedRects_internal(const RectI & roi,
     bboxA.set_top( bboxX.bottom() );
     for (int i = bboxX.bottom(); i < bboxX.top(); ++i) {
         const char* buf = BM_GET( i, bboxX.left() );
-        if (trimap) {
-            const char* lineEnd = buf + bboxX.width();
-            bool metUnavailablePixel = false;
-            while (buf < lineEnd) {
-                if (*buf == 1) {
-                    buf = 0;
-                    break;
-                } else if ( (*buf == PIXEL_UNAVAILABLE) && trimap ) {
-                    buf = 0;
-                    metUnavailablePixel = true;
-                    break;
-                }
-                ++buf;
-            }
-            if (buf) {
-                ++bboxX.y1;
-                bboxA.y2 = bboxX.y1;
-            } else {
-                if (metUnavailablePixel) {
-                    *isBeingRenderedElsewhere = true;
-                }
-                break;
-            }
+        if (!memchr(buf, 1, bboxX.width())) {
+            ++bboxX.y1;
+            bboxA.y2 = bboxX.y1;
         } else {
-            if ( !memchr( buf, 1, bboxX.width() ) ) {
-                ++bboxX.y1;
-                bboxA.y2 = bboxX.y1;
-            } else {
-                break;
-            }
+            break;
         }
     }
     if ( !bboxA.isNull() ) { // empty boxes should not be pushed
@@ -332,36 +234,11 @@ minimalNonMarkedRects_internal(const RectI & roi,
     for (int i = bboxX.top() - 1; i >= bboxX.bottom(); --i) {
         const char* buf = BM_GET( i, bboxX.left() );
 
-        if (trimap) {
-            const char* lineEnd = buf + bboxX.width();
-            bool metUnavailablePixel = false;
-            while (buf < lineEnd) {
-                if (*buf == 1) {
-                    buf = 0;
-                    break;
-                } else if ( (*buf == PIXEL_UNAVAILABLE) && trimap ) {
-                    buf = 0;
-                    metUnavailablePixel = true;
-                    break;
-                }
-                ++buf;
-            }
-            if (buf) {
-                --bboxX.y2;
-                bboxB.y1 = bboxX.y2;
-            } else {
-                if (metUnavailablePixel) {
-                    *isBeingRenderedElsewhere = true;
-                }
-                break;
-            }
+        if (!memchr(buf, 1, bboxX.width())) {
+            --bboxX.y2;
+            bboxB.y1 = bboxX.y2;
         } else {
-            if ( !memchr( buf, 1, bboxX.width() ) ) {
-                --bboxX.y2;
-                bboxB.y1 = bboxX.y2;
-            } else {
-                break;
-            }
+            break;
         }
     }
     if ( !bboxB.isNull() ) { // empty boxes should not be pushed
@@ -374,15 +251,10 @@ minimalNonMarkedRects_internal(const RectI & roi,
     if ( bboxX.bottom() < bboxX.top() ) {
         for (int j = bboxX.left(); j < bboxX.right(); ++j) {
             const char* pix = BM_GET(bboxX.bottom(), j);
-            bool metUnavailablePixel = false;
 
             for ( int i = bboxX.bottom(); i < bboxX.top(); ++i, pix += _bounds.width() ) {
                 if (*pix == 1) {
                     pix = 0;
-                    break;
-                } else if ( trimap && (*pix == PIXEL_UNAVAILABLE) ) {
-                    pix = 0;
-                    metUnavailablePixel = true;
                     break;
                 }
             }
@@ -390,9 +262,6 @@ minimalNonMarkedRects_internal(const RectI & roi,
                 ++bboxX.x1;
                 bboxC.x2 = bboxX.x1;
             } else {
-                if (metUnavailablePixel) {
-                    *isBeingRenderedElsewhere = true;
-                }
                 break;
             }
         }
@@ -407,15 +276,10 @@ minimalNonMarkedRects_internal(const RectI & roi,
     if ( bboxX.bottom() < bboxX.top() ) {
         for (int j = bboxX.right() - 1; j >= bboxX.left(); --j) {
             const char* pix = BM_GET(bboxX.bottom(), j);
-            bool metUnavailablePixel = false;
 
             for ( int i = bboxX.bottom(); i < bboxX.top(); ++i, pix += _bounds.width() ) {
                 if (*pix == 1) {
                     pix = 0;
-                    break;
-                } else if ( trimap && (*pix == PIXEL_UNAVAILABLE) ) {
-                    pix = 0;
-                    metUnavailablePixel = true;
                     break;
                 }
             }
@@ -423,9 +287,6 @@ minimalNonMarkedRects_internal(const RectI & roi,
                 --bboxX.x2;
                 bboxD.x1 = bboxX.x2;
             } else {
-                if (metUnavailablePixel) {
-                    *isBeingRenderedElsewhere = true;
-                }
                 break;
             }
         }
@@ -455,7 +316,7 @@ minimalNonMarkedRects_internal(const RectI & roi,
     assert( bboxD.bottom() == bboxX.bottom() );
 
     // get the bounding box of what's left (the X rectangle in the drawing above)
-    bboxX = minimalNonMarkedBbox_internal<trimap>(bboxX, _bounds, _map, isBeingRenderedElsewhere);
+    bboxX = minimalNonMarkedBbox_internal(bboxX, _bounds, _map);
 
     if ( !bboxX.isNull() ) { // empty boxes should not be pushed
         ret.push_back(bboxX);
@@ -475,7 +336,7 @@ Bitmap::minimalNonMarkedBbox(const RectI & roi) const
         }
     }
 
-    return minimalNonMarkedBbox_internal<0>(realRoi, _bounds, _map, NULL);
+    return minimalNonMarkedBbox_internal(realRoi, _bounds, _map);
 }
 
 void
@@ -489,43 +350,8 @@ Bitmap::minimalNonMarkedRects(const RectI & roi,
             return;
         }
     }
-    minimalNonMarkedRects_internal<0>(realRoi, _bounds, _map, ret, NULL);
+    minimalNonMarkedRects_internal(realRoi, _bounds, _map, ret);
 }
-
-#if NATRON_ENABLE_TRIMAP
-RectI
-Bitmap::minimalNonMarkedBbox_trimap(const RectI & roi,
-                                    bool* isBeingRenderedElsewhere) const
-{
-    RectI realRoi = roi;
-    if (_dirtyZoneSet) {
-        realRoi.clip(_dirtyZone);
-        if (realRoi.isNull()) {
-            *isBeingRenderedElsewhere = false;
-            return RectI();
-        }
-    }
-
-    return minimalNonMarkedBbox_internal<1>(realRoi, _bounds, _map, isBeingRenderedElsewhere);
-}
-
-void
-Bitmap::minimalNonMarkedRects_trimap(const RectI & roi,
-                                     std::list<RectI>& ret,
-                                     bool* isBeingRenderedElsewhere) const
-{
-    RectI realRoi = roi;
-    if (_dirtyZoneSet) {
-        realRoi.clip(_dirtyZone);
-        if (realRoi.isNull()) {
-            *isBeingRenderedElsewhere = false;
-            return;
-        }
-    }
-    minimalNonMarkedRects_internal<1>(realRoi, _bounds, _map, ret, isBeingRenderedElsewhere);
-}
-
-#endif
 
 void
 Bitmap::markFor(const RectI & roi, char value)
@@ -580,21 +406,6 @@ Bitmap::isNonMarked(const RectI & roi) const
     return true;
 }
 
-#if NATRON_ENABLE_TRIMAP
-void
-Bitmap::markForRendering(const RectI & roi)
-{
-    return markFor(roi, PIXEL_UNAVAILABLE);
-}
-
-void
-Bitmap::clearMarksForRendering()
-{
-    std::replace(_map.begin(), _map.end(), (char)PIXEL_UNAVAILABLE, (char)0);
-}
-
-#endif
-
 void
 Bitmap::swap(Bitmap& other)
 {
@@ -639,11 +450,8 @@ Image::printUnrenderedPixels(const RectI& roi) const
     int boundsW = _header->bitmap.getBounds().width();
     RectD bboxUnrendered;
     bboxUnrendered.setupInfinity();
-    RectD bboxUnavailable;
-    bboxUnavailable.setupInfinity();
 
     bool hasUnrendered = false;
-    bool hasUnavailable = false;
 
     for ( int y = roi.y1; y < roi.y2; ++y,
           bm += (boundsW - roiw) ) {
@@ -662,30 +470,12 @@ Image::printUnrenderedPixels(const RectI& roi) const
                     bboxUnrendered.y2 = y;
                 }
                 hasUnrendered = true;
-            } else if (*bm == PIXEL_UNAVAILABLE) {
-                if (x < bboxUnavailable.x1) {
-                    bboxUnavailable.x1 = x;
-                }
-                if (x > bboxUnavailable.x2) {
-                    bboxUnavailable.x2 = x;
-                }
-                if (y < bboxUnavailable.y1) {
-                    bboxUnavailable.y1 = y;
-                }
-                if (y > bboxUnavailable.y2) {
-                    bboxUnavailable.y2 = y;
-                }
-                hasUnavailable = true;
             }
         } // for x
     } // for y
     if (hasUnrendered) {
         qDebug() << "Unrenderer pixels in the following region:";
         bboxUnrendered.debug();
-    }
-    if (hasUnavailable) {
-        qDebug() << "Unavailable pixels in the following region:";
-        bboxUnavailable.debug();
     }
 } // Image::printUnrenderedPixels
 
@@ -1364,14 +1154,77 @@ Image::copyAndResizeIfNeeded(const RectI& newBounds,
 
     resizeInternal(this, _bounds, merge, fillWithBlackAndTransparent, setBitmapTo1, getCacheAPI() != NULL, output);
     copyEntryState(*_header, (*output)->_header.get());
-#if NATRON_ENABLE_TRIMAP
-    // Renders under way write into this image, not into the copy, so what they reserved must be rendered again there.
-    if ((*output)->usesBitMap()) {
-        (*output)->_header->bitmap.clearMarksForRendering();
-    }
-#endif
 
     return true;
+}
+
+namespace {
+
+struct PublishMutexes {
+    struct Slot {
+        std::shared_ptr<std::mutex> mutex;
+        int holders = 0;
+    };
+
+    std::mutex lock;
+    std::map<U64, Slot> slots;
+};
+
+PublishMutexes&
+publishMutexes()
+{
+    static PublishMutexes mutexes;
+
+    return mutexes;
+}
+
+} // anon namespace
+
+Image::PublishLocker::PublishLocker(const Image& image)
+    : _hash(image.getHashKey())
+{
+    PublishMutexes& mutexes = publishMutexes();
+    {
+        std::lock_guard<std::mutex> l(mutexes.lock);
+        PublishMutexes::Slot& slot = mutexes.slots[_hash];
+        if (!slot.mutex) {
+            slot.mutex = std::make_shared<std::mutex>();
+        }
+        ++slot.holders;
+        _mutex = slot.mutex;
+    }
+    _mutex->lock();
+}
+
+Image::PublishLocker::~PublishLocker()
+{
+    _mutex->unlock();
+    PublishMutexes& mutexes = publishMutexes();
+    std::lock_guard<std::mutex> l(mutexes.lock);
+    const std::map<U64, PublishMutexes::Slot>::iterator found = mutexes.slots.find(_hash);
+    if ((found != mutexes.slots.end()) && (--found->second.holders == 0)) {
+        mutexes.slots.erase(found);
+    }
+}
+
+ImagePtr
+Image::currentCachedImage(const ImagePtr& image,
+                          const CachePurgeStamp& stamp)
+{
+    assert(image);
+    const Cache<Image>* cache = dynamic_cast<const Cache<Image>*>(image->getCacheAPI());
+
+    return cache ? cache->currentEntryFor(image, stamp) : ImagePtr();
+}
+
+bool
+Image::cachePurgedSince(const ImagePtr& image,
+                        const CachePurgeStamp& stamp)
+{
+    assert(image);
+    const Cache<Image>* cache = dynamic_cast<const Cache<Image>*>(image->getCacheAPI());
+
+    return !cache || cache->purgedSince(image, stamp);
 }
 
 bool
@@ -1379,6 +1232,24 @@ Image::ensureBoundsByCopy(ImagePtr* image,
                           const RectI& newBounds,
                           bool fillWithBlackAndTransparent,
                           bool setBitmapTo1)
+{
+    assert(image && *image);
+    if ((*image)->getBounds().contains(newBounds)) {
+        return false;
+    }
+    if (!(*image)->getCacheAPI()) {
+        return ensureBoundsByCopyLocked(image, newBounds, fillWithBlackAndTransparent, setBitmapTo1);
+    }
+    PublishLocker publishing(**image);
+
+    return ensureBoundsByCopyLocked(image, newBounds, fillWithBlackAndTransparent, setBitmapTo1);
+}
+
+bool
+Image::ensureBoundsByCopyLocked(ImagePtr* image,
+                                const RectI& newBounds,
+                                bool fillWithBlackAndTransparent,
+                                bool setBitmapTo1)
 {
     assert(image && *image);
     ImagePtr grown;
@@ -2095,25 +1966,7 @@ Image::halveRoIForDepth(const RectI & roi,
                 char a = (pickThisCol && pickThisRow) ? *(srcBmPixStart) : 0;
                 char b = (pickNextCol && pickThisRow) ? *(srcBmPixStart + 1) : 0;
                 char c = (pickThisCol && pickNextRow) ? *(srcBmPixStart + srcBmRowSize) : 0;
-                char d = (pickNextCol && pickNextRow) ? *(srcBmPixStart + srcBmRowSize  + 1)  : 0;
-#if NATRON_ENABLE_TRIMAP
-                /*
-                   The only correct solution is to convert pixels being rendered to 0 otherwise the caller
-                   would have to wait for the original fullscale image render to be finished and then re-downscale again.
-                 */
-                if (a == PIXEL_UNAVAILABLE) {
-                    a = 0;
-                }
-                if (b == PIXEL_UNAVAILABLE) {
-                    b = 0;
-                }
-                if (c == PIXEL_UNAVAILABLE) {
-                    c = 0;
-                }
-                if (d == PIXEL_UNAVAILABLE) {
-                    d = 0;
-                }
-#endif
+                char d = (pickNextCol && pickNextRow) ? *(srcBmPixStart + srcBmRowSize + 1) : 0;
                 assert( sumW == 2 || ( sumW == 1 && ( (a == 0 && c == 0) || (b == 0 && d == 0) ) ) );
                 assert( sumH == 2 || ( sumH == 1 && ( (a == 0 && b == 0) || (c == 0 && d == 0) ) ) );
                 assert(a + b + c + d <= sum); // bitmaps are 0 or 1
@@ -2392,7 +2245,7 @@ Bitmap::copyRowPortion(int x1,
 
     assert(srcBitmap && dstBitmap);
     while (dstBitmap < end) {
-        *dstBitmap = /**srcBitmap == PIXEL_UNAVAILABLE ? 0 : */ *srcBitmap;
+        *dstBitmap = *srcBitmap;
         ++dstBitmap;
         ++srcBitmap;
     }
@@ -2424,7 +2277,7 @@ Bitmap::copyBitmapPortion(const RectI& roi,
         const char* srcEnd = srcBitmap + roi.width();
         char* dstCur = dstBitmap;
         while (srcCur < srcEnd) {
-            *dstCur = /**srcCur == PIXEL_UNAVAILABLE ? 0 : */ *srcCur;
+            *dstCur = *srcCur;
             ++srcCur;
             ++dstCur;
         }

@@ -147,7 +147,7 @@ std::string
 whiteExpression(int index,
                 const NodePtr& previous)
 {
-    const std::string ref = previous->getScriptName() + "." + kGradeParamWhite + ".getValue(0)";
+    const std::string ref = previous->getScriptName() + "." + kGradeParamGain + ".getValue(0)";
 
     switch (index % eExpressionKindCount) {
     case eExpressionKindConstant:
@@ -289,7 +289,7 @@ protected:
             ASSERT_TRUE(grade != nullptr);
             ASSERT_TRUE(grade->connectInput(_chain.back(), 0));
             if (withExpressions) {
-                KnobIPtr white = grade->getKnobByName(kGradeParamWhite);
+                KnobIPtr white = grade->getKnobByName(kGradeParamGain);
                 ASSERT_TRUE(white != nullptr) << grade->getScriptName();
                 const std::string expression = whiteExpression(i, _chain.back());
                 try {
@@ -529,7 +529,7 @@ TEST_F(DeepChainWriterRender, AWriterRendersTheExpressionChain)
 
     double knobGain = 1.;
     for (std::size_t i = 1; i < _chain.size(); ++i) {
-        KnobColorPtr white = std::dynamic_pointer_cast<KnobColor>(_chain[i]->getKnobByName(kGradeParamWhite));
+        KnobColorPtr white = std::dynamic_pointer_cast<KnobColor>(_chain[i]->getKnobByName(kGradeParamGain));
         ASSERT_TRUE(white != nullptr) << _chain[i]->getScriptName();
         knobGain *= white->getValueAtTime(kFrame, 0);
     }

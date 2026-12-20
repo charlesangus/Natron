@@ -161,9 +161,9 @@ try:
         require(ok, "open the Write's settings panel")
         panel = panel_of(write)
         state["write_panel"] = panel
-        found = yield ("until", lambda: knob_widget(panel, "startRender", "QPushButton") is not None, POLL_TIMEOUT_S)
+        found = yield ("until", lambda: knob_widget(panel, "render", "QPushButton") is not None, POLL_TIMEOUT_S)
         require(found, "found the Write panel's Render button")
-        buttons = [knob_widget(panel, "startRender", "QPushButton")]
+        buttons = [knob_widget(panel, "render", "QPushButton")]
         seen = {}
         driver = drive_render_dialog(seen)
         buttons[0].click()

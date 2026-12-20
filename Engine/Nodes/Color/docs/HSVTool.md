@@ -21,9 +21,9 @@ the same names and defaults, except where listed below
   positive, and neither saturation nor brightness is clamped, so HDR and negative values are
   selected and adjusted. A colour whose largest channel is not positive keeps its chroma when
   adjusted.
-- **No Upper Limit** (`brightnessRangeOpen`, new, on by default): the brightness range is open
+- **No Upper Limit** (`noUpperLimit`, new, on by default): the brightness range is open
   above, so values over 1 are selected. The upper end still sets the centre for the gain.
-  Setting Src Color or Set Src from Rectangle turns it off, as both measure a closed range.
+  Setting Src Color or Set Src From Rectangle turns it off, as both measure a closed range.
 - **Clamp Black is off by default.** OpenFX defaulted it on.
 - **Alpha follows the Channels knob.** Output Alpha writes the coefficients only when the
   Channels knob processes A (it does not by default), so the default is an identity. Alpha is

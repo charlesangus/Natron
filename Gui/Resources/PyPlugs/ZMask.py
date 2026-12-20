@@ -293,7 +293,7 @@ def createInstance(app,group):
         param.set("difference")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<Natron>(difference)</Natron>")
         del param

@@ -24,7 +24,7 @@ MoonRay's denoiser does not work in our build. The knob tooltips say so (`Engine
 
 ## Phase 513.1: Trace
 
-- [ ] M513.P1.T1 — Trace denoiser selection and guide inputs in the fork
+- [x] M513.P1.T1 — Trace denoiser selection and guide inputs in the fork
   - files: read-only: a clone of the fork at the pinned commit under `build/` (moonray `mcrt_denoise`, the render driver's denoiser selection, scene variables, RenderOutput's denoiser-input attribute, hdMoonray's render settings and AOV handling), `tools/ci/local/build-moonray.sh`
   - approach: consultant (opus) names the code that picks OptiX over OIDN, where `enableOIDN` is read, whether OIDN is compiled in, and how a RenderOutput is marked as the albedo or normal guide and where hdMoonray creates outputs. It records the patch points per repository as a decision.
   - verify: a decision naming file:line for each patch point and the repositories touched
@@ -62,3 +62,7 @@ MoonRay's denoiser does not work in our build. The knob tooltips say so (`Engine
   - size: M
 
 **Verification gate:** the image is rebuilt on the new pin; `ctest -R "USDRenderMoonRay|MoonRayAovs"` green; full debug PR CI green on the new image.
+
+## Decisions
+
+- 2026-12-20 — P1.T1 trace: only the **hdMoonray** fork changes; mcrt_denoise (OIDN built unconditionally, `find_package(OpenImageDenoise REQUIRED)`), mcrt_dataio, scene_rdl2 and moonray are untouched. Denoising runs client side (mcrt_dataio `ClientReceiverDenoiser::setupDenoiser`), driven by hdMoonray's Hydra settings, not an rdl2 variable. OptiX wins because `ArrasSettings::applySettings` (ArrasSettings.cc:304-317) never calls `setDenoiseEngine` (default OPTIX, ArrasSettings.h:57), `ArrasRenderer::mCurrentDenoiseEngine` is uninitialised (ArrasRenderer.h:111), and `connect()` recreates the receiver (default OPTIX) re-sending only the mode (ArrasRenderer.cc:137-145). Patch points: (a) applySettings sets engine OIDN, default OIDN; (b) initialise and re-send the engine on reconnect; (c) `RenderDelegate::getRendererApplySettings` (RenderDelegate.cc:397-406) syncs hidden `/_denoise/albedo` (material aov albedo) and `/_denoise/normal` (state variable N) RenderOutputs flagged `denoiser_input`, active when denoise and the guide flag are on — never RenderBuffers, so never AOVs. Super-repo bumps only the hdMoonray gitlink; Natron pins: Dockerfile `NATRON_MOONRAY_COMMIT`, README note, `tools/ci/deps/pins-image.json`. A missing OIDN core lib fails hd_moonray load (hard link dep, bundled by stage-bundle); a missing device module logs a receiver error and returns the undenoised image. The first image of a frame is never denoised — the test reads the finished frame.

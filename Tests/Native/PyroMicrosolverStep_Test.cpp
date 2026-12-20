@@ -47,8 +47,11 @@
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#include "Engine/Gpu/GpuKernel.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
+
+#include "pyro_microsolver_test_add_spirv.h"
 #endif
 
 NATRON_NAMESPACE_USING
@@ -86,6 +89,27 @@ struct PyroMicrosolverTestParams {
 };
 static_assert(sizeof(PyroMicrosolverTestParams) == 20, "must match pyro_microsolver_test.slang");
 
+// Registered on each runtime createRampRuntime() makes.
+gpu::GpuKernelId gRampKernel = gpu::GpuKernelId::Count;
+
+bool
+createRampRuntime(std::unique_ptr<GpuParityRuntime>& rt)
+{
+    if (!createRuntime(rt)) {
+        return false;
+    }
+    gpu::GpuKernelDesc d;
+    d.spirv = pyro_microsolver_test_add_spirv;
+    d.spirvWords = pyro_microsolver_test_add_spirv_words;
+    d.entry = pyro_microsolver_test_add_entry;
+    d.storageBufferCount = pyro_microsolver_test_add_storage_buffers;
+    d.pushConstantBytes = pyro_microsolver_test_add_push_bytes;
+    d.groupSize = { pyro_microsolver_test_add_group_size[0], pyro_microsolver_test_add_group_size[1], pyro_microsolver_test_add_group_size[2] };
+    gRampKernel = rt->runtime().registerKernel(d);
+
+    return true;
+}
+
 constexpr std::uint32_t kThreads = 256;
 constexpr std::uint64_t kMaxGroupsX = 65535;
 
@@ -110,7 +134,7 @@ recordRamp(gpu::GpuRecordContext& ctx,
     p.groupsX = static_cast<std::uint32_t>(x);
     const std::uint64_t y = (groups + x - 1) / x;
 
-    return ctx.dispatch(gpu::GpuKernelId::pyro_microsolver_test_add, { &data }, p,
+    return ctx.dispatch(gRampKernel, { &data }, p,
                         { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u });
 }
 #endif // NATRON_HAVE_GPU
@@ -716,7 +740,7 @@ TEST(PyroMicrosolverStep, GpuMatchesCpuPerStep)
 {
 #ifdef NATRON_HAVE_GPU
     std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
+    if (!createRampRuntime(rt)) {
         return;
     }
     PyroResidentField fuel;
@@ -734,7 +758,7 @@ TEST(PyroMicrosolverStep, TheStepperRunsTheSlotOnTheGpu)
 {
 #ifdef NATRON_HAVE_GPU
     std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
+    if (!createRampRuntime(rt)) {
         return;
     }
     // Nothing moves, so the advection and the projection leave the density alone on both paths
@@ -768,6 +792,43 @@ TEST(PyroMicrosolverStep, TheStepperRunsTheSlotOnTheGpu)
 #endif
 }
 
+TEST(PyroMicrosolverStep, TheGpuProjectionRemovesTheVelocityStepsDivergence)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRampRuntime(rt)) {
+        return;
+    }
+    // A slot recorded after the projection, or without a barrier before it, leaves the step's
+    // divergence in the field.
+    PyroStepSettings settings = boxSettings();
+    settings.project.pressure.tolerance = 1e-6;
+    settings.project.pressure.maxIterations = 200;
+    PyroStepHooks hooks;
+    hooks.microsolvers = { std::make_shared<AddVelocityStep>(0, 0.1f, 0.05f) };
+
+    PyroStepper cpu(emptyBox());
+    PyroStepper gpu(emptyBox());
+    gpu.setGpu(&rt->runtime());
+    std::string error;
+    PyroStepStats stats;
+    ASSERT_EQ(PyroStepResult::eOk, cpu.step(1, settings, hooks, NULL, &error)) << error;
+    ASSERT_EQ(PyroStepResult::eOk, gpu.step(1, settings, hooks, &stats, &error)) << error;
+    EXPECT_TRUE(stats.cpuReason.empty()) << stats.cpuReason;
+    ASSERT_TRUE(gpu.syncHost(&error)) << error;
+    EXPECT_TRUE(gpu.usesGpu());
+
+    const SparseTileField& out = gpu.field();
+    double moved = 0.;
+    for (int i = -4; i < 4; ++i) {
+        moved = std::max(moved, std::abs((double)out.velocityValue(0, i, 0, 0)));
+    }
+    EXPECT_GT(moved, 0.01);
+    EXPECT_LT(maxDivergence(out, -7, 7), 1e-3);
+    EXPECT_LT(worstDifference(cpu.field(), out), 1e-3);
+#endif
+}
+
 TEST(PyroMicrosolverStep, AStepWithoutAGpuFormSolvesTheFrameOnTheCpu)
 {
     const std::vector<PyroMicrosolverStepConstPtr> steps = { std::make_shared<AddConstantStep>(kPyroDensityField, 1.f), std::make_shared<CpuOnlyStep>() };
@@ -778,7 +839,7 @@ TEST(PyroMicrosolverStep, AStepWithoutAGpuFormSolvesTheFrameOnTheCpu)
 
 #ifdef NATRON_HAVE_GPU
     std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
+    if (!createRampRuntime(rt)) {
         return;
     }
     PyroStepHooks hooks;

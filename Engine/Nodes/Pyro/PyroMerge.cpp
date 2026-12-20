@@ -50,14 +50,7 @@ PyroMerge::refusesInputNode(int /*inputNb*/,
                             const Node& upstream,
                             std::string* reason) const
 {
-    if (pyroIsMicrosolverChainNode(upstream)) {
-        return false;
-    }
-    if (reason) {
-        *reason = tr("it takes pyro microsolvers only").toStdString();
-    }
-
-    return true;
+    return pyroRefusesMicrosolverChainInput(upstream, reason);
 }
 
 NATRON_NAMESPACE_EXIT

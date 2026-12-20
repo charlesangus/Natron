@@ -25,10 +25,14 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -58,6 +62,7 @@
 #include "Engine/RenderContext.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Native/NativeGpuParity.h"
 #endif
@@ -75,6 +80,11 @@ constexpr int kSideInput = 1;
 constexpr double kVoxelSize = 0.5;
 // Outside the simulation's tiles, so its value must be dropped.
 constexpr int kOutsideVoxel = 20;
+
+// While positive, the test volumes' renders count themselves in gRendersEntered and then take this
+// long, so another caller can arrive while one converts.
+std::atomic<int> gSlowRenderMs { 0 };
+std::atomic<int> gRendersEntered { 0 };
 
 RenderContextName
 sideTestVariable()
@@ -192,6 +202,11 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
+        const int slowMs = gSlowRenderMs.load();
+        if (slowMs > 0) {
+            ++gRendersEntered;
+            std::this_thread::sleep_for(std::chrono::milliseconds(slowMs));
+        }
         const float value = (float)((ANIMATED ? args.time : 1.) + sideTestValue(getCurrentRenderContext()));
 
         return renderGeometryGenerator([value](GeoDetailBuilder& detail, std::string* /*error*/) { return buildVolumes(detail, value); }, outputDetail, errorMessage);
@@ -355,6 +370,7 @@ protected:
 
     virtual void TearDown() OVERRIDE
     {
+        resetSlowRenders();
         solverCache().clear();
         BaseTest::TearDown();
     }
@@ -374,6 +390,26 @@ protected:
     static EffectInstancePtr sideInputOf(const NodePtr& microsolver)
     {
         return microsolver->getEffectInstance()->getInput(kSideInput);
+    }
+
+    static void resetSlowRenders()
+    {
+        gSlowRenderMs = 0;
+        gRendersEntered = 0;
+    }
+
+    // Waits until a test volume's render has started; false after 30 seconds.
+    static bool waitForARender()
+    {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        while (gRendersEntered.load() == 0) {
+            if (std::chrono::steady_clock::now() - start > std::chrono::seconds(30)) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return true;
     }
 
     // Reads @p input through @p cache at every substep of frames 1 to 10, as a solve does.
@@ -571,6 +607,173 @@ TEST_F(PyroSideInputCacheTest, AStaticSideInputUploadsOnce)
 
         SparseTileField downloaded = perFrame.front()->field();
         const gpu::GpuStatus read = first->download(rt->runtime(), downloaded);
+        ASSERT_TRUE(bool(read)) << read.message;
+        const int density = downloaded.scalarFieldIndex("density");
+        ASSERT_GE(density, 0);
+        EXPECT_FLOAT_EQ(1.f, downloaded.scalarValue(density, 2, 2, 2));
+    }
+#endif
+}
+
+TEST_F(PyroSideInputCacheTest, PastTheHostBudgetTheOldestEntryGoesButNeverTheNewest)
+{
+    NodePtr volume = createNode(QString::fromUtf8(kPyroSideTestStaticVolumeID));
+    ASSERT_TRUE(volume != nullptr);
+    const EffectInstancePtr input = volume->getEffectInstance();
+    SparseTileField other(kVoxelSize, { 0., 0., 0. });
+    other.setActiveTiles({ SparseTileCoord { 0, 0, 0 }, SparseTileCoord { 0, 1, 0 } });
+
+    std::uint64_t entryBytes = 0;
+    {
+        PyroSideInputCache unbounded;
+        PyroSideInputTilesConstPtr tiles;
+        std::string error;
+        ASSERT_EQ(PyroSideInputStatus::eOk, unbounded.get(input, 1., ViewIdx(0), false, RenderContextPtr(), simulationField(), &tiles, &error)) << error;
+        ASSERT_TRUE(tiles != nullptr);
+        entryBytes = tiles->hostBytes();
+        ASSERT_TRUE(tiles->detail() != nullptr);
+        EXPECT_GE(entryBytes, (std::uint64_t)tiles->detail()->getSizeInBytes()) << "the detail counts toward the entry";
+        EXPECT_EQ(entryBytes, unbounded.hostBytes());
+    }
+
+    PyroSideInputCacheLimits limits;
+    limits.maxHostBytes = entryBytes + entryBytes / 2;
+    PyroSideInputCache cache(limits);
+    PyroSideInputTilesConstPtr first;
+    PyroSideInputTilesConstPtr second;
+    std::string error;
+    ASSERT_EQ(PyroSideInputStatus::eOk, cache.get(input, 1., ViewIdx(0), false, RenderContextPtr(), simulationField(), &first, &error)) << error;
+    ASSERT_EQ(PyroSideInputStatus::eOk, cache.get(input, 1., ViewIdx(0), false, RenderContextPtr(), other, &second, &error)) << error;
+    EXPECT_EQ(2u, cache.conversionCount());
+    EXPECT_EQ(1u, cache.entryCount());
+    EXPECT_LE(cache.hostBytes(), limits.maxHostBytes);
+    // A holder keeps an evicted entry alive.
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_GE(first->field().scalarFieldIndex("density"), 0);
+
+    PyroSideInputTilesConstPtr again;
+    ASSERT_EQ(PyroSideInputStatus::eOk, cache.get(input, 1., ViewIdx(0), false, RenderContextPtr(), other, &again, &error)) << error;
+    EXPECT_TRUE(again == second);
+    EXPECT_EQ(2u, cache.conversionCount());
+
+    // An input larger than the whole budget still converts and stays for the steps that read it.
+    PyroSideInputCacheLimits tiny;
+    tiny.maxHostBytes = 1;
+    PyroSideInputCache small(tiny);
+    PyroSideInputTilesConstPtr big;
+    ASSERT_EQ(PyroSideInputStatus::eOk, small.get(input, 1., ViewIdx(0), false, RenderContextPtr(), simulationField(), &big, &error)) << error;
+    ASSERT_TRUE(big != nullptr);
+    EXPECT_GE(big->field().scalarFieldIndex("density"), 0);
+    EXPECT_EQ(1u, small.entryCount());
+    PyroSideInputTilesConstPtr bigAgain;
+    ASSERT_EQ(PyroSideInputStatus::eOk, small.get(input, 1., ViewIdx(0), false, RenderContextPtr(), simulationField(), &bigAgain, &error)) << error;
+    EXPECT_TRUE(bigAgain == big);
+    EXPECT_EQ(1u, small.conversionCount());
+}
+
+TEST_F(PyroSideInputCacheTest, CallersAskingWhileAnotherConvertsShareItsConversion)
+{
+    NodePtr volume = createNode(QString::fromUtf8(kPyroSideTestAnimatedVolumeID));
+    ASSERT_TRUE(volume != nullptr);
+    const EffectInstancePtr input = volume->getEffectInstance();
+    // A frame no other test renders, so the volume's render is not already cached.
+    const double frame = 901.;
+
+    PyroSideInputCache cache;
+    gSlowRenderMs = 300;
+    PyroSideInputTilesConstPtr a;
+    PyroSideInputTilesConstPtr b;
+    PyroSideInputStatus statusA = PyroSideInputStatus::eFailed;
+    PyroSideInputStatus statusB = PyroSideInputStatus::eFailed;
+    std::string errorA;
+    std::string errorB;
+    std::thread first([&]() {
+        statusA = cache.get(input, frame, ViewIdx(0), false, RenderContextPtr(), simulationField(), &a, &errorA);
+    });
+    const bool started = waitForARender();
+    std::thread second([&]() {
+        statusB = cache.get(input, frame, ViewIdx(0), false, RenderContextPtr(), simulationField(), &b, &errorB);
+    });
+    first.join();
+    second.join();
+    ASSERT_TRUE(started);
+    ASSERT_EQ(PyroSideInputStatus::eOk, statusA) << errorA;
+    ASSERT_EQ(PyroSideInputStatus::eOk, statusB) << errorB;
+    EXPECT_EQ(1u, cache.conversionCount());
+    EXPECT_EQ(1, gRendersEntered.load());
+    ASSERT_TRUE(a != nullptr);
+    EXPECT_TRUE(a == b);
+}
+
+TEST_F(PyroSideInputCacheTest, AnAbortedCallerStopsWaitingForAnothersConversion)
+{
+    NodePtr volume = createNode(QString::fromUtf8(kPyroSideTestAnimatedVolumeID));
+    ASSERT_TRUE(volume != nullptr);
+    const EffectInstancePtr input = volume->getEffectInstance();
+    const double frame = 902.;
+
+    PyroSideInputCache cache;
+    gSlowRenderMs = 2000;
+    std::atomic<bool> firstDone(false);
+    PyroSideInputTilesConstPtr a;
+    PyroSideInputStatus statusA = PyroSideInputStatus::eFailed;
+    std::string errorA;
+    std::thread first([&]() {
+        statusA = cache.get(input, frame, ViewIdx(0), false, RenderContextPtr(), simulationField(), &a, &errorA);
+        firstDone = true;
+    });
+    const bool started = waitForARender();
+
+    PyroSideInputTilesConstPtr b;
+    std::string errorB;
+    const PyroSideInputStatus statusB = cache.get(input, frame, ViewIdx(0), false, RenderContextPtr(), simulationField(), &b, &errorB, []() { return true; });
+    const bool returnedFirst = !firstDone.load();
+    first.join();
+    ASSERT_TRUE(started);
+    EXPECT_EQ(PyroSideInputStatus::eAborted, statusB);
+    EXPECT_TRUE(b == nullptr);
+    EXPECT_TRUE(returnedFirst) << "the aborted caller waited for the conversion";
+    EXPECT_EQ(PyroSideInputStatus::eOk, statusA) << errorA;
+    EXPECT_EQ(1u, cache.conversionCount());
+}
+
+TEST_F(PyroSideInputCacheTest, EachRuntimeGetsItsOwnUpload)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> one;
+    std::unique_ptr<GpuParityRuntime> two;
+    if (!createRuntime(one) || !createRuntime(two)) {
+        return;
+    }
+    NodePtr volume = createNode(QString::fromUtf8(kPyroSideTestStaticVolumeID));
+    ASSERT_TRUE(volume != nullptr);
+    {
+        PyroSideInputCache cache;
+        PyroSideInputTilesConstPtr tiles;
+        std::string error;
+        ASSERT_EQ(PyroSideInputStatus::eOk, cache.get(volume->getEffectInstance(), 1., ViewIdx(0), false, RenderContextPtr(), simulationField(), &tiles, &error)) << error;
+        ASSERT_TRUE(tiles != nullptr);
+        EXPECT_EQ(0u, tiles->deviceBytes());
+
+        const SparseTileFieldGpu* onOne = nullptr;
+        const SparseTileFieldGpu* onTwo = nullptr;
+        const SparseTileFieldGpu* onOneAgain = nullptr;
+        gpu::GpuStatus status = tiles->device(one->runtime(), &onOne);
+        ASSERT_TRUE(bool(status)) << status.message;
+        status = tiles->device(two->runtime(), &onTwo);
+        ASSERT_TRUE(bool(status)) << status.message;
+        status = tiles->device(one->runtime(), &onOneAgain);
+        ASSERT_TRUE(bool(status)) << status.message;
+        ASSERT_TRUE(onOne != nullptr);
+        ASSERT_TRUE(onTwo != nullptr);
+        EXPECT_TRUE(onOne != onTwo);
+        EXPECT_TRUE(onOne == onOneAgain);
+        EXPECT_EQ(2, tiles->uploadCount());
+        EXPECT_EQ(2 * SparseTileFieldGpu::deviceBytes(tiles->field()), tiles->deviceBytes());
+        EXPECT_EQ(tiles->deviceBytes(), cache.deviceBytes());
+
+        SparseTileField downloaded = tiles->field();
+        const gpu::GpuStatus read = onTwo->download(two->runtime(), downloaded);
         ASSERT_TRUE(bool(read)) << read.message;
         const int density = downloaded.scalarFieldIndex("density");
         ASSERT_GE(density, 0);

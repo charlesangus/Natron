@@ -100,6 +100,13 @@ protected:
 /** @brief Whether @p node, seen through Dots, may join a pyro microsolver input. */
 bool pyroIsMicrosolverChainNode(const Node& node);
 
+/**
+ * @brief Whether a microsolver chain input refuses @p upstream, seen through Dots; when it does,
+ * @p reason says why.
+ **/
+bool pyroRefusesMicrosolverChainInput(const Node& upstream,
+                                      std::string* reason);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Pyro_PyroMicrosolverNode_h

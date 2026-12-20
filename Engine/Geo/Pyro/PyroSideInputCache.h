@@ -29,8 +29,11 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -56,12 +59,13 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief A side input's detail at one frame and its VDB primitives on a simulation's tiles. Shared
- * by the steps of a frame; immutable but for the device copy, which is made on first use.
+ * by the steps of a frame; immutable but for the device copies, which are made on first use.
  **/
 class PyroSideInputTiles {
 public:
     PyroSideInputTiles(GeoDetailConstPtr detail,
                        SparseTileField field);
+    ~PyroSideInputTiles();
 
     PyroSideInputTiles(const PyroSideInputTiles&) = delete;
     PyroSideInputTiles& operator=(const PyroSideInputTiles&) = delete;
@@ -72,13 +76,19 @@ public:
     /** @brief As pyroSideInputToTiles() made it. */
     const SparseTileField& field() const { return _field; }
 
-    /** @brief The bytes the host tiles hold. */
-    std::size_t hostBytes() const;
+    /** @brief The host bytes held: the tiles, and the detail as GeoDetail::getSizeInBytes() counts it. */
+    std::uint64_t hostBytes() const { return _hostBytes; }
+
+    /** @brief The device bytes the uploads made so far hold. MT-safe. */
+    std::uint64_t deviceBytes() const { return _deviceBytes.load(std::memory_order_relaxed); }
 
 #ifdef NATRON_HAVE_GPU
     /**
-     * @brief The upload of field(), made by the first call and kept until this object goes; on
-     * failure, which a later call retries, @p device is left null. MT-safe.
+     * @brief The upload of field() to @p runtime's device as it is now, made by the first call for
+     * that runtime and generation and kept until this object goes. A failed upload leaves @p device
+     * null and is not remembered, so each call that finds no upload makes one. Each runtime passed
+     * here must outlive this object, which holds no reference to it.
+     * MT-safe.
      **/
     gpu::GpuStatus device(gpu::GpuRuntime& runtime,
                           const SparseTileFieldGpu** device) const;
@@ -90,9 +100,17 @@ public:
 private:
     GeoDetailConstPtr _detail;
     SparseTileField _field;
+    std::uint64_t _hostBytes = 0;
+    mutable std::atomic<std::uint64_t> _deviceBytes { 0 };
 #ifdef NATRON_HAVE_GPU
+    struct DeviceCopy {
+        const gpu::GpuRuntime* runtime = nullptr;
+        std::uint64_t generation = 0;
+        std::unique_ptr<SparseTileFieldGpu> device;
+    };
+
     mutable std::mutex _deviceMutex;
-    mutable SparseTileFieldGpu _device;
+    mutable std::vector<DeviceCopy> _devices;
     mutable int _uploads = 0;
 #endif
 };
@@ -117,19 +135,34 @@ enum class PyroSideInputStatus {
     eFailed,
 };
 
+/** @brief The default host budget of a PyroSideInputCache: a quarter of the machine's RAM. */
+std::uint64_t pyroSideInputDefaultHostBytes();
+
+struct PyroSideInputCacheLimits {
+    std::size_t maxEntries = 64;
+    std::uint64_t maxHostBytes = pyroSideInputDefaultHostBytes();
+    // Unbounded by default: the GPU buffer pool's own budget refuses uploads past it, and the step
+    // then solves on the CPU.
+    std::uint64_t maxDeviceBytes = std::numeric_limits<std::uint64_t>::max();
+};
+
 /**
  * @brief Side inputs as converted for one simulation. An entry is found again by the input's
  * content hash, the frame when the input varies over time, the view, the render context the input
  * reads, and the lattice and topology identity of the field it was converted for. MT-safe.
  *
- * Memory stays bounded: trim() drops what was not asked for since the last trim(), and past
- * maxEntries the least recently used entry goes. An entry's host tiles and device buffers free
- * when the cache drops it and no step holds it any longer; the GPU runtime's buffer pool must
- * outlive the cache.
+ * Memory stays bounded: trim() drops what was not asked for since the last trim(), and past any of
+ * the limits the least recently used entries go, though never the one just asked for, so an input
+ * larger than the budget still converts. An entry's host tiles and device buffers free when the
+ * cache drops it and no step holds it any longer.
+ *
+ * Callers asking for a key another caller is converting wait for that conversion rather than
+ * converting it again, and share its result or failure; an abort of that caller makes the waiters
+ * convert it themselves.
  **/
 class PyroSideInputCache {
 public:
-    explicit PyroSideInputCache(std::size_t maxEntries = 64);
+    explicit PyroSideInputCache(const PyroSideInputCacheLimits& limits = PyroSideInputCacheLimits());
     ~PyroSideInputCache();
 
     PyroSideInputCache(const PyroSideInputCache&) = delete;
@@ -140,7 +173,8 @@ public:
      * evaluated with evaluateGeometry() under @p context, the solver's render context, and
      * converted. @p byPassCache also skips this cache and replaces its entry. A null or
      * non-geometry @p input gives tiles with a null detail and no fields. On failure @p tiles is
-     * null, with @p error set unless the evaluation was aborted.
+     * null, with @p error set unless the evaluation was aborted. @p aborted, when set, is polled
+     * while waiting for another caller's conversion of the same key.
      **/
     PyroSideInputStatus get(const EffectInstancePtr& input,
                             double frame,
@@ -149,7 +183,8 @@ public:
                             const RenderContextPtr& context,
                             const SparseTileField& like,
                             PyroSideInputTilesConstPtr* tiles,
-                            std::string* error);
+                            std::string* error,
+                            const std::function<bool()>& aborted = std::function<bool()>());
 
     /** @brief Drops every entry get() has not returned since the previous trim(). */
     void trim();
@@ -157,6 +192,12 @@ public:
     void clear();
 
     std::size_t entryCount() const;
+
+    /** @brief The host bytes of the entries kept. */
+    std::uint64_t hostBytes() const;
+
+    /** @brief The device bytes of the entries kept. */
+    std::uint64_t deviceBytes() const;
 
     /** @brief How many details get() converted to tiles since the cache was made. */
     std::uint64_t conversionCount() const;
@@ -183,12 +224,40 @@ private:
         bool usedSinceTrim = false;
     };
 
-    void insertLocked(const Key& key,
-                      const PyroSideInputTilesConstPtr& tiles);
+    struct Pending;
+    using PendingPtr = std::shared_ptr<Pending>;
 
-    const std::size_t _maxEntries;
+    PyroSideInputStatus convert(const EffectInstancePtr& input,
+                                const NodePtr& node,
+                                double frame,
+                                ViewIdx view,
+                                bool byPassCache,
+                                const RenderContextPtr& context,
+                                const SparseTileField& like,
+                                PyroSideInputTilesConstPtr* tiles,
+                                std::string* error);
+
+    void insert(const Key& key,
+                const PyroSideInputTilesConstPtr& tiles);
+
+    void insertLocked(const Key& key,
+                      const PyroSideInputTilesConstPtr& tiles,
+                      std::vector<PyroSideInputTilesConstPtr>* evicted);
+
+    /** @brief Moves the least recently used entries but @p keep into @p evicted until within the limits. */
+    void evictLocked(const Key& keep,
+                     std::vector<PyroSideInputTilesConstPtr>* evicted);
+
+    void resolve(const Key& key,
+                 const PendingPtr& pending,
+                 PyroSideInputStatus status,
+                 const PyroSideInputTilesConstPtr& tiles,
+                 const std::string& error);
+
+    const PyroSideInputCacheLimits _limits;
     mutable std::mutex _mutex;
     std::vector<Entry> _entries;
+    std::vector<std::pair<Key, PendingPtr>> _pending;
     std::uint64_t _clock = 0;
     std::uint64_t _conversions = 0;
 };

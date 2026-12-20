@@ -25,6 +25,8 @@
 
 #include "PyroMicrosolverNode.h"
 
+#include <QtCore/QCoreApplication>
+
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Pyro/PyroMerge.h"
@@ -67,11 +69,18 @@ PyroMicrosolverNode::refusesInputNode(int inputNb,
     if (getInputDataKind(inputNb) != eDataKindNetwork) {
         return false;
     }
+    return pyroRefusesMicrosolverChainInput(upstream, reason);
+}
+
+bool
+pyroRefusesMicrosolverChainInput(const Node& upstream,
+                                 std::string* reason)
+{
     if (pyroIsMicrosolverChainNode(upstream)) {
         return false;
     }
     if (reason) {
-        *reason = tr("it takes pyro microsolvers only").toStdString();
+        *reason = QCoreApplication::translate("PyroMicrosolverNode", "it takes pyro microsolvers only").toStdString();
     }
 
     return true;

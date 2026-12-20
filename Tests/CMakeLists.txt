@@ -438,6 +438,10 @@ if(NATRON_GPU)
     # Markesteijn green minima and maxima are held to.
     slang_add_kernel(raw_test_markesteijn_minmax_serial ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels/demosaic_markesteijn.slang ENTRY markesteijn_minmax_serial)
     target_link_libraries(Tests PRIVATE raw_test_markesteijn_minmax_serial)
+    # Native/PyroMicrosolverStep_Test registers this at run time as its test microsolvers' kernel.
+    # -fp-mode precise keeps slangc from contracting a * b + c, which the C++ twin never fuses.
+    slang_add_kernel(pyro_microsolver_test_add ${CMAKE_CURRENT_SOURCE_DIR}/Gpu/kernels/pyro_microsolver_test.slang ENTRY pyro_microsolver_test_add FLAGS -fp-mode precise)
+    target_link_libraries(Tests PRIVATE pyro_microsolver_test_add)
 endif()
 # Compiler, build type and the flags that set optimisation and FMA contraction, so fast
 # (Release at -O1), release (RelWithDebInfo) and debug builds stamp distinct goldens.

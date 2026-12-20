@@ -26,9 +26,13 @@
 #include "PyroSideInputCache.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <exception>
+#include <limits>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include <openvdb/openvdb.h>
@@ -37,6 +41,7 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/MemoryInfo.h"
 #include "Engine/Node.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
@@ -52,15 +57,13 @@ PyroSideInputTiles::PyroSideInputTiles(GeoDetailConstPtr detail,
     : _detail(std::move(detail))
     , _field(std::move(field))
 {
+    const std::uint64_t voxels = (std::uint64_t)_field.tileCount() * kSparseTileVoxels;
+    const std::uint64_t floats = voxels * (std::uint64_t)_field.scalarFieldCount() + voxels * 3 * (std::uint64_t)_field.vectorFieldCount()
+        + (std::uint64_t)_field.velocityTileCount() * kSparseTileVoxels * 3;
+    _hostBytes = sizeof(float) * floats + (_detail ? (std::uint64_t)_detail->getSizeInBytes() : 0);
 }
 
-std::size_t
-PyroSideInputTiles::hostBytes() const
-{
-    const std::size_t voxels = _field.tileCount() * 512;
-
-    return sizeof(float) * (voxels * (std::size_t)_field.scalarFieldCount() + voxels * 3 * (std::size_t)_field.vectorFieldCount() + _field.velocityTileCount() * 512 * 3);
-}
+PyroSideInputTiles::~PyroSideInputTiles() = default;
 
 #ifdef NATRON_HAVE_GPU
 gpu::GpuStatus
@@ -68,15 +71,29 @@ PyroSideInputTiles::device(gpu::GpuRuntime& runtime,
                            const SparseTileFieldGpu** device) const
 {
     *device = nullptr;
+    const std::uint64_t generation = runtime.generation();
     std::lock_guard<std::mutex> lock(_deviceMutex);
-    if (!_device.isUploaded()) {
-        const gpu::GpuStatus status = _device.upload(runtime, _field);
-        if (!status) {
-            return status;
+    for (const DeviceCopy& copy : _devices) {
+        if ((copy.runtime == &runtime) && (copy.generation == generation)) {
+            *device = copy.device.get();
+
+            return gpu::GpuStatus();
         }
-        ++_uploads;
     }
-    *device = &_device;
+    // A copy is never replaced while this object lives: a step on another thread may be recording
+    // with it.
+    DeviceCopy copy;
+    copy.runtime = &runtime;
+    copy.generation = generation;
+    copy.device = std::make_unique<SparseTileFieldGpu>();
+    const gpu::GpuStatus status = copy.device->upload(runtime, _field);
+    if (!status) {
+        return status;
+    }
+    ++_uploads;
+    _deviceBytes.fetch_add(SparseTileFieldGpu::deviceBytes(_field), std::memory_order_relaxed);
+    *device = copy.device.get();
+    _devices.push_back(std::move(copy));
 
     return gpu::GpuStatus();
 }
@@ -135,8 +152,26 @@ pyroSideInputToTiles(const GeoDetail& detail,
     return true;
 }
 
-PyroSideInputCache::PyroSideInputCache(std::size_t maxEntries)
-    : _maxEntries(std::max<std::size_t>(maxEntries, 1))
+std::uint64_t
+pyroSideInputDefaultHostBytes()
+{
+    const std::uint64_t ram = getSystemTotalRAM();
+
+    return (ram > 0) ? (ram / 4) : std::numeric_limits<std::uint64_t>::max();
+}
+
+struct PyroSideInputCache::Pending {
+    std::mutex mutex;
+    std::condition_variable done;
+    bool resolved = false;
+    PyroSideInputStatus status = PyroSideInputStatus::eFailed;
+    PyroSideInputTilesConstPtr tiles;
+    std::string error;
+    std::thread::id owner = std::this_thread::get_id();
+};
+
+PyroSideInputCache::PyroSideInputCache(const PyroSideInputCacheLimits& limits)
+    : _limits(limits)
 {
 }
 
@@ -150,7 +185,8 @@ PyroSideInputCache::get(const EffectInstancePtr& input,
                         const RenderContextPtr& context,
                         const SparseTileField& like,
                         PyroSideInputTilesConstPtr* tiles,
-                        std::string* error)
+                        std::string* error,
+                        const std::function<bool()>& aborted)
 {
     tiles->reset();
     const NodePtr node = input ? input->getNode() : NodePtr();
@@ -171,19 +207,137 @@ PyroSideInputCache::get(const EffectInstancePtr& input,
     key.velocityVoxelScale = like.velocityVoxelScale();
     key.topology = like.topology().identity();
 
-    if (!byPassCache) {
-        std::lock_guard<std::mutex> lock(_mutex);
-        for (Entry& e : _entries) {
-            if (e.key == key) {
-                e.lastUse = ++_clock;
-                e.usedSinceTrim = true;
-                *tiles = e.tiles;
-
-                return PyroSideInputStatus::eOk;
-            }
+    if (byPassCache) {
+        const PyroSideInputStatus status = convert(input, node, frame, view, true, context, like, tiles, error);
+        if (status == PyroSideInputStatus::eOk) {
+            insert(key, *tiles);
         }
+
+        return status;
     }
 
+    for (;;) {
+        PendingPtr pending;
+        bool mine = false;
+        // Device copies grow after an entry goes in, so a hit checks the limits again; what it
+        // drops is freed once the lock is released.
+        std::vector<PyroSideInputTilesConstPtr> evicted;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (Entry& e : _entries) {
+                if (e.key == key) {
+                    e.lastUse = ++_clock;
+                    e.usedSinceTrim = true;
+                    *tiles = e.tiles;
+                    evictLocked(key, &evicted);
+
+                    return PyroSideInputStatus::eOk;
+                }
+            }
+            for (const std::pair<Key, PendingPtr>& p : _pending) {
+                if (p.first == key) {
+                    pending = p.second;
+                    break;
+                }
+            }
+            // The conversion's owner reaching its own key again would wait on itself forever.
+            if (pending && (pending->owner == std::this_thread::get_id())) {
+                pending.reset();
+            } else if (!pending) {
+                pending = std::make_shared<Pending>();
+                _pending.emplace_back(key, pending);
+                mine = true;
+            }
+        }
+        if (!pending) {
+            const PyroSideInputStatus status = convert(input, node, frame, view, false, context, like, tiles, error);
+            if (status == PyroSideInputStatus::eOk) {
+                insert(key, *tiles);
+            }
+
+            return status;
+        }
+
+        if (mine) {
+            PyroSideInputStatus status = PyroSideInputStatus::eFailed;
+            std::string convertError;
+            try {
+                status = convert(input, node, frame, view, false, context, like, tiles, &convertError);
+            } catch (...) {
+                resolve(key, pending, PyroSideInputStatus::eFailed, PyroSideInputTilesConstPtr(), node->getScriptName_mt_safe() + ": side input conversion failed");
+                throw;
+            }
+            resolve(key, pending, status, *tiles, convertError);
+            if (error && (status == PyroSideInputStatus::eFailed)) {
+                *error = convertError;
+            }
+
+            return status;
+        }
+
+        PyroSideInputStatus status = PyroSideInputStatus::eFailed;
+        {
+            std::unique_lock<std::mutex> lock(pending->mutex);
+            while (!pending->resolved) {
+                if (aborted && aborted()) {
+                    return PyroSideInputStatus::eAborted;
+                }
+                pending->done.wait_for(lock, std::chrono::milliseconds(10));
+            }
+            status = pending->status;
+            if (status == PyroSideInputStatus::eOk) {
+                *tiles = pending->tiles;
+            } else if ((status == PyroSideInputStatus::eFailed) && error) {
+                *error = pending->error;
+            }
+        }
+        // The converting caller's abort says nothing about this one, which tries again.
+        if (status != PyroSideInputStatus::eAborted) {
+            return status;
+        }
+    }
+}
+
+void
+PyroSideInputCache::resolve(const Key& key,
+                            const PendingPtr& pending,
+                            PyroSideInputStatus status,
+                            const PyroSideInputTilesConstPtr& tiles,
+                            const std::string& error)
+{
+    std::vector<PyroSideInputTilesConstPtr> evicted;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pending.erase(std::remove_if(_pending.begin(), _pending.end(), [&pending](const std::pair<Key, PendingPtr>& p) {
+                           return p.second == pending;
+                       }),
+                       _pending.end());
+        if ((status == PyroSideInputStatus::eOk) && tiles) {
+            insertLocked(key, tiles, &evicted);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(pending->mutex);
+        pending->resolved = true;
+        pending->status = status;
+        pending->tiles = tiles;
+        pending->error = error;
+    }
+    pending->done.notify_all();
+}
+
+PyroSideInputStatus
+PyroSideInputCache::convert(const EffectInstancePtr& input,
+                            const NodePtr& node,
+                            double frame,
+                            ViewIdx view,
+                            bool byPassCache,
+                            const RenderContextPtr& context,
+                            const SparseTileField& like,
+                            PyroSideInputTilesConstPtr* tiles,
+                            std::string* error)
+{
+    tiles->reset();
     // Evaluated and converted without the lock: the input's own render may solve another
     // simulation that reads this cache.
     GeoDetailConstPtr detail;
@@ -217,41 +371,76 @@ PyroSideInputCache::get(const EffectInstancePtr& input,
             return PyroSideInputStatus::eFailed;
         }
     }
-    const PyroSideInputTilesConstPtr made = std::make_shared<const PyroSideInputTiles>(detail, std::move(field));
-
+    *tiles = std::make_shared<const PyroSideInputTiles>(detail, std::move(field));
     std::lock_guard<std::mutex> lock(_mutex);
     ++_conversions;
-    insertLocked(key, made);
-    *tiles = made;
 
     return PyroSideInputStatus::eOk;
 }
 
 void
-PyroSideInputCache::insertLocked(const Key& key,
-                                 const PyroSideInputTilesConstPtr& tiles)
+PyroSideInputCache::insert(const Key& key,
+                           const PyroSideInputTilesConstPtr& tiles)
 {
+    // Freed once the lock is released: dropping device buffers takes the GPU pool's lock.
+    std::vector<PyroSideInputTilesConstPtr> evicted;
+    std::lock_guard<std::mutex> lock(_mutex);
+    insertLocked(key, tiles, &evicted);
+}
+
+void
+PyroSideInputCache::insertLocked(const Key& key,
+                                 const PyroSideInputTilesConstPtr& tiles,
+                                 std::vector<PyroSideInputTilesConstPtr>* evicted)
+{
+    bool found = false;
     for (Entry& e : _entries) {
         if (e.key == key) {
+            evicted->push_back(std::move(e.tiles));
             e.tiles = tiles;
             e.lastUse = ++_clock;
             e.usedSinceTrim = true;
-
-            return;
+            found = true;
+            break;
         }
     }
-    if (_entries.size() >= _maxEntries) {
-        const std::vector<Entry>::iterator oldest = std::min_element(_entries.begin(), _entries.end(), [](const Entry& a, const Entry& b) {
-            return a.lastUse < b.lastUse;
-        });
+    if (!found) {
+        Entry e;
+        e.key = key;
+        e.tiles = tiles;
+        e.lastUse = ++_clock;
+        e.usedSinceTrim = true;
+        _entries.push_back(std::move(e));
+    }
+    evictLocked(key, evicted);
+}
+
+void
+PyroSideInputCache::evictLocked(const Key& keep,
+                                std::vector<PyroSideInputTilesConstPtr>* evicted)
+{
+    for (;;) {
+        std::uint64_t host = 0;
+        std::uint64_t device = 0;
+        for (const Entry& e : _entries) {
+            host += e.tiles->hostBytes();
+            device += e.tiles->deviceBytes();
+        }
+        if ((_entries.size() <= _limits.maxEntries) && (host <= _limits.maxHostBytes) && (device <= _limits.maxDeviceBytes)) {
+            return;
+        }
+        std::vector<Entry>::iterator oldest = _entries.end();
+        for (std::vector<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
+            if (!(it->key == keep) && ((oldest == _entries.end()) || (it->lastUse < oldest->lastUse))) {
+                oldest = it;
+            }
+        }
+        if (oldest == _entries.end()) {
+            return;
+        }
+        evicted->push_back(std::move(oldest->tiles));
         _entries.erase(oldest);
     }
-    Entry e;
-    e.key = key;
-    e.tiles = tiles;
-    e.lastUse = ++_clock;
-    e.usedSinceTrim = true;
-    _entries.push_back(std::move(e));
 }
 
 void
@@ -290,6 +479,30 @@ PyroSideInputCache::entryCount() const
     std::lock_guard<std::mutex> lock(_mutex);
 
     return _entries.size();
+}
+
+std::uint64_t
+PyroSideInputCache::hostBytes() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::uint64_t bytes = 0;
+    for (const Entry& e : _entries) {
+        bytes += e.tiles->hostBytes();
+    }
+
+    return bytes;
+}
+
+std::uint64_t
+PyroSideInputCache::deviceBytes() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::uint64_t bytes = 0;
+    for (const Entry& e : _entries) {
+        bytes += e.tiles->deviceBytes();
+    }
+
+    return bytes;
 }
 
 std::uint64_t

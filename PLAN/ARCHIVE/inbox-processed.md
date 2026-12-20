@@ -3002,3 +3002,8 @@ The two GUI failures are being fixed on the M308 branch.
 - from: natron-executor-7
 - Follow-up (diagnosability): the photo thumbnail renderer sends its NatronRenderer child's stdout and stderr to the null device (`Engine/Photo/PhotoThumbnailRenderer.cpp` ~814). After the F45 main merge, the child died at startup on a renamed `--setting` (main's knob-label cleanup renamed `noRenderThreads`/`gpuComputeMode`). The only symptom was "failed to start several times in a row", with the cause thrown away, and finding it took a code read. Forward the child's stderr, rate-limited, to the GUI's error log or the job's failure message. Also consider a test that launches the real child with the production arguments, so a renamed preference fails ctest by name.
   - applied 2026-12-20 by cat-plan drain: new row M963 - Photo Thumbnail Renderer Surfaces Child Errors (F45 - Photo Library, user 2026-12-20)
+
+### 2026-12-19T10:20:00Z — info
+- refs: M590
+- Infra (natron-executor-1): PR CI run 50477620667 (PR #724, M590 - Non-Modal Notifications), job "Build · release": linking `Tests/Tests` died with `ld terminated with signal 9 [Killed]` (runner OOM). Not a code failure; re-running the failed job.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M916 - Tests Link Runner OOM

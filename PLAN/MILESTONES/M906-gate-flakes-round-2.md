@@ -113,6 +113,14 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: two full fast gates (`build.sh --tests`, 4-way ctest) show none of the three suites failing or retried (`test.sh`'s retried-case summary from M877 - Ctest Flake Retry lists none of them).
   - size: M
 
+- [ ] M906.P3.T3 — Suites newly at the ctest timeout
+  - files: `Tests/SuiteProperties.cmake` (`_natron_long_suite_timeouts`), `Tests/Scene/NatronUtilityLights_Test.cpp`, and the test files of `Backends/NatronUtilityDeep`, `Backends/NatronUtilityProjection`, `Rows/EdgePolicyMatrixTest` and `CardProject25DGpuTest` (find them from the suite names)
+  - approach:
+    - Each timed out at 300 s and passed on retry, in fast gates and debug PR CI (see Evidence, "Suites newly near the 300 s timeout"). `CardProject25DGpuTest` gained scene-lens GPU cases in M499 - Scene Lens In Projection Nodes; check whether they pushed it near the limit.
+    - After P3.T1's kernel sharing, read each suite's serial release and debug times from a fast gate and a debug repeat. Apply the 3 × serial rule as P3.T2 does, or split the fixture where a natural seam exists. Do not add RUN_SERIAL. Record the numbers in Decisions.
+  - verify: two full fast gates and one debug PR CI run show none of these suites failing or retried.
+  - size: M
+
 **Phase 906.3 gate:** P3.T1's new case green, and two full fast gates with no NatronUtilityRaster or AovFilm retry.
 
 ## Phase 906.4: NatronUtilityCancelLatency
@@ -318,6 +326,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: 300.8 s timeout, retry, in the F34 main-merge gate 50561528018 (D L316).
 - Part4: retry in M573 release gate 50568191992 (2da14da3b0), shard 1 (D L327).
 - Part4: retry in M222 gate 50577985105 (220e3eb970), shard 2 (D L340).
+- Part4: 300 s timeout, retry, in M500 gate 50583799830 (D L350).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -409,6 +418,8 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `NatronUtilityLights`: 300 s timeout, 41 s on retry, in M482 PR CI 50501220747 (D L240).
 - `NatronUtilityLights`: 300 s timeout, 41.7 s on retry, in M498 PR CI 50546667954 (D L303).
 - `Rows/EdgePolicyMatrixTest`: 300.2 s timeout, retry, in M500 gate 50578353521 (e04a1f14ff) (D L338).
+- `Rows/EdgePolicyMatrixTest`: 300 s timeout, retry, in M500 gate 50583799830 (D L350).
+- `CardProject25DGpuTest`: 300.3 s timeout, retry, in M500 gate 50583799830; it gained scene-lens GPU cases in M499 - Scene Lens In Projection Nodes (D L350).
 
 **USDRenderNodeTest.**
 - M878 release gate 49617397065: retry (L460).

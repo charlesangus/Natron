@@ -10,8 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-20 · info · refs: M500, M499** — Flakes in gate run 50583799830 (M500 - USDProject3D Lens Maps), all passed on retry: `USDRenderMoonRayDeepTest` failed (34.9 s; third time in two days); `Rows/EdgePolicyMatrixTest` timed out (300 s; second time today); `NatronUtilityRasterPart4` timed out (300 s; third time); `CardProject25DGpuTest` timed out (300.3 s). `CardProject25DGpuTest` gained scene-lens GPU tests in M499 - Scene Lens In Projection Nodes, so check whether it now runs close to the 300 s limit.
-
 - **2026-12-20 · info · refs: M500** — Flakes in gate run 50589758277 (M500 - USDProject3D Lens Maps, dab818e478), both passed on retry: `RenderIsolation` failed (1.7 s); `USDRenderMoonRayDeepTest` failed (24.5 s; fourth time in two days).
 
 - **2026-12-20 · info · refs: M500** — PR CI run 50594338145 (M500 - USDProject3D Lens Maps): the release build was killed while linking `Tests/Tests` (`ld terminated with signal 9`, runner out of memory). It is an infrastructure failure, not a code failure; the failed jobs are being re-run.

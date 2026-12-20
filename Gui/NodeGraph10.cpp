@@ -864,7 +864,13 @@ NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
     const double reach = std::max(1.5 * VerticalLayout::connectorRadius(), TO_DPIX(3) / zoomFactor);
     NodeGuiPtr node;
     ConnectorHit hit;
-    if (!bodyConnectorAt(viewportPos, reach, false, &node, &hit)) {
+    if (!bodyConnectorAt(viewportPos, reach, true, &node, &hit)) {
+        return false;
+    }
+    // Only a classic node drawn with ports has edges to drag; a network node's typed ports are
+    // left to their own gestures.
+    const bool ports = dynamic_cast<const PortListLayout*>(node->getConnectorLayout()) != 0;
+    if (ports && !node->getConnectorLayout()->hasOutputEdge()) {
         return false;
     }
     Edge* arrow = (hit.kind == eConnectorKindInput) ? node->getInputArrow(hit.inputNb) : node->getOutputArrow();
@@ -873,12 +879,16 @@ NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
     }
     _imp->_arrowRevealed = false;
     if (!arrow->isVisible()) {
-        if (!arrow->isOutputEdge()) {
+        // A port node hides its unconnected inputs' edges: their ports stand for them.
+        if (!arrow->isOutputEdge() && !ports) {
             return false;
         }
         arrow->setActive(true);
         arrow->show();
         _imp->_arrowRevealed = true;
+        if (!arrow->isOutputEdge()) {
+            arrow->dragSource(arrow->mapFromScene(mapToScene(viewportPos)));
+        }
     }
     _imp->_arrowSelected = arrow;
 

@@ -1,8 +1,10 @@
 """Geometry nodes are drawn in the vertical style.
 
 Checks that GeoTransform and GeoMerge get the vertical item, that GeoMerge's body widens as
-inputs are connected, and that hovering a connector names it. Shots each node plain, GeoMerge
-with an attribute-conflict warning and GeoWrangle with a compile error, one file each.
+inputs are connected, that hovering a connector names it, and that no badge (the error and
+warning badge included) or icon covers a connector dot, the name or another badge. Shots each
+node plain, GeoMerge with an attribute-conflict warning and GeoWrangle with a compile error, one
+file each.
 """
 
 import os
@@ -19,7 +21,7 @@ MERGE_INPUTS = 10
 DEFAULT_BODY_WIDTH = 80.0
 
 try:
-    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtWidgets import QApplication
 
@@ -62,6 +64,34 @@ try:
             except RuntimeError:
                 continue
         return found
+
+    def decoration_rects(node):
+        """[(name, shown, (x, y, w, h))] of node's badges, icons and connector dots, in scene coordinates."""
+        got = QMetaObject.invokeMethod(graph_view(), "nodeDecorationRects", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                       Q_ARG(str, node.getScriptName()))
+        return [(str(r[0]), bool(r[1]), tuple(float(v) for v in r[2:6])) for r in (got or [])]
+
+    def overlap(a, b):
+        eps = 0.01
+        return (a[0] + eps < b[0] + b[2] and b[0] + eps < a[0] + a[2]
+                and a[1] + eps < b[1] + b[3] and b[1] + eps < a[1] + a[3])
+
+    def check_decorations_clear(node, case):
+        """Every badge, shown or not, and every shown side icon stays off the connectors, the name and each other.
+
+        The plug-in icon is left out: it sits inside the body, under the dots, which are drawn over it.
+        """
+        rects = decoration_rects(node)
+        decorations = [(n, r) for n, shown, r in rects
+                       if n.startswith("badge:") or (n.startswith("icon:") and n != "icon:plugin" and shown)]
+        covered = [(n, r) for n, shown, r in rects if not n.startswith(("badge:", "icon:")) and shown]
+        check(any(n == "badge:message" for n, _ in decorations) and any(n == "output" for n, _ in covered),
+              "%s: the decoration hook reports the message badge and the output dot (got %r)" % (case, rects))
+        hits = [(d, c) for d, dr in decorations for c, cr in covered if overlap(dr, cr)]
+        check(not hits, "%s: no badge or icon covers a connector or the name (got %r)" % (case, hits))
+        clashes = [(a, b) for i, (a, ar) in enumerate(decorations) for b, br in decorations[i + 1:] if overlap(ar, br)]
+        check(not clashes, "%s: no two badges or icons overlap (got %r)" % (case, clashes))
+        return rects
 
     def node_box(node):
         x, y = node.getPosition()[0:2]
@@ -130,6 +160,7 @@ try:
         check(len(tagged("verticalNode", merge)) == 1, "GeoMerge is drawn in the vertical style")
         check(len(tagged("verticalNode", read)) == 0, "a Read keeps the classic style")
         check(len(tagged("verticalConnectorName", transform)) == 1, "GeoTransform has a connector name item")
+        check_decorations_clear(transform, "GeoTransform")
 
         section("plain shots")
         view_on(transform, SHOT_ZOOM)
@@ -177,6 +208,7 @@ try:
         got = shown_connector_name(merge)
         check(got == "0", "hovering GeoMerge's first input names it 0 (got %r)" % got)
         save_crop(merge, "vertical_geomerge_wide.png")
+        check_decorations_clear(merge, "GeoMerge with %d inputs" % MERGE_INPUTS)
         for i in range(MERGE_INPUTS):
             merge.disconnectInput(i)
         hover(QPointF(x - 4.0 * w, y - 4.0 * h))
@@ -198,6 +230,8 @@ try:
         view_on(merge, SHOT_ZOOM)
         yield ("sleep", SETTLE_MS)
         save_crop(merge, "vertical_geomerge_warning.png")
+        rects = check_decorations_clear(merge, "GeoMerge warning")
+        check(any(n == "badge:message" and shown for n, shown, _ in rects), "GeoMerge shows its warning badge (got %r)" % rects)
 
         section("error")
         wrangle = make("GeoWrangle", 800, 300)
@@ -210,6 +244,8 @@ try:
         view_on(wrangle, SHOT_ZOOM)
         yield ("sleep", SETTLE_MS)
         save_crop(wrangle, "vertical_geowrangle_error.png")
+        rects = check_decorations_clear(wrangle, "GeoWrangle error")
+        check(any(n == "badge:message" and shown for n, shown, _ in rects), "GeoWrangle shows its error badge (got %r)" % rects)
 
     run(steps())
 except Exception:

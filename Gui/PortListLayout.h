@@ -101,11 +101,11 @@ public:
     virtual ConnectorAnchor inputAnchor(int inputNb, const QGraphicsItem* space) const OVERRIDE;
     virtual ConnectorAnchor outputAnchor(const std::string& outputName, const QGraphicsItem* space) const OVERRIDE;
 
-    // Outputs are picked up from their ports.
-    virtual bool hasOutputEdge() const OVERRIDE
-    {
-        return false;
-    }
+    /**
+     * @brief Outputs are picked up from their ports. A classic node drawn with ports still has an
+     * output edge for the main graph's pipe drags to carry, shown only while one is dragged.
+     **/
+    virtual bool hasOutputEdge() const OVERRIDE;
 
     virtual ConnectorHit hitTest(const QPointF& scenePos,
                                  double grabRadius,

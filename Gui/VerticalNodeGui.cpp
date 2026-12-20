@@ -35,6 +35,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QBrush>
 #include <QFont>
 #include <QGraphicsItem>
+#include <QGraphicsPixmapItem>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -55,6 +56,7 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const int kCornerRadius = 6;
 const double kConnectorNameGap = 3.;
+const double kSideDecorationGap = 3.;
 } // namespace
 
 /**
@@ -238,10 +240,87 @@ VerticalNodeGui::resizeExtraContent(int /*w*/,
         const QRectF iconRect = icon->boundingRect();
         icon->setPos(body.center() - iconRect.center());
     }
+    QGraphicsPixmapItem* preset = getPresetIconItem();
+    if (preset && preset->isVisible()) {
+        const QRectF presetRect = preset->boundingRect();
+        preset->setPos(body.left() - TO_DPIX(kSideDecorationGap) - presetRect.right(), body.center().y() - presetRect.center().y());
+    }
     if (_dots) {
         _dots->refreshGeometry();
     }
     placeConnectorName();
+}
+
+double
+VerticalNodeGui::presetIconReach() const
+{
+    QGraphicsPixmapItem* preset = getPresetIconItem();
+
+    return (preset && preset->isVisible()) ? (preset->boundingRect().width() + TO_DPIX(kSideDecorationGap)) : 0.;
+}
+
+QPointF
+VerticalNodeGui::badgeCenter(NodeBadgeEnum badge,
+                             const QRectF& bbox) const
+{
+    // Left of the body, the one side no connector or text uses, nearest first, so that none
+    // covers a dot. Fixed slots: a badge turning on or off does not move the others.
+    static const NodeBadgeEnum columns[][2] = {
+        { eNodeBadgeMessage, eNodeBadgeMessage },
+        { eNodeBadgeTemplate, eNodeBadgeTemplate },
+        { eNodeBadgeLinkedNode, eNodeBadgeLinkedNode },
+        { eNodeBadgeExpression, eNodeBadgePassThrough },
+        { eNodeBadgeAvailableViews, eNodeBadgeStreamIssues },
+    };
+    const double gap = TO_DPIX(kSideDecorationGap);
+    const double centreY = bbox.center().y();
+    double right = bbox.left() - gap - presetIconReach();
+
+    for (const auto& column : columns) {
+        const bool stacked = column[0] != column[1];
+        const double width = std::max(badgeDiameter(column[0]), badgeDiameter(column[1]));
+        for (int i = 0; i < (stacked ? 2 : 1); ++i) {
+            if (column[i] != badge) {
+                continue;
+            }
+            const double radius = badgeDiameter(badge) / 2.;
+            const double offset = stacked ? ((i == 0) ? -1. : 1.) * (radius + gap / 2.) : 0.;
+
+            // Whole pixels, as letter badges are laid out on them.
+            return QPointF(std::floor(right - width / 2.), std::floor(centreY + offset));
+        }
+        right -= width + gap;
+    }
+
+    return NodeGui::badgeCenter(badge, bbox);
+}
+
+std::vector<NodeGui::DecorationRect>
+VerticalNodeGui::getConnectorSceneRects() const
+{
+    std::vector<DecorationRect> rects;
+    const VerticalLayout* layout = getVerticalLayout();
+    if (!layout) {
+        return rects;
+    }
+    const double radius = 1.5 * VerticalLayout::connectorRadius();
+    const QSizeF size(2. * radius, 2. * radius);
+    const std::vector<Edge*>& inputs = getInputsArrows();
+    for (int i = 0; i < (int)inputs.size(); ++i) {
+        QPointF point;
+        QPointF tangent;
+        if (layout->inputConnectorPosition(i, &point, &tangent)) {
+            rects.push_back(DecorationRect { QString::fromUtf8("input:%1").arg(i), true, mapRectToScene(QRectF(point - QPointF(radius, radius), size)) });
+        }
+    }
+    const QPointF output = layout->outputConnectorPosition();
+    rects.push_back(DecorationRect { QString::fromUtf8("output"), true, mapRectToScene(QRectF(output - QPointF(radius, radius), size)) });
+    NodeGraphTextItem* name = getNameItem();
+    if (name) {
+        rects.push_back(DecorationRect { QString::fromUtf8("name"), name->isVisible(), name->mapRectToScene(name->boundingRect()) });
+    }
+
+    return rects;
 }
 
 void

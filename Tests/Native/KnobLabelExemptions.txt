@@ -243,3 +243,4 @@ Unpremult hostUnPremultBy reason: the host adds this knob to every colour node, 
 VectorBlur enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 ZDefocus enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 ShaderParameter ParameterPage reason: a shader network node names each page <page>Page so it never collides with the attribute knobs, which other shader nodes name after their renderer's input tokens; the label is the page title
+preferences usdNodeStyle reason: the name keeps the lowercase camelCase of its siblings imageNodeStyle and geometryNodeStyle, and the label spells the acronym USD

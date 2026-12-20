@@ -111,6 +111,9 @@ public:
 
     void refreshPosition(const QPointF & center);
 
+    // The badge's ellipse, in the decorations item's coordinates.
+    QRectF rect() const;
+
 private:
     NodeGuiDecorations* _layer;
     std::size_t _index;
@@ -153,6 +156,11 @@ public:
     std::size_t addBadge(const Badge& badge);
 
     Badge& badge(std::size_t index)
+    {
+        return _badges[index];
+    }
+
+    const Badge& badge(std::size_t index) const
     {
         return _badges[index];
     }
@@ -730,6 +738,27 @@ protected:
     // Null when the node shows no plug-in icon.
     NodeGraphPixmapItem* getPluginIconItem() const { return _pluginIcon; }
 
+    // The Merge operator icon, hidden on other nodes.
+    QGraphicsPixmapItem* getPresetIconItem() const { return _presetIcon; }
+
+    enum NodeBadgeEnum {
+        eNodeBadgeMessage = 0,
+        eNodeBadgeStreamIssues,
+        eNodeBadgeExpression,
+        eNodeBadgeAvailableViews,
+        eNodeBadgeLinkedNode,
+        eNodeBadgePassThrough,
+        eNodeBadgeTemplate,
+    };
+
+    static double badgeDiameter(NodeBadgeEnum badge);
+
+    /**
+     * @brief Where badge's centre sits, in node coordinates, for a body filling bbox. The default
+     * puts each on the body's edges and corners.
+     **/
+    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const;
+
     // The colour the name item's text is picked to read against.
     QColor getNameBackgroundColor() const;
 
@@ -995,6 +1024,18 @@ protected:
     virtual QVariant itemChange(GraphicsItemChange change, const QVariant& value) OVERRIDE;
 
 public:
+    struct DecorationRect {
+        QString name;
+        bool shown = false;
+        QRectF sceneRect;
+    };
+
+    /**
+     * @brief The scene rects of the node's badges and of its plug-in and preset icons, shown or
+     * not, named "badge:<kind>" and "icon:<kind>"; for GUI tests.
+     **/
+    std::vector<DecorationRect> getDecorationSceneRects() const;
+
     // The halo drawn behind the pipes, or NULL when the node has none.
     NodeGraphRectItem* getStateIndicator() const
     {

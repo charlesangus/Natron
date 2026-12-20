@@ -333,6 +333,12 @@ public:
     // Whether knob's value is shown as a swatch, written to *color in display space.
     static bool valueSummaryColor(const KnobIPtr& knob, QColor* color);
 
+    /**
+     * @brief The title's area as "title", the label as "label" and each row as "row:<n>", in
+     * scene coordinates; for GUI tests.
+     **/
+    std::vector<DecorationRect> getContentSceneRects() const;
+
 private:
     virtual void createGui() OVERRIDE FINAL;
 
@@ -363,7 +369,23 @@ private:
 
     void refreshTitle();
 
+    // The header's area left of the fold button and the header icons, which the title takes.
+    QRectF titleRect() const;
+
     virtual void nameItemTextChanged() OVERRIDE FINAL;
+
+    // Whether the node is a classic node drawn with ports rather than a network node.
+    bool isClassicNode() const;
+
+    // The plug-in and preset icons a classic node shows at the header's right end, rightmost first.
+    std::vector<QGraphicsPixmapItem*> headerIcons() const;
+
+    // The width the header icons take, with their gaps; 0 when there are none.
+    double headerIconsWidth() const;
+
+    void placeHeaderIcons();
+
+    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const OVERRIDE FINAL;
 
     void refreshLabel();
 

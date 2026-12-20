@@ -214,6 +214,12 @@ PortListLayout::outputNameForInput(int inputNb) const
     return outputReadBy(_node->getNode(), inputNb);
 }
 
+bool
+PortListLayout::hasOutputEdge() const
+{
+    return !getNetworkPorts() && !isMissingPlugin();
+}
+
 void
 PortListLayout::resetInputs(std::size_t inputCount)
 {

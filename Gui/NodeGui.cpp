@@ -602,6 +602,10 @@ NodeGui::initialize(NodeGraph* dag,
     Backdrop* isBd = dynamic_cast<Backdrop*>( iseffect.get() );
     if (!isBd && !internalNode->isOutputNode() && _connectorLayout->hasOutputEdge()) {
         _outputEdge = new Edge(thisAsShared, edgeParent());
+        if (dynamic_cast<PortNodeGui*>(this)) {
+            _outputEdge->setActive(false);
+            _outputEdge->hide();
+        }
     }
 
     restoreStateAfterCreation();
@@ -1761,8 +1765,6 @@ NodeGui::resize(int width,
     }
     const QPointF topLeft = mapFromParent( pos() );
     const QPointF bottomRight(topLeft.x() + width, topLeft.y() + height);
-    const QPointF bottomLeft = topLeft + QPointF(0, height);
-    const QPointF topRight = topLeft + QPointF(width, 0);
 
     QRectF bbox(topLeft.x(), topLeft.y(), width, height);
 
@@ -1798,24 +1800,22 @@ NodeGui::resize(int width,
         _resizeHandle->setPolygon(poly);
     }
 
-    int midNodeX = topLeft.x() + iconWidth + (width - iconWidth) / 2;
-    QPointF bitDepthPos(midNodeX, 0);
-    _streamIssuesWarning->refreshPosition(bitDepthPos);
+    _streamIssuesWarning->refreshPosition(badgeCenter(eNodeBadgeStreamIssues, bbox));
 
     if (_expressionIndicator) {
-        _expressionIndicator->refreshPosition(topRight);
+        _expressionIndicator->refreshPosition(badgeCenter(eNodeBadgeExpression, bbox));
     }
     if (_availableViewsIndicator) {
-        _availableViewsIndicator->refreshPosition(topLeft);
+        _availableViewsIndicator->refreshPosition(badgeCenter(eNodeBadgeAvailableViews, bbox));
     }
     if (_linkedNodeIndicator) {
-        _linkedNodeIndicator->refreshPosition(bottomLeft);
+        _linkedNodeIndicator->refreshPosition(badgeCenter(eNodeBadgeLinkedNode, bbox));
     }
     if (_passThroughIndicator) {
-        _passThroughIndicator->refreshPosition(bottomRight);
+        _passThroughIndicator->refreshPosition(badgeCenter(eNodeBadgePassThrough, bbox));
     }
     if (_templateIndicator) {
-        _templateIndicator->refreshPosition(QPointF(midNodeX, bottomLeft.y()));
+        _templateIndicator->refreshPosition(badgeCenter(eNodeBadgeTemplate, bbox));
     }
 
     refreshUserColorBorderGeometry();
@@ -2758,10 +2758,7 @@ NodeGui::refreshMessageGeometry(const QRectF& bbox)
     const double half = TO_DPIX(NATRON_MESSAGE_BORDER_WIDTH) / 2.;
     _messageBorder->setRect(bbox.adjusted(half, half, -half, -half));
 
-    // One expression badge's width in from the corner, so the two stay side by side.
-    const double badgeDiameter = TO_DPIX(NATRON_MESSAGE_BADGE_DIAMETER);
-    const double expressionRadius = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2.;
-    _messageBadge->setCenter(QPointF(bbox.right() - expressionRadius - badgeDiameter / 2., bbox.top()));
+    _messageBadge->setCenter(badgeCenter(eNodeBadgeMessage, bbox));
 
     if (_messageCaptionLine.isEmpty()) {
         _messageCaption->setText(QString());
@@ -2785,6 +2782,90 @@ NodeGui::refreshMessageGeometry(const QRectF& bbox)
     }
     const double textWidth = _messageCaption->boundingRect().width();
     _messageCaption->setPos(bbox.center().x() - textWidth / 2., bbox.bottom() + TO_DPIY(NATRON_MESSAGE_CAPTION_GAP));
+}
+
+double
+NodeGui::badgeDiameter(NodeBadgeEnum badge)
+{
+    switch (badge) {
+    case eNodeBadgeMessage:
+        return TO_DPIX(NATRON_MESSAGE_BADGE_DIAMETER);
+    case eNodeBadgeLinkedNode:
+    case eNodeBadgeTemplate:
+        return TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
+    case eNodeBadgeStreamIssues:
+    case eNodeBadgeExpression:
+    case eNodeBadgeAvailableViews:
+    case eNodeBadgePassThrough:
+    default:
+        // Letter badges take a whole number of pixels.
+        return (int)TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER);
+    }
+}
+
+QPointF
+NodeGui::badgeCenter(NodeBadgeEnum badge,
+                     const QRectF& bbox) const
+{
+    const int iconWidth = getPluginIconWidth();
+    const int width = (int)bbox.width();
+    const int midNodeX = (int)(bbox.left() + iconWidth + (width - iconWidth) / 2);
+
+    switch (badge) {
+    case eNodeBadgeMessage: {
+        // One expression badge's width in from the corner, so the two stay side by side.
+        const double expressionRadius = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2.;
+
+        return QPointF(bbox.right() - expressionRadius - badgeDiameter(eNodeBadgeMessage) / 2., bbox.top());
+    }
+    case eNodeBadgeStreamIssues:
+        return QPointF(midNodeX, 0);
+    case eNodeBadgeExpression:
+        return bbox.topRight();
+    case eNodeBadgeAvailableViews:
+        return bbox.topLeft();
+    case eNodeBadgeLinkedNode:
+        return bbox.bottomLeft();
+    case eNodeBadgePassThrough:
+        return bbox.bottomRight();
+    case eNodeBadgeTemplate:
+    default:
+        return QPointF(midNodeX, bbox.bottom());
+    }
+}
+
+std::vector<NodeGui::DecorationRect>
+NodeGui::getDecorationSceneRects() const
+{
+    std::vector<DecorationRect> rects;
+    const std::pair<const char*, const NodeGuiIndicatorPtr*> indicators[] = {
+        { "badge:streamIssues", &_streamIssuesWarning },
+        { "badge:expression", &_expressionIndicator },
+        { "badge:availableViews", &_availableViewsIndicator },
+        { "badge:linkedNode", &_linkedNodeIndicator },
+        { "badge:passThrough", &_passThroughIndicator },
+        { "badge:template", &_templateIndicator },
+    };
+    for (const auto& indicator : indicators) {
+        const NodeGuiIndicatorPtr& badge = *indicator.second;
+        if (badge && _indicatorLayer) {
+            rects.push_back(DecorationRect { QString::fromUtf8(indicator.first), badge->isActive(), _indicatorLayer->mapRectToScene(badge->rect()) });
+        }
+    }
+    if (_messageBadge) {
+        rects.push_back(DecorationRect { QString::fromUtf8("badge:message"), _messageBadge->isVisible(), _messageBadge->mapRectToScene(_messageBadge->shape().boundingRect()) });
+    }
+    const std::pair<const char*, const QGraphicsPixmapItem*> icons[] = {
+        { "icon:plugin", _pluginIcon },
+        { "icon:preset", _presetIcon },
+    };
+    for (const auto& icon : icons) {
+        if (icon.second) {
+            rects.push_back(DecorationRect { QString::fromUtf8(icon.first), icon.second->isVisible(), icon.second->mapRectToScene(icon.second->boundingRect()) });
+        }
+    }
+
+    return rects;
 }
 
 QRectF
@@ -3967,10 +4048,12 @@ NodeGui::refreshOutputEdgeVisibility()
     if (_outputEdge) {
         NodePtr node = getNode();
         // A classic node's nub stays on a connected output too, as the handle for pulling another
-        // pipe from it. Other nodes pull new pipes from their output connector instead.
+        // pipe from it. Other nodes pull new pipes from their output connector instead, and a
+        // node with ports draws no stub at all: its output port is the handle.
         const bool classic = dynamic_cast<RadialLayout*>(_connectorLayout.get()) != 0;
+        const bool ports = dynamic_cast<PortNodeGui*>(this) != 0;
         const bool nubStyle = appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub;
-        const bool showStub = node && (node->getGuiOutputs().empty() || (classic && nubStyle));
+        const bool showStub = node && !ports && (node->getGuiOutputs().empty() || (classic && nubStyle));
         if (showStub && isVisibleTo(parentItem())) {
             if ( !_outputEdge->isVisible() ) {
                 _outputEdge->setActive(true);
@@ -4385,6 +4468,14 @@ bool
 NodeGuiIndicator::isActive() const
 {
     return _layer->badge(_index).active;
+}
+
+QRectF
+NodeGuiIndicator::rect() const
+{
+    const NodeGuiDecorations* layer = _layer;
+
+    return layer->badge(_index).ellipseRect;
 }
 
 void

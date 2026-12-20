@@ -7,7 +7,8 @@ and Vertical, and after each switch checks every node's item style, that positio
 selection are kept, that each connection is still drawn from the source's current item, and that
 nothing inside the builder's graph changed. Then, with Image Node Style on Ports, checks that a
 Merge lists its B, A and Mask ports with their labels and that connecting and disconnecting from
-Python redraws its pipes, and shots the Merge. The preferences are restored at the end.
+Python redraws its pipes, that no badge or icon on it covers its title, label or port rows, and
+shots the Merge. The preferences are restored at the end.
 """
 
 import os
@@ -98,6 +99,17 @@ try:
         got = QMetaObject.invokeMethod(graph, "portRows", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
                                        Q_ARG(str, node.getScriptName()))
         return [str(r) for r in got] if got else []
+
+    def decoration_rects(graph, node):
+        """[(name, shown, (x, y, w, h))] of node's badges, icons, title, label and rows, in scene coordinates."""
+        got = QMetaObject.invokeMethod(graph, "nodeDecorationRects", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                       Q_ARG(str, node.getScriptName()))
+        return [(str(r[0]), bool(r[1]), tuple(float(v) for v in r[2:6])) for r in (got or [])]
+
+    def overlap(a, b):
+        eps = 0.01
+        return (a[0] + eps < b[0] + b[2] and b[0] + eps < a[0] + a[2]
+                and a[1] + eps < b[1] + b[3] and b[1] + eps < a[1] + a[3])
 
     def save_crop(node, name):
         QApplication.processEvents()
@@ -246,6 +258,18 @@ try:
         app.clearSelection()
         yield ("sleep", SETTLE_MS)
         save_crop(merge, "node_style_ports_merge.png")
+
+        rects = decoration_rects(root(), merge)
+        decorations = [(n, r) for n, shown, r in rects
+                       if n.startswith("badge:") or (n.startswith("icon:") and shown)]
+        covered = [(n, r) for n, shown, r in rects if not n.startswith(("badge:", "icon:")) and shown]
+        check(any(n == "icon:preset" for n, _ in decorations), "Merge shows its operator icon (got %r)" % rects)
+        check(any(n == "label" for n, _ in covered) and any(n.startswith("row:") for n, _ in covered),
+              "the hook reports Merge's label and rows (got %r)" % rects)
+        hits = [(d, c) for d, dr in decorations for c, cr in covered if overlap(dr, cr)]
+        check(not hits, "no badge or icon on the Ports Merge covers its title, label or rows (got %r)" % hits)
+        clashes = [(a, b) for i, (a, ar) in enumerate(decorations) for b, br in decorations[i + 1:] if overlap(ar, br)]
+        check(not clashes, "no two badges or icons on the Ports Merge overlap (got %r)" % clashes)
 
         merge.disconnectInput(1)
         ok = yield ("until", lambda: not (edge_state(root(), merge, 1) or ("", False, False))[2], POLL_TIMEOUT_S)

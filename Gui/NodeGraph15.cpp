@@ -200,7 +200,25 @@ NodeGraph::dropArrowOnConnector(Edge* arrow,
     NodeGuiPtr holder = arrow->isOutputEdge() ? arrow->getSource() : arrow->getDest();
     NodeGuiPtr target;
     ConnectorHit hit;
-    if (!holder || !bodyConnectorAt(viewportPos, reach, true, &target, &hit) || (target == holder)) {
+    if (!holder) {
+        return false;
+    }
+    if (!bodyConnectorAt(viewportPos, reach, true, &target, &hit)) {
+        if (!arrow->isOutputEdge()) {
+            return false;
+        }
+        // Dropped anywhere on a port node's input row, the pipe connects to that row's input.
+        const QPointF scenePos = mapToScene(viewportPos);
+        PortNodeGui* ports = portNodeAt(scenePos);
+        const int rowInput = (ports && ports->getConnectorLayout()->hasOutputEdge()) ? ports->inputAt(scenePos) : -1;
+        if (rowInput < 0) {
+            return false;
+        }
+        target = ports->shared_from_this();
+        hit.kind = eConnectorKindInput;
+        hit.inputNb = rowInput;
+    }
+    if (target == holder) {
         return false;
     }
     if (!arrow->isOutputEdge()) {
@@ -1862,7 +1880,11 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
         nodeHoldingEdge->refreshEdges();
         if (_imp->_arrowRevealed) {
             _imp->_arrowSelected->initLine();
-            nodeHoldingEdge->refreshOutputEdgeVisibility();
+            if (_imp->_arrowSelected->isOutputEdge()) {
+                nodeHoldingEdge->refreshOutputEdgeVisibility();
+            } else {
+                _imp->_arrowSelected->refreshState();
+            }
         }
         scene()->update();
     } else if (state == eEventStateDraggingPortPipe) {
@@ -1873,10 +1895,12 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
         arrow->initLine();
         PickUpButtonEnum button = triggerButtonIsLeft(e) ? ePickUpButtonLeft : ePickUpButtonOther;
         if (_imp->_arrowRevealed) {
-            // A stub shown only for the drag cannot be carried, so a click puts it away again.
-            NodeGuiPtr holder = arrow->getSource();
+            // An edge shown only for the drag cannot be carried, so a click puts it away again.
+            NodeGuiPtr holder = arrow->isOutputEdge() ? arrow->getSource() : NodeGuiPtr();
             if (holder) {
                 holder->refreshOutputEdgeVisibility();
+            } else if (!arrow->isOutputEdge()) {
+                arrow->refreshState();
             }
         } else if (shouldStartPickUp(button, arrowPressToRelease, arrowDragDistance)) {
             QPointF pressScene = mapToScene(_imp->_pressPos);

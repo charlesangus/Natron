@@ -934,6 +934,33 @@ NodeGraph::portRows(const QString& scriptName) const
     return rows;
 }
 
+QVariantList
+NodeGraph::nodeDecorationRects(const QString& scriptName) const
+{
+    QVariantList rects;
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        std::vector<NodeGui::DecorationRect> all = gui->getDecorationSceneRects();
+        std::vector<NodeGui::DecorationRect> covered;
+        if (const VerticalNodeGui* vertical = dynamic_cast<const VerticalNodeGui*>(gui.get())) {
+            covered = vertical->getConnectorSceneRects();
+        } else if (const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui.get())) {
+            covered = ports->getContentSceneRects();
+        }
+        all.insert(all.end(), covered.begin(), covered.end());
+        for (const NodeGui::DecorationRect& rect : all) {
+            rects.push_back(QVariant(QVariantList() << rect.name << rect.shown << rect.sceneRect.x() << rect.sceneRect.y() << rect.sceneRect.width() << rect.sceneRect.height()));
+        }
+
+        return rects;
+    }
+
+    return rects;
+}
+
 NodeGuiPtr
 NodeGraph::createNodeGUI(const NodePtr & node,
                          const CreateNodeArgs& args)

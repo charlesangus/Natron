@@ -61,6 +61,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraphKiss.h"
 #include "Gui/NodeGraphSplice.h"
 #include "Gui/NodeGui.h"
+#include "Gui/PortNodeGui.h"
 #include "Gui/RadialLayout.h"
 
 #include "Global/QtCompat.h"
@@ -506,11 +507,12 @@ nearestFreeConnector(NodeGui* gui,
     if (!layout || !node) {
         return -1;
     }
+    const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui);
     const std::vector<Edge*>& arrows = gui->getInputsArrows();
     int best = -1;
     double bestDist2 = 0.;
     for (int i = 0; i < (int)arrows.size(); ++i) {
-        if (!arrows[i] || arrows[i]->hasSource() || !layout->showsInput(i)) {
+        if (!arrows[i] || arrows[i]->hasSource() || !layout->showsInput(i) || (ports && !ports->isInputDrawn(i))) {
             continue;
         }
         if (source && !kissConnectionIsOk(node->canConnectInput(source, i))) {
@@ -656,16 +658,23 @@ NodeGraph::updateKissPreview()
         nodesById[id] = gui;
         EffectInstancePtr effect = node->getEffectInstance();
 
+        const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui.get());
+        // A port node hides its free inputs' edges; their ports are where they are reached.
+        const bool portInputs = ports && gui->getConnectorLayout()->hasOutputEdge();
         const std::vector<Edge*>& arrows = gui->getInputsArrows();
         for (std::size_t i = 0; i < arrows.size(); ++i) {
             Edge* arrow = arrows[i];
-            if (!arrow || !arrow->isVisible() || arrow->hasSource()) {
+            if (!arrow || arrow->hasSource()) {
+                continue;
+            }
+            const bool atPort = portInputs && ports->isInputDrawn(arrow->getInputNumber());
+            if (!arrow->isVisible() && !atPort) {
                 continue;
             }
             if (effect && effect->isInputRotoBrush(arrow->getInputNumber())) {
                 continue;
             }
-            const QPointF tip = arrow->mapToScene(arrow->line().p2());
+            const QPointF tip = atPort ? gui->mapToScene(gui->getConnectorLayout()->inputAnchor(arrow->getInputNumber(), gui.get()).point) : arrow->mapToScene(arrow->line().p2());
             inputs.push_back(KissInputTip(id, arrow->getInputNumber(), tip.x(), tip.y()));
             inputNear.push_back(targetsNear(tip));
         }

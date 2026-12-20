@@ -56,6 +56,9 @@ public:
     void showConnectorName(const ConnectorHit& hit);
     void hideConnectorName();
 
+    // The connector dots at their hovered size, then the name, in scene coordinates; for GUI tests.
+    std::vector<DecorationRect> getConnectorSceneRects() const;
+
 private:
     virtual void createGui() OVERRIDE FINAL;
 
@@ -79,6 +82,11 @@ private:
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
     virtual void adjustSizeToContent(int* w, int* h, bool adjustToTextSize) OVERRIDE FINAL;
     virtual void resizeExtraContent(int w, int h, bool forceResize) OVERRIDE FINAL;
+
+    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const OVERRIDE FINAL;
+
+    // The width the preset icon takes left of the body, with its gap; 0 when it is hidden.
+    double presetIconReach() const;
 
     void placeConnectorName();
 

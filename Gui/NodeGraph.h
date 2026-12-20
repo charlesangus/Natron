@@ -180,6 +180,13 @@ public:
     // without a port are left out. Empty when the node has no Ports item.
     Q_INVOKABLE QVariantList portRows(const QString& scriptName) const;
 
+    // Test hook for GUI scripts: one [name, shown, x, y, width, height] scene rect per decoration
+    // of the named node, its badges as "badge:<kind>" and icons as "icon:<kind>", shown or not,
+    // then per item it must not cover: a Vertical item's connector dots, at their hovered size, as
+    // "input:<n>" and "output" and its name as "name"; a Ports item's title area, label and rows
+    // as "title", "label" and "row:<n>". Empty when no active node has that script name.
+    Q_INVOKABLE QVariantList nodeDecorationRects(const QString& scriptName) const;
+
     // Test hook for GUI scripts: [source, current, visible] of the named node's input edge
     // inputNb: the script name of the node it is drawn from, empty when none, whether it is drawn
     // from that node's item in this graph rather than from an item since replaced, and whether
@@ -680,13 +687,15 @@ private:
     bool bodyConnectorAt(const QPoint& viewportPos, double reach, bool withPorts, NodeGuiPtr* node, ConnectorHit* hit);
 
     /**
-     * @brief Makes the pipe held by the vertical-node connector under viewportPos the dragged
-     * arrow: an input's pipe, or the output's stub, shown for the drag when it is hidden.
+     * @brief Makes the pipe held by the connector under viewportPos of a vertical node, or of a
+     * classic node drawn with ports, the dragged arrow: an input's pipe, or the output's stub,
+     * shown for the drag when it is hidden.
      **/
     bool beginConnectorDrag(const QPoint& viewportPos);
 
     /**
-     * @brief Connects arrow through the connector it is dropped on at viewportPos. Returns false when
+     * @brief Connects arrow through the connector it is dropped on at viewportPos, or for an
+     * output, through the port-node input row it is dropped on. Returns false when
      * no connector takes the drop; *connected then tells whether a connection was made.
      **/
     bool dropArrowOnConnector(Edge* arrow, const QPoint& viewportPos, bool* connected);

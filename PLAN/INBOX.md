@@ -9,11 +9,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - On a blue screen, ColorDifferenceKeyer gives infinite white (and negative infinite white) a NaN alpha, because the colour difference is inf − inf. Should a NaN difference key nothing?
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
-### 2026-12-19T00:30:00Z — change-request
-- refs: M835
-- from: natron-executor-7
-- Flake: `NatronUtilityRasterPart4` failed once and passed on ctest's retry in M471 - Lens Browser Previews' fast gate 50379684734 (c8aff985bb, shard 1). M471 touches the lens browser, LensFlare and packaging, not the Utility renderer. Same suite as earlier timeouts filed for M835 - Gate Flakes And Weak Checks.
-
 ### 2026-12-18T22:40:00Z — info
 - refs: none
 - Flake again in the M477 - Lens Cross-Section Panel remote gate (run 50390289145, fast), which touches no USD or render-viewer code: `USDRenderViewerRefineTest.AnEngineLostTwiceRendersTheFinalSamplesWithAWarning` at `Tests/Scene/USDRender_Test.cpp:4341`, 57 refine samples where 64 were expected. Same viewer refine flake already filed; add the occurrence.

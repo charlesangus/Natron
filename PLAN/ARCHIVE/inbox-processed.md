@@ -2876,3 +2876,9 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: none
 - Follow-up from M888 - Volume Blur And Sharpen (F35 - Pyro / E22 - Simulation And Solvers): `volumeFilterApply` (`Engine/Nodes/Geometry/VolumeFilterOps.cpp`) builds a sparse tile field that also allocates velocity storage it never uses, so filtering a large grid costs extra memory. Let the field be created scalar- or vector-only for filtering, and wire the nodes to the GPU path of `SparseTileFilter` (they run CPU only today). Small task; measure memory on a large grid before/after.
   - applied 2026-12-20 by cat-plan drain: new row M960 - Volume Filter Memory And GPU Path (F35 - Pyro)
+
+### 2026-12-19T00:30:00Z — change-request
+- refs: M835
+- from: natron-executor-7
+- Flake: `NatronUtilityRasterPart4` failed once and passed on ctest's retry in M471 - Lens Browser Previews' fast gate 50379684734 (c8aff985bb, shard 1). M471 touches the lens browser, LensFlare and packaging, not the Utility renderer. Same suite as earlier timeouts filed for M835 - Gate Flakes And Weak Checks.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2

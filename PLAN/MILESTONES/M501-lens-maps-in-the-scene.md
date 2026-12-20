@@ -25,13 +25,13 @@ Lenses with no model travel in the scene as maps (design: `PLAN/DESIGN/2026-11-1
 
 ## Phase 501.1: Schema and loading
 
-- [ ] M501.P1.T1 — Map attributes and SceneLens map read
+- [x] M501.P1.T1 — Map attributes and SceneLens map read
   - files: `Engine/Nodes/Scene/lens/generatedSchema.usda`, `Engine/Nodes/Scene/SceneLens.{h,cpp}`, `Tests/Scene/SceneLens_Test.cpp`
   - approach: add the four attributes. `LensSample` gains map paths resolved at the time (assets are held, not interpolated) plus the type and scale; `model = none` is valid when a map exists. `authorLens` writes maps.
   - verify: gtest: a time-sampled `undistortMap` resolves frame 1001's value at 1001.5; map-only with `model` none is valid; model and maps together report the model as active.
   - size: M
 
-- [ ] M501.P1.T2 — Shared lens map loader and inversion
+- [x] M501.P1.T2 — Shared lens map loader and inversion
   - files: new `Engine/Nodes/Scene/SceneLensMaps.{h,cpp}`, `Tests/Scene/SceneLensMaps_Test.cpp`
   - approach: load the needed direction as an STMap-convention float image. IDistort is converted to positions; a missing direction is built by the M433 inverter at map resolution. Loading is async, cancels quickly on abort, and is cached by asset path and sample. It returns errors, never empty images.
   - verify: gtest: an IDistort map and its STMap equivalent load to equal images; the inverse of a synthetic barrel undistort map matches the analytic redistort within one texel; an abort mid-load returns promptly.
@@ -39,7 +39,7 @@ Lenses with no model travel in the scene as maps (design: `PLAN/DESIGN/2026-11-1
 
 ## Phase 501.2: Authoring
 
-- [ ] M501.P2.T1 — USDLensDistortion map inputs and file maps
+- [x] M501.P2.T1 — USDLensDistortion map inputs and file maps
   - files: `Engine/Nodes/Scene/USDLensDistortion.{h,cpp}`, `Engine/Nodes/Scene/docs/USDLensDistortion.md`, `Tests/Scene/USDLensDistortion_Test.cpp`
   - approach: optional image inputs author `natron://` live images (per frame when the input is animated, otherwise once) through `LiveTextureStore`. The file knobs author asset paths. `model` may be set to None for map-only.
   - verify: gtest: a connected STMap input authors a resolvable URI and USDWrite with Export Live Textures writes the EXRs; a file map round-trips through USDWrite/USDRead with a rewritten path.
@@ -72,3 +72,8 @@ Lenses with no model travel in the scene as maps (design: `PLAN/DESIGN/2026-11-1
   - size: M
 
 **Verification gate:** full build and ctest green (CPU and GPU legs), PR CI green, a remote GUI gate including `Tests/gui/m501_lens_maps.py` and `Tests/gui/scene_projection_delegates.py`. A map-only versus model projection pair shared one file each.
+
+## Decisions
+
+- 2026-12-20 — **Map-only lens:** `LensSample::active` still means "has a model", so a map-only lens is `!active && hasMap()` and existing callers are unchanged. The loader (`SceneLensMaps`) has no USD dependency, caches by path, file version stamp, type and scale (1 GiB, LRU), and inverts a missing direction in parallel bands. Code: 6cb8a32f3c.
+- 2026-12-20 — **USDLensDistortion maps:** Model None uses the id `none` (the schema token), not `:none`. A connected map input wins over the file for its direction. File maps are one image for all frames; sequences go through the inputs. Map Type and IDistort Scale are not animatable. "IDistort Scale" has a knob-label exemption. Code: 6222cb79e9.

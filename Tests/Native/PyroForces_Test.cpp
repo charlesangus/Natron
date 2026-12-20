@@ -521,7 +521,7 @@ TEST(PyroForces, AFieldForceWithoutItsVolumesDoesNothingAndSaysSo)
     missing.applyCpu(field, substep());
     EXPECT_TRUE(sameVelocity(before, field));
 
-    const PyroFieldForceStep unconnected(PyroFieldForceSettings(), PyroSideInputTilesConstPtr());
+    const PyroFieldForceStep unconnected { PyroFieldForceSettings {}, PyroSideInputTilesConstPtr {} };
     EXPECT_FALSE(unconnected.note(field).empty());
     unconnected.applyCpu(field, substep());
     EXPECT_TRUE(sameVelocity(before, field));

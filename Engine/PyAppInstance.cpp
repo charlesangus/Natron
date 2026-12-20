@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Project.h"
+#include "Engine/PyNotify.h"
 #include "Engine/PyParameter.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/Settings.h"
@@ -519,18 +520,7 @@ App::notify(const QString& severity,
             const QString& title,
             const QString& message)
 {
-    const std::string titleStr = title.toStdString();
-    const std::string messageStr = message.toStdString();
-
-    if (severity == QLatin1String("info")) {
-        Notifications::info(titleStr, messageStr);
-    } else if (severity == QLatin1String("warning")) {
-        Notifications::warning(titleStr, messageStr);
-    } else if (severity == QLatin1String("error")) {
-        Notifications::error(titleStr, messageStr);
-    } else {
-        PyErr_SetString(PyExc_ValueError, "App.notify: severity must be \"info\", \"warning\" or \"error\".");
-    }
+    notifyFromPython(severity, title, message, nullptr);
 }
 
 void

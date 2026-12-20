@@ -29,7 +29,9 @@
 #include "Global/Macros.h"
 
 #include <deque>
+#include <functional>
 #include <mutex>
+#include <vector>
 
 #include <QDateTime>
 #include <QObject>
@@ -46,6 +48,15 @@ enum NotificationSeverityEnum {
     eNotificationSeverityError
 };
 
+/**
+ * @brief A follow-up the user can start from a notification, shown as a button labelled label.
+ * The callback always runs on the main thread.
+ **/
+struct NotificationAction {
+    QString label;
+    std::function<void()> callback;
+};
+
 struct Notification {
     quint64 id;
     NotificationSeverityEnum severity;
@@ -55,6 +66,7 @@ struct Notification {
     QDateTime time;
     int count;
     bool read;
+    std::vector<NotificationAction> actions;
 
     Notification()
         : id(0)
@@ -65,6 +77,7 @@ struct Notification {
         , time()
         , count(1)
         , read(false)
+        , actions()
     {
     }
 };
@@ -86,7 +99,8 @@ public:
 
     /**
      * @brief Appends a notification, or merges it into the newest one when severity, title and message are all
-     * equal (count is incremented and the entry becomes unread again). The oldest entry is dropped past kMaxEntries.
+     * equal (count is incremented and the entry becomes unread again, keeping the actions it was first posted
+     * with). The oldest entry is dropped past kMaxEntries.
      * When writeToErrorLog is set the message is also written to the error log with the title as context.
      * @returns the id of the entry holding the notification.
      **/
@@ -95,6 +109,26 @@ public:
                  const QString& message,
                  bool isHtml = false,
                  bool writeToErrorLog = true);
+
+    quint64 post(NotificationSeverityEnum severity,
+                 const QString& title,
+                 const QString& message,
+                 const std::vector<NotificationAction>& actions,
+                 bool isHtml = false,
+                 bool writeToErrorLog = true);
+
+    /**
+     * @brief Dismisses one notification.
+     * @returns false when no entry has that id.
+     **/
+    bool remove(quint64 id);
+
+    /**
+     * @brief Runs the callback of the action at index of the notification id: at once on the main thread, else
+     * queued to it. An exception thrown by the callback is reported as an error notification.
+     * @returns false when there is no such notification or action.
+     **/
+    bool runAction(quint64 id, int index);
 
     // Oldest first.
     std::deque<Notification> entries() const;

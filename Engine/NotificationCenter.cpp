@@ -25,6 +25,12 @@
 
 #include "NotificationCenter.h"
 
+#include <exception>
+#include <utility>
+
+#include <QMetaObject>
+#include <QThread>
+
 #include "Engine/AppManager.h"
 
 NATRON_NAMESPACE_ENTER
@@ -48,8 +54,22 @@ NotificationCenter::post(NotificationSeverityEnum severity,
                          bool isHtml,
                          bool writeToErrorLog)
 {
+    return post(severity, title, message, std::vector<NotificationAction>(), isHtml, writeToErrorLog);
+}
+
+quint64
+NotificationCenter::post(NotificationSeverityEnum severity,
+                         const QString& title,
+                         const QString& message,
+                         const std::vector<NotificationAction>& actions,
+                         bool isHtml,
+                         bool writeToErrorLog)
+{
     const QDateTime now = QDateTime::currentDateTime();
     quint64 id = 0;
+    // Dropped entries are destroyed after the lock is released: an action's callback may hold a Python
+    // object whose release takes the GIL, which a Python thread posting right now holds while it waits for the lock.
+    std::vector<Notification> dropped;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (!_entries.empty()) {
@@ -69,8 +89,10 @@ NotificationCenter::post(NotificationSeverityEnum severity,
             n.message = message;
             n.isHtml = isHtml;
             n.time = now;
+            n.actions = actions;
             _entries.push_back(n);
             while (_entries.size() > (size_t)kMaxEntries) {
+                dropped.push_back(std::move(_entries.front()));
                 _entries.pop_front();
             }
             id = n.id;
@@ -146,14 +168,84 @@ NotificationCenter::markAllRead()
     }
 }
 
+bool
+NotificationCenter::remove(quint64 id)
+{
+    bool removed = false;
+    Notification dropped;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (std::deque<Notification>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
+            if (it->id == id) {
+                dropped = std::move(*it);
+                _entries.erase(it);
+                removed = true;
+                break;
+            }
+        }
+    }
+    if (removed) {
+        Q_EMIT changed();
+    }
+
+    return removed;
+}
+
+bool
+NotificationCenter::runAction(quint64 id,
+                              int index)
+{
+    NotificationAction action;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        bool found = false;
+        for (const Notification& e : _entries) {
+            if (e.id == id) {
+                if ((index >= 0) && ((std::size_t)index < e.actions.size())) {
+                    action = e.actions[(std::size_t)index];
+                    found = true;
+                }
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    if (!action.callback) {
+        return true;
+    }
+
+    // The callback is copied out so that it runs without the lock: it may post, dismiss or clear.
+    const std::function<void()> run = [action]() {
+        try {
+            action.callback();
+        } catch (const std::exception& e) {
+            Notifications::error(NotificationCenter::tr("Notification action").toStdString(),
+                                 NotificationCenter::tr("\"%1\" failed: %2").arg(action.label, QString::fromUtf8(e.what())).toStdString());
+        } catch (...) {
+            Notifications::error(NotificationCenter::tr("Notification action").toStdString(),
+                                 NotificationCenter::tr("\"%1\" failed.").arg(action.label).toStdString());
+        }
+    };
+    if (QThread::currentThread() == thread()) {
+        run();
+    } else {
+        QMetaObject::invokeMethod(this, [run]() { run(); }, Qt::QueuedConnection);
+    }
+
+    return true;
+}
+
 void
 NotificationCenter::clear()
 {
     bool modified = false;
+    std::deque<Notification> dropped;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         modified = !_entries.empty();
-        _entries.clear();
+        dropped.swap(_entries);
     }
     if (modified) {
         Q_EMIT changed();

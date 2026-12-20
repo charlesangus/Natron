@@ -25,13 +25,19 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <chrono>
+#include <deque>
+#include <functional>
 #include <list>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QString>
 #include <QStringList>
 
@@ -194,6 +200,134 @@ TEST_F(NotificationCenterTest, WorkerThreadErrorReturnsWithoutAnEventLoop)
     EXPECT_EQ(center.entries().back().title, QString::fromUtf8("Render"));
     EXPECT_EQ(center.entries().back().message, QString::fromStdString(message));
     EXPECT_EQ(errorLogEntriesWith(QString::fromStdString(message)), loggedBefore + 1);
+    center.clear();
+}
+
+namespace {
+NotificationAction
+makeAction(const char* label,
+           const std::function<void()>& callback)
+{
+    NotificationAction action;
+    action.label = QString::fromUtf8(label);
+    action.callback = callback;
+
+    return action;
+}
+} // namespace
+
+TEST_F(NotificationCenterTest, ActionsAreKeptWithTheirLabels)
+{
+    NotificationCenter center;
+    std::vector<NotificationAction> actions;
+    actions.push_back(makeAction("First", []() { }));
+    actions.push_back(makeAction("Second", []() { }));
+    center.post(eNotificationSeverityWarning, QString::fromUtf8("a"), QString::fromUtf8("with"), actions, false, false);
+    center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("without"), false, false);
+    const std::deque<Notification> entries = center.entries();
+    ASSERT_EQ(entries.size(), (size_t)2);
+    ASSERT_EQ(entries.front().actions.size(), (size_t)2);
+    EXPECT_EQ(entries.front().actions[0].label, QString::fromUtf8("First"));
+    EXPECT_EQ(entries.front().actions[1].label, QString::fromUtf8("Second"));
+    EXPECT_TRUE(entries.back().actions.empty());
+}
+
+TEST_F(NotificationCenterTest, RunActionCallsTheRightCallbackOnTheMainThread)
+{
+    NotificationCenter center;
+    int first = 0;
+    int second = 0;
+    std::vector<NotificationAction> actions;
+    actions.push_back(makeAction("First", [&first]() { ++first; }));
+    actions.push_back(makeAction("Second", [&second]() { ++second; }));
+    const quint64 id = center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("b"), actions, false, false);
+
+    EXPECT_TRUE(center.runAction(id, 1));
+    EXPECT_EQ(first, 0);
+    EXPECT_EQ(second, 1);
+    EXPECT_FALSE(center.runAction(id, 2));
+    EXPECT_FALSE(center.runAction(id, -1));
+    EXPECT_FALSE(center.runAction(id + 1, 0));
+    EXPECT_EQ(first, 0);
+    EXPECT_EQ(second, 1);
+}
+
+TEST_F(NotificationCenterTest, RunActionFromAWorkerThreadIsQueuedToTheMainThread)
+{
+    NotificationCenter center;
+    std::atomic<int> runs(0);
+    std::atomic<bool> ranOnWorker(false);
+    std::thread::id mainThread = std::this_thread::get_id();
+    std::vector<NotificationAction> actions;
+    actions.push_back(makeAction("Run", [&runs, &ranOnWorker, mainThread]() {
+        if (std::this_thread::get_id() != mainThread) {
+            ranOnWorker = true;
+        }
+        ++runs;
+    }));
+    const quint64 id = center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("b"), actions, false, false);
+
+    bool accepted = false;
+    std::thread worker([&center, &accepted, id]() {
+        accepted = center.runAction(id, 0);
+    });
+    worker.join();
+    EXPECT_TRUE(accepted);
+    EXPECT_EQ(runs.load(), 0);
+    for (int i = 0; i < 100 && runs.load() == 0; ++i) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    EXPECT_EQ(runs.load(), 1);
+    EXPECT_FALSE(ranOnWorker.load());
+}
+
+TEST_F(NotificationCenterTest, MergedRepeatKeepsTheFirstActions)
+{
+    NotificationCenter center;
+    int first = 0;
+    int second = 0;
+    const QString title = QString::fromUtf8("a");
+    const QString message = QString::fromUtf8("same");
+    center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("First", [&first]() { ++first; })), false, false);
+    const quint64 id = center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("Second", [&second]() { ++second; })), false, false);
+    const std::deque<Notification> entries = center.entries();
+    ASSERT_EQ(entries.size(), (size_t)1);
+    EXPECT_EQ(entries.back().count, 2);
+    ASSERT_EQ(entries.back().actions.size(), (size_t)1);
+    EXPECT_EQ(entries.back().actions[0].label, QString::fromUtf8("First"));
+    EXPECT_TRUE(center.runAction(id, 0));
+    EXPECT_EQ(first, 1);
+    EXPECT_EQ(second, 0);
+}
+
+TEST_F(NotificationCenterTest, RemoveDismissesOneNotification)
+{
+    NotificationCenter center;
+    const quint64 a = center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("1"), false, false);
+    const quint64 b = center.post(eNotificationSeverityError, QString::fromUtf8("b"), QString::fromUtf8("2"), false, false);
+    EXPECT_TRUE(center.remove(a));
+    EXPECT_FALSE(center.remove(a));
+    const std::deque<Notification> entries = center.entries();
+    ASSERT_EQ(entries.size(), (size_t)1);
+    EXPECT_EQ(entries.back().id, b);
+    EXPECT_EQ(center.unreadCount(), 1);
+}
+
+TEST_F(NotificationCenterTest, ThrowingActionPostsAnError)
+{
+    NotificationCenter& center = appPTR->getNotificationCenter();
+    center.clear();
+    std::vector<NotificationAction> actions;
+    actions.push_back(makeAction("Retry", []() { throw std::runtime_error("action-failure-text"); }));
+    Notifications::info("api-title", "with an action", actions, false, false);
+    ASSERT_EQ(center.entries().size(), (size_t)1);
+    const quint64 id = center.entries().back().id;
+    EXPECT_TRUE(center.runAction(id, 0));
+    const std::deque<Notification> entries = center.entries();
+    ASSERT_EQ(entries.size(), (size_t)2);
+    EXPECT_EQ(entries.back().severity, eNotificationSeverityError);
+    EXPECT_TRUE(entries.back().message.contains(QString::fromUtf8("Retry")));
+    EXPECT_TRUE(entries.back().message.contains(QString::fromUtf8("action-failure-text")));
     center.clear();
 }
 

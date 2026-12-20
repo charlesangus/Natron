@@ -947,6 +947,11 @@ namespace Notifications {
 void error(const std::string& title, const std::string& message, bool useHtml = false, bool writeToErrorLog = true);
 void warning(const std::string& title, const std::string& message, bool useHtml = false, bool writeToErrorLog = true);
 void info(const std::string& title, const std::string& message, bool useHtml = false, bool writeToErrorLog = true);
+
+// As above, with follow-up actions shown as buttons on the notification.
+void error(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml = false, bool writeToErrorLog = true);
+void warning(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml = false, bool writeToErrorLog = true);
+void info(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml = false, bool writeToErrorLog = true);
 } // namespace Notifications
 
 // put global functions in a namespace, see https://google.github.io/styleguide/cppguide.html#Nonmember,_Static_Member,_and_Global_Functions

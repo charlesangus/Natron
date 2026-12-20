@@ -836,3 +836,30 @@ QToolButton#ColorSelectorButton:pressed {
     top: 0px;
     left: 0px;
 }
+
+/* A card in the notification history: raised above the list, its action buttons drawn in the base
+   colour so they stand out from it. */
+QFrame#notificationCard {
+    background-color: %3;
+    border: 1px solid %4;
+    border-radius: 6px;
+}
+QFrame#notificationCard QLabel,
+QFrame#notificationCard QWidget#notificationActions {
+    background-color: transparent;
+}
+QFrame#notificationCard QPushButton {
+    background-color: %2;
+}
+QFrame#notificationCard QPushButton:pressed {
+    background-color: %4;
+}
+QToolButton#notificationCardClose {
+    background-color: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 1px;
+}
+QToolButton#notificationCardClose:hover {
+    background-color: %4;
+}

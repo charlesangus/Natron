@@ -848,6 +848,7 @@
     <object-type name="App" copyable="false">
         <inject-code class="native" position="beginning">
         #include &lt;limits&gt;
+        #include "Engine/PyNotify.h"
         </inject-code>
         <modify-function signature="createNode(QString,int,Group*, std::map&lt; QString, NodeCreationProperty* &gt;)const">
             <modify-argument index="return">
@@ -917,6 +918,14 @@
                 }
             </inject-code>
         </modify-function>
+        <add-function signature="notify(QString,QString,QString,PyObject*)">
+            <inject-code class="target" position="beginning">
+                Natron::Python::notifyFromPython(%1, %2, %3, %PYARG_4);
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+            </inject-code>
+        </add-function>
         <modify-function signature="addProjectLayer(QString,QStringList)">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>

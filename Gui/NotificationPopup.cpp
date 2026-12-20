@@ -32,10 +32,12 @@
 #include <QFont>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMetaObject>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QVariant>
 
@@ -72,67 +74,16 @@ glyphForSeverity(NotificationSeverityEnum severity)
     return ThemedIcon::eMessageGlyphInformation;
 }
 
-QWidget*
-createRow(const Notification& entry,
-          QWidget* parent)
+QString
+countText(int count)
 {
-    QFrame* row = new QFrame(parent);
+    return QString(QChar(0x00D7)) + QString::number(count);
+}
 
-    row->setObjectName(QString::fromUtf8("notificationRow"));
-    row->setProperty("notificationId", QVariant::fromValue<quint64>(entry.id));
-    row->setFrameShape(QFrame::StyledPanel);
-
-    QHBoxLayout* rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(TO_DPIX(6), TO_DPIX(4), TO_DPIX(6), TO_DPIX(4));
-    rowLayout->setSpacing(TO_DPIX(6));
-
-    const int iconSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
-    QLabel* icon = new QLabel(row);
-    icon->setObjectName(QString::fromUtf8("notificationSeverityIcon"));
-    ThemedIcon::setLabelIcon(icon, ThemedIcon::messageIcon(glyphForSeverity(entry.severity), iconSize), iconSize);
-    icon->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
-    rowLayout->addWidget(icon, 0, Qt::AlignTop);
-
-    QVBoxLayout* textLayout = new QVBoxLayout();
-    textLayout->setContentsMargins(0, 0, 0, 0);
-    textLayout->setSpacing(TO_DPIX(2));
-    rowLayout->addLayout(textLayout, 1);
-
-    QHBoxLayout* header = new QHBoxLayout();
-    header->setContentsMargins(0, 0, 0, 0);
-    header->setSpacing(TO_DPIX(6));
-    textLayout->addLayout(header);
-
-    QLabel* title = new QLabel(entry.title, row);
-    title->setObjectName(QString::fromUtf8("notificationTitle"));
-    title->setTextFormat(Qt::PlainText);
-    title->setWordWrap(true);
-    QFont titleFont = title->font();
-    titleFont.setBold(true);
-    title->setFont(titleFont);
-    header->addWidget(title, 1);
-
-    if (entry.count > 1) {
-        QLabel* count = new QLabel(QString(QChar(0x00D7)) + QString::number(entry.count), row);
-        count->setObjectName(QString::fromUtf8("notificationCount"));
-        count->setTextFormat(Qt::PlainText);
-        header->addWidget(count, 0);
-    }
-
-    QLabel* time = new QLabel(entry.time.toLocalTime().toString(QString::fromUtf8("HH:mm:ss")), row);
-    time->setObjectName(QString::fromUtf8("notificationTime"));
-    time->setTextFormat(Qt::PlainText);
-    header->addWidget(time, 0);
-
-    QLabel* message = new QLabel(entry.message, row);
-    message->setObjectName(QString::fromUtf8("notificationMessage"));
-    message->setTextFormat(entry.isHtml ? Qt::RichText : Qt::PlainText);
-    message->setWordWrap(true);
-    message->setOpenExternalLinks(false);
-    message->setTextInteractionFlags(Qt::NoTextInteraction);
-    textLayout->addWidget(message);
-
-    return row;
+QString
+timeText(const QDateTime& time)
+{
+    return time.toLocalTime().toString(QString::fromUtf8("HH:mm:ss"));
 }
 
 } // anon namespace
@@ -145,7 +96,7 @@ NotificationPopup::NotificationPopup(Gui* gui,
     , _scroll(0)
     , _content(0)
     , _contentLayout(0)
-    , _rows()
+    , _cards()
     , _buttonRow(0)
     , _emptyLabel(0)
     , _rebuildTimer(0)
@@ -170,8 +121,8 @@ NotificationPopup::NotificationPopup(Gui* gui,
     _content = new QWidget();
     _content->setObjectName(QString::fromUtf8("notificationListContent"));
     _contentLayout = new QVBoxLayout(_content);
-    _contentLayout->setContentsMargins(0, 0, 0, 0);
-    _contentLayout->setSpacing(TO_DPIX(4));
+    _contentLayout->setContentsMargins(TO_DPIX(2), TO_DPIX(2), TO_DPIX(2), TO_DPIX(2));
+    _contentLayout->setSpacing(TO_DPIX(6));
     _contentLayout->addStretch(1);
     _scroll->setWidget(_content);
 
@@ -220,6 +171,115 @@ NotificationPopup::~NotificationPopup()
 {
 }
 
+NotificationPopup::Card
+NotificationPopup::createCard(const Notification& entry)
+{
+    const quint64 id = entry.id;
+    QFrame* card = new QFrame(_content);
+
+    card->setObjectName(QString::fromUtf8("notificationCard"));
+    card->setProperty("notificationId", QVariant::fromValue<quint64>(id));
+
+    QVBoxLayout* cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(TO_DPIX(8), TO_DPIX(6), TO_DPIX(4), TO_DPIX(8));
+    cardLayout->setSpacing(TO_DPIX(6));
+
+    QHBoxLayout* top = new QHBoxLayout();
+    top->setContentsMargins(0, 0, 0, 0);
+    top->setSpacing(TO_DPIX(8));
+    cardLayout->addLayout(top);
+
+    const int iconSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
+    QLabel* icon = new QLabel(card);
+    icon->setObjectName(QString::fromUtf8("notificationSeverityIcon"));
+    ThemedIcon::setLabelIcon(icon, ThemedIcon::messageIcon(glyphForSeverity(entry.severity), iconSize), iconSize);
+    icon->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
+    top->addWidget(icon, 0, Qt::AlignTop);
+
+    QVBoxLayout* textLayout = new QVBoxLayout();
+    textLayout->setContentsMargins(0, 0, 0, 0);
+    textLayout->setSpacing(TO_DPIX(2));
+    top->addLayout(textLayout, 1);
+
+    QHBoxLayout* header = new QHBoxLayout();
+    header->setContentsMargins(0, 0, 0, 0);
+    header->setSpacing(TO_DPIX(6));
+    textLayout->addLayout(header);
+
+    QLabel* title = new QLabel(entry.title, card);
+    title->setObjectName(QString::fromUtf8("notificationTitle"));
+    title->setTextFormat(Qt::PlainText);
+    title->setWordWrap(true);
+    QFont titleFont = title->font();
+    titleFont.setBold(true);
+    title->setFont(titleFont);
+    header->addWidget(title, 1);
+
+    QLabel* count = new QLabel(card);
+    count->setObjectName(QString::fromUtf8("notificationCount"));
+    count->setTextFormat(Qt::PlainText);
+    header->addWidget(count, 0, Qt::AlignTop);
+
+    QLabel* time = new QLabel(card);
+    time->setObjectName(QString::fromUtf8("notificationTime"));
+    time->setTextFormat(Qt::PlainText);
+    header->addWidget(time, 0, Qt::AlignTop);
+
+    QLabel* message = new QLabel(entry.message, card);
+    message->setObjectName(QString::fromUtf8("notificationMessage"));
+    message->setTextFormat(entry.isHtml ? Qt::RichText : Qt::PlainText);
+    message->setWordWrap(true);
+    message->setOpenExternalLinks(false);
+    message->setTextInteractionFlags(Qt::NoTextInteraction);
+    textLayout->addWidget(message);
+
+    QToolButton* close = new QToolButton(card);
+    close->setObjectName(QString::fromUtf8("notificationCardClose"));
+    close->setAutoRaise(true);
+    close->setFocusPolicy(Qt::NoFocus);
+    const int closeSize = TO_DPIX(NATRON_SMALL_BUTTON_ICON_SIZE);
+    close->setIconSize(QSize(closeSize, closeSize));
+    close->setIcon(ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH "lucide/x.svg"), closeSize));
+    close->setToolTip(tr("Dismiss this notification."));
+    top->addWidget(close, 0, Qt::AlignTop);
+    QObject::connect(close, &QToolButton::clicked, this, [id]() {
+        appPTR->getNotificationCenter().remove(id);
+    });
+
+    if (!entry.actions.empty()) {
+        QWidget* actionRow = new QWidget(card);
+        actionRow->setObjectName(QString::fromUtf8("notificationActions"));
+        QHBoxLayout* actionLayout = new QHBoxLayout(actionRow);
+        actionLayout->setContentsMargins(0, 0, TO_DPIX(4), 0);
+        actionLayout->setSpacing(TO_DPIX(6));
+        actionLayout->addStretch(1);
+        for (std::size_t i = 0; i < entry.actions.size(); ++i) {
+            const int index = (int)i;
+            Button* button = new Button(entry.actions[i].label, actionRow);
+            button->setObjectName(QString::fromUtf8("notificationAction"));
+            button->setProperty("actionIndex", index);
+            button->setFocusPolicy(Qt::NoFocus);
+            actionLayout->addWidget(button);
+            // Queued so that a callback which spins the event loop cannot delete this card while its
+            // button is still delivering the click.
+            QObject::connect(button, &QPushButton::clicked, this, [id, index]() {
+                NotificationCenter* center = &appPTR->getNotificationCenter();
+                QMetaObject::invokeMethod(center, [center, id, index]() { center->runAction(id, index); }, Qt::QueuedConnection);
+            });
+        }
+        cardLayout->addWidget(actionRow);
+    }
+
+    Card result;
+    result.widget = card;
+    result.countLabel = count;
+    result.timeLabel = time;
+    result.count = 0;
+    result.time = QDateTime();
+
+    return result;
+}
+
 void
 NotificationPopup::showAbove(QWidget* anchor)
 {
@@ -251,16 +311,17 @@ NotificationPopup::rebuild()
 
     const int scrollValue = _scroll->verticalScrollBar()->value();
 
-    // Rows whose notification is unchanged are kept, so opening the popup or a single post does not
-    // recreate up to NotificationCenter::kMaxEntries widgets.
+    // Cards are kept for as long as their notification is, and a repeat only updates the count and
+    // time in place, so opening the popup or a single post does not recreate up to
+    // NotificationCenter::kMaxEntries widgets.
     std::set<quint64> live;
     for (const Notification& entry : entries) {
         live.insert(entry.id);
     }
-    for (std::map<quint64, Row>::iterator it = _rows.begin(); it != _rows.end();) {
+    for (std::map<quint64, Card>::iterator it = _cards.begin(); it != _cards.end();) {
         if (live.count(it->first) == 0) {
             delete it->second.widget;
-            it = _rows.erase(it);
+            it = _cards.erase(it);
         } else {
             ++it;
         }
@@ -270,20 +331,21 @@ NotificationPopup::rebuild()
         delete item;
     }
     for (std::deque<Notification>::const_reverse_iterator it = entries.rbegin(); it != entries.rend(); ++it) {
-        std::map<quint64, Row>::iterator found = _rows.find(it->id);
-        if (found != _rows.end() && (found->second.count != it->count || found->second.time != it->time)) {
-            delete found->second.widget;
-            _rows.erase(found);
-            found = _rows.end();
+        std::map<quint64, Card>::iterator found = _cards.find(it->id);
+        if (found == _cards.end()) {
+            found = _cards.insert(std::make_pair(it->id, createCard(*it))).first;
         }
-        if (found == _rows.end()) {
-            Row row;
-            row.widget = createRow(*it, _content);
-            row.count = it->count;
-            row.time = it->time;
-            found = _rows.insert(std::make_pair(it->id, row)).first;
+        Card& card = found->second;
+        if (card.count != it->count) {
+            card.count = it->count;
+            card.countLabel->setText((it->count > 1) ? countText(it->count) : QString());
+            card.countLabel->setVisible(it->count > 1);
         }
-        _contentLayout->addWidget(found->second.widget);
+        if (card.time != it->time) {
+            card.time = it->time;
+            card.timeLabel->setText(timeText(it->time));
+        }
+        _contentLayout->addWidget(card.widget);
     }
     _contentLayout->addStretch(1);
 

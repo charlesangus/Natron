@@ -1,17 +1,22 @@
 """Notifications are non-modal: app.notify never blocks or raises a dialog, the status bar button
-counts unread ones, its popup lists them newest first, and project load warnings arrive as one
-notification instead of a message box.
+counts unread ones, its popup shows them as cards newest first, each with a close button and a
+button per follow-up action, and project load warnings arrive as one notification instead of a
+message box.
 
 The checks, in order:
   main thread    an info, a warning and an error return at once with no modal widget; the button
                  shows the unread count and names the highest severity; opening the popup lists
-                 the rows newest first and clears the count
+                 the cards newest first and clears the count
   other thread   the same three posted from a threading.Thread
   Clear          empties the popup; Show Error Log opens the log window
+  actions        a card shows a button per action and none without; malformed actions raise
+                 TypeError and post nothing; a card's close button removes it from the history;
+                 an action button runs its callback, and a callback that raises posts an error
   load warnings  loading a project with a dangling input returns with no modal dialog and adds
-                 exactly one notification titled "Project loader"
-  repeats        600 identical posts give one row whose count is 600
-  many           30 distinct posts give a scrolling list
+                 exactly one notification titled "Project loader", whose Show Error Log action
+                 opens the log window
+  repeats        600 identical posts give one card whose count is 600
+  many           30 distinct posts give a scrolling list of cards
 
 Usage (natron-dev container):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
@@ -39,7 +44,7 @@ DISTINCT = 30
 
 try:
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMainWindow, QToolButton, QWidget
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMainWindow, QScrollArea, QToolButton, QWidget
 
     import guitest as gt
     from guitest import check, report, require
@@ -80,29 +85,52 @@ try:
         b = button()
         return b.text() if b is not None else None
 
-    def rows():
-        """The visible rows, top to bottom, as {label objectName: text} snapshots."""
+    def cards():
+        """The visible cards, top to bottom, as snapshots of their title, count, action labels and close button."""
         p = popup()
         if p is None:
             return []
-        found = [r for r in p.findChildren(QWidget, "notificationRow") if r.isVisible()]
-        found.sort(key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
+        found = [c for c in p.findChildren(QWidget, "notificationCard") if c.isVisible()]
+        found.sort(key=lambda c: c.mapTo(p, c.rect().topLeft()).y())
         # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
-        # the label texts are read while p is still held.
+        # everything is read while p is still held.
         snapshots = []
-        for r in found:
-            labels = {}
+        for c in found:
+            snap = {}
             for name in ("notificationTitle", "notificationCount"):
-                label = r.findChild(QLabel, name)
-                labels[name] = label.text() if label is not None else None
-            snapshots.append(labels)
+                label = c.findChild(QLabel, name)
+                snap[name] = label.text() if label is not None else None
+            buttons = [b for b in c.findChildren(QAbstractButton, "notificationAction") if b.isVisible()]
+            buttons.sort(key=lambda b: int(b.property("actionIndex")))
+            snap["actions"] = [b.text() for b in buttons]
+            close = c.findChild(QAbstractButton, "notificationCardClose")
+            snap["close"] = close is not None and close.isVisible()
+            snapshots.append(snap)
         return snapshots
 
-    def row_title(row):
-        return row["notificationTitle"]
+    def card_title(card):
+        return card["notificationTitle"]
 
-    def row_count(row):
-        return row["notificationCount"]
+    def card_count(card):
+        return card["notificationCount"]
+
+    def card_titles():
+        return [card_title(c) for c in cards()]
+
+    def press_in_card(title, name, index=None):
+        """Clicks the button called name on the card titled title, the action at index for an action button."""
+        p = popup()
+        if p is None:
+            return False
+        for c in p.findChildren(QWidget, "notificationCard"):
+            label = c.findChild(QLabel, "notificationTitle")
+            if label is None or label.text() != title:
+                continue
+            for b in c.findChildren(QAbstractButton, name):
+                if index is None or int(b.property("actionIndex")) == index:
+                    b.click()
+                    return True
+        return False
 
     def press(name):
         p = popup()
@@ -110,10 +138,20 @@ try:
         require(b is not None, "the popup has the %s button" % name)
         b.click()
 
-    def notify(severity, title, message):
+    def notify(severity, title, message, actions=None):
         started = time.time()
-        app.notify(severity, title, message)
+        if actions is None:
+            app.notify(severity, title, message)
+        else:
+            app.notify(severity, title, message, actions)
         return time.time() - started
+
+    def log_window_shown():
+        return any(w.isVisible() for w in gt.widgets_of("LogWindow"))
+
+    def hide_log_windows():
+        for w in gt.widgets_of("LogWindow"):
+            w.hide()
 
     def open_popup():
         b = button()
@@ -132,8 +170,8 @@ try:
     def empty_history():
         yield from open_popup()
         press("notificationClear")
-        ok = yield ("until", lambda: len(rows()) == 0, UPDATE_TIMEOUT_S)
-        check(ok, "Clear empties the popup (rows: %d)" % len(rows()))
+        ok = yield ("until", lambda: len(cards()) == 0, UPDATE_TIMEOUT_S)
+        check(ok, "Clear empties the popup (cards: %d)" % len(cards()))
         yield from close_popup()
 
     def build_dangling_project():
@@ -186,9 +224,11 @@ try:
             check(True, "an unknown severity raised ValueError")
 
         yield from open_popup()
-        titles = [row_title(r) for r in rows()]
+        titles = card_titles()
         check(titles == ["Main error", "Main info", "Main warning"],
-              "rows are newest first (got %r)" % (titles,))
+              "cards are newest first (got %r)" % (titles,))
+        check(all(c["close"] and c["actions"] == [] for c in cards()),
+              "each card has a close button and no action buttons")
         ok = yield ("until", lambda: button_text() == "", UPDATE_TIMEOUT_S)
         check(ok, "opening the popup cleared the unread count (got %r)" % button_text())
         gt.shot("m590-popup.png")
@@ -214,19 +254,81 @@ try:
         check(ok, "the button shows 3 unread from the thread (got %r)" % button_text())
         check("error" in button().toolTip(), "the tooltip names error (got %r)" % button().toolTip())
         yield from open_popup()
-        titles = [row_title(r) for r in rows()]
+        titles = card_titles()
         check(titles[:3] == ["Thread error", "Thread warning", "Thread info"] and len(titles) == 6,
-              "six rows, the thread's three first (got %r)" % (titles,))
+              "six cards, the thread's three first (got %r)" % (titles,))
 
         gt.section("clear and error log")
         press("notificationClear")
-        ok = yield ("until", lambda: len(rows()) == 0, UPDATE_TIMEOUT_S)
-        check(ok, "Clear empties the popup (rows: %d)" % len(rows()))
+        ok = yield ("until", lambda: len(cards()) == 0, UPDATE_TIMEOUT_S)
+        check(ok, "Clear empties the popup (cards: %d)" % len(cards()))
         press("notificationShowErrorLog")
-        ok = yield ("until", lambda: any(w.isVisible() for w in gt.widgets_of("LogWindow")), UPDATE_TIMEOUT_S)
+        ok = yield ("until", log_window_shown, UPDATE_TIMEOUT_S)
         check(ok, "Show Error Log opened the log window")
-        for w in gt.widgets_of("LogWindow"):
-            w.hide()
+        hide_log_windows()
+        yield from close_popup()
+
+        gt.section("actions")
+        ran = []
+
+        def retry():
+            ran.append("retry")
+
+        def broken():
+            raise RuntimeError("broken action")
+
+        slowest = notify("warning", "With actions", "a notification with two follow-up actions",
+                         [("Retry", retry), ("Broken", broken)])
+        slowest = max(slowest, notify("info", "Without actions", "a notification with none"))
+        slowest = max(slowest, notify("error", "To dismiss", "closed with its close button", []))
+        check(slowest < INSTANT_S, "posts with and without actions returned at once (%.3f s)" % slowest)
+        check(modal_class() is None, "no modal widget after the posts with actions")
+        for bad in ("not a list", [("Only a label",)], [(1, retry)], [("Label", "not callable")], ["not a tuple"]):
+            try:
+                app.notify("info", "Bad actions", "malformed", bad)
+                check(False, "malformed actions %r raised TypeError" % (bad,))
+            except TypeError:
+                check(True, "malformed actions %r raised TypeError" % (bad,))
+        ok = yield ("until", lambda: button_text() == "3", UPDATE_TIMEOUT_S)
+        check(ok, "the malformed posts added nothing (unread %r)" % button_text())
+
+        yield from open_popup()
+        found = cards()
+        titles = [card_title(c) for c in found]
+        check(titles == ["To dismiss", "Without actions", "With actions"],
+              "three cards newest first, none from the malformed posts (got %r)" % (titles,))
+        by_title = dict((card_title(c), c) for c in found)
+        got = by_title.get("With actions", {}).get("actions")
+        check(got == ["Retry", "Broken"], "the card with actions shows Retry and Broken (got %r)" % (got,))
+        got = [by_title.get(t, {}).get("actions") for t in ("Without actions", "To dismiss")]
+        check(got == [[], []], "the cards without actions show no action buttons (got %r)" % (got,))
+        check(all(c["close"] for c in found), "every card has a close button")
+        gt.shot("m590-popup-actions.png")
+
+        check(press_in_card("To dismiss", "notificationCardClose"), "clicked the close button of To dismiss")
+        ok = yield ("until", lambda: "To dismiss" not in card_titles(), UPDATE_TIMEOUT_S)
+        check(ok, "the dismissed card left the popup (got %r)" % (card_titles(),))
+        titles = card_titles()
+        check(titles == ["Without actions", "With actions"], "the other cards stay (got %r)" % (titles,))
+        check(popup() is not None, "the popup stays open after a dismissal")
+        yield from close_popup()
+        yield from open_popup()
+        titles = card_titles()
+        check(titles == ["Without actions", "With actions"],
+              "the dismissal is gone from the history, not just hidden (got %r)" % (titles,))
+
+        check(press_in_card("With actions", "notificationAction", 0), "clicked Retry")
+        ok = yield ("until", lambda: ran == ["retry"], UPDATE_TIMEOUT_S)
+        check(ok, "the Retry callback ran once (got %r)" % (ran,))
+        check(modal_class() is None, "no modal widget after an action")
+        check(press_in_card("With actions", "notificationAction", 1), "clicked Broken")
+        ok = yield ("until", lambda: "Notification action" in card_titles(), UPDATE_TIMEOUT_S)
+        check(ok, "a callback that raises posts an error notification (got %r)" % (card_titles(),))
+        check(ran == ["retry"], "Broken did not run Retry (got %r)" % (ran,))
+        check(modal_class() is None, "no modal widget after a failing action")
+        press("notificationClear")
+        ok = yield ("until", lambda: len(cards()) == 0, UPDATE_TIMEOUT_S)
+        check(ok, "Clear empties the popup (cards: %d)" % len(cards()))
         yield from close_popup()
 
         gt.section("load warnings")
@@ -240,8 +342,16 @@ try:
         check(modal_class() is None, "no modal dialog after the load settled (got %r)" % modal_class())
         gt.shot("m590-load-warnings.png")
         yield from open_popup()
-        titles = [row_title(r) for r in rows()]
+        found = cards()
+        titles = [card_title(c) for c in found]
         check(titles == ["Project loader"], "one notification titled Project loader (got %r)" % (titles,))
+        got = found[0]["actions"] if found else None
+        check(got == ["Show Error Log"], "the load warnings card offers Show Error Log (got %r)" % (got,))
+        hide_log_windows()
+        check(press_in_card("Project loader", "notificationAction", 0), "clicked the card's Show Error Log")
+        ok = yield ("until", log_window_shown, UPDATE_TIMEOUT_S)
+        check(ok, "the load warnings action opened the log window")
+        hide_log_windows()
         press("notificationClear")
         yield ("sleep", 300)
         yield from close_popup()
@@ -254,11 +364,11 @@ try:
         check(modal_class() is None, "no modal widget after the repeats")
         yield ("sleep", 300)
         yield from open_popup()
-        found = rows()
-        check(len(found) == 1, "one row for %d identical posts (got %d)" % (REPEATS, len(found)))
-        counts = [row_count(r) for r in found]
+        found = cards()
+        check(len(found) == 1, "one card for %d identical posts (got %d)" % (REPEATS, len(found)))
+        counts = [card_count(c) for c in found]
         want = "×%d" % REPEATS
-        check(counts == [want], "the row's count is %s (got %r)" % (want, counts))
+        check(counts == [want], "the card's count is %s (got %r)" % (want, counts))
         press("notificationClear")
         yield ("sleep", 300)
         yield from close_popup()
@@ -268,7 +378,16 @@ try:
             app.notify(("info", "warning", "error")[i % 3], "Notification %02d" % i, "message number %d\nmore detail" % i)
         yield ("sleep", 300)
         yield from open_popup()
-        check(len(rows()) >= 1, "the popup lists rows (got %d)" % len(rows()))
+        check(len(cards()) >= 1, "the popup lists cards (got %d)" % len(cards()))
+        p = popup()
+        scroll = p.findChild(QScrollArea, "notificationList") if p is not None else None
+        maximum = scroll.verticalScrollBar().maximum() if scroll is not None else 0
+        check(maximum > 0, "%d cards make the list scroll (scroll range %d)" % (DISTINCT, maximum))
+        if scroll is not None:
+            scroll.verticalScrollBar().setValue(maximum // 2)
+        scroll = None
+        p = None
+        yield ("sleep", 200)
         gt.shot("m590-popup-many.png")
         press("notificationClear")
         yield ("sleep", 300)

@@ -402,6 +402,9 @@ public:
      * @brief Posts a notification to the status bar's notification history without blocking,
      * from any thread; it is also written to the error log. severity is "info", "warning" or
      * "error"; any other value raises ValueError. In background mode it is printed to the console.
+     * From Python an optional fourth argument, a list of (label, callable) tuples, adds a button
+     * per tuple to the notification that calls the callable with no arguments on the main thread;
+     * a malformed list raises TypeError.
      **/
     void notify(const QString& severity, const QString& title, const QString& message);
 

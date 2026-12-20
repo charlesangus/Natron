@@ -105,6 +105,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/NotificationCenter.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/ProjectPrivate.h"
 #include "Engine/RFV.h"
@@ -1495,7 +1496,12 @@ Project::reportLoadWarnings()
         return;
     }
     const QString message = describeLoadWarnings(warnings);
-    Notifications::warning(tr("Project loader").toStdString(), message.toStdString(), false, false);
+    NotificationAction showLog;
+    showLog.label = tr("Show Error Log");
+    showLog.callback = []() {
+        appPTR->showErrorLog();
+    };
+    Notifications::warning(tr("Project loader").toStdString(), message.toStdString(), std::vector<NotificationAction>(1, showLog), false, false);
 }
 
 void

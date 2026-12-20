@@ -45,9 +45,12 @@ class QWidget;
 
 NATRON_NAMESPACE_ENTER
 
+struct Notification;
+
 /**
- * @brief The notification history, newest first, in a tool window anchored above the status bar
- * button that opens it. It is never modal and never takes the keyboard focus, so whatever the user
+ * @brief The notification history as a scrolling list of cards, newest first, in a tool window
+ * anchored above the status bar button that opens it. Each card can be dismissed on its own and
+ * shows a button per action its notification carries. It is never modal and never takes the keyboard focus, so whatever the user
  * is typing into keeps it. While it is shown, notifications are added live and count as read.
  **/
 class NotificationPopup
@@ -85,11 +88,15 @@ private Q_SLOTS:
     void onShowErrorLogClicked();
 
 private:
-    struct Row {
+    struct Card {
         QWidget* widget;
+        QLabel* countLabel;
+        QLabel* timeLabel;
         int count;
         QDateTime time;
     };
+
+    Card createCard(const Notification& entry);
 
     void fitAndAnchor();
 
@@ -98,7 +105,7 @@ private:
     QScrollArea* _scroll;
     QWidget* _content;
     QVBoxLayout* _contentLayout;
-    std::map<quint64, Row> _rows;
+    std::map<quint64, Card> _cards;
     QWidget* _buttonRow;
     QLabel* _emptyLabel;
     QTimer* _rebuildTimer;

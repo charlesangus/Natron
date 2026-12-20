@@ -85,7 +85,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 
 ## Phase 222.2: Placement honours Execution
 
-- [ ] M222.P2.T1 — Make `placeGraph` honour forced CPU and forced GPU, and add the new reasons
+- [x] M222.P2.T1 — Make `placeGraph` honour forced CPU and forced GPU, and add the new reasons
   - files: `Engine/RenderScheduler.h` (`PlacementReason` 71-95, `Task` ~179), `Engine/GpuPlacement.h`, `Engine/GpuPlacement.cpp` (`judgeByWeight` 276-304, `placeGraph` 369-667), `Engine/ViewerInstance.cpp` (`placementReasonText` 2228-2254), `Gui/GpuOverlay.cpp` (`exitLabel` 583-625), `Tests/gui/m116_gpu_overlay.py` (`REASONS`), `Tests/GpuPlacement_Test.cpp`
   - approach:
     - **New types:**
@@ -256,3 +256,4 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 - 2026-12-19 — Elaborated by an Opus consultant against origin/main 182bf19d6d. Execution=CPU also turns OFX OpenGL rendering off for that node (PM call): it is the per-node off switch the deleted `enableGPURendering` provided, and "CPU" should mean CPU for every render path. A forced-GPU candidate whose region join would form a cycle starts its own one-task region and still runs on the GPU, so the only cycle fallback is a whole-graph cycle. Identity tasks never get a fallback badge, to keep Dots inside forced Groups quiet.
 - 2026-12-19 — P1.T1 410b8068c4 (m222-user-control-of-gpu-placement): knobs deleted; OFX GL tests use GPUContextPool::setRenderingEnabledForTests. Build/test verify batched into the phase gate.
 - 2026-12-19 — P1.T2 1860b35524: Execution knob (hash-exempt, not animated), getEffectiveExecution walks enclosing Groups, Execution=CPU also disables OFX GL. Phase 1 gate m222-g1 (run 50558408519).
+- 2026-12-19 — P2.T1 7b02c14412: forced GPU wraps the region gain (accepted on first judgement, never shrunk); a forced-GPU candidate blocked by a cycle starts its own one-task region and stays on the GPU. Gate m222-g2 (run 50558803418) replaces the cancelled g1.

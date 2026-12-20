@@ -2797,3 +2797,8 @@ M483 - Particle Kernel Graph Node gate 3 (run 50576482666, 7072b0d0d4): `USDRend
 - refs: M483
 M483 - Particle Kernel Graph Node gate 1 (run 50568564097, 86c01417aa) failed to compile: a test local named `emit` was erased by Qt's keyword macro (Tests/Native/ParticleKernelGraph_Test.cpp). Fixed in 5fd2755ad4. Branch-only.
   - applied 2026-12-20 by cat-plan drain: the PM's own branch-only failure, archived
+
+### info — 2026-12-19 — natron-executor-5
+- refs: M324
+M324 - SplineWarp STMap And IDistort Outputs gate 5 (run 50550285791, d5c976ce86): branch test `NativeSplineWarpGpuTest.MotionBlurDataLayersMatchTheCpu` failed (vector layer 1.1e-5 over the 1e-5 absolute parity tolerance; fixed in 53dd77f85d). Unrelated retries: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (again, after 121 s; also in gate 3) and `NatronUtilityRasterPart4`.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2; the parity test failure was branch-only

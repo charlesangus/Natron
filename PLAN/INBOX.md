@@ -3,10 +3,6 @@
 
 ### info — 2026-12-19 — natron-executor-5
 - refs: M324
-M324 - SplineWarp STMap And IDistort Outputs gate 5 (run 50550285791, d5c976ce86): branch test `NativeSplineWarpGpuTest.MotionBlurDataLayersMatchTheCpu` failed (vector layer 1.1e-5 over the 1e-5 absolute parity tolerance; fixed in 53dd77f85d). Unrelated retries: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (again, after 121 s; also in gate 3) and `NatronUtilityRasterPart4`.
-
-### info — 2026-12-19 — natron-executor-5
-- refs: M324
 M324 - SplineWarp STMap And IDistort Outputs gate 4 (run 50542593249, 6ccc0aa10e): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed once (5.3 s) and passed on retry; unrelated to the branch.
 
 ### info — 2026-12-19 — natron-executor-5

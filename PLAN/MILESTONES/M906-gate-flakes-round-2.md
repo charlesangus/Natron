@@ -299,6 +299,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: retry in M515 gate 6 (L618).
 - Part3 and Part4: retry in M201 gate 6 50373192833 (O L3).
 - Part4: retry in M483 gates 6 50589593437 and 9 50597054096 (D L8).
+- Part4: retry in M324 gate 5 50550285791 (D L24).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -354,6 +355,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 **NatronUtilityGoldenTest.TexturedSubdivisionGpu**, and `NatronUtilityGoldenTest` reports that name no case.
 - M483 gate 6 50589593437: retry (D L8).
 - M483 gate 5 50584061577 (4ede013bc7): failed after 122 s, retry; the third time in two days (D L12).
+- M324 gate 5 50550285791 (d5c976ce86): after 121 s, retry (D L24).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).

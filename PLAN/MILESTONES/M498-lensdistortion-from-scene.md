@@ -50,3 +50,5 @@ LensDistortion gains an optional Scene input with Camera and Lens dropdowns and 
 - 2026-12-19 — With Model Source = Scene, a model knob dimension that has keys or an expression keeps them and does not show the scene value, as USDCamera's file display does. Unkeyed knobs show the resolved values with no undo and no render.
 - 2026-12-19 — LensDistortion borrows the Scene input's stage at render time like an image input, with the load set narrowed to the Camera Path, because it is not a scene node.
 - 2026-12-19 — Tasks landed on milestone/m498-lensdistortion-from-scene: 0a1ce23806 (P1.T1, P1.T2), 11a5c5a7fd (P2.T1), c2ce7d2a88 + e416fd93ea (P2.T2), 156e61717f (GPU region engine skips the Scene input). Gate run 50522490206 green: ctest 1466/1466, GUI m498 43/43, m132 127/127, m497 74/74. The Copy button is labelled "Copy From Lens Distortion" to match its script name.
+
+- 2026-12-19 — PR #728 squash-merged into feature/f34-scene-lens-distortion as 12990278e9. PR CI 50546667954 green on 58737c85bb, after the debug-only empty choice-id assert found by run 50531454550 was fixed.

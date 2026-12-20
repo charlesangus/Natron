@@ -279,3 +279,5 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-19T22:00:00Z — info
 - refs: M222
 - Test failure (natron-executor-2), M222 - User Control Of GPU Placement gate m222-g2 (run 50558803418, 7b02c14412): release build failed at `Engine/Node.cpp:537` — `GPUContextPool` used without including its header. Lane's own bug, being fixed in the lane.
+
+- **2026-12-20 · info · refs: M498** — Flakes in PR CI run 50546667954 (PR #728, M498 - LensDistortion From Scene), all passed on retry: `NatronUtilityGoldenTest` failed (156.9 s, fourth time in a day); `NatronUtilityLights` timed out (300 s; retry 41.7 s); `USDRenderMoonRayTest` failed (143 s); `USDRenderMoonRayLooksTest` timed out (300 s; retry 128.9 s).

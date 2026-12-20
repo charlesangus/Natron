@@ -646,7 +646,7 @@ future core work has solid ground to build on.
 | M894 | Pyro Checkpoint Feedback | todo | M884 |  | E22 | F35 | | [M894-pyro-checkpoint-feedback.md](PLAN/MILESTONES/M894-pyro-checkpoint-feedback.md) |
 | M895 | Pyro Toolsets | todo | M881, M885, M886, M887, M889, M893 |  | E22 | F35 | | [M895-pyro-toolsets.md](PLAN/MILESTONES/M895-pyro-toolsets.md) |
 | M896 | Pyro Redesign Audit, Proof And UAT | todo | M885, M886, M887, M889, M890, M891, M892, M893, M894, M895, M897 |  | E22 | F35 | | [M896-pyro-redesign-audit-proof-and-uat.md](PLAN/MILESTONES/M896-pyro-redesign-audit-proof-and-uat.md) |
-| M897 | MoonRay In-Memory VDB Maps | doing | - | natron-executor-8 | E22 | F35 | | [M897-moonray-in-memory-vdb-maps.md](PLAN/MILESTONES/M897-moonray-in-memory-vdb-maps.md) |
+| M897 | MoonRay In-Memory VDB Maps | done | - | natron-executor-8 | E22 | F35 | | [M897-moonray-in-memory-vdb-maps.md](PLAN/MILESTONES/M897-moonray-in-memory-vdb-maps.md) |
 | M554 | Scene Camera For Delegate Renders | done | M345 | | E9 | F1 | | [M554-scene-camera-for-delegate-renders.md](PLAN/MILESTONES/M554-scene-camera-for-delegate-renders.md) |
 | M555 | Dissolve GPU Smaller-Input Mismatch | done | M495 | | E14 |  | | [M555-dissolve-gpu-smaller-input-mismatch.md](PLAN/MILESTONES/M555-dissolve-gpu-smaller-input-mismatch.md) |
 | M556 | Scene Graph Bulk Commands | done | - | | E9 | F37 | | [M556-scene-graph-bulk-commands.md](PLAN/MILESTONES/M556-scene-graph-bulk-commands.md) |

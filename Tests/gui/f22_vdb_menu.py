@@ -39,7 +39,7 @@ PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 
 VDB_IDS = [
     "VDBRead", "VDBFromPolygons", "VDBFromParticles", "VDBConvert", "VDBResample",
-    "VDBSmoothSDF", "VDBReshapeSDF", "VDBCombine", "VDBAnalysis", "VDBRename", "VolumeWrangle", "VDBWrite",
+    "VDBSmoothSDF", "VDBReshapeSDF", "VDBCombine", "VDBAnalysis", "VDBRename", "VolumeWrangle", "VolumeVisualize", "VDBWrite",
     "VolumeBlur", "VolumeSharpen",
 ]
 

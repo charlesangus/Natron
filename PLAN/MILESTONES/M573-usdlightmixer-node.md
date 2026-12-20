@@ -91,19 +91,19 @@ A new scene node, USDLightMixer, whose settings panel is a table of every light 
 
 ## Phase 573.3: Table
 
-- [ ] M573.P3.T1 — The mixer table widget
+- [x] M573.P3.T1 — The mixer table widget
   - files: `Gui/KnobGuiLightMixer.{h,cpp}` (new), `Gui/LightMixerModel.{h,cpp}` (new), `Gui/KnobGuiFactory.cpp`, `Gui/CMakeLists.txt`, `Engine/Nodes/Scene/USDLightMixer.{h,cpp}` (a public accessor for rows and override sets), `Tests/gui/m573_light_mixer.py` (new), GUI test registration
   - approach: a `KnobGui` built for the `mixerTable` placeholder (an `isMixerKnob` check in `createGuiForKnob`, beside `LoopDriverTable::isTableKnob`). It is a `QTableView` over a lazy `QAbstractItemModel`, with Path, Type and the In columns, the optional ones following the show toggles, and a filter line edit. While visible, input and knob changes run `collectLights` off the UI thread with `getShowingViewerContext` and `SceneQueryPool::borrow`, through `QtConcurrent` and a `QFutureWatcher`, with a generation counter dropping stale results. The old rows stay up, marked updating. Editing a cell calls `ensureLightOverrides` and sets the knob through its undoable command. Bool columns are checkboxes, numbers spin-sliders, and Color opens the regular colour picker. Edited cells are bold, missing rows greyed with the Remove Override action, and instance proxies read-only. A hidden widget computes nothing. It fits a 1920x1080 property panel.
   - verify: the Xvfb script builds two USDLights → USDMerge → USDLightMixer shown in a viewer, opens the panel, waits for two rows, edits intensity through the model and asserts the override knob value and that the cell is bold, undoes and asserts it is restored, toggles Solo and asserts the other light's output visibility, and saves a screenshot.
   - size: L
 
-- [ ] M573.P3.T2 — Group rows and New Group
+- [x] M573.P3.T2 — Group rows and New Group
   - files: `Gui/KnobGuiLightMixer.cpp`, `Gui/LightMixerModel.cpp`, `Tests/gui/m573_light_mixer.py`
   - approach: the model becomes a tree. Each group is a collapsible parent row (collapsed by default) showing its master Intensity, Exposure and Tint in the matching columns, with its member lights under it. Ungrouped lights sit at the top level. A light in several groups appears under each. A "New Group" button makes a group from the selected light rows (includes = their paths) and names it `group<N>`. Editing a group row's cell sets its master knob.
   - verify: the Xvfb script selects both light rows, clicks New Group, asserts a group row with two children and the authored collection, sets the master intensity to 2 in the cell and asserts both lights' output intensity doubled, and saves a screenshot with the group expanded.
   - size: M
 
-- [ ] M573.P3.T3 — Select lights in the viewer from rows
+- [x] M573.P3.T3 — Select lights in the viewer from rows
   - files: `Gui/KnobGuiLightMixer.cpp`, `Tests/gui/m573_light_mixer.py`
   - approach: selecting light rows sets the scene prim selection through the path M232 - Scene Selection To Nodes uses (`SceneViewport::setSelectedPrims` or its wrapper), so the viewer and Scene Graph panel highlight them. Group rows select their members. Missing rows select nothing.
   - verify: the Xvfb script selects one row and asserts the viewer's selected prims equal that light's path.
@@ -111,13 +111,13 @@ A new scene node, USDLightMixer, whose settings panel is a table of every light 
 
 ## Phase 573.4: Docs And Audit
 
-- [ ] M573.P4.T1 — Document USDLightMixer
+- [x] M573.P4.T1 — Document USDLightMixer
   - files: `Engine/Nodes/Scene/docs/USDLightMixer.md` (new), tooltips in `Engine/Nodes/Scene/USDLightMixer.cpp`
   - approach: in the style of `docs/USDLight.md`, cover what the table lists, what each column authors (Mute and Solo as visibility, Enable as `active` with its effect on children), override knobs and how they animate, groups and their master maths, missing overrides, instance proxies, and the unloaded-payload rule. Never name another application in the doc or tooltips.
   - verify: the doc renders in the node's help, and a grep of the doc and the `.cpp` for the reference applications' names finds nothing.
   - size: M
 
-- [ ] M573.P4.T2 — Audit the reference controls against the knobs
+- [x] M573.P4.T2 — Audit the reference controls against the knobs
   - files: `Engine/Nodes/Scene/USDLightMixer.cpp` (read), the PR body
   - approach: walk `.local/docs/houdini/nodes/lop/lightmixer.md` (UI, configuration keys, parameters, Transforms) and map every control to its knob or table column, or to its Out reason in this file's Scope. Fix any In control that is missing. Put the table in the PR body only.
   - verify: every reference control appears in the table with a knob, a column or an Out reason, and none listed In is missing.
@@ -132,3 +132,5 @@ A new scene node, USDLightMixer, whose settings panel is a table of every light 
 - 2026-11-24 — **Sliders view Out (user):** the table is the only view.
 - 2026-11-24 — **Light groups In (user):** groups author collections and their master intensity, exposure and tint apply to member lights, as in Phase 573.2.
 - 2026-12-19 — Phases 1–2 in 12812be06d and 384661e451 on milestone/m573-usdlightmixer-node; fast gate: USDLightMixer tests and the muted-light cases on Storm, Cycles and MoonRay pass; GUI m573_light_mixer (52) pass. MoonRay also gets the muted-light case, since the verify says every delegate. Mute and Solo author `visibility = invisible` (PM).
+- 2026-12-19 — Codex review round 1 on PR #733 (3 major, 1 minor, 1 nit), all fixed in 2da14da3b0: Solo counts only soloed lights still on the rendered stage; the table and the render share one group-member traversal (`USDLightMixerLights::selectGroupMembers`), so inactive lights get group masters too and instance-proxy members are skipped with a warning; an override whose light exists but falls outside the Light Pattern is hidden from the table, still applied, and not "missing" (missing = not on the stage); an untouched Mute cell shows the input's own visibility (PM).
+- 2026-12-19 — New Group and Delete Group are not undoable: they create and delete knobs, which the undo stack does not cover; value edits are undoable. Delete Group was added after the control audit found no way to remove a group (PM).

@@ -294,3 +294,8 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - M573 - USDLightMixer Node fast gate (run 50561731861, 384661e451): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (render() returned 1.055 s after the abort, limit 1 s) and `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` (worst 0.1016 vs 0.01) failed; the deep test passed on retry, the abort test failed its rerun too. Both seen before in M563/M564 runs; no MoonRay code touched by this lane beyond a new mute test, which passed.
 
 - **2026-12-20 · info · refs: M498** — Flake: `NatronUtilityRasterPart4` timed out (300.8 s) and passed on retry in remote gate run 50561528018 (F34 - Scene Lens Distortion main merge). It also timed out in run 50512965154 on 2026-12-19.
+
+- type: change-request
+  refs: M882
+  date: 2026-12-19
+  body: Deferred from the M882 - Pyro Microsolver Interface review (PR #734): let the GPU memory pool evict and later re-upload cached pyro side-input buffers (the GPU field type cannot mark its buffers evictable yet, and eviction must protect buffers a running solve is using). Also: the side-input cache holds no reference to a GpuRuntime; each runtime must outlive the cache (documented in PyroSideInputCache.h) — revisit if runtimes can be torn down while a solver lives.

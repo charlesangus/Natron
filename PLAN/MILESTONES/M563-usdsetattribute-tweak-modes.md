@@ -70,7 +70,7 @@ The new modes read the attribute's composed value on the input stage (borrowed t
   - verify: gtest: Replace with a mismatched type still warns and authors; Add with a mismatched type errors with both type names; Remove with any `valueType` blocks the attribute; the existing `USDSetAttributeLookup_Test` cases pass unchanged.
   - size: M
 
-- [ ] M563.P1.T5 — Attribute picker for the attribute name
+- [x] M563.P1.T5 — Attribute picker for the attribute name
   - files: `Engine/Nodes/Scene/USDSetAttribute.{h,cpp}`, its GUI (the attribute-name knob's widget or a picker button beside it, in `Gui/`), `Tests/Scene/SetAttribute3D_Test.cpp`, `Tests/gui/usd_setattribute_modes.py`
   - approach: beside the attribute-name field, a picker (menu or searchable list) of the attributes known for the matched prims: those authored or resolved on the prims (and primvars) plus the ones their prim schemas and applied API schemas define, each with its value type. Choosing one fills the name (and the type, through the existing type lookup). The list is gathered off the main thread with the same lookup path the type lookup uses, never by loading payloads. Free text still works for a new attribute.
   - verify: a gtest lists the known attributes of a matched prim (authored, schema-defined and primvars, with types); the GUI script opens the picker on a Sphere, picks `radius`, and the name and type knobs update; screenshot of the open picker.
@@ -108,3 +108,4 @@ The new modes read the attribute's composed value on the input stage (borrowed t
 - 2026-12-19 — an unloaded payload is reported as missing only for explicit-path patterns; a wildcard pattern skips unloaded branches and reports "N unloaded branches not searched" (the matcher never loads payloads). The test targets `/World/Heavy` by path (PM, code 17426000c3).
 - 2026-12-19 — gate green on 17426000c3 (run 50426735009): 1446/1446 ctest, both GUI scripts pass. Review round 1 closed (all 10 fixed, replies posted). PR #715 marked ready; PR CI 50434235791 (PM).
 - 2026-12-20 — Screenshot review: the attribute name needs a picker of existing/known attributes, not only free text: offer the attributes present on the matched prims and the ones their schemas define, while still accepting a typed name for a new attribute (user).
+- 2026-12-20 — Attribute picker in e70f3439a0 (script fixes 69fd002378, 488b777e51): a chevron beside Attribute Name opens a filterable menu of the matched prims' authored, schema and applied-API attributes with their types (primvars only when Primvar is on), filled off the main thread through the same input-stage path as the type lookup. Release gate: ctest 1446/1446; GUI usd_setattribute_modes (55). Picker screenshot sent (PM).

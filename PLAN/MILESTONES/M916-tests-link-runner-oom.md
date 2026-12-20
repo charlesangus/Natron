@@ -30,6 +30,11 @@ M768 - Debug Tests Link Memory handled the Debug build: `-gsplit-dwarf` plus mol
 - M768 landed its option in the top-level `CMakeLists.txt` and the measurement script `tools/ci/local/measure-link-memory.sh`; if not, this milestone's first task recreates the script.
 - A release `Tests` link is dominated by debug info (-g), as the debug one was.
 
+## Evidence
+
+Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after this milestone was planned. (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
+- 2026-12-18, PR CI run 50407567114 for M579 - USD Value Clip Sequences, Build · release (D L130; filed twice, also D L136).
+
 ## Phase 916.1: Measure and apply
 
 - [ ] M916.P1.T1 — Measure the release Tests link's peak memory per option

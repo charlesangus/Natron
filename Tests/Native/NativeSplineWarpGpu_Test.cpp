@@ -718,12 +718,12 @@ setChannelSelect(const NodePtr& node,
     return true;
 }
 
-// The vector layer holds displacements in pixels, where the CPU and GPU sum the motion-blur
-// sub-frames in a different float order and differ by a few ulps at that magnitude.
+// A vector is the averaged source coordinate minus the pixel centre, so float rounding follows the
+// coordinate's magnitude (up to the frame width in pixels), not the vector's, which can be near zero.
 ParityTolerance
 vectorLayerTolerance()
 {
-    return ParityTolerance::make(1e-5, 1e-6);
+    return ParityTolerance::make(5e-5, 1e-6);
 }
 
 void

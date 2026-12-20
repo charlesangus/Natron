@@ -47,6 +47,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
@@ -300,7 +301,8 @@ fileNameOf(const std::string& name)
 /**
  * @brief Every URI sources author over their frames, keyed to the file in directory it is
  * exported to: <node>_<layer>.exr for a source that does not vary, else <node>_<layer>.<frame>.exr,
- * the frame padded to 4 digits.
+ * the frame padded to 4 digits. A lens map, whose maps are shared by every projection through the
+ * same lens, goes to lensMap_<hash>.exr.
  **/
 std::map<std::string, LiveTextureExport>
 planLiveTextureExports(const LiveTextureSourceList& sources,
@@ -309,6 +311,16 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
     std::map<std::string, LiveTextureExport> exports;
 
     for (const LiveTextureSource& source : sources) {
+        if (source.kind == LiveTextureSource::eKindLensMap) {
+            for (const LiveTextureLensMap& map : source.lensMaps) {
+                LiveTextureExport e;
+                e.source = source;
+                e.frame = map.frame;
+                e.path = QDir(directory).filePath(QString::fromUtf8(kSceneLensMapUriNode "_%1.exr").arg((qulonglong)SceneLensMapBake::getHash(*map.request), 16, 16, QLatin1Char('0')));
+                exports.insert(std::make_pair(SceneLensMapBake::getUri(*map.request), e));
+            }
+            continue;
+        }
         const QString stem = QDir(directory).filePath(fileNameOf(source.nodeName) + QLatin1Char('_') + fileNameOf(source.layer));
         const double first = std::ceil(source.firstFrame);
         const double last = source.varying ? std::max(first, std::floor(source.lastFrame)) : first;
@@ -506,11 +518,10 @@ authorResolvedProjector(const PXR_NS::UsdShadeShader& shader,
     }
     const PXR_NS::SdfPath material = shader.GetPath().GetParentPath();
     const PXR_NS::UsdStageRefPtr scene = shader.GetPrim().GetStage();
-    for (const SceneProjectionCameras::ShaderValue& projected : SceneProjectionCameras::projectorValues(PXR_NS::GfMatrix4d(0.), PXR_NS::GfVec4f(0.f))) {
-        const PXR_NS::UsdShadeShader owner(scene->GetPrimAtPath(material.AppendChild(projected.shader)));
-        const PXR_NS::UsdShadeInput input = (owner && !isProjectionNetworkNode(owner.GetPrim())) ? owner.GetInput(projected.input) : PXR_NS::UsdShadeInput();
+    const auto copyInput = [&out](const PXR_NS::UsdShadeShader& owner, const PXR_NS::TfToken& name) {
+        const PXR_NS::UsdShadeInput input = (owner && !isProjectionNetworkNode(owner.GetPrim())) ? owner.GetInput(name) : PXR_NS::UsdShadeInput();
         if (!input) {
-            continue;
+            return true;
         }
         const PXR_NS::UsdPrim over = out->OverridePrim(owner.GetPath());
         if (!over) {
@@ -538,6 +549,20 @@ authorResolvedProjector(const PXR_NS::UsdShadeShader& shader,
             if (source.Get(&value, time) && !target.Set(value, time)) {
                 return false;
             }
+        }
+
+        return true;
+    };
+    for (const SceneProjectionCameras::ShaderValue& projected : SceneProjectionCameras::projectorValues(PXR_NS::GfMatrix4d(0.), PXR_NS::GfVec4f(0.f))) {
+        if (!copyInput(PXR_NS::UsdShadeShader(scene->GetPrimAtPath(material.AppendChild(projected.shader))), projected.input)) {
+            return false;
+        }
+    }
+    // The lens maps the stage resolved through the deferred camera, whose natron:// URIs the
+    // export then writes out as live textures.
+    for (const char* name : { kUSDProject3DInputLensMap, kUSDProject3DInputLensMapTransform }) {
+        if (!copyInput(shader, PXR_NS::TfToken(name))) {
+            return false;
         }
     }
 
@@ -1249,7 +1274,13 @@ writeScene(const ScenePayload& scene,
 
     const bool exportLiveTextures = settings.exportLiveTextures;
     const QString texturesDir = QDir::cleanPath(QDir(outputDir).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.completeBaseName() + QString::fromUtf8("_textures") : settings.texturesDirectory));
-    std::map<std::string, LiveTextureExport> liveTextures = planLiveTextureExports(SceneOps::getLiveTextures(scene), texturesDir);
+    LiveTextureSourceList liveTextureSources = SceneOps::getLiveTextures(scene);
+    // The lens maps of projections whose camera the scene resolves downstream are known only once
+    // it is composed.
+    if (SceneOps::hasDeferredProjections(scene)) {
+        SceneOps::compose(scene, &liveTextureSources);
+    }
+    std::map<std::string, LiveTextureExport> liveTextures = planLiveTextureExports(liveTextureSources, texturesDir);
     // natron:// URIs written as they are, which only this session resolves.
     std::set<std::string> unexportedLiveTextures;
     // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
@@ -1260,7 +1291,7 @@ writeScene(const ScenePayload& scene,
     std::map<std::string, std::string> deletedSourceConsumers;
     for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
         const NodePtr source = live.second.source.node.lock();
-        if (source && source->isActivated()) {
+        if ((live.second.source.kind == LiveTextureSource::eKindLensMap) || (source && source->isActivated())) {
             continue;
         }
         const NodePtr consumer = live.second.source.consumer.lock();

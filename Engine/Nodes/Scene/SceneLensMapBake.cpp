@@ -29,13 +29,10 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <map>
+#include <memory>
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
-
-#include <QtCore/QCoreApplication>
-#include <QtCore/QThread>
 
 #include "Engine/ContentHasher.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
@@ -46,40 +43,6 @@ namespace SceneLensMapBake {
 namespace {
     // Rows baked between two checks of the abort flag, which only the calling thread may read.
     const int kRowsPerBand = 32;
-
-    // How many slots serve each URI: the store drops a map once none does.
-    std::mutex gServedLock;
-    std::map<std::string, int> gServed;
-
-    void
-    acquire(const std::string& uri)
-    {
-        std::lock_guard<std::mutex> lock(gServedLock);
-        ++gServed[uri];
-    }
-
-    void
-    release(const std::string& uri)
-    {
-        if (uri.empty()) {
-            return;
-        }
-        bool last = false;
-        {
-            std::lock_guard<std::mutex> lock(gServedLock);
-            std::map<std::string, int>::iterator found = gServed.find(uri);
-            if (found == gServed.end()) {
-                return;
-            }
-            last = (--found->second <= 0);
-            if (last) {
-                gServed.erase(found);
-            }
-        }
-        if (last) {
-            LiveTextureStore::instance().erase(uri);
-        }
-    }
 
     void
     appendAffine(const LensModels::Affine& a,
@@ -215,76 +178,28 @@ bake(const Request& request,
     return buffer;
 } // bake
 
-bool
-mayBakeOnThisThread()
+LiveTextureSource
+makeSource(const std::vector<double>& frames,
+           const std::vector<Request>& requests)
 {
-    QCoreApplication* app = QCoreApplication::instance();
+    LiveTextureSource source;
 
-    return !app || (QThread::currentThread() != app->thread());
+    source.kind = LiveTextureSource::eKindLensMap;
+    source.varying = !frames.empty();
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        LiveTextureLensMap map;
+        map.frame = (i < frames.size()) ? frames[i] : 0.;
+        map.request = std::make_shared<const Request>(requests[i]);
+        source.lensMaps.push_back(map);
+    }
+    if (!source.lensMaps.empty()) {
+        source.firstFrame = source.lensMaps.front().frame;
+        source.lastFrame = source.lensMaps.back().frame;
+    }
+
+    return source;
 }
 
-Slot::~Slot()
-{
-    clear();
-}
-
-Slot::ResultEnum
-Slot::serve(const Request& request,
-            const std::function<bool()>& aborted,
-            std::string* error)
-{
-    const std::string uri = getUri(request);
-    LiveTextureStore& store = LiveTextureStore::instance();
-    LiveTextureBufferConstPtr buffer = store.find(uri);
-    if (!buffer) {
-        std::lock_guard<std::mutex> lock(_lock);
-        if (_uri == uri) {
-            buffer = _buffer;
-        }
-    }
-    if (!buffer) {
-        buffer = bake(request, aborted, error);
-        if (!buffer) {
-            return error->empty() ? eResultAborted : eResultFailed;
-        }
-    }
-    if (!store.contains(uri)) {
-        store.insert(uri, buffer);
-    }
-    std::string previous;
-    {
-        std::lock_guard<std::mutex> lock(_lock);
-        if (_uri != uri) {
-            acquire(uri);
-            previous = _uri;
-            _uri = uri;
-        }
-        _buffer = buffer;
-    }
-    release(previous);
-
-    return eResultServed;
-}
-
-std::string
-Slot::getUri() const
-{
-    std::lock_guard<std::mutex> lock(_lock);
-
-    return _uri;
-}
-
-void
-Slot::clear()
-{
-    std::string previous;
-    {
-        std::lock_guard<std::mutex> lock(_lock);
-        previous.swap(_uri);
-        _buffer.reset();
-    }
-    release(previous);
-}
 } // namespace SceneLensMapBake
 
 NATRON_NAMESPACE_EXIT

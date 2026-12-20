@@ -2238,6 +2238,22 @@ TEST_F(USDProject3DTest, MovingCurvesAndPointsTakeTheirPointsAtTheHold)
     }
 }
 
+namespace {
+// The lens-map live textures of sources.
+LiveTextureSourceList
+getLensMapSources(const LiveTextureSourceList& sources)
+{
+    LiveTextureSourceList lensMaps;
+    for (const LiveTextureSource& source : sources) {
+        if (source.kind == LiveTextureSource::eKindLensMap) {
+            lensMaps.push_back(source);
+        }
+    }
+
+    return lensMaps;
+}
+} // namespace
+
 TEST_F(USDProject3DTest, TheLensMenuIsLabelledAndStartsWithDefaultAndNone)
 {
     createRig();
@@ -2350,6 +2366,25 @@ TEST_F(USDProject3DTest, ALensOnlyDownstreamResolvesOnTheRenderingStage)
     ASSERT_TRUE(bool(syncedShader));
     EXPECT_EQ(expected, getLensMapUri(syncedShader));
 
+    // Neither the node's layer nor composition bakes the map: the stage lists it for its reader.
+    EXPECT_TRUE(getLensMapSources(SceneOps::getLiveTextures(payload)).empty());
+    LiveTextureSourceList composedLensMaps;
+    ASSERT_TRUE(bool(SceneOps::compose(payload, &composedLensMaps)));
+    ASSERT_EQ((std::size_t)1, composedLensMaps.size());
+    EXPECT_EQ(expected, composedLensMaps[0].getUri(1.));
+    const LiveTextureSourceList& syncedLensMaps = synced.getProjectionLensMaps();
+    ASSERT_EQ((std::size_t)1, syncedLensMaps.size());
+    EXPECT_EQ(LiveTextureSource::eKindLensMap, syncedLensMaps[0].kind);
+    EXPECT_EQ(expected, syncedLensMaps[0].getUri(1.));
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.clear();
+    int numFailed = -1;
+    std::thread worker([&]() { numFailed = store.prepare(syncedLensMaps, 1.); });
+    worker.join();
+    EXPECT_EQ(0, numFailed) << store.getFailure(expected);
+    EXPECT_TRUE(store.contains(expected));
+    store.clear();
+
     // Lens None records no lens, and the composed scene authors no map.
     getKnob<KnobChoice>(projector, kUSDProject3DParamLens)->setValueFromID(SceneLensSource::noneLensId(), 0);
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(merge, &payload, &error)) << error;
@@ -2410,8 +2445,8 @@ TEST_F(USDProject3DTest, TheBakedLensMapIsTheLensesForwardMap)
     EXPECT_TRUE(error.empty()) << error;
 }
 
-// The node serves the map of the frame it evaluates under the URI it authors; evaluating it again
-// with the lens unchanged reuses the stored map.
+// The node lists its map among the live textures of its layer under the URI it authors, which
+// preparing bakes once: preparing again with the lens unchanged reuses the stored map.
 TEST_F(USDProject3DTest, AnUnchangedLensReusesTheStoredMap)
 {
     createRig();
@@ -2420,29 +2455,50 @@ TEST_F(USDProject3DTest, AnUnchangedLensReusesTheStoredMap)
     LiveTextureStore& store = LiveTextureStore::instance();
     store.clear();
 
-    PXR_NS::UsdStageRefPtr stage;
-    std::thread worker([&]() { stage = composeNode(projector); });
-    worker.join();
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(projector, &payload, &error)) << error;
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
     const PXR_NS::UsdShadeShader shader = getShader(stage, PXR_NS::SdfPath("/Project1"));
     ASSERT_TRUE(bool(shader));
     const std::string uri = getLensMapUri(shader);
     EXPECT_EQ(SceneLensMapBake::getUri(getLensMapRequest(1.)), uri);
+    const LiveTextureSourceList lensMaps = getLensMapSources(SceneOps::getLiveTextures(payload));
+    ASSERT_EQ((std::size_t)1, lensMaps.size());
+    EXPECT_EQ(uri, lensMaps[0].getUri(1.));
+    EXPECT_EQ(uri, lensMaps[0].getUri(100.));
+    EXPECT_FALSE(store.contains(uri));
+
+    int numFailed = -1;
+    std::thread worker([&]() { numFailed = store.prepare(lensMaps, 1.); });
+    worker.join();
+    ASSERT_EQ(0, numFailed) << store.getFailure(uri);
     const LiveTextureBufferConstPtr served = store.find(uri);
     ASSERT_TRUE(bool(served));
+    EXPECT_EQ(lensMaps[0].getWindow(1.).window.width(), served->getWidth());
+    EXPECT_EQ(lensMaps[0].getWindow(1.).window.height(), served->getHeight());
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(projector, &payload, &error)) << error;
+    const LiveTextureSourceList again = getLensMapSources(SceneOps::getLiveTextures(payload));
+    ASSERT_EQ((std::size_t)1, again.size());
+    EXPECT_EQ(uri, again[0].getUri(1.));
+    std::thread againWorker([&]() { numFailed = store.prepare(again, 1.); });
+    againWorker.join();
+    EXPECT_EQ(0, numFailed);
+    EXPECT_EQ(served.get(), store.find(uri).get());
     EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
 
-    std::thread again([&]() { stage = composeNode(projector); });
-    again.join();
-    EXPECT_EQ(uri, getLensMapUri(getShader(stage, PXR_NS::SdfPath("/Project1"))));
-    EXPECT_EQ(served.get(), store.find(uri).get());
-
-    // A changed lens replaces the map in the store.
+    // A changed lens has a map of its own; the one before stays for a render still reading it.
     getKnob<KnobDouble>(camera, kLensDistortionParamK1)->setValue(-0.05);
-    std::thread changed([&]() { stage = composeNode(projector); });
-    changed.join();
-    const std::string changedUri = getLensMapUri(getShader(stage, PXR_NS::SdfPath("/Project1")));
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(projector, &payload, &error)) << error;
+    const LiveTextureSourceList changed = getLensMapSources(SceneOps::getLiveTextures(payload));
+    ASSERT_EQ((std::size_t)1, changed.size());
+    const std::string changedUri = changed[0].getUri(1.);
     EXPECT_NE(uri, changedUri);
+    std::thread changedWorker([&]() { numFailed = store.prepare(changed, 1.); });
+    changedWorker.join();
+    EXPECT_EQ(0, numFailed);
     EXPECT_TRUE(store.contains(changedUri));
-    EXPECT_FALSE(store.contains(uri));
+    EXPECT_TRUE(store.contains(uri));
     store.clear();
 }

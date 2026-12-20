@@ -29,8 +29,8 @@
 #include "Global/Macros.h"
 
 #include <functional>
-#include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Transform/LensModels.h"
@@ -51,6 +51,9 @@ NATRON_NAMESPACE_ENTER
  * lies inside the format; a texel the lens has no distorted position for is 0 throughout.
  * Texture coordinates 0 to 1 span the format, and the texture holds the format grown to the
  * lens's undistorted bounds (LiveTextureWindow), so a shader reaches the plate's whole edge.
+ *
+ * A lens-map LiveTextureSource carries the requests, and LiveTextureStore::prepare() bakes them as
+ * it renders other live textures.
  **/
 namespace SceneLensMapBake {
 // The node and layer names of the maps' natron:// URIs.
@@ -82,7 +85,8 @@ U64 getHash(const Request& request);
 std::string getUri(const Request& request);
 
 /**
- * @brief Bakes the map. aborted is called on the calling thread only, between bands of rows;
+ * @brief Bakes the map on the calling thread, which must not be the main thread. aborted is
+ * called on the calling thread only, between bands of rows;
  * once it returns true the bake stops and returns null with *error empty. Null with *error set
  * when the map does not fit in memory.
  **/
@@ -91,48 +95,11 @@ LiveTextureBufferConstPtr bake(const Request& request,
                                std::string* error);
 
 /**
- * @brief True on a thread that may bake: not the main thread, which must never wait on one.
+ * @brief The lens-map live texture of requests, request i authored from frames[i] on, frames
+ * ascending; with frames empty, the one request is authored at every frame.
  **/
-bool mayBakeOnThisThread();
-
-/**
- * @brief The map one consumer serves. Serving a new map releases the one it served before, which
- * leaves the store once no other slot serves it, so an animated lens keeps one map per consumer.
- * MT-safe.
- **/
-class Slot {
-public:
-    enum ResultEnum {
-        eResultServed = 0,
-        eResultAborted,
-        eResultFailed
-    };
-
-    Slot() = default;
-    ~Slot();
-    Slot(const Slot&) = delete;
-    Slot& operator=(const Slot&) = delete;
-
-    /**
-     * @brief Puts the request's map in the LiveTextureStore under getUri(request): taken from the
-     * store, or from this slot when the store dropped it, and baked only when neither holds it.
-     * The bake runs on the calling thread, with aborted as bake() takes it.
-     **/
-    ResultEnum serve(const Request& request,
-                     const std::function<bool()>& aborted,
-                     std::string* error);
-
-    // The URI served last, empty before the first.
-    std::string getUri() const;
-
-    // Releases the map served last.
-    void clear();
-
-private:
-    mutable std::mutex _lock;
-    std::string _uri;
-    LiveTextureBufferConstPtr _buffer;
-};
+LiveTextureSource makeSource(const std::vector<double>& frames,
+                             const std::vector<Request>& requests);
 } // namespace SceneLensMapBake
 
 NATRON_NAMESPACE_EXIT

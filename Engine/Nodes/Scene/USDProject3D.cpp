@@ -648,8 +648,6 @@ struct USDProject3D::Implementation {
     U64 samplesKey = 0;
     std::shared_ptr<const CameraSamples> samples;
     std::shared_ptr<ProjectionTopologyMemo> topology = std::make_shared<ProjectionTopologyMemo>();
-    // The lens map the store serves for the frame last evaluated.
-    SceneLensMapBake::Slot lensMap;
 };
 
 USDProject3D::USDProject3D(NodePtr node)
@@ -1457,8 +1455,14 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         return true;
     };
     const std::shared_ptr<ProjectionTopologyMemo> topologyMemo = _imp->topology;
+    LiveTextureSource lensMapSource;
+    if (!samples->lensMaps.empty()) {
+        lensMapSource = SceneLensMapBake::makeSource(samples->lensFrames, samples->lensMaps);
+        lensMapSource.consumer = getNode();
+        lensMapSource.consumerName = getNode()->getFullyQualifiedName();
+    }
     SceneLayerMemo::AuthorFunc author = [samples, topologyMemo, authorTopology, path, shaderPath, space, useFrameHold, frameHold, projectOn, crop, clip, outside, hasPlate, plate, cameraPath, aspect, fitValue,
-                                         framesPerSecond, lensWanted, lensId, plateFormat, platePar](const SceneLayerEdit& edit, std::string* error) {
+                                         framesPerSecond, lensWanted, lensId, plateFormat, platePar, lensMapSource](const SceneLayerEdit& edit, std::string* error) {
         PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!stage) {
             return false;
@@ -1568,6 +1572,10 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 const PXR_NS::UsdTimeCode time = SceneNodeAuthoring::frameToTimeCode(edit, samples->lensFrames[i]);
                 ok = lensMap.Set(PXR_NS::SdfAssetPath(samples->lensMapUris[i]), time) && lensMapTransform.Set(getLensMapTransform(samples->lensMaps[i]), time);
             }
+            // Baked by whoever reads the stage, as plates are rendered, before Hydra reads the map.
+            if (ok && edit.liveTextures) {
+                edit.liveTextures->push_back(lensMapSource);
+            }
         }
         if (!ok) {
             *error = tr("USD could not author the projection shader of the material at %1.").arg(pathString).toStdString();
@@ -1637,24 +1645,10 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     for (const std::string& lensWarning : samples->lensWarnings) {
         warnings.push_back(lensMessage(lensWarning));
     }
-    if (samples->lensMaps.empty()) {
-        _imp->lensMap.clear();
-    } else if (!SceneLensMapBake::mayBakeOnThisThread()) {
-        warnings.push_back(tr("The lens map is not baked on the main thread: the projection shows it once a render evaluates the node."));
-    } else {
-        // The frame shown: the maps of other frames are baked as they are evaluated, each
-        // replacing the last.
-        std::size_t index = 0;
-        while ((index + 1 < samples->lensFrames.size()) && (samples->lensFrames[index + 1] <= args.time)) {
-            ++index;
-        }
-        std::string bakeError;
-        const SceneLensMapBake::Slot::ResultEnum served = _imp->lensMap.serve(samples->lensMaps[index], [this]() { return aborted(); }, &bakeError);
-        if (served == SceneLensMapBake::Slot::eResultAborted) {
-            return eStatusFailed;
-        }
-        if (served == SceneLensMapBake::Slot::eResultFailed) {
-            warnings.push_back(lensMessage(bakeError));
+    if (!samples->lensMaps.empty()) {
+        const std::string lensFailure = LiveTextureStore::instance().getFailure(lensMapSource.getUri(args.time));
+        if (!lensFailure.empty()) {
+            warnings.push_back(lensMessage(lensFailure));
         }
     }
     if (!hasPlate) {

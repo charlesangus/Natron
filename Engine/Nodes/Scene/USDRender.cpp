@@ -2682,8 +2682,11 @@ USDRender::prepareLiveTextures(const ActiveSettings& active,
                                double time,
                                RenderSetup* setup)
 {
-    // Hydra reads live textures from the store and never renders them: render the frame's first.
-    const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(active.scene);
+    // Hydra reads live textures from the store and never renders them: render the frame's first,
+    // with the lens maps of the projections the stage resolved.
+    LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(active.scene);
+    const LiveTextureSourceList lensMaps = active.lease.getProjectionLensMaps();
+    liveTextures.insert(liveTextures.end(), lensMaps.begin(), lensMaps.end());
     LiveTextureStore::instance().prepare(liveTextures, time, [this]() { return aborted(); });
     setup->liveTextureUris.clear();
     for (const LiveTextureSource& source : liveTextures) {
@@ -2966,6 +2969,13 @@ USDRender::readRenderSetup(double time,
                        .arg(QString::fromStdString(projection.shader.GetString()))
                        .arg(QString::fromStdString(projection.camera))
                        .toStdString());
+    }
+    // These have no node of their own to warn.
+    for (const LiveTextureSource& lensMap : active.lease.getProjectionLensMaps()) {
+        const std::string failure = LiveTextureStore::instance().getFailure(lensMap.getUri(time));
+        if (!failure.empty()) {
+            addWarning(tr("A projection's lens map could not be baked: %1.").arg(QString::fromStdString(failure)).toStdString());
+        }
     }
 
     RectI format;

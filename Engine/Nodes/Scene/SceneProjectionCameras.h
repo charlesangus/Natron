@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -154,12 +155,15 @@ struct Unresolved {
  * @brief Authors into layer, as overs at the shaders' paths, the projection of every shader on
  * stage that names its camera by path. Shaders whose camera stage lacks are listed in unresolved
  * and keep projecting nothing. Reads all of stage before writing, so layer may be one of its own.
- * Returns a digest of everything authored, 0 when there is nothing; when it equals skipIfDigest
- * layer is left untouched.
+ * The lens maps the projections author are listed in lensMaps, unbaked: whoever reads the stage
+ * prepares them in the LiveTextureStore before Hydra reads it. Returns a digest of everything
+ * authored, 0 when there is nothing; when it equals skipIfDigest layer is left untouched, and the
+ * lists are filled all the same.
  **/
 U64 resolve(const PXR_NS::UsdStageRefPtr& stage,
             const PXR_NS::SdfLayerRefPtr& layer,
             std::vector<Unresolved>* unresolved,
+            LiveTextureSourceList* lensMaps,
             U64 skipIfDigest = 0);
 } // namespace SceneProjectionCameras
 

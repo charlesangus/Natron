@@ -665,6 +665,7 @@ void
 SceneStage::syncProjections()
 {
     _unresolvedProjections.clear();
+    _projectionLensMaps.clear();
     const bool deferred = SceneOps::hasDeferredProjections(_payload);
     if (!deferred && (_projectionsDigest == 0)) {
         return;
@@ -675,7 +676,7 @@ SceneStage::syncProjections()
     if (!resolved) {
         return;
     }
-    const U64 digest = deferred ? SceneProjectionCameras::resolve(_stage, resolved, &_unresolvedProjections, _projectionsDigest) : 0;
+    const U64 digest = deferred ? SceneProjectionCameras::resolve(_stage, resolved, &_unresolvedProjections, &_projectionLensMaps, _projectionsDigest) : 0;
     if (digest == _projectionsDigest) {
         return;
     }
@@ -687,6 +688,12 @@ const std::vector<SceneProjectionCameras::Unresolved>&
 SceneStage::getUnresolvedProjections() const
 {
     return _unresolvedProjections;
+}
+
+const LiveTextureSourceList&
+SceneStage::getProjectionLensMaps() const
+{
+    return _projectionLensMaps;
 }
 
 std::size_t

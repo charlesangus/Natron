@@ -14421,6 +14421,9 @@ SceneViewport::SceneViewport(QWidget* parent)
 
             return imp->quit || imp->hasPending;
         };
+        // The lens maps of the projections the stage resolved at the last sync, which only its
+        // composition finds.
+        LiveTextureSourceList lensMaps;
         for (;;) {
             ScenePayload payload;
             U64 serial = 0;
@@ -14464,12 +14467,28 @@ SceneViewport::SceneViewport(QWidget* parent)
                 std::string error;
                 bool ok;
                 imp->renderer.setSyncEvaluatedFor(loadSet, reach);
+                // A stage that keeps its projections, as at a new frame, finds their maps before it draws them.
+                if (!lensMaps.empty()) {
+                    LiveTextureStore::instance().prepare(lensMaps, frame, newerRequest);
+                }
                 if (liveTextures.empty()) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
                     LiveTextureStore::instance().prepare(liveTextures, frame);
                     liveTextures.clear();
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
+                }
+                lensMaps.clear();
+                if (ok) {
+                    imp->renderer.readStage([&lensMaps](const SceneStage* stage) {
+                        if (stage) {
+                            lensMaps = stage->getProjectionLensMaps();
+                        }
+                    });
+                }
+                // Outside the stage's lock, before the view hears of the sync.
+                if (!lensMaps.empty()) {
+                    LiveTextureStore::instance().prepare(lensMaps, frame, newerRequest);
                 }
                 const QString qerror = QString::fromStdString(error);
                 // The first framing lands with the sync, so the first frame drawn is framed.

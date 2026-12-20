@@ -197,27 +197,6 @@ namespace {
         }
     }
 
-    /**
-     * @brief Bakes a projection's one lens map into the live-texture store unless it holds it. An
-     * animated lens's maps and any bake on the main thread wait for the node itself, which serves
-     * the frame it evaluates.
-     **/
-    void
-    bakeLensMap(const Projection& projection)
-    {
-        if ((projection.lensMaps.size() != 1) || !SceneLensMapBake::mayBakeOnThisThread()) {
-            return;
-        }
-        LiveTextureStore& store = LiveTextureStore::instance();
-        if (store.contains(projection.lensMapUris.front())) {
-            return;
-        }
-        std::string error;
-        const LiveTextureBufferConstPtr buffer = SceneLensMapBake::bake(projection.lensMaps.front(), std::function<bool()>(), &error);
-        if (buffer) {
-            store.insert(projection.lensMapUris.front(), buffer);
-        }
-    }
 } // anonymous namespace
 
 std::string
@@ -394,6 +373,7 @@ U64
 resolve(const PXR_NS::UsdStageRefPtr& stage,
         const PXR_NS::SdfLayerRefPtr& layer,
         std::vector<Unresolved>* unresolved,
+        LiveTextureSourceList* lensMaps,
         U64 skipIfDigest)
 {
     if (!stage || !layer) {
@@ -466,6 +446,10 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
             }
         }
         resolveLensMaps(stage, prim, cameraPath.GetString(), fitValue, lensTimes, &projection);
+        if (lensMaps && !projection.lensMaps.empty()) {
+            const std::vector<double> lensFrames = projection.lensTimes.empty() ? std::vector<double>() : std::vector<double>(frames.begin(), frames.end());
+            lensMaps->push_back(SceneLensMapBake::makeSource(lensFrames, projection.lensMaps));
+        }
         projections.push_back(std::move(projection));
     }
     if (projections.empty()) {
@@ -494,10 +478,6 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
         }
     }
     const U64 digest = hasher.finalize();
-    // The store may have evicted a map since the layer was authored.
-    for (const Projection& projection : projections) {
-        bakeLensMap(projection);
-    }
     if (digest == skipIfDigest) {
         return digest;
     }

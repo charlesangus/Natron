@@ -14,6 +14,7 @@ Shots: shader_graph_toolbar_builder.png (the builder's graph), shader_graph_tool
 (after Shift+Tab) and shader_graph_toolbar_main.png (the main graph).
 """
 import os
+import re
 import sys
 import traceback
 
@@ -77,14 +78,23 @@ try:
     def kind_label(kind):
         """The category the toolbar lists a manifest kind under, as shaderLabelFromScriptName()
         gives it for the kinds the manifests carry."""
-        return " ".join(word.capitalize() for word in kind.split("_") if word)
+        return " ".join(word.capitalize() for word in re.findall(r"[A-Za-z]+|[0-9]+", kind))
 
     def shader_kinds():
         found = {}
         for manifest in sg.SHADER_MANIFESTS:
             for node in sg.manifest_nodes(manifest):
                 found[node.get("plugin_id") or node["id"]] = kind_label(node.get("kind", ""))
+        for pid, group in sg.mtlx_nodegroups().items():
+            found[pid] = kind_label(group)
         return found
+
+    def filed_right(kinds, pid, category):
+        if pid in kinds:
+            return kinds[pid] == category
+        # Without the MaterialX library on disk the nodegroup is unknown, so a MaterialX node
+        # only has to sit in some named submenu.
+        return pid.startswith(sg.MTLX_TARGET + "_") and not sg.mtlx_nodegroups() and bool(category)
 
     def target_menus():
         """{target: menu} of the toolbar's target buttons."""
@@ -133,7 +143,7 @@ try:
             texts = [t for t, _pid in entries]
             check(texts == sorted(texts, key=str.lower),
                   "%s sorts %s/%s alphabetically (%r)" % (label, target, category, texts[:6]))
-            misfiled = [pid for _t, pid in entries if category is not None and kinds.get(pid) != category]
+            misfiled = [pid for _t, pid in entries if category is not None and not filed_right(kinds, pid, category)]
             check(not misfiled, "%s files %s/%s by manifest kind (misfiled %r)" % (label, target, category, misfiled[:5]))
             ids.extend(pid for _t, pid in entries)
         expected = set(pid for pid, targets in shaders.items() if target in targets)

@@ -229,6 +229,15 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: the run id and FAILED count are in Decisions.
   - size: M
 
+- [ ] M906.P7.T6 — USDRenderNodeTest under load
+  - files: `Tests/Scene/USDRender_Test.cpp` (`USDRenderNodeTest`, `FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory`)
+  - approach:
+    - Four reports now (see Evidence). In M897 - MoonRay In-Memory VDB Maps gate 4 the GPU-memory case took 90 s, and it passed one retry and failed another in the same session.
+    - Repeat `--repeat-test USDRenderNode:30` at parallel 8 with probes on, and read the failing assertion. A real leak, or a release that races the progressive render, is a product bug: fix it, with a regression test. A wall-clock wait that is only too short under load waits on the event instead, with a guard timeout.
+    - Record the cause in Decisions.
+  - verify: `--repeat-test USDRenderNode:30` on release at parallel 8, zero FAILED lines.
+  - size: M
+
 **Phase 906.7 gate:** each task's repeat or gates as listed, zero FAILED lines.
 
 ## Phase 906.8: M835 negative-control runs (low priority)
@@ -305,6 +314,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: retry in M471 fast gate 50379684734 (c8aff985bb), shard 1 (D L97).
 - Part4: retry in M563 gate 50426735009 (17426000c3), shard 2 (D L140).
 - Part4: 300 s timeout, 93.5 s on retry, in M498 gate 50512965154 (D L244).
+- Part4: in M897 gate 4 50528395892 (D L262).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -392,6 +402,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 **USDRenderNodeTest.**
 - M878 release gate 49617397065: retry (L460).
 - M897 gate 3 50520277813: retry (D L250).
+- M897 gate 4 50528395892: `FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory`, 90 s; passed one retry and failed another (D L262).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).

@@ -25,10 +25,25 @@
 
 #include "PyroCombustion.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "Engine/Geo/Pyro/PyroStep.h"
+
+#ifdef NATRON_HAVE_GPU
+#include <span>
+#include <type_traits>
+
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -80,5 +95,373 @@ pyroApplyExpansion(SparseTileField& field,
 
     return divergence;
 }
+
+namespace {
+
+// Which parts of the pass run on a field, shared by the CPU loop and pyro_combustion so both
+// evaluate the same float expressions.
+struct CombustionTerms {
+    int density = -1;
+    int temperature = -1;
+    int flame = -1;
+    int divergence = -1;
+    bool emitDensity = false;
+    bool emitTemperature = false;
+    bool burn = false;
+    bool expand = false;
+    float dt = 0.f;
+    float densityScale = 0.f;
+    float temperatureScale = 0.f;
+    float temperaturePull = 0.f;
+    float burnAmount = 0.f;
+    float expansionRate = 0.f;
+};
+
+CombustionTerms
+combustionTerms(const SparseTileField& field,
+                double dt,
+                const PyroCombustionPassSettings& s)
+{
+    CombustionTerms t;
+    t.density = field.scalarFieldIndex(kPyroDensityField);
+    t.temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    t.flame = field.scalarFieldIndex(kPyroFlameField);
+    t.divergence = field.scalarFieldIndex(kPyroDivergenceField);
+    const bool step = dt > 0.;
+    t.dt = static_cast<float>(dt);
+    t.emitDensity = step && s.emitDensity && (t.density >= 0) && (t.flame >= 0);
+    t.densityScale = static_cast<float>(s.densityScale);
+    t.emitTemperature = step && s.emitTemperature && (t.temperature >= 0) && (t.flame >= 0);
+    t.temperatureScale = static_cast<float>(s.temperatureScale);
+    t.temperaturePull = static_cast<float>(1. - std::exp(-s.temperatureStrength * dt));
+    t.burn = step && s.flame.createFlame && (t.flame >= 0);
+    t.burnAmount = static_cast<float>(pyroFlameBurn(dt, s.flame));
+    t.expand = s.flame.addExpansion && (t.divergence >= 0);
+    t.expansionRate = static_cast<float>(s.flame.expansionRate);
+
+    return t;
+}
+
+void
+appendNote(std::string& note,
+           const std::string& part)
+{
+    if (!note.empty()) {
+        note += "; ";
+    }
+    note += part;
+}
+
+} // anonymous namespace
+
+void
+pyroValidateCombustionPass(const PyroCombustionPassSettings& settings)
+{
+    pyroValidateCombustionSettings(settings.flame);
+    if (!std::isfinite(settings.densityScale) || !std::isfinite(settings.temperatureScale)) {
+        throw std::invalid_argument("pyro combustion: the emission scales must be finite");
+    }
+    if (!(std::isfinite(settings.temperatureStrength) && (settings.temperatureStrength >= 0.))) {
+        throw std::invalid_argument("pyro combustion: the temperature strength must be finite and non-negative");
+    }
+    pyroValidateRemap(settings.densityFlame, "density flame");
+    pyroValidateRemap(settings.temperatureFlame, "temperature flame");
+}
+
+std::vector<PyroResidentField>
+pyroCombustionWrites(const PyroCombustionPassSettings& settings)
+{
+    std::vector<PyroResidentField> fields;
+    const auto scalar = [&fields](bool wanted, const char* name) {
+        if (wanted) {
+            PyroResidentField f;
+            f.name = name;
+            fields.push_back(std::move(f));
+        }
+    };
+    scalar(settings.emitDensity, kPyroDensityField);
+    scalar(settings.emitTemperature, kPyroTemperatureField);
+    scalar(settings.flame.createFlame, kPyroFlameField);
+    scalar(settings.flame.addExpansion, kPyroDivergenceField);
+
+    return fields;
+}
+
+std::string
+pyroCombustionNote(const SparseTileField& field,
+                   const PyroCombustionPassSettings& settings)
+{
+    std::string note;
+    for (const PyroResidentField& f : pyroCombustionWrites(settings)) {
+        if (field.scalarFieldIndex(f.name) < 0) {
+            appendNote(note, "added " + f.name + " at 0");
+        }
+    }
+    const bool readsFlame = settings.emitDensity || settings.emitTemperature || settings.flame.addExpansion;
+    if (readsFlame && !settings.flame.createFlame && (field.scalarFieldIndex(kPyroFlameField) < 0)) {
+        appendNote(note, std::string("there is no ") + kPyroFlameField + " field, so nothing is emitted and the expansion is 0");
+    }
+
+    return note;
+}
+
+std::string
+pyroApplyCombustion(SparseTileField& field,
+                    double dt,
+                    const PyroCombustionPassSettings& settings)
+{
+    const std::string note = pyroCombustionNote(field, settings);
+    for (const PyroResidentField& f : pyroCombustionWrites(settings)) {
+        if (field.scalarFieldIndex(f.name) < 0) {
+            (void)field.addScalarField(f.name, f.defaultValue[0]);
+        }
+    }
+    if (field.tileCount() == 0) {
+        return note;
+    }
+    const CombustionTerms t = combustionTerms(field, dt, settings);
+    if (!(t.emitDensity || t.emitTemperature || t.burn || t.expand)) {
+        return note;
+    }
+    float* density = (t.density >= 0) ? field.scalarData(t.density) : nullptr;
+    float* temperature = (t.temperature >= 0) ? field.scalarData(t.temperature) : nullptr;
+    float* flame = (t.flame >= 0) ? field.scalarData(t.flame) : nullptr;
+    float* divergence = (t.divergence >= 0) ? field.scalarData(t.divergence) : nullptr;
+    const PyroRemap densityFlame(settings.densityFlame);
+    const PyroRemap temperatureFlame(settings.temperatureFlame);
+    const PyroRemap expansionFlame(settings.flame.expansionFlame);
+    const bool densityAdd = settings.densityOperation == PyroDensityEmission::eAdd;
+    const bool temperatureAdd = settings.temperatureOperation == PyroTemperatureEmission::eAdd;
+
+    field.forEachTile([&](std::int32_t slot) {
+        const std::size_t begin = static_cast<std::size_t>(slot) * kSparseTileVoxels;
+        for (std::size_t i = begin; i < begin + kSparseTileVoxels; ++i) {
+            if (t.expand) {
+                divergence[i] = flame ? t.expansionRate * expansionFlame(flame[i]) : 0.f;
+            }
+            if (t.emitDensity) {
+                const float e = densityFlame(flame[i]) * t.densityScale;
+                density[i] = densityAdd ? density[i] + e * t.dt : std::max(density[i], e);
+            }
+            if (t.emitTemperature) {
+                const float e = temperatureFlame(flame[i]) * t.temperatureScale;
+                if (temperatureAdd) {
+                    temperature[i] = temperature[i] + e * t.dt;
+                } else if (e > temperature[i]) {
+                    temperature[i] = temperature[i] + (e - temperature[i]) * t.temperaturePull;
+                }
+            }
+            if (t.burn) {
+                flame[i] = std::max(0.f, flame[i] - t.burnAmount);
+            }
+        }
+    });
+
+    return note;
+} // pyroApplyCombustion
+
+#ifdef NATRON_HAVE_GPU
+
+namespace {
+
+constexpr std::uint32_t kThreads = 256;
+constexpr std::uint64_t kMaxGroupsX = 65535;
+// Vulkan refuses zero-sized buffers.
+constexpr std::uint64_t kMinBufferBytes = 16;
+
+// The flag bits of PyroCombustionParams; pyro_combustion.slang mirrors them.
+enum CombustionFlag : std::uint32_t {
+    kEmitDensity = 1u << 0,
+    kDensityAdd = 1u << 1,
+    kEmitTemperature = 1u << 2,
+    kTemperatureAdd = 1u << 3,
+    kBurn = 1u << 4,
+    kExpand = 1u << 5,
+    kHasFlame = 1u << 6,
+    kDensityFlameStep = 1u << 7,
+    kTemperatureFlameStep = 1u << 8,
+    kExpansionFlameStep = 1u << 9,
+};
+
+// pyro_combustion.slang's PyroCombustionParams; 4-byte members only, so no padding. A ramp is
+// packed as offset | (count << 16) into the ramp buffer; count 0 is the linear remap.
+struct PyroCombustionParams {
+    std::uint32_t tiles = 0;
+    std::uint32_t groupsX = 0;
+    std::uint32_t flags = 0;
+    float dt = 0.f;
+    float densityFlameLow = 0.f;
+    float densityFlameInvRange = 0.f;
+    std::uint32_t densityFlameRamp = 0;
+    float densityScale = 0.f;
+    float temperatureFlameLow = 0.f;
+    float temperatureFlameInvRange = 0.f;
+    std::uint32_t temperatureFlameRamp = 0;
+    float temperatureScale = 0.f;
+    float temperaturePull = 0.f;
+    float burn = 0.f;
+    float expansionFlameLow = 0.f;
+    float expansionFlameInvRange = 0.f;
+    std::uint32_t expansionFlameRamp = 0;
+    float expansionRate = 0.f;
+};
+
+static_assert(std::is_trivially_copyable<PyroCombustionParams>::value, "pushed to the GPU");
+static_assert(sizeof(PyroCombustionParams) == 72, "must match pyro_combustion.slang");
+
+std::array<std::uint32_t, 3>
+groupGrid(std::uint64_t cells,
+          std::uint32_t* groupsX)
+{
+    const std::uint64_t groups = std::max<std::uint64_t>((cells + kThreads - 1) / kThreads, 1);
+    const std::uint64_t x = std::min(groups, kMaxGroupsX);
+    *groupsX = static_cast<std::uint32_t>(x);
+    const std::uint64_t y = (groups + x - 1) / x;
+
+    return { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u };
+}
+
+std::uint32_t
+packRamp(const PyroRemap& remap,
+         std::vector<float>& data)
+{
+    const std::vector<float>& ramp = remap.activeRamp();
+    if (ramp.empty()) {
+        return 0u;
+    }
+    const std::uint32_t offset = static_cast<std::uint32_t>(data.size());
+    data.insert(data.end(), ramp.begin(), ramp.end());
+
+    return offset | (static_cast<std::uint32_t>(ramp.size()) << 16);
+}
+
+} // anonymous namespace
+
+gpu::GpuStatus
+pyroApplyCombustionGpu(gpu::GpuRecordContext& ctx,
+                       const SparseTileField& field,
+                       SparseTileFieldGpu& device,
+                       double dt,
+                       const PyroCombustionPassSettings& settings)
+{
+    if (device.tileCount() == 0) {
+        return {};
+    }
+    const CombustionTerms t = combustionTerms(field, dt, settings);
+    if (!(t.emitDensity || t.emitTemperature || t.burn || t.expand)) {
+        return {};
+    }
+    const PyroRemap densityFlame(settings.densityFlame);
+    const PyroRemap temperatureFlame(settings.temperatureFlame);
+    const PyroRemap expansionFlame(settings.flame.expansionFlame);
+
+    PyroCombustionParams p;
+    p.tiles = device.tileCount();
+    p.dt = t.dt;
+    std::uint32_t flags = 0;
+    const auto flag = [&flags](bool on, std::uint32_t bit) {
+        if (on) {
+            flags |= bit;
+        }
+    };
+    flag(t.emitDensity, kEmitDensity);
+    flag(settings.densityOperation == PyroDensityEmission::eAdd, kDensityAdd);
+    flag(t.emitTemperature, kEmitTemperature);
+    flag(settings.temperatureOperation == PyroTemperatureEmission::eAdd, kTemperatureAdd);
+    flag(t.burn, kBurn);
+    flag(t.expand, kExpand);
+    flag(t.flame >= 0, kHasFlame);
+    flag(densityFlame.terms().step, kDensityFlameStep);
+    flag(temperatureFlame.terms().step, kTemperatureFlameStep);
+    flag(expansionFlame.terms().step, kExpansionFlameStep);
+    p.flags = flags;
+    std::vector<float> ramps;
+    p.densityFlameLow = densityFlame.terms().low;
+    p.densityFlameInvRange = densityFlame.terms().invRange;
+    p.densityFlameRamp = packRamp(densityFlame, ramps);
+    p.densityScale = t.densityScale;
+    p.temperatureFlameLow = temperatureFlame.terms().low;
+    p.temperatureFlameInvRange = temperatureFlame.terms().invRange;
+    p.temperatureFlameRamp = packRamp(temperatureFlame, ramps);
+    p.temperatureScale = t.temperatureScale;
+    p.temperaturePull = t.temperaturePull;
+    p.burn = t.burnAmount;
+    p.expansionFlameLow = expansionFlame.terms().low;
+    p.expansionFlameInvRange = expansionFlame.terms().invRange;
+    p.expansionFlameRamp = packRamp(expansionFlame, ramps);
+    p.expansionRate = t.expansionRate;
+
+    gpu::GpuBuffer* empty = nullptr;
+    if (gpu::GpuStatus s = ctx.scratch(kMinBufferBytes, empty); !s) {
+        return s;
+    }
+    gpu::GpuBuffer* rampBuffer = empty;
+    if (!ramps.empty()) {
+        const std::uint64_t bytes = std::max<std::uint64_t>(ramps.size() * sizeof(float), kMinBufferBytes);
+        if (gpu::GpuStatus s = ctx.scratch(bytes, rampBuffer); !s) {
+            return s;
+        }
+        if (gpu::GpuStatus s = ctx.updateBuffer(*rampBuffer, 0, std::as_bytes(std::span<const float>(ramps))); !s) {
+            return s;
+        }
+    }
+    const auto scalar = [&](int index) -> const gpu::GpuBuffer* {
+        return (index >= 0) ? &device.scalarData(index) : empty;
+    };
+    const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(p.tiles) * kSparseTileVoxels, &p.groupsX);
+    if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_combustion,
+                                        { scalar(t.density), scalar(t.temperature), scalar(t.flame), scalar(t.divergence), rampBuffer },
+                                        p, threads);
+        !s) {
+        return s;
+    }
+    ctx.computeBarrier();
+
+    return {};
+} // pyroApplyCombustionGpu
+
+#endif // NATRON_HAVE_GPU
+
+PyroCombustionStep::PyroCombustionStep(PyroCombustionPassSettings settings)
+    : _settings(std::move(settings))
+{
+    pyroValidateCombustionPass(_settings);
+}
+
+std::string
+PyroCombustionStep::note(const SparseTileField& field) const
+{
+    return pyroCombustionNote(field, _settings);
+}
+
+std::vector<PyroResidentField>
+PyroCombustionStep::residentFields() const
+{
+    return pyroCombustionWrites(_settings);
+}
+
+bool
+PyroCombustionStep::gpuRuns(std::string* /*why*/) const
+{
+    return true;
+}
+
+void
+PyroCombustionStep::applyCpu(SparseTileField& field,
+                             const PyroSubstep& sub) const
+{
+    (void)pyroApplyCombustion(field, sub.dt, _settings);
+}
+
+#ifdef NATRON_HAVE_GPU
+gpu::GpuStatus
+PyroCombustionStep::recordGpu(PyroMicrosolverGpu& recorder,
+                              const SparseTileField& field,
+                              SparseTileFieldGpu& device,
+                              const PyroSubstep& sub) const
+{
+    return pyroApplyCombustionGpu(recorder.context(), field, device, sub.dt, _settings);
+}
+#endif
 
 NATRON_NAMESPACE_EXIT

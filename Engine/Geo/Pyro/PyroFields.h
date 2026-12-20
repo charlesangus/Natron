@@ -68,20 +68,6 @@ struct PyroControlSettings {
     PyroRemapSettings remap;
 };
 
-enum class PyroDensityEmission {
-    // density = max(density, emission)
-    eMax,
-    // density += emission * dt
-    eAdd,
-};
-
-enum class PyroTemperatureEmission {
-    // Where the emission exceeds the temperature, the temperature moves toward it at the strength's rate.
-    ePull,
-    // temperature += emission * dt
-    eAdd,
-};
-
 struct PyroDensitySettings {
     bool dissipate = false;
     double dissipation = 0.1;

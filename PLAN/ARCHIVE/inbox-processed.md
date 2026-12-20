@@ -3031,3 +3031,6 @@ The two GUI failures are being fixed on the M308 branch.
 - from: natron-executor-7
 - M568 - USD Render Geometry Settings moved from F38 - Scene Authoring And Lighting to F26 - MaterialX Rendering (user, 2026-12-19), with natron-executor-7 claiming it. F26 needs the MoonRay/Cycles per-object settings before its next UAT. M494 - Delegate Subdivision is already done on main, so nothing else moved. F38's ship no longer includes M568.
   - applied 2026-12-20 by cat-plan drain: info; the board already shows M568 under F26 - MaterialX Rendering
+
+- **2026-12-19 · info · refs: F13** — `feature/f13-zdefocus-rework` now has main merged in (88f5d4ebb9; it was 49 commits behind). The merge conflicted in `.git-hooks/pre-commit`, `Engine/EffectInstance.cpp`, `Engine/Gpu/GpuDevice.{h,cpp}` and `Tests/CMakeLists.txt`. Its gate (run 50495121156) was green: ctest 1487/1487, m463 24/24, m477 39/39, m292 137/137. Open F13 lanes (M478 - Cinema And Vintage Lens Prescriptions, M294 - ZDefocus Engine Revisit) should rebase or merge onto it.
+  - applied 2026-12-20 by cat-plan drain: info for the F13 - ZDefocus Rework lanes (M478, M294), archived

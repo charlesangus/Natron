@@ -117,6 +117,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M483 gate 6 50589593437: retry (D L8).
   - M483 gate 3 50576482666 (7072b0d0d4): 1.8 s, retry (D L16).
   - M568 gate 50532527660 (60f630f4bb): 0.117444 (:3391), retry (D L272).
+  - M500 PR CI 50594338145, debug: both, 0.117781 at 11,16 (:3571), after "Message Dispatcher … socket was disconnected" (D L368).
 - `VolumeCompressionResMergesFogSamples`:
   - M852 gate 48484036067 (74dc20013a), shard 1 (L208).
   - M734 gate on 15d8928edf: both (L337).

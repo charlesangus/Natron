@@ -404,6 +404,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M498 PR CI 50531454550 (a85c2aa1d7), debug: `NatronUtilityGoldenTest`, 139.5 s (D L281).
 - M317 PR CI 50536727588 (01985187ae), debug (D L292).
 - M498 PR CI 50546667954: `NatronUtilityGoldenTest`, 156.9 s, retry (D L303).
+- M500 PR CI 50594338145, debug: `NatronUtilityGoldenTest`, retry (D L368).
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).

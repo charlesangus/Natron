@@ -3216,3 +3216,6 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M563
 - M563 - USDSetAttribute Tweak Modes release gate (run 50587271009, e70f3439a0): `USDRenderMoonRayDeepTest` failed in shard 2 and passed on retry; the lane touches no MoonRay code.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes
+
+- **2026-12-20 · info · refs: M500** — PR CI run 50594338145, attempt 1 (M500 - USDProject3D Lens Maps), debug build: `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both the run and its retry (`USDRenderMoonRay_Test.cpp:3571`, worst 0.117781 > 0.01 at pixel 11,16, after "Message Dispatcher … socket was disconnected"). This is its fifth failure in two days, and the first to fail its retry as well. `NatronUtilityGoldenTest` also failed once and passed on retry. M500 does not touch deep or fog rendering.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes and M906 - Gate Flakes Round 2

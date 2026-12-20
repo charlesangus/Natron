@@ -65,15 +65,17 @@ MoonRay read them all.
   every ray but the camera's. The binding keeps the original's purpose and
   strength. When that binding is on an ancestor, is stronger than descendants
   and the pattern matches the ancestor, the ancestor's binding is rebound
-  instead. A variant an upstream node already made for the same material is
+  instead. When it is a collection binding, such as the one USDAssignMaterial
+  authors, the node adds a collection binding of its own next to it, ordered
+  ahead of it and holding only the matched gprims, so the gprims the pattern
+  does not match keep the original material. A variant an upstream node already made for the same material is
   reused. A gprim bound to no material gets a holdout material in a
   `HoldoutMaterials` scope under the stage's default prim (or at the root when
   there is none), with the look each renderer gives a gprim with no material,
   so its shadows and bounce light do not change in either renderer.
 
   Some gprims cannot be rebound, and the node warns and names them: gprims
-  inside a native instance, gprims whose material is decided by a collection
-  binding on the gprim itself, and gprims whose material is decided by a
+  inside a native instance, and gprims whose material is decided by a direct
   stronger-than-descendants binding on an ancestor the pattern does not match.
   Holdout cannot be animated, and turning it off does not undo a holdout an
   upstream node set for MoonRay.

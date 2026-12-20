@@ -44,8 +44,11 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDAssignMaterial.h"
+#include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRenderGeometrySettings.h"
 #include "Engine/Project.h"
@@ -230,6 +233,27 @@ class Xform "KitPrototype"
 {
     def Material "Coat"
     {
+    }
+}
+)";
+
+// Three meshes under one group, for USDAssignMaterial to bind.
+const char* const kAssignedAsset = R"(#usda 1.0
+def Xform "World"
+{
+    def Xform "Ball"
+    {
+        def Mesh "Surface"
+        {
+        }
+
+        def Mesh "Other"
+        {
+        }
+
+        def Mesh "Third"
+        {
+        }
     }
 }
 )";
@@ -473,6 +497,32 @@ protected:
         knob->setValue(pattern);
 
         return node;
+    }
+
+    // A USDAssignMaterial binding, on input, the prims pattern selects to a USDPreviewSurface made
+    // at materialPrimPath; null after a gtest failure.
+    NodePtr createAssignOn(const NodePtr& input,
+                           const std::string& materialPrimPath,
+                           const std::string& pattern)
+    {
+        NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPREVIEWSURFACE));
+        NodePtr assign = createNode(QString::fromUtf8(PLUGINID_NATRON_USDASSIGNMATERIAL));
+        EXPECT_TRUE(input && material && assign);
+        if (!input || !material || !assign) {
+            return NodePtr();
+        }
+        KnobStringPtr primPath = getKnob<KnobString>(material, kSceneParamPrimPath);
+        KnobStringPtr assignPattern = getKnob<KnobString>(assign, kUSDAssignMaterialParamPrimPattern);
+        EXPECT_TRUE(primPath && assignPattern);
+        if (!primPath || !assignPattern) {
+            return NodePtr();
+        }
+        primPath->setValue(materialPrimPath);
+        assignPattern->setValue(pattern);
+        EXPECT_TRUE(assign->connectInput(input, kUSDAssignMaterialInputScene));
+        EXPECT_TRUE(assign->connectInput(material, kUSDAssignMaterialInputMaterial));
+
+        return assign;
     }
 
     // A USDRenderGeometrySettings over asset, on the prims pattern selects; null after a gtest failure.
@@ -889,14 +939,84 @@ TEST_F(USDRenderGeometrySettingsTest, HoldoutRebindsAMatchedStrongerAncestorSubs
     EXPECT_EQ(coat, boundMaterial(stage, "/World/Coated"));
     EXPECT_TRUE(holdoutConfig(stage, coat));
 
-    // The collection binding on Collected and the instanced Part cannot be rebound.
-    EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Paint"), boundMaterial(stage, "/World/Collected"));
+    // The collection binding on Collected itself is overtaken by one ordered ahead of it there; the
+    // instanced Part cannot be rebound.
+    EXPECT_EQ(paint, boundMaterial(stage, "/World/Collected"));
     EXPECT_TRUE(boundMaterial(stage, "/World/Instanced/Part").IsEmpty());
     const std::string warning = warningOf(node);
-    EXPECT_NE(std::string::npos, warning.find("/World/Collected")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("/World/Collected")) << warning;
     EXPECT_NE(std::string::npos, warning.find("/World/Instanced/Part")) << warning;
     EXPECT_EQ(std::string::npos, warning.find("/World/Strong/Inner")) << warning;
     EXPECT_EQ(std::string::npos, warning.find("/World/Faces")) << warning;
+}
+
+// USDAssignMaterial binds through a collection, stronger than descendants, on the root prim above
+// the matches, where a direct binding on a held-out gprim cannot win.
+TEST_F(USDRenderGeometrySettingsTest, HoldoutOvertakesTheCollectionBindingOfAnAssignMaterial)
+{
+    NodePtr assign = createAssignOn(createReader(kAssignedAsset), "/Looks/F26", "/World/Ball");
+    ASSERT_TRUE(assign != nullptr);
+    NodePtr node = createSettingsOn(assign, "/World/Ball/Surface");
+    ASSERT_TRUE(node != nullptr);
+    setHoldout(node, true);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_EQ(std::string(), warningOf(node));
+
+    const PXR_NS::SdfPath original("/materials/Looks/F26");
+    const PXR_NS::SdfPath variant("/materials/Looks/F26_holdout");
+    EXPECT_TRUE(holdoutConfig(stage, variant));
+    const PXR_NS::UsdPrim surface = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Ball/Surface"));
+    ASSERT_TRUE(surface.IsValid());
+    const PXR_NS::TfToken purposes[] = { PXR_NS::UsdShadeTokens->allPurpose, PXR_NS::UsdShadeTokens->full, PXR_NS::UsdShadeTokens->preview };
+    for (const PXR_NS::TfToken& purpose : purposes) {
+        SCOPED_TRACE(purpose.GetString());
+        PXR_NS::UsdRelationship winner;
+        const PXR_NS::UsdShadeMaterial bound = PXR_NS::UsdShadeMaterialBindingAPI(surface).ComputeBoundMaterial(purpose, &winner);
+        ASSERT_TRUE(bound.GetPrim().IsValid());
+        EXPECT_EQ(variant, bound.GetPath());
+        ASSERT_TRUE(winner.IsValid());
+        EXPECT_EQ(PXR_NS::SdfPath("/World"), winner.GetPrim().GetPath());
+        EXPECT_TRUE(PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding::IsCollectionBindingRel(winner));
+        EXPECT_EQ(PXR_NS::UsdShadeTokens->strongerThanDescendants, PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(winner));
+    }
+    EXPECT_TRUE(directBindingTargets(stage, "/World/Ball/Surface", PXR_NS::UsdShadeTokens->allPurpose).empty());
+
+    // The prims the pattern leaves out keep the assigned material.
+    EXPECT_EQ(original, boundMaterial(stage, "/World/Ball/Other"));
+    EXPECT_EQ(original, boundMaterial(stage, "/World/Ball/Third"));
+}
+
+// Each assign adds a collection binding ahead of the last one on the same root prim; the holdout
+// overtakes whichever decides each gprim and leaves the rest of every collection alone.
+TEST_F(USDRenderGeometrySettingsTest, HoldoutFollowsChainedAssignMaterials)
+{
+    NodePtr first = createAssignOn(createReader(kAssignedAsset), "/MatA", "/World/Ball");
+    ASSERT_TRUE(first != nullptr);
+    NodePtr second = createAssignOn(first, "/MatB", "/World/Ball/Other");
+    ASSERT_TRUE(second != nullptr);
+    NodePtr node = createSettingsOn(second, "/World/Ball/Surface /World/Ball/Other");
+    ASSERT_TRUE(node != nullptr);
+    setHoldout(node, true);
+    PXR_NS::UsdStageRefPtr stage = composeOutput(node);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_EQ(std::string(), warningOf(node));
+
+    EXPECT_EQ(PXR_NS::SdfPath("/materials/MatA_holdout"), boundMaterial(stage, "/World/Ball/Surface"));
+    EXPECT_EQ(PXR_NS::SdfPath("/materials/MatB_holdout"), boundMaterial(stage, "/World/Ball/Other"));
+    EXPECT_EQ(PXR_NS::SdfPath("/materials/MatA"), boundMaterial(stage, "/World/Ball/Third"));
+
+    // A second holdout over the first finds every gprim already held out.
+    NodePtr again = createSettingsOn(node, "/World/Ball");
+    ASSERT_TRUE(again != nullptr);
+    setHoldout(again, true);
+    PXR_NS::UsdStageRefPtr chained = composeOutput(again);
+    ASSERT_TRUE(chained != nullptr);
+    EXPECT_EQ(std::string(), warningOf(again));
+    EXPECT_EQ(PXR_NS::SdfPath("/materials/MatA_holdout"), boundMaterial(chained, "/World/Ball/Surface"));
+    EXPECT_EQ(PXR_NS::SdfPath("/materials/MatB_holdout"), boundMaterial(chained, "/World/Ball/Other"));
+    EXPECT_EQ(PXR_NS::SdfPath("/materials/MatA_holdout"), boundMaterial(chained, "/World/Ball/Third"));
+    EXPECT_FALSE(chained->GetPrimAtPath(PXR_NS::SdfPath("/materials/MatA_holdout1")).IsValid());
 }
 
 TEST_F(USDRenderGeometrySettingsTest, HoldoutWarnsOfAStrongerBindingOnAnUnmatchedAncestor)

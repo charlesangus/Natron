@@ -334,13 +334,14 @@ USDMaterialSettings::renderScene(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
-    }
-    if (found.paths.empty()) {
-        *outputScene = upstream;
-        setPersistentMessage(eMessageTypeWarning,
-                             SceneNodeAuthoring::describeNoMatch(pattern, found, tr("no material matched, so the scene is passed through unchanged").toStdString()));
+        if (found.paths.empty()) {
+            *outputScene = upstream;
+            setPersistentMessage(eMessageTypeWarning,
+                                 SceneNodeAuthoring::describeNoMaterialMatch(this, upstream, args.context, &lease, pattern, found,
+                                                                             tr("no material matched, so the scene is passed through unchanged").toStdString()));
 
-        return eStatusOK;
+            return eStatusOK;
+        }
     }
 
     const std::vector<PXR_NS::SdfPath> materials = found.paths;

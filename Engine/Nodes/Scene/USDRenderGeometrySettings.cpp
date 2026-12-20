@@ -25,6 +25,7 @@
 
 #include "USDRenderGeometrySettings.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -39,9 +40,11 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/ScenePayload.h"
 
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/specializes.h>
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdGeom/subset.h>
@@ -394,9 +397,23 @@ struct HoldoutBinding {
     PXR_NS::TfToken strength;
 };
 
+// A collection binding on the owner of a winning collection binding, ordered ahead of it, that
+// takes over the gprims in includes with the same purpose and strength.
+struct HoldoutCollection {
+    PXR_NS::SdfPath owner;
+    std::string name;
+    std::vector<PXR_NS::SdfPath> includes;
+    PXR_NS::SdfPath material;
+    PXR_NS::TfToken purpose;
+    PXR_NS::TfToken strength;
+    // The owner's collection bindings this one is ordered ahead of, strongest first.
+    std::vector<PXR_NS::TfToken> existingBindings;
+};
+
 struct HoldoutPlan {
     std::vector<HoldoutVariant> variants;
     std::vector<HoldoutBinding> bindings;
+    std::vector<HoldoutCollection> collections;
     std::vector<PXR_NS::SdfPath> unbound;
     PXR_NS::SdfPath scope;
     bool defineScope = false;
@@ -474,9 +491,11 @@ class HoldoutPlanner {
 public:
     HoldoutPlanner(const PXR_NS::UsdStageRefPtr& stage,
                    const std::vector<PXR_NS::SdfPath>& matches,
+                   const std::string& collectionName,
                    HoldoutPlan* plan)
         : _stage(stage)
         , _matches(matches)
+        , _collectionName(collectionName)
         , _plan(plan)
     {
         _plan->scope = holdoutScope(stage);
@@ -523,10 +542,13 @@ private:
 
     /**
      * A direct binding authored on prim wins over a weaker binding of an ancestor, but not over a
-     * stronger one, nor over a collection binding on prim itself. A stronger direct binding on a
-     * matched ancestor is rebound there instead, since every prim it reaches is matched too. A subset
-     * that does not bind a material of its own follows its gprim, which is rebound already. An
-     * instance proxy takes its binding from the prototype, which an over on its path cannot change.
+     * stronger one, nor over a collection binding on prim itself. A winning collection binding is
+     * overtaken on its own prim instead, by a collection binding of the same purpose and strength
+     * ordered ahead of it, which leaves the prims the pattern does not match to the original. A
+     * stronger direct binding on a matched ancestor is rebound there, since every prim it reaches is
+     * matched too. A subset that does not bind a material of its own follows its gprim, which is
+     * rebound already. An instance proxy takes its binding from the prototype, which an over on its
+     * path cannot change.
      **/
     void addPrim(const PXR_NS::UsdPrim& prim,
                  bool subset)
@@ -552,14 +574,14 @@ private:
             const PXR_NS::TfToken strength = PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(winner);
             const bool stronger = (strength == PXR_NS::UsdShadeTokens->strongerThanDescendants);
             const bool collection = PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding::IsCollectionBindingRel(winner);
-            if (own && collection) {
-                _plan->unbound.push_back(prim.GetPath());
+            if (collection && (own || stronger)) {
+                addToCollection(prim.GetPath(), winner, bound);
 
                 return;
             }
             if (!own && stronger) {
                 const PXR_NS::UsdPrim owner = winner.GetPrim();
-                if (collection || owner.IsInstanceProxy() || !isMatched(owner.GetPath())) {
+                if (owner.IsInstanceProxy() || !isMatched(owner.GetPath())) {
                     _plan->unbound.push_back(prim.GetPath());
 
                     return;
@@ -576,6 +598,47 @@ private:
         }
         binding.material = variantFor(bound);
         _plan->bindings.push_back(binding);
+    }
+
+    /**
+     * At one prim the first collection binding in property order that includes a prim decides it, so
+     * the new binding is ordered ahead of the owner's others, the holdout ones this node adds there
+     * included. Each prim the original reached keeps resolving through the owner as before, now to
+     * the variant.
+     **/
+    void addToCollection(const PXR_NS::SdfPath& path,
+                         const PXR_NS::UsdRelationship& winner,
+                         const PXR_NS::UsdShadeMaterial& bound)
+    {
+        const std::pair<std::map<PXR_NS::SdfPath, std::size_t>::iterator, bool> added = _collections.emplace(winner.GetPath(), _plan->collections.size());
+        if (added.second) {
+            const PXR_NS::UsdPrim owner = winner.GetPrim();
+            std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>>::iterator order = _ownerOrders.find(owner.GetPath());
+            if (order == _ownerOrders.end()) {
+                order = _ownerOrders.emplace(owner.GetPath(), SceneNodeAuthoring::getCollectionBindingNames(owner)).first;
+            }
+            HoldoutCollection holdout;
+            holdout.owner = owner.GetPath();
+            holdout.purpose = bindingPurpose(winner);
+            holdout.strength = PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(winner);
+            holdout.material = variantFor(bound);
+            PXR_NS::TfToken relName;
+            for (int i = 0;; ++i) {
+                holdout.name = i ? (_collectionName + std::to_string(i)) : _collectionName;
+                const PXR_NS::TfToken name(holdout.name);
+                relName = PXR_NS::UsdShadeMaterialBindingAPI(owner).GetCollectionBindingRel(name, holdout.purpose).GetName();
+                const bool taken = owner.HasAPI<PXR_NS::UsdCollectionAPI>(name)
+                    || (std::find(order->second.begin(), order->second.end(), relName) != order->second.end())
+                    || !_names.insert(holdout.owner.AppendProperty(name)).second;
+                if (!taken) {
+                    break;
+                }
+            }
+            holdout.existingBindings = order->second;
+            order->second.insert(order->second.begin(), relName);
+            _plan->collections.push_back(holdout);
+        }
+        _plan->collections[added.first->second].includes.push_back(path);
     }
 
     PXR_NS::SdfPath variantFor(const PXR_NS::UsdShadeMaterial& bound)
@@ -618,11 +681,17 @@ private:
 
     PXR_NS::UsdStageRefPtr _stage;
     std::vector<PXR_NS::SdfPath> _matches;
+    std::string _collectionName;
     HoldoutPlan* _plan;
     std::set<PXR_NS::SdfPath> _visited;
     std::set<PXR_NS::SdfPath> _taken;
     std::set<PXR_NS::SdfPath> _reboundOwners;
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> _variants;
+    // Keyed by the winning binding relationship's path.
+    std::map<PXR_NS::SdfPath, std::size_t> _collections;
+    // Each owner's collection bindings in the order the authored ones leave them, strongest first.
+    std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>> _ownerOrders;
+    std::set<PXR_NS::SdfPath> _names;
 };
 
 PXR_NS::UsdShadeShader
@@ -716,6 +785,18 @@ authorHoldout(const PXR_NS::UsdStageRefPtr& stage,
                              .toStdString();
             }
 
+            return false;
+        }
+    }
+    for (const HoldoutCollection& holdout : plan.collections) {
+        SceneNodeAuthoring::SceneCollectionBinding binding;
+        binding.includes = holdout.includes;
+        binding.materialPath = holdout.material.GetString();
+        binding.bindingName = holdout.name;
+        binding.purpose = holdout.purpose;
+        binding.strength = holdout.strength;
+        binding.existingBindings = holdout.existingBindings;
+        if (!SceneNodeAuthoring::authorCollectionBinding(stage->OverridePrim(holdout.owner), binding, error)) {
             return false;
         }
     }
@@ -853,7 +934,7 @@ USDRenderGeometrySettings::renderScene(const SceneRenderActionArgs& args,
 
                 return eStatusFailed;
             }
-            HoldoutPlanner planner(stage, found.paths, &holdoutPlan);
+            HoldoutPlanner planner(stage, found.paths, USDAssignMaterial::getBindingName(getFullyQualifiedName()) + "_holdout", &holdoutPlan);
             planner.plan();
         }
     }
@@ -885,6 +966,22 @@ USDRenderGeometrySettings::renderScene(const SceneRenderActionArgs& args,
         facts.appendString(binding.material.GetString());
         facts.appendString(binding.purpose.GetString());
         facts.appendString(binding.strength.GetString());
+    }
+    facts.appendU64(holdoutPlan.collections.size());
+    for (const HoldoutCollection& holdout : holdoutPlan.collections) {
+        facts.appendString(holdout.owner.GetString());
+        facts.appendString(holdout.name);
+        facts.appendString(holdout.material.GetString());
+        facts.appendString(holdout.purpose.GetString());
+        facts.appendString(holdout.strength.GetString());
+        facts.appendU64(holdout.includes.size());
+        for (const PXR_NS::SdfPath& path : holdout.includes) {
+            facts.appendString(path.GetString());
+        }
+        facts.appendU64(holdout.existingBindings.size());
+        for (const PXR_NS::TfToken& name : holdout.existingBindings) {
+            facts.appendString(name.GetString());
+        }
     }
     SceneLayerMemo::AuthorFunc author = [prims, authored, holdoutPlan](const SceneLayerEdit& edit,
                                                                        std::string* error) {
@@ -945,8 +1042,8 @@ USDRenderGeometrySettings::renderScene(const SceneRenderActionArgs& args,
         }
         setPersistentMessage(eMessageTypeWarning,
                              tr("MoonRay holds out none of %1: each is inside a native instance, or its material is decided "
-                                "by a collection binding on the prim itself or by a binding stronger than descendants on "
-                                "an ancestor the pattern does not match, so the node cannot rebind it.")
+                                "by a direct binding stronger than descendants on an ancestor the pattern does not match, "
+                                "so the node cannot rebind it.")
                                  .arg(paths.join(QString::fromUtf8(", ")))
                                  .toStdString());
     }

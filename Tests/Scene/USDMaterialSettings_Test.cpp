@@ -45,11 +45,13 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialSettings.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDMaterialSettings.h"
 #include "Engine/Nodes/Scene/USDOpenPBR.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -530,6 +532,85 @@ TEST_F(USDMaterialSettingsTest, NoMaterialMatchedWarnsAndPassesTheSceneThrough)
     ASSERT_TRUE(stage != nullptr);
     EXPECT_TRUE(bool(stage->GetPrimAtPath(PXR_NS::SdfPath(kFloorMaterial))));
     EXPECT_FALSE(hasAnyConfig(stage, kFloorMaterial));
+}
+
+// USDAssignMaterial moves the material of its Material input under the project's materials scope,
+// so the path its own node gave it matches nothing downstream; the warning names where it went.
+TEST_F(USDMaterialSettingsTest, NoMatchNamesTheMaterialAnAssignMovedIntoTheScope)
+{
+    const MaterialSetting& caustics = findSetting(MaterialSettings::moonray(), "castsCaustics");
+    NodePtr pbr = createNode(QString::fromUtf8(PLUGINID_NATRON_USDOPENPBR));
+    NodePtr assign = createNode(QString::fromUtf8(PLUGINID_NATRON_USDASSIGNMATERIAL));
+    ASSERT_TRUE(pbr && assign);
+    KnobStringPtr primPath = getKnob<KnobString>(pbr, kSceneParamPrimPath);
+    KnobStringPtr assignPattern = getKnob<KnobString>(assign, kUSDAssignMaterialParamPrimPattern);
+    ASSERT_TRUE(primPath && assignPattern);
+    primPath->setValue(std::string("/Looks/F26"));
+    assignPattern->setValue(std::string("/World/Floor"));
+    ASSERT_TRUE(assign->connectInput(createReader(kFixture), kUSDAssignMaterialInputScene));
+    ASSERT_TRUE(assign->connectInput(pbr, kUSDAssignMaterialInputMaterial));
+
+    NodePtr node = createSettings(assign, "/Looks/F26");
+    ASSERT_TRUE(node != nullptr);
+    setNonDefault(node, caustics);
+    setAuthored(node, caustics, true);
+    const std::string moved("/materials/Looks/F26");
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    const std::string warning = getWarning(node).toStdString();
+    EXPECT_NE(std::string::npos, warning.find("/Looks/F26\" matches no prim")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("did you mean " + moved + "?")) << warning;
+
+    // A path wrong above the material still names it, by the material's name.
+    getKnob<KnobString>(node, kUSDMaterialSettingsParamMaterialPattern)->setValue(std::string("/F26"));
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    const std::string byName = getWarning(node).toStdString();
+    EXPECT_NE(std::string::npos, byName.find("did you mean " + moved + "?")) << byName;
+
+    // A name no material in the scope has suggests nothing.
+    getKnob<KnobString>(node, kUSDMaterialSettingsParamMaterialPattern)->setValue(std::string("/Looks/NoSuchMaterial"));
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    const std::string none = getWarning(node).toStdString();
+    EXPECT_FALSE(none.empty());
+    EXPECT_EQ(std::string::npos, none.find("did you mean")) << none;
+
+    getKnob<KnobString>(node, kUSDMaterialSettingsParamMaterialPattern)->setValue(moved);
+    ScenePayload matched;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &matched));
+    EXPECT_FALSE(node->hasPersistentMessage()) << getWarning(node).toStdString();
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(matched);
+    ASSERT_TRUE(stage != nullptr);
+    expectNonDefaultAuthored(stage, moved, caustics);
+}
+
+TEST_F(USDMaterialSettingsTest, FindGraftedMaterialsTriesTheScopedPathThenTheName)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    ASSERT_TRUE(stage != nullptr);
+    PXR_NS::UsdGeomScope::Define(stage, PXR_NS::SdfPath("/materials"));
+    PXR_NS::UsdShadeMaterial::Define(stage, PXR_NS::SdfPath("/materials/Looks/Metal"));
+    PXR_NS::UsdShadeMaterial::Define(stage, PXR_NS::SdfPath("/materials/Other/Metal"));
+    PXR_NS::UsdShadeMaterial::Define(stage, PXR_NS::SdfPath("/materials/Looks/Wood"));
+    PXR_NS::UsdGeomScope::Define(stage, PXR_NS::SdfPath("/materials/Looks/Stone"));
+
+    typedef std::vector<PXR_NS::SdfPath> Paths;
+    EXPECT_EQ(Paths { PXR_NS::SdfPath("/materials/Looks/Metal") }, SceneNodeAuthoring::findGraftedMaterials(stage, "/Looks/Metal", "materials"));
+    EXPECT_EQ((Paths { PXR_NS::SdfPath("/materials/Looks/Metal"), PXR_NS::SdfPath("/materials/Other/Metal") }),
+              SceneNodeAuthoring::findGraftedMaterials(stage, "/Metal", "materials"));
+    EXPECT_EQ((Paths { PXR_NS::SdfPath("/materials/Looks/Wood"), PXR_NS::SdfPath("/materials/Looks/Metal") }),
+              SceneNodeAuthoring::findGraftedMaterials(stage, "/Looks/Wood /Looks/Metal", "materials"));
+    // Only materials are named, a path already in the scope is not re-scoped, and a pattern that
+    // is more than a list of paths, or no scope, suggests nothing.
+    EXPECT_TRUE(SceneNodeAuthoring::findGraftedMaterials(stage, "/Looks/Stone", "materials").empty());
+    EXPECT_TRUE(SceneNodeAuthoring::findGraftedMaterials(stage, "/materials/Looks/Gone", "materials").empty());
+    EXPECT_TRUE(SceneNodeAuthoring::findGraftedMaterials(stage, "/Looks/*", "materials").empty());
+    EXPECT_TRUE(SceneNodeAuthoring::findGraftedMaterials(stage, "/Looks/Metal", "").empty());
+    EXPECT_TRUE(SceneNodeAuthoring::findGraftedMaterials(stage, "/Looks/Metal", "elsewhere").empty());
+
+    EXPECT_EQ(std::string(), SceneNodeAuthoring::describeGraftedMaterials(Paths(), "materials"));
+    const std::string sentence = SceneNodeAuthoring::describeGraftedMaterials(Paths { PXR_NS::SdfPath("/materials/Looks/Metal") }, "materials");
+    EXPECT_NE(std::string::npos, sentence.find("/materials: did you mean /materials/Looks/Metal?")) << sentence;
 }
 
 TEST_F(USDMaterialSettingsTest, ABlankPatternPassesTheSceneThrough)

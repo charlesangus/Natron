@@ -75,6 +75,7 @@
 
 #include <QDir>
 #include <QString>
+#include <QStringList>
 
 NATRON_NAMESPACE_ENTER
 
@@ -1581,6 +1582,97 @@ describeNoMatch(const std::string& pattern,
         .arg(QString::fromStdString(pattern))
         .arg(QString::fromStdString(consequence))
         .toStdString();
+}
+
+std::vector<PXR_NS::SdfPath>
+findGraftedMaterials(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::string& pattern,
+                     const std::string& scope)
+{
+    std::vector<PXR_NS::SdfPath> found;
+    PrimSelector::Reach reach;
+    std::string error;
+
+    if (!stage || !PXR_NS::SdfPath::IsValidIdentifier(scope) || !PrimSelector::getReach(pattern, &reach, &error) || !reach.literalOnly) {
+        return found;
+    }
+    const PXR_NS::SdfPath scopePath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(scope));
+    const PXR_NS::UsdPrim scopePrim = stage->GetPrimAtPath(scopePath);
+    if (!scopePrim) {
+        return found;
+    }
+    const auto add = [&found](const PXR_NS::SdfPath& path) {
+        if (std::find(found.begin(), found.end(), path) == found.end()) {
+            found.push_back(path);
+        }
+    };
+    for (const std::string& literal : reach.literals) {
+        if (!PXR_NS::SdfPath::IsValidPathString(literal)) {
+            continue;
+        }
+        const PXR_NS::SdfPath path(literal);
+        if (!path.IsAbsolutePath() || !path.IsPrimPath() || path.HasPrefix(scopePath)) {
+            continue;
+        }
+        const PXR_NS::UsdPrim moved = stage->GetPrimAtPath(scopePath.AppendPath(path.MakeRelativePath(PXR_NS::SdfPath::AbsoluteRootPath())));
+        if (moved && moved.IsA<PXR_NS::UsdShadeMaterial>()) {
+            add(moved.GetPath());
+            continue;
+        }
+        // A path wrong only above the material, such as /F26 for a material made at /Looks/F26,
+        // still names it.
+        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(scopePrim)) {
+            if ((prim.GetName() == path.GetNameToken()) && prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+                add(prim.GetPath());
+            }
+        }
+    }
+
+    return found;
+} // findGraftedMaterials
+
+std::string
+describeGraftedMaterials(const std::vector<PXR_NS::SdfPath>& grafted,
+                         const std::string& scope)
+{
+    if (grafted.empty()) {
+        return std::string();
+    }
+    QStringList paths;
+    for (const PXR_NS::SdfPath& path : grafted) {
+        paths += QString::fromStdString(path.GetString());
+    }
+
+    return EffectInstance::tr(" A material assigned from a Material input moves under /%1: did you mean %2?")
+        .arg(QString::fromStdString(scope))
+        .arg(paths.join(QLatin1String(", ")))
+        .toStdString();
+}
+
+std::string
+describeNoMaterialMatch(const EffectInstance* effect,
+                        const ScenePayload& upstream,
+                        const SceneEvaluationContext& context,
+                        SceneQueryPool::Lease* lease,
+                        const std::string& pattern,
+                        const PatternMatches& matches,
+                        const std::string& consequence)
+{
+    std::string message = describeNoMatch(pattern, matches, consequence);
+    const AppInstancePtr app = effect ? effect->getApp() : AppInstancePtr();
+    const std::string scope = (app && app->getProject()) ? app->getProject()->getProjectMaterialsScope() : std::string();
+    PrimSelector::Reach reach;
+    std::string error;
+
+    if (scope.empty() || upstream.isEmpty() || !PrimSelector::getReach(pattern, &reach, &error) || !reach.literalOnly) {
+        return message;
+    }
+    if (!lease->isValid()) {
+        *lease = SceneQueryPool::instance().borrow(upstream, context.loadSet, &error);
+    }
+    message += describeGraftedMaterials(findGraftedMaterials(lease->getStage(), pattern, scope), scope);
+
+    return message;
 }
 
 double

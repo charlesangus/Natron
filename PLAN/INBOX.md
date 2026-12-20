@@ -9,11 +9,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - On a blue screen, ColorDifferenceKeyer gives infinite white (and negative infinite white) a NaN alpha, because the colour difference is inf − inf. Should a NaN difference key nothing?
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
-### 2026-12-19T02:50:00Z — change-request
-- refs: none
-- from: natron-executor-7
-- New milestone for F31 - Lens Flares / E24 (found by M471 - Lens Browser Previews). LensFlare traces no visible ghosts for wide fisheyes with a small entrance pupil behind a large front element. The ghost preprocess grid (`initialGrid`, `Engine/Optics/LensFlareGhosts.cpp:164-178`, 16 rings from `kPreprocessDivisions`, `LensFlareGhosts.h:87`) spreads over the whole front surface, and `raysInsideGhost` (~216) keeps only rays inside the stop. So when the pupil is under about 1.4x the ring spacing, almost no rays pass and the ghosts vanish. In the package-time thumbnails (gate 50418501895), Canon EF8-15, Kinoptik Super-Tegea 1.9mm and Tegea 5.7mm, both Nikon Fisheye-Nikkor 6mm, Olympus OM Zuiko 8mm and Sigma 8mm F3.5 render only the light, with no ghost pixels at all. Every working lens has a pupil-to-ring-spacing ratio of at least 1.48; every failing one is at most 1.40. Suggested fix: in `preprocessGhosts`, when too few default-grid rays pass the stop, find where the light's beam actually crosses the front surface (scan along and across the light direction) and seed the grid there, or seed it from the entrance pupil's projection. Keep the GPU path and `NativeLensFlareGpu_Test.cpp` (~430, which builds grids with `initialGrid`) on the same grids. Verify by rendering those lenses and re-recording LensFlare goldens only where output legitimately changes. Probe scripts are in `.worktrees/m471/build/m471-probe/` on natron-executor-7's host.
-
 ### 2026-12-18 — infra: release link OOM in PR CI (natron-executor-6)
 - refs: M579
 - PR CI run 50407567114 of M579 - USD Value Clip Sequences, job "Build · release": `collect2: fatal error: ld terminated with signal 9 [Killed]` linking Tests/Tests (runner OOM). Rerun with --failed.

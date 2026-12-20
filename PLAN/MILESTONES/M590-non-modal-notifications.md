@@ -74,7 +74,7 @@ How it works today: engine code calls `Dialogs::errorDialog / warningDialog / in
 
 **Verification gate:** build; `ctest -R "NotificationCenter|Project"`; `Tests/gui/m590_notifications.py` under Xvfb; screenshots approved by the user.
 
-- [ ] M590.P2.T3 — Notification cards
+- [x] M590.P2.T3 — Notification cards
   - files: `Gui/NotificationButton.{h,cpp}` (or the popup's file), `Engine/Notifications*` if the API needs actions, `Tests/gui/m590_notifications.py`
   - approach: replace the popup's rows with individual cards ("bubbles"), newest first: severity icon, title and text, a close button in the card's top-right corner that dismisses that notification, and an optional row of follow-up action buttons along the card's bottom. Extend the notification API so a poster can attach actions (label + callback run on the main thread; e.g. "Show Log", "Open File", "Retry"); a card without actions shows none. Give the existing posters an action where one is obvious (load warnings → open the file/log), and none otherwise. Cards fit the popup width at 1920x1080 and the list scrolls.
   - verify: the GUI script posts notifications with and without actions, closes one card with its close button, triggers an action and checks its callback ran; screenshots of the cards (with and without actions, and many cards scrolled).
@@ -110,3 +110,4 @@ Each task: inventory its files with `git grep -nE "Dialogs::(errorDialog|warning
 - 2026-12-19 — Release gate on 521dcd01cb green: ctest 1456/1456, GUI m590_notifications (55), m16_open_errors (127), m247_project_user_params (135). Draft PR #724; Codex review round 1 (PM).
 - 2026-12-19 — Codex review round 1 (3 minor) fixed in 19dcfa5755: guard matches unqualified calls and checks counts per dialog kind; the button uses Lucide's bell icon per P2.T1 (PM).
 - 2026-12-20 — Screenshot review: the popup list becomes individual notification cards ("bubbles"), each with a close button in its top-right corner and optional follow-up action buttons along its bottom (e.g. the action a message offers, such as opening the log or retrying). Rows-in-a-list is replaced, not kept as an option (user).
+- 2026-12-20 — Cards in 7a81109fa3 (+ script fixes cbb1854fa5, e8d0e7715e): actions are label + callback run on the main thread, `app.notify(severity, title, message, [(label, callable)])` from Python; only the project-load warnings poster got an action (Show Error Log). Release gate: ctest 1462/1462; GUI m590_notifications (90), m16_open_errors (127), m247_project_user_params (135). Card screenshots sent (PM).

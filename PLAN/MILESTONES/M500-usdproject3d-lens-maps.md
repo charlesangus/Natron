@@ -70,3 +70,4 @@ USDProject3D's projections follow the projector's lens (design: `PLAN/DESIGN/202
   - size: M
 
 **Verification gate:** full build and ctest green, PR CI green, a remote GUI gate including `Tests/gui/scene_projection_delegates.py` and `Tests/gui/m234_projection.py`. Storm, Cycles and MoonRay projections through a barrel lens shared one file each.
+- 2026-12-20 — Branched from M499 - Scene Lens In Projection Nodes's head (bfccb937d1) to pick up its shared SceneLensSource helpers. F34 is merged in once PR #735 lands. LiveTextureStore is edited only if the bake has no other entry point, since M879 - Texture Painting UAT Round 2 (natron-executor-3) is working in that file.

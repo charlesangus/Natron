@@ -33,6 +33,7 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -470,6 +471,63 @@ protected:
         return d;
     }
 
+    // Where maxInteriorDifference() finds its largest difference, and how many values exceed tolerance.
+    static std::string describeInteriorDifference(const RenderedPlane& a,
+                                                  const RenderedPlane& b,
+                                                  int border,
+                                                  double tolerance)
+    {
+        std::ostringstream out;
+        if (a.pixels.size() != b.pixels.size()) {
+            out << "plane sizes differ: " << a.pixels.size() << " vs " << b.pixels.size();
+
+            return out.str();
+        }
+        double worst = -1.;
+        int wx = -1;
+        int wy = -1;
+        int wc = -1;
+        int over = 0;
+        for (int y = border; y < (int)kFrameHeight - border; ++y) {
+            for (int x = border; x < (int)kFrameWidth - border; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    const std::size_t i = ((std::size_t)y * (std::size_t)kFrameWidth + (std::size_t)x) * 4 + (std::size_t)c;
+                    const double d = std::abs((double)a.pixels[i] - (double)b.pixels[i]);
+                    if (!(d <= tolerance)) {
+                        ++over;
+                    }
+                    if (d > worst) {
+                        worst = d;
+                        wx = x;
+                        wy = y;
+                        wc = c;
+                    }
+                }
+            }
+        }
+        out << "worst at (" << wx << ", " << wy << ") channel " << wc;
+        if (wc >= 0) {
+            const std::size_t i = ((std::size_t)wy * (std::size_t)kFrameWidth + (std::size_t)wx) * 4 + (std::size_t)wc;
+            out << ": " << a.pixels[i] << " vs " << b.pixels[i];
+        }
+        out << "; " << over << " values over " << tolerance;
+
+        return out.str();
+    }
+
+    // A zero IDistort map on input, which moves nothing but keeps a lone map on the other side
+    // from standing in for it through its inverse.
+    void connectIdentityMap(const NodePtr& card,
+                            int input,
+                            const char* modeParam)
+    {
+        NodePtr zero = make(PLUGINID_NATRON_CONSTANT);
+        ASSERT_TRUE(bool(zero));
+        ASSERT_TRUE(setKnobValues(zero, kConstantParamColor, { 0., 0., 0., 0. }));
+        ASSERT_TRUE(setKnobValue(card, modeParam, std::string(kCardProject25DMapModeIDistort)));
+        connectNodes(zero, card, input, true);
+    }
+
     std::vector<NodePtr> _nodes;
     QTemporaryDir _dir;
     int _files = 0;
@@ -785,10 +843,11 @@ TEST_F(CardProject25DTest, AProjectionLensRendersAsItsUndistortMap)
     NodePtr map = makeLensMap(source, reader, kLensDistortionDirectionUndistort);
     ASSERT_TRUE(bool(map));
     connectNodes(map, card, kCardProject25DInputUndistort, true);
+    connectIdentityMap(card, kCardProject25DInputRedistort, kCardProject25DParamRedistortMode);
     RenderedPlane mapped;
     ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
     // The map holds float UVs sampled between its pixel centres; the lens is exact.
-    EXPECT_LE(maxInteriorDifference(mapped, lens, 2), 2e-3);
+    EXPECT_LE(maxInteriorDifference(mapped, lens, 2), 2e-3) << describeInteriorDifference(mapped, lens, 2, 2e-3);
 }
 
 TEST_F(CardProject25DTest, ARenderLensRendersAsItsRedistortMap)
@@ -806,9 +865,10 @@ TEST_F(CardProject25DTest, ARenderLensRendersAsItsRedistortMap)
     NodePtr map = makeLensMap(source, reader, kLensDistortionDirectionDistort);
     ASSERT_TRUE(bool(map));
     connectNodes(map, card, kCardProject25DInputRedistort, true);
+    connectIdentityMap(card, kCardProject25DInputUndistort, kCardProject25DParamUndistortMode);
     RenderedPlane mapped;
     ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
-    EXPECT_LE(maxInteriorDifference(mapped, lens, 2), 2e-3);
+    EXPECT_LE(maxInteriorDifference(mapped, lens, 2), 2e-3) << describeInteriorDifference(mapped, lens, 2, 2e-3);
 }
 
 TEST_F(CardProject25DTest, AConnectedMapOverridesTheLens)

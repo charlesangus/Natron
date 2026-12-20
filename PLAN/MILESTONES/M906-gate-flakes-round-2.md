@@ -370,6 +370,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M835 PR CI 50219104172 (bbc8741421), debug: 300 s timeout, retry (L627-633).
 - M201 PR CI 50457116770, debug: timeout (D L44).
 - M590 PR CI 50477620667, debug: timeout, retry (D L225).
+- M498 PR CI 50546667954: 300 s timeout, 128.9 s on retry (D L303).
 
 **USDRenderRefineTest.MoonRayRefinesUpToTheSettingsSamples.**
 - M845 run 49392396971 (adec3cfeb0): both, `engineLost` true (:229) (L351).
@@ -389,17 +390,20 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M891 PR CI 50502882253, debug: 122 s (D L257).
 - M498 PR CI 50531454550 (a85c2aa1d7), debug: `NatronUtilityGoldenTest`, 139.5 s (D L281).
 - M317 PR CI 50536727588 (01985187ae), debug (D L292).
+- M498 PR CI 50546667954: `NatronUtilityGoldenTest`, 156.9 s, retry (D L303).
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).
 - M308 gate 8 50395323599 (2aa661b776): suite, both shards and the rerun (D L76).
 - M590 gate 50468559031, shard 2: retry (D L191).
 - M590 PR CI 50477620667, debug: retry (D L225).
+- M498 PR CI 50546667954: 143 s, retry (D L303).
 
 **Suites newly near the 300 s timeout:** `NatronUtilityLights`, `Backends/NatronUtilityDeep`, `Backends/NatronUtilityProjection`, `Rows/EdgePolicyMatrixTest`, `CardProject25DGpuTest`.
 - `NatronUtilityLights`: timeout in M201 PR CI 50457116770, debug (D L44).
 - `NatronUtilityLights`: timeout, retry, in M590 PR CI 50477620667, debug (D L225).
 - `NatronUtilityLights`: 300 s timeout, 41 s on retry, in M482 PR CI 50501220747 (D L240).
+- `NatronUtilityLights`: 300 s timeout, 41.7 s on retry, in M498 PR CI 50546667954 (D L303).
 
 **USDRenderNodeTest.**
 - M878 release gate 49617397065: retry (L460).

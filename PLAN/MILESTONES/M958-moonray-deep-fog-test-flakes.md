@@ -115,6 +115,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M289 gate 1 50085967287: retry (L37).
   - M852 PR CI 50372437503 (fbd3aab759, main 2c2bd159d6 merged): both (:3561) (L760).
   - M483 gate 6 50589593437: retry (D L8).
+  - M483 gate 3 50576482666 (7072b0d0d4): 1.8 s, retry (D L16).
 - `VolumeCompressionResMergesFogSamples`:
   - M852 gate 48484036067 (74dc20013a), shard 1 (L208).
   - M734 gate on 15d8928edf: both (L337).

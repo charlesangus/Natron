@@ -382,7 +382,7 @@ TEST_F(ParticleKernelGraphTest, IsAParticleKernelGraphWithTwoInputs)
     std::list<std::string> grouping;
     graph->getEffectInstance()->getPluginGrouping(&grouping);
     EXPECT_EQ(std::list<std::string>({ PLUGIN_GROUP_PARTICLES }), grouping);
-    EXPECT_TRUE(dynamic_cast<ParticleGpuForm*>(graph->getEffectInstance().get()) == nullptr);
+    EXPECT_TRUE(dynamic_cast<ParticleGpuForm*>(graph->getEffectInstance().get()) != nullptr);
     EXPECT_EQ(2, graph->getNInputs());
 
     const NodeGroupPtr group = groupOf(graph);

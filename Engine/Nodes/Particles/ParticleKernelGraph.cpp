@@ -30,6 +30,8 @@
 
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/Geo/GeoParticles.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Network/Kernel/KernelCodegen.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -106,6 +108,7 @@ ParticleKernelContext::readInputBuiltin(int inputNb,
 
 ParticleKernelGraph::ParticleKernelGraph(const NodePtr& node)
     : GeoKernelGraph(node)
+    , _gpuForm(this, [this](double time, ViewIdx view, const GeoDetail* particles, GeoKernelSetup* setup) { gpuKernelSetup(time, view, particles, setup); }, "the network does not compile: ")
 {
 }
 
@@ -131,6 +134,65 @@ ParticleKernelGraph::getPluginGrouping(std::list<std::string>* grouping) const
     for (const QString& level : levels) {
         grouping->push_back(level.toStdString());
     }
+}
+
+void
+ParticleKernelGraph::gpuKernelSetup(double time,
+                                    ViewIdx view,
+                                    const GeoDetail* particles,
+                                    GeoKernelSetup* setup) const
+{
+    KernelGenOptions options;
+    if (particles) {
+        options.attributeExists = [particles](const std::string& name) { return geoKernelFindsAttribute(*particles, eGeoAttribClassPoint, name); };
+    } else {
+        useCookedAttributes(&options, nullptr);
+    }
+    KernelGenResult generated;
+    (void)kernelSetup(time, view, options.attributeExists, &generated, setup);
+}
+
+void
+ParticleKernelGraph::gpuResidentAttributes(double time,
+                                           ViewSpec view,
+                                           std::vector<GeoAttributeDesc>* attributes) const
+{
+    _gpuForm.gpuResidentAttributes(time, view, attributes);
+}
+
+bool
+ParticleKernelGraph::gpuReadsSideInputs(double time,
+                                        ViewSpec view) const
+{
+    return _gpuForm.gpuReadsSideInputs(time, view);
+}
+
+bool
+ParticleKernelGraph::gpuFormRuns(double time,
+                                 ViewSpec view,
+                                 std::string* reason) const
+{
+    return _gpuForm.gpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+ParticleKernelGraph::gpuFormReady(double time,
+                                  ViewSpec view,
+                                  const std::function<bool()>& aborted,
+                                  std::string* reason) const
+{
+    return _gpuForm.gpuFormReady(time, view, aborted, reason);
+}
+
+ParticleGpuStatusEnum
+ParticleKernelGraph::recordGpuForm(ParticleGpuState& state,
+                                   gpu::GpuRecordContext& context,
+                                   double time,
+                                   ViewSpec view,
+                                   bool byPassCache,
+                                   std::string* error) const
+{
+    return _gpuForm.recordGpuForm(state, context, time, view, byPassCache, error);
 }
 
 NATRON_NAMESPACE_EXIT

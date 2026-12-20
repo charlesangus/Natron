@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -53,6 +54,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct KernelGenOptions;
+struct KernelGenResult;
 
 /**
  * @brief The kernel context of geometry: programs run over points, primitives, vertices or the
@@ -187,6 +189,27 @@ protected:
         return false;
     }
 
+    /**
+     * @brief Fills setup as a cook at time and view sees it, generating the network's code with
+     * attributeExists telling which attributes the geometry run over has, into *generated. setup
+     * is blank for blank code. Otherwise its program is null when the code does not generate or
+     * compile, and compileError then holds the error a cook reports. Returns the compiled program,
+     * null for blank code or generation errors.
+     **/
+    std::shared_ptr<const GeoKernelCook::Compiled> kernelSetup(double time,
+                                                               ViewIdx view,
+                                                               const std::function<bool(const std::string&)>& attributeExists,
+                                                               KernelGenResult* generated,
+                                                               GeoKernelSetup* setup) const;
+
+    /**
+     * @brief Sets options.attributeExists to answer as the last cook's input did, while one is
+     * recorded for the current Run Over. A name it was never asked about is taken to exist and
+     * sets *unknown, if given.
+     **/
+    void useCookedAttributes(KernelGenOptions* options,
+                             bool* unknown) const;
+
 private:
     // A persistent message a cook posted on an inner node.
     struct InnerMessage {
@@ -248,14 +271,6 @@ private:
      **/
     void recordCooked(CookedCode cooked,
                       bool codeError);
-
-    /**
-     * @brief Sets options.attributeExists to answer as the last cook's input did, while one is
-     * recorded for the current Run Over. A name it was never asked about is taken to exist and
-     * sets *unknown, if given.
-     **/
-    void useCookedAttributes(KernelGenOptions* options,
-                             bool* unknown) const;
 
     KnobChoiceWPtr _runOver;
     KnobStringWPtr _group;

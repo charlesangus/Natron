@@ -45,7 +45,7 @@ namespace {
 }
 
 #ifdef NATRON_HAVE_GPU
-// kFullNoise(), slangc's GLSL of Engine/Gpu/Kernels/kernelnoise.slang.
+// kFullNoise() and kCurlNoise(), slangc's GLSL of Engine/Gpu/Kernels/kernelnoise.slang.
 #include "kernelnoise_glsl.h"
 #endif
 
@@ -635,6 +635,7 @@ private:
                       std::span<const KernelOperand> args, std::string& out);
     bool emitFullNoise(bool toVector, std::span<const KernelOperand> res, std::span<const KernelOperand> args,
                        std::string& out);
+    bool emitCurlNoise(std::span<const KernelOperand> res, std::span<const KernelOperand> args, std::string& out);
     bool emitBody(std::string& out);
     std::string assemble(const std::string& prologue, const std::string& body) const;
 
@@ -642,7 +643,8 @@ private:
     const KernelGpuTarget& _target;
     KernelGpuPlan& _plan;
     bool _noise = false;
-    bool _fullNoise = false;
+    // Set once a call needs kernelnoise_glsl.
+    bool _kernelNoise = false;
     bool _rand = false;
     bool _invert3 = false;
     bool _invert4 = false;
@@ -758,6 +760,8 @@ Generator::emitCoreCall(const KernelProgramFunction& fn, std::span<const KernelO
     case KernelCoreFunction::eFullNoise4:
     case KernelCoreFunction::eFullNoise4ToVector:
         return emitFullNoise(id == KernelCoreFunction::eFullNoise4ToVector, res, args, out);
+    case KernelCoreFunction::eCurlNoise4:
+        return emitCurlNoise(res, args, out);
     case KernelCoreFunction::eRandFloat:
     case KernelCoreFunction::eRandVector:
     case KernelCoreFunction::eRandFloatToVector:
@@ -897,7 +901,7 @@ Generator::emitFullNoise(bool toVector, std::span<const KernelOperand> res, std:
             return malformed();
         }
     }
-    _fullNoise = true;
+    _kernelNoise = true;
 #ifdef NATRON_HAVE_GPU
     out += "{\n";
     std::string call = "kFullNoise(";
@@ -916,6 +920,54 @@ Generator::emitFullNoise(bool toVector, std::span<const KernelOperand> res, std:
     return true;
 #else
     return fail("fullnoise() has no GPU form in a build without the GPU backend", "fullnoise");
+#endif
+}
+
+// As emitFullNoise(): every argument is read before a result is written, and the three fields share
+// one call site.
+bool
+Generator::emitCurlNoise(std::span<const KernelOperand> res, std::span<const KernelOperand> args,
+                         [[maybe_unused]] std::string& out)
+{
+    // p.xyzw, octaves, lacunarity, gain: the parser's curlnoise() order.
+    static const KernelBank kArgBanks[] = {
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+        KernelBank::eInt,
+        KernelBank::eFloat,
+        KernelBank::eFloat,
+    };
+    constexpr std::size_t kArgCount = sizeof(kArgBanks) / sizeof(kArgBanks[0]);
+    if (res.size() < 3 || args.size() < kArgCount) {
+        return malformed();
+    }
+    for (std::size_t k = 0; k < 3; ++k) {
+        if (res[k].bank != KernelBank::eFloat || !validF(res[k].reg)) {
+            return malformed();
+        }
+    }
+    for (std::size_t k = 0; k < kArgCount; ++k) {
+        if (args[k].bank != kArgBanks[k] || !validOperand(args[k])) {
+            return malformed();
+        }
+    }
+    _kernelNoise = true;
+#ifdef NATRON_HAVE_GPU
+    out += "{\n";
+    std::string call = "kCurlNoise(";
+    for (std::size_t k = 0; k < kArgCount; ++k) {
+        const std::string a = "a" + std::to_string(k);
+        out += std::string(kArgBanks[k] == KernelBank::eInt ? "int " : "precise float ") + a + " = " + operandName(args[k]) + ";\n";
+        call += a + ", ";
+    }
+    out += "for (uint c = 0u; c < 3u; ++c) {\nprecise float v = " + call + "c);\n";
+    out += "if (c == 0u) {\n" + fr(res[0].reg) + " = v;\n} else if (c == 1u) {\n" + fr(res[1].reg) + " = v;\n} else {\n"
+        + fr(res[2].reg) + " = v;\n}\n}\n}\n";
+    return true;
+#else
+    return fail("curlnoise() has no GPU form in a build without the GPU backend", "curlnoise");
 #endif
 }
 
@@ -1273,7 +1325,7 @@ Generator::assemble(const std::string& prologue, const std::string& body) const
         s += kNoiseFunctions;
     }
 #ifdef NATRON_HAVE_GPU
-    if (_fullNoise) {
+    if (_kernelNoise) {
         s += kernelnoise_glsl;
     }
 #endif

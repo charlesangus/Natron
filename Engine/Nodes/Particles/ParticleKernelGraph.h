@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <list>
 #include <memory>
 #include <string>
@@ -35,6 +36,8 @@
 
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
+#include "Engine/Nodes/Particles/ParticleGpuForm.h"
+#include "Engine/Nodes/Particles/ParticleKernelGpuForm.h"
 
 #define PLUGINID_NATRON_PARTICLEKERNELGRAPH "ParticleKernelGraph"
 
@@ -79,10 +82,13 @@ public:
 /**
  * @brief A kernel graph for the body of a particle solver: the kernel nodes inside make one
  * program that runs over every particle of Input 0, always over points, and Input 1 supplies a
- * second geometry to read. Its Context, Input and Output nodes list the particle attributes.
+ * second geometry to read. Its Context, Input and Output nodes list the particle attributes. In
+ * a solver running on the GPU the program runs on the resident particles, unless a node inside
+ * has no GPU form, which runs the solver on the CPU.
  **/
 class ParticleKernelGraph
-    : public GeoKernelGraph {
+    : public GeoKernelGraph,
+      public ParticleGpuForm {
 public:
     static EffectInstance* BuildEffect(NodePtr n)
     {
@@ -117,6 +123,37 @@ protected:
     {
         return true;
     }
+
+private:
+    virtual void gpuResidentAttributes(double time,
+                                       ViewSpec view,
+                                       std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual bool gpuReadsSideInputs(double time,
+                                    ViewSpec view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum gpuFormReady(double time,
+                                               ViewSpec view,
+                                               const std::function<bool()>& aborted,
+                                               std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                bool byPassCache,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief GeoKernelGraph::kernelSetup() for the GPU form, the attributes read from particles
+     * when given, otherwise as the last cook's input had them.
+     **/
+    void gpuKernelSetup(double time,
+                        ViewIdx view,
+                        const GeoDetail* particles,
+                        GeoKernelSetup* setup) const;
+
+    ParticleKernelGpuForm _gpuForm;
 };
 
 NATRON_NAMESPACE_EXIT

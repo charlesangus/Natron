@@ -3061,3 +3061,8 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-19 · info · refs: M498** — Gate run 50512965154 (M498 - LensDistortion From Scene, c2ce7d2a88). Branch failures being fixed: `NativeLensDistortionTest.KnobsAndInputs` (now 3 inputs), `NativeLensDistortionSceneTest.SceneLensMatchesTheKnobsOnTheGpu`, and two m498 GUI-script checks that compared labels to choice ids (fixed in e416fd93ea). Flakes that passed on the in-job retry: `NatronUtilityGoldenTest` (139.9 s; also flaked in run 50479254955), `NatronUtilityRasterPart4` (300 s timeout, retry 93.5 s), `USDRenderMoonRayDeepTest` (USDRender_MoonRay_Test.cpp:3562).
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 and M958 - MoonRay Deep Fog Test Flakes; the branch failures were fixed on the M498 branch
+
+### 2026-12-19T15:30:00Z — info
+- refs: M564
+- Flake (natron-executor-1): gate run 50517698951 on milestone/m564-usdconfigureprim-node (95fef03b2d), fast, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed both attempts (1.121 s vs < 1 s). M564 - USDConfigurePrim Node touches no render code; same flake as in M563 - USDSetAttribute Tweak Modes PR CI.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel

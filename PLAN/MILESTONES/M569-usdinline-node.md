@@ -70,7 +70,7 @@ The node registers under `PLUGIN_GROUP_USD_Edit` (or the submenu `PLUGIN_GROUP_U
   - verify: a reviewer runs both examples in the node; text and results agree.
   - size: S
 
-- [ ] M569.P2.T2 — Xvfb GUI script
+- [x] M569.P2.T2 — Xvfb GUI script
   - files: `Tests/gui/usd_inline.py`
   - approach: under Xvfb at 1920x1080 build Sphere -> USDInline from Python; set the text knob to an `over` of the sphere's radius and assert the composed value through the viewer-side stage query; set text with a syntax error and assert the node's message names the line; fix it and assert the message clears; save and reload the project and assert the text and the result persist. Screenshot of the node with the error shown.
   - verify: the script passes in the remote `--gui` gate; the user OKs the screenshot (one file).
@@ -90,3 +90,4 @@ The node registers under `PLUGIN_GROUP_USD_Edit` (or the submenu `PLUGIN_GROUP_U
 - 2026-12-19 — USD's text parser rejects a duplicate prim within one layer (`Duplicate prim 'A'`, line 4), so T1's "duplicate-prim text composes without error" is wrong for same-layer duplicates; the test now expects the error on its line, and a separate node test checks that a `def` of a prim the input defines composes by strength (PM, from the release gate).
 - 2026-12-19 — `UsdUtilsModifyAssetPaths` hands its callback the evaluated path of a variable expression and writes the result over the expression, so it cannot leave expressions alone; anchoring now walks the layer itself (sublayers, asset-valued fields, references, payloads, time samples, dictionaries) and leaves backticked paths as written (PM).
 - 2026-12-19 — Release gate on 57bd8ed124 green: ctest 1465/1465, GUI usd_inline (40), usd_toolbar_menu (58). P2.T2 waits on the user's OK of the error screenshot (PM).
+- 2026-12-20 — User approved the GUI screenshots (user).

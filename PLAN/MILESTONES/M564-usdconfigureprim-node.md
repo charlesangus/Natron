@@ -95,7 +95,7 @@ The node follows the USDVariant pattern (`Engine/Nodes/Scene/USDVariant.cpp`): r
   - verify: a reviewer checks names and defaults against the knobs.
   - size: S
 
-- [ ] M564.P2.T3 — Xvfb GUI script
+- [x] M564.P2.T3 — Xvfb GUI script
   - files: `Tests/gui/usd_configureprim.py`
   - approach: under Xvfb at 1920x1080 build Cube -> USDConfigurePrim from Python; set Kind and Hidden, one custom-data row; assert the toggles turn on by editing the value and off by restoring it, that the composed stage carries the metadata, that the Scene Graph panel hides the prim when Hidden is set, and that a project save and reload keeps the toggles and rows. Screenshot of the node's page.
   - verify: the script passes in the remote `--gui` gate; the user OKs the screenshot (one file).
@@ -116,3 +116,4 @@ The node follows the USDVariant pattern (`Engine/Nodes/Scene/USDVariant.cpp`): r
 - 2026-12-19 — Fast gate on 95fef03b2d: ctest green except the known `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` flake; GUI scripts pass on 3dcfd3f797 (usd_configureprim 91, usd_toolbar_menu 58). Node-page screenshot sent to the user. Draft PR #727 into F38; Codex review round 1 (PM).
 - 2026-12-19 — Codex round 1 (2 major, 1 minor, 1 nit, all fixed in 96659e9538): a plain path below an inactive ancestor is authored as written with no existence check (USD composes nothing below an inactive prim, so children from references cannot be seen), the same rule as below an unloaded payload; Fix Kind Hierarchy uses the node's own Kind for such a prim, otherwise names it in a "could not inspect" warning; Define names such prims instead of guessing their type. Composing the hidden subtree on a second stage was rejected: no tree precedent and a stage per evaluation (PM).
 - 2026-12-19 — Release gate on 96659e9538 green: ctest 1465/1465, GUI usd_configureprim (91), usd_toolbar_menu (58). P2.T3 waits on the user's OK of the node-page screenshot (PM).
+- 2026-12-20 — User approved the GUI screenshots (user).

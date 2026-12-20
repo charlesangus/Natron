@@ -10,12 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-### 2026-12-20T03:30:00Z — change-request
-- refs: F26
-- from: natron-executor-7
-- **Bug (viewer freeze on renderer switch).** On the F26 - MaterialX Rendering build (f947f95435), running the GUI under local Xvfb with the shader ball, switching the 3D viewer's renderer from Cycles to MoonRay while Cycles was at 30/64 samples left the viewer stuck on "30 / 64 samples" for 240 s. The MoonRay result never appeared, and the frame still showed the Cycles image. Seen once; not reproduced since (later runs let each render finish before switching). This breaks "UI stays responsive, renders cancel fast". Reproduce with the scripts in `.local/tmp/f26-shots/` (run.sh, scripts/ball.py): switch the renderer mid-render several times, and check whether it happens on main too.
-- **Minor, from the same screenshots:** the MoonRay render with denoise on still looks grainy at 3 pixel samples (check that denoise is applied). There is also an unexplained dark arc at the top right of the Cycles shader-ball render with camera visibility off (`.local/tmp/f26-shots/out/geomset/f26_geomsettings_cycles_camera_off_render.png`).
-
 - **2026-12-20 · info · refs: M500, M499** — Flakes in gate run 50583799830 (M500 - USDProject3D Lens Maps), all passed on retry: `USDRenderMoonRayDeepTest` failed (34.9 s; third time in two days); `Rows/EdgePolicyMatrixTest` timed out (300 s; second time today); `NatronUtilityRasterPart4` timed out (300 s; third time); `CardProject25DGpuTest` timed out (300.3 s). `CardProject25DGpuTest` gained scene-lens GPU tests in M499 - Scene Lens In Projection Nodes, so check whether it now runs close to the 300 s limit.
 
 - **2026-12-20 · info · refs: M500** — Flakes in gate run 50589758277 (M500 - USDProject3D Lens Maps, dab818e478), both passed on retry: `RenderIsolation` failed (1.7 s); `USDRenderMoonRayDeepTest` failed (24.5 s; fourth time in two days).

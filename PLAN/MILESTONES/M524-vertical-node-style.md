@@ -52,7 +52,7 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 
 ## Phase 524.2: Pipes
 
-- [ ] M524.P2.T1 — Bezier or straight pipes from layout tangents
+- [x] M524.P2.T1 — Bezier or straight pipes from layout tangents
   - files: `Engine/Settings.{h,cpp}`, `Gui/Edge.{h,cpp}`, `Gui/VerticalLayout.cpp`, `Tests/gui/vertical_node_pipes.py`
   - approach: add the `pipeShape` preference. When either end's layout is not a `RadialLayout`, `Edge` draws a cubic bezier from each end's anchor along its tangent (Bezier) or a straight line (Straight); with bend points, one bezier per segment, tangents continuous through each bend. Unconnected Vertical stubs follow the Edge cases, using M521's length and width preferences. Classic↔Classic pipes are untouched.
   - verify: the Xvfb script connects Classic → Vertical, Vertical → Vertical and a mask, toggles Pipe Shape, adds a bend point, and asserts each edge's path endpoints sit on the expected anchors; M351's `graph_connector_goldens.py` still passes; screenshots (Bezier and Straight) go to the user.
@@ -60,13 +60,13 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 
 ## Phase 524.3: Styles And Gestures
 
-- [ ] M524.P3.T1 — Per-family style preferences with live restyle
+- [x] M524.P3.T1 — Per-family style preferences with live restyle
   - files: `Engine/Settings.{h,cpp}`, `Gui/NodeGraph.cpp`, `Gui/NodeGui.cpp`, `Tests/gui/node_style_prefs.py`
   - approach: add the three style `KnobChoice`s on the Nodegraph page with the In defaults; a single function maps a node to its family and style (port networks inside a `NetworkBuilder` always Ports; Dots and Backdrops never restyled) and replaces P1.T2's hardcoded rule. On a change, rebuild the affected node items in every open graph keeping positions, selection and connections.
   - verify: the Xvfb script builds a graph with an image node, a USD node and a geometry node, switches each preference through all three styles, and asserts the item types, unchanged positions and intact connections after each switch; nothing changes in a builder's graph.
   - size: M
 
-- [ ] M524.P3.T2 — Ports style for classic families
+- [x] M524.P3.T2 — Ports style for classic families
   - files: `Gui/PortNodeGui.cpp`, `Gui/PortListLayout.cpp`, `Gui/NodeGraph.cpp`, `Tests/gui/node_style_prefs.py`
   - approach: build the port list for a non-network node from its inputs (labels, mask flag) and its single output, and draw it with M351's `PortNodeGui` without port-type colours (one neutral colour) or promotion controls.
   - verify: the Xvfb script sets Image Node Style to Ports, asserts a Merge shows A, B and Mask ports with the right labels and its connections are drawn and editable; a screenshot goes to the user.
@@ -95,3 +95,4 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-11-22 — **All gestures, live restyle, placement below (user):** every main-graph gesture works on Vertical; style changes restyle open graphs keeping positions; Vertical nodes auto-place below their input.
 - 2026-11-22 — **Port networks stay Ports (user):** no Vertical inside builders.
 - 2026-12-20 — **Phase 1 extras:** `ConnectorLayout` gains hooks to hide an input and to re-lay out on connection changes. Hover labels are driven from `NodeGraph::mouseMoveEvent` (the graph does not forward hover to node items). GeoTransform has no scriptable error state, so the error shots use a GeoMerge warning and a GeoWrangle compile error. Code: 2d92cb9e9f on milestone/m524-vertical-node-style (not yet gated).
+- 2026-12-20 — **Restyle mechanics:** style and Pipe Shape changes apply when settings are saved (Preferences OK or `saveSettings()`), the same as colour changes. A restyle rebuilds the node item and keeps its position, selection, panel and viewer overlay. Undo entries that hold a restyled node's old item are dropped. `graph_connector_goldens.py`'s geometry case pins Geometry Node Style to Classic, so its golden stays valid. Code: 8ebc0e16c6 (pipes), ae5064fae1 (styles, Ports for classic nodes).

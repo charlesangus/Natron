@@ -10,11 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 - type: change-request
-  refs: none
-  date: 2026-12-19
-  body: On main, Tests/gui/node_icons_present.py likely fails since M290 - Native Cryptomatte Keyer (#694): the Cryptomatte node has no menu icon and is not in KNOWN_MISSING. Either add an icon for Cryptomatte or list it there. (Seen on the F35 branch, which is synced to main; fixed there by listing it.)
-
-- type: change-request
   refs: M888
   date: 2026-12-19
   body: VolumeBlur/VolumeSharpen (M888 - Volume Blur And Sharpen) now deep-copy each filtered grid twice to keep the input's active voxels and ignore inactive values; peak memory roughly triples per grid on large volumes. Rework to a single copy (e.g. filter into the tile field from active values only and write back into one copy) when the nodes move to the GPU path.

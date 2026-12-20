@@ -39,6 +39,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - `scene_viewer_budget.py` "[out of view] Polygon Limit 5600, framed: no kept unit is farther than a demoted one" (inbox L274-276);
   - `m376_geo_playback.py`'s wrap (inbox L143-145).
 - The panel-open viewer-toolbar race (inbox L21-22). Audit the GUI scripts that measure or press in the viewer right after opening a node panel whose node has a viewer toolbar, and give them a shared wait.
+- `node_icons_present.py`: Cryptomatte, added by M290 - Native Cryptomatte Keyer, has no icon and is not in `KNOWN_MISSING` (inbox 2026-12-19).
 - The deprecated `QMouseEvent` overload in `Tests/gui/classic_graph_shift_drop.py` and `Tests/gui/port_graph_util.py`, which fails any script that checks for Python errors (inbox 2026-12-18).
 
 **Out:**
@@ -201,6 +202,12 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - files: `Tests/gui/classic_graph_shift_drop.py` (~80), `Tests/gui/port_graph_util.py` (~60)
   - approach: both build `QMouseEvent(etype, QPointF(pos), button, buttons, modifiers)`, an overload PySide6 deprecates. Any script that checks for Python errors then fails on the DeprecationWarning, as `connection_cycle.py` did in M491 - Extra Input Picker gate 1 (run 50430366020). Pass the local and the global position (`QMouseEvent(etype, local, global, button, buttons, modifiers)`, global from the widget's `mapToGlobal`). Grep `Tests/gui/` for other uses of the old overload and change them the same way.
   - verify: one remote GUI gate over `connection_cycle.py` and every script that imports the two helpers, with zero FAIL lines and no DeprecationWarning in the log.
+  - size: M
+
+- [ ] M907.P2.T7 — node_icons_present: list Cryptomatte until it has an icon
+  - files: `Tests/gui/node_icons_present.py` (`KNOWN_MISSING` ~34)
+  - approach: M290 - Native Cryptomatte Keyer (#694) added a native Cryptomatte node with no menu icon, and it is not in `KNOWN_MISSING`, so the script fails on main. Add its id to the set, in the style of the other entries. M825 - Icons For Remaining Native Nodes draws its icon and empties the set.
+  - verify: a remote GUI gate over `node_icons_present.py`, zero FAIL lines.
   - size: M
 
 **Phase 907.2 gate:** one remote GUI gate over m177 (×3), m127, m600, scene_viewer_budget, m376 (×3) and every script P2.T4 changed, zero FAIL lines.

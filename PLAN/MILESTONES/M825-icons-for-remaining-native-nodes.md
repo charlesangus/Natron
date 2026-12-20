@@ -11,6 +11,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
 - An `.icon = NATRON_IMAGES_PATH "NativeNodes/<Node>.png"` line in each node's `kNodeSpec`.
 - Credit lines in `tools/icons/src/SOURCES.txt` for glyphs taken or adapted from Lucide (ISC), as M655 did; icons drawn for Natron fall under its "all other" line.
 - Emptying `KNOWN_MISSING` in `Tests/gui/node_icons_present.py` and dropping the stale-entry check that only exists for the set, so any native node without an icon fails.
+- Cryptomatte, added by M290 - Native Cryptomatte Keyer after this milestone was planned (inbox 2026-12-19).
 
 **Out:**
 - Icons for the Deep, geometry and USD nodes that already have one, and re-centring existing icons (M654 - Centred Node Icons).
@@ -51,6 +52,12 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - files: new `tools/icons/src/VDB{Analysis,Combine,Convert,FromParticles,FromPolygons,Read,Rename,Resample,ReshapeSDF,SmoothSDF,Write}.svg` and `VolumeWrangle.svg`; matching PNGs in `Gui/Resources/Images/NativeNodes/`; `Engine/Nodes/Geometry/VDB{Analysis,Combine,Convert,FromParticles,FromPolygons,Read,Rename,Resample,ReshapeSDF,SmoothSDF,Write}.h`, `Engine/Nodes/Geometry/VolumeWrangle.h`; `tools/icons/src/SOURCES.txt`
   - approach: reuse the voxel-cloud motif of the existing `natron/vdb.svg` glyph in `Gui/Resources/Icons/` (a solid cloud breaking into voxel squares) as the base, with one mark each: Analysis (a magnifier or a chart tick), Combine (two overlapping clouds), Convert (an arrow between a cloud and a mesh triangle), FromParticles (dots feeding the cloud), FromPolygons (a triangle feeding the cloud), Read and Write (the arrow in and out, as the Read icon of M825.P1.T3), Rename (a text caret), Resample (a grid of different density), ReshapeSDF (a morphing outline), SmoothSDF (a soft wave edge), VolumeWrangle (the prompt of `GeoWrangle`'s icon over the cloud). Spec edit and render as in M825.P1.T1.
   - verify: twelve PNGs exist, 128x128, pass the centring check; the 24 px montage is looked at, the VDB family reads as a family and each member is distinguishable; the specs compile.
+  - size: M
+
+- [ ] M825.P1.T5 — Cryptomatte icon
+  - files: new `tools/icons/src/Cryptomatte.svg`; `Gui/Resources/Images/NativeNodes/Cryptomatte.png` (rendered); `Engine/Nodes/Keyer/Cryptomatte.h` (`kNodeSpec`: add `.icon`); `tools/icons/src/SOURCES.txt`; `Tests/gui/node_icons_present.py` (drop Cryptomatte from `KNOWN_MISSING`, where M907 - Main GUI Script Failures put it)
+  - approach: M290 - Native Cryptomatte Keyer added the node after this milestone was planned. Draw a glyph in the keyer icons' style (M949 - Keyer Node Icons, if it has landed), for example a matte of coloured ID patches with a picker mark, and render it like the others.
+  - verify: the PNG exists, is 128x128 and passes `recentre_icons.py --check`; the 24 px montage is looked at; the spec compiles.
   - size: M
 
 ## Phase 825.2: Make the check strict

@@ -9,6 +9,7 @@ MoonRay counts shading errors while it renders (for example `UsdUVTexture("...")
 - The Natron side attributes such an error: a shading error from a texture shader with a file input is reported under "MoonRay could not read these texture files:" with the file path; any other shading error on a shader is reported in the materials form ("MoonRay could not render these materials as authored:") with the shader's prim path.
 - The pin bump that carries the change.
 - Tests: a USD scene with a texture pointing at a non-image file shows the warning on the render node.
+- No warning for Natron's own `natronProjectionFrame*` projection primvars (inbox 2026-12-19, from M568 - USD Render Geometry Settings).
 
 **Out:**
 - Option B of the inbox entry (hdMoonray reporting when the post-finish message arrived, and Natron waiting for it after convergence): rejected, see Decisions.
@@ -60,6 +61,12 @@ MoonRay counts shading errors while it renders (for example `UsdUVTexture("...")
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`USDRenderMoonRayTest`, near `WarnsOfAnUnsupportedLightAndStillRenders` ~524), a small fixture under `Tests/fixtures/` (a text file named `not-an-image.png` of a few bytes, and a USDA scene with one textured quad using it, or the test authors the scene into the build directory)
   - approach: render the scene through USDRender with MoonRay (the test returns early when MoonRay is unavailable, like its neighbours) and read the node's warning the way `WarnsOfAnUnsupportedLightAndStillRenders` does. Fixtures stay tiny (no new images; a text file is enough). Also add the negative: the same scene with a real small PNG gives no texture warning. The fix is only complete with T1's pin in the build: this task's gate runs after T1 and T2 of phase 1 have built.
   - verify: `USDRenderMoonRayTest.AFileThatIsNotAnImageWarnsOnTheNode` expects the warning to contain `MoonRay could not read these texture files:` and the file's path, on 20 consecutive runs (`--gtest_repeat=20`, grep for FAILED, never count PASSED), proving the lines arrive before Natron stops reading rather than by timing luck; also run `USDRenderMoonRayTest.*` and `MoonRayAovsTest.*`.
+  - size: M
+
+- [ ] M763.P2.T3 — No warning for Natron's own projection primvars
+  - files: `Engine/Nodes/Scene/MoonRayAovs.cpp` (`isBenignNotice`), the camera-projection authoring that writes `natronProjectionFrame` and `natronProjectionFrameColumn0..2` (find it from those names under `Engine/Nodes/Scene/`), `Tests/Scene/MoonRayAovs_Test.cpp`
+  - approach: MoonRay renders of camera projections warn "MoonRay could not render these prims as authored" for these Natron-internal primvars when there is no frame hold (seen in gate 50513242381, shard 1, in a passing projection test), because `isBenignNotice()` exempts only the frame-hold primvars. Prefer not authoring the primvars when they are unused (no frame hold); if MoonRay needs them authored, exempt them in `isBenignNotice()` by exact name. Either way, a genuinely unsupported primvar still warns.
+  - verify: a `MoonRayAovsTest` case feeds the notice lines for these primvars and gets no warning, while an unknown primvar still warns; or, if the authoring changed, a projection render without a frame hold carries no warning.
   - size: M
 
 **Verification gate:** build with the new pin in the image; ctest `MoonRayAovsTest.*`, `USDRenderMoonRayTest.*`, `ProgressiveRenderTest.*` (MoonRay cases); a GUI script is not needed (no knob or viewer change: the warning text is read from the node in the test); remote PR CI green on both the release and debug-assert legs.

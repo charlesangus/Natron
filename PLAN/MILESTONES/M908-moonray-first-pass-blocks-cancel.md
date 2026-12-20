@@ -165,6 +165,7 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
 - **50531454550:** M498 PR CI (debug). Large failed, then passed on retry (D L281).
 - **50536727588:** M317 PR CI (debug). Large failed (D L292).
 - **50561731861:** M573 fast gate. Large 1.055 s, failed its rerun (D L312).
+- **50586776084:** M569 PR CI. Large failed (D L356).
 
 ## Phase 908.1: Investigate immediate-abort options
 

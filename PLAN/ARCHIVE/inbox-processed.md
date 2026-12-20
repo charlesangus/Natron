@@ -3201,3 +3201,8 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · info · refs: M500** — PR CI run 50594338145 (M500 - USDProject3D Lens Maps): the release build was killed while linking `Tests/Tests` (`ld terminated with signal 9`, runner out of memory). It is an infrastructure failure, not a code failure; the failed jobs are being re-run.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M916 - Tests Link Runner OOM
+
+### 2026-12-20T02:50:00Z — flake
+- refs: M569
+- M569 - USDInline Node PR CI (run 50586776084, 99873d7a96): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed; the lane touches no MoonRay code. Rerunning the failed job.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M958 - MoonRay Deep Fog Test Flakes

@@ -150,6 +150,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M888 PR CI 50473051921, debug: 0.0251 against 0.0231 (:3517-3518) (D L206).
   - M897 gate 7 50550878598: 0.074, once (D L294).
   - M882 gate 3 50560594597 (D L307).
+  - M569 PR CI 50586776084 (99873d7a96) (D L356).
 - `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`:
   - M777 PR CI 49538740955 (PR #664, fda19b05fd): both, rmse 0.00142882 against 6e-4 (:3750) (O L430-434).
   - M363 gate 15 50038311954: failed on the retry of HeldOut… below (O L46).

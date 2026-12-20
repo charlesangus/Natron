@@ -41,8 +41,10 @@
 #include "Engine/Nodes/Image/FilterKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Transform/CardProjectMath.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
@@ -56,8 +58,10 @@
 
 #define kCardProject25DParamRenderCamera "renderCamera"
 #define kCardProject25DParamRenderCameraPath "renderCameraPath"
+#define kCardProject25DParamRenderLens "renderLens"
 #define kCardProject25DParamProjectionCamera "projectionCamera"
 #define kCardProject25DParamProjectionCameraPath "projectionCameraPath"
+#define kCardProject25DParamProjectionLens "projectionLens"
 #define kCardProject25DParamFitMode "fitMode"
 #define kCardProject25DParamTranslate "translate"
 #define kCardProject25DParamRotate "rotate"
@@ -124,11 +128,14 @@ inline constexpr NodeSpec kCardProject25DNodeSpec = {
                    "The plate projects from the camera of the Projection input's scene. Without a Projection input it "
                    "projects from a camera of the Render input's scene, by default the Render camera itself held at "
                    "Projection Frame: freeze a frame, then see it through the moving camera.\n"
-                   "Without lens maps, plate to card to render camera is an exact homography, which concatenates with "
+                   "Without lens distortion, plate to card to render camera is an exact homography, which concatenates with "
                    "the transforms around it while the card covers the whole output. The optional Undistort map takes the lens distortion out of the Source "
                    "before projection and the optional Redistort map puts it back into the result. With only one of "
                    "them connected, the other direction is its numerical inverse, which assumes both cameras share "
                    "one lens.\n"
+                   "Without an Undistort map, the Projection Lens of the Projection camera takes the distortion out of "
+                   "the Source; without a Redistort map, the Render Lens of the Render camera puts it into the result. "
+                   "Each lens spans its camera's aperture as Fit Mode places it over the format.\n"
                    "Where the card does not cover a pixel, or the card is behind either camera, the output is Outside.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_CARDPROJECT25D,
@@ -242,6 +249,9 @@ private:
     struct Settings {
         std::string renderPath;
         std::string projectionPath;
+        // SceneLens menu ids.
+        std::string renderLens;
+        std::string projectionLens;
         int fitMode = 0;
         bool frameHold = true;
         double projectionFrame = 1.;
@@ -285,8 +295,17 @@ private:
         double gain[2] = { 1., 1. };
     };
 
+    // The scene lenses of one shutter sample, over the lens pixels of the output and Source formats.
+    struct SampleLenses {
+        bool projection = false;
+        bool render = false;
+        LensModels::Model projectionModel {};
+        LensModels::Model renderModel {};
+    };
+
     struct CameraMenu {
         SceneCameraPathKnobs knobs;
+        KnobChoiceWPtr lens;
         std::atomic<bool> pending { false };
         SceneMenuRefresh refresh;
     };
@@ -341,7 +360,7 @@ private:
                               ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief The homography, when no lens map is connected, motion blur is off, the Source is read
+     * @brief The homography, when no lens map is connected and no scene lens distorts, motion blur is off, the Source is read
      * at the render time and every output pixel lies on the card in front of both cameras. A
      * matrix carries neither the card's edges, the Outside mode nor the cameras' w, so with any
      * part of the output off the card the node renders itself rather than concatenate.
@@ -446,6 +465,13 @@ private:
     // The connected map when exactly one is, else -1.
     int singleMapInput() const WARN_UNUSED_RETURN;
 
+    // singleMapInput() when its inverse stands in for the other side, -1 when that side has a lens.
+    static int inverseMapInput(int singleMap, bool projectionLens, bool renderLens) WARN_UNUSED_RETURN;
+
+    // inverseMapInput() with the lenses buildSamples() resolves at time; -1 when they do not resolve,
+    // as the render then fails before it needs the inverse.
+    int inverseMapInputAt(double time, ViewIdx view) WARN_UNUSED_RETURN;
+
     virtual bool getOpGpuInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,
                                     double time,
@@ -471,6 +497,7 @@ private:
 
     bool getFrames(double time, ViewIdx view, Frames* frames) WARN_UNUSED_RETURN;
 
+    // False with the reason when a scene does not evaluate; an aborted evaluation leaves it empty.
     bool evaluateScenes(double time, ViewIdx view, Scenes* scenes, std::string* error) WARN_UNUSED_RETURN;
 
     CardProjectMath::Card readCard(double time, ViewIdx view) const WARN_UNUSED_RETURN;
@@ -484,13 +511,35 @@ private:
                          CardProjectMath::Projection* projection,
                          std::string* error) WARN_UNUSED_RETURN;
 
-    // The projections of every shutter sample, one without motion blur.
+    /**
+     * @brief The projections of every shutter sample, one without motion blur, and, when lenses is
+     * not null, the scene lenses of each. A lens that passes through leaves its side undistorted;
+     * when the user named it, *warning (when not null) says why. False, with the reason, when a
+     * camera or a lens cannot be used; an empty reason means the render was aborted.
+     **/
     bool buildSamples(double time,
                       ViewIdx view,
                       const Settings& settings,
                       const Frames& frames,
                       std::vector<CardProjectMath::Projection>* samples,
-                      std::string* error) WARN_UNUSED_RETURN;
+                      std::string* error,
+                      std::vector<SampleLenses>* lenses = nullptr,
+                      std::string* warning = nullptr) WARN_UNUSED_RETURN;
+
+    // The scene lenses of the shutter sample at sampleTime; as buildSamples().
+    bool resolveLenses(const Scenes& scenes,
+                       const Settings& settings,
+                       const Frames& frames,
+                       double sampleTime,
+                       SampleLenses* lenses,
+                       std::string* error,
+                       std::string* warning) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Shows message as the render's own, replacing the one it showed last; empty shows
+     * none. Another message, such as a Place In Front Of Camera warning, is left alone.
+     **/
+    void postRenderMessage(MessageTypeEnum type, const std::string& message);
 
     bool anyMapConnected() const WARN_UNUSED_RETURN;
 
@@ -579,6 +628,10 @@ private:
     KnobChoiceWPtr _shutterOffset;
     KnobDoubleWPtr _shutterCustomOffset;
     std::atomic<bool> _placementPending { false };
+
+    mutable SceneLensSource::Cache _lensCache;
+    std::mutex _renderMessageLock;
+    std::string _postedRenderMessage;
 
     mutable std::mutex _inverseMutex;
     // The pen state of a gizmo drag; main thread only.

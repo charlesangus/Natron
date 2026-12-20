@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -34,6 +35,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -41,14 +43,21 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
 #include "Engine/Nodes/Scene/USDProjectUV.h"
+#include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -98,6 +107,73 @@ expectSameUVs(const PXR_NS::VtVec2fArray& expected,
         EXPECT_NEAR(expected[i][0], actual[i][0], tolerance) << "face vertex " << i;
         EXPECT_NEAR(expected[i][1], actual[i][1], tolerance) << "face vertex " << i;
     }
+}
+
+const PXR_NS::SdfPath kLensCamera("/World/Cam");
+const PXR_NS::SdfPath kGrid("/World/Grid");
+
+/**
+ * @brief A 2 by 1 grid of 4 x 2 quads at the origin facing +Z, and a camera on +Z whose 2:1
+ * aperture frames it exactly, as createRig() places them.
+ **/
+PXR_NS::UsdStageRefPtr
+openGridStage()
+{
+    if (!SceneSchemas::registerLensSchema(nullptr)) {
+        return PXR_NS::UsdStageRefPtr();
+    }
+    const int columns = 4;
+    const int rows = 2;
+    std::string points;
+    for (int j = 0; j <= rows; ++j) {
+        for (int i = 0; i <= columns; ++i) {
+            points += (points.empty() ? "(" : ", (") + std::to_string(-1. + 2. * i / columns) + ", " + std::to_string(-0.5 + 1. * j / rows) + ", 0)";
+        }
+    }
+    std::string counts;
+    std::string indices;
+    for (int j = 0; j < rows; ++j) {
+        for (int i = 0; i < columns; ++i) {
+            const int a = j * (columns + 1) + i;
+            counts += counts.empty() ? "4" : ", 4";
+            indices += (indices.empty() ? "" : ", ") + std::to_string(a) + ", " + std::to_string(a + 1) + ", " + std::to_string(a + columns + 2) + ", "
+                + std::to_string(a + columns + 1);
+        }
+    }
+    const std::string text = "#usda 1.0\n"
+                             "def Xform \"World\"\n{\n"
+                             "    def Camera \"Cam\"\n    {\n"
+                             "        float focalLength = 50\n"
+                             "        float horizontalAperture = 36\n"
+                             "        float verticalAperture = 18\n"
+                             "        double3 xformOp:translate = (0, 0, 2.7777777777777777)\n"
+                             "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                             "    }\n"
+                             "    def Mesh \"Grid\"\n    {\n"
+                             "        point3f[] points = ["
+        + points + "]\n"
+                   "        int[] faceVertexCounts = ["
+        + counts + "]\n"
+                   "        int[] faceVertexIndices = ["
+        + indices + "]\n"
+                    "    }\n}\n";
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    if (!layer->ImportFromString(text)) {
+        return PXR_NS::UsdStageRefPtr();
+    }
+
+    return PXR_NS::UsdStage::Open(layer);
+}
+
+// A Radial lens with only K1 set.
+SceneLens::LensValues
+barrelLens()
+{
+    SceneLens::LensValues values;
+    values.model = LensModels::eModelNuke;
+    values.params[LensModelParams::eParamK1].values = { { -0.1, 0. } };
+
+    return values;
 }
 } // anonymous namespace
 
@@ -166,7 +242,41 @@ protected:
         return message;
     }
 
+    // A USDRead of stage, saved in the test's directory, feeding the projection on its own.
+    void createReaderRig(const PXR_NS::UsdStageRefPtr& stage)
+    {
+        ASSERT_TRUE(dir.isValid());
+        ProjectPtr project = getApp()->getProject();
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, 2000, 1000, "wide2to1", 1.));
+        const std::string path = (dir.path() + QString::fromUtf8("/grid.usda")).toStdString();
+        ASSERT_TRUE(stage->GetRootLayer()->Export(path));
+
+        reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        ASSERT_TRUE(bool(reader));
+        KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+        ASSERT_TRUE(file != nullptr);
+        file->setValue(path);
+
+        projector = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPROJECTUV));
+        ASSERT_TRUE(bool(projector));
+        ASSERT_TRUE(projector->connectInput(reader, 0));
+        getKnob<KnobString>(projector, kUSDProjectUVParamPrimPattern)->setValue(kGrid.GetString());
+        getKnob<KnobString>(projector, kUSDProjectUVParamCameraPath)->setValue(kLensCamera.GetString());
+    }
+
+    void setLens(const std::string& id)
+    {
+        KnobChoice* lens = getKnob<KnobChoice>(projector, kUSDProjectUVParamLens);
+        ASSERT_TRUE(lens != nullptr);
+        lens->setValueFromID(id, 0);
+        ASSERT_EQ(id, lens->getActiveEntry().id);
+    }
+
     static constexpr double kDistance = 50. / 18.;
+
+    QTemporaryDir dir;
+    NodePtr reader;
 
     NodePtr card;
     NodePtr camera;
@@ -350,4 +460,145 @@ TEST_F(USDProjectUVTest, TheCameraMenuListsTheCameraInputsCameras)
     EXPECT_EQ(1, menu->getValue());
     menu->onValueChanged(0, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
     EXPECT_EQ(getNodePath(camera).GetString(), path->getValue());
+}
+
+TEST_F(USDProjectUVTest, TheLensMenuIsLabelledAndStartsWithDefaultAndNone)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    KnobChoice* lens = getKnob<KnobChoice>(projector, kUSDProjectUVParamLens);
+    ASSERT_TRUE(lens != nullptr);
+    EXPECT_EQ(std::string("Lens"), lens->getLabel());
+    const std::vector<ChoiceOption> entries = lens->getEntries_mt_safe();
+    ASSERT_LE((std::size_t)2, entries.size());
+    EXPECT_EQ(SceneLensSource::defaultLensId(), entries[0].id);
+    EXPECT_EQ(SceneLensSource::noneLensId(), entries[1].id);
+    EXPECT_EQ(SceneLensSource::defaultLensId(), lens->getActiveEntry().id);
+}
+
+// A camera without a lens projects as it always has, under Default and None alike.
+TEST_F(USDProjectUVTest, ACameraWithoutALensOrLensNoneKeepsTheUndistortedUVs)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    const PXR_NS::VtVec2fArray cardSt = getFlattenedSt(composeNode(card), getNodePath(card));
+    ASSERT_FALSE(cardSt.empty());
+
+    expectSameUVs(cardSt, getFlattenedSt(composeNode(projector), getNodePath(card)), 1e-4f);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+
+    setLens(SceneLensSource::noneLensId());
+    expectSameUVs(cardSt, getFlattenedSt(composeNode(projector), getNodePath(card)), 1e-4f);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+}
+
+TEST_F(USDProjectUVTest, ABarrelLensMovesEveryGridVertexUVByTheModelsForwardMap)
+{
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "barrel", barrelLens(), SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(stage);
+    ASSERT_TRUE(bool(projector));
+
+    // The aperture has the format's aspect, so Fit Mode spreads the lens over exactly the format.
+    SceneLens::LensSample sample;
+    std::string warning;
+    ASSERT_TRUE(SceneLens::resolve(stage, kLensCamera, SceneLens::choiceFromId(SceneLensSource::defaultLensId()), PXR_NS::UsdTimeCode::Default(),
+                                   &sample, &warning, &error))
+        << error;
+    ASSERT_TRUE(sample.active);
+    const LensModels::Frame format = { 0., 0., 2000., 1000., 1. };
+    LensModels::Model model;
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kLensCamera)), PXR_NS::UsdTimeCode::Default(), format, &model, &error))
+        << error;
+
+    setLens(SceneLensSource::noneLensId());
+    const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ((std::size_t)32, undistorted.size());
+    // Lens None gives the camera's own framing: the grid spans the frame corner to corner.
+    for (const PXR_NS::GfVec2f& uv : undistorted) {
+        EXPECT_GE(uv[0], -1e-4f);
+        EXPECT_LE(uv[0], 1.f + 1e-4f);
+        EXPECT_GE(uv[1], -1e-4f);
+        EXPECT_LE(uv[1], 1.f + 1e-4f);
+    }
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+
+    setLens(SceneLensSource::defaultLensId());
+    const PXR_NS::VtVec2fArray distorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ(undistorted.size(), distorted.size());
+    double largest = 0.;
+    for (std::size_t i = 0; i < undistorted.size(); ++i) {
+        LensModels::Sample expected;
+        ASSERT_TRUE(model.map(LensModels::eDirectionDistort, (double)undistorted[i][0] * 2000., (double)undistorted[i][1] * 1000., &expected)) << "face vertex " << i;
+        EXPECT_NEAR(expected.x / 2000., (double)distorted[i][0], 1e-6) << "face vertex " << i;
+        EXPECT_NEAR(expected.y / 1000., (double)distorted[i][1], 1e-6) << "face vertex " << i;
+        largest = std::max(largest, std::abs((double)distorted[i][0] - (double)undistorted[i][0]) + std::abs((double)distorted[i][1] - (double)undistorted[i][1]));
+    }
+    // The corners move; a lens that changed nothing would pass the comparison above too.
+    EXPECT_GT(largest, 1e-3);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+}
+
+// The camera holds still; only its lens animates, and every frame's UVs follow that frame's lens.
+TEST_F(USDProjectUVTest, AnAnimatedLensAuthorsEachFramesDistortion)
+{
+    double first = 0., last = 0.;
+    getApp()->getFrameRange(&first, &last);
+    ASSERT_LE(first, 1.);
+    ASSERT_GE(last, 11.);
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensValues values = barrelLens();
+    values.params[LensModelParams::eParamK1].times = { 1., 11. };
+    values.params[LensModelParams::eParamK1].values = { { 0., 0. }, { -0.1, 0. } };
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "barrel", values, SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(stage);
+    ASSERT_TRUE(bool(projector));
+
+    SceneLens::LensSample sample;
+    std::string warning;
+    ASSERT_TRUE(SceneLens::resolve(stage, kLensCamera, SceneLens::choiceFromId(SceneLensSource::defaultLensId()), PXR_NS::UsdTimeCode(11.),
+                                   &sample, &warning, &error))
+        << error;
+    ASSERT_TRUE(sample.active);
+    const LensModels::Frame format = { 0., 0., 2000., 1000., 1. };
+    LensModels::Model atLastModel;
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kLensCamera)), PXR_NS::UsdTimeCode(11.), format, &atLastModel, &error))
+        << error;
+
+    setLens(SceneLensSource::noneLensId());
+    const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ((std::size_t)32, undistorted.size());
+
+    setLens(SceneLensSource::defaultLensId());
+    PXR_NS::UsdStageRefPtr projected = composeNode(projector);
+    ASSERT_TRUE(bool(projected));
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(projected->GetPrimAtPath(kGrid)).GetPrimvar(PXR_NS::TfToken("st"));
+    ASSERT_TRUE(static_cast<bool>(primvar));
+    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), primvar.GetAttr().GetNumTimeSamples());
+
+    // K1 is 0 at frame 1: no distortion there.
+    expectSameUVs(undistorted, getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(1.)), 1e-5f);
+    const PXR_NS::VtVec2fArray atLast = getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(11.));
+    ASSERT_EQ(undistorted.size(), atLast.size());
+    double largest = 0.;
+    for (std::size_t i = 0; i < undistorted.size(); ++i) {
+        LensModels::Sample expected;
+        ASSERT_TRUE(atLastModel.map(LensModels::eDirectionDistort, (double)undistorted[i][0] * 2000., (double)undistorted[i][1] * 1000., &expected)) << "face vertex " << i;
+        EXPECT_NEAR(expected.x / 2000., (double)atLast[i][0], 1e-6) << "face vertex " << i;
+        EXPECT_NEAR(expected.y / 1000., (double)atLast[i][1], 1e-6) << "face vertex " << i;
+        largest = std::max(largest, std::abs((double)atLast[i][0] - (double)undistorted[i][0]) + std::abs((double)atLast[i][1] - (double)undistorted[i][1]));
+    }
+    EXPECT_GT(largest, 1e-3);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+
+    // Held, every frame takes the lens at the hold frame.
+    getKnob<KnobBool>(projector, kUSDProjectUVParamUseFrameHold)->setValue(true);
+    getKnob<KnobDouble>(projector, kUSDProjectUVParamFrameHold)->setValue(11.);
+    projected = composeNode(projector);
+    ASSERT_TRUE(bool(projected));
+    expectSameUVs(atLast, getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(1.)), 1e-5f);
 }

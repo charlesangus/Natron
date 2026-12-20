@@ -47,6 +47,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class ScenePayload;
+
 namespace SceneLensSource {
 /// One value per LensModelParams::Param and dimension.
 using ParamValues = std::array<std::array<double, 2>, LensModelParams::eParamCount>;
@@ -55,12 +57,22 @@ using ParamValues = std::array<std::array<double, 2>, LensModelParams::eParamCou
 std::string defaultLensId();
 std::string noneLensId();
 
+/**
+ * @brief Fills @p lens with a menu refresh's lens ids and labels, Default and None when it found
+ * none, keeping a chosen lens the camera lacks with @p missingHint as its tooltip. Leaves a menu
+ * that would not change alone, as repopulating it moves the node's hash. Main thread.
+ **/
+void applyLensMenu(const KnobChoicePtr& lens,
+                   const std::vector<std::string>& ids,
+                   const std::vector<std::string>& labels,
+                   const std::string& missingHint);
+
 /// The lens a camera of a scene input gives at one time, over one frame.
 struct Resolved {
     enum Status {
         // model holds the lens; message may hold a warning that does not stop it.
         eStatusModel = 0,
-        // Nothing distorts; message holds why.
+        // Nothing distorts; message holds why, without what the caller then does.
         eStatusPassThrough,
         // The lens cannot be used; message holds the error.
         eStatusError
@@ -98,6 +110,20 @@ Resolved resolveInput(const EffectInstancePtr& sceneInput,
                       const std::string& cameraPath,
                       const std::string& lensId,
                       const LensModels::Frame& frame,
+                      Cache* cache);
+
+/**
+ * @brief resolveInput() on an evaluated @p scene. With @p fitMode a HydraRender::FitModeEnum, the
+ * model's frame is the camera's aperture conformed to @p frame (the format) as a camera fits its
+ * aperture to a format of another aspect; with -1 the frame is @p frame itself.
+ **/
+Resolved resolveScene(const ScenePayload& scene,
+                      double time,
+                      double framesPerSecond,
+                      const std::string& cameraPath,
+                      const std::string& lensId,
+                      const LensModels::Frame& frame,
+                      int fitMode,
                       Cache* cache);
 
 /**

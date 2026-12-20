@@ -3072,3 +3072,6 @@ The two GUI failures are being fixed on the M308 branch.
   date: 2026-12-19
   body: Test failures from M897 - MoonRay In-Memory VDB Maps gate 3 (run 50520277813): MoonRayVdbMapRenderTest (all three render black), ShaderAuditTest.EveryShaderHasEveryManifestAttributeWithItsDefault, KnobLabelsTest.LabelsMatchScriptNames — being fixed on the branch; USDRenderNodeTest flaked (passed on retry).
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2 (USDRenderNodeTest promoted from watch-only); the other failures were branch-only
+
+- **2026-12-19 · change-request · refs: M498** — Make stage borrowing from `SceneQueryPool` cancellable. `SceneQueryPool::borrow` (Engine/Nodes/Scene/SceneQueryPool.h:119) takes no cancellation token, so a render that is aborted while a stage is being composed or loaded waits for that to finish. Every scene consumer borrows this way: USDRender, GeoCameraProjection, USDLensDistortion, and LensDistortion with Model Source = Scene, added in M498 - LensDistortion From Scene. Raised in the PR #728 review. Goal: pass the render abort into borrow and the stage sync/load so an aborted render returns promptly (renders cancel fast).
+  - applied 2026-12-20 by cat-plan drain: new row M965 - Cancellable Scene Stage Borrowing (F34 - Scene Lens Distortion)

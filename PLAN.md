@@ -1016,6 +1016,7 @@ future core work has solid ground to build on.
 | M962 | Fast Ctest Leg Within Its Step Cap | todo | - |  | E2 |  |  | [M962-fast-ctest-leg-within-its-step-cap.md](PLAN/MILESTONES/M962-fast-ctest-leg-within-its-step-cap.md) |
 | M963 | Photo Thumbnail Renderer Surfaces Child Errors | todo | - |  | E29 | F45 |  | [M963-photo-thumbnail-renderer-surfaces-child-errors.md](PLAN/MILESTONES/M963-photo-thumbnail-renderer-surfaces-child-errors.md) |
 | M964 | Scene Graph Honours Hidden Metadata | todo | M564 |  | E27 |  |  | [M964-scene-graph-honours-hidden-metadata.md](PLAN/MILESTONES/M964-scene-graph-honours-hidden-metadata.md) |
+| M965 | Cancellable Scene Stage Borrowing | todo | - |  | E9 | F34 |  | [M965-cancellable-scene-stage-borrowing.md](PLAN/MILESTONES/M965-cancellable-scene-stage-borrowing.md) |
 
 # Epics
 

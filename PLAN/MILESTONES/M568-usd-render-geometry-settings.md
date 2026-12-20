@@ -134,13 +134,13 @@ Corrections to Scope:
 
 ## Phase 568.4: Render checks
 
-- [ ] M568.P4.T1 — Per-delegate render tests
+- [x] M568.P4.T1 — Per-delegate render tests
   - files: `Tests/Scene/USDRenderGeometrySettings_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: parametrised over delegates with `INSTANTIATE_TEST_CASE_P`, a sphere over a plane lit by a light: Visibility camera off hides the sphere in the beauty but keeps its shadow; Holdout makes it transparent in alpha; Shadow Catcher on the plane leaves only the sphere's shadow; Shadow visibility off removes the shadow. Delegates the build lacks return early (as the existing delegate tests do, no `GTEST_SKIP`); cases a delegate has no mapping for expect no change.
   - verify: release gate runs them green; with the node absent the Cycles and MoonRay goldens are unchanged.
   - size: L
 
-- [ ] M568.P4.T2 — Xvfb GUI check
+- [x] M568.P4.T2 — Xvfb GUI check
   - files: `Tests/gui/usd_rendergeometrysettings.py`
   - approach: build sphere + plane + light → USDRenderGeometrySettings in a delegate viewer, toggle Camera visibility on the Authored toggle and assert the progressive render restarts and the sphere disappears (a knob-driven refresh); screenshots to the user.
   - verify: the script passes under Xvfb at 1920x1080; the user OKs the screenshots.
@@ -169,3 +169,4 @@ Corrections to Scope:
   - Motion Blur off authors MoonRay `motion_blur_type` 0; on authors -1 ("best").
   - Holdout is authored through a sibling `<material>_holdout` variant: it specializes the original and carries `config:moonray:holdout`, and the matched gprims are rebound to it. Unbound gprims share `/HoldoutMaterials/defaultMaterial_holdout`. A stronger ancestor binding or a collection binding can't be rebound and gets a warning.
   - Double Sided is the three-value side_type menu.
+- 2026-12-20 — **Shipped:** PR #729 merged into feature/f26-materialx-rendering as f0151a38d2, with the Cycles fork pinned at bce61e3484. Review round 1 (Claude opus; Codex timed out) fixed all 9 findings. Gate 50519112484 green, then a targeted re-gate 50545621082. Lights now count toward the shadow catcher, as in Blender.

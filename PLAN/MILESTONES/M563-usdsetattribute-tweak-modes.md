@@ -70,6 +70,12 @@ The new modes read the attribute's composed value on the input stage (borrowed t
   - verify: gtest: Replace with a mismatched type still warns and authors; Add with a mismatched type errors with both type names; Remove with any `valueType` blocks the attribute; the existing `USDSetAttributeLookup_Test` cases pass unchanged.
   - size: M
 
+- [ ] M563.P1.T5 — Attribute picker for the attribute name
+  - files: `Engine/Nodes/Scene/USDSetAttribute.{h,cpp}`, its GUI (the attribute-name knob's widget or a picker button beside it, in `Gui/`), `Tests/Scene/SetAttribute3D_Test.cpp`, `Tests/gui/usd_setattribute_modes.py`
+  - approach: beside the attribute-name field, a picker (menu or searchable list) of the attributes known for the matched prims: those authored or resolved on the prims (and primvars) plus the ones their prim schemas and applied API schemas define, each with its value type. Choosing one fills the name (and the type, through the existing type lookup). The list is gathered off the main thread with the same lookup path the type lookup uses, never by loading payloads. Free text still works for a new attribute.
+  - verify: a gtest lists the known attributes of a matched prim (authored, schema-defined and primvars, with types); the GUI script opens the picker on a Sphere, picks `radius`, and the name and type knobs update; screenshot of the open picker.
+  - size: L
+
 ## Phase 563.2: Docs and GUI check
 
 - [x] M563.P2.T1 — Node doc page

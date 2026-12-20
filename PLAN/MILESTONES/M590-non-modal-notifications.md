@@ -74,6 +74,12 @@ How it works today: engine code calls `Dialogs::errorDialog / warningDialog / in
 
 **Verification gate:** build; `ctest -R "NotificationCenter|Project"`; `Tests/gui/m590_notifications.py` under Xvfb; screenshots approved by the user.
 
+- [ ] M590.P2.T3 — Notification cards
+  - files: `Gui/NotificationButton.{h,cpp}` (or the popup's file), `Engine/Notifications*` if the API needs actions, `Tests/gui/m590_notifications.py`
+  - approach: replace the popup's rows with individual cards ("bubbles"), newest first: severity icon, title and text, a close button in the card's top-right corner that dismisses that notification, and an optional row of follow-up action buttons along the card's bottom. Extend the notification API so a poster can attach actions (label + callback run on the main thread; e.g. "Show Log", "Open File", "Retry"); a card without actions shows none. Give the existing posters an action where one is obvious (load warnings → open the file/log), and none otherwise. Cards fit the popup width at 1920x1080 and the list scrolls.
+  - verify: the GUI script posts notifications with and without actions, closes one card with its close button, triggers an action and checks its callback ran; screenshots of the cards (with and without actions, and many cards scrolled).
+  - size: L
+
 ## Phase 590.3: Move the informational dialogs, in batches
 
 Each task: inventory its files with `git grep -nE "Dialogs::(errorDialog|warningDialog|informationDialog)" -- <paths>`; for each site decide, in the task's report, notification or stays modal (stays modal when raised from inside another modal dialog, or when the code depends on the user having read it before continuing, such as an unsaved-data warning right before an exit); switch the rest to `Notifications::` with the same title and text; for the `stopAsking` overloads drop the check box and treat as `*stopAsking = false`. Every GUI test that expected a modal dialog from a switched site (`git grep -ln "activeModalWidget\|QMessageBox" Tests/gui`: `m16_open_errors.py`, `m204_ai_models.py`, `m245_path_variables.py`, `m322_exit_behaviour.py`, `m336_reopen_teardown.py`, `m76_write.py`, `m92_linked_nodes.py`, `m55_node_graph.py`, `m615_geofile.py`, `m70_rfv.py`, `scene_bake_to_node.py`, `scene_draw_save.py` and others) is updated to assert the notification instead of driving a dialog. Wording rule: no other application is named in any message.

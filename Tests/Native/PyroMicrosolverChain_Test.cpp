@@ -78,8 +78,6 @@ public:
         return PyroMicrosolverStepConstPtr();
     }
 
-    virtual bool getMakeSettingsPanel() const OVERRIDE FINAL { return false; }
-
 private:
     static constexpr NodeSpec kNodeSpec = PyroMicrosolverNode::makeSpec(kPyroChainTestMicrosolverID, "Test Pyro Chain Microsolver", "");
 
@@ -169,6 +167,10 @@ protected:
         std::vector<const PyroMicrosolverNode*> effects;
 
         for (const NodePtr& node : nodes) {
+            EXPECT_TRUE(node != nullptr);
+            if (!node) {
+                continue;
+            }
             effects.push_back(dynamic_cast<const PyroMicrosolverNode*>(node->getEffectInstance().get()));
         }
 
@@ -245,7 +247,9 @@ TEST_F(PyroMicrosolverChainTest, ADotAndABypassedMicrosolverAreSkipped)
 
     ASSERT_TRUE(b && c);
     expectChain(c, { a, b, c });
-    b->getDisabledKnob()->setValue(true);
+    KnobBoolPtr disabled = b->getDisabledKnob();
+    ASSERT_TRUE(disabled != nullptr);
+    disabled->setValue(true);
     expectChain(c, { a, c });
 }
 
@@ -260,7 +264,9 @@ TEST_F(PyroMicrosolverChainTest, AMergeJoinsItsInputsInOrderAndBypassedRunsInput
     ASSERT_TRUE(merge->connectInput(b, 0));
     ASSERT_TRUE(merge->connectInput(c, 1));
     expectChain(merge, { a, b, c });
-    merge->getDisabledKnob()->setValue(true);
+    KnobBoolPtr disabled = merge->getDisabledKnob();
+    ASSERT_TRUE(disabled != nullptr);
+    disabled->setValue(true);
     expectChain(merge, { a, b });
 }
 
@@ -271,6 +277,7 @@ TEST_F(PyroMicrosolverChainTest, AGroupIsEnteredThroughItsOutput)
 
     ASSERT_TRUE(a && group);
     NodeCollectionPtr inside = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    ASSERT_TRUE(inside != nullptr);
     NodePtr input = createIn(inside, PLUGINID_NATRON_INPUT);
     NodePtr b = createIn(inside, kPyroChainTestMicrosolverID);
     NodePtr output = createIn(inside, PLUGINID_NATRON_OUTPUT);
@@ -291,6 +298,7 @@ TEST_F(PyroMicrosolverChainTest, AGroupWithoutAnOutputFailsNamingIt)
 
     ASSERT_TRUE(a && group);
     NodeCollectionPtr inside = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    ASSERT_TRUE(inside != nullptr);
     NodePtr input = createIn(inside, PLUGINID_NATRON_INPUT);
     ASSERT_TRUE(input != nullptr);
     ASSERT_TRUE(group->connectInput(a, 0));

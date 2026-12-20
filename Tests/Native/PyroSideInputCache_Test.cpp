@@ -406,7 +406,7 @@ TEST_F(PyroSideInputCacheTest, ASideInputTakesAGeometryNodeWhileTheNetworkInputR
     ASSERT_TRUE(microsolver != nullptr);
 
     EXPECT_EQ(Node::eCanConnectInput_ok, microsolver->canConnectInput(volume, kSideInput));
-    EXPECT_EQ(Node::eCanConnectInput_refusedNode, microsolver->canConnectInput(volume, 0));
+    EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, microsolver->canConnectInput(volume, 0));
 }
 
 TEST_F(PyroSideInputCacheTest, AStaticSideInputConvertsOnceOverTenFramesOfFourSubsteps)

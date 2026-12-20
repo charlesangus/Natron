@@ -2,6 +2,10 @@
 
 
 ### info — 2026-12-19 — natron-executor-5
+- refs: M483
+M483 - Particle Kernel Graph Node gate 1 (run 50568564097, 86c01417aa) failed to compile: a test local named `emit` was erased by Qt's keyword macro (Tests/Native/ParticleKernelGraph_Test.cpp). Fixed in 5fd2755ad4. Branch-only.
+
+### info — 2026-12-19 — natron-executor-5
 - refs: M324
 M324 - SplineWarp STMap And IDistort Outputs gate 5 (run 50550285791, d5c976ce86): branch test `NativeSplineWarpGpuTest.MotionBlurDataLayersMatchTheCpu` failed (vector layer 1.1e-5 over the 1e-5 absolute parity tolerance; fixed in 53dd77f85d). Unrelated retries: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (again, after 121 s; also in gate 3) and `NatronUtilityRasterPart4`.
 

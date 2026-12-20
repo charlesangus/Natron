@@ -45,31 +45,31 @@ A new scene node, USDLightMixer, whose settings panel is a table of every light 
 
 ## Phase 573.1: Engine
 
-- [ ] M573.P1.T1 — Add the USDLightMixer node
+- [x] M573.P1.T1 — Add the USDLightMixer node
   - files: `Engine/Nodes/Scene/USDLightMixer.{h,cpp}` (new), `Engine/Nodes/Scene/USDLightMixer.reg.inc` (new), `Engine/CMakeLists.txt`, `Tests/Scene/USDLightMixer_Test.cpp` (new), `Tests/CMakeLists.txt`, `Gui/Resources/Images/NativeNodes/USDLightMixer.png`
   - approach: a scene node shaped like USDEditPrim, with one scene input, registered in the Lights submenu (M520's `PLUGIN_GROUP_USD_*`). Knobs: `lightPattern` (PrimSelector, default every light), `showDiffuse`, `showSpecular`, `showNormalize` (bools, default off), a placeholder string knob `mixerTable` (not serialized, the table's anchor), and an empty "Overrides" page. `renderScene` passes the input through when nothing is authored.
   - verify: gtest creates the node on a USDLight input and asserts the output stage equals the input, the knob names and labels (readable script names), and the toolbar grouping.
   - size: M
 
-- [ ] M573.P1.T2 — List the lights of a stage
+- [x] M573.P1.T2 — List the lights of a stage
   - files: `Engine/Nodes/Scene/USDLightMixerLights.{h,cpp}` (new, USD-only like `USDSetAttributeLookup`), `Tests/Scene/USDLightMixerLights_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: `collectLights(stage, pattern, time) → std::vector<LightRow>`. Each row holds the path, the type name, whether it is an instance proxy, and its active, visibility and column values (intensity, exposure, color, enableColorTemperature, colorTemperature, diffuse, specular, normalize) read through `UsdLuxLightAPI` at time. Traverse with a predicate that includes inactive prims. Match through `PrimSelector` the way `SceneNodeAuthoring::matchPattern` does, keeping prims that `HasAPI<UsdLuxLightAPI>`.
   - verify: gtest on an in-memory stage: a sphere light, a rect light with animated intensity (value at two times), an inactive distant light (listed, active false), a mesh with `MeshLightAPI`, a light under an instanceable prim (instance proxy set), a light filter (not listed), and a pattern that narrows the result.
   - size: M
 
-- [ ] M573.P1.T3 — Create, save and rebuild per-light override knobs
+- [x] M573.P1.T3 — Create, save and rebuild per-light override knobs
   - files: `Engine/Nodes/Scene/USDLightMixer.{h,cpp}`, `Tests/Scene/USDLightMixer_Test.cpp`
   - approach: `ensureLightOverrides(path)` creates, on the Overrides page, a group knob labelled with the path, a hidden `lightPath` string knob, and the value knobs `enable`, `mute`, `solo`, `intensity`, `exposure`, `color`, `enableColorTemperature`, `colorTemperature`, `diffuse`, `specular`, `normalize`. Each value knob is added through an `AuthoredKnobSet` and seeded from the light's input values without marking it authored. Script names are `light<N>_<attr>`, with N a stable index kept in the path knob's group name. `removeLightOverrides(path)` deletes a set. `onKnobsAboutToBeLoaded` recreates the sets listed in the serialization before the values load, as `USDEditPrim::onKnobsAboutToBeLoaded` does. Forward `knobChanged` to the sets.
   - verify: gtest creates overrides for two lights, edits intensity on one, serializes the node, loads it into a fresh node, and asserts both sets exist with the edited value authored and the other knobs not authored. Removing one set and reloading drops it.
   - size: L
 
-- [ ] M573.P1.T4 — Author value overrides in the node's layer
+- [x] M573.P1.T4 — Author value overrides in the node's layer
   - files: `Engine/Nodes/Scene/USDLightMixer.cpp`, `Tests/Scene/USDLightMixer_Test.cpp`
   - approach: in `renderScene`, collect the authored knobs of each override set (`forEachAuthored`). In a `SceneLayerMemo::AuthorFunc` passed to `emitSceneLayer`, author `over` specs on each light path: the `inputs:*` values via `SceneNodeAuthoring::authorValue` (time samples when animated) and `active` for Enable. Skip instance proxies. The layer reads facts (`appendUpstreamMetadata` plus the override paths), as USDEditPrim does. Override sets whose path is missing upstream author nothing and set the persistent warning from Scope (cleared when none are missing).
   - verify: gtest: overriding intensity and color on one of two lights changes only those attributes in the output, the other light is untouched, an animated exposure knob writes time samples, Enable off writes `active = false`, and a missing path raises the warning and authors nothing.
   - size: M
 
-- [ ] M573.P1.T5 — Author Mute and Solo as visibility
+- [x] M573.P1.T5 — Author Mute and Solo as visibility
   - files: `Engine/Nodes/Scene/USDLightMixer.cpp`, `Tests/Scene/USDLightMixer_Test.cpp`, `Tests/Scene/USDRenderStorm_Test.cpp`, `Tests/Scene/USDRenderCycles_Test.cpp`
   - approach: first the probe. Add cases to the Storm, Cycles and MoonRay render tests that render a two-light scene with one light authored `visibility = invisible` and compare it with the one-light render within each test's existing tolerance. Then, in the same author function, gather the matched lights on the render's stage. A muted light, and while any light is soloed every non-soloed one, is hidden. Lights that are neither author nothing. A light that is both soloed and muted stays muted. Hiding goes through one function, `hideLight(prim)`, with one file-scope constant `kHideByActive` selecting `visibility = invisible` (`UsdGeomImageable`) or `active = false`. Set it from the probe: false when every delegate passes, true when any delegate ignores visibility on lights (user, 2026-11-24). When it is true, record the failing delegate in this file's Decisions, and make the Mute and Solo tooltips and `docs/USDLightMixer.md` say that hiding deactivates the light and its children. Under `active = false` the table keeps the row, since P1.T2 lists inactive prims, and Enable and Mute stay separate knobs. A light the user disabled stays disabled when unmuted.
   - verify: the probe cases pass, or fail only for the delegates recorded in Decisions with `kHideByActive` set. A gtest on three lights checks the attribute authored under the chosen constant for the mute-only, solo-one and solo-plus-mute cases, and that clearing both leaves the input's visibility and `active`. The render tests render a two-light scene with one light muted through USDLightMixer and match the one-light render on every delegate.
@@ -77,13 +77,13 @@ A new scene node, USDLightMixer, whose settings panel is a table of every light 
 
 ## Phase 573.2: Groups
 
-- [ ] M573.P2.T1 — Author light groups as collections
+- [x] M573.P2.T1 — Author light groups as collections
   - files: `Engine/Nodes/Scene/USDLightMixer.{h,cpp}`, `Tests/Scene/USDLightMixer_Test.cpp`
   - approach: per group, dynamic knobs on a "Groups" page, created and rebuilt like P1.T3's sets: `groupName`, `includes`, `excludes` (PrimSelector patterns), `masterIntensity` (default 1), `masterExposure` (default 0), `tint` (default 1,1,1), plus a node-level `addGroup` button that adds a set. Author `collection:<name>` on `/collections` (defining the scope prim when absent) with the light members the patterns match and expansion rule `explicitOnly`. Use the collection helper in `SceneNodeAuthoring.cpp` (the `UsdCollectionAPI::Apply` path) where it fits. An invalid identifier for the name is an error. An empty match warns.
   - verify: gtest: a group including `/lights/key*` and excluding one light authors a collection holding exactly the expected members, survives a serialize and load round trip, and an empty match warns.
   - size: M
 
-- [ ] M573.P2.T2 — Apply group masters to member lights
+- [x] M573.P2.T2 — Apply group masters to member lights
   - files: `Engine/Nodes/Scene/USDLightMixer.cpp`, `Tests/Scene/USDLightMixer_Test.cpp`
   - approach: for each member light, the effective intensity is (override or input) times the product of its groups' master intensities, exposure adds their master exposures, and color multiplies their tints per component. Author the result only when a master differs from its identity or the light has an override. Animated masters author time samples at the union of the times the knob and override have samples.
   - verify: gtest: a light in two groups with master intensities 2 and 0.5 and exposures 1 and 1 authors intensity = input, exposure = input + 2, and a tint applied over a color override multiplies it. Identity masters author nothing.
@@ -131,3 +131,4 @@ A new scene node, USDLightMixer, whose settings panel is a table of every light 
 - 2026-11-24 — **Mute and Solo hide by visibility, with an active fallback (user):** they author `visibility = invisible`. If P1.T5's probe finds a delegate that ignores visibility on lights, they author `active = false` instead.
 - 2026-11-24 — **Sliders view Out (user):** the table is the only view.
 - 2026-11-24 — **Light groups In (user):** groups author collections and their master intensity, exposure and tint apply to member lights, as in Phase 573.2.
+- 2026-12-19 — Phases 1–2 in 12812be06d and 384661e451 on milestone/m573-usdlightmixer-node; fast gate: USDLightMixer tests and the muted-light cases on Storm, Cycles and MoonRay pass; GUI m573_light_mixer (52) pass. MoonRay also gets the muted-light case, since the verify says every delegate. Mute and Solo author `visibility = invisible` (PM).

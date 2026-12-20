@@ -288,3 +288,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   refs: none
   date: 2026-12-19
   body: USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples (worst 0.125 vs 0.01) and OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore also fail on M882 - Pyro Microsolver Interface gate 3 (run 50560594597), a branch with none of the MoonRay VDB-map code, so the M897 - MoonRay In-Memory VDB Maps failures are not that milestones. Both reproduce on the feature/f35-pyro base (which carries recent main merges); check whether main itself fails them before deciding flake vs regression.
+
+### 2026-12-19T21:00:00Z — flake
+- refs: M573
+- M573 - USDLightMixer Node fast gate (run 50561731861, 384661e451): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (render() returned 1.055 s after the abort, limit 1 s) and `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` (worst 0.1016 vs 0.01) failed; the deep test passed on retry, the abort test failed its rerun too. Both seen before in M563/M564 runs; no MoonRay code touched by this lane beyond a new mute test, which passed.

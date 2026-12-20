@@ -327,6 +327,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: retry in M573 release gate 50568191992 (2da14da3b0), shard 1 (D L327).
 - Part4: retry in M222 gate 50577985105 (220e3eb970), shard 2 (D L340).
 - Part4: 300 s timeout, retry, in M500 gate 50583799830 (D L350).
+- Part4: 300 s timeout, retry, in M524 gate 50607428596 (D L374).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -423,6 +424,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `Rows/EdgePolicyMatrixTest`: 300.2 s timeout, retry, in M500 gate 50578353521 (e04a1f14ff) (D L338).
 - `Rows/EdgePolicyMatrixTest`: 300 s timeout, retry, in M500 gate 50583799830 (D L350).
 - `CardProject25DGpuTest`: 300.3 s timeout, retry, in M500 gate 50583799830; it gained scene-lens GPU cases in M499 - Scene Lens In Projection Nodes (D L350).
+- `Backends/NatronUtilityDeep`: 300 s timeout, retry, in M524 gate 50607428596 (D L374).
 
 **USDRenderNodeTest.**
 - M878 release gate 49617397065: retry (L460).

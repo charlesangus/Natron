@@ -10,7 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- **2026-12-20 · info · refs: M524** — Flakes in gate run 50607428596 (M524 - Vertical Node Style), both of which timed out once at 300 s and passed on retry: `NatronUtilityRasterPart4` (fourth time) and `Backends/NatronUtilityDeep`.
 - **2026-12-20 · change-request · refs: M524** — Run the GUI bench rule for M524 - Vertical Node Style (`tools/bench/gui/run.sh --xvfb` against a fresh main AppImage, both in one sitting) on a host with Docker. The milestone shipped without it because the natron-executor-4 host has no Docker. Look for regressions in drag/move and graph redraw with many nodes, now that Edge chooses between curves and straight lines per pipe and the graph runs connector hit tests on mouse move.
 
 ### 2026-12-20T06:10:00Z — flake

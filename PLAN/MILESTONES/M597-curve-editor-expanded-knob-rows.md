@@ -29,3 +29,7 @@
   - size: M
 
 **Verification gate:** full build and ctest green; `m69_cleanup.py` and `m96_weighted_tangents.py` pass on the remote GUI runner.
+
+## Decisions
+
+- 2026-12-20 — Cancelled (PM, as this file planned once F36 - UI Polish Batch II landed). `m69_cleanup.py` passes in full (517 PASS, 0 FAIL, every `[expanded-curve]` check including one curve per component) on a build of 6c41e82382, which contains main with F36 (e7e7b2f19c), run locally under Xvfb from that gate AppImage. The failure was the script counting hidden loop-driver rows, which F36 fixed.

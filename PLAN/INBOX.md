@@ -9,11 +9,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - On a blue screen, ColorDifferenceKeyer gives infinite white (and negative infinite white) a NaN alpha, because the colour difference is inf − inf. Should a NaN difference key nothing?
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
-- type: change-request
-  refs: M888
-  date: 2026-12-18
-  body: Test failures from M888 - Volume Blur And Sharpen gate 2 (run 50419329033): ctest VolumeFilterNodesTest.BlurKeepsTheGridMetadata (output grid named "value", input name lost); GUI f22_vdb_menu.py (pyro nodes listed in the VDB menu) and node_icons_present.py (five pyro nodes iconless) on the feature/f35-pyro base. Being fixed on the M888 branch / expected resolved by M881 - Pyro Toolbar Group.
-
 ### 2026-12-19T07:40:00Z — change-request
 - refs: M835
 - from: natron-executor-7

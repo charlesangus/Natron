@@ -2937,3 +2937,9 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-18 · info · refs: M477** — Gate run 50426875492 (M477 - Lens Cross-Section Panel, d92050f004): the Test job's "Run ctest suite" step hit its 45-minute cap at 1348/1352 with no failing test (last running: NativeDenoiseProfiledReferenceTest; NativeDenoiseProfiledGpuTest took 86 s). The previous gate finished all 1350 inside the cap; the ctest leg is close enough to the limit that a slow runner trips it. Re-ran the failed jobs.
   - applied 2026-12-20 by cat-plan drain: new row M962 - Fast Ctest Leg Within Its Step Cap
+
+- type: change-request
+  refs: M888
+  date: 2026-12-18
+  body: Test failures from M888 - Volume Blur And Sharpen gate 2 (run 50419329033): ctest VolumeFilterNodesTest.BlurKeepsTheGridMetadata (output grid named "value", input name lost); GUI f22_vdb_menu.py (pyro nodes listed in the VDB menu) and node_icons_present.py (five pyro nodes iconless) on the feature/f35-pyro base. Being fixed on the M888 branch / expected resolved by M881 - Pyro Toolbar Group.
+  - applied 2026-12-20 by cat-plan drain: the VolumeFilterNodes failure was fixed on the M888 branch; the pyro icons arrived with M881 - Pyro Toolbar Group

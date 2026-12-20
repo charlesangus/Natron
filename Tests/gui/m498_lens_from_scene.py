@@ -1,0 +1,170 @@
+"""LensDistortion reading its lens from a scene camera, and USDLensDistortion copying from it.
+
+Graph: CheckerBoard1 into LensDistortion1's Source input and USDCamera1 (Lens Distortion on, Radial,
+K1 keyed -0.05 at frame 1 and -0.1 at frame 10) into its Scene input, LensDistortion1 into Viewer1;
+USDLensDistortion1 sits on its own.
+
+Sections:
+  labels      the new LensDistortion knobs and the USDLensDistortion copy knobs read as their script
+              names made readable;
+  scene       Model Source Scene lists the camera in the Camera menu, disables the model knobs and
+              shows the camera's K1 at the current frame, following the timeline; back to Knobs the
+              knobs are editable again and keep the value they showed;
+  copy        USDLensDistortion1 picks LensDistortion1 in Source Node, Copy From Lens Distortion
+              gives its K1 the keys LensDistortion1's K1 has.
+
+Shot: m498_lensdistortion_scene.png (LensDistortion1's panel with Model Source set to Scene).
+
+Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
+(default build/gui-test-out/). Exit status 0 only if every check passed.
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+POLL_TIMEOUT_S = 30.0
+SETTLE_MS = 700
+TOLERANCE = 1e-4
+KEYS = ((1, -0.05), (10, -0.1))
+OWN_KEYS = ((1, -0.2), (10, -0.3))
+
+PLUGIN_CAMERA = "USDCamera"
+PLUGIN_CHECKER = "CheckerBoard"
+PLUGIN_LENS = "LensDistortion"
+PLUGIN_USD_LENS = "USDLensDistortion"
+
+LABELS = {
+    "modelSource": "Model Source",
+    "camera": "Camera",
+    "lens": "Lens",
+    "sourceNode": "Source Node",
+    "copyFromLensDistortion": "Copy From Lens Distortion",
+}
+
+try:
+    import NatronEngine
+
+    import guitest as gt
+    from guitest import check, plugin_problem, require, run, shot, widgets_of
+
+    def create(plugin, x, y, opened=False):
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)} if opened else {}
+        node = app.createNode(plugin, -1, None, props)
+        require(node is not None, "create " + plugin, plugin_problem(plugin))
+        node.setPosition(x, y)
+        return node
+
+    def param(node, name):
+        p = node.getParam(name)
+        require(p is not None, "%s has the %s knob" % (node.getScriptName(), name))
+        return p
+
+    def near(a, b):
+        return abs(a - b) <= TOLERANCE
+
+    def options(p):
+        return [str(o) for o in p.getOptions()]
+
+    def chosen(p):
+        return str(p.getOption(p.get()))
+
+    def steps():
+        gt.section("labels")
+        camera = create(PLUGIN_CAMERA, 0, 0)
+        camera.getParam("lensDistortion").setValue(True)
+        camera.getParam("model").set("Radial")
+        camera_k1 = param(camera, "k1")
+        for frame, value in KEYS:
+            camera_k1.setValueAtTime(value, frame)
+        camera_path = str(param(camera, "primPath").getValue())
+
+        checker = create(PLUGIN_CHECKER, 200, -150)
+        lens = create(PLUGIN_LENS, 200, 0, opened=True)
+        model_source = param(lens, "modelSource")
+        camera_menu = param(lens, "camera")
+        lens_menu = param(lens, "lens")
+        k1 = param(lens, "k1")
+        model = param(lens, "model")
+        for name, p in (("modelSource", model_source), ("camera", camera_menu), ("lens", lens_menu)):
+            check(p.getLabel() == LABELS[name], "LensDistortion: %s is labelled %r (got %r)" % (name, LABELS[name], p.getLabel()))
+        require(lens.connectInput(0, checker), "connect LensDistortion1 Source to the CheckerBoard")
+        require(lens.connectInput(2, camera), "connect LensDistortion1 Scene to the USDCamera")
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode("Viewer")
+        require(viewer is not None, "a Viewer exists")
+        viewer.setPosition(200, 150)
+        require(viewer.connectInput(0, lens), "connect the Viewer to LensDistortion1")
+        py_viewer = app.getViewer(viewer.getScriptName())
+        require(py_viewer is not None, "the viewer has a Python handle")
+
+        usd_lens = create(PLUGIN_USD_LENS, 450, 0)
+        source_node = param(usd_lens, "sourceNode")
+        copy = param(usd_lens, "copyFromLensDistortion")
+        for name, p in (("sourceNode", source_node), ("copyFromLensDistortion", copy)):
+            check(p.getLabel() == LABELS[name], "USDLensDistortion: %s is labelled %r (got %r)" % (name, LABELS[name], p.getLabel()))
+
+        gt.section("scene")
+        check(chosen(model_source) == "knobs", "Model Source defaults to Knobs (got %r)" % chosen(model_source))
+        check(bool(k1.getIsEnabled(0)), "K1 is editable with Model Source Knobs")
+        py_viewer.seek(1)
+        ok = yield ("until", lambda: app.timelineGetTime() == 1, POLL_TIMEOUT_S)
+        require(ok, "the timeline is at frame 1")
+        model_source.set("Scene")
+        ok = yield ("until", lambda: any(camera_path in o for o in options(camera_menu)), POLL_TIMEOUT_S)
+        check(ok, "the Camera menu lists %s (got %r)" % (camera_path, options(camera_menu)))
+        ok = yield ("until", lambda: near(k1.getValue(), KEYS[0][1]), POLL_TIMEOUT_S)
+        check(ok, "K1 shows the camera's value %g at frame 1 (got %r)" % (KEYS[0][1], k1.getValue()))
+        check(not k1.getIsEnabled(0), "K1 is disabled with Model Source Scene")
+        check(not model.getIsEnabled(0), "Model is disabled with Model Source Scene")
+        check(chosen(model) == "nuke", "Model shows Radial (got %r)" % chosen(model))
+
+        py_viewer.seek(10)
+        ok = yield ("until", lambda: app.timelineGetTime() == 10, POLL_TIMEOUT_S)
+        require(ok, "the timeline is at frame 10")
+        ok = yield ("until", lambda: near(k1.getValue(), KEYS[1][1]), POLL_TIMEOUT_S)
+        check(ok, "K1 follows the timeline to %g at frame 10 (got %r)" % (KEYS[1][1], k1.getValue()))
+
+        for p in lens.getParams():
+            if hasattr(p, "setOpened"):
+                p.setOpened(True)
+        yield ("sleep", SETTLE_MS)
+        for area in widgets_of("QScrollArea"):
+            if area.isVisible() and area.verticalScrollBar().maximum() > 0:
+                area.verticalScrollBar().setValue(0)
+        yield ("sleep", 100)
+        shot("m498_lensdistortion_scene.png")
+
+        model_source.set("Knobs")
+        yield ("sleep", 100)
+        check(bool(k1.getIsEnabled(0)), "K1 is editable again with Model Source Knobs")
+        check(bool(model.getIsEnabled(0)), "Model is editable again with Model Source Knobs")
+        check(near(k1.getValue(), KEYS[1][1]), "K1 keeps the shown value %g (got %r)" % (KEYS[1][1], k1.getValue()))
+
+        gt.section("copy")
+        for frame, value in OWN_KEYS:
+            k1.setValueAtTime(value, frame)
+        check(k1.getNumKeys(0) == len(OWN_KEYS), "LensDistortion1's K1 has %d keys (got %d)" % (len(OWN_KEYS), k1.getNumKeys(0)))
+        ok = yield ("until", lambda: lens.getScriptName() in options(source_node), POLL_TIMEOUT_S)
+        check(ok, "Source Node lists %s (got %r)" % (lens.getScriptName(), options(source_node)))
+        source_node.set(lens.getScriptName())
+        yield ("sleep", 100)
+        check(chosen(source_node) == lens.getScriptName(), "Source Node shows %s (got %r)" % (lens.getScriptName(), chosen(source_node)))
+        copy.trigger()
+        copied = param(usd_lens, "k1")
+        ok = yield ("until", lambda: copied.getNumKeys(0) == len(OWN_KEYS), POLL_TIMEOUT_S)
+        check(ok, "the copy gives USDLensDistortion1's K1 %d keys (got %d)" % (len(OWN_KEYS), copied.getNumKeys(0)))
+        for frame, value in OWN_KEYS:
+            got = copied.getValueAtTime(frame, 0)
+            check(near(got, value), "the copied K1 is %g at frame %d (got %r)" % (value, frame, got))
+
+    run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

@@ -25,16 +25,24 @@
 
 #include "USDLensDistortion.h"
 
+#include <algorithm>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Transform/LensDistortion.h"
+#include "Engine/PythonUndoCommands.h"
+#include "Engine/UndoRecorder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -100,11 +108,122 @@ USDLensDistortion::initializeKnobs()
     page->addKnob(lensGroup);
 
     _lens.create(this, lensGroup);
+
+    KnobChoicePtr sourceNode = createKnob<KnobChoice>(tr("Source Node"));
+    sourceNode->setName(kUSDLensDistortionParamSourceNode);
+    sourceNode->setHintToolTip(tr("The LensDistortion node of this group to copy the lens from."));
+    sourceNode->setAnimationEnabled(false);
+    sourceNode->setEvaluateOnChange(false);
+    sourceNode->setHashExempt(true);
+    page->addKnob(sourceNode);
+    _sourceNode = sourceNode;
+
+    KnobButtonPtr copy = createKnob<KnobButton>(tr("Copy From Lens Distortion"));
+    copy->setName(kUSDLensDistortionParamCopyFromLensDistortion);
+    copy->setHintToolTip(tr("Copies the model and the distortion parameters, with their keyframes, from the Source Node into the Lens group. "
+                            "A source that reads its parameters from a file copies the values it read, not the file."));
+    page->addKnob(copy);
+    _copyFromLensDistortion = copy;
+
+    refreshSourceMenu();
+}
+
+void
+USDLensDistortion::refreshSourceMenu()
+{
+    KnobChoicePtr menu = _sourceNode.lock();
+    if (!menu) {
+        return;
+    }
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption(kUSDLensDistortionSourceNodeNone, tr("None").toStdString(), ""));
+    NodePtr self = getNode();
+    NodeCollectionPtr group = self ? self->getGroup() : NodeCollectionPtr();
+    if (group) {
+        for (const NodePtr& node : group->getNodes()) {
+            if (node && node->isActivated() && (node->getPluginID() == PLUGINID_NATRON_LENSDISTORTION)) {
+                const std::string name = node->getScriptName_mt_safe();
+                options.push_back(ChoiceOption(name, name, ""));
+            }
+        }
+    }
+    const std::string picked = menu->getActiveEntry().id;
+    const std::vector<ChoiceOption> current = menu->getEntries_mt_safe();
+    bool same = current.size() == options.size();
+    for (std::size_t i = 0; same && (i < options.size()); ++i) {
+        same = (current[i].id == options[i].id);
+    }
+    if (!same) {
+        menu->populateChoices(options);
+    }
+    for (std::size_t i = 0; i < options.size(); ++i) {
+        if (options[i].id == picked) {
+            if (menu->getValue() != (int)i) {
+                menu->setValue((int)i);
+            }
+            break;
+        }
+    }
+}
+
+void
+USDLensDistortion::copyFromSourceNode()
+{
+    refreshSourceMenu();
+    KnobChoicePtr menu = _sourceNode.lock();
+    NodePtr self = getNode();
+    NodeCollectionPtr group = self ? self->getGroup() : NodeCollectionPtr();
+    const std::string name = menu ? menu->getActiveEntry().id : std::string();
+    if (name.empty() || (name == kUSDLensDistortionSourceNodeNone) || !group) {
+        setPersistentMessage(eMessageTypeWarning, tr("Choose a LensDistortion node in Source Node first.").toStdString());
+
+        return;
+    }
+    NodePtr source = group->getNodeByName(name);
+    if (!source || (source->getPluginID() != PLUGINID_NATRON_LENSDISTORTION)) {
+        setPersistentMessage(eMessageTypeWarning, tr("\"%1\" is not a LensDistortion node of this group.").arg(QString::fromStdString(name)).toStdString());
+
+        return;
+    }
+    KnobChoicePtr sourceModel = std::dynamic_pointer_cast<KnobChoice>(source->getKnobByName(kLensDistortionParamModel));
+    if (!sourceModel) {
+        setPersistentMessage(eMessageTypeWarning, tr("\"%1\" has no model knob to copy.").arg(QString::fromStdString(name)).toStdString());
+
+        return;
+    }
+
+    UndoStepGuard step(getApp(), tr("Copy From Lens Distortion").toStdString());
+    KnobChoicePtr model = _lens.model.lock();
+    std::vector<std::tuple<KnobDoublePtr, KnobDoublePtr, int>> copies;
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        KnobDoublePtr dst = _lens.params[def.param].lock();
+        KnobDoublePtr src = std::dynamic_pointer_cast<KnobDouble>(source->getKnobByName(def.name));
+        if (dst && src) {
+            copies.emplace_back(dst, src, std::min(def.dimensions, std::min(dst->getDimension(), src->getDimension())));
+        }
+    }
+    recordKnobEdit(model);
+    for (const std::tuple<KnobDoublePtr, KnobDoublePtr, int>& copy : copies) {
+        recordKnobEdit(std::get<0>(copy));
+    }
+    beginChanges();
+    if (model) {
+        model->setValueFromID(sourceModel->getActiveEntry().id, 0);
+    }
+    for (const auto& [dst, src, dimensions] : copies) {
+        for (int d = 0; d < dimensions; ++d) {
+            dst->cloneAndUpdateGui(src.get(), d, d);
+        }
+    }
+    _lens.updateVisibility();
+    endChanges();
+    clearPersistentMessage(false);
 }
 
 void
 USDLensDistortion::onKnobsLoaded()
 {
+    refreshSourceMenu();
     _lens.updateVisibility();
 }
 
@@ -115,6 +234,11 @@ USDLensDistortion::knobChanged(KnobI* k,
                                double /*time*/,
                                bool /*originatedFromMainThread*/)
 {
+    if (KnobButtonPtr copy = _copyFromLensDistortion.lock(); copy && (k == copy.get())) {
+        copyFromSourceNode();
+
+        return true;
+    }
     if (_lens.isModel(k)) {
         _lens.updateVisibility();
 

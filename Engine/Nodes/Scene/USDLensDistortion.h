@@ -41,6 +41,9 @@
 #define kUSDLensDistortionParamPrimPattern "primPattern"
 #define kUSDLensDistortionParamLensName "lensName"
 #define kUSDLensDistortionParamAddToLenses "addToLenses"
+#define kUSDLensDistortionParamSourceNode "sourceNode"
+#define kUSDLensDistortionSourceNodeNone ":none"
+#define kUSDLensDistortionParamCopyFromLensDistortion "copyFromLensDistortion"
 
 NATRON_NAMESPACE_ENTER
 
@@ -49,7 +52,8 @@ NATRON_NAMESPACE_ENTER
  * NatronLens child named Lens Name, from the shared lens knobs, added to the camera's
  * natron:lenses after the targets the input gives it (Append) or as its only target (Replace).
  * Matches that are not cameras are skipped; a pattern that matches no prim passes the scene
- * through and sets a node warning.
+ * through and sets a node warning. Copy From LensDistortion fills the lens knobs, keys included,
+ * from a LensDistortion node of the same group.
  **/
 class USDLensDistortion
     : public NativeEffectBase {
@@ -104,7 +108,15 @@ private:
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /// Lists the LensDistortion nodes of this node's group in Source Node, keeping the pick when it is still listed.
+    void refreshSourceMenu();
+
+    /// Copies the model and the table's knobs, values and keys, from the chosen LensDistortion in one undo step.
+    void copyFromSourceNode();
+
     PrimSelector _primPattern;
+    KnobChoiceWPtr _sourceNode;
+    KnobButtonWPtr _copyFromLensDistortion;
     KnobStringWPtr _lensName;
     KnobChoiceWPtr _addToLenses;
     SceneLensKnobs _lens;

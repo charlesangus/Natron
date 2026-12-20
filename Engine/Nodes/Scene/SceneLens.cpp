@@ -366,19 +366,20 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
 } // resolve
 
 bool
-buildModel(const LensSample& sample,
-           const PXR_NS::UsdGeomCamera& camera,
-           PXR_NS::UsdTimeCode time,
-           const LensModels::Frame& frame,
-           LensModels::Model* model,
-           std::string* error)
+modelParams(const LensSample& sample,
+            const PXR_NS::UsdGeomCamera& camera,
+            PXR_NS::UsdTimeCode time,
+            const LensModels::Frame& frame,
+            ParamValues* out,
+            std::string* error)
 {
     if (!sample.active) {
         *error = "There is no lens to build a model from.";
 
         return false;
     }
-    std::array<std::array<double, 2>, LensModelParams::eParamCount> params = sample.params;
+    ParamValues& params = *out;
+    params = sample.params;
     const bool is3DE = (LensModelParams::k3DE & LensModelParams::modelBit(sample.model)) != 0;
     if (sample.useCameraIntrinsics && is3DE) {
         if (!camera) {
@@ -422,6 +423,39 @@ buildModel(const LensSample& sample,
         set(LensModelParams::eParam3DEFocusDistance, focusDistance * unitsToCm);
     }
 
+    if ((sample.model == LensModels::eModelPanoTools) && (sample.referenceWidth > 0) && (sample.referenceHeight > 0)) {
+        const double referencePar = (sample.pixelAspectRatio > 0.) ? sample.pixelAspectRatio : 1.;
+        const double framePar = (frame.par > 0.) ? frame.par : 1.;
+        const double scaleX = (frame.x2 - frame.x1) / sample.referenceWidth;
+        const double scaleY = scaleX * framePar / referencePar;
+        // d shifts x and g shears x along y; e shifts y and t shears y along x.
+        for (int d = 0; d < 2; ++d) {
+            params[LensModelParams::eParamPanoToolsD][d] *= scaleX;
+            params[LensModelParams::eParamPanoToolsG][d] *= scaleX;
+            params[LensModelParams::eParamPanoToolsE][d] *= scaleY;
+            params[LensModelParams::eParamPanoToolsT][d] *= scaleY;
+        }
+    }
+
+    return true;
+} // modelParams
+
+bool
+buildModel(const LensSample& sample,
+           const PXR_NS::UsdGeomCamera& camera,
+           PXR_NS::UsdTimeCode time,
+           const LensModels::Frame& frame,
+           LensModels::Model* model,
+           std::string* error,
+           ParamValues* paramsOut)
+{
+    ParamValues params;
+    if (!modelParams(sample, camera, time, frame, &params, error)) {
+        return false;
+    }
+    if (paramsOut) {
+        *paramsOut = params;
+    }
     *model = LensModelParams::buildModel(sample.model, frame, [&params](LensModelParams::Param param, int dimension) {
         return params[param][(dimension == 1) ? 1 : 0];
     });

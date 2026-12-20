@@ -50,6 +50,7 @@
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -276,4 +277,56 @@ TEST_F(USDLensDistortionTest, APatternMatchingNothingPassesTheSceneThrough)
     int type = 0;
     node->getPersistentMessage(&message, &type, false);
     EXPECT_EQ((int)eMessageTypeWarning, type);
+}
+
+TEST_F(USDLensDistortionTest, CopyFromLensDistortionCopiesKeysAndTheResolvedLensMatches)
+{
+    NodePtr source = createNode(QString::fromUtf8(PLUGINID_NATRON_LENSDISTORTION));
+    ASSERT_TRUE(bool(source));
+    KnobDoublePtr srcK1 = getKnob<KnobDouble>(source, kLensDistortionParamK1);
+    KnobDoublePtr srcCenter = getKnob<KnobDouble>(source, kLensDistortionParamCenter);
+    ASSERT_TRUE(bool(srcK1));
+    ASSERT_TRUE(bool(srcCenter));
+    srcK1->setValueAtTime(1., 0.1, ViewSpec::all(), 0);
+    srcK1->setValueAtTime(11., 0.5, ViewSpec::all(), 0);
+    srcCenter->setValue(0.25, ViewSpec::all(), 0);
+    srcCenter->setValue(-0.125, ViewSpec::all(), 1);
+
+    NodePtr reader = createReader();
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = createLens(reader, "/World/CamB", "append", 0.);
+    ASSERT_TRUE(bool(node));
+    KnobChoicePtr sourceNode = getKnob<KnobChoice>(node, kUSDLensDistortionParamSourceNode);
+    KnobButtonPtr copy = getKnob<KnobButton>(node, kUSDLensDistortionParamCopyFromLensDistortion);
+    ASSERT_TRUE(bool(sourceNode));
+    ASSERT_TRUE(bool(copy));
+    sourceNode->setValueFromID(source->getScriptName_mt_safe(), 0);
+    ASSERT_EQ(source->getScriptName_mt_safe(), sourceNode->getActiveEntry().id);
+    copy->trigger();
+
+    KnobDoublePtr k1 = getKnob<KnobDouble>(node, kLensDistortionParamK1);
+    KnobDoublePtr center = getKnob<KnobDouble>(node, kLensDistortionParamCenter);
+    ASSERT_TRUE(bool(k1));
+    ASSERT_TRUE(bool(center));
+    EXPECT_TRUE(k1->isAnimated(0));
+    for (const double time : { 1., 4.5, 11. }) {
+        EXPECT_DOUBLE_EQ(srcK1->getValueAtTime(time, 0), k1->getValueAtTime(time, 0));
+    }
+    EXPECT_DOUBLE_EQ(0.25, center->getValue(0));
+    EXPECT_DOUBLE_EQ(-0.125, center->getValue(1));
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    for (const double time : { 3., 4.5, 8. }) {
+        SceneLens::LensSample sample;
+        std::string warning;
+        std::string error;
+        ASSERT_TRUE(SceneLens::resolve(stage, kCamB, choiceOf(SceneLens::LensChoice::eKindNamed, "lens"), PXR_NS::UsdTimeCode(time), &sample, &warning, &error)) << error;
+        ASSERT_TRUE(sample.active);
+        EXPECT_NEAR(srcK1->getValueAtTime(time, 0), sample.params[LensModelParams::eParamK1][0], 1e-6) << time;
+        EXPECT_NEAR(0.25, sample.params[LensModelParams::eParamCenter][0], 1e-6);
+        EXPECT_NEAR(-0.125, sample.params[LensModelParams::eParamCenter][1], 1e-6);
+    }
 }

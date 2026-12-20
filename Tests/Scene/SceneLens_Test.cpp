@@ -39,7 +39,9 @@
 
 #include "BaseTest.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
+#include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
 
 NATRON_NAMESPACE_USING
@@ -398,6 +400,36 @@ TEST_F(SceneLensTest, AnUnknownModelTokenOrAnInvalidModelIsAnError)
     LensModels::Model model;
     EXPECT_FALSE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kCamera)), PXR_NS::UsdTimeCode(1.), hdFrame(), &model, &error));
     EXPECT_FALSE(error.empty());
+}
+
+// A projection resolved downstream through a lens that cannot be used names the lens's error
+// among the unresolved projections, rather than projecting as though there were no lens.
+TEST_F(SceneLensTest, ADownstreamProjectionThroughABadLensIsUnresolvedWithTheError)
+{
+    const PXR_NS::UsdStageRefPtr stage = openStage(std::string("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n")
+                                                   + kWideApertures
+                                                   + "        def NatronLens \"bad\"\n        {\n"
+                                                     "            uniform token model = \"nonsense\"\n"
+                                                     "        }\n"
+                                                     "    }\n"
+                                                     "    def Shader \"projection\"\n    {\n"
+                                                     "        string " kUSDProject3DAttrCamera " = \"/World/cam\"\n"
+                                                     "        token " kUSDProject3DAttrLens " = \"bad\"\n"
+                                                     "        int4 " kUSDProject3DAttrLensFormat " = (0, 0, 1920, 1080)\n"
+                                                     "        double " kUSDProject3DAttrLensPixelAspect " = 1\n"
+                                                     "    }\n}\n");
+    ASSERT_TRUE(stage != nullptr);
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("projections");
+    ASSERT_TRUE(layer != nullptr);
+    std::vector<SceneProjectionCameras::Unresolved> unresolved;
+    LiveTextureSourceList lensMaps;
+
+    SceneProjectionCameras::resolve(stage, layer, &unresolved, &lensMaps);
+    ASSERT_EQ((std::size_t)1, unresolved.size());
+    EXPECT_EQ(PXR_NS::SdfPath("/World/projection"), unresolved[0].shader);
+    EXPECT_EQ(std::string("/World/cam"), unresolved[0].camera);
+    EXPECT_NE(std::string::npos, unresolved[0].lensError.find("nonsense")) << unresolved[0].lensError;
+    EXPECT_TRUE(lensMaps.empty());
 }
 
 TEST_F(SceneLensTest, ATimeSampledCoefficientInterpolatesAndUnauthoredOnesTakeTheDefaults)

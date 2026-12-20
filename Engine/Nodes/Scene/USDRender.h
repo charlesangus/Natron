@@ -573,8 +573,13 @@ private:
     // prepareRender() past the evaluation of the input, which active holds.
     bool readRenderSetup(double time, ViewIdx view, unsigned int level, bool primIdPlane, ActiveSettings* active, RenderSetup* setup, std::string* error);
 
-    // Renders the live textures of active's scene at time into their store, and lists them in setup.
-    void prepareLiveTextures(const ActiveSettings& active, double time, RenderSetup* setup);
+    /**
+     * Renders the live textures of active's scene at time, and the lens maps of the projections its
+     * stage resolved, into their store, and lists them in setup. A valid lease in active is read
+     * for the lens maps and released first, so no texture renders while the scene's layers are held
+     * against a reload; without one, setup's lens maps are those of a kept setup of the same scene.
+     **/
+    void prepareLiveTextures(ActiveSettings* active, double time, RenderSetup* setup);
 
     // Whether the render under way is one a viewer waits for, rather than one for a file.
     bool rendersForViewer() const;

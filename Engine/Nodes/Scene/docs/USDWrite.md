@@ -106,7 +106,8 @@ is `<node>_<layer>.exr` for an image that does not change over time, and
 `<node>_<layer>.####.exr`, one per frame of the range with its frame number, for
 one that does, the path time-sampled per frame. A texture spans the image's
 format and its data beyond it, overscan included. The files are half-float RGBA, ZIP-compressed, with straight colour rather than
-premultiplied, of the project's first view. They are written before the USD files,
+premultiplied, of the project's first view. A projection's lens map, `lensMap_<hash>.exr`,
+is full-float, as it holds plate positions rather than colours. They are written before the USD files,
 so a texture that fails leaves the earlier USD files as they were. Off, the
 `natron://` paths are written as they are, and the node warns that the file is not
 portable. A `natron://` path whose source is no longer available, such as one read

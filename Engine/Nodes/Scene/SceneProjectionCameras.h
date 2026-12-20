@@ -170,12 +170,14 @@ std::string cyclesReferencePresentPrimvar(const std::string& referencePrimvar);
 struct Unresolved {
     PXR_NS::SdfPath shader;
     std::string camera;
+    // Why the lens the shader names cannot be used, empty when the camera is what is missing.
+    std::string lensError;
 };
 
 /**
  * @brief Authors into layer, as overs at the shaders' paths, the projection of every shader on
- * stage that names its camera by path. Shaders whose camera stage lacks are listed in unresolved
- * and keep projecting nothing. Reads all of stage before writing, so layer may be one of its own.
+ * stage that names its camera by path. Shaders whose camera stage lacks, or whose lens cannot be
+ * used, are listed in unresolved and keep projecting nothing. Reads all of stage before writing, so layer may be one of its own.
  * The lens maps the projections author are listed in lensMaps, unbaked: whoever reads the stage
  * prepares them in the LiveTextureStore before Hydra reads it. Returns a digest of everything
  * authored, 0 when there is nothing; when it equals skipIfDigest layer is left untouched, and the

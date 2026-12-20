@@ -14421,6 +14421,11 @@ SceneViewport::SceneViewport(QWidget* parent)
 
             return imp->quit || imp->hasPending;
         };
+        const std::function<bool()> quitting = [imp]() {
+            std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+            return imp->quit;
+        };
         // The lens maps of the projections the stage resolved at the last sync, which only its
         // composition finds.
         LiveTextureSourceList lensMaps;
@@ -14467,15 +14472,19 @@ SceneViewport::SceneViewport(QWidget* parent)
                 std::string error;
                 bool ok;
                 imp->renderer.setSyncEvaluatedFor(loadSet, reach);
-                // A stage that keeps its projections, as at a new frame, finds their maps before it draws them.
-                if (!lensMaps.empty()) {
-                    LiveTextureStore::instance().prepare(lensMaps, frame, newerRequest);
+                const bool hasLiveTextures = !liveTextures.empty();
+                // One prepare for the plates and the lens maps: each prepare holds only its own
+                // textures for the frame on screen. A stage that keeps its projections, as at a new
+                // frame, finds their maps before it draws them. Not given up for a newer request,
+                // as the plates never are: the stage drawn next reads what is prepared now.
+                LiveTextureSourceList prepared = liveTextures;
+                prepared.insert(prepared.end(), lensMaps.begin(), lensMaps.end());
+                if (!prepared.empty()) {
+                    LiveTextureStore::instance().prepare(prepared, frame, quitting);
                 }
-                if (liveTextures.empty()) {
+                if (!hasLiveTextures) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
-                    LiveTextureStore::instance().prepare(liveTextures, frame);
-                    liveTextures.clear();
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
                 }
                 lensMaps.clear();
@@ -14486,10 +14495,14 @@ SceneViewport::SceneViewport(QWidget* parent)
                         }
                     });
                 }
-                // Outside the stage's lock, before the view hears of the sync.
+                // Outside the stage's lock, before the view hears of the sync, with the plates
+                // again so they stay held beside the maps.
                 if (!lensMaps.empty()) {
-                    LiveTextureStore::instance().prepare(lensMaps, frame, newerRequest);
+                    prepared = liveTextures;
+                    prepared.insert(prepared.end(), lensMaps.begin(), lensMaps.end());
+                    LiveTextureStore::instance().prepare(prepared, frame, quitting);
                 }
+                liveTextures.clear();
                 const QString qerror = QString::fromStdString(error);
                 // The first framing lands with the sync, so the first frame drawn is framed.
                 const SceneViewportRenderer::FrameBounds bounds = (!ok || imp->renderer.isFramed()) ? SceneViewportRenderer::FrameBounds() : imp->renderer.computeFrameBounds(std::vector<std::string>(), imp->renderer.getTimeCode());

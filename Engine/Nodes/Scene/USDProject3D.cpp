@@ -314,11 +314,12 @@ public:
             for (const char* name : { "wrapS", "wrapT" }) {
                 setToken(lensMap, name, "black");
             }
-            // Positions, not colours: neither transformed nor premultiplied, and never blended
-            // across the edge of where the lens has a solution.
+            // Positions, not colours: neither transformed nor premultiplied. Interpolated, as the
+            // map samples a smooth function: nearest texels would step the plate one map texel at a
+            // time. The bake stores positions past the plate's edge too, so only alpha falls there.
             setToken(lensMap, "sourceColorSpace", "data");
             setToken(lensMap, "alpha_type", "channel_packed");
-            setToken(lensMap, "interpolation", "closest");
+            setToken(lensMap, "interpolation", "linear");
             const ShaderSocket delta = vectorMath("CyclesLensMapDelta", "subtract", ShaderSocket { lensMap, "rgb" }, frame);
             platePosition = vectorMath(kSceneProjectionCyclesLensMapSelect, "multiply_add", delta, ShaderOperand(), frame);
             lensValid = math(kSceneProjectionCyclesLensMapValid, "multiply_add", math("CyclesLensMapCovers", "greater_than", ShaderSocket { lensMap, "a" }, 0.5f), ShaderOperand(), ShaderOperand());
@@ -501,8 +502,7 @@ public:
         connect(combined, kChannels[1], PXR_NS::SdfValueTypeNames->Float, op("MoonRayFrameV", "divide", projected[1], projected[3]));
         setValue(combined, kChannels[2], PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue(0.f));
         const ShaderSocket frame { combined, "out" };
-        // As for Cycles. ImageMap has no nearest filter, so the alpha threshold alone keeps the
-        // edge of where the lens has a solution sharp.
+        // As for Cycles: interpolated, with the alpha threshold keeping the plate's edge sharp.
         ShaderSocket platePosition = frame;
         ShaderSocket lensValid;
         if (projection.hasLensMap) {
@@ -1487,8 +1487,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         }
         if (network.hasLensMap) {
             // Read at the frame's coordinates the shader computes, so its st, like the plate's,
-            // only needs connecting. Nearest filtering, as a blend of texels across the edge of
-            // where the lens has a solution would put the plate somewhere the lens never does.
+            // only needs connecting. Linear filtering, as in Cycles and MoonRay.
             PXR_NS::UsdShadeShader lensMap = PXR_NS::UsdShadeShader::Define(stage, path.AppendChild(PXR_NS::TfToken(kUSDProject3DLensMapTextureName)));
             ok = lensMap && lensMap.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdUVTexture")));
             const PXR_NS::UsdShadeInput lensSt = ok ? lensMap.CreateInput(PXR_NS::TfToken("st"), PXR_NS::SdfValueTypeNames->Float2) : PXR_NS::UsdShadeInput();
@@ -1497,8 +1496,8 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 { "wrapS", "black" },
                 { "wrapT", "black" },
                 { "sourceColorSpace", "raw" },
-                { "minFilter", "nearest" },
-                { "magFilter", "nearest" },
+                { "minFilter", "linear" },
+                { "magFilter", "linear" },
             };
             for (const std::pair<const char*, const char*>& token : tokens) {
                 const PXR_NS::UsdShadeInput input = ok ? lensMap.CreateInput(PXR_NS::TfToken(token.first), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeInput();

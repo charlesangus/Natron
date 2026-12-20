@@ -1409,7 +1409,7 @@ TEST_F(USDWriteProjectionTest, ABakedProjectionThroughALensBakesTheLensIntoItsUV
 }
 
 // A projection that stays live exports its lens map as an EXR the written texture reads, whose
-// texels are the bake's, to the half floats the file holds.
+// texels are the bake's, in full float.
 TEST_F(USDWriteProjectionTest, AnUnbakedProjectionThroughALensExportsItsLensMap)
 {
     QTemporaryDir tmp;
@@ -1454,6 +1454,7 @@ TEST_F(USDWriteProjectionTest, AnUnbakedProjectionThroughALensExportsItsLensMap)
     ASSERT_EQ(baked->getWidth(), spec.width);
     ASSERT_EQ(baked->getHeight(), spec.height);
     ASSERT_EQ(4, spec.nchannels);
+    EXPECT_TRUE(spec.format == OIIO::TypeDesc::FLOAT);
     std::vector<float> row((std::size_t)spec.width * 4);
     double worst = 0.;
     for (int y = 0; y < spec.height; ++y) {
@@ -1464,7 +1465,7 @@ TEST_F(USDWriteProjectionTest, AnUnbakedProjectionThroughALensExportsItsLensMap)
         }
     }
     in->close();
-    EXPECT_LT(worst, 5e-4);
+    EXPECT_LT(worst, 1e-5);
 }
 
 // Exported, a projection keeps no Cycles or MoonRay network: those renderers resolve the material

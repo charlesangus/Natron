@@ -41,8 +41,9 @@ NATRON_NAMESPACE_ENTER
 
 namespace SceneLensMapBake {
 namespace {
-    // Rows baked between two checks of the abort flag, which only the calling thread may read.
-    const int kRowsPerBand = 32;
+    // Texels baked between two checks of the abort flag, which only the calling thread may read:
+    // counted in texels rather than rows, as a map's width has no bound.
+    const std::size_t kTexelsPerBand = std::size_t(1) << 16;
 
     void
     appendAffine(const LensModels::Affine& a,
@@ -87,6 +88,11 @@ makeRequest(const LensModels::Model& model,
     if (!toPixel(std::floor(std::min(bounds.x1, frame.x1)), &window.x1) || !toPixel(std::floor(std::min(bounds.y1, frame.y1)), &window.y1)
         || !toPixel(std::ceil(std::max(bounds.x2, frame.x2)), &window.x2) || !toPixel(std::ceil(std::max(bounds.y2, frame.y2)), &window.y2)) {
         *error = "The lens's undistorted bounds lie beyond the pixel coordinates a map can hold.";
+
+        return false;
+    }
+    if (((std::int64_t)window.x2 - window.x1 > std::numeric_limits<int>::max()) || ((std::int64_t)window.y2 - window.y1 > std::numeric_limits<int>::max())) {
+        *error = "The lens's undistorted bounds are wider or taller than a map can hold.";
 
         return false;
     }
@@ -147,30 +153,28 @@ bake(const Request& request,
     const LensModels::Model& model = request.model;
     const double width = (double)format.width();
     const double height = (double)format.height();
-    const int rows = window.height();
-    const int columns = window.width();
-    for (int band = 0; band < rows; band += kRowsPerBand) {
+    const std::size_t columns = (std::size_t)window.width();
+    const std::size_t texels = columns * (std::size_t)window.height();
+    for (std::size_t band = 0; band < texels; band += kTexelsPerBand) {
         if (aborted && aborted()) {
             return LiveTextureBufferConstPtr();
         }
-        tbb::parallel_for(tbb::blocked_range<int>(band, std::min(rows, band + kRowsPerBand)), [&](const tbb::blocked_range<int>& range) {
-            for (int j = range.begin(); j < range.end(); ++j) {
-                float* row = buffer->getRow(j);
-                const double y = window.y1 + j + 0.5;
-                for (int i = 0; i < columns; ++i) {
-                    float* texel = row + 4 * (std::size_t)i;
-                    LensModels::Sample s;
-                    if (!model.map(LensModels::eDirectionDistort, window.x1 + i + 0.5, y, &s) || !std::isfinite(s.x) || !std::isfinite(s.y)) {
-                        std::fill(texel, texel + 4, 0.f);
-                        continue;
-                    }
-                    const double u = (s.x - format.x1) / width;
-                    const double v = (s.y - format.y1) / height;
-                    texel[0] = (float)u;
-                    texel[1] = (float)v;
-                    texel[2] = 0.f;
-                    texel[3] = ((u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
+        tbb::parallel_for(tbb::blocked_range<std::size_t>(band, std::min(texels, band + kTexelsPerBand)), [&](const tbb::blocked_range<std::size_t>& range) {
+            for (std::size_t index = range.begin(); index < range.end(); ++index) {
+                const int j = (int)(index / columns);
+                const int i = (int)(index % columns);
+                float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
+                LensModels::Sample s;
+                if (!model.map(LensModels::eDirectionDistort, window.x1 + i + 0.5, window.y1 + j + 0.5, &s) || !std::isfinite(s.x) || !std::isfinite(s.y)) {
+                    std::fill(texel, texel + 4, 0.f);
+                    continue;
                 }
+                const double u = (s.x - format.x1) / width;
+                const double v = (s.y - format.y1) / height;
+                texel[0] = (float)u;
+                texel[1] = (float)v;
+                texel[2] = 0.f;
+                texel[3] = ((u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
             }
         });
     }

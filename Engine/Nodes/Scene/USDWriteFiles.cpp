@@ -336,10 +336,14 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
     return exports;
 }
 
-// Writes buffer to path as half-float RGBA OpenEXR, top row first.
+/**
+ * @brief Writes buffer to path as RGBA OpenEXR, top row first: half float for an image, full float
+ * for data, such as a lens map's plate positions, that half float would round past its use.
+ **/
 bool
 writeLiveTextureFile(const LiveTextureBufferConstPtr& buffer,
                      const QString& path,
+                     bool fullFloat,
                      std::string* error)
 {
     const std::string file = path.toStdString();
@@ -350,7 +354,7 @@ writeLiveTextureFile(const LiveTextureBufferConstPtr& buffer,
 
         return false;
     }
-    OIIO::ImageSpec spec(buffer->getWidth(), buffer->getHeight(), 4, OIIO::TypeDesc::HALF);
+    OIIO::ImageSpec spec(buffer->getWidth(), buffer->getHeight(), 4, fullFloat ? OIIO::TypeDesc::FLOAT : OIIO::TypeDesc::HALF);
     spec.attribute("compression", "zip");
     if (!out->open(file, spec)) {
         *error = out->geterror();
@@ -1334,13 +1338,12 @@ writeScene(const ScenePayload& scene,
 
     const bool exportLiveTextures = settings.exportLiveTextures;
     const QString texturesDir = QDir::cleanPath(QDir(outputDir).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.completeBaseName() + QString::fromUtf8("_textures") : settings.texturesDirectory));
+    // Completed with the lens maps of projections whose camera the scene resolves downstream once
+    // the scene is composed, under the barrier, for the export to plan.
     LiveTextureSourceList liveTextureSources = SceneOps::getLiveTextures(scene);
-    // The lens maps of projections whose camera the scene resolves downstream are known only once
-    // it is composed.
-    if (SceneOps::hasDeferredProjections(scene)) {
-        SceneOps::compose(scene, &liveTextureSources);
-    }
-    std::map<std::string, LiveTextureExport> liveTextures = planLiveTextureExports(liveTextureSources, texturesDir);
+    std::map<std::string, LiveTextureExport> liveTextures;
+    // Projections whose camera or lens the composed scene cannot resolve.
+    std::vector<SceneProjectionCameras::Unresolved> unresolvedProjections;
     // natron:// URIs written as they are, which only this session resolves.
     std::set<std::string> unexportedLiveTextures;
     // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
@@ -1349,15 +1352,6 @@ writeScene(const ScenePayload& scene,
     // that author them. Written without them, their materials show their own colour.
     std::set<std::string> deletedSourceUris;
     std::map<std::string, std::string> deletedSourceConsumers;
-    for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
-        const NodePtr source = live.second.source.node.lock();
-        if ((live.second.source.kind == LiveTextureSource::eKindLensMap) || (source && source->isActivated())) {
-            continue;
-        }
-        const NodePtr consumer = live.second.source.consumer.lock();
-        deletedSourceUris.insert(live.first);
-        deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
-    }
     std::set<std::string> materialsWithoutDeletedSources;
 
     PXR_NS::TfErrorMark mark;
@@ -1429,7 +1423,22 @@ writeScene(const ScenePayload& scene,
                     return writtenLayersReach(writtenLayers, path);
                 };
             }
-            const PXR_NS::UsdStageRefPtr composed = SceneOps::compose(scene);
+            const PXR_NS::UsdStageRefPtr composed = SceneOps::compose(scene, &liveTextureSources, &unresolvedProjections);
+            if (!composed) {
+                const std::string errors = takeUsdErrors(mark);
+
+                return fail(USDWrite::tr("The scene could not be composed%1").arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
+            }
+            liveTextures = planLiveTextureExports(liveTextureSources, texturesDir);
+            for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
+                const NodePtr source = live.second.source.node.lock();
+                if ((live.second.source.kind == LiveTextureSource::eKindLensMap) || (source && source->isActivated())) {
+                    continue;
+                }
+                const NodePtr consumer = live.second.source.consumer.lock();
+                deletedSourceUris.insert(live.first);
+                deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
+            }
             bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, liveTextureSources, &projectionBake);
             lensesOutsideStage = findLensesOutsideStage(composed);
             stacks[0].layout.output->SetSubLayerPaths(std::vector<std::string>());
@@ -1634,7 +1643,7 @@ writeScene(const ScenePayload& scene,
             return fail(USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
         }
         std::string writeError;
-        if (!writeLiveTextureFile(buffer, live.second.path, &writeError)) {
+        if (!writeLiveTextureFile(buffer, live.second.path, live.second.source.kind == LiveTextureSource::eKindLensMap, &writeError)) {
             return fail(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
         }
     }
@@ -1747,6 +1756,14 @@ writeScene(const ScenePayload& scene,
         warnings.push_back(USDWrite::tr("The projection %1 sets %2, which baked UVs cannot honour: the export ignores them.")
                                .arg(QString::fromStdString(ignored.first))
                                .arg(ignored.second.join(QString::fromUtf8(", "))));
+    }
+    for (const SceneProjectionCameras::Unresolved& projection : unresolvedProjections) {
+        if (!projection.lensError.empty()) {
+            warnings.push_back(USDWrite::tr("%1 projects through the lens of %2, which cannot be used: %3 It projects nothing.")
+                                   .arg(QString::fromStdString(projection.shader.GetString()))
+                                   .arg(QString::fromStdString(projection.camera))
+                                   .arg(QString::fromStdString(projection.lensError)));
+        }
     }
     for (const std::pair<std::string, std::string>& outside : lensesOutsideStage) {
         warnings.push_back(USDWrite::tr("The camera %1 names the lens %2, which is no prim of the written stage: the file's lens "

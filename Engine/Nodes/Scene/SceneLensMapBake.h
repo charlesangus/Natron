@@ -86,7 +86,7 @@ std::string getUri(const Request& request);
 
 /**
  * @brief Bakes the map on the calling thread, which must not be the main thread. aborted is
- * called on the calling thread only, between bands of rows;
+ * called on the calling thread only, between bands of texels;
  * once it returns true the bake stops and returns null with *error empty. Null with *error set
  * when the map does not fit in memory.
  **/

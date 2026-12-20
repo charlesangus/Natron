@@ -175,34 +175,48 @@ namespace {
 
     /**
      * @brief The undistort maps of the lens the shader prim's kUSDProject3DAttrLens names on camera,
-     * read at times (one map when it does not vary); none when the lens is None, missing or has no
-     * model, or the plate's format is not recorded.
+     * read at times (one map when it does not vary); none when the lens is None or passes the
+     * image through, or the plate's format is not recorded. False, with *error set, when the lens
+     * cannot be resolved or its map cannot be made.
      **/
-    void
+    bool
     resolveLensMaps(const PXR_NS::UsdStageRefPtr& stage,
                     const PXR_NS::UsdPrim& prim,
                     const std::string& camera,
                     int fitMode,
                     const std::vector<PXR_NS::UsdTimeCode>& times,
-                    Projection* projection)
+                    Projection* projection,
+                    std::string* error)
     {
         const PXR_NS::TfToken lensId = getValue<PXR_NS::TfToken>(prim, kUSDProject3DAttrLens, PXR_NS::TfToken());
         const PXR_NS::GfVec4i bounds = getValue<PXR_NS::GfVec4i>(prim, kUSDProject3DAttrLensFormat, PXR_NS::GfVec4i(0));
         const double par = getValue<double>(prim, kUSDProject3DAttrLensPixelAspect, 1.);
         const RectI format(bounds[0], bounds[1], bounds[2], bounds[3]);
         if (lensId.IsEmpty() || (lensId.GetString() == SceneLensSource::noneLensId()) || format.isNull() || !(par > 0.)) {
-            return;
+            return true;
         }
         const LensModels::Frame frame = { (double)format.x1, (double)format.y1, (double)format.x2, (double)format.y2, par };
         bool varies = false;
         for (const PXR_NS::UsdTimeCode& time : times) {
             SceneLensSource::Resolved resolved;
             SceneLensSource::resolveOnStage(stage, camera, lensId.GetString(), time, frame, fitMode, &resolved);
-            SceneLensMapBake::Request request;
-            std::string error;
+            if (resolved.status == SceneLensSource::Resolved::eStatusError) {
+                *error = resolved.message;
+                projection->lensMaps.clear();
+                projection->lensMapUris.clear();
+
+                return false;
+            }
             // A lens's model and whether the camera has one never animate.
-            if ((resolved.status != SceneLensSource::Resolved::eStatusModel) || !SceneLensMapBake::makeRequest(resolved.model, format, par, &request, &error)) {
+            if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
                 break;
+            }
+            SceneLensMapBake::Request request;
+            if (!SceneLensMapBake::makeRequest(resolved.model, format, par, &request, error)) {
+                projection->lensMaps.clear();
+                projection->lensMapUris.clear();
+
+                return false;
             }
             const std::string uri = SceneLensMapBake::getUri(request);
             varies = varies || (!projection->lensMapUris.empty() && (uri != projection->lensMapUris.front()));
@@ -218,6 +232,8 @@ namespace {
             projection->lensMaps.resize(1);
             projection->lensMapUris.resize(1);
         }
+
+        return true;
     }
 
 } // anonymous namespace
@@ -448,7 +464,7 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
         const PXR_NS::UsdGeomCamera usdCamera = cameraPath.IsAbsolutePath() ? PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(cameraPath)) : PXR_NS::UsdGeomCamera();
         if (!usdCamera) {
             if (unresolved) {
-                unresolved->push_back(Unresolved { prim.GetPath(), camera });
+                unresolved->push_back(Unresolved { prim.GetPath(), camera, std::string() });
             }
             continue;
         }
@@ -489,7 +505,7 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
         }
         if (!ok) {
             if (unresolved) {
-                unresolved->push_back(Unresolved { prim.GetPath(), camera });
+                unresolved->push_back(Unresolved { prim.GetPath(), camera, std::string() });
             }
             continue;
         }
@@ -501,7 +517,13 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
                 lensTimes.push_back(toTime(frame));
             }
         }
-        resolveLensMaps(stage, prim, cameraPath.GetString(), fitValue, lensTimes, &projection);
+        std::string lensError;
+        if (!resolveLensMaps(stage, prim, cameraPath.GetString(), fitValue, lensTimes, &projection, &lensError)) {
+            if (unresolved) {
+                unresolved->push_back(Unresolved { prim.GetPath(), camera, lensError.empty() ? std::string("The lens could not be resolved.") : lensError });
+            }
+            continue;
+        }
         if (lensMaps && !projection.lensMaps.empty()) {
             const std::vector<double> lensFrames = projection.lensTimes.empty() ? std::vector<double>() : std::vector<double>(frames.begin(), frames.end());
             lensMaps->push_back(SceneLensMapBake::makeSource(lensFrames, projection.lensMaps));

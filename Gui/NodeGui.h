@@ -425,6 +425,9 @@ public:
         return _connectorLayout.get();
     }
 
+    // Whether the node is drawn in the Classic style, the only one whose edges are not pipes.
+    bool usesRadialLayout() const;
+
     /*Returns true if the point is included in the rectangle +10px on all edges.*/
     bool isNearby(QPointF &point);
 

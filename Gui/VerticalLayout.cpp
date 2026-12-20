@@ -250,28 +250,7 @@ VerticalLayout::computeGeometry()
 
         return;
     }
-    NativeEffectBase* native = dynamic_cast<NativeEffectBase*>(effect.get());
-    const NodeSpec* spec = native ? native->nodeSpec() : 0;
-
-    // A variadic run shows the inputs up to its last connected one, then one spare to connect next.
-    int runFirst = -1;
-    int runLast = -1;
-    int lastConnected = -1;
-    const std::vector<NodeWPtr>& connections = node->getGuiInputs();
-    for (int i = 0; i < (int)_inputCount; ++i) {
-        const NodeSpec::ResolvedInput resolved = spec ? spec->resolveInput(i) : NodeSpec::ResolvedInput { 0, 0 };
-        if (!resolved.spec || (resolved.spec->role != InputRole::Variadic)) {
-            continue;
-        }
-        if (runFirst < 0) {
-            runFirst = i;
-        }
-        runLast = i;
-        if ((i < (int)connections.size()) && connections[i].lock()) {
-            lastConnected = i;
-        }
-    }
-    const int spare = (runFirst < 0) ? -1 : ((lastConnected < 0) ? runFirst : ((lastConnected < runLast) ? lastConnected + 1 : -1));
+    const VariadicRun run = variadicRun(node);
 
     VerticalGeometryParams params;
     params.bodyWidth = defaultBodyWidth();
@@ -281,15 +260,13 @@ VerticalLayout::computeGeometry()
         if (!node->isInputVisible(i) || effect->isInputRotoBrush(i)) {
             continue;
         }
-        if ((runFirst >= 0) && (i >= runFirst) && (i <= runLast)) {
-            if (i == spare) {
-                _slots[i] = kSpareSlot;
-                params.variadic = true;
-                continue;
-            }
-            if (i > lastConnected) {
-                continue;
-            }
+        if (i == run.spare) {
+            _slots[i] = kSpareSlot;
+            params.variadic = true;
+            continue;
+        }
+        if (run.hides(i)) {
+            continue;
         }
         _masks[i] = effect->isInputMask(i);
         _slots[i] = (int)params.masks.size();

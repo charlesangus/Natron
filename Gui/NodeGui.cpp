@@ -2340,9 +2340,15 @@ NodeGui::getNameBackgroundColor() const
 }
 
 bool
+NodeGui::usesRadialLayout() const
+{
+    return dynamic_cast<const RadialLayout*>(_connectorLayout.get()) != 0;
+}
+
+bool
 NodeGui::unfoldsInputs() const
 {
-    return dynamic_cast<const RadialLayout*>(_connectorLayout.get()) && RadialLayout::unfoldsInputs(getNode());
+    return usesRadialLayout() && RadialLayout::unfoldsInputs(getNode());
 }
 
 void

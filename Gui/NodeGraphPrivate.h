@@ -304,7 +304,8 @@ public:
     QPointF _lastSelectionStartPointScene;
     EventStateEnum _evtState;
     Edge* _arrowSelected;
-    // The dragged arrow is an output stub shown only for the drag, to be hidden again on release.
+    // The dragged arrow, an output stub or an input edge, was hidden and is shown only for the
+    // drag, to be hidden again on release.
     bool _arrowRevealed = false;
     mutable QMutex _nodesMutex;
     IndexedNodeGuiList _nodes;

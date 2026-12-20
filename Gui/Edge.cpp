@@ -158,6 +158,8 @@ struct EdgePrivate
     // A pipe between two port lists, coloured by the type classes of its ports and without bend point.
     bool pipeTyped;
     QPainterPath pipe;
+    mutable QList<QPolygonF> pipePolygons;
+    mutable bool pipePolygonsValid;
     QColor pipeSourceColor;
     QColor pipeDestColor;
     // The two ends' type classes differ, so the pipe fades from one colour to the other.
@@ -206,6 +208,8 @@ struct EdgePrivate
         , isPipe(false)
         , pipeTyped(false)
         , pipe()
+        , pipePolygons()
+        , pipePolygonsValid(false)
         , pipeSourceColor()
         , pipeDestColor()
         , pipeConverts(false)
@@ -424,6 +428,17 @@ QPainterPath
 Edge::getPipePath() const
 {
     return _imp->isPipe ? _imp->pipe : QPainterPath();
+}
+
+const QList<QPolygonF>&
+Edge::getPipePolygons() const
+{
+    if (!_imp->pipePolygonsValid) {
+        _imp->pipePolygons = _imp->isPipe ? _imp->pipe.toSubpathPolygons() : QList<QPolygonF>();
+        _imp->pipePolygonsValid = true;
+    }
+
+    return _imp->pipePolygons;
 }
 
 QPointF
@@ -659,12 +674,6 @@ pipeColor(PortTypeClass typeClass)
     return QColor(color.r, color.g, color.b);
 }
 
-static bool
-isClassicNode(const NodeGuiPtr& node)
-{
-    return dynamic_cast<RadialLayout*>(node->getConnectorLayout()) != 0;
-}
-
 static QPointF
 unitVector(const QPointF& v)
 {
@@ -720,7 +729,7 @@ dotThroughDirection(const NodeGuiPtr& dot,
 
     if (upstream) {
         const ConnectorAnchor anchor = upstream->getConnectorLayout()->outputAnchor(std::string(), space);
-        upStraight = isClassicNode(upstream);
+        upStraight = upstream->usesRadialLayout();
         up = upStraight ? classicLeavePoint(upstream, anchor) : anchor.point;
         hasUp = true;
     }
@@ -863,6 +872,7 @@ Edge::buildPipe(const NodeGuiPtr& source,
         path.lineTo(curveEnd);
     }
     _imp->pipe = path;
+    _imp->pipePolygonsValid = false;
     _imp->isPipe = true;
     _imp->pipeTyped = typed;
     setLine(QLineF(end, start));
@@ -968,6 +978,7 @@ Edge::dropPipe()
     _imp->isPipe = false;
     _imp->pipeTyped = false;
     _imp->pipe = QPainterPath();
+    _imp->pipePolygonsValid = false;
 }
 
 void
@@ -1041,7 +1052,7 @@ Edge::initLineNow()
     // edge. A Dot's pipes leave from its centre in any direction, as in the other styles. A node
     // whose outputs are ports has no nub: its pipes leave from the port.
     // Only a classic node has a nub; the others' output stubs point along their connector.
-    const bool classicSource = source && isClassicNode(source);
+    const bool classicSource = source && source->usesRadialLayout();
     const bool fromNub = classicSource && nubStyle && !sourceIsDot && source->getConnectorLayout()->hasOutputEdge();
     const QPointF bottomCentre = QPointF(sourceBBOX.x(), sourceBBOX.y()) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height());
 

@@ -34,9 +34,11 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QGraphicsLineItem>
 #include <QLineF>
+#include <QList>
 #include <QPainterPath>
 #include <QPen>
 #include <QPointF>
+#include <QPolygonF>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -93,6 +95,10 @@ public:
     // The path of a pipe in item coordinates, from the source to the destination; empty when the
     // edge is not one.
     QPainterPath getPipePath() const;
+
+    // getPipePath() flattened into polylines, in item coordinates, kept until the path changes:
+    // the gesture hit tests read it on every mouse move.
+    const QList<QPolygonF>& getPipePolygons() const;
 
     // The bend point in item coordinates, where a Ctrl+click inserts a Dot; meaningful only while
     // the edge is connected at both ends.

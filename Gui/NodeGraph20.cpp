@@ -128,10 +128,10 @@ pipeSceneSegments(const Edge* pipe)
 {
     std::vector<QLineF> segments;
     if (pipe->isPipe()) {
-        const QList<QPolygonF> polygons = pipe->getPipePath().toSubpathPolygons(pipe->sceneTransform());
-        for (const QPolygonF& polygon : polygons) {
+        const QTransform toScene = pipe->sceneTransform();
+        for (const QPolygonF& polygon : pipe->getPipePolygons()) {
             for (int i = 1; i < polygon.size(); ++i) {
-                segments.push_back(QLineF(polygon[i - 1], polygon[i]));
+                segments.push_back(toScene.map(QLineF(polygon[i - 1], polygon[i])));
             }
         }
         if (!segments.empty()) {
@@ -489,12 +489,6 @@ kissConnectionIsOk(Node::CanConnectInputReturnValue ret)
     return (ret == Node::eCanConnectInput_ok) || (ret == Node::eCanConnectInput_differentPars) || (ret == Node::eCanConnectInput_differentFPS);
 }
 
-bool
-isClassicGui(const NodeGui* gui)
-{
-    return dynamic_cast<const RadialLayout*>(gui->getConnectorLayout()) != 0;
-}
-
 // Of the free inputs drawn on gui, the one whose connector lies nearest scenePoint, among those
 // source can feed when it is given; -1 for none.
 int
@@ -533,7 +527,7 @@ nearestFreeConnector(NodeGui* gui,
 QPointF
 kissOutputPoint(NodeGui* gui)
 {
-    if (isClassicGui(gui)) {
+    if (gui->usesRadialLayout()) {
         const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
 
         return QPointF(body.center().x(), body.bottom());
@@ -630,7 +624,7 @@ NodeGraph::updateKissPreview()
                 freeInput = -1;
             }
             // The plan then settles on the connector nearest the dragged output.
-            if (!isClassicGui(gui)) {
+            if (!gui->usesRadialLayout()) {
                 freeInput = nearestFreeConnector(gui, point, NodePtr());
             }
             const QRectF body = gui->mapToScene(gui->bodyRect()).boundingRect();
@@ -712,7 +706,7 @@ NodeGraph::updateKissPreview()
     NodeGuiPtr dragged = nodesById[plan.draggedId];
     NodeGuiPtr target = nodesById[plan.targetId];
     const bool fromOutput = (plan.end == eKissEndOutput);
-    if (fromOutput && !isClassicGui(target.get())) {
+    if (fromOutput && !target->usesRadialLayout()) {
         const int nearest = nearestFreeConnector(target.get(), kissOutputPoint(dragged.get()), dragged->getNode());
         if (nearest < 0) {
             clearKissPreview();

@@ -765,6 +765,17 @@ NodeGraph::portNearbyMouse(const QPoint& viewportPos,
 void
 NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
 {
+    // A node drag, pan or selection drag never lands on a connector, so it names none.
+    if ((_imp->_evtState != eEventStateNone) && (_imp->_evtState != eEventStateDraggingArrow)) {
+        if (const NodeGuiPtr previous = _imp->_connectorNameNode.lock()) {
+            if (VerticalNodeGui* shown = dynamic_cast<VerticalNodeGui*>(previous.get())) {
+                shown->hideConnectorName();
+            }
+        }
+        _imp->_connectorNameNode.reset();
+
+        return;
+    }
     const double tolerance = Edge::grabRadiusPixels(true);
     const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2. * tolerance, 2. * tolerance);
     std::vector<QGraphicsItem*> candidates;
@@ -1022,7 +1033,8 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         return;
     }
 
-    if (groupEdited && buttonDownIsLeft(e) && !modCASIsControl(e) && !isPortGraph()) {
+    // A modified press on a connector over the body keeps its selection meaning.
+    if (groupEdited && buttonDownIsLeft(e) && modCASIsNone(e) && !isPortGraph()) {
         QPointF navigatorPos;
         if (!isNearbyNavigator(e->pos(), navigatorPos) && beginConnectorDrag(e->pos())) {
             _imp->_evtState = eEventStateDraggingArrow;

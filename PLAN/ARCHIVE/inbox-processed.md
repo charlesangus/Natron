@@ -3137,3 +3137,9 @@ The two GUI failures are being fixed on the M308 branch.
 
 - **2026-12-20 · change-request · refs: M498** — Test LensDistortion's overlay point map and warp-chain concatenation with Model Source = Scene. Merging main (F25 - Overlay Flow) into F34 - Scene Lens Distortion made `prepareOverlayMap` and `getInverseWarpMap` in LensDistortion.cpp use the scene lens; neither path is tested in Scene mode. Also decide whether a scene-lens error inside a concatenated chain should fail the consumer rather than render black. Today the chain reads no source and the error shows only on LensDistortion, because `canChainSource`/`canOfferInverseWarp` are const and the scene model needs non-const resolution.
   - applied 2026-12-20 by cat-plan drain: new row M969 - LensDistortion Scene Mode Overlay And Chain Tests (F34 - Scene Lens Distortion)
+
+- type: change-request
+  refs: none
+  date: 2026-12-19
+  body: USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples (worst 0.125 vs 0.01) and OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore also fail on M882 - Pyro Microsolver Interface gate 3 (run 50560594597), a branch with none of the MoonRay VDB-map code, so the M897 - MoonRay In-Memory VDB Maps failures are not that milestones. Both reproduce on the feature/f35-pyro base (which carries recent main merges); check whether main itself fails them before deciding flake vs regression.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes

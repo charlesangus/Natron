@@ -348,3 +348,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-20T02:50:00Z — flake
 - refs: M569
 - M569 - USDInline Node PR CI (run 50586776084, 99873d7a96): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed; the lane touches no MoonRay code. Rerunning the failed job.
+
+### 2026-12-20T03:40:00Z — flake
+- refs: M590
+- M590 - Non-Modal Notifications release gate (run 50587448289, 7a81109fa3): `USDRenderMoonRayTest` failed in shard 2 and passed on retry; the lane touches no MoonRay code.

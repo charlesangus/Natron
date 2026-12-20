@@ -58,3 +58,4 @@ CardProject25D and USDProjectUV take lens distortion from the scene (design: `PL
 - 2026-12-20 — Only a lens the user named warns when it passes through. Default on a camera with no lens is silent. A chosen lens the camera lacks shows as "(missing)", as in LensDistortion.
 - 2026-12-20 — SceneLens has no map-only lens type yet, so there is nothing for these nodes to report until M501 - Lens Maps In The Scene adds one.
 - 2026-12-20 — Gate: run 50563538036 on c45bf9b296 passed everything except two CardProject25D lens-vs-map tests: ctest otherwise green, GUI m499 45/45 and m437 green. Those two tests applied a map and its inverse; fixed in c25cc5730c, and run 50569345027 passed `CardProject25DTest`. Before/after shots shared.
+- 2026-12-20 — PR #735 squash-merged into feature/f34-scene-lens-distortion as bcda03d58f. PR CI 50574807367 green.

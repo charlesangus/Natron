@@ -97,6 +97,12 @@ try:
         node = sg.create(app, plugin_id, x, y)
         return node
 
+    def fit_all(graph):
+        """Frames every node (selection would narrow the fit to it) so the shots show the whole network."""
+        app.clearSelection()
+        QMetaObject.invokeMethod(graph, "centerOnAllNodes")
+        QApplication.processEvents()
+
     def tab_menu_ids(view):
         popup, line_edit, list_view = yield from sg.open_tab_menu(view)
         require(popup is not None, "Tab opens the menu")
@@ -244,7 +250,7 @@ try:
               "Input 0 lists the particle built-ins (got %r)" % context_ports)
         check(all(a in context_ports for a in ATTRIBUTES), "Input 0 lists the particle attributes (got %r)" % context_ports)
         check(all(a in output_ports for a in ATTRIBUTES), "the Output lists the particle attributes (got %r)" % output_ports)
-        pg.frame(graph, context)
+        fit_all(graph)
         yield ("sleep", SETTLE_MS)
         gt.shot("particle-kernel-graph-default.png")
 
@@ -260,8 +266,8 @@ try:
         gt.section("build the network")
         top = max(r.bottom() for r in rects) + 100
         curl = sg.create(app, "kernel_CurlNoise", 0, top, builder)
-        add = sg.create(app, "kernel_Add", 0, top + 250, builder)
-        output.setPosition(0, top + 500)
+        add = sg.create(app, "kernel_Add", 0, top + 150, builder)
+        output.setPosition(0, top + 300)
         curl.getParam("amplitude").setValue(CURL_AMPLITUDE)
         add.getParam("signature").set("vector")
         yield ("sleep", SETTLE_MS)
@@ -272,7 +278,7 @@ try:
         check(sg.input_source(output, "force") == add.getScriptName(), "Output force reads the Add")
         check(sg.input_source(curl, "position") == context.getScriptName(), "the Curl Noise reads Input 0")
         graph = yield from pg.show_builder(app, builder)
-        pg.frame(graph, add)
+        fit_all(graph)
         yield ("sleep", SETTLE_MS)
         gt.shot("particle-kernel-graph-network.png")
 

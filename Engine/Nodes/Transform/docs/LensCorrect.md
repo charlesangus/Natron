@@ -18,8 +18,8 @@ unknown and not typed, passes the image through unchanged and posts a warning on
 
 `targetGeometry` reprojects to another projection, for instance a fisheye to rectilinear; Same As
 Lens keeps the lens's own. `autoScale` scales the result so that no empty border shows, as lensfun
-computes it with every enabled correction; `scale` sets it by hand. `tcaOverride` replaces the
-database's TCA with a linear scale of red (`tcaRed`) and blue (`tcaBlue`) about the lens centre.
+computes it with every enabled correction; `scale` sets it by hand. `TCAOverride` replaces the
+database's TCA with a linear scale of red (`TCARed`) and blue (`TCABlue`) about the lens centre.
 
 `vignetteStrength`, `vignetteRadius` and `vignetteSteepness` are darktable's manual vignette, a
 radial brightening applied to the input before the lensfun corrections, 0 at the image centre and

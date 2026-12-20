@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -44,6 +44,7 @@ set(Tests_SOURCES
     AssetGallerySettings_Test.cpp
     AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
+    CardProject25D_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp
     ColorViews_Test.cpp
@@ -88,6 +89,7 @@ set(Tests_SOURCES
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribPromote_Test.cpp
+    GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
@@ -139,6 +141,7 @@ set(Tests_SOURCES
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoDisplayFlags_Test.cpp
     GeoTrail_Test.cpp
     GeoTrailGraph_Test.cpp
     GeoTimeBlend_Test.cpp
@@ -230,6 +233,9 @@ set(Tests_SOURCES
     RippleEditModes_Test.cpp
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
+    RotoCurvesOverlayCache_Test.cpp
+    RotoOverlayDrawSpeed_Test.cpp
+    RotoHoverHitTest_Test.cpp
     RotoInsertPointDrag_Test.cpp
     RotoOverlayHomography_Test.cpp
     RotoDragRenderThrottle_Test.cpp
@@ -283,6 +289,7 @@ set(Tests_SOURCES
     PluginIdentity_Test.cpp
     ImagePasteBands_Test.cpp
     PoolParallelFor_Test.cpp
+    PoolQueueWait_Test.cpp
     PoolSharing_Test.cpp
     FpTrapGuard_Test.cpp
     PremultAbsence_Test.cpp
@@ -292,6 +299,7 @@ set(Tests_SOURCES
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
+    ViewerVisualisers_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     RefiningOutputCache_Test.cpp
@@ -299,6 +307,7 @@ set(Tests_SOURCES
     ProjectOCIOPlugins_Test.cpp
     ProjectOCIO_Test.cpp
     ProjectSerialization_Test.cpp
+    ProjectUserParamsPython_Test.cpp
     Serialization/ProjectEquivalence.cpp
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
@@ -331,12 +340,15 @@ set(Tests_SOURCES
     RenderRange_Test.cpp
     RenderScheduler_Test.cpp
     RenderSchedulerAbort_Test.cpp
+    RenderSchedulerConcurrent_Test.cpp
+    RequestPassPixelRoI_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
     RotoLayer_Test.cpp
     SchedulerAbortLatency_Test.cpp
     SchedulerEquivalence_Test.cpp
     SchedulerWriters_Test.cpp
+    SecondBackgroundApp_Test.cpp
     Shuffle_Test.cpp
     ShufflePluginList_Test.cpp
     ShuffleRender_Test.cpp
@@ -359,11 +371,14 @@ set(Tests_SOURCES
     OfxClipPreferencesThread_Test.cpp
     OfxPerFrameMetadata_Test.cpp
     OfxMetadataBridge_Test.cpp
-    OfxRetired_Test.cpp
     OfxTestPlugin_Test.cpp
     OverlayDrawList_Test.cpp
     OverlayImage_Test.cpp
     OverlayPath_Test.cpp
+    OverlayPointMap_Test.cpp
+    OverlayWarpBench_Test.cpp
+    WarpChainConcat_Test.cpp
+    WarpChainGpuPlacement_Test.cpp
     TestExitReport.cpp
     wmain.cpp
 )
@@ -374,6 +389,9 @@ list(APPEND Tests_SOURCES ${Tests_NATIVE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the serialization-boundary tests.
 file(GLOB Tests_SERIALIZATION_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Serialization/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_SERIALIZATION_SOURCES})
+# Same CONFIGURE_DEPENDS auto-pickup for the engine core tests.
+file(GLOB Tests_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/*_Test.cpp)
+list(APPEND Tests_SOURCES ${Tests_ENGINE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the port network tests.
 file(GLOB Tests_NETWORK_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Network/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_NETWORK_SOURCES})
@@ -529,6 +547,7 @@ set(GuiTests_SOURCES
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
+    HeldOverlayPress_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
@@ -544,6 +563,7 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
     RenderDialogRange_Test.cpp

@@ -383,8 +383,8 @@ private:
  * It is not used by the GUI
  **/
 class MultipleKnobEditsUndoCommand
-    : public QUndoCommand
-{
+    : public QUndoCommand,
+      public UndoGestureMember {
     Q_DECLARE_TR_FUNCTIONS(MultipleKnobEditsUndoCommand)
 
 private:

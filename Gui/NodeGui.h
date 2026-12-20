@@ -746,6 +746,8 @@ public Q_SLOTS:
 
     void onPreviewKnobToggled();
 
+    void refreshTemplateIndicator();
+
     void onDisabledKnobToggled(bool disabled);
 
     /**
@@ -827,6 +829,9 @@ public Q_SLOTS:
     void setVisibleSettingsPanel(bool b, bool minimized = false, bool hideUnmodified = false);
 
     void refreshRenderingIndicator();
+
+    // Whether the template display ring is drawn on the node.
+    bool isTemplateRingShown() const;
 
     // Test hook: while set, refreshRenderingIndicator() lights every input edge and ignores the render state.
     void setRenderingIndicatorForced(bool forced);
@@ -1176,6 +1181,7 @@ private:
     bool _linkLinesRefreshPending;
     NodeGuiIndicatorPtr _expressionIndicator;
     NodeGuiIndicatorPtr _linkedNodeIndicator;
+    NodeGuiIndicatorPtr _templateIndicator;
     QPoint _magnecEnabled; //<enabled in X or/and Y
     QPointF _magnecDistance; //for x and for  y
     QPoint _updateDistanceSinceLastMagnec; //for x and for y

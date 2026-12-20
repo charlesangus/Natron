@@ -594,19 +594,22 @@ Files a port adds, per node (`<Dir>` is the node's directory under
       `.slang` file (see `blur.cmake`).
 - [ ] `Gui/Resources/Images/NativeNodes/<icon>.png`: the icon, globbed by
       `Gui/CMakeLists.txt`; the `NodeSpec` icon path names it.
-- [ ] `Engine/OfxRetired/<ofx-id>`: one marker per OFX ID the port retires, see
-      `Engine/OfxRetired/README.md`. The native node registers under its own plain
-      ID (see "IDs and versions"), never under the retired one.
+- [ ] The OFX plug-in the port replaces: delete it from its fork
+      (`charlesangus/openfx-misc` or `charlesangus/openfx-io`), then bump the fork's
+      pin in `tools/ci/local/deps/pins-assets.json`, which
+      `tools/ci/local/fetch-assets.sh` reads. The native node registers under its own
+      plain ID (see "IDs and versions"), never under the retired one. Add the old ID
+      and its replacement to `RetiredOfxIdsResolveToASingleNativeVersion` in
+      `Tests/Native/NativePluginList_Test.cpp`.
 - [ ] Any test that used a retired ID as a fixture moves to the test-only bundle
       in `Tests/OfxTestPlugins/`.
 
-Two tests catch a mistake here. `NativePluginList_Test` fails when a `.reg.inc`
+`NativePluginList_Test` catches a mistake here. It fails when a `.reg.inc`
 fragment is not registered (or registers a different class), when a native
-plug-in has no fragment, when two fragments share an ID, when a marker names an
-ID a native node registers, or names a replacement that is not a registered
-native plug-in. `OfxRetired_Test` fails when a marker names an ID no loaded OFX
-bundle provides (a typo), or when a retired ID is still registered as an OFX
-plug-in. Neither checks the doc, icon or kernel fragments.
+plug-in has no fragment, when two fragments share an ID, when a replaced OFX ID
+is still registered (the fork still ships it), or when its replacement is not a
+native plug-in registered once. It does not check the doc, icon or kernel
+fragments.
 
 ## Data kinds
 
@@ -650,7 +653,7 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   `prepared`) travels as image metadata under the `raw/` keys
   (`Engine/Nodes/IO/RawMetadata.h`), not in the kind. There is no adapter
   between raw and image: the conversion is always a node in the graph. Raw
-  edges have their own Preferences colour (`edgeRawColor`).
+  edges have their own Preferences colour (`rawEdges`).
 - `eDataKindGeometry` -- native SOP-style geometry: a copy-on-write `GeoDetail`
   with one shared point pool, vertices and primitives indexing it, and
   detail/primitive/vertex/point attributes. Like Scene it is a different payload
@@ -661,7 +664,7 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   participate in connection typing, but there is no detail type, no geometry
   cache and no `renderGeometry()` path yet. Geometry pipes take the Native 3D node
   colour preference (`native3DNodesColor`), except pipes leaving a node in the
-  VDB grouping, which take their own preference (`edgeVDBColor`) whatever kind
+  VDB grouping, which take their own preference (`VDBEdges`) whatever kind
   they carry.
 
 A node declares kinds via `NodeSpec::inputs[i].kind` and
@@ -1238,6 +1241,10 @@ that time, and GPU placement keeps the region going through it.
   may add
   `static constexpr bool kClipsSourceToRoI = true`, to read the source as zero
   outside the region of interest it was fetched for, as an OpenFX host shows it.
+  That region is enclosed at the source clip's pixel aspect ratio, and it is the
+  region the source is rendered for: pixel aspect is applied once, where the
+  node's region of interest answers, so a single-ratio node over a source of
+  another ratio reads the source's own pixels, never a cache-dependent strip.
   Position is the plain form; both run on the GPU. Crop is the full one: its offset is the
   translation `reformat` needs, its matte is the black border and the
   softness fade, and it clips the source to its region of interest.

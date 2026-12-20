@@ -95,7 +95,7 @@ TEST(IVariantRegistry, KnobMapConvertsBothWaysAndDefaultsToTheName)
     EXPECT_EQ("iSize", variant->iKnobFor("size"));
     EXPECT_EQ("size", variant->baseKnobFor("iSize"));
     EXPECT_EQ("channels", variant->iKnobFor("channels"));
-    EXPECT_EQ("mapInvert", variant->baseKnobFor("mapInvert"));
+    EXPECT_EQ("invertMap", variant->baseKnobFor("invertMap"));
 }
 
 TEST(IVariantRegistry, BuiltinIdsAreUnique)

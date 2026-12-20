@@ -45,6 +45,7 @@ NATRON_NAMESPACE_ENTER
 typedef std::set<AbortableThread*> ThreadSet;
 
 static std::atomic<U64> s_latestRenderSequence(0);
+static std::atomic<U64> s_latestStartedRenderSequence(0);
 
 struct AbortableRenderInfoPrivate {
     bool canAbort;
@@ -128,6 +129,20 @@ U64
 AbortableRenderInfo::getLatestRenderSequence()
 {
     return s_latestRenderSequence.load();
+}
+
+void
+AbortableRenderInfo::markStarted()
+{
+    U64 seen = s_latestStartedRenderSequence.load();
+    while ((seen < _imp->sequence) && !s_latestStartedRenderSequence.compare_exchange_weak(seen, _imp->sequence)) {
+    }
+}
+
+U64
+AbortableRenderInfo::getLatestStartedRenderSequence()
+{
+    return s_latestStartedRenderSequence.load();
 }
 
 void

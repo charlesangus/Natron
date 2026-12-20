@@ -43,6 +43,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/UndoCommand.h"
 
@@ -185,6 +186,12 @@ struct NetworkNodeLayout {
     // The node a builder reads its result from (see NetworkBuilder::getResultNode()): a builder
     // holds one, and users cannot delete it.
     bool builderResult = false;
+    // A typed input or output of a Group (see NetworkBuilder::acceptsGroupConnectors()): only a
+    // Group's graph holds one.
+    bool groupConnector = false;
+    // An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): the graph holds a
+    // fixed number, and users cannot delete them.
+    bool graphInput = false;
     // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
     EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
@@ -202,20 +209,9 @@ struct NetworkNodeLayout {
  * never rendered: what reads the network walks it.
  **/
 class NetworkNode
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public NetworkPorts {
 public:
-    enum ConnectionCheckEnum {
-        eConnectionOk = 0,
-        eConnectionNoCommonTarget,
-        eConnectionNoSuchOutput,
-        eConnectionNoSuchInput,
-        eConnectionTypeMismatch,
-        // An image file port takes an image, not a network node's output.
-        eConnectionImageOnly,
-        // An Input of a builder carries an image, which only an image file port takes.
-        eConnectionNotAnImage,
-    };
-
     static EffectInstance* BuildEffect(NodePtr node);
 
     explicit NetworkNode(NodePtr node);
@@ -286,19 +282,21 @@ public:
 
     bool isUserDeletable() const
     {
-        return !layout().builderResult;
+        return !layout().builderResult && !layout().graphInput;
     }
 
-    /**
-     * @brief The output named name, the first output for an empty name; null when there is none.
-     **/
-    const OutputPortDescriptor* findOutput(const std::string& name) const;
+    virtual NodePtr getPortsNode() const OVERRIDE FINAL;
+
+    virtual const std::vector<std::string>& getPortTargets() const OVERRIDE FINAL
+    {
+        return layout().targets;
+    }
 
     /**
      * @brief The node's outputs: its layout's, unless hasVaryingOutputs(). Any thread; the vector
      * must outlive the node.
      **/
-    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const
+    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE
     {
         return layout().outputs;
     }
@@ -307,10 +305,40 @@ public:
      * @brief Whether getOutputPorts() changes with the node's knobs, emitting Node::outputsChanged()
      * when it does.
      **/
-    virtual bool hasVaryingOutputs() const
+    virtual bool hasVaryingOutputs() const OVERRIDE
     {
         return false;
     }
+
+    /**
+     * @brief The port attribute describes on this node: its layout's, unless hasVaryingInputs().
+     * Main thread; the result is read by getInputPortDescriptor(), getPortDescriptors() and
+     * checkConnection().
+     **/
+    virtual PortDescriptor describeInputPort(const NetworkAttribute& attribute) const
+    {
+        return attribute.port;
+    }
+
+    /**
+     * @brief Whether describeInputPort() changes with the node's knobs; the node then calls
+     * refreshInputPorts() when it does.
+     **/
+    virtual bool hasVaryingInputs() const
+    {
+        return false;
+    }
+
+    /**
+     * @brief Whether attribute's port on this node may read output, of a node built for
+     * outputTargets, on inputTargets: canConnectPorts() against one of acceptedInputPorts(), unless
+     * the node retypes the port to what it is connected to. *reason, if given, receives why not.
+     **/
+    virtual bool acceptsInput(const NetworkAttribute& attribute,
+                              const std::vector<std::string>& outputTargets,
+                              const OutputPortDescriptor& output,
+                              const std::vector<std::string>& inputTargets,
+                              std::string* reason) const;
 
     /**
      * @brief For a node with varying outputs created from a pipe held by an input: sets its knobs so
@@ -324,9 +352,19 @@ public:
     /**
      * @brief The shown ports, in input order. Any thread.
      **/
-    std::vector<std::string> getPorts() const;
+    virtual std::vector<std::string> getPorts() const OVERRIDE FINAL;
 
-    std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const;
+    virtual std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const OVERRIDE FINAL;
+
+    /**
+     * @brief The attribute of inputLabel must be a port of this node: an image file port refuses
+     * any output, a port narrowed to targets refuses other targets' nodes, and acceptsInput()
+     * judges the types.
+     **/
+    virtual ConnectionCheckEnum checkPortInput(const std::string& inputLabel,
+                                               const std::vector<std::string>& outputTargets,
+                                               const OutputPortDescriptor& output,
+                                               std::string* reason) const OVERRIDE FINAL;
 
     /**
      * @brief The descriptor of every attribute that can be a port, in layout order, each with its
@@ -387,6 +425,12 @@ public:
     AttributeKnobsPtr getAttributeKnobs() const;
 
     /**
+     * @brief The attribute knob is the knob, or a variant knob (addVariantKnob()), of; empty when
+     * it is no attribute's, or the knob of several (a ramp's).
+     **/
+    std::string findKnobAttribute(const KnobI* knob) const;
+
+    /**
      * @brief The fold a new node of layout starts in: Connected when it starts with more than
      * kNetworkNodeFoldPortCount ports, All otherwise. Saved nodes keep their fold whatever their
      * port count becomes.
@@ -417,78 +461,19 @@ public:
     }
 
     /**
-     * @brief The output of input's upstream node the input reads, empty for that node's first.
-     * Removing the port drops its entry, and so does connecting the input to a node other than
-     * the one it was last connected to, or to one without that output. A disconnected input keeps
-     * its entry until it is connected again.
-     **/
-    std::string getOutputForInput(const std::string& inputLabel) const;
-
-    void setOutputForInput(const std::string& inputLabel,
-                           const std::string& outputName);
-
-    /**
-     * @brief Whether input inputLabel of downstream may read output outputName of upstream: the
-     * nodes must share a target, the output must exist, the input must be a shown port taking
-     * upstream's targets (NetworkAttribute::targets), and canConnectPorts() must accept the two.
-     * *reason, if given, receives why a refused connection is refused.
-     **/
-    static ConnectionCheckEnum checkConnection(const NetworkNode& upstream,
-                                               const std::string& outputName,
-                                               const NetworkNode& downstream,
-                                               const std::string& inputLabel,
-                                               std::string* reason = nullptr);
-
-    /**
-     * @brief checkConnection() for connecting upstream, or the node it passes on through Dots,
-     * to input inputNb of downstream. It reads the output downstream names for that input when
-     * upstream has it and is the node that input last had, if any; upstream's first otherwise.
-     * Between a network node and any other node only checkGroupInputConnection() applies.
-     **/
-    static ConnectionCheckEnum checkInputConnection(const NodePtr& upstream,
-                                                    const Node& downstream,
-                                                    int inputNb,
-                                                    std::string* reason = nullptr);
-
-    /**
-     * @brief Whether connectPort(inputNb, upstream, outputName) would connect: checkConnection()
-     * accepts it and it makes no cycle. *reason, if given, receives why not.
-     **/
-    bool canConnectPort(int inputNb,
-                        const NodePtr& upstream,
-                        const std::string& outputName,
-                        std::string* reason = nullptr) const;
-
-    /**
-     * @brief Connects input inputNb to output outputName of upstream, replacing what the input
-     * had, so that it reads that output from the start. A null upstream disconnects the input and
-     * leaves it naming outputName. False, changing nothing, when canConnectPort() refuses it.
-     * Main thread.
-     **/
-    bool connectPort(int inputNb,
-                     const NodePtr& upstream,
-                     const std::string& outputName,
-                     std::string* reason = nullptr);
-
-    /**
      * @brief Whether source, which is no network node, may feed input inputNb: an Input of a
      * builder feeds image file ports (NetworkAttribute::image) and nothing else.
      **/
-    ConnectionCheckEnum checkGroupInputConnection(const Node& source,
-                                                  int inputNb) const;
+    virtual ConnectionCheckEnum checkGroupInputConnection(const Node& source,
+                                                          int inputNb) const OVERRIDE;
 
     /**
-     * @brief Why a connection checkConnection() refused is refused, empty for eConnectionOk.
-     **/
-    static std::string connectionCheckReason(ConnectionCheckEnum check);
-
-    /**
-     * @brief The ports input attribute accepts in checkConnection(): one of them must take the
-     * output. The attribute's own port by default. Any thread.
+     * @brief The ports input attribute accepts in acceptsInput(): one of them must take the
+     * output. describeInputPort() by default. Any thread.
      **/
     virtual std::vector<PortDescriptor> acceptedInputPorts(const NetworkAttribute& attribute) const
     {
-        return { attribute.port };
+        return { describeInputPort(attribute) };
     }
 
 protected:
@@ -509,9 +494,9 @@ protected:
     }
 
     /**
-     * @brief Makes next the node's layout: the attribute knobs and their groups are deleted and
-     * next's created, and the ports become those shown before that next has, then next's default
-     * ports that were no attribute before. A connection whose port goes away is undone; the others
+     * @brief Makes next the node's layout: the attribute knobs, their variant knobs and their groups
+     * are deleted and next's attribute knobs created, and the ports become those shown before that
+     * next or the extra attributes have, then next's default ports that were no attribute before. A connection whose port goes away is undone; the others
      * stay, typed or not. Returns the deleted knobs by attribute name, which hold their values
      * still. next must outlive the node. Main thread.
      **/
@@ -525,6 +510,63 @@ protected:
 
     // The node node passes on through Dots, node itself when it is no Dot.
     static NodePtr sourceThroughDots(const NodePtr& node);
+
+    virtual KnobStringPtr getInputOutputsKnob() const OVERRIDE FINAL;
+
+    /**
+     * @brief Republishes the shown inputs' descriptors from describeInputPort() and emits
+     * Node::outputsChanged() so the node's ports are redrawn. Connections that no longer
+     * type-check stay, and checkConnection() reports them. Main thread.
+     **/
+    void refreshInputPorts();
+
+    /**
+     * @brief Makes attributes, which should be port-only, the node's attributes besides its
+     * layout's, for a node whose ports the user defines. Only the attributes change: call
+     * setPorts() with no ports afterwards, on a live node, to show them in order. An earlier
+     * list stays in memory until the node is deleted, so pointers findAttribute() gave stay
+     * valid. Main thread.
+     **/
+    void setExtraAttributes(std::vector<NetworkAttribute> attributes);
+
+    /**
+     * @brief Creates another knob of attribute, of variant's kind, dimensions, defaults, name and
+     * label, placed after the attribute's knob and its earlier variants. A connection to the
+     * attribute's port disables it like the attribute's own knob, and its show-port button
+     * shows the attribute's port: for an input whose value type changes with the node's state,
+     * each type then has a knob of its own. Null when the attribute has no knob. Main thread,
+     * from initializeKnobs().
+     **/
+    KnobIPtr addVariantKnob(const std::string& attribute,
+                            const NetworkAttribute& variant);
+
+    // The list setExtraAttributes() set last, null before the first.
+    const std::vector<NetworkAttribute>* getExtraAttributes() const
+    {
+        return _extraAttributes.load(std::memory_order_acquire);
+    }
+
+    /**
+     * @brief Makes the next setPorts() treat port from as the same port as to: the connection
+     * and the output name it reads stay with it, whatever its place in the list. Call it when
+     * the user renamed the attribute, after setExtraAttributes(). Main thread.
+     **/
+    void renamePort(const std::string& from,
+                    const std::string& to);
+
+    /**
+     * @brief Publishes the layout's default ports and the extra attributes as the inputs; for
+     * a constructor, before the node has any connection.
+     **/
+    void publishDefaultPorts();
+
+    /**
+     * @brief Called first when the node's saved state is about to be loaded, to set the extra
+     * attributes from serialization before the saved ports are applied.
+     **/
+    virtual void restoreExtraAttributes(const Serialization::NodeSerializationPtr& /*serialization*/)
+    {
+    }
 
     virtual void initializeKnobs() OVERRIDE;
 
@@ -585,24 +627,22 @@ private:
     // Writes text to the ports knob without calling knobChanged().
     void writePortsKnob(const std::string& text);
 
-    std::map<std::string, std::string> getInputOutputs() const;
-
-    void setInputOutputs(const std::map<std::string, std::string>& outputs);
-
-    void pruneInputOutputs();
-
     std::atomic<const NetworkNodeLayout*> _layout;
     NodeSpec _spec;
     std::atomic<std::shared_ptr<const SpecStorage>> _current;
     // applyPorts() disconnects ports that move and reconnects them at their new index; their
     // output names and knob states must survive that.
     bool _applyingPorts;
-    // The node each port was last connected to, not saved.
-    std::map<std::string, NodeWPtr> _portUpstreams;
+    // The port renamed by the edit applyPorts() is about to apply: from and to.
+    std::pair<std::string, std::string> _pendingRename;
     // Written on the main thread only.
     std::atomic<AttributeKnobsPtr> _attributeKnobs;
     std::vector<KnobIWPtr> _attributeGroups;
     KnobPageWPtr _firstPage;
+    std::multimap<std::string, KnobIWPtr> _variantKnobs;
+    // The attributes setExtraAttributes() set: the latest, and every list ever set.
+    std::atomic<const std::vector<NetworkAttribute>*> _extraAttributes;
+    std::vector<std::unique_ptr<const std::vector<NetworkAttribute>>> _extraHistory;
     // The knobs disabled because a port of theirs is connected; only these are enabled again, so
     // a knob disabled for any other reason stays disabled.
     std::set<KnobI*> _disabledKnobs;

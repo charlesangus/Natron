@@ -166,6 +166,8 @@ viewerKnobNames()
         std::vector<std::string> all(std::begin(kViewerToolbarKnobNames), std::end(kViewerToolbarKnobNames));
         const std::vector<std::string> markers = viewerMarkerKnobNames();
         all.insert(all.end(), markers.begin(), markers.end());
+        all.push_back(kViewerParamVisualisers);
+        all.push_back(kViewerParamShowVisualisers);
 
         return all;
     }();
@@ -1051,6 +1053,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
             }
             _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
             _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
+            _imp->setViewerValue<bool>(kViewerParamShowVisualisers, options.showVisualisers);
+            if (_imp->viewerNode && (_imp->viewerNode->getVisualisers() != options.visualisers)) {
+                _imp->setViewerValue<std::string>(kViewerParamVisualisers, geoVisualisersToJson(options.visualisers));
+            }
         });
         refreshSceneRenderFromKnobs();
     });
@@ -1617,6 +1623,12 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->hide();
     QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
     QObject::connect(_imp->sceneViewport, &SceneViewport::sceneProgressed, this, &ViewerTab::onSceneProgressed);
+    _imp->sceneViewport->setOverlayPenHandler([this](const SceneOverlayPenEvent& event) { return onSceneOverlayPen(event); });
+    // Overlays change with their knobs and their nodes' own state, which say so only to the 2D
+    // viewer's redraws, so the 3D view gathers them again a few times a second while shown.
+    _imp->sceneOverlayTimer = new QTimer(this);
+    _imp->sceneOverlayTimer->setInterval(100);
+    QObject::connect(_imp->sceneOverlayTimer, &QTimer::timeout, this, &ViewerTab::refreshSceneOverlays);
     const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
     _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
     _imp->sceneBreadcrumbBar->hide();
@@ -1807,9 +1819,13 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneBreadcrumbBar->show();
         _imp->sceneViewport->show();
         showEvaluatedScene(getTimeLine()->currentFrame(), false);
+        _imp->sceneOverlayTimer->start();
+        refreshSceneOverlays();
     } else {
+        _imp->sceneOverlayTimer->stop();
         _imp->sceneBreadcrumbBar->hide();
         _imp->sceneViewport->hide();
+        refreshSceneOverlays();
         // Lets go of the scene's layers; the viewport keeps its stage and engine for the next one.
         _imp->sceneViewport->clearScene();
         _imp->viewer->show();
@@ -2045,7 +2061,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
     } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
-               || (name == kViewerParamSdfAdaptivity)) {
+               || (name == kViewerParamSdfAdaptivity) || (name == kViewerParamVisualisers) || (name == kViewerParamShowVisualisers)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
@@ -2179,6 +2195,8 @@ ViewerTab::refreshSceneRenderFromKnobs()
     GeoDisplayOptions geoOptions;
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
+        geoOptions.visualisers = _imp->viewerNode->getVisualisers();
+        geoOptions.showVisualisers = _imp->viewerNode->getShowVisualisers();
     }
     if (_imp->groupList) {
         geoOptions.highlightGroups = _imp->groupList->highlightGroups();

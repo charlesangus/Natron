@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -83,6 +84,7 @@ NATRON_NAMESPACE_ENTER
 
 class MtlxColour;
 class SceneLoadSet;
+struct SceneRenderCamera;
 
 namespace HydraRender {
 struct Result;
@@ -215,6 +217,13 @@ public:
      **/
     bool activeRenderer(double time, ViewIdx view, std::string* rendererId, std::string* error) const;
 
+    /**
+     * @brief The camera a render at time and view renders through, as an overlay maps onto the
+     * output, and the scene it renders. False with *error set where the render would fail to
+     * set up its camera. Evaluates the input, so never on the GUI thread.
+     **/
+    bool getOverlayCamera(double time, ViewIdx view, SceneRenderCamera* camera, std::string* error) const;
+
     // Of every render's setup, how many were read from the input's stage and how many reused one read
     // before for the same time, view, level, renderer, knobs and project format, and the same input
     // scene or one that differs only in the opinions on the setup's camera.
@@ -237,6 +246,9 @@ public:
     static std::uint64_t settingsSummaryEvaluationCount();
     // How many summaries were taken from a read of the same one running on another thread.
     static std::uint64_t settingsSummaryJoinCount();
+    // How many times any USDRender queued the refresh of readers that hold a provisional summary
+    // other than the one then read for their frame.
+    static std::uint64_t settingsSummaryCorrectionCount();
     // How many AOV specs were made, not found under their key, and how many of those read the
     // input scene for the active prim rather than taking a render's.
     static std::uint64_t specAovsComputeCount();
@@ -280,6 +292,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     // Of the render settings knobs upstream (HashNamespaces), the active prim's in the active
     // renderer's namespaces.
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
@@ -472,6 +485,13 @@ private:
     // The key of the summary at time and view in the input's render settings scope. False when the
     // scope is uncertain or upstream reads context variables: the summary must evaluate the scene.
     bool settingsScopeKey(double time, ViewIdx view, U64* key) const;
+    // RenderDelegates::availabilityGeneration() while the Renderer knob is Scene Default, 0 otherwise:
+    // only Scene Default resolves through the delegates' availability.
+    U64 settingsAvailabilityGeneration() const;
+    // Drops the summaries kept under the node's hash once generation (settingsAvailabilityGeneration())
+    // is not the one they were read under, and has the node's hash and metadata refreshed. A non-zero
+    // generation older than RenderDelegates::availabilityGeneration() is ignored.
+    void adoptSettingsGeneration(U64 generation) const;
     bool findScopedSettingsSummary(U64 key, SettingsSummary* summary) const;
 
     /**
@@ -483,8 +503,16 @@ private:
      **/
     SettingsSummary getSettingsSummary(double time, ViewIdx view) const;
 
-    // Stores summary under hash, and tells the readers given another one for it to ask again.
-    void storeSettingsSummary(U64 hash, double time, ViewIdx view, const SettingsSummary& summary) const;
+    /**
+     * @brief Stores summary, read under hash and generation (settingsAvailabilityGeneration()), and
+     * tells the readers given another one for it to ask again. A summary the node moved away from
+     * while it was read is not stored: what the main thread was given for its frame is kept, and
+     * the frame is read again under the node's current hash.
+     **/
+    void storeSettingsSummary(U64 hash, U64 generation, double time, ViewIdx view, const SettingsSummary& summary) const;
+
+    // Under _settingsSummariesMutex: records summary as what key's main-thread readers hold.
+    void holdGivenSettingsSummary(const std::pair<double, int>& key, const SettingsSummary& summary) const;
 
     // On the worker: reads every summary the main thread was given a provisional one for under
     // the node's hash, and every one rereadSettingsSummary() asked for before the job started.
@@ -535,6 +563,9 @@ private:
     // setup's camera read again from active's stage, for a setup kept from a scene whose only
     // change is to the camera's own opinions.
     bool readSetupCamera(ActiveSettings* active, RenderSetup* setup, std::string* error) const;
+    // Storm's sub-samples of setup's request from the settings prim's Samples and Motion Blur and
+    // the camera's shutter as readSetupCamera() read them, and the closed-shutter warning.
+    bool readSetupSubSamples(const ActiveSettings& active, RenderSetup* setup, std::string* error) const;
 
     // A stage of active's evaluated scene with everything loaded, and the frame's time code on it:
     // what readSetupCamera() reads, without the settings prim a kept setup already holds.
@@ -625,6 +656,12 @@ private:
     // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
     std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
+    enum AovRefreshEnum {
+        eAovRefreshMetadata = 1,
+        eAovRefreshLayers = 2
+    };
+    // The AovRefreshEnum changes the queued main-thread refresh is yet to take, 0 when none is queued.
+    std::atomic<int> _aovRefreshPending { 0 };
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main
     // thread was given a provisional one for, and the value of _specGeneration the specs were
@@ -659,6 +696,13 @@ private:
     mutable U64 _settingsSummariesHash;
     mutable std::map<std::pair<double, int>, SettingsSummary> _settingsSummaries;
     mutable std::map<std::pair<double, int>, GivenSettingsSummary> _settingsSummariesGiven;
+    // Under _settingsSummariesMutex: the provisional summary the main-thread readers of each frame
+    // still hold after the hash it was given under was left before a read could correct it. The
+    // next summary stored for the frame under the node's hash is compared with it.
+    mutable std::map<std::pair<double, int>, SettingsSummary> _settingsSummariesHeld;
+    // Under _settingsSummariesMutex: the settingsAvailabilityGeneration() that _settingsSummaries
+    // and _settingsSummariesGiven were read under.
+    mutable U64 _settingsSummariesGeneration;
     // The times and views rereadSettingsSummary() asked for, until the worker reads them.
     mutable std::set<std::pair<double, int>> _settingsSummariesRereads;
     // The summaries read, by time, view and settingsPrimDigest(), whatever the node's hash.
@@ -691,6 +735,10 @@ private:
     int _engineLosses = 0;
     U64 _engineLossHash = 0;
     std::string _engineLossWarning;
+    // A frame of many sub-samples outlasts the edits made while the viewer waits for it, and an
+    // edit keeps the oldest viewer render running. The hash also moves mid-render as the upstream
+    // scene settles, which is no edit.
+    LoopEndCooks _cooks { this, LoopEndCooks::eStaleWhenEdited };
 };
 
 NATRON_NAMESPACE_EXIT

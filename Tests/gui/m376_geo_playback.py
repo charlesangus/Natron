@@ -209,8 +209,9 @@ try:
                   "run %d: about one refresh per played frame (%d refreshes, %d frames)" % (run_index, refreshes, played))
             check(int(prop("natronGeoRefreshRebuilds", 0)) == rebuilds0,
                   "run %d: playback rebuilds no prim (%r)" % (run_index, prop("natronGeoRefreshRebuilds")))
+            # Playback loops, so the frame before the first is the last.
             off = [(round(t, 3), frame, shown) for t, frame, _, shown in refresh_events
-                   if shown is None or shown > frame or shown < frame - 1]
+                   if shown not in (frame, LAST if frame == FIRST else frame - 1)]
             check(not off, "run %d: every refresh shows the timeline's frame or the one before it (%d off: %r)"
                   % (run_index, len(off), off[:8]))
             repeats = [(round(b[0], 3), b[3]) for a, b in zip(refresh_events, refresh_events[1:]) if a[3] == b[3]]

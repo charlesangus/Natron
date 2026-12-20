@@ -128,6 +128,17 @@ public:
     static U64 getLatestRenderSequence();
 
     /**
+     * @brief Records that this render now holds the nodes it reads, past any wait for their
+     * queued edits to apply, so an edit queued from here on is one it does not read. MT-safe.
+     **/
+    void markStarted();
+
+    /**
+     * @brief The largest sequence of a render that called markStarted(), 0 if none did.
+     **/
+    static U64 getLatestStartedRenderSequence();
+
+    /**
      * @brief Marks this render as replaced by a newer request for the same output, such as a
      * viewer request for another frame. Unlike setAborted() it does not stop the render: the
      * viewer may still let it finish for feedback while scrubbing. Cannot be reversed.

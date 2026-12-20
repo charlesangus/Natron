@@ -302,6 +302,10 @@ portConvertsOn(const std::string& target,
         return true;
     }
 
+    if (std::find(conversions.types.begin(), conversions.types.end(), std::make_pair(output.type, input.type)) != conversions.types.end()) {
+        return true;
+    }
+
     return std::find(conversions.classes.begin(), conversions.classes.end(), std::make_pair(output.typeClass, input.typeClass)) != conversions.classes.end();
 }
 

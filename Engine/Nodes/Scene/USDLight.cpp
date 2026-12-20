@@ -97,7 +97,7 @@ USDLight::initializeKnobs()
 
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Light"), tr("The path of the light prim the node authors."));
 
-    KnobChoicePtr lightType = createKnob<KnobChoice>(tr("Type"));
+    KnobChoicePtr lightType = createKnob<KnobChoice>(tr("Light Type"));
     lightType->setName(kUSDLightParamType);
     lightType->setHintToolTip(tr("The UsdLux light the node authors."));
     {

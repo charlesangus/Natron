@@ -211,6 +211,11 @@ make()
 
     add("sceneToggles", declared("enableMotionBlur", "Blurs what moves while the camera's shutter is open; the camera's shutter close must be later than its open. It takes more time and memory. Leave it on for finals and turn it off for faster previews.", VtValue(true)));
     add("sceneToggles", declared("disableLighting", "Sets every light to zero, so only glowing surfaces show. Use it to check emission or to rule out lights while tracking down a problem; leave it off otherwise.", VtValue(false)));
+    {
+        RenderSettingsKnobs::CuratedSetting s = declared("natron:matchLightLevels", "Lights normalized lights at the levels their USD intensity, exposure and normalization describe. Turn it off to pass light values to the renderer unchanged, at the levels it gives on its own: normalized distant lights about 3.14 times brighter and normalized area lights far brighter still.", VtValue(true));
+        s.name = "lightUnitParity";
+        add("sceneToggles", s);
+    }
     add("sceneToggles", declared("cullBackfaces", "When on, meshes not authored double-sided are seen from the front only, for every ray, so closed glass loses its exit surface. Leave it off unless you need single-sided cards to disappear from behind.", VtValue(false)));
     add("sceneToggles", declared("decodeNormals", "Treats normal map textures as raw data and remaps them from 0 to 1 into -1 to 1. Turn it on if normal maps look wrong because the material does not do this itself; otherwise leave it off.", VtValue(false)));
 

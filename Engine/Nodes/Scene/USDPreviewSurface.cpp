@@ -25,7 +25,11 @@
 
 #include "USDPreviewSurface.h"
 
+#include <cstring>
+#include <filesystem>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -39,6 +43,16 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#ifdef emit
+#define NATRON_USDPREVIEWSURFACE_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/imaging/hio/image.h>
+#ifdef NATRON_USDPREVIEWSURFACE_RESTORE_EMIT
+#undef NATRON_USDPREVIEWSURFACE_RESTORE_EMIT
+#define emit
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -46,6 +60,7 @@ namespace {
 const char* const kSurfaceName = "PreviewSurface";
 const char* const kReaderName = "TexCoordReader";
 const char* const kCyclesSurfaceName = "CyclesSurface";
+const char* const kMtlxSurfaceName = "MtlxSurface";
 // The layer of an image input a live texture reads.
 const char* const kLiveTextureLayer = "rgba";
 
@@ -180,6 +195,45 @@ struct PrimvarMultiply {
     std::function<PXR_NS::GfVec3f(double)> colorAt;
 };
 
+// value as the type of target holds it. MaterialX declares the preview surface's tokens as strings,
+// except opacityMode, an integer enum whose 1 is presence.
+PXR_NS::VtValue
+convertValue(const PXR_NS::VtValue& value,
+             const PXR_NS::UsdAttribute& target)
+{
+    if (!value.IsHolding<PXR_NS::TfToken>()) {
+        return value;
+    }
+    const PXR_NS::TfToken& token = value.UncheckedGet<PXR_NS::TfToken>();
+    if (target.GetTypeName() == PXR_NS::SdfValueTypeNames->String) {
+        return PXR_NS::VtValue(token.GetString());
+    }
+    if (target.GetTypeName() == PXR_NS::SdfValueTypeNames->Int) {
+        return PXR_NS::VtValue(token == PXR_NS::TfToken("presence") ? 1 : 0);
+    }
+
+    return value;
+}
+
+// Copies the value and time samples of from onto target.
+bool
+copyValue(const PXR_NS::UsdAttribute& from,
+          const PXR_NS::UsdAttribute& target)
+{
+    std::vector<double> times;
+    PXR_NS::VtValue value;
+
+    if (from.GetTimeSamples(&times)) {
+        for (double time : times) {
+            if (from.Get(&value, time) && !target.Set(convertValue(value, target), time)) {
+                return false;
+            }
+        }
+    }
+
+    return !from.Get(&value) || target.Set(convertValue(value, target));
+}
+
 // Copies input, its value, time samples and connection, onto a same-named input of target.
 bool
 copyInput(const PXR_NS::UsdShadeInput& input,
@@ -196,25 +250,16 @@ copyInput(const PXR_NS::UsdShadeInput& input,
     if (input.GetConnectedSource(&source, &sourceName, &sourceType)) {
         return copy.ConnectToSource(source, sourceName, sourceType);
     }
-    std::vector<double> times;
-    PXR_NS::VtValue value;
-    if (input.GetAttr().GetTimeSamples(&times)) {
-        for (double time : times) {
-            if (input.GetAttr().Get(&value, time) && !copy.GetAttr().Set(value, time)) {
-                return false;
-            }
-        }
-    }
 
-    return !input.GetAttr().Get(&value) || copy.GetAttr().Set(value);
+    return copyValue(input.GetAttr(), copy.GetAttr());
 }
 
 // The surface the Cycles delegate reads in place of the universal one: a copy of surface whose
 // colour inputs of multiplies go through a Cycles mix node in multiply mode of the primvar's
 // colour and what the input had. hdCycles reads the "cycles" render context network before the
 // universal one and builds a "cycles_"-prefixed id as the Cycles node it names, so Cycles
-// multiplies there; UsdPreviewSurface has no multiply shader, and Storm reads the universal
-// network, which stays as it is.
+// multiplies there; UsdPreviewSurface has no multiply shader, so the universal network stays as
+// it is.
 bool
 authorCyclesSurface(const PXR_NS::UsdStageRefPtr& stage,
                     const PXR_NS::UsdShadeMaterial& material,
@@ -268,6 +313,311 @@ authorCyclesSurface(const PXR_NS::UsdStageRefPtr& stage,
 
     return true;
 }
+
+// A port of a universal shader and the port of its MaterialX node it maps to.
+struct MtlxPort {
+    const char* universalName;
+    const char* mtlxName;
+    PXR_NS::SdfValueTypeName type;
+};
+
+// The MaterialX node definition a universal shader maps to, port for port.
+struct MtlxNodeMapping {
+    const char* mtlxId;
+    std::vector<MtlxPort> inputs;
+    std::vector<MtlxPort> outputs;
+};
+
+bool
+getMtlxNodeMapping(const PXR_NS::TfToken& universalId,
+                   MtlxNodeMapping* mapping)
+{
+    const PXR_NS::Sdf_ValueTypeNamesType& types = *PXR_NS::SdfValueTypeNames;
+
+    if (universalId == PXR_NS::TfToken("UsdUVTexture")) {
+        *mapping = MtlxNodeMapping {
+            "ND_UsdUVTexture_23",
+            {
+                { "file", "file", types.Asset },
+                { "st", "st", types.Float2 },
+                { "wrapS", "wrapS", types.String },
+                { "wrapT", "wrapT", types.String },
+                { "fallback", "fallback", types.Color4f },
+                { "scale", "scale", types.Color4f },
+                { "bias", "bias", types.Color4f },
+            },
+            {
+                { "rgb", "rgb", types.Color3f },
+                { "r", "r", types.Float },
+                { "g", "g", types.Float },
+                { "b", "b", types.Float },
+                { "a", "a", types.Float },
+            },
+        };
+
+        return true;
+    }
+    if (universalId == PXR_NS::TfToken("UsdTransform2d")) {
+        *mapping = MtlxNodeMapping {
+            "ND_UsdTransform2d",
+            {
+                { "in", "in", types.Float2 },
+                { "rotation", "rotation", types.Float },
+                { "scale", "scale", types.Float2 },
+                { "translation", "translation", types.Float2 },
+            },
+            { { "result", "out", types.Float2 } },
+        };
+
+        return true;
+    }
+    // Storm's MaterialX path registers the primvars a network reads from its geompropvalue nodes,
+    // so the texture coordinates are read by one, not by ND_UsdPrimvarReader_vector2.
+    if (universalId == PXR_NS::TfToken("UsdPrimvarReader_float2")) {
+        *mapping = MtlxNodeMapping {
+            "ND_geompropvalue_vector2",
+            {
+                { "varname", "geomprop", types.String },
+                { "fallback", "default", types.Float2 },
+            },
+            { { "result", "out", types.Float2 } },
+        };
+
+        return true;
+    }
+
+    return false;
+}
+
+// The MaterialX colour space of the file a universal texture reads, empty for none. "auto" is
+// settled here as Hio settles it for the universal network; a live texture is linear.
+std::string
+getMtlxColorSpace(const PXR_NS::UsdShadeShader& texture)
+{
+    PXR_NS::TfToken colorSpace;
+    PXR_NS::SdfAssetPath file;
+    const PXR_NS::UsdShadeInput colorSpaceInput = texture.GetInput(PXR_NS::TfToken("sourceColorSpace"));
+    const PXR_NS::UsdShadeInput fileInput = texture.GetInput(PXR_NS::TfToken("file"));
+
+    if (!colorSpaceInput || !colorSpaceInput.Get(&colorSpace) || (colorSpace == PXR_NS::TfToken("raw"))) {
+        return std::string();
+    }
+    if (colorSpace == PXR_NS::TfToken("sRGB")) {
+        return "srgb_texture";
+    }
+    if (!fileInput || !fileInput.GetAttr().Get(&file, PXR_NS::UsdTimeCode::EarliestTime())) {
+        return std::string();
+    }
+    const std::string assetPath = file.GetAssetPath();
+    if (assetPath.empty() || (assetPath.compare(0, std::strlen(kLiveTextureScheme ":"), kLiveTextureScheme ":") == 0)) {
+        return std::string();
+    }
+
+    // Every cook authors the network again, and opening the file each time is synchronous I/O on
+    // the evaluating thread; the modification time keeps a file overwritten since from being stale.
+    struct Probed {
+        std::filesystem::file_time_type modified;
+        bool srgb = false;
+    };
+    static std::mutex probedMutex;
+    static std::map<std::string, Probed> probed;
+    std::error_code ec;
+    std::filesystem::file_time_type modified = std::filesystem::last_write_time(assetPath, ec);
+    if (ec) {
+        modified = std::filesystem::file_time_type::min();
+    }
+    {
+        std::lock_guard<std::mutex> lock(probedMutex);
+        const auto found = probed.find(assetPath);
+        if ((found != probed.end()) && (found->second.modified == modified)) {
+            return found->second.srgb ? std::string("srgb_texture") : std::string();
+        }
+    }
+    const PXR_NS::HioImageSharedPtr image = PXR_NS::HioImage::OpenForReading(assetPath, 0, 0, PXR_NS::HioImage::SourceColorSpace::Auto, true);
+    const bool srgb = image && image->IsColorSpaceSRGB();
+    {
+        std::lock_guard<std::mutex> lock(probedMutex);
+        probed[assetPath] = Probed { modified, srgb };
+    }
+
+    return srgb ? std::string("srgb_texture") : std::string();
+}
+
+// Builds the MaterialX copy of a universal network, one MaterialX node per universal shader.
+class MtlxNetworkBuilder {
+public:
+    MtlxNetworkBuilder(const PXR_NS::UsdStageRefPtr& stage,
+                       const PXR_NS::SdfPath& materialPath)
+        : _stage(stage)
+        , _materialPath(materialPath)
+    {
+    }
+
+    // Gives target what input has: its value and time samples, or a connection to the MaterialX
+    // copy of the shader output it is connected to.
+    bool copyInput(const PXR_NS::UsdShadeInput& input,
+                   PXR_NS::UsdShadeInput& target)
+    {
+        PXR_NS::UsdShadeConnectableAPI source;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+
+        if (!input.GetConnectedSource(&source, &sourceName, &sourceType)) {
+            return copyValue(input.GetAttr(), target.GetAttr());
+        }
+        PXR_NS::UsdShadeOutput output;
+
+        return (sourceType == PXR_NS::UsdShadeAttributeType::Output) && getOutput(PXR_NS::UsdShadeShader(source.GetPrim()), sourceName, &output)
+            && target.ConnectToSource(output);
+    }
+
+    // The output of the MaterialX copy of shader standing in for its output outputName.
+    bool getOutput(const PXR_NS::UsdShadeShader& shader,
+                   const PXR_NS::TfToken& outputName,
+                   PXR_NS::UsdShadeOutput* output)
+    {
+        PXR_NS::TfToken universalId;
+        MtlxNodeMapping mapping;
+
+        if (!shader || !shader.GetShaderId(&universalId) || !getMtlxNodeMapping(universalId, &mapping)) {
+            return false;
+        }
+        PXR_NS::UsdShadeShader copy;
+        if (!getCopy(shader, mapping, &copy)) {
+            return false;
+        }
+        for (const MtlxPort& port : mapping.outputs) {
+            if (outputName.GetString() == port.universalName) {
+                *output = copy.CreateOutput(PXR_NS::TfToken(port.mtlxName), port.type);
+
+                return bool(*output);
+            }
+        }
+
+        return false;
+    }
+
+private:
+    bool getCopy(const PXR_NS::UsdShadeShader& shader,
+                 const MtlxNodeMapping& mapping,
+                 PXR_NS::UsdShadeShader* copy)
+    {
+        const std::map<PXR_NS::SdfPath, PXR_NS::UsdShadeShader>::const_iterator found = _copies.find(shader.GetPath());
+
+        if (found != _copies.end()) {
+            *copy = found->second;
+
+            return true;
+        }
+        *copy = PXR_NS::UsdShadeShader::Define(_stage, _materialPath.AppendChild(PXR_NS::TfToken(shader.GetPath().GetName() + "Mtlx")));
+        if (!*copy || !copy->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(mapping.mtlxId)))) {
+            return false;
+        }
+        _copies[shader.GetPath()] = *copy;
+        for (const MtlxPort& port : mapping.inputs) {
+            const PXR_NS::UsdShadeInput input = shader.GetInput(PXR_NS::TfToken(port.universalName));
+            if (!input) {
+                continue;
+            }
+            PXR_NS::UsdShadeInput target = copy->CreateInput(PXR_NS::TfToken(port.mtlxName), port.type);
+            if (!target || !copyInput(input, target)) {
+                return false;
+            }
+        }
+        if (mapping.mtlxId == std::string("ND_UsdUVTexture_23")) {
+            const std::string colorSpace = getMtlxColorSpace(shader);
+            const PXR_NS::UsdShadeInput file = copy->GetInput(PXR_NS::TfToken("file"));
+            if (!colorSpace.empty()) {
+                if (!file) {
+                    return false;
+                }
+                file.GetAttr().SetColorSpace(PXR_NS::TfToken(colorSpace));
+            }
+        }
+
+        return true;
+    }
+
+    PXR_NS::UsdStageRefPtr _stage;
+    PXR_NS::SdfPath _materialPath;
+    std::map<PXR_NS::SdfPath, PXR_NS::UsdShadeShader> _copies;
+};
+
+// The surface Storm reads in place of the universal one: Storm's render contexts are glslfx and
+// mtlx, so a MaterialX copy of surface on the material's mtlx output is what it renders, and
+// MaterialX has the multiply UsdPreviewSurface lacks. Each colour input of multiplies is a
+// multiply of the primvar's colour and what the input had.
+bool
+authorMtlxSurface(const PXR_NS::UsdStageRefPtr& stage,
+                  const PXR_NS::UsdShadeMaterial& material,
+                  const PXR_NS::UsdShadeShader& surface,
+                  const PXR_NS::SdfPath& materialPath,
+                  const SceneLayerEdit& edit,
+                  const std::vector<PrimvarMultiply>& multiplies)
+{
+    PXR_NS::UsdShadeShader mtlx = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(kMtlxSurfaceName)));
+    const PXR_NS::UsdShadeOutput output = mtlx ? mtlx.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeOutput();
+
+    if (!output || !mtlx.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("ND_UsdPreviewSurface_surfaceshader")))
+        || !material.CreateSurfaceOutput(PXR_NS::TfToken("mtlx")).ConnectToSource(output)) {
+        return false;
+    }
+    MtlxNetworkBuilder builder(stage, materialPath);
+    for (const PXR_NS::UsdShadeInput& input : surface.GetInputs(false)) {
+        const PXR_NS::TfToken name = input.GetBaseName();
+        const bool isNormal = (name == PXR_NS::TfToken("normal"));
+        const PXR_NS::SdfValueTypeName type = isNormal ? PXR_NS::SdfValueTypeNames->Vector3f
+            : (name == PXR_NS::TfToken("opacityMode")) ? PXR_NS::SdfValueTypeNames->Int
+                                                       : input.GetTypeName();
+        PXR_NS::UsdShadeInput copy = mtlx.CreateInput(name, type);
+        if (!copy) {
+            return false;
+        }
+        if (!isNormal || !input.HasConnectedSource()) {
+            if (!builder.copyInput(input, copy)) {
+                return false;
+            }
+            continue;
+        }
+        // The texture's rgb is a color3, the surface's normal a vector3.
+        PXR_NS::UsdShadeShader convert = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(name.GetString() + "MtlxConvert")));
+        PXR_NS::UsdShadeInput convertInput = convert ? convert.CreateInput(PXR_NS::TfToken("in"), PXR_NS::SdfValueTypeNames->Color3f) : PXR_NS::UsdShadeInput();
+        const PXR_NS::UsdShadeOutput convertOutput = convert ? convert.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Vector3f) : PXR_NS::UsdShadeOutput();
+        if (!convertInput || !convertOutput || !convert.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("ND_convert_color3_vector3")))
+            || !builder.copyInput(input, convertInput) || !copy.ConnectToSource(convertOutput)) {
+            return false;
+        }
+    }
+    for (const PrimvarMultiply& m : multiplies) {
+        PXR_NS::UsdShadeShader reader = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(m.inputName + "MtlxPrimvar")));
+        PXR_NS::UsdShadeShader multiply = PXR_NS::UsdShadeShader::Define(stage, materialPath.AppendChild(PXR_NS::TfToken(m.inputName + "MtlxMultiply")));
+        if (!reader || !multiply) {
+            return false;
+        }
+        const PXR_NS::UsdShadeInput geomprop = reader.CreateInput(PXR_NS::TfToken("geomprop"), PXR_NS::SdfValueTypeNames->String);
+        const PXR_NS::UsdShadeOutput readerOutput = reader.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Color3f);
+        const PXR_NS::UsdShadeInput in1 = multiply.CreateInput(PXR_NS::TfToken("in1"), PXR_NS::SdfValueTypeNames->Color3f);
+        PXR_NS::UsdShadeInput in2 = multiply.CreateInput(PXR_NS::TfToken("in2"), PXR_NS::SdfValueTypeNames->Color3f);
+        const PXR_NS::UsdShadeOutput multiplyOutput = multiply.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Color3f);
+        PXR_NS::UsdShadeInput mtlxInput = mtlx.GetInput(PXR_NS::TfToken(m.inputName));
+        PXR_NS::UsdShadeConnectableAPI source;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        if (!reader.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("ND_geompropvalue_color3"))) || !geomprop || !geomprop.Set(m.primvar) || !readerOutput
+            || !multiply.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("ND_multiply_color3"))) || !in1 || !in1.ConnectToSource(readerOutput)
+            || !in2 || !multiplyOutput || !mtlxInput) {
+            return false;
+        }
+        const bool wired = mtlxInput.GetConnectedSource(&source, &sourceName, &sourceType)
+            ? in2.ConnectToSource(source, sourceName, sourceType)
+            : SceneNodeAuthoring::authorValue(in2.GetAttr(), edit, m.animated, m.colorAt);
+        if (!wired || !mtlxInput.ConnectToSource(multiplyOutput)) {
+            return false;
+        }
+    }
+
+    return true;
+} // authorMtlxSurface
 } // anonymous namespace
 
 USDPreviewSurface::USDPreviewSurface(NodePtr node)
@@ -396,8 +746,8 @@ USDPreviewSurface::initializeKnobs()
         toggle->setName(toggleName);
         toggle->setHintToolTip(tr("When on, the %1 is multiplied by the colour of the primvar named by the knob below, so a prim's "
                                   "per-point colour (Cd is exported as displayColor) tints the knob colour or the texture "
-                                  "instead of being ignored. Rendered by the Cycles delegate; Storm shows the unmultiplied "
-                                  "%1.")
+                                  "instead of being ignored. Rendered by Storm and the Cycles delegate; other renderers show "
+                                  "the unmultiplied %1.")
                                    .arg(colorLabel.toLower()));
         toggle->setDefaultValue(false);
         toggle->setAnimationEnabled(false);
@@ -594,7 +944,8 @@ USDPreviewSurface::authorLayer(const SceneLayerEdit& edit,
         if (t.live) {
             live = SceneNodeAuthoring::recordLiveTexture(edit, *t.live);
             authorFile = [&edit, &live](const PXR_NS::UsdAttribute& file) {
-                return authorValue(file, edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); });
+                return authorValue(file, edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); })
+                    && SceneNodeAuthoring::markLiveTexture(file.GetPrim(), live);
             };
         } else if (!t.file.empty()) {
             const std::string path = t.file;
@@ -640,7 +991,8 @@ USDPreviewSurface::authorLayer(const SceneLayerEdit& edit,
             multiplies.push_back(PrimvarMultiply { primvarInputs[i], primvarKnobs[i].second->getValue(), isAnimated(color), colorAt(color) });
         }
     }
-    if (!multiplies.empty() && !authorCyclesSurface(stage, material, surface, path, edit, multiplies)) {
+    if (!multiplies.empty()
+        && (!authorCyclesSurface(stage, material, surface, path, edit, multiplies) || !authorMtlxSurface(stage, material, surface, path, edit, multiplies))) {
         *errorMessage = tr("USD could not author the primvar multiply of the material at %1.").arg(pathString).toStdString();
 
         return false;

@@ -74,6 +74,8 @@ void copyRay(uint ray, float tMin, float tMax)
     retrace[kRayTMin * count + ray] = tMin;
     retrace[kRayTMax * count + ray] = tMax;
     retrace[kRayTime * count + ray] = rays[kRayTime * count + ray];
+    retrace[kRayFromInstance * count + ray] = rays[kRayFromInstance * count + ray];
+    retrace[kRayFromPrimitive * count + ray] = rays[kRayFromPrimitive * count + ray];
 }
 
 void writeMiss(uint ray)

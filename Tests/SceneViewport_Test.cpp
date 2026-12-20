@@ -68,7 +68,11 @@
 #include <QSurfaceFormat>
 
 #include "Engine/AppManager.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
@@ -81,8 +85,10 @@
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
+#include "Gui/GeoDisplay.h"
 #include "Gui/GuiGLRequirements.h"
 #include "Tests/Scene/CyclesTestUtils.h"
+#include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/rect2i.h>
@@ -2870,4 +2876,219 @@ TEST_F(SceneViewportStorm, TheSelectionPassDepthIsTheBeautysForATiltedPrim)
         EXPECT_LE(largestDepthDifference(engine, &covered), kDepthParity);
         EXPECT_GT(covered, 5000) << "the plane covers about 8000 pixels";
     });
+}
+
+namespace {
+
+// An editor that forwards to a GeoDisplay and logs, in order, the scene index's phases and where
+// its own sync steps begin and end. It takes over the index's timing callback, so the renderer's
+// draw-timing spans miss the index phases while it is the editor.
+class LoggingGeoDisplay
+    : public SceneStageEditor {
+public:
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* error) override
+    {
+        return _display.stagedPayload(payload, error);
+    }
+
+    void prepareEdits() override
+    {
+        note("prepareEdits begin");
+        _preparing = true;
+        _display.prepareEdits();
+        _preparing = false;
+        note("prepareEdits end");
+    }
+
+    bool editStage(SceneStage& stage,
+                   bool* renderChanged) override
+    {
+        note("editStage begin");
+        const bool edited = _display.editStage(stage, renderChanged);
+        note("editStage end");
+
+        return edited;
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return _display.hasPendingEdits();
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return _display.showsGuidePurpose();
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) override
+    {
+        if (_index) {
+            _index->setTimingCallback({});
+        }
+        _index = sceneIndex;
+        if (_index) {
+            _index->setTimingCallback([this](const char* phase, double /*ms*/) {
+                note(phase);
+                if (_preparing && (std::strcmp(phase, "geoSnapshot") == 0)) {
+                    holdAtGate();
+                }
+            });
+        }
+        _display.setGeometrySceneIndex(sceneIndex);
+    }
+
+    std::shared_ptr<const SceneOverlayLines> overlayLines() const override
+    {
+        return _display.overlayLines();
+    }
+
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const override
+    {
+        return _display.servedVolumes();
+    }
+
+    std::vector<std::string> take()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::vector<std::string> taken;
+        taken.swap(_log);
+
+        return taken;
+    }
+
+    GeoSceneIndex* index() const
+    {
+        return _index;
+    }
+
+    // The next preparation stops once the index has built its snapshot, inside prepare(), until
+    // openGate(); bounded, so that a preparation holding the stage lock fails the test, not hangs it.
+    void armGate()
+    {
+        std::lock_guard<std::mutex> lock(_gateMutex);
+        _gateArmed = true;
+        _gateReached = false;
+        _gateOpen = false;
+    }
+
+    bool waitForGate(std::chrono::seconds limit)
+    {
+        std::unique_lock<std::mutex> lock(_gateMutex);
+
+        return _gateChanged.wait_for(lock, limit, [this] { return _gateReached; });
+    }
+
+    void openGate()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_gateMutex);
+            _gateOpen = true;
+        }
+        _gateChanged.notify_all();
+    }
+
+private:
+    void note(const std::string& entry)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _log.push_back(entry);
+    }
+
+    void holdAtGate()
+    {
+        std::unique_lock<std::mutex> lock(_gateMutex);
+        if (!_gateArmed) {
+            return;
+        }
+        _gateArmed = false;
+        _gateReached = true;
+        _gateChanged.notify_all();
+        _gateChanged.wait_for(lock, std::chrono::seconds(30), [this] { return _gateOpen; });
+    }
+
+    GeoDisplay _display;
+    GeoSceneIndex* _index = nullptr;
+    std::atomic<bool> _preparing { false };
+    std::mutex _mutex;
+    std::vector<std::string> _log;
+    std::mutex _gateMutex;
+    std::condition_variable _gateChanged;
+    bool _gateArmed = false;
+    bool _gateReached = false;
+    bool _gateOpen = false;
+};
+
+} // namespace
+
+// A sync of moved geometry works out the new snapshot and its diff before it takes the stage lock:
+// the edit made under the lock only commits, and the main thread paints while the index prepares,
+// both when it would skip a busy viewer and when it would wait for the lock.
+TEST_F(SceneViewportStorm, AGeometrySyncPreparesOutsideTheStageLock)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(GeoLayers::registerPlugin(&error)) << error;
+    const std::shared_ptr<LoggingGeoDisplay> editor = std::make_shared<LoggingGeoDisplay>();
+    _renderer.setStageEditor(editor);
+    ASSERT_TRUE(editor->index() != nullptr) << "Storm serves geometry from its scene index";
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("scene-viewport-sync-test");
+    layer->serve(GeoSceneIndexFixtures::makeQuadGrid(448, 0.));
+    ASSERT_TRUE(syncScene(ScenePayload().withGeometry(layer), &error)) << error;
+    (void)render();
+    const GeoDetailConstPtr moved = GeoSceneIndexFixtures::makeQuadGrid(448, 1.);
+    layer->serve(moved);
+    (void)editor->take();
+
+    editor->armGate();
+    bool syncedOk = false;
+    std::string syncError;
+    _watchdog.setPhase("threaded geometry sync");
+    std::thread syncing([&]() {
+        syncedOk = _renderer.syncScene(ScenePayload().withGeometry(layer), &syncError);
+    });
+    const bool reached = editor->waitForGate(std::chrono::seconds(60));
+    SceneViewportRenderer::RenderStatusEnum paint = SceneViewportRenderer::eRenderStatusBusy;
+    double waitedBeforeMs = 0., waitedAfterMs = 0.;
+    if (reached) {
+        paint = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize);
+        waitedBeforeMs = _renderer.getMainThreadWaitMs();
+        // Takes the stage lock as the main thread does, recording any wait for it.
+        (void)_renderer.render(_fbo->handle(), kSize, kSize);
+        waitedAfterMs = _renderer.getMainThreadWaitMs();
+    }
+    editor->openGate();
+    syncing.join();
+    EXPECT_TRUE(syncedOk) << syncError;
+    EXPECT_TRUE(reached) << "the sync never reached the index's snapshot build while preparing";
+    EXPECT_NE(paint, SceneViewportRenderer::eRenderStatusBusy) << "a paint while the index prepared found the viewer busy";
+    EXPECT_EQ(waitedAfterMs, waitedBeforeMs) << "the main thread waited for the stage lock while the index prepared";
+
+    const std::vector<std::string> log = editor->take();
+    const auto at = [&log](const std::string& entry) {
+        return std::find(log.begin(), log.end(), entry) - log.begin();
+    };
+    const std::ptrdiff_t prepareBegin = at("prepareEdits begin"), prepareEnd = at("prepareEdits end");
+    const std::ptrdiff_t editBegin = at("editStage begin"), editEnd = at("editStage end");
+    ASSERT_LT(editEnd, std::ptrdiff_t(log.size()));
+    ASSERT_LT(prepareEnd, editBegin);
+    for (const char* phase : { "geoSnapshot", "geoCompare" }) {
+        EXPECT_GT(at(phase), prepareBegin) << phase;
+        EXPECT_LT(at(phase), prepareEnd) << phase << " was not worked out before the stage lock";
+    }
+    for (const char* phase : { "geoSend", "geoCommit" }) {
+        EXPECT_GT(at(phase), editBegin) << phase;
+        EXPECT_LT(at(phase), editEnd) << phase;
+    }
+    for (std::ptrdiff_t i = editBegin + 1; i < editEnd; ++i) {
+        const std::string& entry = log[std::size_t(i)];
+        EXPECT_TRUE((entry == "geoSend") || (entry == "geoCommit")) << entry << " ran under the stage lock";
+    }
+    EXPECT_EQ(editor->index()->staleCommitCount(), 0u);
+    const std::shared_ptr<const GeoUsdConvert> served = editor->index()->convert();
+    EXPECT_TRUE(served && (served->detail() == moved));
+
+    _renderer.setStageEditor(nullptr);
 }

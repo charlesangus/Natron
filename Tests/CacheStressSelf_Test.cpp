@@ -79,7 +79,7 @@ buildPlantedHole(const AppInstancePtr& app,
         return false;
     }
     addKnob(g, memo, "value", 0, { 1., 2., 3. }, false);
-    addKnob(g, grade, kGradeParamWhite, 0, { 1., 0.5, 2. });
+    addKnob(g, grade, kGradeParamGain, 0, { 1., 0.5, 2. });
     g->probe = grade;
     g->window = RectI(0, 0, kStaleMemoTestSize, kStaleMemoTestSize);
 
@@ -110,7 +110,7 @@ buildChain(const AppInstancePtr& app,
     }
     addSlot(g, grade, 0, { constant, other }, false);
     addKnob(g, constant, kConstantParamColor, 0, { 0.25, 0.6, 1.5 });
-    const int white = addKnob(g, grade, kGradeParamWhite, 0, { 1., 0.5, 2. });
+    const int white = addKnob(g, grade, kGradeParamGain, 0, { 1., 0.5, 2. });
     const int multiply = addKnob(g, grade, kGradeParamMultiply, 1, { 1., 0.8, 1.25 });
     addKnob(g, blur, kBlurParamSize, 0, { 0., 1., 3. }, false);
     addKnob(g, other, kConstantParamColor, 1, { 0.1, 0.3 }, false);
@@ -202,7 +202,7 @@ TEST_F(CacheStressSelfTest, TheReferenceEqualsAFreshAppLoadOfTheSavedProject)
 
     const NodePtr grade = g.nodes[2];
     const NodePtr blur = g.nodes[3];
-    std::shared_ptr<KnobDoubleBase> white = std::dynamic_pointer_cast<KnobDoubleBase>(grade->getKnobByName(kGradeParamWhite));
+    std::shared_ptr<KnobDoubleBase> white = std::dynamic_pointer_cast<KnobDoubleBase>(grade->getKnobByName(kGradeParamGain));
     std::shared_ptr<KnobDoubleBase> multiply = std::dynamic_pointer_cast<KnobDoubleBase>(grade->getKnobByName(kGradeParamMultiply));
     KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(blur->getKnobByName(kBlurParamSize));
     ASSERT_TRUE(bool(white) && bool(multiply) && bool(size));

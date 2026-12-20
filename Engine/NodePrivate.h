@@ -219,6 +219,7 @@ public:
         , nodeSettingsPage()
         , nodeLabelKnob()
         , previewEnabledKnob()
+        , templateDisplayKnob()
         , disableNodeKnob()
         , infoPage()
         , nodeInfos()
@@ -293,6 +294,7 @@ public:
         , currentSupportOpenGLRender(ePluginOpenGLRenderSupportNone)
         , currentSupportSequentialRender(eSequentialPreferenceNotSequential)
         , currentCanTransform(false)
+        , currentCanInverseWarp(false)
         , draftModeUsed(false)
         , mustComputeInputRelatedData(true)
         , inputEditStamp(0)
@@ -336,10 +338,6 @@ public:
 
         computingPreview = v;
     }
-
-    void restoreUserKnobsRecursive(const std::list<Serialization::GroupKnobChildSerialization>& knobs,
-                                   const KnobGroupPtr& group,
-                                   const KnobPagePtr& page);
 
     void storeKnobLinksRecursive(const Serialization::GroupKnobSerialization& group,
                                  const std::map<std::string, std::string>& oldNewScriptNamesMapping);
@@ -474,6 +472,10 @@ public:
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;
 
+    mutable std::mutex pathVariableFilesMutex; //< protects the two below; no other lock is taken under it
+    mutable U64 pathVariableFilesGeneration = 0;
+    mutable std::shared_ptr<const std::vector<KnobFileWPtr>> pathVariableFiles;
+
     // The knob part of the content hash, memoized against the effect's knobs content generation.
     // Knobs that read another knob or a file are kept as live entries and hashed on every use.
     struct KnobsDigestEntry {
@@ -513,6 +515,10 @@ public:
     KnobPageWPtr nodeSettingsPage;
     KnobStringWPtr nodeLabelKnob;
     KnobBoolWPtr previewEnabledKnob;
+    KnobBoolWPtr templateDisplayKnob;
+    // Set while the group writes the knob itself, so the knob-changed handler neither clears the group again nor
+    // renders the viewers the writer renders once.
+    std::atomic<bool> templateDisplayApplying { false };
     KnobBoolWPtr disableNodeKnob;
     KnobChoiceWPtr openglRenderingEnabledKnob;
     KnobIntWPtr lifeTimeKnob;
@@ -648,6 +654,7 @@ public:
     PluginOpenGLRenderSupport currentSupportOpenGLRender;
     SequentialPreferenceEnum currentSupportSequentialRender;
     bool currentCanTransform;
+    bool currentCanInverseWarp;
     bool draftModeUsed, mustComputeInputRelatedData;
     // Main thread only. An edit of this node (its inputs, or the metadata it derives from them)
     // leaves every node below it dirty: a node is dirty while an edit stamp upstream of it is
@@ -662,6 +669,8 @@ public:
 
     mutable QMutex isBeingDestroyedMutex;
     bool isBeingDestroyed;
+    // The app whose fetches are held off since destroyNode began, until the node has left the graph.
+    const AppInstance* teardownApp = nullptr;
     NodeRenderWatcherPtr renderWatcher;
     // Held by the blocking quit/abort while they use the effect, which may run on any watcher thread
     // listing this node, and while the effect is detached: the effect cannot be freed under them.

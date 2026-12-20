@@ -329,6 +329,21 @@ Curve::Curve(const Curve & other)
 {
 }
 
+std::shared_ptr<const Curve>
+Curve::makeLockedCopy() const
+{
+    QMutexLocker l(&_imp->_lock);
+    std::shared_ptr<Curve> copy = std::make_shared<Curve>(*this);
+    // Resolved while locked: with an owner the stored range is ignored in favour of the knob's.
+    const YRange range = getCurveYRange();
+    copy->_imp->owner = NULL;
+    copy->_imp->dimensionInOwner = -1;
+    copy->_imp->yMin = range.min;
+    copy->_imp->yMax = range.max;
+
+    return copy;
+}
+
 // Does not clear through clearKeyFrames(): that would notify an owner that may be mid-destruction.
 Curve::~Curve()
 {
@@ -476,6 +491,24 @@ Curve::cloneAndCheckIfChanged(const Curve& other)
     return hasChanged;
 }
 
+// Two keyframes before pos and two after it (last is one past the end), the radius a change
+// reaches through neighbours' derivatives.
+static void
+nearSpanBounds(const KeyFrameSet& keys,
+               KeyFrameSet::const_iterator pos,
+               KeyFrameSet::const_iterator* first,
+               KeyFrameSet::const_iterator* last)
+{
+    *first = pos;
+    for (int i = 0; i < 2 && *first != keys.begin(); ++i) {
+        --*first;
+    }
+    *last = pos;
+    for (int i = 0; i < 3 && *last != keys.end(); ++i) {
+        ++*last;
+    }
+}
+
 void
 Curve::copyKeyFrameFrom(const Curve& other,
                         double time)
@@ -496,14 +529,11 @@ Curve::copyKeyFrameFrom(const Curve& other,
         QMutexLocker l(&other._imp->_lock);
         const KeyFrameSet& keys = other._imp->keyFrames;
         const KeyFrame probe(time, 0.);
-        KeyFrameSet::const_iterator first = keys.lower_bound(probe);
-        if (first != keys.begin()) {
-            --first;
-        }
-        KeyFrameSet::const_iterator last = keys.upper_bound(probe);
-        if (last != keys.end()) {
-            ++last;
-        }
+        // The span appendAutomaticKeyTimesNear() refreshes around the keyframe at time, or around
+        // the place a removed one left.
+        const KeyFrameSet::const_iterator pos = keys.lower_bound(probe);
+        KeyFrameSet::const_iterator first, last;
+        nearSpanBounds(keys, pos, &first, &last);
         span.assign(first, last);
     }
 
@@ -649,69 +679,14 @@ Curve::removeKeyFrame(KeyFrameSet::const_iterator it)
 {
     KnobContentWrite write;
     // PRIVATE - should not lock
-    KeyFrame prevKey;
-    bool mustRefreshPrev = false;
-    KeyFrame nextKey;
-    bool mustRefreshNext = false;
-
-    KeyFrameSet::iterator next = it;
-    if ( next != _imp->keyFrames.end() ) {
-        ++next;
-    }
-
-    // If the curve is periodic, it has a keyframe before if it is no
-    if ( it != _imp->keyFrames.begin() || (_imp->isPeriodic && _imp->keyFrames.size() > 2)) {
-        bool prevKeySet = false;
-        if (it != _imp->keyFrames.begin()) {
-            KeyFrameSet::iterator prev = it;
-            if ( prev != _imp->keyFrames.begin() ) {
-                --prev;
-            }
-            if ( prev != _imp->keyFrames.end() ) {
-                prevKey = *prev;
-                prevKeySet = true;
-            }
-        } else {
-            KeyFrameSet::reverse_iterator end = _imp->keyFrames.rbegin();
-            ++end;
-            if ( end != _imp->keyFrames.rend() ) {
-                prevKey = *end;
-                prevKeySet = true;
-            }
-        }
-        mustRefreshPrev = (prevKeySet &&
-                           prevKey.getInterpolation() != eKeyframeTypeBroken &&
-                           prevKey.getInterpolation() != eKeyframeTypeFree &&
-                           prevKey.getInterpolation() != eKeyframeTypeNone);
-    }
-
-    if ( next != _imp->keyFrames.end() || (_imp->isPeriodic && _imp->keyFrames.size() > 2)) {
-        bool nextKeySet = false;
-        if (next != _imp->keyFrames.end()) {
-            nextKey = *next;
-            nextKeySet = true;
-        } else {
-            KeyFrameSet::iterator start = _imp->keyFrames.begin();
-            ++start;
-            if ( start != _imp->keyFrames.end() ) {
-                nextKey = *start;
-                nextKeySet = true;
-            }
-        }
-        mustRefreshNext = (nextKeySet &&
-                           nextKey.getInterpolation() != eKeyframeTypeBroken &&
-                           nextKey.getInterpolation() != eKeyframeTypeFree &&
-                           nextKey.getInterpolation() != eKeyframeTypeNone);
-    }
-
+    assert(it != _imp->keyFrames.end());
+    KeyFrameSet::const_iterator next = it;
+    ++next;
     _imp->keyFrames.erase(it);
 
-    if (mustRefreshPrev) {
-        refreshDerivatives( eCurveChangedReasonDerivativesChanged, find( prevKey.getTime() ) );
-    }
-    if (mustRefreshNext) {
-        refreshDerivatives( eCurveChangedReasonDerivativesChanged, find( nextKey.getTime() ) );
-    }
+    std::vector<double> times;
+    appendAutomaticKeyTimesNear(next, true, &times);
+    refreshAutomaticDerivatives(times);
     onCurveChanged();
 }
 
@@ -757,9 +732,9 @@ Curve::removeKeyFramesBeforeTime(double time,
         newSet.insert(*it);
     }
     _imp->keyFrames = newSet;
-    if ( !_imp->keyFrames.empty() ) {
-        refreshDerivatives( Curve::eCurveChangedReasonKeyframeChanged, _imp->keyFrames.begin() );
-    }
+    std::vector<double> times;
+    appendAutomaticKeyTimesNear(_imp->keyFrames.begin(), true, &times);
+    refreshAutomaticDerivatives(times);
     onCurveChanged();
 }
 
@@ -779,11 +754,9 @@ Curve::removeKeyFramesAfterTime(double time,
         newSet.insert(*it);
     }
     _imp->keyFrames = newSet;
-    if ( !_imp->keyFrames.empty() ) {
-        KeyFrameSet::iterator last = _imp->keyFrames.end();
-        --last;
-        refreshDerivatives(Curve::eCurveChangedReasonKeyframeChanged, last);
-    }
+    std::vector<double> times;
+    appendAutomaticKeyTimesNear(_imp->keyFrames.end(), true, &times);
+    refreshAutomaticDerivatives(times);
     onCurveChanged();
 }
 
@@ -1572,8 +1545,9 @@ Curve::setKeyFrameValueAndTimeInternal(double time, double value, int index, int
         bool setValue = ( value != it->getValue() );
 
         if (setTime || setValue) {
+            const double previousTime = it->getTime();
             it = setKeyFrameValueAndTimeNoUpdate(value, time, it);
-            it = evaluateCurveChanged(eCurveChangedReasonKeyframeChanged, it);
+            it = evaluateKeyFrameMoved(previousTime, it);
         }
         if (newIndex) {
             *newIndex = std::distance(_imp->keyFrames.begin(), it);
@@ -1630,8 +1604,9 @@ Curve::moveKeyFrameValueAndTimeInternal(const double time, const double dt, cons
             newY = newY < 0.5 ? 0 : 1;
         }
 
+        const double previousTime = it->getTime();
         it = setKeyFrameValueAndTimeNoUpdate(newY, newX, it);
-        it = evaluateCurveChanged(eCurveChangedReasonKeyframeChanged, it);
+        it = evaluateKeyFrameMoved(previousTime, it);
         if (newKey) {
             *newKey = *it;
         }
@@ -1827,8 +1802,7 @@ Curve::setKeyframeInterpolation_internal(KeyFrameSet::iterator it,
 }
 
 KeyFrameSet::iterator
-Curve::refreshDerivatives(Curve::CurveChangedReasonEnum reason,
-                          KeyFrameSet::iterator key)
+Curve::refreshDerivatives(KeyFrameSet::iterator key)
 {
     KnobContentWrite write;
     // PRIVATE - should not lock
@@ -1935,10 +1909,6 @@ Curve::refreshDerivatives(Curve::CurveChangedReasonEnum reason,
     }
     key = newKeyIt.first;
 
-    if (reason != eCurveChangedReasonDerivativesChanged) {
-        key = evaluateCurveChanged(eCurveChangedReasonDerivativesChanged, key);
-    }
-
     return key;
 } // refreshDerivatives
 
@@ -1948,53 +1918,122 @@ Curve::evaluateCurveChanged(CurveChangedReasonEnum reason,
 {
     // PRIVATE - should not lock
     assert( key != _imp->keyFrames.end() );
+    const double time = key->getTime();
 
-    if ( (key->getInterpolation() != eKeyframeTypeBroken) && (key->getInterpolation() != eKeyframeTypeFree)
-         && ( reason != eCurveChangedReasonDerivativesChanged) ) {
-        key = refreshDerivatives(eCurveChangedReasonDerivativesChanged, key);
-    }
-
-    if ( key != _imp->keyFrames.begin() ) {
-        KeyFrameSet::iterator prev = key;
-        if ( prev != _imp->keyFrames.begin() ) {
-            --prev;
-        }
-        if ( (prev->getInterpolation() != eKeyframeTypeBroken) &&
-             ( prev->getInterpolation() != eKeyframeTypeFree) &&
-             ( prev->getInterpolation() != eKeyframeTypeNone) ) {
-            prev = refreshDerivatives(eCurveChangedReasonDerivativesChanged, prev);
-        }
-    } else if (_imp->isPeriodic && _imp->keyFrames.size() > 1) {
-        KeyFrameSet::iterator prev = _imp->keyFrames.end();
-        --prev;
-        if (prev != key && (prev->getInterpolation() != eKeyframeTypeBroken) &&
-            ( prev->getInterpolation() != eKeyframeTypeFree) &&
-            ( prev->getInterpolation() != eKeyframeTypeNone) ) {
-            prev = refreshDerivatives(eCurveChangedReasonDerivativesChanged, prev);
-        }
-    }
-
-    KeyFrameSet::iterator next = key;
-    if ( next != _imp->keyFrames.end() ) {
-        ++next;
-    }
-    if ( next != _imp->keyFrames.end() ) {
-        if ( (next->getInterpolation() != eKeyframeTypeBroken) &&
-             ( next->getInterpolation() != eKeyframeTypeFree) &&
-             ( next->getInterpolation() != eKeyframeTypeNone) ) {
-            next = refreshDerivatives(eCurveChangedReasonDerivativesChanged, next);
-        }
-    } else if (_imp->isPeriodic && _imp->keyFrames.size() > 1) {
-        next = _imp->keyFrames.begin();
-        if (next != key && (next->getInterpolation() != eKeyframeTypeBroken) &&
-            ( next->getInterpolation() != eKeyframeTypeFree) &&
-            ( next->getInterpolation() != eKeyframeTypeNone) ) {
-            next = refreshDerivatives(eCurveChangedReasonDerivativesChanged, next);
-        }
-    }
+    std::vector<double> times;
+    appendAutomaticKeyTimesNear(key, reason != eCurveChangedReasonDerivativesChanged, &times);
+    refreshAutomaticDerivatives(times);
     onCurveChanged();
 
-    return key;
+    return find(time);
+}
+
+KeyFrameSet::iterator
+Curve::evaluateKeyFrameMoved(double previousTime,
+                             KeyFrameSet::iterator key)
+{
+    // PRIVATE - should not lock
+    assert(key != _imp->keyFrames.end());
+    const double time = key->getTime();
+
+    std::vector<double> times;
+    appendAutomaticKeyTimesNear(key, true, &times);
+    if (previousTime != time) {
+        appendAutomaticKeyTimesNear(_imp->keyFrames.lower_bound(KeyFrame(previousTime, 0.)), true, &times);
+    }
+    refreshAutomaticDerivatives(times);
+    onCurveChanged();
+
+    return find(time);
+}
+
+void
+Curve::appendAutomaticKeyTimesNear(KeyFrameSet::const_iterator pos,
+                                   bool includePos,
+                                   std::vector<double>* times) const
+{
+    // PRIVATE - should not lock
+    const KeyFrameSet& keys = _imp->keyFrames;
+    if (keys.empty()) {
+        return;
+    }
+
+    // Two either side: an end key's slope reads its neighbour's derivative, which depends on the
+    // keyframe after that one, so a change reaches two keyframes away.
+    std::vector<KeyFrameSet::const_iterator> span;
+    if (_imp->isPeriodic && (keys.size() > 1)) {
+        if (pos == keys.end()) {
+            pos = keys.begin();
+        }
+        KeyFrameSet::const_iterator it = pos;
+        for (int i = 0; i < 2; ++i) {
+            if (it == keys.begin()) {
+                it = keys.end();
+            }
+            --it;
+        }
+        for (int i = 0; i < 5; ++i) {
+            span.push_back(it);
+            ++it;
+            if (it == keys.end()) {
+                it = keys.begin();
+            }
+        }
+    } else {
+        KeyFrameSet::const_iterator first, last;
+        nearSpanBounds(keys, pos, &first, &last);
+        for (KeyFrameSet::const_iterator it = first; it != last; ++it) {
+            span.push_back(it);
+        }
+    }
+
+    for (std::size_t i = 0; i < span.size(); ++i) {
+        const KeyFrameSet::const_iterator it = span[i];
+        if (!includePos && (it == pos)) {
+            continue;
+        }
+        const KeyframeTypeEnum interp = it->getInterpolation();
+        if ((interp == eKeyframeTypeBroken) || (interp == eKeyframeTypeFree) || (interp == eKeyframeTypeNone)) {
+            continue;
+        }
+        const double time = it->getTime();
+        if (std::find(times->begin(), times->end(), time) == times->end()) {
+            times->push_back(time);
+        }
+    }
+}
+
+void
+Curve::refreshAutomaticDerivatives(const std::vector<double>& times)
+{
+    // PRIVATE - should not lock
+    // A key computed as linear (an end key, or a linear key beside a smoother one) reads its
+    // neighbours' derivatives, and those (cubic keys aside) depend on keyframe values alone, so
+    // the second pass reads settled neighbours whatever order the keys come in.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            KeyFrameSet::iterator it = find(times[i]);
+            assert(it != _imp->keyFrames.end());
+            if (it != _imp->keyFrames.end()) {
+                refreshDerivatives(it);
+            }
+        }
+    }
+}
+
+void
+Curve::refreshAllAutomaticDerivatives()
+{
+    // PRIVATE - should not lock
+    std::vector<double> times;
+    times.reserve(_imp->keyFrames.size());
+    for (KeyFrameSet::const_iterator it = _imp->keyFrames.begin(); it != _imp->keyFrames.end(); ++it) {
+        const KeyframeTypeEnum interp = it->getInterpolation();
+        if ((interp != eKeyframeTypeBroken) && (interp != eKeyframeTypeFree) && (interp != eKeyframeTypeNone)) {
+            times.push_back(it->getTime());
+        }
+    }
+    refreshAutomaticDerivatives(times);
 }
 
 KeyFrameSet::const_iterator
@@ -2131,14 +2170,11 @@ Curve::setKeyframesInternal(const KeyFrameSet& keys, bool refreshDerivatives)
         _imp->keyFrames = keys;
     } else {
         _imp->keyFrames.clear();
-
-        // Now recompute auto tangents
         for (KeyFrameSet::iterator it = keys.begin(); it != keys.end(); ++it) {
             std::pair<KeyFrameSet::iterator, bool> ret = addKeyFrameNoUpdate(*it);
-            ret.first = evaluateCurveChanged(Curve::eCurveChangedReasonKeyframeChanged, ret.first);
+            Q_UNUSED(ret);
         }
-
-
+        refreshAllAutomaticDerivatives();
     }
     onCurveChanged();
 

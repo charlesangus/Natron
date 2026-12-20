@@ -85,6 +85,33 @@ NodeGraph::togglePreviewsForSelectedNodes()
 }
 
 void
+NodeGraph::toggleTemplateDisplayForSelection()
+{
+    if (_imp->_selection.size() != 1) {
+        return;
+    }
+    const NodeGuiPtr gui = _imp->_selection.front();
+    const NodePtr node = gui->getNode();
+    if (!node || !node->hasTemplateDisplayKnob()) {
+        return;
+    }
+    const NodeCollectionPtr group = node->getGroup();
+    if (!group) {
+        return;
+    }
+    const NodesList previous = group->getTemplateNodes();
+    NodesGuiList touched(1, gui);
+    for (const NodePtr& flagged : previous) {
+        NodeGuiPtr flaggedGui = std::dynamic_pointer_cast<NodeGui>(flagged->getNodeGui());
+        if (flaggedGui && (flaggedGui != gui)) {
+            touched.push_back(flaggedGui);
+        }
+    }
+    const NodePtr newTemplate = node->isTemplateDisplayEnabled() ? NodePtr() : node;
+    pushUndoCommand(new TemplateDisplayUndoRedoCommand(group, newTemplate, previous), touched);
+}
+
+void
 NodeGraph::showSelectedNodeSettingsPanel()
 {
     if (_imp->_selection.size() == 1) {
@@ -736,6 +763,30 @@ briefConnectFailureReason(Node::CanConnectInputReturnValue ret)
     }
 
     return QCoreApplication::translate("NodeGraph", "the connection was rejected");
+}
+
+bool
+NodeGraph::canConnectClassic(const NodeGuiPtr& dst,
+                             int inputNb,
+                             const NodeGuiPtr& source,
+                             QString* reason)
+{
+    const Node::CanConnectInputReturnValue ret = dst->getNode()->canConnectInput(source->getNode(), inputNb);
+    switch (ret) {
+    case Node::eCanConnectInput_ok:
+    case Node::eCanConnectInput_differentFPS:
+    case Node::eCanConnectInput_differentPars:
+    case Node::eCanConnectInput_inputAlreadyConnected:
+
+        return true;
+    default:
+        break;
+    }
+    if (reason) {
+        *reason = briefConnectFailureReason(ret);
+    }
+
+    return false;
 }
 
 void

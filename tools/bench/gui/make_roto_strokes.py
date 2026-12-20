@@ -147,7 +147,7 @@ try:
         send_mouse(gl, QEvent.MouseMove, QPointF(gl.width() / 2.0, gl.height() / 2.0), Qt.NoButton, Qt.NoButton)
         send_key(gl, Qt.Key_F)
         yield ("sleep", RENDER_MS)
-        rp.getParam("sizeSpinbox").setValue(BRUSH)
+        rp.getParam("strokeSize").setValue(BRUSH)
         yield ("sleep", SETTLE_MS)
 
         rng = random.Random(SEED * 1000003 + count)

@@ -596,7 +596,7 @@ def build_comp():
 # (param, kind) of every expression the expression graphs set, in creation order: an expression only
 # references nodes made before it, so evaluating in this order finds each reference already computed.
 expr_knobs = []
-EXPR_KNOB = "white"
+EXPR_KNOB = "gain"
 
 
 def expr_grade(inp, kind, expr):

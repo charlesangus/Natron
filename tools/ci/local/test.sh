@@ -318,6 +318,26 @@ case "${SUBCOMMAND}" in
             fi
             CTEST_FILTER+=(-I "${BASH_REMATCH[1]},,${BASH_REMATCH[2]}")
         fi
+        # Every test process writes its running case and any stall dump here as it happens (see
+        # Tests/TestWatchdog.h); only the files of processes that did not finish cleanly remain.
+        if [[ -z "${NATRON_TEST_STALL_LOG_DIR:-}" ]]; then
+            NATRON_TEST_STALL_LOG_DIR="${BUILD_DIR}/Testing/stall-logs"
+            rm -f "${BUILD_DIR}/Testing/stall-logs/"*.log
+        fi
+        mkdir -p "${NATRON_TEST_STALL_LOG_DIR}" "${BUILD_DIR}/Testing/Temporary"
+        export NATRON_TEST_STALL_LOG_DIR
+        # A directory set by the caller is shared by every run in its step, so only the logs
+        # written since this run began are this run's.
+        STALL_LOGS_SINCE="${BUILD_DIR}/Testing/Temporary/stall-logs-since"
+        touch "${STALL_LOGS_SINCE}"
+        list_stall_logs() {
+            local stall_logs
+            stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' -newer "${STALL_LOGS_SINCE}" -print | sort)
+            if [[ -n "${stall_logs}" ]]; then
+                echo "test.sh: watchdog logs of test processes that did not finish cleanly:"
+                echo "${stall_logs}"
+            fi
+        }
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
@@ -325,7 +345,12 @@ case "${SUBCOMMAND}" in
         if [[ "${CTEST_JOBS}" -eq 1 ]]; then
             echo "== test.sh: ctest -V (${BUILD_TYPE}) =="
             echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest -V --timeout ${CTEST_TIMEOUT_SECONDS}${CTEST_FILTER[*]:+ ${CTEST_FILTER[*]}}"
-            exec xvfb-run --auto-servernum ctest -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${CTEST_FILTER[@]+"${CTEST_FILTER[@]}"}
+            set +e
+            xvfb-run --auto-servernum ctest -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${CTEST_FILTER[@]+"${CTEST_FILTER[@]}"}
+            rc=$?
+            set -e
+            list_stall_logs
+            exit "${rc}"
         fi
 
         echo "== test.sh: ctest -j ${CTEST_JOBS} (${BUILD_TYPE}) =="
@@ -414,6 +439,7 @@ case "${SUBCOMMAND}" in
                 fi
             fi
         fi
+        list_stall_logs
         exit "${rc}"
         ;;
 

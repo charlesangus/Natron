@@ -323,8 +323,8 @@ try:
         require(gl is not None, "the viewer is visible")
         rg.activate()
         require(rg.pick_tool("PaintBrushToolButton", "PaintSolidTool"), "picked the solid brush")
-        paint.getParam("multiStrokeEnabledButton").setValue(False)
-        paint.getParam("sizeSpinbox").setValue(BRUSH_PX)
+        paint.getParam("multiStroke").setValue(False)
+        paint.getParam("strokeSize").setValue(BRUSH_PX)
         QApplication.processEvents()
         for count, frame in enumerate(sorted(STROKES), 1):
             py_viewer.seek(frame)

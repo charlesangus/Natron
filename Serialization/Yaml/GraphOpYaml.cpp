@@ -139,7 +139,9 @@ namespace {
                 emitColorEntry(em, "color", op.color);
                 emitColorEntry(em, "overlay", op.overlayColor);
             } else if constexpr (std::is_same_v<T, SetUserKnobsOp>) {
-                emitStringEntry(em, "node", op.nodeId);
+                if (op.nodeId) {
+                    emitStringEntry(em, "node", *op.nodeId);
+                }
                 emitKey(em, "pages");
                 em << YAML::Value;
                 emitStringList(em, op.pagesOrder);
@@ -344,7 +346,9 @@ namespace {
             result = std::move(op);
         } else if (name == "setUserKnobs") {
             SetUserKnobsOp op;
-            op.nodeId = requiredId(reader, map, "node");
+            if (reader.get("node")) {
+                op.nodeId = requiredId(reader, map, "node");
+            }
             op.pagesOrder = readStringList(required(reader, map, "pages"), context + ".pages");
             op.userPages = readUserPages(required(reader, map, "userPages"), context + ".userPages", warnings);
             result = std::move(op);

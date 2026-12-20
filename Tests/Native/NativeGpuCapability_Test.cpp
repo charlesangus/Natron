@@ -84,6 +84,7 @@
 #include "Engine/Nodes/Generator/Rectangle.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/Cryptomatte.h"
 #include "Engine/Nodes/Keyer/Despill.h"
 #include "Engine/Nodes/Keyer/Difference.h"
 #include "Engine/Nodes/Keyer/HSVKeyer.h"
@@ -110,6 +111,7 @@
 #include "Engine/Nodes/Time/TimeWarp.h"
 #include "Engine/Nodes/Transform/AdjustBBox.h"
 #include "Engine/Nodes/Transform/AutoStraighten.h"
+#include "Engine/Nodes/Transform/CardProject25D.h"
 #include "Engine/Nodes/Transform/CornerPinKnobs.h"
 #include "Engine/Nodes/Transform/Crop.h"
 #include "Engine/Nodes/Transform/ICornerPin.h"
@@ -159,6 +161,7 @@ gpuCapableIds()
         PLUGINID_NATRON_POSITION,
         PLUGINID_NATRON_CROP,
         PLUGINID_NATRON_CORNERPIN,
+        PLUGINID_NATRON_CARDPROJECT25D,
         PLUGINID_NATRON_MIRROR,
         PLUGINID_NATRON_STMAP,
         PLUGINID_NATRON_IDISTORT,
@@ -167,6 +170,7 @@ gpuCapableIds()
         PLUGINID_NATRON_AUTOSTRAIGHTEN,
         PLUGINID_NATRON_KEYER,
         PLUGINID_NATRON_CHROMAKEYER,
+        PLUGINID_NATRON_CRYPTOMATTE,
         PLUGINID_NATRON_RAWINPUTCOLOR,
         PLUGINID_NATRON_RAWCOLORCALIBRATION,
         PLUGINID_NATRON_RAWHOTPIXELS,

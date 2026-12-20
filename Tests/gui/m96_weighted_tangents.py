@@ -27,7 +27,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xv
         -w /home/bosley/git/Natron natron-dev \\
         Tests/gui/run-gui-test.sh Tests/gui/m96_weighted_tangents.py build/fast/App/Natron
 
-The graph is a Grade whose white.r has keys at frames 1, 11 and 21. Every section resets those
+The graph is a Grade whose gain.r has keys at frames 1, 11 and 21. Every section resets those
 keys through Python first, so any subset can run alone. Positions only the C++ side knows are
 derived the way Tests/gui/m69_cleanup.py derives them:
   - the value axis follows CurveWidget::frameAll(), which fills the widget's height with the keys'
@@ -269,8 +269,8 @@ try:
         report("NOTE device-pixel ratio %.2f" % dpr)
 
         grade = create("Grade", 0, 0)
-        white = grade.getParam("white")
-        gt.require(white is not None, "the Grade has a white parameter")
+        white = grade.getParam("gain")
+        gt.require(white is not None, "the Grade has a gain parameter")
         grade_label = grade.getLabel()
         grade_name = grade.getScriptName()
 
@@ -619,7 +619,7 @@ try:
             ok = yield ("until", lambda: host.getNode(grade_name) is not None, LOAD_TIMEOUT_S)
             gt.require(ok, "the Grade is back after reopening")
             yield ("sleep", SETTLE_MS)
-            white2 = host.getNode(grade_name).getParam("white")
+            white2 = host.getNode(grade_name).getParam("gain")
             loaded = [tuple(white2.getKeyTangents(t, 0)) for t, _v, _s in KEYS]
             report("NOTE loaded tangents %r" % (loaded,))
             check(loaded == saved, "every key's interpolation, slopes and weights read back exactly")

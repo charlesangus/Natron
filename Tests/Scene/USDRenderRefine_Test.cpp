@@ -275,7 +275,7 @@ class USDRenderRefineTest
 protected:
     virtual void TearDown() OVERRIDE
     {
-        HydraRender::release(this);
+        HydraRender::forget(this);
         HydraRender::releaseAllCpuEngines();
     }
 };
@@ -349,6 +349,31 @@ TEST_F(USDRenderRefineTest, CyclesLostEngineIsReportedOnce)
     EXPECT_FALSE(next.engineLost);
     EXPECT_TRUE(next.partial);
     EXPECT_GT(next.samples, lost.samples);
+}
+
+// An owner gone mid-refine and a new one allocated at its address: the new one's first request
+// of the same key must not read as a lost engine. A static owner pins the address.
+TEST_F(USDRenderRefineTest, CyclesForgottenOwnerAddressStartsClean)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    static const char owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(refineRequest(&owner, kRenderDelegateCyclesId, cyclesSamples(4096), 1, kSize, &request));
+    std::uint64_t sequence = 0;
+    ASSERT_GT(refineTo(request, 1, &sequence), 0);
+
+    HydraRender::forget(&owner);
+    HydraRender::releaseAllCpuEngines();
+    request.sequence = ++sequence;
+    HydraRender::Result reused;
+    std::string error;
+    const bool rendered = HydraRender::render(request, &reused, &error);
+    HydraRender::forget(&owner);
+    ASSERT_TRUE(rendered) << error;
+    EXPECT_FALSE(reused.engineLost);
+    EXPECT_TRUE(reused.trace.freshEngine);
 }
 
 // A viewer cancels the frame it refines at every pan: the next request goes on from the samples

@@ -359,9 +359,9 @@ RawColorCalibrationOp::createPresetKnobs(KnobHolder* knobHolder,
     page->addKnob(choice);
     preset = choice;
 
-    KnobButtonPtr apply = AppManager::createKnob<KnobButton>(knobHolder, EffectInstance::tr("Apply").toStdString());
+    KnobButtonPtr apply = AppManager::createKnob<KnobButton>(knobHolder, EffectInstance::tr("Apply Preset").toStdString());
     apply->setName(kRawColorCalibrationParamApplyPreset);
-    apply->setHintToolTip(EffectInstance::tr("Sets every control to the chosen preset, and turns Override File Defaults on so that its illuminant and adaptation are used.").toStdString());
+    apply->setHintToolTip(EffectInstance::tr("Sets every control to the chosen preset, and turns Override on so that its illuminant and adaptation are used.").toStdString());
     apply->setEvaluateOnChange(false);
     page->addKnob(apply);
     applyPreset = apply;
@@ -371,7 +371,7 @@ void
 RawColorCalibrationOp::createSpotKnobs(KnobHolder* knobHolder,
                                        const KnobGroupPtr& tab)
 {
-    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(knobHolder, EffectInstance::tr("Area Color Mapping").toStdString());
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(knobHolder, EffectInstance::tr("Spot").toStdString());
     group->setName(kRawColorCalibrationGroupSpot);
     group->setHintToolTip(EffectInstance::tr("Define a target chromaticity (hue and chroma) for a particular region of the image (the control sample), "
                                              "which you then match against the same target chromaticity in other images. The control sample can either be "
@@ -382,7 +382,7 @@ RawColorCalibrationOp::createSpotKnobs(KnobHolder* knobHolder,
     std::vector<ChoiceOption> modes;
     modes.push_back(ChoiceOption("correction", EffectInstance::tr("correction").toStdString(), std::string()));
     modes.push_back(ChoiceOption("measure", EffectInstance::tr("measure").toStdString(), std::string()));
-    KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(knobHolder, EffectInstance::tr("Area Mode").toStdString());
+    KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(knobHolder, EffectInstance::tr("Mode").toStdString());
     mode->setName(kRawColorCalibrationParamSpotMode);
     mode->setHintToolTip(EffectInstance::tr("\"correction\" automatically adjusts the illuminant such that the input color is mapped to the target.\n"
                                             "\"measure\" simply shows how an input color is mapped by the CAT and can be used to sample a target.")
@@ -394,7 +394,7 @@ RawColorCalibrationOp::createSpotKnobs(KnobHolder* knobHolder,
     group->addKnob(mode);
     spotMode = mode;
 
-    KnobBoolPtr mixing = AppManager::createKnob<KnobBool>(knobHolder, EffectInstance::tr("Take Channel Mixing Into Account").toStdString());
+    KnobBoolPtr mixing = AppManager::createKnob<KnobBool>(knobHolder, EffectInstance::tr("Use Mixing").toStdString());
     mixing->setName(kRawColorCalibrationParamSpotUseMixing);
     mixing->setHintToolTip(EffectInstance::tr("Compute the target by taking the channel mixing into account. If disabled, only the CAT is considered.").toStdString());
     mixing->setDefaultValue(true);
@@ -412,13 +412,13 @@ RawColorCalibrationOp::createSpotKnobs(KnobHolder* knobHolder,
     group->addKnob(input);
     spotInput = input;
 
-    spotLightness = addSpotDouble(knobHolder, group, kRawColorCalibrationParamSpotLightness, EffectInstance::tr("Target Lightness"),
+    spotLightness = addSpotDouble(knobHolder, group, kRawColorCalibrationParamSpotLightness, EffectInstance::tr("Lightness"),
                                   EffectInstance::tr("The CIE Lab lightness of the target, in percent. Correction matches the chromaticity only; measure sets it."),
                                   50., 100.);
-    spotHue = addSpotDouble(knobHolder, group, kRawColorCalibrationParamSpotHue, EffectInstance::tr("Target Hue"),
+    spotHue = addSpotDouble(knobHolder, group, kRawColorCalibrationParamSpotHue, EffectInstance::tr("Hue"),
                             EffectInstance::tr("The CIE LCh hue of the target, in degrees."),
                             0., 360.);
-    spotChroma = addSpotDouble(knobHolder, group, kRawColorCalibrationParamSpotChroma, EffectInstance::tr("Target Chroma"),
+    spotChroma = addSpotDouble(knobHolder, group, kRawColorCalibrationParamSpotChroma, EffectInstance::tr("Chroma"),
                                EffectInstance::tr("The CIE LCh chroma of the target. 0 makes the area neutral."),
                                0., 128.);
 
@@ -426,7 +426,7 @@ RawColorCalibrationOp::createSpotKnobs(KnobHolder* knobHolder,
     if (AppInstancePtr app = knobHolder->getApp()) {
         app->getProject()->getProjectDefaultFormat(&format);
     }
-    KnobDoublePtr bottomLeftKnob = AppManager::createKnob<KnobDouble>(knobHolder, EffectInstance::tr("Area Bottom Left").toStdString(), 2);
+    KnobDoublePtr bottomLeftKnob = AppManager::createKnob<KnobDouble>(knobHolder, EffectInstance::tr("Bottom Left").toStdString(), 2);
     bottomLeftKnob->setName(kRawColorCalibrationParamSpotBottomLeft);
     bottomLeftKnob->setHintToolTip(EffectInstance::tr("The bottom left corner of the area Pick averages, in pixels of the input.").toStdString());
     bottomLeftKnob->setSpatial(true);
@@ -444,7 +444,7 @@ RawColorCalibrationOp::createSpotKnobs(KnobHolder* knobHolder,
     group->addKnob(bottomLeftKnob);
     spotBottomLeft = bottomLeftKnob;
 
-    KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(knobHolder, EffectInstance::tr("Area Size").toStdString(), 2);
+    KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(knobHolder, EffectInstance::tr("Size").toStdString(), 2);
     sizeKnob->setName(kRawColorCalibrationParamSpotSize);
     sizeKnob->setHintToolTip(EffectInstance::tr("The width and height of the area Pick averages, in pixels of the input.").toStdString());
     sizeKnob->setSpatial(true);

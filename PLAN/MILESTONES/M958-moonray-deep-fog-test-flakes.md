@@ -128,6 +128,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M515 gate 8 on 346588155f: both (L635).
   - M950 fast gate 50410443192 (8a98ef6e58), shard 2: both (D L106).
   - M563 PR CI 50434235791 attempt 2, debug (D L171).
+  - M891 gate 1 50450669653 (:3623): retry (D L175).
 - `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`:
   - M776 gate C 49323580741 (f26fb320b5): both, worstDeep 0.0807 against 1.5×repeatDeep+2e-3 = 0.0231 (L288).
   - M776 re-gate 49335287459 (7721deb93f): both, the identical 0.0807453; gates A and B on the same base passed (L295).

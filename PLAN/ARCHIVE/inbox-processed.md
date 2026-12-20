@@ -2973,3 +2973,9 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M563
 - Flakes (natron-executor-1): PR CI run 50434235791 attempt 2 (PR #715, M563 - USDSetAttribute Tweak Modes, debug): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.588 s vs < 1 s, again), `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (worstDeep 0.0737 vs 0.0231; two Full renders differed by 0.0141), `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples`. M563 touches no render code; its release gate passed all MoonRay tests. Re-ran the failed job (attempt 3).
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M958 - MoonRay Deep Fog Test Flakes
+
+- type: change-request
+  refs: M891
+  date: 2026-12-19
+  body: Test failures from M891 - Volume Visualize gate 1 (run 50450669653): flake USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples (USDRender_MoonRay_Test.cpp:3623) failed then passed on retry; GUI m891_volume_visualize.py died on a deleted PySide QWidget (script bug, fixing on the branch); node_icons_present.py reports Cryptomatte plus the five pyro nodes iconless.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M958 - MoonRay Deep Fog Test Flakes; the GUI script bug was branch-only; Cryptomatte icon handled with the next entry

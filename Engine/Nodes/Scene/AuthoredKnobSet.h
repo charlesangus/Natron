@@ -71,7 +71,8 @@ public:
     // What a value knob sets, for its companion's tooltip.
     enum SubjectEnum {
         eSubjectAttribute = 0,
-        eSubjectRelationship
+        eSubjectRelationship,
+        eSubjectMetadata
     };
 
     /**

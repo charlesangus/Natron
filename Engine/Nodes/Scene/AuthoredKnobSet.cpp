@@ -108,12 +108,22 @@ AuthoredKnobSet::addPlaced(KnobHolder* holder,
 {
     KnobBoolPtr authored = AppManager::createKnob<KnobBool>(holder, std::string());
     const QString label = QString::fromStdString(knob->getLabel());
-    const QString tooltip = (subject == eSubjectRelationship)
-        ? EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the relationship as its "
-                             "input scene has it. Editing %1 or its mode turns this on; restoring both to "
-                             "their defaults turns it off.")
-        : EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the attribute as its input "
-                             "scene has it. Editing %1 turns this on; restoring %1 to its default turns it off.");
+    QString tooltip;
+    switch (subject) {
+    case eSubjectRelationship:
+        tooltip = EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the relationship as its "
+                                     "input scene has it. Editing %1 or its mode turns this on; restoring both to "
+                                     "their defaults turns it off.");
+        break;
+    case eSubjectMetadata:
+        tooltip = EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the prim's %1 as its input "
+                                     "scene has it. Editing %1 turns this on; restoring %1 to its default turns it off.");
+        break;
+    case eSubjectAttribute:
+        tooltip = EffectInstance::tr("Whether %1 writes an opinion. Off, the node leaves the attribute as its input "
+                                     "scene has it. Editing %1 turns this on; restoring %1 to its default turns it off.");
+        break;
+    }
 
     authored->setName(knob->getName() + "Authored");
     authored->setHintToolTip(tooltip.arg(label).toStdString());

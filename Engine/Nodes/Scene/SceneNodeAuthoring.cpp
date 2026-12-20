@@ -81,7 +81,13 @@ SceneNodeAuthoring::getAnchoredFilePath(const KnobFilePtr& knob)
     if (!knob) {
         return std::string();
     }
-    const std::string path = knob->getResolvedPath();
+
+    return anchorAssetPath(knob->getResolvedPath());
+}
+
+std::string
+SceneNodeAuthoring::anchorAssetPath(const std::string& path)
+{
     const QString qpath = QString::fromStdString(path);
     // A URI an asset resolver handles is kept as it is.
     const int colon = qpath.indexOf(QLatin1Char(':'));

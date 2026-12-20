@@ -35,6 +35,7 @@ M768 - Debug Tests Link Memory handled the Debug build: `-gsplit-dwarf` plus mol
 Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after this milestone was planned. (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
 - 2026-12-18, PR CI run 50407567114 for M579 - USD Value Clip Sequences, Build · release (D L130; filed twice, also D L136).
 - 2026-12-19, PR CI run 50477620667 for M590 - Non-Modal Notifications, Build · release (D L200).
+- 2026-12-19, PR CI run 50560112893 for M897 - MoonRay In-Memory VDB Maps, Build · release (D L331).
 
 ## Phase 916.1: Measure and apply
 

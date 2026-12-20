@@ -3168,3 +3168,9 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M573
 - M573 - USDLightMixer Node release gate (run 50568191992, 2da14da3b0): `NatronUtilityRasterPart4` failed in shard 1 and passed on retry. The lane touches no utility/raster code.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M906 - Gate Flakes Round 2
+
+- type: change-request
+  refs: M897
+  date: 2026-12-19
+  body: PR CI for M897 - MoonRay In-Memory VDB Maps (run 50560112893) failed in Build · release: linking Tests/Tests killed (ld signal 9, runner OOM). Infra, not code; reran failed jobs.
+  - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M916 - Tests Link Runner OOM

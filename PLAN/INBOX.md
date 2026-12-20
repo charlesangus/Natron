@@ -10,11 +10,6 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
 
 
-- type: change-request
-  refs: M897
-  date: 2026-12-19
-  body: PR CI for M897 - MoonRay In-Memory VDB Maps (run 50560112893) failed in Build · release: linking Tests/Tests killed (ld signal 9, runner OOM). Infra, not code; reran failed jobs.
-
 - **2026-12-20 · info · refs: M499** — Flake: `USDRenderMoonRayTest` failed and then passed on retry (58.3 s) in PR CI run 50574807367 (PR #735, M499 - Scene Lens In Projection Nodes).
 
 - **2026-12-20 · info · refs: M500** — Gate run 50578353521 (M500 - USDProject3D Lens Maps, e04a1f14ff). `USDWriteProjectionTest.ABakedProjectionThroughALensBakesTheLensIntoItsUVs` failed because it expected 4 UVs and the mesh has 256; this is a branch test bug and is being fixed. Flake: `Rows/EdgePolicyMatrixTest` timed out (300.2 s) and passed on retry.

@@ -237,4 +237,4 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 
 ### 2026-12-22T02:15:00Z — change-request
 - refs: none
-- From natron-executor-5 (review of M576 - Point Instance Extract And Prune, PR #752): five GUI scripts on main name another application in a constant for the viewer's navigation preset: `Tests/gui/scene_prune_isolate.py:38`, `scene_transform_policies.py:45`, `scene_transform_widgets.py:41`, `scene_viewer_display.py:35`, `scene_viewer_guides.py:37`. Rename it after what preset 0 is in Natron's own terms, and grep the rest of the tree for the same.
+- From natron-executor-5 (review of M576 - Point Instance Extract And Prune, PR #752): five GUI scripts on main name another application in a constant for the viewer's navigation preset: `Tests/gui/scene_prune_isolate.py:38`, `scene_transform_policies.py:45`, `scene_transform_widgets.py:41`, `scene_viewer_display.py:35`, `scene_viewer_guides.py:37`, and also `scene_volume_viewer.py` and `scene_viewer_select.py`. Rename it after what preset 0 is in Natron's own terms, and grep the rest of the tree for the same.

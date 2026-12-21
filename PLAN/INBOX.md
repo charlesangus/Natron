@@ -217,3 +217,10 @@ Two older node graph GUI scripts fail, and no gate runs them. New small mileston
 ### 2026-12-22T00:50:00Z — change-request
 - refs: none
 - From natron-executor-5 (PR CI run 50885480468, M958 - MoonRay Deep Fog Test Flakes): the **release** build failed while linking `Tests/Tests`: "collect2: fatal error: ld terminated with signal 9 [Killed]", which is the runner running out of memory. It was known for debug builds; this is release. Limit parallel link jobs (a Ninja link pool) in both, so the big test link does not run beside others.
+
+### 2026-12-22T01:20:00Z — change-request
+- refs: none
+- From natron-executor-5 (review of M484 - Image Kernel Binding And Wrangle, PR #751; read from code, not seen to fail): GPU readbacks in Natron Utility read mapped staging memory without invalidating it. `GpuBuffer::createStaging()` does not ask for coherent memory, so a discrete GPU may show the CPU old values. M484 adds a checked `GpuBuffer::invalidate(offset, bytes)`; use it after it merges in `Engine/Nodes/Scene/Utility/`:
+  - `GpuTracer.cpp` 1793, 1796; `UtilityRenderBuffer.cpp` 650, 855, 998; `WavefrontGpu.cpp` 2121, 4294, 4304, 4324-4337, 4979.
+  - `GpuTransfer.cpp` 1281 invalidates but ignores the result.
+  - llvmpipe cannot show the fault; check on a hardware GPU.

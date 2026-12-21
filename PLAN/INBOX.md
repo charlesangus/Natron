@@ -253,3 +253,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T03:30:00Z — change-request
 - refs: none
 - From natron-executor-5: `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed in gate run 50892276222 (M367 - USD Camera Exposure). M958 - MoonRay Deep Fog Test Flakes (PR #745) fixes it and merges after M367.
+
+### 2026-12-22T05:10:00Z — change-request
+- refs: none
+- From natron-executor-5: PR CI run 50885480468 (M958 - MoonRay Deep Fog Test Flakes) failed again only in "Build · release", the link killed by signal 9 (runner out of memory), while every test passed; rerun with --failed. Second time today; belongs with the release link OOM entry already filed.

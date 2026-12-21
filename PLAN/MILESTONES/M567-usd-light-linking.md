@@ -38,7 +38,7 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 - Prim-centric row: it chooses which lights reach the prims and leaves every other prim's lighting alone. With `Includes` set, each matched light keeps its links but reaches the prims (removed from its excludes, added to its includes if its root include is off), and every other light on the stage gains them as excludes. Lights matched by `Excludes` gain them as excludes, which wins over `Includes`. Light-centric rows hitting one light merge in row order rather than replacing each other (a replace applies once per light and type, from its first row).
 - Disabled row: contributes nothing. A collection row with a blank name or prim: contributes nothing, warns.
 - A light with a link collection authored upstream: the node's first light-centric row for it replaces it; a prim-centric row edits it.
-- Cycles light sets are limited to 64 per scene; past that the extra object categories fall back to the default set with a warning naming the count.
+- Cycles holds 63 link combinations per scene, plus the default one; past that an object is lit by every light, with one warning.
 - Delegate that does not honour links: no render error; the node warns, the link is still authored (other tools read it).
 
 **Assumptions:**
@@ -111,7 +111,7 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
   - verify: the node shows in the submenu; the docs name every knob and the table matches the constants.
   - size: M
 
-- [ ] M567.P3.T6 — Params-to-knob audit
+- [x] M567.P3.T6 — Params-to-knob audit
   - files: this milestone file (a checked table)
   - approach: walk the control list in Scope against the built knobs; each In control has a knob and a doc line.
   - verify: the table in the PR body maps every control.
@@ -137,3 +137,4 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 - 2026-12-21 — **Only Utility gets Hydra link categories today (inferred, the probe settles it):** Natron registers `HdsiLightLinkingSceneIndex` for it alone. P1.T3 registers it for Cycles and MoonRay. PM default, not confirmed by the user: enabling MoonRay this way is in scope, since it needs no fork change.
 - 2026-12-21 — **Prim-centric meaning (PM default, not confirmed by the user):** the earlier text would have made an included light reach only the listed prims, darkening the rest of the scene. A row now chooses which lights reach the prims, and other prims are untouched.
 - 2026-12-21 — P2.T1 (fork `natron/m567-light-linking`, 40fad10400): prims register links and categories during Sync, and `UpdateScene()` assigns the set indices once per commit, in light-path order, so the same scene always gives the same indices. The set sockets are on Cycles' `Object`, not its light. Past 63 combinations an object is lit by every light, with one warning. Limits to document: Cycles cannot link dome lights (background rays ignore light sets; the delegate warns), and emissive meshes light everything. The pin bump (P2.T2) was moved ahead of the first gate so one build proves both.
+- 2026-12-21 — P3.T6 audit: every In control has a knob and a doc line, and the Out controls are absent. Gaps found: the docs did not mention the collection rows' buttons (added), and the Cycles combination limit had no test (being added to `USDLightLinkDelegates_Test`).

@@ -39,3 +39,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-20T22:30:00Z — flake
 - from: nightly investigation (PR #740)
 - `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed in a release ctest. The check at `Tests/Scene/USDRenderMoonRay_Test.cpp:3517` expected `worstDeep <= 1.5 * repeatDeep + 2e-3`; the actual values were 0.0596319 and 0.0231442. That was Nightly dispatch run 50676174643 (job 156371396360), on branch `ci/nightly-link-memory`. The same test passed on the same code in run 50662302849. The noise bound looks too tight for a stochastic render. It will now gate the nightly beta publish, so a flake here skips that night's release.
+
+### 2026-12-21T02:00:00Z — info
+- from: nightly investigation (PR #740)
+- In Nightly dispatch run 50689003638 (release ctest), four cases aborted with "FAIL: the GPU dispatch hung": `NativeEdgeInputsGpuTest`, `NativeWarpGpuTest`, `NativeWarpGpuChainTest` and `Rows/EdgePolicyMatrixTest`. The cause is configuration. `release.yml` ran ctest without `ci.yml`'s `GALLIUM_OVERRIDE_CPU_CAPS=avx`, so llvmpipe JIT-compiled for AVX-512 and hung. #740 copies `ci.yml`'s ctest environment into `release.yml` and Nightly. No code follow-up is expected unless these cases recur once that is in.

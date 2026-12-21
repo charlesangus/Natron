@@ -59,6 +59,13 @@ isInProject(const Node& node)
     return node.isActivated() && !node.isBeingDestroyed();
 }
 
+// A deleted parameter loses its handler at once, but lives on while anything still holds it.
+bool
+isKnobGone(const KnobIPtr& knob)
+{
+    return !knob || !knob->getSignalSlotHandler();
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 ChannelKnobDrivers::ChannelKnobDrivers()
@@ -74,7 +81,7 @@ ChannelKnobDrivers::activeDriver(const Entry& entry)
 {
     const KnobIPtr knob = entry.knob.lock();
     const NodePtr driver = entry.driver.lock();
-    if (!knob || !driver || !isInProject(*driver)) {
+    if (isKnobGone(knob) || !driver || !isInProject(*driver)) {
         return NodePtr();
     }
     const NodePtr target = nodeOf(*knob);
@@ -105,7 +112,7 @@ ChannelKnobDrivers::setDriven(const NodePtr& node,
     std::map<Dimension, KnobIPtr> wanted;
     for (const std::pair<KnobIPtr, int>& dimension : dimensions) {
         const KnobIPtr& knob = dimension.first;
-        for (int i = 0, n = knob ? knob->getDimension() : 0; i < n; ++i) {
+        for (int i = 0, n = isKnobGone(knob) ? 0 : knob->getDimension(); i < n; ++i) {
             if ((dimension.second == -1) || (dimension.second == i)) {
                 wanted[Dimension(knob.get(), i)] = knob;
             }
@@ -137,9 +144,9 @@ ChannelKnobDrivers::setDriven(const NodePtr& node,
         entry.knob = knob;
         entry.driver = node;
         entry.isActive = bool(activeDriver(entry));
-        if (const std::shared_ptr<KnobSignalSlotHandler> handler = knob->getSignalSlotHandler()) {
-            entry.knobDestroyed = QObject::connect(handler.get(), &QObject::destroyed, &_context, [this]() { update(); });
-        }
+        // Queued, because the node still lists a parameter while its handler is destroyed, and a
+        // subscriber would find it by name.
+        entry.knobDestroyed = QObject::connect(knob->getSignalSlotHandler().get(), &QObject::destroyed, &_context, [this]() { update(); }, Qt::QueuedConnection);
         if (entry.isActive || wasActive) {
             changed.push_back(dimension.first);
         }
@@ -205,7 +212,7 @@ ChannelKnobDrivers::update()
             changed.push_back(it->first);
             entry.isActive = isActive;
         }
-        if (entry.knob.expired() || entry.driver.expired()) {
+        if (isKnobGone(entry.knob.lock()) || entry.driver.expired()) {
             it = erase(it);
             erased = true;
         } else {

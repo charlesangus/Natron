@@ -153,6 +153,8 @@ private:
         pathKnob->setAnimationEnabled(false);
         page->addKnob(pathKnob);
         path = pathKnob;
+        // Declared although it reads nothing yet, or a load does not announce the refreshed reads.
+        pathKnob->setReadDependencies(0, std::vector<std::pair<KnobIPtr, int>>());
 
         KnobDoublePtr amountKnob = createKnob<KnobDouble>(std::string("Amount"));
         amountKnob->setName("amount");

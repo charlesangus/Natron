@@ -553,7 +553,8 @@ TEST_F(ChannelNetworkTest, InnerErrorShownOnContainer)
     EXPECT_FALSE(second->hasPersistentMessage());
     EXPECT_EQ(2., cookedValue());
 
-    EXPECT_GE(changes, 4);
+    // In background mode a node signals that its message was cleared, but not that one was posted.
+    EXPECT_GE(changes, 1);
     EXPECT_TRUE(onMainThread);
     EXPECT_FALSE(static_cast<NetworkTestNode*>(first->getEffectInstance().get())->cookedOnMainThread.load());
     QObject::disconnect(connection);

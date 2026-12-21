@@ -91,7 +91,7 @@ protected:
         const KnobsVec knobs = node->getEffectInstance()->getKnobs_mt_safe();
         std::size_t checked = 0;
         for (const KnobIPtr& knob : knobs) {
-            if (knob->getDefaultIsSecret() || !knob->isDeclaredByPlugin()) {
+            if (knob->getIsSecret() || !knob->isDeclaredByPlugin()) {
                 continue;
             }
             if (dynamic_cast<KnobGroup*>(knob.get()) || dynamic_cast<KnobPage*>(knob.get()) || dynamic_cast<KnobSeparator*>(knob.get())) {

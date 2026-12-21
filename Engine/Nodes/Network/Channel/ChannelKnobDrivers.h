@@ -56,9 +56,10 @@ NATRON_NAMESPACE_ENTER
  *    by then, so the cycle never exists.
  *
  * Lifetime
- *  - Knobs and nodes are held weakly. An entry goes when its knob or its driver is destroyed. A
- *    deleted parameter is one that is destroyed, and undoing that creates another knob, which the
- *    driver has to declare.
+ *  - Knobs and nodes are held weakly. An entry goes when its knob or its driver is destroyed.
+ *  - A deleted parameter counts as destroyed even while something still holds its knob. Subscribers
+ *    are told from the event loop, once its node no longer has it. Undoing the deletion creates
+ *    another knob, which the driver has to declare.
  *  - While the driver, or the node the knob belongs to, is deleted but can still be restored, the
  *    entry stays and getDriver() returns null. Undoing the deletion brings it back.
  *

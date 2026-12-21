@@ -31,10 +31,11 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, Q_ARG
     from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QTreeWidget, QWidget
+    from PySide6.QtWidgets import QApplication, QWidget
 
     import guitest as gt
     import shader_graph_util as sgu
+    from curve_editor_rows import channel_rows, channels_text, has_channels, is_row_selected, select_row
     from guitest import check, report
 
     import faulthandler
@@ -58,61 +59,6 @@ try:
                     QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
                     QApplication.processEvents()
                     return True
-        return False
-
-    def editor_tree():
-        """The curve editor's tree, found again on every call: a wrapper held across a yield is
-        marked deleted, and a child wrapper dies with its parent's."""
-        editors = gt.widgets_of("CurveEditor")
-        trees = editors[0].findChildren(QTreeWidget) if editors else []
-        if trees:
-            _editor_keepalive[:] = [editors[0]]
-        return trees[0] if trees else None
-
-    def channels_item(node):
-        """The Channels row under the node's row, None when there is none."""
-        tree = editor_tree()
-        if tree is None:
-            return None
-        label = node.getLabel()
-        for i in range(tree.topLevelItemCount()):
-            top = tree.topLevelItem(i)
-            if top.text(0) != label:
-                continue
-            for j in range(top.childCount()):
-                if top.child(j).text(0).startswith("Channels"):
-                    return top.child(j)
-        return None
-
-    def channel_rows(node):
-        item = channels_item(node)
-        if item is None:
-            return None
-        return [item.child(i).text(0) for i in range(item.childCount())]
-
-    def channels_text(node):
-        item = channels_item(node)
-        return item.text(0) if item is not None else ""
-
-    def is_row_selected(node, name):
-        item = channels_item(node)
-        if item is None:
-            return False
-        return any(item.child(i).text(0) == name and item.child(i).isSelected() for i in range(item.childCount()))
-
-    def select_row(node, name):
-        tree = editor_tree()
-        item = channels_item(node)
-        if tree is None or item is None:
-            return False
-        for i in range(item.childCount()):
-            if item.child(i).text(0) == name:
-                tree.expandItem(item)
-                tree.clearSelection()
-                tree.setCurrentItem(item.child(i))
-                item.child(i).setSelected(True)
-                QApplication.processEvents()
-                return item.child(i).isSelected()
         return False
 
     def curve_widget():
@@ -364,7 +310,7 @@ try:
         gt.section("subscription")
         check(bool(gt.node_error(lone)), "the node shows its error while its panel is open")
         gt.close_all_panels()
-        ok = yield ("until", lambda: channels_item(lone) is None, WAIT_S)
+        ok = yield ("until", lambda: not has_channels(lone), WAIT_S)
         check(ok, "closing the panel removes the node's rows")
         ok = yield ("until", lambda: not gt.node_error(lone), WAIT_S)
         check(ok, "closing the panel ends the node's cooking")

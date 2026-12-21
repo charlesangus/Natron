@@ -47,10 +47,11 @@ try:
 
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QRect, Qt, Q_ARG
     from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent
-    from PySide6.QtWidgets import QApplication, QLabel, QTreeWidget, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
     import guitest as gt
     import shader_graph_util as sgu
+    from curve_editor_rows import channel_rows, channels_text, select_row
     from guitest import check, report
 
     import faulthandler
@@ -77,53 +78,6 @@ try:
                     QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
                     QApplication.processEvents()
                     return True
-        return False
-
-    def editor_tree():
-        """Found again on every call: a child wrapper dies with its parent's, so the editor's is held."""
-        editors = gt.widgets_of("CurveEditor")
-        trees = editors[0].findChildren(QTreeWidget) if editors else []
-        if trees:
-            _editor_keepalive[:] = [editors[0]]
-        return trees[0] if trees else None
-
-    def channels_item(node):
-        tree = editor_tree()
-        if tree is None:
-            return None
-        label = node.getLabel()
-        for i in range(tree.topLevelItemCount()):
-            top = tree.topLevelItem(i)
-            if top.text(0) != label:
-                continue
-            for j in range(top.childCount()):
-                if top.child(j).text(0).startswith("Channels"):
-                    return top.child(j)
-        return None
-
-    def channel_rows(node):
-        item = channels_item(node)
-        if item is None:
-            return None
-        return [item.child(i).text(0) for i in range(item.childCount())]
-
-    def channels_text(node):
-        item = channels_item(node)
-        return item.text(0) if item is not None else ""
-
-    def select_row(node, name):
-        tree = editor_tree()
-        item = channels_item(node)
-        if tree is None or item is None:
-            return False
-        for i in range(item.childCount()):
-            if item.child(i).text(0) == name:
-                tree.expandItem(item)
-                tree.clearSelection()
-                tree.setCurrentItem(item.child(i))
-                item.child(i).setSelected(True)
-                QApplication.processEvents()
-                return item.child(i).isSelected()
         return False
 
     def curve_widget():
@@ -416,10 +370,9 @@ try:
         ok = yield ("until", lambda: not traces_differ(before, trace(grab_plot(), hue, view), 1), WAIT_S)
         check(ok, "the first seed gives the first noise back")
 
-        check(select_row(S.wave, "wave"), "selected the wave's row")
-        press_frame_selected()
-        ok = yield ("until", lambda: draws(unit, wave(S.amplitude, S.period)), WAIT_S)
-        check(ok, "the wave is still drawn after the noise edits")
+        ok, _view, control, missed = yield from show(S.wave, "wave", wave(S.amplitude, S.period), FIRST, LAST)
+        check(ok, "the wave is still drawn after the noise edits (missed %r)" % (missed,))
+        check(control, "the check tells a shifted plot apart")
         check_fits("edits")
         gt.shot("channel_network_workflow_edits.png")
 

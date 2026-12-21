@@ -3269,3 +3269,9 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - On a blue screen, ColorDifferenceKeyer gives infinite white (and negative infinite white) a NaN alpha, because the colour difference is inf − inf. Should a NaN difference key nothing?
 - `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
   - applied 2026-12-21 by natron-executor-3: follow-up row M976 - Keyer Infinite And NaN Pixels
+
+### 2026-12-20T12:00:00Z — info
+- refs: M879
+- from: cat-plan drain (split from a 2026-12-20 entry by natron-executor-4 that also named M500, now done)
+- M500 - USDProject3D Lens Maps (done, merged into F34 - Scene Lens Distortion) made small additive edits in `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (a lens-map `LiveTextureSource` kind, baked in `prepare()`) and `Gui/SceneViewport.cpp` (prepares downstream lens-map sources in the sync worker). M879 - Texture Painting UAT Round 2 also lists these files. Expect textual conflicts only; whichever of F34 and M879 lands second resolves them.
+  - applied 2026-12-21 by natron-executor-3: noted in M879 - Texture Painting UAT Round 2 Decisions

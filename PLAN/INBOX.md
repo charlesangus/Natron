@@ -133,3 +133,7 @@ More evidence for M958 - MoonRay Deep Fog Test Flakes, from two PR CI runs into 
 - from: natron-executor-1
 
 Same two runs (50834681568, 50834910268): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (NativeGolden.cpp:539) and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (USDRenderMoonRay_Test.cpp:644) failed in the parallel run and passed on the serial retry. Route to the current flakes milestone.
+
+### 2026-12-21T17:00:00-05:00 — change-request
+- refs: none
+- From natron-executor-5 (found in M567 - USD Light Linking): `SceneNodeAuthoring::authorCollectionBinding`, used by USDAssignMaterial, never overrides the input collection's `mode`. If the input already has a collection with the node's own binding name in `expression` mode, USD ignores the paths the node writes. Rare. M567 fixes the same bug for USDLightLink and USDCollection with `overrideCollectionMode()`; USDAssignMaterial needs a field on the binding spec, an entry in its cache facts and a test. Found by reading the code, not reproduced. Needs M567 merged.

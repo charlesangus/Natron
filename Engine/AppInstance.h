@@ -55,6 +55,7 @@ NATRON_NAMESPACE_ENTER
 
 struct AppInstancePrivate;
 class ChannelCookScheduler;
+class ChannelKnobDrivers;
 class SessionClient;
 class SessionHost;
 class SessionPresence;
@@ -332,6 +333,12 @@ public:
      * @brief What cooks this project's channel nodes; null only while the instance is destroyed.
      **/
     ChannelCookScheduler* getChannelCookScheduler() const;
+
+    /**
+     * @brief Which channel nodes drive which knobs of this project; null only while the instance is
+     * destroyed.
+     **/
+    ChannelKnobDrivers* getChannelKnobDrivers() const;
 
     virtual void setupViewersForViews(const std::vector<std::string>& /*viewNames*/)
     {

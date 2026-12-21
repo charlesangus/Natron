@@ -32,10 +32,12 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/Channel/ChannelKnobDrivers.h"
 #include "Engine/Nodes/Network/Channel/ChannelNode.h"
 
 #define PLUGINID_CHANNEL_FETCH "channel_Fetch"
@@ -83,6 +85,23 @@ enum class ChannelFetchNaming {
  * knobs takes no expression: a knob depends either on what its expression reads or on what it is
  * told to, and this node needs the second.
  *
+ * Cycles
+ *  - A parameter that depends on this node fails the cook with an error naming it, and is not
+ *    depended on, so that no hash or refresh goes round the cycle. The error goes with the cycle.
+ *  - What counts is followed in the units a hash folds. A parameter is one dimension: it depends on
+ *    the dimensions its expression and links read, and on what a Fetch Knob's knobs names. Another
+ *    parameter of a node that depends on this one is therefore free to be fetched. A read of a
+ *    node's metadata depends on all that node's hash does: its parameters and its inputs.
+ *  - A dimension driven by a channel node (ChannelKnobDrivers) depends on the whole network of that
+ *    node, all its nodes included. Wiring a network differently, or disabling a node of it, then
+ *    neither makes nor breaks a cycle.
+ *  - Of the fetches in one cycle all are refused, not only the last made, so the outcome does not
+ *    depend on the order in which a project is loaded or edited.
+ *  - A refused parameter is still followed: a rename and a deletion of its node through the node's
+ *    signals, the end of the cycle by looking again. That happens at once on a change of a driver of
+ *    anything the last look reached, and otherwise with the next batch of hash marks if a link, an
+ *    expression, a connection, a node or a Fetch Knob changed somewhere.
+ *
  * Threads: names are resolved on the main thread and published as an immutable object. A cook
  * keeps the nodes it reads alive, and lets go of them on the main thread.
  **/
@@ -126,6 +145,21 @@ private:
     struct Path;
     struct Resolved;
     struct Pins;
+    struct CycleSearch;
+
+    // Moves with everything that can make or break a cycle, except the drivers of knobs.
+    struct GraphStamp {
+        U64 knobs = 0;
+        U64 nodes = 0;
+        U64 fetches = 0;
+
+        bool operator==(const GraphStamp& other) const
+        {
+            return (knobs == other.knobs) && (nodes == other.nodes) && (fetches == other.fetches);
+        }
+    };
+
+    static GraphStamp currentGraphStamp();
 
     std::vector<NodeCollectionPtr> scopes(bool projectOnly) const;
     NodePtr findNode(const std::string& nodePath,
@@ -135,6 +169,17 @@ private:
 
     // Resolves the text of knobs again and publishes the result, leaving out ignored.
     void resolve(const std::set<const KnobI*>& ignored = std::set<const KnobI*>());
+
+    // Looks for cycles again and publishes what _paths found, leaving out the paths in one.
+    void publish();
+    void followRefusedPaths();
+    void onDriversChanged();
+    void onRefusedNodeRenamed();
+    void onRefusedNodeLinksChanged();
+    bool isProjectOpen() const;
+
+    // Whether the paths may name something else than what they were resolved to.
+    bool isStale() const;
 
     // resolve(), if something that is not announced may have changed the result.
     void refresh();
@@ -147,7 +192,12 @@ private:
     // Main thread only: what the published object was made from.
     std::string _text;
     std::vector<Path> _paths;
+    std::string _textError;
     bool _hasExpression;
+    GraphStamp _searchedAt;
+    std::set<ChannelKnobDrivers::Dimension> _searched; //< what the last look for cycles reached
+    std::vector<QMetaObject::Connection> _refusedConnections;
+    ChannelKnobDrivers::Subscription _drivers;
     std::unique_ptr<Node::HashMarkObserver> _observer;
 
     mutable std::mutex _mutex;

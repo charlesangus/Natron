@@ -36,8 +36,10 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Network/Channel/ChannelGenerator.h"
 #include "Engine/Nodes/Network/Channel/ChannelNamePattern.h"
+#include "Engine/Nodes/Network/Channel/ChannelNetwork.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Project.h"
 
@@ -179,6 +181,54 @@ hasExpressionInChain(KnobIPtr knob)
     return false;
 }
 
+// The node of the group node is in, or null in the project.
+NodePtr
+enclosingGroup(const Node& node)
+{
+    const NodeCollectionPtr collection = node.getGroup();
+    const NodeGroup* const group = dynamic_cast<const NodeGroup*>(collection.get());
+
+    return group ? group->getNode() : NodePtr();
+}
+
+// The outermost channel network node is in, or null.
+NodePtr
+enclosingNetwork(NodePtr node)
+{
+    NodePtr network;
+    while (node) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        if (dynamic_cast<ChannelNetwork*>(effect.get())) {
+            network = node;
+        }
+        node = enclosingGroup(*node);
+    }
+
+    return network;
+}
+
+// "Node.parameter", with the dimension if the parameter has several.
+std::string
+dimensionPath(const KnobI& knob,
+              int dimension)
+{
+    std::string path;
+    if (EffectInstance* const effect = dynamic_cast<EffectInstance*>(knob.getHolder())) {
+        if (const NodePtr node = effect->getNode()) {
+            path = node->getFullyQualifiedName() + ".";
+        }
+    }
+    path += knob.getName();
+    if ((dimension >= 0) && (knob.getDimension() > 1)) {
+        path += "." + knob.getDimensionName(dimension);
+    }
+
+    return path;
+}
+
+// Moves when what a Fetch Knob reads does. Main thread only.
+U64 fetchedKnobsGeneration = 1;
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 // One path of the knobs text and what it was resolved to.
@@ -199,6 +249,9 @@ struct ChannelFetch::Path {
 
     // Empty when it is resolved to numeric knobs.
     std::string error;
+
+    // Why depending on found would close a cycle, empty when it would not.
+    std::string refusal;
 };
 
 struct ChannelFetch::Resolved {
@@ -236,6 +289,205 @@ struct ChannelFetch::Pins {
         effects.clear();
         nodes.clear();
     }
+};
+
+// Follows what a knob dimension depends on, looking for the fetch. Each dimension and node is visited
+// once, so a cycle that does not hold the fetch ends the search like any other dead end, and a
+// diamond costs no more than its nodes.
+struct ChannelFetch::CycleSearch {
+    CycleSearch(const NodePtr& fetchNode,
+                const KnobIPtr& fetchKnobs,
+                const ChannelKnobDrivers* knobDrivers)
+        : self(fetchNode)
+        , selfNetwork(enclosingNetwork(fetchNode))
+        , selfKnobs(fetchKnobs)
+        , drivers(knobDrivers)
+    {
+    }
+
+    // Why target would close a cycle, or empty.
+    std::string search(const KnobIPtr& target,
+                       int dimension)
+    {
+        reach(target, dimension);
+        while (!isFound && (!dimensionsLeft.empty() || !nodesLeft.empty())) {
+            if (!dimensionsLeft.empty()) {
+                const std::pair<KnobIPtr, int> next = dimensionsLeft.back();
+                dimensionsLeft.pop_back();
+                expandDimension(next.first, next.second);
+            } else {
+                const NodeToExpand next = nodesLeft.back();
+                nodesLeft.pop_back();
+                expandNode(next);
+            }
+        }
+        if (!isFound) {
+            return std::string();
+        }
+
+        const std::string fetched = dimensionPath(*target, dimension);
+        const std::string driver = selfNetwork ? "this network" : "this node";
+        std::string why = "Fetching " + fetched + " forms a cycle: ";
+        if (!foundDriven.first) {
+            why += "it depends on this node";
+        } else if ((foundDriven.first == target) && ((dimension == -1) || (foundDriven.second == dimension))) {
+            why += driver + " drives it";
+        } else {
+            why += "it depends on " + dimensionPath(*foundDriven.first, foundDriven.second) + ", which " + driver + " drives";
+        }
+
+        // What was left unexpanded must not count as free of cycles for the next target.
+        reached.insert(dimensions.begin(), dimensions.end());
+        dimensions.clear();
+        nodes.clear();
+        dimensionsLeft.clear();
+        nodesLeft.clear();
+        foundDriven = std::pair<KnobIPtr, int>();
+        isFound = false;
+
+        return why;
+    }
+
+    std::set<ChannelKnobDrivers::Dimension> takeReached()
+    {
+        reached.insert(dimensions.begin(), dimensions.end());
+        dimensions.clear();
+
+        return std::move(reached);
+    }
+
+private:
+    typedef std::pair<KnobIPtr, int> DrivenDimension;
+
+    struct NodeToExpand {
+        NodePtr node;
+        bool isWholeNetwork;
+        DrivenDimension driven; //< the dimension whose driver led here, if one did
+    };
+
+    void reach(const KnobIPtr& knob,
+               int dimension)
+    {
+        if (!knob) {
+            return;
+        }
+        for (int i = 0; i < knob->getDimension(); ++i) {
+            if (((dimension == -1) || (dimension == i)) && dimensions.insert(ChannelKnobDrivers::Dimension(knob.get(), i)).second) {
+                dimensionsLeft.push_back(std::make_pair(knob, i));
+            }
+        }
+    }
+
+    void reach(const NodePtr& node,
+               bool isWholeNetwork,
+               const DrivenDimension& driven)
+    {
+        if (!node) {
+            return;
+        }
+        if ((node == self) || (isWholeNetwork && (node == selfNetwork))) {
+            isFound = true;
+            foundDriven = driven;
+
+            return;
+        }
+        // A network reached for its result alone may be reached again as a whole.
+        if (nodes.insert(std::make_pair(static_cast<const Node*>(node.get()), isWholeNetwork)).second) {
+            nodesLeft.push_back(NodeToExpand { node, isWholeNetwork, driven });
+        }
+    }
+
+    void expandDimension(const KnobIPtr& knob,
+                         int dimension)
+    {
+        if (knob == selfKnobs) {
+            isFound = true;
+
+            return;
+        }
+        const std::pair<int, KnobIPtr> master = knob->getMaster(dimension);
+        reach(master.second, master.first);
+
+        // A driver, a link and an expression are all followed whichever gives the value: one not in
+        // use still passes on refreshes, and can come into use.
+        std::list<std::pair<KnobIWPtr, int>> read;
+        if (knob->getExpressionDependencies(dimension, read)) {
+            for (const std::pair<KnobIWPtr, int>& dependency : read) {
+                reach(dependency.first.lock(), dependency.second);
+            }
+        }
+        if (KnobHelper::anyExpressionReadsMetadata()) {
+            std::list<NodePtr> sources;
+            knob->getMetadataDependencies(dimension, &sources);
+            for (const NodePtr& source : sources) {
+                reach(source, false, DrivenDimension());
+            }
+        }
+        if (const NodePtr driver = drivers ? drivers->getDriver(*knob, dimension) : NodePtr()) {
+            const NodePtr network = enclosingNetwork(driver);
+            reach(network ? network : driver, bool(network), DrivenDimension(knob, dimension));
+        }
+
+        // What another fetch is told to read, not what it depends on: it may have refused to.
+        if (const ChannelFetch* const fetch = dynamic_cast<const ChannelFetch*>(knob->getHolder())) {
+            if (knob == fetch->getAttributeKnob(kChannelFetchParamKnobs)) {
+                for (const Path& path : fetch->_paths) {
+                    for (const std::pair<KnobIWPtr, int>& found : path.found) {
+                        reach(found.first.lock(), found.second);
+                    }
+                }
+            }
+        }
+    }
+
+    void expandNode(const NodeToExpand& next)
+    {
+        const EffectInstancePtr effect = next.node->getEffectInstance();
+        if (!effect) {
+            return;
+        }
+        for (const KnobIPtr& knob : next.node->getKnobs()) {
+            if (next.node->knobMetadataReadsFoldIntoHash(*knob)) {
+                reach(knob, -1);
+            }
+        }
+        for (const NodeWPtr& input : next.node->getInputs_copy()) {
+            reach(input.lock(), false, next.driven);
+        }
+        std::vector<NodePtr> sources;
+        effect->appendExtraHashSources(&sources);
+        for (const NodePtr& source : sources) {
+            reach(source, false, next.driven);
+        }
+        if (next.isWholeNetwork) {
+            if (const NodeGroup* const group = dynamic_cast<const NodeGroup*>(effect.get())) {
+                NodesList inside;
+                group->getNodes_recursive(inside, true);
+                for (const NodePtr& node : inside) {
+                    reach(node, false, next.driven);
+                }
+            }
+        }
+        // A channel node passes its input through while a group around it is disabled.
+        if (next.isWholeNetwork || dynamic_cast<const ChannelNode*>(effect.get())) {
+            for (NodePtr group = enclosingGroup(*next.node); group; group = enclosingGroup(*group)) {
+                reach(group->getDisabledKnob(), -1);
+            }
+        }
+    }
+
+    const NodePtr self;
+    const NodePtr selfNetwork;
+    const KnobIPtr selfKnobs;
+    const ChannelKnobDrivers* const drivers;
+
+    std::set<ChannelKnobDrivers::Dimension> reached; //< by the searches that found a cycle
+    std::set<ChannelKnobDrivers::Dimension> dimensions;
+    std::set<std::pair<const Node*, bool>> nodes;
+    std::vector<std::pair<KnobIPtr, int>> dimensionsLeft;
+    std::vector<NodeToExpand> nodesLeft;
+    bool isFound = false;
+    DrivenDimension foundDriven;
 };
 
 EffectInstance*
@@ -280,6 +532,23 @@ ChannelFetch::initializeKnobs()
             fetch->refresh();
         }
     });
+    const AppInstancePtr app = getApp();
+    if (ChannelKnobDrivers* const drivers = app ? app->getChannelKnobDrivers() : nullptr) {
+        _drivers = drivers->subscribe([weak](const std::vector<ChannelKnobDrivers::Dimension>& changed) {
+            const NodePtr node = weak.lock();
+            const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+            ChannelFetch* const fetch = dynamic_cast<ChannelFetch*>(effect.get());
+            if (!fetch || !fetch->isProjectOpen()) {
+                return;
+            }
+            for (const ChannelKnobDrivers::Dimension& dimension : changed) {
+                if (fetch->_searched.count(dimension) != 0) {
+                    fetch->onDriversChanged();
+                    break;
+                }
+            }
+        });
+    }
 }
 
 void
@@ -500,17 +769,16 @@ void
 ChannelFetch::resolve(const std::set<const KnobI*>& ignored)
 {
     const KnobIPtr knobs = getAttributeKnob(kChannelFetchParamKnobs);
-    KnobHelper* const reader = dynamic_cast<KnobHelper*>(knobs.get());
-    if (!reader) {
+    if (!knobs) {
         return;
     }
-    const std::shared_ptr<Resolved> resolved = std::make_shared<Resolved>();
     std::vector<Path> paths;
     std::string text;
+    _textError.clear();
     _hasExpression = hasExpressionInChain(knobs);
     if (_hasExpression) {
-        resolved->error = "The parameter " + knobs->getLabel() + " (" + knobs->getName() + ") cannot have an expression";
-    } else if (!readText(kChannelFetchParamKnobs, &text, &resolved->error)) {
+        _textError = "The parameter " + knobs->getLabel() + " (" + knobs->getName() + ") cannot have an expression";
+    } else if (!readText(kChannelFetchParamKnobs, &text, &_textError)) {
         text.clear();
     }
 
@@ -542,10 +810,63 @@ ChannelFetch::resolve(const std::set<const KnobI*>& ignored)
         begin = text.find_first_not_of(kWhitespace, end);
     }
 
+    const bool sameReads = std::equal(paths.begin(), paths.end(), _paths.begin(), _paths.end(), [](const Path& a, const Path& b) {
+        return std::equal(a.found.begin(), a.found.end(), b.found.begin(), b.found.end(), [](const std::pair<KnobIWPtr, int>& c, const std::pair<KnobIWPtr, int>& d) {
+            return (c.second == d.second) && (c.first.lock() == d.first.lock());
+        });
+    });
+    if (!sameReads) {
+        ++fetchedKnobsGeneration;
+    }
+    _text.swap(text);
+    _paths.swap(paths);
+    publish();
+}
+
+ChannelFetch::GraphStamp
+ChannelFetch::currentGraphStamp()
+{
+    GraphStamp stamp;
+    stamp.knobs = KnobHelper::getHashedMetadataSourcesGeneration();
+    stamp.nodes = LoopEnd::getGraphGeneration();
+    stamp.fetches = fetchedKnobsGeneration;
+
+    return stamp;
+}
+
+void
+ChannelFetch::publish()
+{
+    const KnobIPtr knobs = getAttributeKnob(kChannelFetchParamKnobs);
+    KnobHelper* const reader = dynamic_cast<KnobHelper*>(knobs.get());
+    if (!reader) {
+        return;
+    }
+    _searchedAt = currentGraphStamp();
+    {
+        const AppInstancePtr app = getApp();
+        CycleSearch cycles(getNode(), knobs, app ? app->getChannelKnobDrivers() : nullptr);
+        for (Path& path : _paths) {
+            path.refusal.clear();
+            for (const std::pair<KnobIWPtr, int>& found : path.found) {
+                const KnobIPtr knob = found.first.lock();
+                if (knob && path.refusal.empty()) {
+                    path.refusal = cycles.search(knob, found.second);
+                }
+            }
+        }
+        _searched = cycles.takeReached();
+    }
+
+    const std::shared_ptr<Resolved> resolved = std::make_shared<Resolved>();
+    resolved->error = _textError;
     std::vector<std::pair<KnobIPtr, int>> dependencies;
-    for (const Path& path : paths) {
+    for (const Path& path : _paths) {
         if (resolved->error.empty()) {
-            resolved->error = path.error;
+            resolved->error = path.error.empty() ? path.refusal : path.error;
+        }
+        if (!path.refusal.empty()) {
+            continue;
         }
         const NodePtr node = path.foundNode.lock();
         for (const std::pair<KnobIWPtr, int>& found : path.found) {
@@ -570,8 +891,7 @@ ChannelFetch::resolve(const std::set<const KnobI*>& ignored)
             resolved->targets.push_back(target);
         }
     }
-    _text.swap(text);
-    _paths.swap(paths);
+    followRefusedPaths();
 
     const std::shared_ptr<const Resolved> previous = getResolved();
     const bool changed = (previous->error != resolved->error) || (previous->targets != resolved->targets);
@@ -588,13 +908,87 @@ ChannelFetch::resolve(const std::set<const KnobI*>& ignored)
     }
 }
 
-void
-ChannelFetch::refresh()
+bool
+ChannelFetch::isProjectOpen() const
 {
     const AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    return project && !project->isProjectClosing();
+}
+
+void
+ChannelFetch::followRefusedPaths()
+{
+    for (const QMetaObject::Connection& connection : _refusedConnections) {
+        QObject::disconnect(connection);
+    }
+    _refusedConnections.clear();
+
+    std::set<const Node*> followed;
+    for (const Path& path : _paths) {
+        const NodePtr target = path.refusal.empty() ? NodePtr() : path.foundNode.lock();
+        if (!target) {
+            continue;
+        }
+        for (NodePtr node = target; node && followed.insert(node.get()).second; node = enclosingGroup(*node)) {
+            _refusedConnections.push_back(QObject::connect(node.get(), &Node::scriptNameChanged, this, [this]() { onRefusedNodeRenamed(); }));
+            _refusedConnections.push_back(QObject::connect(node.get(), &Node::linksChanged, this, [this]() { onRefusedNodeLinksChanged(); }));
+        }
+    }
+}
+
+void
+ChannelFetch::onDriversChanged()
+{
+    // The signal that deletes or restores a node reaches its drivers and its parameters in either
+    // order.
+    if (isStale()) {
+        followRenames();
+        resolve();
+    } else {
+        publish();
+    }
+}
+
+void
+ChannelFetch::onRefusedNodeRenamed()
+{
+    if (isProjectOpen()) {
+        followRenames();
+        resolve();
+    }
+}
+
+void
+ChannelFetch::onRefusedNodeLinksChanged()
+{
+    if (!isProjectOpen()) {
+        return;
+    }
+    if (isStale()) {
+        followRenames();
+        resolve();
+    }
+}
+
+bool
+ChannelFetch::isStale() const
+{
+    return std::any_of(_paths.begin(), _paths.end(), [](const Path& path) {
+        const NodePtr node = path.foundNode.lock();
+
+        // What an unresolved path or a wildcard names can appear without notice, and so can a new
+        // name of the parameter.
+        return !path.error.empty() || hasWildcard(path.knob) || !node || !node->isActivated() || path.found.empty() || (node->getKnobByName(path.knob) != path.found.front().first.lock());
+    });
+}
+
+void
+ChannelFetch::refresh()
+{
     const KnobIPtr knobs = getAttributeKnob(kChannelFetchParamKnobs);
-    if (!knobs || !project || project->isProjectClosing()) {
+    if (!knobs || !isProjectOpen()) {
         return;
     }
     const bool hasExpression = hasExpressionInChain(knobs);
@@ -609,19 +1003,11 @@ ChannelFetch::refresh()
         return;
     }
 
-    bool isStale = false;
-    for (const Path& path : _paths) {
-        const NodePtr node = path.foundNode.lock();
-        // What an unresolved path or a wildcard names can appear without notice, and so can a new
-        // name of the parameter.
-        if (!path.error.empty() || hasWildcard(path.knob) || !node || path.found.empty() || (node->getKnobByName(path.knob) != path.found.front().first.lock())) {
-            isStale = true;
-            break;
-        }
-    }
-    if (isStale) {
+    if (isStale()) {
         followRenames();
         resolve();
+    } else if (!(currentGraphStamp() == _searchedAt)) {
+        publish();
     }
 }
 

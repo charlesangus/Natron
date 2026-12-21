@@ -43,6 +43,9 @@
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuShaderCompiler.h"
+
+#include "kernelimage_glsl.h"
+#include "kernelnoise_glsl.h"
 #endif
 
 NATRON_NAMESPACE_USING
@@ -403,6 +406,34 @@ public:
     mutable std::vector<KernelGpuArgument> arguments;
 };
 
+#ifdef NATRON_HAVE_GPU
+// PixelTarget with pick() reading its source through kernelimage.slang's functions.
+class SampledPixelTarget : public PixelTarget {
+public:
+    std::string helperFunctions() const override
+    {
+        return std::string(kernelimage_glsl)
+            + "float kImageWord(uint index)\n{\nfloat v = 0.0;\nswitch (kImageSlot) {\ncase 1u:\nv = src.v[index];\nbreak;\n}\nreturn v;\n}\n";
+    }
+
+    bool callText(const KernelGpuCall& call, std::string& out, std::string* why) const override
+    {
+        if (call.function.signature.id != PixelBinding::ePick) {
+            return PixelTarget::callText(call, out, why);
+        }
+        const std::string x = "kImageLimit(float(push.x1 + pixel.x) + 0.5, 2.0, 1u, " + call.arguments[2].name + ")";
+        const std::string y = "kImageLimit(float(push.y1 + pixel.y) + 0.5, 2.0, 1u, " + call.arguments[3].name + ")";
+        out += "vec4 s = kImageSample(" + std::to_string(call.arguments[0].literal.intValue)
+            + "u, ivec4(push.x1, push.y1, push.x1 + int(push.stride), push.y1 + 64), 0u, 4u * push.stride, 4u, " + x + ", " + y
+            + ", 3u, 4, 0.0, 0.5, 1u);\n";
+        for (std::size_t c = 0; c < 4; ++c) {
+            out += call.results[c] + " = s[" + std::to_string(c) + "];\n";
+        }
+        return true;
+    }
+};
+#endif
+
 KernelGpuPlan
 pixelPlan(const std::string& source, const PixelTarget& target)
 {
@@ -442,6 +473,10 @@ TEST(KernelGpuCodegenTest, GeometrySourceIsUnchanged)
         const std::string head(kInterface);
         EXPECT_EQ(head, plan.source.substr(0, head.size())) << c.source;
         EXPECT_EQ(std::string(c.main), mainOf(plan.source)) << c.source;
+#ifdef NATRON_HAVE_GPU
+        // slangc writes this header, so a hash that covered it would change with slangc's version.
+        ASSERT_FALSE(contains(plan.source, kernelnoise_glsl)) << c.source;
+#endif
         EXPECT_EQ(c.hash, textHash(plan.source)) << c.source << "\n"
                                                  << plan.source;
         expectCompiles(plan.source);
@@ -570,6 +605,19 @@ TEST(KernelGpuCodegenTest, FullNoiseLowersToGlsl)
         ASSERT_NE(nullptr, compiled.get());
         EXPECT_TRUE(compiled->ok) << source << "\n"
                                   << compiled->log;
+    }
+}
+
+// The image helpers go through a target's hooks, alone and next to the noise functions, whose header
+// comes from the same generator and must not define the same names.
+TEST(KernelGpuCodegenTest, ImageSampleHelpersLowerToGlsl)
+{
+    const SampledPixelTarget target;
+    for (const char* source : { "@rgba = pick(1, \"matte\", @P);", "@rgba = pick(1, \"matte\", @P + fullnoise(@P));" }) {
+        const KernelGpuPlan plan = pixelPlan(source, target);
+        ASSERT_TRUE(plan.runsOnGpu()) << source << ": " << plan.cpuOnlyReason;
+        EXPECT_TRUE(contains(mainOf(plan.source), "kImageSample(1u, ")) << source;
+        expectCompiles(plan.source);
     }
 }
 

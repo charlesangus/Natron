@@ -721,7 +721,7 @@ future core work has solid ground to build on.
 | M611 | USDToGeo Source Controls | done | M358 | bosley-executor | E9 | F42 | | [M611-usdtogeo-source-controls.md](PLAN/MILESTONES/M611-usdtogeo-source-controls.md) |
 | M612 | USDGeoModify Node | done | M609, M610, M611, M159 | natron-executor-4 | E9 | F42 | | [M612-usdgeomodify-node.md](PLAN/MILESTONES/M612-usdgeomodify-node.md) |
 | M613 | Geometry Node Handles Rollout | todo | M604 |  | E28 |  | | [M613-geometry-node-handles-rollout.md](PLAN/MILESTONES/M613-geometry-node-handles-rollout.md) |
-| M628 | Texture Budget For Small Devices | doing | - | natron-executor-2 | E9 |  | | [M628-texture-budget-for-small-devices.md](PLAN/MILESTONES/M628-texture-budget-for-small-devices.md) |
+| M628 | Texture Budget For Small Devices | done | - | natron-executor-2 | E9 |  | | [M628-texture-budget-for-small-devices.md](PLAN/MILESTONES/M628-texture-budget-for-small-devices.md) |
 | M629 | ~~Stable USDRead Placeholder Digest~~ | cancelled | - | bosley-executor-2 | E9 |  | | [M629-stable-usdread-placeholder-digest.md](PLAN/MILESTONES/M629-stable-usdread-placeholder-digest.md) |
 | M630 | Headlight Toggle Relighting | todo | - |  | E9 |  | | [M630-headlight-toggle-relighting.md](PLAN/MILESTONES/M630-headlight-toggle-relighting.md) |
 | M631 | Main GUI Check Failures | done | - | natron-executor-3 | E2 |  | | [M631-main-gui-check-failures.md](PLAN/MILESTONES/M631-main-gui-check-failures.md) |

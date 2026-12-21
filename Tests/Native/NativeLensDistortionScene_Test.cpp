@@ -528,6 +528,10 @@ TEST_F(NativeLensDistortionSceneMapTest, AMapOnlyLensWarpsAsSTMap)
         connectNodes(map, stmap, kSTMapInputUV, true);
         connectNodes(source, stmap, kSTMapInputSource, true);
         ASSERT_TRUE(setKnobValues(stmap, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+        // STMap's default Clamp also moves positions within half a pixel inside the Source's border,
+        // which the lens does not. Repeat leaves every position inside the Source as it is.
+        ASSERT_TRUE(setKnobValue(stmap, kSTMapParamWrapU, std::string(kSTMapWrapRepeat)));
+        ASSERT_TRUE(setKnobValue(stmap, kSTMapParamWrapV, std::string(kSTMapWrapRepeat)));
 
         const RectI window = paritySourceWindow(source, kTime, 0);
         RenderedPlane plain;

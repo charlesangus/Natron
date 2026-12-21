@@ -25,6 +25,10 @@
 
 #include "SceneProjectionCameras.h"
 
+#include <set>
+#include <string>
+#include <vector>
+
 #include <pxr/usd/usd/primRange.h>
 
 #include "Engine/ContentHasher.h"
@@ -179,7 +183,8 @@ namespace {
      * read at times (one map when it does not vary); none when the lens is None or passes the
      * image through, or the plate's format is not recorded. frames holds the frames of times, empty
      * for the default time. False, with *error set, when the lens cannot be resolved, its map
-     * cannot be made, or maps it has in place of a model are not loaded, those being in *pending.
+     * cannot be made, or maps it has in place of a model are not loaded, those being in *pending,
+     * where pendingKeys, the load keys of what it holds, keeps each load once.
      **/
     bool
     resolveLensMaps(const PXR_NS::UsdStageRefPtr& stage,
@@ -191,6 +196,7 @@ namespace {
                     const LiveTextureSourceList& liveTextures,
                     Projection* projection,
                     std::vector<SceneLensMaps::Request>* pending,
+                    std::set<std::string>* pendingKeys,
                     std::string* error)
     {
         const auto fail = [projection]() {
@@ -208,6 +214,9 @@ namespace {
         }
         const LensModels::Frame frame = { (double)format.x1, (double)format.y1, (double)format.x2, (double)format.y2, par };
         std::vector<SceneLensMaps::Request> missing;
+        std::set<std::string> missingKeys;
+        std::string previousKey;
+        LensModels::Frame previousFrame = frame;
         bool varies = false;
         for (std::size_t i = 0; i < times.size(); ++i) {
             SceneLensSource::Resolved resolved;
@@ -220,6 +229,17 @@ namespace {
             SceneLensMapBake::Request request;
             if (resolved.status == SceneLensSource::Resolved::eStatusMaps) {
                 resolved.maps.frame = (i < frames.size()) ? frames[i] : 0.;
+                const std::string key = SceneLensMaps::getLoadKey(resolved.maps);
+                if (!projection->lensMaps.empty() && (key == previousKey) && (resolved.frame == previousFrame)) {
+                    const SceneLensMapBake::Request same = projection->lensMaps.back();
+                    const std::string sameUri = projection->lensMapUris.back();
+                    projection->lensMaps.push_back(same);
+                    projection->lensMapUris.push_back(sameUri);
+                    continue;
+                }
+                if (missingKeys.count(key)) {
+                    continue;
+                }
                 resolved.maps.liveTextures = liveTextures;
                 const SceneLensMapBake::MapLookup lookup = SceneLensMapBake::findMapRequest(resolved.maps, resolved.frame, frame, &request, error);
                 if (lookup == SceneLensMapBake::eMapLookupFailed) {
@@ -228,8 +248,11 @@ namespace {
                 if (lookup == SceneLensMapBake::eMapLookupNotLoaded) {
                     // Every frame's map is asked for at once, so that one round of loads is enough.
                     missing.push_back(resolved.maps);
+                    missingKeys.insert(key);
                     continue;
                 }
+                previousKey = key;
+                previousFrame = resolved.frame;
             } else if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
                 // A lens's model and whether the camera has one never animate, but a map can end.
                 if (!projection->lensMaps.empty() || !missing.empty()) {
@@ -248,7 +271,11 @@ namespace {
         }
         if (!missing.empty()) {
             if (pending) {
-                pending->insert(pending->end(), missing.begin(), missing.end());
+                for (const SceneLensMaps::Request& maps : missing) {
+                    if (pendingKeys->insert(SceneLensMaps::getLoadKey(maps)).second) {
+                        pending->push_back(maps);
+                    }
+                }
             }
             *error = "The lens's map has not been loaded yet.";
 
@@ -487,6 +514,7 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
     const PXR_NS::TfToken cameraName(kUSDProject3DAttrCamera);
     const double timeCodesPerSecond = stage->GetTimeCodesPerSecond();
     std::vector<Projection> projections;
+    std::set<std::string> pendingLensKeys;
     for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
         const PXR_NS::UsdAttribute cameraAttribute = prim.GetAttribute(cameraName);
         std::string camera;
@@ -551,7 +579,7 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
             }
         }
         std::string lensError;
-        if (!resolveLensMaps(stage, prim, cameraPath.GetString(), fitValue, lensTimes, frames, liveTextures, &projection, pendingLensMaps, &lensError)) {
+        if (!resolveLensMaps(stage, prim, cameraPath.GetString(), fitValue, lensTimes, frames, liveTextures, &projection, pendingLensMaps, &pendingLensKeys, &lensError)) {
             if (unresolved) {
                 unresolved->push_back(Unresolved { prim.GetPath(), camera, lensError.empty() ? std::string("The lens could not be resolved.") : lensError });
             }

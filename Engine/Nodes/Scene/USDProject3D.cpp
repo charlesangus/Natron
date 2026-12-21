@@ -1295,6 +1295,8 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                     const LensModels::Frame lensFormat = { (double)plateFormat.x1, (double)plateFormat.y1, (double)plateFormat.x2, (double)plateFormat.y2, platePar };
                     const std::vector<double> lensFrames = useFrameHold ? std::vector<double>(1, frameHold) : SceneNodeAuthoring::getSampleFrames(range);
                     bool lensVaries = false;
+                    std::string previousMapKey;
+                    LensModels::Frame previousMapFrame = lensFormat;
                     for (double frame : lensFrames) {
                         SceneLensSource::Resolved resolved;
                         SceneLensSource::resolveOnStage(stage, cameraPath, lensId, PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(cameraScene, frame, fps)), lensFormat, fitValue, &resolved);
@@ -1323,6 +1325,16 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                         if (mapped) {
                             SceneLensMaps::Request maps = resolved.maps;
                             maps.frame = frame;
+                            const std::string mapKey = SceneLensMaps::getLoadKey(maps);
+                            if (!computed->lensMaps.empty() && (mapKey == previousMapKey) && (resolved.frame == previousMapFrame)) {
+                                const SceneLensMapBake::Request same = computed->lensMaps.back();
+                                const std::string sameUri = computed->lensMapUris.back();
+                                computed->lensMaps.push_back(same);
+                                computed->lensMapUris.push_back(sameUri);
+                                continue;
+                            }
+                            previousMapKey = mapKey;
+                            previousMapFrame = resolved.frame;
                             maps.liveTextures = SceneOps::getLiveTextures(cameraScene);
                             std::string mapError;
                             const SceneLensMaps::Status loaded = SceneLensMapBake::makeMapRequest(maps, resolved.frame, lensFormat, [this]() { return aborted(); }, &request, &mapError);

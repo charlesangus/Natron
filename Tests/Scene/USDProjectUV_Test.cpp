@@ -875,6 +875,13 @@ TEST_F(USDProjectUVTest, AMapThatStaysTheSameFileLeavesTheUVsWithoutTimeSamples)
     ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "twice", values, SceneLens::eAddModeAppend, &error)) << error;
     createReaderRig(stage);
     ASSERT_TRUE(bool(projector));
+    // The lens menu only takes the ids of named lenses it lists.
+    USDProjectUV* effect = dynamic_cast<USDProjectUV*>(projector->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
+    ASSERT_TRUE(job != nullptr);
+    job->wait();
+    EXPECT_TRUE(effect->applyCameraMenu(job));
 
     setLens(SceneLensSource::noneLensId());
     const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);

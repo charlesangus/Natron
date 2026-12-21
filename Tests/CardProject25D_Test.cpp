@@ -1249,6 +1249,10 @@ protected:
     }
 };
 
+class CardProject25DGpuLensTest
+    : public CardProject25DGpuTest {
+};
+
 // A turned, shrunk card under a cubic filter, so the frame has filtered taps, the card's edges and
 // the opaque outside.
 TEST_F(CardProject25DGpuTest, ATurnedCardRendersAlikeOnTheGpu)
@@ -1292,7 +1296,7 @@ TEST_F(CardProject25DGpuTest, MotionBlurRendersAlikeOnTheGpu)
     expectGpuParity("panning camera", { source, camera, card }, card, 2.);
 }
 
-TEST_F(CardProject25DGpuTest, AMapPairRendersAlikeOnTheGpu)
+TEST_F(CardProject25DGpuLensTest, AMapPairRendersAlikeOnTheGpu)
 {
     NodePtr source;
     NodePtr camera;
@@ -1322,7 +1326,7 @@ TEST_F(CardProject25DGpuTest, AMapPairRendersAlikeOnTheGpu)
 
 // A single map's other side is its inverse, solved on the CPU. The map is a diagonal IDistort ramp,
 // so its inverse is not a translation.
-TEST_F(CardProject25DGpuTest, AOneMapRendersAlikeOnTheGpu)
+TEST_F(CardProject25DGpuLensTest, AOneMapRendersAlikeOnTheGpu)
 {
     NodePtr source;
     NodePtr camera;
@@ -1350,7 +1354,7 @@ TEST_F(CardProject25DGpuTest, AOneMapRendersAlikeOnTheGpu)
 // The inverse is solved from the map's pixels before the card's region records, so a map rendered
 // on the GPU is read back from the frame's store rather than rendered again while the region holds
 // its buffers.
-TEST_F(CardProject25DGpuTest, AOneMapRenderedOnTheGpuRendersAlike)
+TEST_F(CardProject25DGpuLensTest, AOneMapRenderedOnTheGpuRendersAlike)
 {
     NodePtr source;
     NodePtr camera;
@@ -1385,7 +1389,7 @@ TEST_F(CardProject25DGpuTest, AOneMapRenderedOnTheGpuRendersAlike)
 }
 
 // A 3DE anamorphic lens on both cameras, with the card turned so the lenses do not cancel.
-TEST_F(CardProject25DGpuTest, SceneLensesRenderAlikeOnTheGpu)
+TEST_F(CardProject25DGpuLensTest, SceneLensesRenderAlikeOnTheGpu)
 {
     NodePtr source;
     NodePtr reader;
@@ -1404,7 +1408,7 @@ TEST_F(CardProject25DGpuTest, SceneLensesRenderAlikeOnTheGpu)
     expectGpuParity("projection lens", { source, reader, card }, card, 1.);
 }
 
-TEST_F(CardProject25DGpuTest, AMapOnlyLensRendersAlikeOnTheGpu)
+TEST_F(CardProject25DGpuLensTest, AMapOnlyLensRendersAlikeOnTheGpu)
 {
     NodePtr source;
     NodePtr card;

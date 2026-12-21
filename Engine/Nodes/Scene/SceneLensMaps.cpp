@@ -44,6 +44,7 @@
 #include <OpenImageIO/imageio.h>
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 
 #include "Engine/AbortPollHook.h"
 #include "Engine/FileStampRegistry.h"
@@ -664,31 +665,35 @@ namespace {
             if (aborted && aborted()) {
                 return eStatusAborted;
             }
-            tbb::parallel_for(tbb::blocked_range<std::size_t>(band, std::min(count, band + kInvertedTexelsPerBand)), [&](const tbb::blocked_range<std::size_t>& range) {
-                std::size_t found = 0;
-                for (std::size_t index = range.begin(); index < range.end(); ++index) {
-                    const int j = (int)(index / outColumns);
-                    const int i = (int)(index % outColumns);
-                    float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
-                    Point target;
-                    target.x = out.x1 + i + 0.5;
-                    target.y = out.y1 + j + 0.5;
-                    Point seed = target;
-                    (void)seeds.lookup(target, &seed);
-                    Point solution;
-                    if ((OverlayPointMap::invertNumerically(forward, target, seed, &solution, options) != OverlayPointMap::eMapped)
-                        || !std::isfinite(solution.x) || !std::isfinite(solution.y)) {
-                        std::fill(texel, texel + 4, 0.f);
-                        continue;
+            // This thread holds the map's loading mark: were TBB to let it steal a task that loads the
+            // same map while it waits here, that task would wait on this very thread.
+            tbb::this_task_arena::isolate([&]() {
+                tbb::parallel_for(tbb::blocked_range<std::size_t>(band, std::min(count, band + kInvertedTexelsPerBand)), [&](const tbb::blocked_range<std::size_t>& range) {
+                    std::size_t found = 0;
+                    for (std::size_t index = range.begin(); index < range.end(); ++index) {
+                        const int j = (int)(index / outColumns);
+                        const int i = (int)(index % outColumns);
+                        float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
+                        Point target;
+                        target.x = out.x1 + i + 0.5;
+                        target.y = out.y1 + j + 0.5;
+                        Point seed = target;
+                        (void)seeds.lookup(target, &seed);
+                        Point solution;
+                        if ((OverlayPointMap::invertNumerically(forward, target, seed, &solution, options) != OverlayPointMap::eMapped)
+                            || !std::isfinite(solution.x) || !std::isfinite(solution.y)) {
+                            std::fill(texel, texel + 4, 0.f);
+                            continue;
+                        }
+                        texel[0] = (float)((solution.x - format.x1) / width);
+                        texel[1] = (float)((solution.y - format.y1) / height);
+                        texel[2] = 0.f;
+                        texel[3] = 1.f;
+                        ++found;
                     }
-                    texel[0] = (float)((solution.x - format.x1) / width);
-                    texel[1] = (float)((solution.y - format.y1) / height);
-                    texel[2] = 0.f;
-                    texel[3] = 1.f;
-                    ++found;
-                }
-                std::lock_guard<std::mutex> lock(positionsMutex);
-                positions += found;
+                    std::lock_guard<std::mutex> lock(positionsMutex);
+                    positions += found;
+                });
             });
         }
         if (positions == 0) {
@@ -792,6 +797,22 @@ findLoaded(const Request& request,
     std::lock_guard<std::mutex> lock(cache.mutex);
 
     return cache.findLocked(key);
+}
+
+std::string
+getLoadKey(const Request& request)
+{
+    std::string key;
+    bool live = false;
+
+    for (const std::string* path : { &request.undistortMap, &request.redistortMap }) {
+        // The length keeps the two directions apart whatever a path contains.
+        const std::string source = path->empty() ? std::string() : sourceKey(request, *path);
+        key += std::to_string(source.size()) + ":" + source;
+        live = live || isLiveUri(*path);
+    }
+
+    return live ? (key + "|" + bitsOf(request.frame)) : key;
 }
 
 void

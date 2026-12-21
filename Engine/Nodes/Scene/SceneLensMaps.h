@@ -130,6 +130,10 @@ Status load(const Request& request,
 MapConstPtr findLoaded(const Request& request,
                        Direction direction);
 
+/// Names what loading @p request reads: equal for two requests that one load serves. A file's names
+/// its stamp but no frame; only a natron:// map's names the frame it is rendered at.
+std::string getLoadKey(const Request& request);
+
 /// Forgets every loaded map; maps held elsewhere stay valid.
 void clearCache();
 } // namespace SceneLensMaps

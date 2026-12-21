@@ -2610,6 +2610,7 @@ TEST_F(USDProject3DTest, AMapOnlyLensAuthorsItsOwnMapWhereAModelBakesOne)
     getKnob<KnobChoice>(lens, "model")->setValueFromID(kSceneLensModelNone, 0);
     getKnob<KnobFile>(lens, kUSDLensDistortionParamUndistortMapFile)->setValue(mapPath);
     ASSERT_TRUE(lens->connectInput(camera, 0));
+    ASSERT_NE(-1, projector->disconnectInput(kUSDProject3DInputCamera));
     ASSERT_TRUE(projector->connectInput(lens, kUSDProject3DInputCamera));
 
     LiveTextureStore& store = LiveTextureStore::instance();

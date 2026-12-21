@@ -1,25 +1,124 @@
 # USDLight
 
-Authors a UsdLux light at Prim Path (default `/` and the node's name, such as `/USDLight1`, following renames until the path is edited). Type picks the prim:
-`DistantLight` (Angle), `SphereLight` (Radius), `RectLight` (Width, Height) or
-`DomeLight` (Texture File). The node has no input and is a
-scene source; combine it with other scenes through USDMerge, or put it under a
-USDXformPrim.
+Authors a UsdLux light at Prim Path (default `/` and the node's name, such as `/USDLight1`, following renames until the path is edited). Light Type picks the prim:
 
-Color, Intensity, Exposure and Normalize map directly to `inputs:color`,
-`inputs:intensity`, `inputs:exposure` and `inputs:normalize` for every type.
-Normalize is on by default, so Intensity alone sets the brightness whatever the
-light's size: UsdLux scales an unnormalized light's power by its area, or for a
-distant light by its solid angle, which leaves a 0.53 degree distant light of
-Intensity 1 about 7e-5 as bright as a normalized one.
-Color is in the project working space and written unchanged; the node does no
-colour conversion.
+| Light Type | Prim | Own knobs |
+|---|---|---|
+| Distant | `DistantLight` | Angle |
+| Sphere | `SphereLight` | Radius, Treat As Point |
+| Rect | `RectLight` | Width, Height, Texture File |
+| Disk | `DiskLight` | Radius |
+| Cylinder | `CylinderLight` | Radius, Length, Treat As Line |
+| Dome | `DomeLight` or `DomeLight_1` | Texture File, Texture Format, Guide Radius, Pole Axis, Portals |
+| Portal | `PortalLight` | Width, Height |
 
-A dome's Texture File is authored as `inputs:texture:file` whether or not it
-resolves. When it does not resolve, the node sets a persistent warning naming the
-path and the light renders untextured; the warning clears once the path resolves
-or the type changes.
+The node has no input and is a scene source; combine it with other scenes through
+USDMerge, or put it under a USDXformPrim. A knob that does not belong to the chosen type is
+hidden and authors nothing; its value stays on the node, so switching back finds it again.
 
-The transform knobs, animation and prim path rules are those of USDCamera.
+The transform knobs, animation and prim path rules are those of USDCamera. Every
+knob can be animated, as time samples, except the choices (Light Type, Visible In Render,
+Texture Format, Pole Axis), Enable Shaping and the files (Texture File, IES File).
+
+## Inputs on every type
+
+- Color, Intensity, Exposure and Normalize are `inputs:color`, `inputs:intensity`,
+  `inputs:exposure` and `inputs:normalize`. Normalize is on by default, so Intensity alone
+  sets the brightness whatever the light's size: UsdLux scales an unnormalized light's power
+  by its area, or for a distant light by its solid angle, which leaves a 0.53 degree distant
+  light of Intensity 1 about 7e-5 as bright as a normalized one. Color is in the project
+  working space and written unchanged; the node does no colour conversion.
+- Diffuse and Specular (default 1) are `inputs:diffuse` and `inputs:specular`, multipliers
+  on the light's effect on diffuse and specular reflection.
+- Enable Color Temperature (default off) is `inputs:enableColorTemperature`. Color
+  Temperature (default 6500 kelvin, shown only while Enable Color Temperature is on) is
+  `inputs:colorTemperature`, and is authored only while Enable Color Temperature is on
+  (or animated, since it may turn on at some frame).
+- Visible In Render is Default, On or Off. Default authors nothing and leaves it to the
+  renderer: a dome's environment shows as the background and every other light stays
+  hidden. On and Off author `visibleInPrimaryRay`. The light still illuminates the scene
+  when hidden. A dome is hidden through the render setting, so Off on one dome hides the
+  environment behind every dome of the scene.
+
+## Types
+
+**Distant.** Angle (default 0.53 degrees) is `inputs:angle`, the angular diameter. The
+light shines along the prim's -Z axis.
+
+**Sphere.** Radius (`inputs:radius`) and Treat As Point (`treatAsPoint`), which renders the
+light as a point of zero radius and keeps Radius for its power when Normalize is on.
+
+**Rect.** Width and Height (`inputs:width`, `inputs:height`) in the prim's XY plane,
+facing -Z. Texture File (`inputs:texture:file`) maps an image over the area.
+
+**Disk.** Radius (`inputs:radius`) of a circle in the prim's XY plane, facing -Z.
+
+**Cylinder.** Radius and Length (`inputs:radius`, `inputs:length`) of a tube along the
+prim's X axis, emitting outwards, and Treat As Line (`treatAsLine`), which renders it as
+a line of zero radius and keeps Radius for its power when Normalize is on.
+
+**Dome.** Light from a sphere at infinity.
+- Texture File is `inputs:texture:file`, authored whether or not it resolves. When it does
+  not resolve, the node sets a persistent warning naming the path and the light renders
+  untextured; the warning clears once the path resolves or the type changes. A Rect's
+  Texture File warns the same way.
+- Texture Format is `inputs:texture:format`: Automatic (`automatic`), Lat-Long
+  (`latlong`), Mirrored Ball (`mirroredBall`), Angular (`angular`) or Cube Map Vertical
+  Cross (`cubeMapVerticalCross`).
+- Guide Radius (`guideRadius`, default 100000) is the radius of the sphere a viewer draws
+  the dome as; it does not change how the dome lights the scene.
+- Pole Axis picks the axis the texture's poles lie on. Scene authors a `DomeLight`, which
+  follows the stage's up axis. Y and Z author a `DomeLight_1` with the uniform `poleAxis`
+  set to `Y` or `Z`, whatever the stage's up axis; `poleAxis` is a uniform attribute, so
+  it cannot be animated. Switching Pole Axis re-defines the prim's type in the node's layer.
+- Portals is a prim pattern for the `portals` relationship. A plain path is authored as a
+  target as given, since portals normally come from other nodes in the graph. A plain path
+  that exists in this node's own layer but is not a `PortalLight` is skipped, with a
+  warning naming it. A wildcard pattern matches only prims in this node's own layer, so
+  it can match only a portal this node authors; a match that is not a `PortalLight` is
+  skipped, with a warning naming the first.
+
+**Portal.** Width and Height (`inputs:width`, `inputs:height`) of a rectangle in the
+prim's XY plane through which a dome's environment enters, such as a window, so the
+renderer samples the dome where its light can reach the scene. A portal emits no light
+of its own. MoonRay has no portal light; USDRender warns that it ignores one.
+
+## Shaping
+
+The Shaping group is hidden for Distant, Dome and Portal. Enable Shaping (default off)
+applies `ShapingAPI`; while it is off nothing in the group is authored, whatever the
+hidden values hold.
+
+- Cone Angle (`inputs:shaping:cone:angle`, default 90) is the angle in degrees from the
+  light's -Z axis to the edge of its cone. 90 or more leaves the light unconfined and the
+  viewer draws no cone.
+- Cone Softness (`inputs:shaping:cone:softness`, default 0) is the fraction of Cone Angle,
+  in from the edge, where the light starts to fade.
+- Focus (`inputs:shaping:focus`, default 0) concentrates the emission towards -Z.
+  Focus Tint (`inputs:shaping:focusTint`, default black) is the colour off axis.
+- IES File (`inputs:shaping:ies:file`) is an IES profile, authored whether or not it
+  resolves, with the same persistent warning as an unresolved texture. IES Angle Scale
+  (`inputs:shaping:ies:angleScale`, default 0) rescales its angles, and IES Normalize
+  (`inputs:shaping:ies:normalize`, default off) divides it by its brightest value.
+
+## Shadow
+
+Each input of the Shadow group has its own Authored toggle, off by default, shown beside
+it. An input is authored only while its toggle is on, and `ShadowAPI` is applied only once
+at least one toggle is on. Editing an input turns its toggle on.
+
+- Shadow Enable (`inputs:shadow:enable`, default on)
+- Shadow Color (`inputs:shadow:color`, default black)
+- Shadow Distance (`inputs:shadow:distance`, default -1, no limit)
+- Shadow Falloff (`inputs:shadow:falloff`, default -1, no falloff)
+- Shadow Falloff Gamma (`inputs:shadow:falloffGamma`, default 1)
+
+## Viewer guides
+
+The viewer draws a guide for every light, imported ones included. A Portal is drawn as
+its rectangle with ticks pointing inwards. A light with `ShapingAPI` and a Cone Angle
+below 90 gains a cone: a circle at the guide's display length joined to the light by four
+lines, and, while Cone Softness is above 0, a second dashed circle where the fade starts,
+at Cone Angle times one minus Cone Softness.
 
 Tolerance: none recorded.

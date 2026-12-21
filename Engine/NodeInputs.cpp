@@ -1131,8 +1131,13 @@ Node::refusesInputNode(const NodePtr& input,
     while (source && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
         source = source->getRealInput(0);
     }
+    // A placeholder for a missing plug-in cannot say what that plug-in was, and its saved edges
+    // must load and save back unchanged.
+    if (!source || (source->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN)) {
+        return false;
+    }
 
-    return source && _imp->effect->refusesInputNode(inputNumber, *source, reason);
+    return _imp->effect->refusesInputNode(inputNumber, *source, reason);
 }
 
 bool

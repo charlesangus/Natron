@@ -28,9 +28,17 @@
 
 #include "Global/Macros.h"
 
+#include <string>
+#include <vector>
+
 #include "Engine/Geo/Pyro/PyroControlField.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Global/GlobalDefines.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -43,6 +51,20 @@ NATRON_NAMESPACE_ENTER
 
 inline constexpr const char* kPyroFlameField = "flame";
 inline constexpr const char* kPyroDivergenceField = "divergence";
+
+enum class PyroDensityEmission {
+    // density = max(density, emission)
+    eMax,
+    // density += emission * dt
+    eAdd,
+};
+
+enum class PyroTemperatureEmission {
+    // Where the emission exceeds the temperature, the temperature moves toward it at the strength's rate.
+    ePull,
+    // temperature += emission * dt
+    eAdd,
+};
 
 struct PyroCombustionSettings {
     // Adds the flame field and burns it down each substep.
@@ -69,6 +91,83 @@ double pyroFlameBurn(double dt,
  **/
 int pyroApplyExpansion(SparseTileField& field,
                        const PyroCombustionSettings& settings);
+
+/*
+ * The expansion and the emission read the flame before it burns, which makes the pass equal
+ * pyroApplyExpansion() followed by the flame part of pyroApplyFieldsPointwise(). Without a flame
+ * field the emission does nothing and the divergence is 0.
+ */
+
+struct PyroCombustionPassSettings {
+    PyroCombustionSettings flame;
+    bool emitDensity = false;
+    PyroDensityEmission densityOperation = PyroDensityEmission::eMax;
+    double densityScale = 1.;
+    PyroRemapSettings densityFlame;
+    bool emitTemperature = false;
+    PyroTemperatureEmission temperatureOperation = PyroTemperatureEmission::ePull;
+    // The rate, per second, of the pull.
+    double temperatureStrength = 1.;
+    double temperatureScale = 1.;
+    PyroRemapSettings temperatureFlame;
+};
+
+/** @brief Throws std::invalid_argument for a setting pyroValidateCombustionSettings() or a non-finite scale refuses. */
+void pyroValidateCombustionPass(const PyroCombustionPassSettings& settings);
+
+/** @brief The scalar fields the pass writes, each at background 0. */
+std::vector<PyroResidentField> pyroCombustionWrites(const PyroCombustionPassSettings& settings);
+
+/** @brief What the pass cannot do or adds on @p field, empty when it runs as set. */
+std::string pyroCombustionNote(const SparseTileField& field,
+                               const PyroCombustionPassSettings& settings);
+
+/**
+ * @brief Runs the pass over @p dt, the expansion even when @p dt is 0, after adding the fields it
+ * writes; returns pyroCombustionNote() of @p field as it was.
+ **/
+std::string pyroApplyCombustion(SparseTileField& field,
+                                double dt,
+                                const PyroCombustionPassSettings& settings);
+
+#ifdef NATRON_HAVE_GPU
+/**
+ * @brief Records pyroApplyCombustion() on @p device, the upload of @p field, which must already
+ * hold the fields the pass writes; a missing one is left alone.
+ **/
+gpu::GpuStatus pyroApplyCombustionGpu(gpu::GpuRecordContext& ctx,
+                                      const SparseTileField& field,
+                                      SparseTileFieldGpu& device,
+                                      double dt,
+                                      const PyroCombustionPassSettings& settings);
+#endif
+
+class PyroCombustionStep : public PyroMicrosolverStep {
+public:
+    /** @brief Throws std::invalid_argument as pyroValidateCombustionPass(). */
+    explicit PyroCombustionStep(PyroCombustionPassSettings settings);
+
+    const PyroCombustionPassSettings& settings() const { return _settings; }
+
+    std::string note(const SparseTileField& field) const;
+
+    std::vector<PyroResidentField> residentFields() const override;
+
+    bool gpuRuns(std::string* why) const override;
+
+    void applyCpu(SparseTileField& field,
+                  const PyroSubstep& sub) const override;
+
+#ifdef NATRON_HAVE_GPU
+    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
+                             const SparseTileField& field,
+                             SparseTileFieldGpu& device,
+                             const PyroSubstep& sub) const override;
+#endif
+
+private:
+    PyroCombustionPassSettings _settings;
+};
 
 NATRON_NAMESPACE_EXIT
 

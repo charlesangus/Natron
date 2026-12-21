@@ -31,8 +31,10 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Engine/Geo/Pyro/PyroFields.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroNoise.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Global/GlobalDefines.h"
@@ -191,6 +193,128 @@ gpu::GpuStatus pyroApplyShapeGpu(gpu::GpuRecordContext& ctx,
                                  double time,
                                  const PyroShapeSettings& settings);
 #endif
+
+/*
+ * Each pass gives, bit for bit, the velocity pyroApplyShape() gives with the other forces at a zero
+ * amount. The guide field, added at 0 when missing, receives the force's mask at the voxel centres:
+ * the threshold weight times the control weight, or f * c (as above) for shredding, 0 where there is
+ * no gradient to shred along. An inactive force writes 0.
+ *
+ * Throws std::invalid_argument when the guide field names the threshold or control field the pass
+ * reads, since the pass would then overwrite its own input.
+ */
+
+void pyroApplyDisturbance(SparseTileField& field,
+                          double dt,
+                          double time,
+                          const PyroDisturbanceSettings& settings,
+                          const std::string& guideField = std::string());
+
+void pyroApplyTurbulence(SparseTileField& field,
+                         double dt,
+                         double time,
+                         const PyroTurbulenceSettings& settings,
+                         const std::string& guideField = std::string());
+
+void pyroApplyShredding(SparseTileField& field,
+                        double dt,
+                        double time,
+                        const PyroShreddingSettings& settings,
+                        const std::string& guideField = std::string());
+
+#ifdef NATRON_HAVE_GPU
+/**
+ * @brief Records the pass of @p force in @p settings, whose other forces are not read, on
+ * @p device, @p field being the host field it was uploaded from. A guide field, when named, must
+ * already be a scalar field of both. Ends with a compute barrier.
+ **/
+gpu::GpuStatus pyroApplyShapePassGpu(gpu::GpuRecordContext& ctx,
+                                     const SparseTileField& field,
+                                     SparseTileFieldGpu& device,
+                                     PyroShapeForceKind force,
+                                     double dt,
+                                     double time,
+                                     const PyroShapeSettings& settings,
+                                     const std::string& guideField = std::string());
+#endif
+
+/**
+ * @brief The noise time of @p sub, in seconds: (frame - 1 + fraction) * @p secondsPerFrame, so a
+ * frame's substeps and a resumed solve see the same noise.
+ **/
+double pyroShapeNoiseTime(const PyroSubstep& sub,
+                          double secondsPerFrame);
+
+/**
+ * @brief Threshold and control fields are only read, so the step does not add them: a missing one
+ * leaves its weight at 1, and a missing shredding threshold field makes the step leave the velocity
+ * alone, which note() reports.
+ **/
+class PyroShapeStep : public PyroMicrosolverStep {
+public:
+    std::vector<PyroResidentField> residentFields() const override;
+
+    bool writesVelocity() const override;
+
+    bool gpuRuns(std::string* why) const override;
+
+    void applyCpu(SparseTileField& field,
+                  const PyroSubstep& sub) const override;
+
+#ifdef NATRON_HAVE_GPU
+    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
+                             const SparseTileField& field,
+                             SparseTileFieldGpu& device,
+                             const PyroSubstep& sub) const override;
+#endif
+
+    std::vector<std::string> guideFields() const override;
+
+    PyroShapeForceKind force() const { return _force; }
+
+    /** @brief As given, but with the amounts of the forces other than force() at 0. */
+    const PyroShapeSettings& settings() const { return _settings; }
+
+    /**
+     * @brief What the step does differently on @p field than its settings say: a threshold or
+     * control field it lacks, or a Base Block Size below the voxel size. Empty when nothing is.
+     **/
+    std::string note(const SparseTileField& field) const;
+
+protected:
+    /** @brief Throws std::invalid_argument as the passes do for @p guideField. */
+    PyroShapeStep(PyroShapeForceKind force,
+                  const PyroShapeSettings& settings,
+                  double secondsPerFrame,
+                  std::string guideField);
+
+private:
+    PyroShapeForceKind _force;
+    PyroShapeSettings _settings;
+    double _secondsPerFrame;
+    std::string _guideField;
+};
+
+class PyroDisturbanceStep : public PyroShapeStep {
+public:
+    PyroDisturbanceStep(const PyroDisturbanceSettings& settings,
+                        double secondsPerFrame,
+                        std::string guideField = std::string());
+};
+
+class PyroTurbulenceStep : public PyroShapeStep {
+public:
+    PyroTurbulenceStep(const PyroTurbulenceSettings& settings,
+                       double secondsPerFrame,
+                       std::string guideField = std::string());
+};
+
+class PyroShreddingStep : public PyroShapeStep {
+public:
+    PyroShreddingStep(const PyroShreddingSettings& settings,
+                      double secondsPerFrame,
+                      std::string guideField = std::string());
+};
 
 NATRON_NAMESPACE_EXIT
 

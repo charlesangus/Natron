@@ -1,12 +1,12 @@
 import sparse_tiles;
 
-// Buoyancy, density-weighted gravity and wind on one velocity component: the twin of
-// Engine/Geo/Pyro/PyroForces.cpp's pyroApplyForces, which records one dispatch per axis. One
-// thread per face of the axis's velocity lattice; each reads and writes only its own face, so
+// The twins of the passes in Engine/Geo/Pyro/PyroForces.cpp, which records one dispatch per axis.
+// One thread per face of the axis's velocity lattice; each reads and writes only its own face, so
 // the component is updated in place. Positions are taken in scalar index space (scalar voxel
 // centres on integers), where the temperature and density are sampled trilinearly.
 //
 // Groups beyond what one dimension of a dispatch may hold continue along y; groupsX is the x extent.
+// The entries share one layout, as every kernel of a module reflects the module's whole layout.
 
 static const uint kForcesThreads = 256u;
 
@@ -17,6 +17,7 @@ struct PyroForcesParams {
     uint groupsX;
     uint axis;
     uint useTemperature;
+    // In pyro_field_force_apply: the force acts in proportion to the density.
     uint useDensity;
     // With an empty Density Range: the remapped density is 1 at or above densityLow, else 0.
     uint densityStep;
@@ -38,6 +39,16 @@ struct PyroForcesParams {
     float windWeight;
     float temperatureBackground;
     float densityBackground;
+    uint volumeTiles;
+    uint volumeStride;
+    uint volumeComponent;
+    float volumeBackground;
+    float volumeScale;
+    // The volume's index position of scalar index position p: p * volumeIndexScale + volumeOffset.
+    float volumeIndexScale;
+    float volumeOffsetX;
+    float volumeOffsetY;
+    float volumeOffsetZ;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<int> forcesCoords;
@@ -47,34 +58,38 @@ struct PyroForcesParams {
 [[vk::binding(4, 0)]] StructuredBuffer<float> forcesDensity;
 [[vk::binding(5, 0)]] StructuredBuffer<float> forcesRamp;
 [[vk::binding(6, 0)]] RWStructuredBuffer<float> forcesVelocity;
+[[vk::binding(7, 0)]] StructuredBuffer<int> forcesVolumeCoords;
+[[vk::binding(8, 0)]] StructuredBuffer<int> forcesVolumeNeighbours;
+[[vk::binding(9, 0)]] StructuredBuffer<float> forcesVolume;
 [[vk::push_constant]] ConstantBuffer<PyroForcesParams> forcesParams;
+
+// The helpers keep to one return each: lavapipe miscompiles early returns in inlined functions.
 
 float forcesRampAt(float t)
 {
     const uint n = forcesParams.rampCount;
-    if (n == 0u)
-        return 1.0;
-    if (n == 1u)
-        return forcesRamp[0];
-    const float x = clamp(t, 0.0, 1.0) * float(n - 1u);
-    const uint i0 = min(uint(floor(x)), n - 2u);
-    const float f = x - float(i0);
-    return forcesRamp[i0] * (1.0 - f) + forcesRamp[i0 + 1u] * f;
+    float r = 1.0;
+    if (n == 1u) {
+        r = forcesRamp[0];
+    } else if (n > 1u) {
+        const float x = clamp(t, 0.0, 1.0) * float(n - 1u);
+        const uint i0 = min(uint(floor(x)), n - 2u);
+        const float f = x - float(i0);
+        r = forcesRamp[i0] * (1.0 - f) + forcesRamp[i0 + 1u] * f;
+    }
+    return r;
 }
 
 float forcesRemapDensity(float d)
 {
+    float r = clamp((d - forcesParams.densityLow) * forcesParams.densityInvRange, 0.0, 1.0);
     if (forcesParams.densityStep != 0u)
-        return d >= forcesParams.densityLow ? 1.0 : 0.0;
-    return clamp((d - forcesParams.densityLow) * forcesParams.densityInvRange, 0.0, 1.0);
+        r = d >= forcesParams.densityLow ? 1.0 : 0.0;
+    return r;
 }
 
-[numthreads(256, 1, 1)]
-void pyro_forces_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
+float3 forcesFacePosition(uint voxel)
 {
-    const uint voxel = (gid.y * forcesParams.groupsX + gid.x) * kForcesThreads + lid.x;
-    if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
-        return;
     const uint slot = voxel / kSparseTileVoxels;
     const uint off = voxel % kSparseTileVoxels;
     const int3 tile = int3(forcesVelocityCoords[slot * 3u], forcesVelocityCoords[slot * 3u + 1u],
@@ -83,11 +98,14 @@ void pyro_forces_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const float s = forcesParams.latticeScale;
     float3 p = (float3(ijk) + 0.5) * s - 0.5;
     p[forcesParams.axis] -= 0.5 * s;
+    return p;
+}
 
+float forcesBuoyancyDelta(float3 p, float v)
+{
     const SparseTileLattice lattice = { forcesCoords, forcesNeighbours, forcesParams.scalarTiles };
     const float dt = forcesParams.dt;
     const float g = forcesParams.gravityComponent;
-    float v = forcesVelocity[voxel];
     float delta = 0.0;
     if (forcesParams.useTemperature != 0u) {
         const SparseTileChannel temperature = { forcesTemperature, 1u, 0u, forcesParams.temperatureBackground };
@@ -108,8 +126,66 @@ void pyro_forces_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
         }
         delta += inc;
     }
-    v += delta;
+    return delta;
+}
+
+uint forcesVoxel(uint3 gid, uint3 lid)
+{
+    return (gid.y * forcesParams.groupsX + gid.x) * kForcesThreads + lid.x;
+}
+
+[numthreads(256, 1, 1)]
+void pyro_forces_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
+{
+    const uint voxel = forcesVoxel(gid, lid);
+    if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
+        return;
+    const float3 p = forcesFacePosition(voxel);
+    float v = forcesVelocity[voxel];
+    v += forcesBuoyancyDelta(p, v);
     if (forcesParams.useWind != 0u)
         v += (forcesParams.windComponent - v) * forcesParams.windWeight;
     forcesVelocity[voxel] = v;
+}
+
+[numthreads(256, 1, 1)]
+void pyro_buoyancy_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
+{
+    const uint voxel = forcesVoxel(gid, lid);
+    if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
+        return;
+    const float3 p = forcesFacePosition(voxel);
+    const float v = forcesVelocity[voxel];
+    forcesVelocity[voxel] = v + forcesBuoyancyDelta(p, v);
+}
+
+[numthreads(256, 1, 1)]
+void pyro_wind_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
+{
+    const uint voxel = forcesVoxel(gid, lid);
+    if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
+        return;
+    const float v = forcesVelocity[voxel];
+    forcesVelocity[voxel] = v + (forcesParams.windComponent - v) * forcesParams.windWeight;
+}
+
+[numthreads(256, 1, 1)]
+void pyro_field_force_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
+{
+    const uint voxel = forcesVoxel(gid, lid);
+    if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
+        return;
+    const float3 p = forcesFacePosition(voxel);
+    const SparseTileLattice volumeLattice = { forcesVolumeCoords, forcesVolumeNeighbours, forcesParams.volumeTiles };
+    const SparseTileChannel force = { forcesVolume, forcesParams.volumeStride, forcesParams.volumeComponent,
+                                      forcesParams.volumeBackground };
+    const float3 q = p * forcesParams.volumeIndexScale
+                     + float3(forcesParams.volumeOffsetX, forcesParams.volumeOffsetY, forcesParams.volumeOffsetZ);
+    float a = forcesParams.volumeScale * sparseTileSample(volumeLattice, force, q, false);
+    if (forcesParams.useDensity != 0u) {
+        const SparseTileLattice lattice = { forcesCoords, forcesNeighbours, forcesParams.scalarTiles };
+        const SparseTileChannel density = { forcesDensity, 1u, 0u, forcesParams.densityBackground };
+        a *= sparseTileSample(lattice, density, p, false);
+    }
+    forcesVelocity[voxel] = forcesVelocity[voxel] + a * forcesParams.dt;
 }

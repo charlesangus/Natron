@@ -300,7 +300,8 @@ def driver_main():
 
 def make_plot(gt, noise):
     """The Curve Editor's rows and plot for noise, with the probes that time them."""
-    from PySide6.QtCore import QEvent, QObject, Qt, SIGNAL
+    from curve_editor_rows import channel_rows
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, Qt, SIGNAL
     from PySide6.QtGui import QKeyEvent
     from PySide6.QtWidgets import QApplication, QTreeWidget, QWidget
 
@@ -335,31 +336,35 @@ def make_plot(gt, noise):
             if self.painting and self.repainted is None:
                 self.repainted = time.monotonic()
 
-        def channels(self):
+        def channel_indexes(self):
+            """The model indexes of the channel rows; indexes are values, unlike the items they name."""
             label = noise.getLabel()
-            for i in range(self.tree.topLevelItemCount()):
-                top = self.tree.topLevelItem(i)
-                for j in range(top.childCount() if top.text(0) == label else 0):
-                    if top.child(j).text(0).startswith("Channels"):
-                        return top.child(j)
-            return None
+            model = self.model
+            for top in (model.index(i, 0) for i in range(model.rowCount())):
+                if str(top.data() or "") != label:
+                    continue
+                for child in (model.index(j, 0, top) for j in range(model.rowCount(top))):
+                    if str(child.data() or "").startswith("Channels"):
+                        return [model.index(k, 0, child) for k in range(model.rowCount(child))]
+            return []
 
         def rows(self):
-            item = self.channels()
-            return [item.child(i).text(0) for i in range(item.childCount())] if item is not None else []
+            return channel_rows(noise) or []
 
         def show_all(self):
             """Selects every channel, which is what draws it, and frames them as the F key does."""
-            item = self.channels()
-            self.tree.clearSelection()
-            for i in range(item.childCount()):
-                item.child(i).setSelected(True)
+            indexes = self.channel_indexes()
+            selection = self.tree.selectionModel()
+            selection.clearSelection()
+            flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+            for index in indexes:
+                selection.select(index, flags)
             QApplication.processEvents()
             self.widget.setFocus()
             for kind in (QEvent.KeyPress, QEvent.KeyRelease):
                 QApplication.sendEvent(self.widget, QKeyEvent(kind, Qt.Key_F, Qt.NoModifier))
             QApplication.processEvents()
-            return all(item.child(i).isSelected() for i in range(item.childCount()))
+            return bool(indexes) and all(selection.isSelected(index) for index in self.channel_indexes())
 
     return Plot()
 

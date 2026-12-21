@@ -84,6 +84,57 @@ bitsOf(std::int32_t index)
     return stored;
 }
 
+struct ColourSample {
+    float z;
+    float zback;
+    float r;
+    float g;
+    float b;
+    float a;
+};
+
+const char* const kColourChannels[4] = { "R", "G", "B", "A" };
+
+// A one-pixel frame holding samples in the order given, with Z, ZBack, R, G, B and A channels.
+HydraDeepBuffer
+colourPixel(const std::vector<ColourSample>& samples)
+{
+    HydraDeepBuffer deep;
+    deep.width = 1;
+    deep.height = 1;
+    deep.channelNames = { "Z", "ZBack", "R", "G", "B", "A" };
+    std::shared_ptr<HydraDeepSamples> held = std::make_shared<HydraDeepSamples>();
+    held->sampleCounts.push_back((std::uint32_t)samples.size());
+    held->offsets.push_back(0);
+    held->channels.resize(6);
+    for (const ColourSample& s : samples) {
+        const float values[6] = { s.z, s.zback, s.r, s.g, s.b, s.a };
+        for (std::size_t c = 0; c < 6; ++c) {
+            held->channels[c].push_back(values[c]);
+        }
+    }
+    deep.samples = held;
+
+    return deep;
+}
+
+// The R, G, B and A of deep's pixel, each sample over the next in the order they are stored.
+std::vector<double>
+overInStoredOrder(const HydraDeepBuffer& deep)
+{
+    std::vector<double> flat(4, 0.);
+    const std::vector<float>& alpha = deep.samples->channels[5];
+    double transmittance = 1.;
+    for (std::uint32_t s = 0; s < deep.sampleCount(0, 0); ++s) {
+        for (std::size_t c = 0; c < 4; ++c) {
+            flat[c] += transmittance * deep.samples->channels[2 + c][s];
+        }
+        transmittance *= 1. - alpha[s];
+    }
+
+    return flat;
+}
+
 DeepCompaction::Settings
 noOp()
 {
@@ -128,6 +179,66 @@ TEST(HydraDeepHost, MergeDistanceMergesNearPointSamples)
     settings.mergeDistance = 0.1f;
     ASSERT_TRUE(HydraDeepHost::tidyAndCompact(settings, nullptr, &deep));
     EXPECT_EQ(1u, deep.sampleCount(0, 0));
+}
+
+// A renderer gives a sample the alpha it has behind the ones stored before it, at its own depth too, so the pixel must
+// flatten to each sample over the next in the order given. Blending the first two alike would give an R of 0.35, not 0.5.
+TEST(HydraDeepHost, PointsAtOneDepthFlattenAsTheirStoredOrder)
+{
+    const std::vector<std::vector<ColourSample>> pixels = {
+        { { 12.f, 12.f, 0.4f, 0.1f, 0.05f, 0.5f }, { 12.f, 12.f, 0.2f, 0.6f, 0.3f, 1.f } },
+        { { 12.f, 12.f, 0.2f, 0.6f, 0.3f, 0.75f }, { 12.f, 12.f, 0.4f, 0.1f, 0.05f, 0.5f } },
+        { { 6.5f, 6.5f, 0.1f, 0.2f, 0.3f, 0.375f },
+          { 12.f, 12.f, 0.4f, 0.1f, 0.05f, 0.5f },
+          { 12.f, 12.f, 0.05f, 0.2f, 0.1f, 0.25f },
+          { 12.f, 12.f, 0.2f, 0.6f, 0.3f, 0.6f },
+          { 13.f, 13.f, 0.7f, 0.8f, 0.9f, 1.f } },
+    };
+    DeepCompaction::Settings merging;
+    merging.mergeDistance = 0.05f;
+    for (std::size_t p = 0; p < pixels.size(); ++p) {
+        for (const DeepCompaction::Settings& settings : { noOp(), merging }) {
+            HydraDeepBuffer deep = colourPixel(pixels[p]);
+            const std::vector<double> expected = overInStoredOrder(deep);
+            ASSERT_TRUE(HydraDeepHost::tidyAndCompact(settings, nullptr, &deep));
+            ASSERT_TRUE(deep.valid()) << deep.invalidReason();
+            EXPECT_EQ((p < 2) ? 1u : 3u, deep.sampleCount(0, 0)) << "pixel " << p << ", merge distance " << settings.mergeDistance;
+            const std::vector<double> flat = overInStoredOrder(deep);
+            for (std::size_t c = 0; c < 4; ++c) {
+                EXPECT_NEAR(expected[c], flat[c], 1e-6) << kColourChannels[c] << " of pixel " << p << ", merge distance " << settings.mergeDistance;
+            }
+        }
+    }
+}
+
+// Only points become one: a volume that starts at their depth keeps its range and values, wherever it is stored.
+TEST(HydraDeepHost, PointsAtOneDepthLeaveAVolumeStartingThereAlone)
+{
+    HydraDeepBuffer deep = colourPixel({ { 12.f, 12.f, 0.4f, 0.1f, 0.05f, 0.5f },
+                                         { 12.f, 14.f, 0.3f, 0.2f, 0.1f, 0.4f },
+                                         { 12.f, 12.f, 0.05f, 0.2f, 0.1f, 0.25f } });
+    ASSERT_TRUE(HydraDeepHost::tidyAndCompact(noOp(), nullptr, &deep));
+    ASSERT_TRUE(deep.valid()) << deep.invalidReason();
+    ASSERT_EQ(2u, deep.sampleCount(0, 0));
+    const float expected[6][2] = { { 12.f, 12.f }, { 12.f, 14.f }, { 0.425f, 0.3f }, { 0.2f, 0.2f }, { 0.1f, 0.1f }, { 0.625f, 0.4f } };
+    for (std::size_t c = 0; c < 6; ++c) {
+        for (std::size_t s = 0; s < 2; ++s) {
+            EXPECT_NEAR(expected[c][s], deep.samples->channels[c][s], 1e-6) << deep.channelNames[c] << " of sample " << s;
+        }
+    }
+}
+
+// An id is not a colour: points at one depth keep the id of the one that covers more, not a blend of both.
+TEST(HydraDeepHost, PointsAtOneDepthKeepTheIdThatCoversMore)
+{
+    HydraDeepBuffer behind = onePixel({ { 12.f, 12.f, 0.25f, 7.f }, { 12.f, 12.f, 1.f, 9.f } });
+    ASSERT_TRUE(HydraDeepHost::tidyAndCompact(noOp(), nullptr, &behind));
+    ASSERT_EQ(1u, behind.sampleCount(0, 0));
+    EXPECT_EQ(9.f, behind.samples->channels[3][0]);
+    HydraDeepBuffer front = onePixel({ { 12.f, 12.f, 0.75f, 7.f }, { 12.f, 12.f, 1.f, 9.f } });
+    ASSERT_TRUE(HydraDeepHost::tidyAndCompact(noOp(), nullptr, &front));
+    ASSERT_EQ(1u, front.sampleCount(0, 0));
+    EXPECT_EQ(7.f, front.samples->channels[3][0]);
 }
 
 TEST(HydraDeepHost, ACancelledCompactionLeavesTheFrameAsItWas)

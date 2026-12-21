@@ -3135,6 +3135,7 @@ namespace {
  */
 const double kVeilPresence = 0.5;
 const double kVeilDistance = 6.5;
+const double kBackDistance = 12.;
 // The fog's front face, z = -1, and its extinction per unit: emission-only, so no light reaches it
 // but its own.
 const double kFogFront = 9.;
@@ -3665,32 +3666,85 @@ struct WorstDifference {
     }
 };
 
-// The worst difference, over every pixel and channel, between a's and b's flattened deep frames, and
-// between their flat colours.
-void
-worstDifferences(const HydraRender::Result& a,
-                 const HydraRender::Result& b,
-                 WorstDifference* worstDeep,
-                 WorstDifference* worstFlat)
+// How far a render's deep frame may flatten from the flat colour of that same render. Both come from the same camera
+// samples, so noise between renders does not count: only the half-float rounding of the flat colour and the merging of
+// volume segments do, under 5e-4 in the renders measured. A camera sample missing from either moves a pixel far more.
+const double kOwnFlatBound = 0.01;
+
+// The worst difference, over every pixel and those of names the deep frame has, between result's flattened deep frame
+// and its own flat colour.
+WorstDifference
+worstAgainstOwnFlat(const HydraRender::Result& result,
+                    const std::vector<std::string>& names)
 {
     const std::vector<std::string> rgba = { "R", "G", "B", "A" };
-    *worstDeep = WorstDifference();
-    *worstFlat = WorstDifference();
+    WorstDifference worst;
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
-            const std::vector<double> deepA = flattenedChannels(a.deep, x, y, rgba);
-            const std::vector<double> deepB = flattenedChannels(b.deep, x, y, rgba);
-            for (std::size_t c = 0; c < rgba.size(); ++c) {
-                worstDeep->add(std::abs(deepA[c] - deepB[c]), x, y);
-                const std::size_t i = pixel(y, x) * 4 + c;
-                worstFlat->add(std::abs(a.rgba[i] - b.rgba[i]), x, y);
+            const std::vector<double> flat = flattenedChannels(result.deep, x, y, names);
+            for (std::size_t c = 0; c < names.size(); ++c) {
+                if (result.deep.channelIndex(names[c]) < 0) {
+                    continue;
+                }
+                const std::size_t channel = std::find(rgba.begin(), rgba.end(), names[c]) - rgba.begin();
+                worst.add(std::abs(flat[c] - result.rgba[pixel(y, x) * 4 + channel]), x, y);
             }
         }
     }
+
+    return worst;
+}
+
+void
+expectDeepMatchesOwnFlat(const char* name,
+                         const HydraRender::Result& result,
+                         const std::vector<std::string>& names)
+{
+    const WorstDifference worst = worstAgainstOwnFlat(result, names);
+    EXPECT_LE(worst.value, kOwnFlatBound) << name << ": the flattened deep frame against the flat colour of the same render, worst at pixel "
+                                          << worst.x << "," << worst.y << "; " << describePixel(result, worst.x, worst.y);
+}
+
+// Pixels of deepScene(true, ...) that every camera sample of a pixel sees alike, the pixel filter's reach included.
+struct CardRegion {
+    const char* name;
+    // Columns [x1, x2) of rows [6, 26).
+    int x1;
+    int x2;
+    bool veil;
+    bool back;
+};
+
+const int kRegionRow1 = 6;
+const int kRegionRow2 = 26;
+const CardRegion kCardRegions[] = {
+    { "the Back card alone", 4, 6, false, true },
+    { "the Veil over the Back card", 10, 16, true, true },
+    { "the Veil alone", 21, 29, true, false },
+};
+
+// The mean of each channel of result's flat colour over region.
+std::vector<double>
+regionMean(const HydraRender::Result& result,
+           const CardRegion& region)
+{
+    std::vector<double> mean(4, 0.);
+    for (int y = kRegionRow1; y < kRegionRow2; ++y) {
+        for (int x = region.x1; x < region.x2; ++x) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                mean[c] += result.rgba[pixel(y, x) * 4 + c];
+            }
+        }
+    }
+    for (double& value : mean) {
+        value /= (double)(kRegionRow2 - kRegionRow1) * (region.x2 - region.x1);
+    }
+
+    return mean;
 }
 
 // Opacity Only draws no light, even in the flat colour rendered beside it, and the delegate it
-// rendered with gives a Full render after it the light, colour and alpha of the one before it.
+// rendered with gives a Full render after it the light, colour and alpha of the ones before it.
 TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore)
 {
     if (!moonRayOrSkip()) {
@@ -3713,22 +3767,23 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMat
     static const int owner = 0;
     HydraRender::Request request;
     ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
-    // Two Full renders by engines made apart measure how far MoonRay's lit renders of this scene
-    // differ from run to run; the engine made after Opacity Only is held to that.
     HydraRender::Result before;
     HydraRender::Result repeat;
+    HydraRender::Result third;
     HydraRender::Result opacity;
     HydraRender::Result after;
     const std::uint64_t builds = HydraRender::getEngineBuildCount();
     bool rendered = renderDeepAndColour(request, false, &before);
     HydraRender::release(&owner);
-    rendered = rendered && renderDeepAndColour(request, false, &repeat) && renderDeepAndColour(request, true, &opacity);
+    rendered = rendered && renderDeepAndColour(request, false, &repeat);
+    HydraRender::release(&owner);
+    rendered = rendered && renderDeepAndColour(request, false, &third) && renderDeepAndColour(request, true, &opacity);
     const std::uint64_t buildsBeforeAfter = HydraRender::getEngineBuildCount();
     rendered = rendered && renderDeepAndColour(request, false, &after);
     const std::uint64_t buildsAfter = HydraRender::getEngineBuildCount();
     HydraRender::release(&owner);
     ASSERT_TRUE(rendered);
-    EXPECT_EQ(builds + 3, buildsBeforeAfter) << "an engine for each of the first three renders";
+    EXPECT_EQ(builds + 4, buildsBeforeAfter) << "an engine for each of the first four renders";
     EXPECT_EQ(buildsBeforeAfter + 1, buildsAfter) << "the Full render after Opacity Only has an engine of its own";
 
     EXPECT_LT(opacity.deep.channelIndex("R"), 0);
@@ -3740,18 +3795,95 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMat
         EXPECT_LE(std::abs(opacity.rgba[veil + c]), 1e-4f) << "channel " << c << " of the Veil under Opacity Only";
     }
 
-    WorstDifference repeatDeep;
-    WorstDifference repeatFlat;
-    worstDifferences(before, repeat, &repeatDeep, &repeatFlat);
-    WorstDifference worstDeep;
-    WorstDifference worstFlat;
-    worstDifferences(before, after, &worstDeep, &worstFlat);
-    // The worst of 4096 values from two independent renders: another pair's worst stays within half
-    // as much again of it, and 2e-3 covers the half-float rounding of a pair that happens to match.
-    EXPECT_LE(worstDeep.value, 1.5 * repeatDeep.value + 2e-3) << "the deep frame of the Full render after Opacity Only; two Full renders differ by " << repeatDeep.value << "; "
-                                                              << worstDeep.describe("before", before, "after", after) << "; repeat: " << describePixel(repeat, worstDeep.x, worstDeep.y);
-    EXPECT_LE(worstFlat.value, 1.5 * repeatFlat.value + 2e-3) << "the flat colour of the Full render after Opacity Only; two Full renders differ by " << repeatFlat.value << "; "
-                                                              << worstFlat.describe("before", before, "after", after) << "; repeat: " << describePixel(repeat, worstFlat.x, worstFlat.y);
+    const std::vector<std::string> rgba = { "R", "G", "B", "A" };
+    const std::vector<std::string> fullChannels = before.deep.channelNames;
+    EXPECT_EQ((std::set<std::string> { "R", "G", "B", "A", "Z", "ZBack" }), std::set<std::string>(fullChannels.begin(), fullChannels.end()));
+    EXPECT_EQ(fullChannels, after.deep.channelNames) << "the deep channels of the Full render after Opacity Only";
+    expectDeepMatchesOwnFlat("before", before, rgba);
+    expectDeepMatchesOwnFlat("repeat", repeat, rgba);
+    expectDeepMatchesOwnFlat("third", third, rgba);
+    expectDeepMatchesOwnFlat("opacity only", opacity, rgba);
+    expectDeepMatchesOwnFlat("after", after, rgba);
+
+    // The lit colour of identical renders differs by up to 0.025 at a few of the 1024 pixels, which are not the same
+    // ones each time, so renders are compared by the means of regions. The smallest region has 40 pixels: its mean
+    // moves by this bound only if a fifth of them move by that much and the same way. Without the light it falls to
+    // 0, and each region is asked to be lit by ten times the bound, so that losing over a tenth of the light fails too.
+    const double kRegionBound = 0.005;
+    const struct {
+        const char* name;
+        const HydraRender::Result* result;
+    } others[] = { { "repeat", &repeat }, { "third", &third }, { "after Opacity Only", &after } };
+    for (const CardRegion& region : kCardRegions) {
+        const std::vector<double> expected = regionMean(before, region);
+        EXPECT_GE(std::max(std::max(expected[0], expected[1]), expected[2]), 10. * kRegionBound) << region.name << " is not lit";
+        for (const auto& other : others) {
+            const std::vector<double> mean = regionMean(*other.result, region);
+            for (std::size_t c = 0; c < rgba.size(); ++c) {
+                EXPECT_NEAR(expected[c], mean[c], kRegionBound) << "the mean " << rgba[c] << " of " << region.name << ", " << other.name;
+            }
+        }
+    }
+}
+
+// A card that faces the camera has one depth, though the camera rays to it differ in length, so a pixel it covers holds
+// one deep sample of it, at that depth. Depth taken as the distance along one of the pixel's rays, scaled by another's
+// direction, is off by up to 0.04 here; the bound leaves room only for float rounding, about 1e-6 of the depth.
+TEST_F(USDRenderMoonRayDeepTest, ACardFacingTheCameraIsOneSampleAtItsDepth)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(node && reader);
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    HydraRender::Result result;
+    const bool rendered = renderDeepAndColour(request, false, &result);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered);
+
+    const int zIndex = result.deep.channelIndex("Z");
+    const int zBackIndex = result.deep.channelIndex("ZBack");
+    ASSERT_GE(zIndex, 0);
+    ASSERT_GE(zBackIndex, 0);
+    const double kDepthBound = 1e-3;
+    for (const CardRegion& region : kCardRegions) {
+        std::vector<double> cards;
+        if (region.veil) {
+            cards.push_back(kVeilDistance);
+        }
+        if (region.back) {
+            cards.push_back(kBackDistance);
+        }
+        int wrongCount = 0;
+        WorstDifference worst;
+        for (int y = kRegionRow1; y < kRegionRow2; ++y) {
+            for (int x = region.x1; x < region.x2; ++x) {
+                const std::uint32_t count = result.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+                if (count != cards.size()) {
+                    EXPECT_EQ(cards.size(), (std::size_t)count) << region.name << ", pixel " << x << "," << y << "; " << describePixel(result, x, y);
+                    ++wrongCount;
+                    if (wrongCount == 4) {
+                        FAIL() << "too many pixels with other than a sample for each card";
+                    }
+                    continue;
+                }
+                const float* z = result.deep.channel(zIndex, (std::uint32_t)x, (std::uint32_t)y);
+                const float* zback = result.deep.channel(zBackIndex, (std::uint32_t)x, (std::uint32_t)y);
+                for (std::uint32_t i = 0; i < count; ++i) {
+                    worst.add(std::max(std::abs(z[i] - cards[i]), std::abs(zback[i] - cards[i])), x, y);
+                }
+            }
+        }
+        EXPECT_LE(worst.value, kDepthBound) << region.name << ", worst at pixel " << worst.x << "," << worst.y << "; " << describePixel(result, worst.x, worst.y);
+    }
 }
 
 // Opacity Only gives fog with a card inside it the coverage Full gives: tracing camera rays alone
@@ -3777,6 +3909,9 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyGivesFogTheCoverageOfFull)
     HydraRender::release(&owner);
     ASSERT_TRUE(rendered);
 
+    // In front of the opaque Back card a sample missing from the Veil leaves the alpha at 1 and shows in the colour only.
+    expectDeepMatchesOwnFlat("full", full, { "R", "G", "B", "A" });
+    expectDeepMatchesOwnFlat("opacity only", opacity, { "A" });
     const std::vector<std::string> alpha = { "A" };
     WorstDifference worst;
     double least = 1.;
@@ -3836,6 +3971,8 @@ TEST_F(USDRenderMoonRayDeepTest, VolumeCompressionResMergesFogSamples)
     WorstDifference worstFlat;
     int partial = 0;
     const std::vector<std::string> alpha = { "A" };
+    expectDeepMatchesOwnFlat("low", low, alpha);
+    expectDeepMatchesOwnFlat("high", high, alpha);
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
             lowSamples += low.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);

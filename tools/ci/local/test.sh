@@ -764,7 +764,7 @@ PY
                 if [[ -s "${LOG_DIR}/iter-${n}.stacks" ]]; then
                     echo "   thread stacks: ${LOG_DIR}/iter-${n}.stacks"
                 fi
-                cases="$(sed -n 's/^\[  FAILED  \] \([^ ,]*\).*/\1/p' "${LOG_DIR}/iter-${n}.log" 2> /dev/null | sort -u)"
+                cases="$(sed -n 's/^\[  FAILED  \] \([^ ,.]*\.[^ ,]*\).*/\1/p' "${LOG_DIR}/iter-${n}.log" 2> /dev/null | sort -u)"
                 if [[ -n "${cases}" ]]; then
                     echo "${cases}" >> "${CASE_LIST}"
                 else

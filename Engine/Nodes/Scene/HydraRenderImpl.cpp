@@ -74,6 +74,7 @@
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/imaging/cameraUtil/conformWindow.h>
 #include <pxr/imaging/cameraUtil/framing.h>
@@ -1865,6 +1866,14 @@ struct MoonRayProbe {
     Read beauty;
     Read deep;
     std::uint64_t deepSamples = 0;
+    // The deep read's hash without Z and ZBack.
+    std::uint64_t deepHashNoZ = 0;
+    // How far the deep frame flattens from the flat colour of the same render: the worst pixel and how many pixels
+    // are past kProbeFlatDifference. -1 when there is no colour of the frame's size to compare with.
+    double flatWorst = -1.;
+    std::uint32_t flatWorstX = 0;
+    std::uint32_t flatWorstY = 0;
+    int flatPast = 0;
 };
 
 struct EngineEntry {
@@ -3370,18 +3379,70 @@ void
 probeDeep(const HydraDeepBuffer& deep,
           MoonRayProbe* probe)
 {
+    const int zIndex = deep.channelIndex("Z");
+    const int zBackIndex = deep.channelIndex("ZBack");
     std::uint64_t hash = kProbeHashSeed;
+    std::uint64_t hashNoZ = kProbeHashSeed;
     for (std::uint32_t y = 0; y < deep.height; ++y) {
         for (std::uint32_t x = 0; x < deep.width; ++x) {
             const std::uint32_t count = deep.sampleCount(x, y);
             hash = probeHash(hash, &count, 1);
+            hashNoZ = probeHash(hashNoZ, &count, 1);
             probe->deepSamples += count;
             for (std::size_t c = 0; c < deep.channelNames.size(); ++c) {
-                hash = probeHash(hash, deep.channel((int)c, x, y), count);
+                const float* values = deep.channel((int)c, x, y);
+                hash = probeHash(hash, values, count);
+                if (((int)c != zIndex) && ((int)c != zBackIndex)) {
+                    hashNoZ = probeHash(hashNoZ, values, count);
+                }
             }
         }
     }
     probe->deep.hash = hash;
+    probe->deepHashNoZ = hashNoZ;
+}
+
+const double kProbeFlatDifference = 0.01;
+
+// Compares deep, as the host gives it out, with rgba, the flat colour of the same render, over the channels deep has.
+void
+probeDeepAgainstFlat(const HydraDeepBuffer& deep,
+                     const std::vector<float>& rgba,
+                     MoonRayProbe* probe)
+{
+    const int alpha = deep.channelIndex("A");
+    if ((alpha < 0) || !deep.valid() || (rgba.size() != (std::size_t)deep.width * (std::size_t)deep.height * 4)) {
+        return;
+    }
+    const int channels[4] = { deep.channelIndex("R"), deep.channelIndex("G"), deep.channelIndex("B"), alpha };
+    probe->flatWorst = 0.;
+    for (std::uint32_t y = 0; y < deep.height; ++y) {
+        for (std::uint32_t x = 0; x < deep.width; ++x) {
+            const std::uint32_t count = deep.sampleCount(x, y);
+            const float* alphas = deep.channel(alpha, x, y);
+            const float* flat = &rgba[((std::size_t)y * deep.width + x) * 4];
+            double worst = 0.;
+            for (int c = 0; c < 4; ++c) {
+                if (channels[c] < 0) {
+                    continue;
+                }
+                const float* values = deep.channel(channels[c], x, y);
+                double sum = 0.;
+                double remaining = 1.;
+                for (std::uint32_t s = 0; s < count; ++s) {
+                    sum += remaining * values[s];
+                    remaining *= 1. - alphas[s];
+                }
+                worst = std::max(worst, std::abs(sum - flat[c]));
+            }
+            probe->flatPast += (worst > kProbeFlatDifference) ? 1 : 0;
+            if (worst > probe->flatWorst) {
+                probe->flatWorst = worst;
+                probe->flatWorstX = x;
+                probe->flatWorstY = y;
+            }
+        }
+    }
 }
 
 std::string
@@ -3409,15 +3470,22 @@ printMoonRayProbe(EngineEntry& entry)
     const std::map<std::string, VtValue>::const_iterator made = entry.settings.find(key.GetString());
     const int madeWith = (made != entry.settings.end()) ? intOf(made->second, -1) : -1;
     const int inEngine = intOf(entry.engine->GetRendererSetting(key), -1);
-    std::fprintf(stderr, "[  PROBE   ] moonray render: engine build %llu fresh %d, pixel samples %d engine has %d, passes %d samples %d, percentDone %.3f arrival %.3f s, converged %d at %.1f ms, beauty %s, deep %s samples %llu\n",
+    char flat[96] = "deep against flat unread";
+    if (probe.flatWorst >= 0.) {
+        std::snprintf(flat, sizeof(flat), "deep against flat worst %.6f at %u,%u past %.2f %d", probe.flatWorst, probe.flatWorstX, probe.flatWorstY, kProbeFlatDifference, probe.flatPast);
+    }
+    const int hardware = (int)std::thread::hardware_concurrency();
+    const int threads = std::max(0, hardware - MoonRayAovs::reservedCores(entry.threads, hardware));
+    std::fprintf(stderr, "[  PROBE   ] moonray render: engine build %llu fresh %d, pixel samples %d engine has %d, passes %d samples %d, percentDone %.3f arrival %.3f s, converged %d at %.1f ms, beauty %s, deep %s samples %llu, hash without z %016llx, %s, requested execution mode %s, threads %d\n",
                  (unsigned long long)entry.engineBuild, (int)entry.trace.freshEngine, madeWith, inEngine, entry.trace.passes, entry.trace.samples, probe.percentDone, probe.arrival,
-                 (int)entry.trace.converged, probe.loopEndMs, probeReadText(probe.beauty).c_str(), probeReadText(probe.deep).c_str(), (unsigned long long)probe.deepSamples);
+                 (int)entry.trace.converged, probe.loopEndMs, probeReadText(probe.beauty).c_str(), probeReadText(probe.deep).c_str(), (unsigned long long)probe.deepSamples,
+                 (unsigned long long)probe.deepHashNoZ, flat, TfStringify(entry.engine->GetRendererSetting(TfToken("executionMode"))).c_str(), threads);
 }
 
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
 // null), Cycles' flat deep pixels when deepFlat is set, and the metadata its delegate's stats hold
 // for them; false when cancel is set before they are all read. probe, null for none, gets what a
-// MoonRay deep read held.
+// MoonRay deep read held and how it compares with result->rgba.
 bool
 readAovs(const EngineEntry& entry,
          const RenderCancel* cancel,
@@ -3449,6 +3517,9 @@ readAovs(const EngineEntry& entry,
                 }
                 if (!HydraDeepHost::tidyAndCompact(entry.deepCompaction, cancel ? cancel->requestedFlag() : nullptr, &result->deep)) {
                     return false;
+                }
+                if (probe) {
+                    probeDeepAgainstFlat(result->deep, result->rgba, probe);
                 }
                 continue;
             }

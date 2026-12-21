@@ -68,7 +68,7 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
 
 ## Phase 778.3: Viewer, docs and GUI check
 
-- [ ] M778.P3.T1 — Portal and spotlight cone guides
+- [x] M778.P3.T1 — Portal and spotlight cone guides
   - files: `Gui/SceneGuides.{h,cpp}`, `Tests/SceneGuides_Test.cpp`
   - approach: Add `eGuideKindPortalLight` drawn as the rect guide's outline with inward ticks, and a cone overlay on any light with `ShapingAPI` and Cone Angle below 90: a circle at the guide's display length joined to the light's origin by four lines, with the softness drawn as a second, dashed circle when non-zero. Guides read the stage, not the node, so imported lights get them too.
   - verify: ctest SceneGuides: guide geometry for a portal and for a shaped sphere at two cone angles; no cone at 90.
@@ -80,3 +80,4 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
   - size: M
 
 **Verification gate:** build and ctest green (USDLight, SceneGuides, USDRender tests); the M778 GUI script passes under Xvfb with screenshots approved by the user.
+- 2026-12-21 — The cone guide's dashed softness circle sits at cone angle x (1 - softness), where UsdLuxShapingAPI's falloff starts (smoothStart = lerp(softness, cutoff, 0)).

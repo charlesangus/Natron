@@ -183,8 +183,8 @@ USDExtractInstances::initializeKnobs()
                              "instances go under it in a prim named after their instancer, such as "
                              "/extracted/inst/instance_3."));
     _primName = addString(tr("Primitive Name"), kUSDExtractInstancesParamPrimName, "", KnobString::ePrimPathHintNone,
-                          tr("What the extracted prims' names start with, before an underscore and their index. Leave it empty "
-                             "for \"instance\"."));
+                          tr("What the extracted prims' names start with, before an underscore and their index. Instances that "
+                             "appear later are numbered on from those of the first frame. Leave it empty for \"instance\"."));
     _flattenHierarchy = addBool(tr("Flatten Hierarchy"), kUSDExtractInstancesParamFlattenHierarchy, false,
                                 tr("Puts the extracted prims right under Primitive Path, without a prim for each instancer. "
                                    "Extracting the same index from several instancers is then an error."));
@@ -230,7 +230,8 @@ USDExtractInstances::initializeKnobs()
                             tr("How the source instances are removed, so that they are not drawn along with the extracted prims."));
     _freezeExtraction = addBool(tr("Freeze Extraction"), kUSDExtractInstancesParamFreezeExtraction, false,
                                 tr("Extracts the instances once, as they are at Frame, and leaves the extracted prims still. When "
-                                   "off, the extracted prims follow the motion of their instances."));
+                                   "off, the extracted prims follow the motion of their instances. What moves inside a prototype "
+                                   "moves either way."));
 
     KnobDoublePtr frame = createKnob<KnobDouble>(tr("Frame"));
     frame->setName(kUSDExtractInstancesParamFrame);
@@ -324,7 +325,14 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     KnobBoolPtr flattenKnob = _flattenHierarchy.lock();
     KnobChoicePtr prototypeKnob = _prototype.lock();
     KnobChoicePtr sourceModeKnob = _sourceMode.lock();
-    if (!typeKnob || !primPathKnob || !primNameKnob || !flattenKnob || !prototypeKnob || !sourceModeKnob) {
+    KnobBoolPtr makeInstanceableKnob = _makeInstanceable.lock();
+    KnobBoolPtr bindMaterialsKnob = _bindMaterials.lock();
+    KnobBoolPtr deactivateExtractedKnob = _deactivateExtractedInstancers.lock();
+    KnobBoolPtr scalarPrimvarsKnob = _scalarPrimvars.lock();
+    KnobBoolPtr freezeExtractionKnob = _freezeExtraction.lock();
+    KnobDoublePtr frameKnob = _frame.lock();
+    if (!typeKnob || !primPathKnob || !primNameKnob || !flattenKnob || !prototypeKnob || !sourceModeKnob || !makeInstanceableKnob || !bindMaterialsKnob
+        || !deactivateExtractedKnob || !scalarPrimvarsKnob || !freezeExtractionKnob || !frameKnob) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return eStatusFailed;
@@ -354,6 +362,20 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     settings.primName = primNameKnob->getValue();
     settings.flatten = flattenKnob->getValue();
     settings.removal = (sourceModeKnob->getValue() == (int)eSourceModeDeactivate) ? InstanceAuthoring::eRemovalDeactivate : InstanceAuthoring::eRemovalHide;
+    settings.makeInstanceable = makeInstanceableKnob->getValue();
+    settings.bindMaterials = bindMaterialsKnob->getValue();
+    settings.deactivateExtracted = deactivateExtractedKnob->getValue();
+    settings.scalarPrimvars = scalarPrimvarsKnob->getValue();
+    std::vector<double> frames;
+    const bool frozen = freezeExtractionKnob->getValue();
+    if (frozen) {
+        frames.push_back(frameKnob->getValueAtTime(layerKey.firstFrame));
+    } else {
+        SceneLayerEdit range;
+        range.firstFrame = layerKey.firstFrame;
+        range.lastFrame = layerKey.lastFrame;
+        frames = SceneNodeAuthoring::getSampleFrames(range);
+    }
     const std::function<bool()> abortedFunc = [this]() {
         return aborted();
     };
@@ -361,6 +383,9 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     ContentHasher keyHasher;
     keyHasher.appendU64(layerKey.nodeDigest);
     keyHasher.appendDouble(layerKey.firstFrame);
+    keyHasher.appendDouble(layerKey.lastFrame);
+    keyHasher.appendBool(frozen);
+    keyHasher.appendDouble(frames.front());
     keyHasher.appendDouble(layerKey.framesPerSecond);
     keyHasher.appendU64(upstream.getContentHash());
     keyHasher.appendDouble(upstream.getMetadata().timeCodesPerSecond);
@@ -427,7 +452,7 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
             return SceneOps::frameToTimeCode(upstream, frame, framesPerSecond);
         };
         std::shared_ptr<InstancesRead> fresh = std::make_shared<InstancesRead>();
-        const bool ok = InstanceExtraction::readPointInstances(stage, selected, settings, layerKey.firstFrame, frameToTime, abortedFunc, &fresh->extraction, errorMessage);
+        const bool ok = InstanceExtraction::readPointInstances(stage, selected, settings, frames, frameToTime, abortedFunc, &fresh->extraction, errorMessage);
         if (!patternWarning.empty()) {
             fresh->extraction.warnings.push_back(patternWarning);
         }
@@ -477,7 +502,7 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
-    reads.frameRange = false;
+    reads.frameRange = !extraction.frames.empty();
     reads.valuesRead = true;
     reads.valuesReadUnder = layerKey;
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {

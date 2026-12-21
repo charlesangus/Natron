@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -57,14 +58,53 @@ struct Settings {
     // Puts the extracted prims right under primPath instead of under a prim named after their instancer.
     bool flatten = false;
     InstanceAuthoring::RemovalModeEnum removal = InstanceAuthoring::eRemovalHide;
+    bool makeInstanceable = false;
+    // Binds the material the instancer resolves to where the prototype binds none itself.
+    bool bindMaterials = false;
+    // Deactivates the instancers that keep no instance.
+    bool deactivateExtracted = false;
+    // Whether a primvar with one value per instance and no authored element size gives each prim a
+    // single value and not an array of one.
+    bool scalarPrimvars = true;
 };
 
+// An attribute an instancer hands to its extracted prims: a primvar, or the indices of one.
+struct CarriedAttribute {
+    PXR_NS::TfToken name;
+    PXR_NS::SdfValueTypeName typeName;
+    // On indices, which take no metadata of their own.
+    bool isIndices = false;
+    // 0 when none is authored.
+    int elementSize = 0;
+    PXR_NS::TfToken colorSpace;
+    // How many elements of the values each instance has, or 0 to give every prim whole values.
+    std::size_t perInstance = 0;
+    // A prim gets a single value and not an array.
+    bool scalar = false;
+    // One value, or one for each of Extraction::frames. Equal neighbours share their storage.
+    std::vector<PXR_NS::VtValue> values;
+};
+
+struct MaterialBinding {
+    PXR_NS::TfToken relationship;
+    PXR_NS::SdfPath material;
+    // Empty when none is authored.
+    PXR_NS::TfToken strength;
+};
+
+// A prototype of one instancer, and what every prim extracted from it is given.
 struct Prototype {
     PXR_NS::SdfPath path;
     // Its type, or its lack of one, takes no transform.
     bool needsXformType = false;
-    // Its copies are made editable again.
     bool instanceable = false;
+    // Empty to leave the copies' purpose alone.
+    PXR_NS::TfToken purpose;
+    std::vector<MaterialBinding> materials;
+    // In Extraction::carried.
+    std::vector<std::size_t> carried;
+    // Indices of the prototype's own primvars, which would apply to the values that replace those.
+    std::vector<PXR_NS::TfToken> blockedIndices;
 };
 
 struct ExtractedPrim {
@@ -72,8 +112,18 @@ struct ExtractedPrim {
     // In Extraction::prototypes.
     std::size_t prototype = 0;
     PXR_NS::GfMatrix4d transform;
-    // transform is to the world and not to the parent.
+    // The transform at each of Extraction::frames, when it is not the same at all of them. While
+    // the instance does not exist, it stays where it last was.
+    std::vector<PXR_NS::GfMatrix4d> transforms;
+    // The transform is to the world and not to the parent.
     bool resetsXformStack = false;
+    // Whether the prim is drawn: empty to leave that alone, one value, or one for each of
+    // Extraction::frames.
+    std::vector<bool> visible;
+    // The position of the instance in its instancer's arrays.
+    std::int64_t element = 0;
+    // That position at each of Extraction::frames, when it changes: -1 where there is no instance.
+    std::vector<std::int64_t> elements;
 };
 
 // What to author for the extracted instances. It holds nothing of the stage it was read from.
@@ -81,9 +131,14 @@ struct Extraction {
     // The prims to define above the extracted ones, each after its parent.
     std::vector<PXR_NS::SdfPath> xforms;
     std::vector<Prototype> prototypes;
+    std::vector<CarriedAttribute> carried;
+    // The project frames of the time samples. Empty when everything is authored as defaults.
+    std::vector<double> frames;
     // With none, nothing is authored.
     std::vector<ExtractedPrim> prims;
     std::vector<InstanceAuthoring::Removal> removals;
+    std::vector<PXR_NS::SdfPath> deactivated;
+    bool makesInstanceable = false;
     // What to tell the user, one sentence each.
     std::vector<std::string> warnings;
     // The prims the above was read from, some of which can be missing.
@@ -93,11 +148,19 @@ struct Extraction {
 };
 
 /**
- * @brief Reads from stage what extracting the instances entries select takes, at frame. entries
- * name each instancer at most once. frameToTime gives stage's time code at a frame.
+ * @brief Reads from stage what extracting the instances entries select takes. entries name each
+ * instancer at most once. frameToTime gives stage's time code at a frame.
  *
- * Instances that are not drawn, being hidden, inactive or without a loaded prototype, are left out
- * with a warning.
+ * With several frames, what varies between them is sampled at each, and the rest is read at the
+ * first. With only one, everything is read there and authored as defaults.
+ *
+ * Indices are looked up at the first frame and the instances then followed by id. [*] is every
+ * instance any of frames has. An extracted prim is numbered with the index of its instance at the
+ * first frame; an instance born later takes the next number, since the indices of the dead are used
+ * again. The prim is invisible wherever its instance does not exist or is not drawn.
+ *
+ * Instances never drawn, being hidden, inactive or without a loaded prototype, are left out with a
+ * warning.
  *
  * Returns false with *errorMessage set when an entry selects from something else than a point
  * instancer that can be extracted from, when two prims would share a path and when nothing can be
@@ -107,7 +170,7 @@ struct Extraction {
 bool readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                         const std::vector<InstanceSelector::Entry>& entries,
                         const Settings& settings,
-                        double frame,
+                        const std::vector<double>& frames,
                         const std::function<double(double)>& frameToTime,
                         const std::function<bool()>& aborted,
                         Extraction* extraction,

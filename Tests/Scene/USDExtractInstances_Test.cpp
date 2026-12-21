@@ -43,6 +43,7 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -51,6 +52,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDExtractInstances.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -164,12 +166,13 @@ hasPrim(const PXR_NS::UsdStageRefPtr& stage,
 
 PXR_NS::GfVec3d
 worldTranslation(const PXR_NS::UsdStageRefPtr& stage,
-                 const char* path)
+                 const char* path,
+                 double time = 1.)
 {
     const PXR_NS::UsdGeomXformable xformable(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
     EXPECT_TRUE(bool(xformable)) << path;
 
-    return xformable ? xformable.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.)).ExtractTranslation() : PXR_NS::GfVec3d(0.);
+    return xformable ? xformable.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(time)).ExtractTranslation() : PXR_NS::GfVec3d(0.);
 }
 } // anonymous namespace
 
@@ -224,6 +227,16 @@ protected:
         }
 
         return node;
+    }
+
+    void setProjectRange(int first,
+                         int last)
+    {
+        const std::shared_ptr<KnobInt> range = std::dynamic_pointer_cast<KnobInt>(getApp()->getProject()->getKnobByName("frameRange"));
+        EXPECT_TRUE(bool(range));
+        if (range) {
+            range->setValues(first, last, ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+        }
     }
 
     static U64 readCountOf(const NodePtr& node)
@@ -517,4 +530,102 @@ TEST_F(USDExtractInstancesTest, AnUnchangedInputIsReadOnce)
     setString(node, kUSDExtractInstancesParamInstances, "/World/inst[2]");
     EXPECT_NE(first, evaluate(node).getContentHash());
     EXPECT_EQ(2u, readCountOf(node));
+}
+
+namespace {
+// Two instances, the second moving up by its frame. The first is gone from frame 3 on.
+const char* const kMovingScene = "def PointInstancer \"inst\"\n{\n    rel prototypes = </inst/Ball>\n"
+                                 "    int[] protoIndices.timeSamples = {\n        1: [0, 0],\n        3: [0]\n    }\n"
+                                 "    int64[] ids.timeSamples = {\n        1: [5, 6],\n        3: [6]\n    }\n"
+                                 "    point3f[] positions.timeSamples = {\n        1: [(0, 0, 0), (1, 1, 0)],\n        2: [(0, 0, 0), (1, 2, 0)],\n"
+                                 "        3: [(1, 3, 0)],\n        4: [(1, 4, 0)]\n    }\n"
+                                 "    def Sphere \"Ball\"\n    {\n    }\n}\n";
+
+bool
+isVisible(const PXR_NS::UsdStageRefPtr& stage,
+          const char* path,
+          double time)
+{
+    return PXR_NS::UsdGeomImageable(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).ComputeVisibility(PXR_NS::UsdTimeCode(time)) != PXR_NS::UsdGeomTokens->invisible;
+}
+} // anonymous namespace
+
+TEST_F(USDExtractInstancesTest, ExtractedPrimsFollowTheInputOverTheProjectRange)
+{
+    setProjectRange(1, 3);
+    NodePtr node = extract(readUsda(kMovingScene), "/inst");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+
+    for (int frame = 1; frame <= 3; ++frame) {
+        EXPECT_EQ(PXR_NS::GfVec3d(1., frame, 0.), worldTranslation(stage, "/extracted/inst/instance_1", frame));
+        EXPECT_TRUE(isVisible(stage, "/extracted/inst/instance_1", frame));
+        EXPECT_EQ(frame < 3, isVisible(stage, "/extracted/inst/instance_0", frame));
+    }
+
+    // The last frame of the project is part of what was read.
+    setProjectRange(1, 4);
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::GfVec3d(1., 4., 0.), worldTranslation(stage, "/extracted/inst/instance_1", 4.));
+    EXPECT_EQ(2u, readCountOf(node));
+}
+
+TEST_F(USDExtractInstancesTest, FreezingExtractsTheInstancesAsTheyAreAtFrame)
+{
+    setProjectRange(1, 4);
+    NodePtr node = extract(readUsda(kMovingScene), "/inst");
+    ASSERT_TRUE(bool(node));
+    const std::shared_ptr<KnobDouble> frame = knobOf<KnobDouble>(node, kUSDExtractInstancesParamFrame);
+    ASSERT_TRUE(bool(frame));
+    setBool(node, kUSDExtractInstancesParamFreezeExtraction, true);
+    frame->setValue(2.);
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    for (double time : { 1., 3., 4. }) {
+        EXPECT_EQ(PXR_NS::GfVec3d(1., 2., 0.), worldTranslation(stage, "/extracted/inst/instance_1", time));
+        EXPECT_TRUE(isVisible(stage, "/extracted/inst/instance_0", time));
+    }
+    EXPECT_FALSE(PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/extracted/inst/instance_1"))).TransformMightBeTimeVarying());
+
+    frame->setValue(3.);
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::GfVec3d(1., 3., 0.), worldTranslation(stage, "/extracted/inst/instance_0"));
+    EXPECT_FALSE(hasPrim(stage, "/extracted/inst/instance_1"));
+}
+
+TEST_F(USDExtractInstancesTest, TogglesReachTheExtractedPrims)
+{
+    NodePtr node = extract(readUsda("def Material \"Red\"\n{\n}\ndef PointInstancer \"inst\"\n{\n    rel material:binding = </Red>\n    rel prototypes = </inst/Ball>\n"
+                                    "    int[] protoIndices = [0, 0]\n    point3f[] positions = [(0, 0, 0), (1, 0, 0)]\n"
+                                    "    color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0)] (\n        interpolation = \"vertex\"\n    )\n"
+                                    "    def Sphere \"Ball\"\n    {\n    }\n}\n"),
+                           "/inst");
+    ASSERT_TRUE(bool(node));
+    const PXR_NS::SdfPath path("/extracted/inst/instance_1");
+    const auto readColor = [&path](const PXR_NS::UsdStageRefPtr& stage) {
+        PXR_NS::VtValue value;
+        stage->GetPrimAtPath(path).GetAttribute(PXR_NS::TfToken("primvars:displayColor")).Get(&value);
+
+        return value;
+    };
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/inst/instance_1"));
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::GfVec3f(0.f, 1.f, 0.f)), readColor(stage));
+    EXPECT_FALSE(bool(PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(path)).ComputeBoundMaterial()));
+    EXPECT_FALSE(stage->GetPrimAtPath(path).IsInstanceable());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/inst")).IsActive());
+
+    setBool(node, kUSDExtractInstancesParamScalarPrimvars, false);
+    setBool(node, kUSDExtractInstancesParamBindMaterials, true);
+    setBool(node, kUSDExtractInstancesParamMakeInstanceable, true);
+    setBool(node, kUSDExtractInstancesParamDeactivateExtractedInstancers, true);
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/inst/instance_1"));
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtVec3fArray(1, PXR_NS::GfVec3f(0.f, 1.f, 0.f))), readColor(stage));
+    EXPECT_EQ("/Red", PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(path)).ComputeBoundMaterial().GetPath().GetString());
+    EXPECT_TRUE(stage->GetPrimAtPath(path).IsInstanceable());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/inst")).IsActive());
 }

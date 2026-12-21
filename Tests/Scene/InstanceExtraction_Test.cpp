@@ -95,6 +95,7 @@ struct Fixture {
     PXR_NS::SdfLayerRefPtr inputLayer;
     PXR_NS::UsdStageRefPtr input;
     InstanceExtraction::Settings settings;
+    std::vector<double> frames = std::vector<double>(1, 1.);
     InstanceExtraction::Extraction extraction;
     std::string error;
     PXR_NS::SdfLayerRefPtr layer;
@@ -110,7 +111,7 @@ struct Fixture {
 
     bool read(const std::vector<InstanceSelector::Entry>& entries)
     {
-        return InstanceExtraction::readPointInstances(input, entries, settings, 1., [](double frame) { return frame; }, nullptr, &extraction, &error);
+        return InstanceExtraction::readPointInstances(input, entries, settings, frames, [](double frame) { return frame; }, nullptr, &extraction, &error);
     }
 
     std::string errorOf(const std::vector<InstanceSelector::Entry>& entries)
@@ -127,7 +128,7 @@ struct Fixture {
         SceneLayerEdit edit;
         edit.layer = layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
         edit.firstFrame = 1.;
-        edit.lastFrame = 1.;
+        edit.lastFrame = 4.;
         EXPECT_TRUE(InstanceExtraction::authorExtraction(edit, extraction, nullptr, &error)) << error;
         root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
         root->SetSubLayerPaths({ layer->GetIdentifier(), inputLayer->GetIdentifier() });
@@ -446,11 +447,463 @@ TEST(InstanceExtraction, AbortingFailsWithoutAMessage)
     instancer.CreatePositionsAttr().Set(PXR_NS::VtVec3fArray(5000, PXR_NS::GfVec3f(1.f)));
     const std::function<bool()> aborted = []() { return true; };
 
-    EXPECT_FALSE(InstanceExtraction::readPointInstances(f.input, { entryOf("/inst") }, f.settings, 1., [](double frame) { return frame; }, aborted, &f.extraction, &f.error));
+    EXPECT_FALSE(InstanceExtraction::readPointInstances(f.input, { entryOf("/inst") }, f.settings, f.frames, [](double frame) { return frame; }, aborted, &f.extraction, &f.error));
     EXPECT_TRUE(f.error.empty()) << f.error;
     EXPECT_TRUE(f.read({ entryOf("/inst") })) << f.error;
     SceneLayerEdit edit;
     edit.layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
     EXPECT_FALSE(InstanceExtraction::authorExtraction(edit, f.extraction, aborted, &f.error));
     EXPECT_TRUE(f.error.empty()) << f.error;
+}
+
+namespace {
+const std::vector<double> kFourFrames = { 1., 2., 3., 4. };
+const char* const kMovingPositions = "        point3f[] positions.timeSamples = {\n"
+                                     "            1: [(0, 0, 0), (3, 0, 0), (6, 1, 0), (9, 0, 2), (12, 0, 0)],\n"
+                                     "            4: [(0, 0, 0), (3, 9, 0), (6, 1, 6), (9, 0, 2), (12, 3, 0)]\n        }\n";
+
+// An instancer of spheres with whatever properties give it, below prims with whatever world gives.
+std::string
+instancerAt(const std::string& properties,
+            const std::string& world = std::string(),
+            const std::string& ball = std::string())
+{
+    return "def Xform \"World\"\n{\n" + world + "    def PointInstancer \"inst\"\n    {\n        rel prototypes = [</World/inst/Ball>, </World/inst/Box>]\n"
+        + properties + "        def Sphere \"Ball\"\n        {\n" + ball + "        }\n        def Cube \"Box\"\n        {\n        }\n    }\n}\n";
+}
+
+const char* const kThreeInstances = "        int[] protoIndices = [0, 0, 0]\n        point3f[] positions = [(0, 0, 0), (3, 0, 0), (6, 0, 0)]\n";
+
+// Three instances, of which the first dies and a fourth is born at frame 3.
+const char* const kBirthAndDeath = "        int[] protoIndices = [0, 0, 0]\n"
+                                   "        int64[] ids.timeSamples = {\n            1: [10, 11, 12],\n            3: [11, 12, 13]\n        }\n"
+                                   "        point3f[] positions.timeSamples = {\n            1: [(0, 0, 0), (3, 0, 0), (6, 0, 0)],\n"
+                                   "            2: [(0, 1, 0), (3, 1, 0), (6, 1, 0)],\n            3: [(3, 2, 0), (6, 2, 0), (9, 2, 0)],\n"
+                                   "            4: [(3, 3, 0), (6, 3, 0), (9, 3, 0)]\n        }\n";
+
+PXR_NS::GfMatrix4d
+worldOf(const PXR_NS::UsdPrim& prim,
+        double frame)
+{
+    return PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(frame)).GetLocalToWorldTransform(prim);
+}
+
+// Where the input draws the instance at index of /World/inst.
+PXR_NS::GfMatrix4d
+instanceWorld(const Fixture& f,
+              std::size_t index,
+              double frame)
+{
+    const PXR_NS::UsdTimeCode time(frame);
+    const PXR_NS::UsdGeomPointInstancer instancer(f.input->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")));
+    PXR_NS::VtArray<PXR_NS::GfMatrix4d> transforms;
+    EXPECT_TRUE(instancer.ComputeInstanceTransformsAtTime(&transforms, time, time, PXR_NS::UsdGeomPointInstancer::IncludeProtoXform, PXR_NS::UsdGeomPointInstancer::IgnoreMask));
+
+    return (index < transforms.size()) ? transforms[index] * worldOf(instancer.GetPrim(), frame) : PXR_NS::GfMatrix4d(0.);
+}
+
+bool
+isDrawn(const Fixture& f,
+        const std::string& path,
+        double frame)
+{
+    return PXR_NS::UsdGeomImageable(f.prim(path)).ComputeVisibility(PXR_NS::UsdTimeCode(frame)) != PXR_NS::UsdGeomTokens->invisible;
+}
+
+std::vector<bool>
+drawnAt(const Fixture& f,
+        const std::string& path)
+{
+    std::vector<bool> drawn;
+    for (double frame : kFourFrames) {
+        drawn.push_back(isDrawn(f, path, frame));
+    }
+
+    return drawn;
+}
+
+void
+expectFollows(const Fixture& f,
+              const std::string& path,
+              std::size_t index,
+              const std::vector<double>& frames = kFourFrames)
+{
+    for (double frame : frames) {
+        EXPECT_TRUE(PXR_NS::GfIsClose(instanceWorld(f, index, frame), worldOf(f.prim(path), frame), 1e-9)) << path << " at " << frame;
+    }
+}
+
+PXR_NS::UsdAttribute
+displayColorOf(const Fixture& f,
+               const std::string& path)
+{
+    return f.prim(path).GetAttribute(PXR_NS::TfToken("primvars:displayColor"));
+}
+
+std::string
+materialOf(const Fixture& f,
+           const std::string& path,
+           const PXR_NS::TfToken& purpose = PXR_NS::UsdShadeTokens->allPurpose)
+{
+    return PXR_NS::UsdShadeMaterialBindingAPI(f.prim(path)).ComputeBoundMaterial(purpose).GetPath().GetString();
+}
+} // anonymous namespace
+
+TEST(InstanceExtraction, ExtractedPrimsFollowTheirMovingInstances)
+{
+    Fixture f(sceneOf(kMovingPositions));
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+
+    EXPECT_EQ(kFourFrames, f.extraction.frames);
+    for (std::size_t i = 1; i <= 3; ++i) {
+        expectFollows(f, "/extracted/inst/instance_" + std::to_string(i), i);
+    }
+    const PXR_NS::SdfPath moving("/extracted/inst/instance_1.xformOp:transform");
+    EXPECT_EQ(4u, f.layer->GetNumTimeSamplesForPath(moving));
+    // Its position is the same at both samples.
+    EXPECT_EQ(0u, f.layer->GetNumTimeSamplesForPath(PXR_NS::SdfPath("/extracted/inst/instance_3.xformOp:transform")));
+    EXPECT_FALSE(bool(f.layer->GetAttributeAtPath(PXR_NS::SdfPath("/extracted/inst/instance_1.visibility"))));
+}
+
+TEST(InstanceExtraction, VelocitiesMoveExtractedPrimsToo)
+{
+    Fixture f(instancerAt(std::string("        int[] protoIndices = [0, 0]\n        point3f[] positions.timeSamples = {\n            1: [(0, 0, 0), (3, 0, 0)]\n        }\n")
+                          + "        vector3f[] velocities.timeSamples = {\n            1: [(0, 24, 0), (0, 0, 48)]\n        }\n"));
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+
+    expectFollows(f, "/extracted/inst/instance_0", 0);
+    expectFollows(f, "/extracted/inst/instance_1", 1);
+    EXPECT_NE(worldOf(f.prim("/extracted/inst/instance_1"), 1.), worldOf(f.prim("/extracted/inst/instance_1"), 3.));
+}
+
+TEST(InstanceExtraction, StillInstancesTakeNoTimeSamples)
+{
+    Fixture f(sceneOf("        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (0, 1, 1)] (\n            interpolation = \"vertex\"\n        )\n"));
+    f.extract({ entryOf("/World/inst") });
+    std::string single;
+    EXPECT_TRUE(f.layer->ExportToString(&single));
+    const U64 digest = f.extraction.digest;
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+    std::string several;
+    EXPECT_TRUE(f.layer->ExportToString(&several));
+
+    EXPECT_TRUE(f.extraction.frames.empty());
+    EXPECT_EQ(digest, f.extraction.digest);
+    EXPECT_EQ(single, several);
+}
+
+TEST(InstanceExtraction, InstancesAreFollowedByIdThroughBirthsAndDeaths)
+{
+    Fixture f(instancerAt(kBirthAndDeath));
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_TRUE(f.extraction.warnings.empty());
+    EXPECT_EQ(4u, f.extraction.prims.size());
+    EXPECT_EQ(std::vector<bool>({ true, true, false, false }), drawnAt(f, "/extracted/inst/instance_0"));
+    EXPECT_EQ(std::vector<bool>({ true, true, true, true }), drawnAt(f, "/extracted/inst/instance_1"));
+    EXPECT_EQ(std::vector<bool>({ false, false, true, true }), drawnAt(f, "/extracted/inst/instance_3"));
+    expectFollows(f, "/extracted/inst/instance_0", 0, { 1., 2. });
+    expectFollows(f, "/extracted/inst/instance_1", 1, { 1., 2. });
+    expectFollows(f, "/extracted/inst/instance_1", 0, { 3., 4. });
+    expectFollows(f, "/extracted/inst/instance_3", 2, { 3., 4. });
+    for (double frame : kFourFrames) {
+        const Mask mask = PXR_NS::UsdGeomPointInstancer(f.prim("/World/inst")).ComputeMaskAtTime(PXR_NS::UsdTimeCode(frame));
+        EXPECT_EQ(Mask({ false, false, false }), mask) << frame;
+    }
+}
+
+TEST(InstanceExtraction, NamedIndicesAreLookedUpOnceAtTheFirstFrame)
+{
+    Fixture f(instancerAt(kBirthAndDeath));
+    f.frames = kFourFrames;
+    f.settings.deactivateExtracted = true;
+    f.extract({ entryOf("/World/inst", { InstanceSelector::IndexRange { 0, 1 } }) });
+
+    EXPECT_EQ(2u, f.extraction.prims.size());
+    EXPECT_FALSE(isDrawn(f, "/extracted/inst/instance_0", 3.));
+    expectFollows(f, "/extracted/inst/instance_1", 0, { 3., 4. });
+    EXPECT_EQ(Mask({ false, true, true }), PXR_NS::UsdGeomPointInstancer(f.prim("/World/inst")).ComputeMaskAtTime(PXR_NS::UsdTimeCode(3.)));
+    EXPECT_TRUE(f.prim("/World/inst").IsActive());
+}
+
+TEST(InstanceExtraction, FreezingAuthorsTheStateOfOneFrame)
+{
+    Fixture f(instancerAt(kBirthAndDeath, std::string(), "            token visibility.timeSamples = {\n                1: \"invisible\",\n                2: \"inherited\",\n                3: \"invisible\"\n            }\n"));
+    f.frames = std::vector<double>(1, 2.);
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_TRUE(f.extraction.frames.empty());
+    EXPECT_TRUE(f.layer->ListAllTimeSamples().empty());
+    EXPECT_EQ(3u, f.extraction.prims.size());
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::string path = "/extracted/inst/instance_" + std::to_string(i);
+        EXPECT_EQ(std::vector<bool>({ true, true, true, true }), drawnAt(f, path));
+        for (double frame : kFourFrames) {
+            EXPECT_TRUE(PXR_NS::GfIsClose(instanceWorld(f, i, 2.), worldOf(f.prim(path), frame), 1e-9));
+        }
+    }
+}
+
+TEST(InstanceExtraction, AnimatedInvisibleIdsHideTheExtractedPrims)
+{
+    Fixture f(instancerAt(std::string(kThreeInstances) + "        int64[] invisibleIds.timeSamples = {\n            1: [0, 1],\n            2: [1],\n            4: [1, 2]\n        }\n"));
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_EQ(std::vector<bool>({ false, true, true, true }), drawnAt(f, "/extracted/inst/instance_0"));
+    EXPECT_FALSE(bool(f.prim("/extracted/inst/instance_1")));
+    EXPECT_EQ(std::vector<bool>({ true, true, true, false }), drawnAt(f, "/extracted/inst/instance_2"));
+    ASSERT_EQ(1u, f.extraction.warnings.size());
+    EXPECT_EQ("Already hidden or inactive, so not extracted: /World/inst[1].", f.extraction.warnings.front());
+    for (double frame : kFourFrames) {
+        EXPECT_EQ(Mask({ false, false, false }), PXR_NS::UsdGeomPointInstancer(f.prim("/World/inst")).ComputeMaskAtTime(PXR_NS::UsdTimeCode(frame)));
+    }
+}
+
+TEST(InstanceExtraction, VisibilityOfTheInstancerAndThePrototypeIsKept)
+{
+    Fixture f(instancerAt(std::string(kThreeInstances) + "        token visibility.timeSamples = {\n            1: \"inherited\",\n            2: \"invisible\",\n            3: \"inherited\"\n        }\n",
+                          std::string(), "            token visibility.timeSamples = {\n                1: \"inherited\",\n                4: \"invisible\"\n            }\n"));
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_EQ(std::vector<bool>({ true, false, true, false }), drawnAt(f, "/extracted/inst/instance_0"));
+}
+
+TEST(InstanceExtraction, SwitchingPrototypesKeepsTheFirstWithAWarning)
+{
+    Fixture f(instancerAt("        int[] protoIndices.timeSamples = {\n            1: [0, 1],\n            3: [1, 1]\n        }\n        point3f[] positions = [(0, 0, 0), (3, 0, 0)]\n"));
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_EQ("Sphere", f.prim("/extracted/inst/instance_0").GetTypeName().GetString());
+    ASSERT_EQ(1u, f.extraction.warnings.size());
+    EXPECT_EQ("Drawn with another prototype at some frames, but extracted with the one they have first: /World/inst[0].", f.extraction.warnings.front());
+}
+
+TEST(InstanceExtraction, MovingAncestorsAndPrototypesAreFollowed)
+{
+    const std::string moves = "    double3 xformOp:translate.timeSamples = {\n        1: (0, 0, 0),\n        4: (3, 6, 9)\n    }\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
+    Fixture f(instancerAt(kThreeInstances, moves, moves) + "def Xform \"extracted\"\n{\n    double xformOp:rotateY.timeSamples = {\n        1: 0,\n        4: 90\n    }\n    uniform token[] xformOpOrder = [\"xformOp:rotateY\"]\n}\n");
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+
+    for (std::size_t i = 0; i < 3; ++i) {
+        expectFollows(f, "/extracted/inst/instance_" + std::to_string(i), i);
+    }
+}
+
+TEST(InstanceExtraction, LaterFramesThatCannotBeReadAreNamed)
+{
+    Fixture f(instancerAt("        int[] protoIndices = [0, 0]\n        point3f[] positions.timeSamples = {\n            1: [(0, 0, 0), (3, 0, 0)],\n            3: [(0, 0, 0)]\n        }\n"));
+    f.frames = kFourFrames;
+    EXPECT_EQ("The instances of /World/inst have no usable transforms at frame 3. Give it one position per instance.", f.errorOf({ entryOf("/World/inst") }));
+
+    Fixture g(instancerAt(std::string(kThreeInstances) + "        int64[] ids.timeSamples = {\n            1: [1, 2, 3],\n            2: [1, 2]\n        }\n"));
+    g.frames = kFourFrames;
+    EXPECT_TRUE(contains(g.errorOf({ entryOf("/World/inst", { InstanceSelector::IndexRange { 0, 0 } }) }), "3 instances but 2 ids"));
+}
+
+TEST(InstanceExtraction, EachPrimTakesItsElementOfTheInstancersPrimvars)
+{
+    const std::string colors = "        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1)] (\n            interpolation = \"varying\"\n        )\n"
+                               "        float[] primvars:pair = [1, 2, 3, 4, 5, 6] (\n            elementSize = 2\n            interpolation = \"vertex\"\n        )\n"
+                               "        string[] primvars:label = [\"a\", \"b\"] (\n            interpolation = \"vertex\"\n        )\n        int[] primvars:label:indices = [1, 0, 1]\n"
+                               "        float[] primvars:weights = [7, 8] (\n            interpolation = \"constant\"\n        )\n";
+    Fixture f(instancerAt(kThreeInstances + colors));
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_TRUE(f.extraction.warnings.empty());
+    const PXR_NS::GfVec3f expected[] = { PXR_NS::GfVec3f(1.f, 0.f, 0.f), PXR_NS::GfVec3f(0.f, 1.f, 0.f), PXR_NS::GfVec3f(0.f, 0.f, 1.f) };
+    const std::string labels[] = { "b", "a", "b" };
+    for (int i = 0; i < 3; ++i) {
+        const PXR_NS::UsdPrim prim = f.prim("/extracted/inst/instance_" + std::to_string(i));
+        const PXR_NS::UsdGeomPrimvarsAPI primvars(prim);
+        PXR_NS::VtValue color;
+        EXPECT_TRUE(primvars.GetPrimvar(PXR_NS::TfToken("displayColor")).Get(&color));
+        ASSERT_TRUE(color.IsHolding<PXR_NS::GfVec3f>());
+        EXPECT_EQ(expected[i], color.UncheckedGet<PXR_NS::GfVec3f>());
+        EXPECT_EQ(PXR_NS::UsdGeomTokens->constant, primvars.GetPrimvar(PXR_NS::TfToken("displayColor")).GetInterpolation());
+        PXR_NS::VtFloatArray pair;
+        EXPECT_TRUE(primvars.GetPrimvar(PXR_NS::TfToken("pair")).Get(&pair));
+        EXPECT_EQ(PXR_NS::VtFloatArray({ 2.f * i + 1.f, 2.f * i + 2.f }), pair);
+        EXPECT_EQ(2, primvars.GetPrimvar(PXR_NS::TfToken("pair")).GetElementSize());
+        std::string label;
+        EXPECT_TRUE(primvars.GetPrimvar(PXR_NS::TfToken("label")).Get(&label));
+        EXPECT_EQ(labels[i], label);
+        PXR_NS::VtFloatArray weights;
+        EXPECT_TRUE(primvars.GetPrimvar(PXR_NS::TfToken("weights")).Get(&weights));
+        EXPECT_EQ(PXR_NS::VtFloatArray({ 7.f, 8.f }), weights);
+    }
+
+    const U64 digest = f.extraction.digest;
+    f.settings.scalarPrimvars = false;
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_NE(digest, f.extraction.digest);
+    PXR_NS::VtVec3fArray array;
+    EXPECT_TRUE(displayColorOf(f, "/extracted/inst/instance_1").Get(&array));
+    EXPECT_EQ(PXR_NS::VtVec3fArray({ expected[1] }), array);
+}
+
+TEST(InstanceExtraction, PrimvarsFollowTheInstanceAndItsTime)
+{
+    Fixture f(instancerAt(std::string(kBirthAndDeath) + "        float[] primvars:heat.timeSamples = {\n            1: [1, 2, 3],\n            2: [1, 5, 3],\n            3: [5, 3, 4]\n        }\n"
+                                                        "        float[] primvars:heat (\n            interpolation = \"vertex\"\n        )\n"));
+    f.frames = kFourFrames;
+    f.extract({ entryOf("/World/inst") });
+
+    const float expected[4][4] = { { 1.f, 1.f, 1.f, 1.f }, { 2.f, 5.f, 5.f, 5.f }, { 3.f, 3.f, 3.f, 3.f }, { 4.f, 4.f, 4.f, 4.f } };
+    for (int i = 0; i < 4; ++i) {
+        const std::string path = "/extracted/inst/instance_" + std::to_string(i);
+        const PXR_NS::UsdAttribute heat = f.prim(path).GetAttribute(PXR_NS::TfToken("primvars:heat"));
+        for (int frame = 1; frame <= 4; ++frame) {
+            float value = 0.f;
+            EXPECT_TRUE(heat.Get(&value, PXR_NS::UsdTimeCode(frame)));
+            EXPECT_EQ(expected[i][frame - 1], value) << path << " at " << frame;
+        }
+        EXPECT_EQ((i == 1) ? 2u : 0u, heat.GetNumTimeSamples()) << path;
+    }
+}
+
+TEST(InstanceExtraction, PrimvarsOfTheWrongSizeAreLeftOutWithAWarning)
+{
+    Fixture f(instancerAt(std::string(kThreeInstances) + "        float[] primvars:heat = [1, 2] (\n            interpolation = \"vertex\"\n        )\n"));
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_FALSE(bool(f.prim("/extracted/inst/instance_0").GetAttribute(PXR_NS::TfToken("primvars:heat"))));
+    ASSERT_EQ(1u, f.extraction.warnings.size());
+    EXPECT_EQ("The primvar heat of /World/inst is not carried to the extracted prims, since it does not have a value for each instance.", f.extraction.warnings.front());
+}
+
+TEST(InstanceExtraction, InheritedPrimvarsStayUnlessThePrototypeHasItsOwn)
+{
+    const std::string world = "    float primvars:heat = 4 (\n        interpolation = \"constant\"\n    )\n    float primvars:glow = 5 (\n        interpolation = \"constant\"\n    )\n";
+    Fixture f(instancerAt(kThreeInstances, world, "            float primvars:glow = 6\n"));
+    f.extract({ entryOf("/World/inst") });
+    float value = 0.f;
+    const PXR_NS::UsdPrim prim = f.prim("/extracted/inst/instance_0");
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("primvars:heat")).Get(&value));
+    EXPECT_EQ(4.f, value);
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("primvars:glow")).Get(&value));
+    EXPECT_EQ(6.f, value);
+
+    f.settings.primPath = PXR_NS::SdfPath("/World/extracted");
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_FALSE(bool(f.layer->GetAttributeAtPath(PXR_NS::SdfPath("/World/extracted/inst/instance_0.primvars:heat"))));
+    EXPECT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(f.prim("/World/extracted/inst/instance_0")).FindPrimvarWithInheritance(PXR_NS::TfToken("heat")).Get(&value));
+    EXPECT_EQ(4.f, value);
+}
+
+TEST(InstanceExtraction, ReplacedPrimvarsLoseThePrototypesIndices)
+{
+    Fixture f(instancerAt(std::string(kThreeInstances) + "        float[] primvars:heat = [1, 2, 3] (\n            interpolation = \"vertex\"\n        )\n", std::string(),
+                          "            float[] primvars:heat = [8, 9]\n            int[] primvars:heat:indices = [1]\n"));
+    f.settings.scalarPrimvars = false;
+    f.extract({ entryOf("/World/inst") });
+
+    const PXR_NS::UsdGeomPrimvar heat = PXR_NS::UsdGeomPrimvarsAPI(f.prim("/extracted/inst/instance_2")).GetPrimvar(PXR_NS::TfToken("heat"));
+    PXR_NS::VtFloatArray value;
+    EXPECT_TRUE(heat.ComputeFlattened(&value));
+    EXPECT_EQ(PXR_NS::VtFloatArray({ 3.f }), value);
+}
+
+TEST(InstanceExtraction, PurposeOfTheInstancerIsKept)
+{
+    Fixture f(instancerAt(kThreeInstances, "    uniform token purpose = \"proxy\"\n"));
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->proxy, PXR_NS::UsdGeomImageable(f.prim("/extracted/inst/instance_0")).ComputePurpose());
+
+    Fixture g(instancerAt(kThreeInstances, "    uniform token purpose = \"proxy\"\n", "            uniform token purpose = \"render\"\n"));
+    g.extract({ entryOf("/World/inst") });
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->render, PXR_NS::UsdGeomImageable(g.prim("/extracted/inst/instance_0")).ComputePurpose());
+}
+
+TEST(InstanceExtraction, MaterialOfTheInstancerIsBoundOnRequest)
+{
+    const std::string materials = "def Material \"Red\"\n{\n}\ndef Material \"Blue\"\n{\n}\n";
+    const std::string bound = "    rel material:binding = </Red>\n    rel material:binding:preview = </Blue>\n";
+    Fixture f(instancerAt(kThreeInstances, bound) + materials);
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_EQ("", materialOf(f, "/extracted/inst/instance_0"));
+
+    const U64 digest = f.extraction.digest;
+    f.settings.bindMaterials = true;
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_NE(digest, f.extraction.digest);
+    EXPECT_EQ("/Red", materialOf(f, "/extracted/inst/instance_0"));
+    EXPECT_EQ("/Red", materialOf(f, "/extracted/inst/instance_0", PXR_NS::UsdShadeTokens->full));
+    EXPECT_EQ("/Blue", materialOf(f, "/extracted/inst/instance_0", PXR_NS::UsdShadeTokens->preview));
+    EXPECT_TRUE(f.prim("/extracted/inst/instance_0").HasAPI<PXR_NS::UsdShadeMaterialBindingAPI>());
+    const std::vector<std::string>& readPaths = f.extraction.readPaths;
+    EXPECT_NE(readPaths.end(), std::find(readPaths.begin(), readPaths.end(), "/Blue"));
+
+    const std::string ownMaterial = "            rel material:binding = </Blue>\n";
+    Fixture weak(instancerAt(kThreeInstances, "    rel material:binding = </Red>\n", ownMaterial) + materials);
+    weak.settings.bindMaterials = true;
+    weak.extract({ entryOf("/World/inst") });
+    EXPECT_EQ("/Blue", materialOf(weak, "/extracted/inst/instance_0"));
+
+    Fixture strong(instancerAt(kThreeInstances, "    rel material:binding = </Red> (\n        bindMaterialAs = \"strongerThanDescendants\"\n    )\n", ownMaterial) + materials);
+    strong.settings.bindMaterials = true;
+    strong.extract({ entryOf("/World/inst") });
+    EXPECT_EQ("/Red", materialOf(strong, "/extracted/inst/instance_0"));
+}
+
+TEST(InstanceExtraction, ExtractedPrimsAreMadeInstanceableOnRequest)
+{
+    Fixture f(instancerAt(kThreeInstances));
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_FALSE(f.prim("/extracted/inst/instance_0").IsInstanceable());
+
+    const U64 digest = f.extraction.digest;
+    f.settings.makeInstanceable = true;
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_NE(digest, f.extraction.digest);
+    EXPECT_TRUE(f.prim("/extracted/inst/instance_0").IsInstanceable());
+}
+
+TEST(InstanceExtraction, EntirelyExtractedInstancersAreDeactivatedOnRequest)
+{
+    Fixture f(instancerAt(kThreeInstances));
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_TRUE(f.prim("/World/inst").IsActive());
+
+    f.settings.deactivateExtracted = true;
+    f.extract({ entryOf("/World/inst") });
+    EXPECT_FALSE(f.prim("/World/inst").IsActive());
+    EXPECT_TRUE(f.extraction.warnings.empty());
+    // Its prototype is inside the inactive instancer.
+    EXPECT_EQ("Sphere", f.prim("/extracted/inst/instance_2").GetTypeName().GetString());
+    expectFollows(f, "/extracted/inst/instance_2", 2);
+
+    f.extract({ entryOf("/World/inst", { InstanceSelector::IndexRange { 0, 2 } }) });
+    EXPECT_FALSE(f.prim("/World/inst").IsActive());
+    f.extract({ entryOf("/World/inst", { InstanceSelector::IndexRange { 0, 1 } }) });
+    EXPECT_TRUE(f.prim("/World/inst").IsActive());
+
+    Fixture masked(instancerAt(std::string(kThreeInstances) + "        int64[] invisibleIds = [1]\n"));
+    masked.settings.deactivateExtracted = true;
+    masked.extract({ entryOf("/World/inst") });
+    EXPECT_TRUE(masked.prim("/World/inst").IsActive());
+}
+
+TEST(InstanceExtraction, InstancersStillInUseStayActive)
+{
+    const std::string other = "    def PointInstancer \"other\"\n    {\n        rel prototypes = </World/inst/Box>\n        int[] protoIndices = [0]\n        point3f[] positions = [(0, 0, 0)]\n    }\n";
+    Fixture shared(instancerAt(kThreeInstances, other));
+    shared.settings.deactivateExtracted = true;
+    shared.extract({ entryOf("/World/inst") });
+    EXPECT_TRUE(shared.prim("/World/inst").IsActive());
+    ASSERT_EQ(1u, shared.extraction.warnings.size());
+    EXPECT_EQ("/World/inst has no instances left but stays active, since /World/inst/Box inside it is still used.", shared.extraction.warnings.front());
+
+    Fixture bound(instancerAt(std::string(kThreeInstances) + "        def Material \"Red\"\n        {\n        }\n", std::string(), "            rel material:binding = </World/inst/Red>\n"));
+    bound.settings.deactivateExtracted = true;
+    bound.extract({ entryOf("/World/inst") });
+    EXPECT_TRUE(bound.prim("/World/inst").IsActive());
+    EXPECT_EQ("/World/inst/Red", materialOf(bound, "/extracted/inst/instance_0"));
 }

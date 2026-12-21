@@ -118,6 +118,8 @@ name. A collection row has:
 - Collection Includes: the prims in the collection.
 - Collection Excludes: the prims left out.
 
+Each row also has Add After and Remove buttons.
+
 The collection holds exactly the prims these patterns bring, by the same rules
 as Includes and Excludes of a rule row. The collection patterns see the input
 scene. One collection row cannot name the collection of another row. When two

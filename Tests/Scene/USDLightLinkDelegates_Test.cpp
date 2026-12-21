@@ -27,12 +27,14 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <pxr/base/gf/vec3d.h>
+#include <pxr/base/tf/diagnosticMgr.h>
 #include <pxr/usd/usd/references.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usdGeom/xformable.h>
@@ -986,4 +988,308 @@ TEST(USDLightLinkDelegates, CyclesRendersALinkedDomeLightAsAnUnlinkedOne)
     }
     std::printf("Cycles   linked dome light: the worst pixel is off by %g, margin %g\n", worst, kSamePixel);
     EXPECT_LE(worst, kSamePixel);
+}
+
+namespace {
+const int kGridSide = 8;
+const int kGridCells = kGridSide * kGridSide;
+const double kGridQuadHalf = 0.8;
+const int kGridSamples = 128;
+// The share of a light's contribution by which a quad's level may differ from the one its links give it.
+const double kGridTolerance = 0.4;
+
+// Every TfWarning issued while it lives, from any thread: Cycles warns from its render threads.
+class LinkWarnings
+    : public PXR_NS::TfDiagnosticMgr::Delegate {
+public:
+    LinkWarnings() { PXR_NS::TfDiagnosticMgr::GetInstance().AddDelegate(this); }
+
+    ~LinkWarnings() override { PXR_NS::TfDiagnosticMgr::GetInstance().RemoveDelegate(this); }
+
+    LinkWarnings(const LinkWarnings&) = delete;
+    LinkWarnings& operator=(const LinkWarnings&) = delete;
+
+    void IssueError(const PXR_NS::TfError&) override { }
+
+    void IssueFatalError(const PXR_NS::TfCallContext&,
+                         const std::string&) override { }
+
+    void IssueStatus(const PXR_NS::TfStatus&) override { }
+
+    void IssueWarning(const PXR_NS::TfWarning& warning) override
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _messages.push_back(warning.GetCommentary());
+    }
+
+    int count(const std::string& text) const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        int found = 0;
+
+        for (const std::string& message : _messages) {
+            found += (message.find(text) != std::string::npos) ? 1 : 0;
+        }
+
+        return found;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::vector<std::string> _messages;
+};
+
+// Light j shines in colour channel j % 3, with a weight that tells the lights of one channel apart in its level.
+int
+gridWeight(int light)
+{
+    return (light < 3) ? 1 : ((light < 6) ? 2 : 4);
+}
+
+unsigned
+allLights(int lights)
+{
+    return (1u << lights) - 1u;
+}
+
+std::vector<int>
+combinationOf(unsigned mask,
+              int lights)
+{
+    std::vector<int> combination;
+
+    for (int j = 0; j < lights; ++j) {
+        if (mask & (1u << j)) {
+            combination.push_back(j);
+        }
+    }
+
+    return combination;
+}
+
+// The masks in the order Cycles gives their combinations set numbers 1, 2, ...: by the lights in them, compared
+// from the lowest. The mask of every light has no set of its own.
+std::vector<unsigned>
+setOrder(const std::vector<unsigned>& masks,
+         int lights)
+{
+    std::vector<unsigned> order;
+
+    for (const unsigned mask : masks) {
+        if (mask != allLights(lights)) {
+            order.push_back(mask);
+        }
+    }
+    std::sort(order.begin(), order.end(), [lights](unsigned a, unsigned b) {
+        return combinationOf(a, lights) < combinationOf(b, lights);
+    });
+
+    return order;
+}
+
+// One small quad per mask in a grid facing the camera, lit by the distant lights whose bit is in its mask.
+// Unlinked, every quad is lit by every light.
+std::string
+linkGridScene(int lights,
+              const std::vector<unsigned>& masks,
+              bool linked)
+{
+    const char* const colours[3] = { "(1, 0, 0)", "(0, 1, 0)", "(0, 0, 1)" };
+    std::string quads;
+    std::string lightPrims;
+
+    for (std::size_t i = 0; i < masks.size(); ++i) {
+        const double x = (((i % kGridSide) + 0.5) / kGridSide * 2. - 1.) * kGroundHalfWidth;
+        const double y = (((i / kGridSide) + 0.5) / kGridSide * 2. - 1.) * kGroundHalfWidth;
+        const double h = kGridQuadHalf;
+
+        quads += "    def Mesh \"Q" + std::to_string(masks[i]) + "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                                                                 "        uniform token subdivisionScheme = \"none\"\n"
+                                                                 "        int[] faceVertexCounts = [4]\n"
+                                                                 "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                                                 "        point3f[] points = ["
+            + "(" + std::to_string(x - h) + ", " + std::to_string(y - h) + ", 0), "
+            + "(" + std::to_string(x + h) + ", " + std::to_string(y - h) + ", 0), "
+            + "(" + std::to_string(x + h) + ", " + std::to_string(y + h) + ", 0), "
+            + "(" + std::to_string(x - h) + ", " + std::to_string(y + h) + ", 0)]\n"
+            + "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n"
+              "        rel material:binding = </World/Grey>\n"
+              "    }\n";
+    }
+    for (int j = 0; j < lights; ++j) {
+        std::string excluded;
+
+        for (const unsigned mask : masks) {
+            if (!(mask & (1u << j))) {
+                excluded += std::string(excluded.empty() ? "" : ", ") + "</World/Q" + std::to_string(mask) + ">";
+            }
+        }
+        lightPrims += "    def DistantLight \"L" + std::to_string(j) + "\" {\n"
+                                                                       "        float inputs:angle = 0\n"
+                                                                       "        float inputs:intensity = "
+            + std::to_string(3.14159265 * gridWeight(j)) + "\n"
+            + "        color3f inputs:color = " + colours[j % 3] + "\n"
+                                                                   "        bool inputs:normalize = 1\n"
+            + ((linked && !excluded.empty()) ? "        rel collection:lightLink:excludes = [" + excluded + "]\n" : std::string())
+            + "    }\n";
+    }
+
+    return "#usda 1.0\n"
+           "(\n"
+           "    metersPerUnit = 1\n"
+           "    upAxis = \"Y\"\n"
+           ")\n"
+           "def Xform \"World\" {\n"
+           "    def Camera \"Cam\" {\n"
+           "        float focalLength = 25\n"
+           "        float horizontalAperture = 20.955\n"
+           "        float verticalAperture = 20.955\n"
+           "        float2 clippingRange = (0.1, 1000)\n"
+           "        double3 xformOp:translate = (0, 0, "
+        + std::to_string(kCameraHeight) + ")\n"
+        + "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+          "    }\n"
+          "    def Material \"Grey\" {\n"
+          "        token outputs:surface.connect = </World/Grey/Surface.outputs:surface>\n"
+          "        def Shader \"Surface\" {\n"
+          "            uniform token info:id = \"UsdPreviewSurface\"\n"
+          "            color3f inputs:diffuseColor = (0.5, 0.5, 0.5)\n"
+          "            int inputs:useSpecularWorkflow = 1\n"
+          "            color3f inputs:specularColor = (0, 0, 0)\n"
+          "            float inputs:roughness = 1\n"
+          "            float inputs:ior = 1\n"
+          "            token outputs:surface\n"
+          "        }\n"
+          "    }\n"
+        + quads + lightPrims + "}\n";
+}
+
+// The mean of one colour channel over the pixels around the middle of grid cell.
+double
+gridLevel(const Frame& frame,
+          std::size_t cell,
+          int channel)
+{
+    const int cellPixels = kFrameSize / kGridSide;
+    const int column = static_cast<int>(cell % kGridSide) * cellPixels + cellPixels / 2;
+    const int row = static_cast<int>(cell / kGridSide) * cellPixels + cellPixels / 2;
+    double sum = 0.;
+
+    for (int j = row - 2; j < row + 2; ++j) {
+        for (int i = column - 2; i < column + 2; ++i) {
+            sum += double(frame.rgba[static_cast<std::size_t>(j * kFrameSize + i) * 4 + channel]);
+        }
+    }
+
+    return sum / 16.;
+}
+
+struct LinkGrid {
+    std::vector<unsigned> masks;
+    int lights = 0;
+    Frame frame;
+    // What a light of weight 1 adds to each channel of a quad, from the unlinked render.
+    double unit[3] = { 0., 0., 0. };
+    int warnings = 0;
+};
+
+// Renders the unlinked scene for the units and the linked one on engines of their own. False after a gtest failure.
+bool
+renderLinkGrid(int lights,
+               LinkGrid* grid)
+{
+    const DelegateCase cycles = { "Cycles", kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(kGridSamples) };
+    Frame unlinked;
+
+    grid->lights = lights;
+    if (!renderFresh(cycles, linkGridScene(lights, grid->masks, false), &unlinked)) {
+        return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        int total = 0;
+
+        for (int j = c; j < lights; j += 3) {
+            total += gridWeight(j);
+        }
+        grid->unit[c] = gridLevel(unlinked, 0, c) / total;
+    }
+
+    LinkWarnings warnings;
+    const bool rendered = renderFresh(cycles, linkGridScene(lights, grid->masks, true), &grid->frame);
+
+    grid->warnings = warnings.count("combinations of light links");
+    HydraRender::releaseAllCpuEngines();
+
+    return rendered;
+}
+
+// The quad of mask must be as bright in each channel as the lights of lit give it.
+void
+expectGridQuad(const LinkGrid& grid,
+               unsigned mask,
+               unsigned lit,
+               const char* what)
+{
+    const std::size_t cell = static_cast<std::size_t>(std::find(grid.masks.begin(), grid.masks.end(), mask) - grid.masks.begin());
+
+    ASSERT_LT(cell, grid.masks.size()) << what;
+    for (int c = 0; c < 3; ++c) {
+        int weight = 0;
+
+        for (int j = c; j < grid.lights; j += 3) {
+            weight += (lit & (1u << j)) ? gridWeight(j) : 0;
+        }
+        EXPECT_NEAR(gridLevel(grid.frame, cell, c), weight * grid.unit[c], kGridTolerance * grid.unit[c])
+            << what << ": quad " << mask << ", channel " << c;
+    }
+}
+} // anon namespace
+
+// Six lights give 63 combinations that leave out at least one of them, which is all that Cycles numbers.
+TEST(USDLightLinkDelegates, CyclesKeepsEveryLinkWhenTheCombinationsJustFit)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+
+    LinkGrid grid;
+
+    for (unsigned mask = 0; mask < unsigned(kGridCells); ++mask) {
+        grid.masks.push_back(mask);
+    }
+    ASSERT_TRUE(renderLinkGrid(6, &grid));
+
+    const std::vector<unsigned> order = setOrder(grid.masks, 6);
+
+    ASSERT_EQ(std::size_t(63), order.size());
+    expectGridQuad(grid, order.front(), order.front(), "first set");
+    expectGridQuad(grid, order[31], order[31], "middle set");
+    expectGridQuad(grid, order.back(), order.back(), "last set");
+    expectGridQuad(grid, allLights(6), allLights(6), "quad in every link");
+    EXPECT_EQ(0, grid.warnings);
+}
+
+// A seventh light that leaves out every quad makes the 64 combinations of the other six one too many. The last of
+// them in Cycles' order has no set, so it is lit by every light, the seventh among them.
+TEST(USDLightLinkDelegates, CyclesLightsTheCombinationPastTheLimitByEveryLight)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+
+    LinkGrid grid;
+
+    for (unsigned mask = 0; mask < unsigned(kGridCells); ++mask) {
+        grid.masks.push_back(mask);
+    }
+    ASSERT_TRUE(renderLinkGrid(7, &grid));
+
+    const std::vector<unsigned> order = setOrder(grid.masks, 7);
+
+    ASSERT_EQ(std::size_t(64), order.size());
+    expectGridQuad(grid, order.front(), order.front(), "first set");
+    expectGridQuad(grid, order[31], order[31], "middle set");
+    expectGridQuad(grid, order[62], order[62], "last set within the limit");
+    expectGridQuad(grid, order[63], allLights(7), "set past the limit");
+    EXPECT_EQ(1, grid.warnings);
 }

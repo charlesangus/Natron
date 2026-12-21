@@ -664,15 +664,18 @@ private:
     /**
      * @brief A shift-drop away from any port or node opens the tab menu instead; see
      * launchShiftDropMenu(). A pipe held by its output end and dropped on another port node's body,
-     * not on a port, opens that node's attribute list; see openPortAttributeList().
+     * not on a port, opens that node's attribute list; see openPortAttributeList(). A drop on a
+     * port starts a ConnectorCycle over the far node's inputs, or its outputs when the pipe was
+     * held by its input end.
      **/
     void dropPortPipe(const QPoint& viewportPos, bool shiftDrop);
 
     /**
-     * @brief Opens the list of target's attributes that output of source can feed. The one
-     * picked is shown as a port if it is not one and connected, in one undo step that also
-     * disconnects liftedInput of lifted, the input the pipe was picked up from, if any. Closing
-     * the list without a pick changes nothing.
+     * @brief Opens the list of target's hidden attributes that output of source can feed; shown
+     * ones are reached by dropping on their port. With none, no list opens. The one picked is
+     * shown as a port and connected, in one undo step that also disconnects liftedInput of lifted,
+     * the input the pipe was picked up from, if any, and a ConnectorCycle over target's inputs
+     * starts. Closing the list without a pick changes nothing.
      **/
     void openPortAttributeList(const NodeGuiPtr& target,
                                const NodeGuiPtr& source,

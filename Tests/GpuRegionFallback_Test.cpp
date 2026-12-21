@@ -53,7 +53,9 @@
 #include "RenderBothWays.h"
 #include "WarpChainTestEffects.h"
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -77,7 +79,7 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
-#include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/Nodes/Keyer/Keyer.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
@@ -186,7 +188,9 @@ protected:
         }
         GpuContextOptions options;
         options.mode = GpuResolvedMode::Force;
+#ifdef NATRON_HAVE_GPU
         options.device = gputest::cpuFallbackSelector();
+#endif
         std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
         options.infoLog = [unavailable](const std::string& line) {
             *unavailable = line;
@@ -701,17 +705,17 @@ TEST_F(GpuRegionFallbackTest, KeyerWithEmptyMaskMatchesCpu)
     expectRegionMatchesCpu(keyer, { grade, keyer });
 }
 
-TEST_F(GpuRegionFallbackTest, ChromaKeyerWithoutMaskMatchesCpu)
+TEST_F(GpuRegionFallbackTest, ColorDifferenceKeyerWithoutMaskMatchesCpu)
 {
     if (!gpuOrSkip()) {
         return;
     }
     NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
     NodePtr grade = makeGrade(1.5, 0.1);
-    NodePtr keyer = makeNode(PLUGINID_NATRON_CHROMAKEYER, PLUGIN_MAJOR_NATRON_CHROMAKEYER);
+    NodePtr keyer = makeNode(PLUGINID_NATRON_COLORDIFFERENCEKEYER, PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER);
     ASSERT_TRUE(source && grade && keyer);
     connectNodes(source, grade, 0, true);
-    connectNodes(grade, keyer, kChromaKeyerInputSource, true);
+    connectNodes(grade, keyer, kColorDifferenceKeyerInputSource, true);
 
     expectRegionMatchesCpu(keyer, { grade, keyer });
 }

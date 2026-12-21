@@ -1166,8 +1166,10 @@ TEST_F(NativeTransformGpuTest, RotatedStripsMatchTheWholeRegionExactly)
 // so it stays on the CPU and renders as the CPU frame does.
 TEST_F(NativeTransformGpuTest, FilterParameterKnobsReachTheCpuAndGpuRenders)
 {
+#ifdef NATRON_HAVE_GPU
     std::unique_ptr<GpuParityRuntime> runtime;
     const bool hasGpu = createRuntime(runtime);
+#endif
     resetProject();
     NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
     ASSERT_TRUE(bool(source));
@@ -1195,6 +1197,7 @@ TEST_F(NativeTransformGpuTest, FilterParameterKnobsReachTheCpuAndGpuRenders)
     ASSERT_TRUE(bool(last));
     EXPECT_TRUE(sincLobesChangeTheRender(last, window, kTime));
 
+#ifdef NATRON_HAVE_GPU
     if (!hasGpu) {
         return;
     }
@@ -1216,6 +1219,7 @@ TEST_F(NativeTransformGpuTest, FilterParameterKnobsReachTheCpuAndGpuRenders)
     ASSERT_TRUE(setKnobValues(bicubic, kResamplerParamBicubicC, { 0.5 }));
     expectGpuMatchesCpu(*runtime, source, NodePtr(), bicubic, "bicubic b0 c0.5", &nCompared);
     EXPECT_GT(nCompared, 0);
+#endif
 }
 
 // The second Transform resamples the source once through the concatenated matrix on the GPU,
@@ -1503,6 +1507,7 @@ protected:
     }
 };
 
+#ifdef NATRON_HAVE_GPU
 // Each new filter, through the FilterSpec the op reports, with and without Clamp and black outside,
 // on every scale above, against the CPU render over the same windows and mipmap levels as the
 // Transform sweep.
@@ -1572,3 +1577,4 @@ TEST_F(NativeFilterSpecGpuTest, MotionBlurMatchesTheCpuRenderWithAFilterSpec)
     expectGpuMatchesCpu(*runtime, source, NodePtr(), node, "sinc-lobes8 directional-blur", &nCompared, ParityTolerance::iir(), &exceptions);
     EXPECT_GT(nCompared, 0);
 }
+#endif // NATRON_HAVE_GPU

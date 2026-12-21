@@ -1916,6 +1916,42 @@ TEST_F(USDRenderStormTest, TheHeadlightLightsAnUnlitSceneOnlyWhenOn)
     EXPECT_LT(offAgain.rgb[0], 0.02) << "card colour, headlight off again " << offAgain.rgb[0];
 }
 
+// With a key light, the card stays lit by it however often Headlight goes on and off: with no
+// light of the scene's the card would be black, as above.
+TEST_F(USDRenderStormTest, TheKeyLightStillLightsTheSceneAfterTheHeadlight)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    NodePtr constant;
+    NodePtr render = createLiveTextureGraph(&constant, true);
+    ASSERT_TRUE(render != nullptr);
+    KnobColor* color = knob<KnobColor>(constant, kConstantParamColor);
+    KnobBool* headlight = knob<KnobBool>(render, kUSDRenderParamHeadlight);
+    ASSERT_TRUE(color != nullptr);
+    ASSERT_TRUE(headlight != nullptr);
+    color->setValue(1., ViewSpec::all(), 0);
+    color->setValue(0., ViewSpec::all(), 1);
+    color->setValue(0., ViewSpec::all(), 2);
+    color->setValue(1., ViewSpec::all(), 3);
+
+    const Coverage keyOnly = renderCard(render, 1.);
+    ASSERT_GT(keyOnly.count, 500);
+    ASSERT_GT(keyOnly.rgb[0], 0.1) << "the key light does not light the card " << keyOnly.rgb[0];
+    for (int round = 0; round < 2; ++round) {
+        headlight->setValue(true);
+        const Coverage on = renderCard(render, 1.);
+        ASSERT_GT(on.count, 500);
+        EXPECT_GT(on.rgb[0], 0.1) << "round " << round << ", card colour, headlight on " << on.rgb[0];
+
+        headlight->setValue(false);
+        const Coverage off = renderCard(render, 1.);
+        ASSERT_GT(off.count, 500);
+        EXPECT_GT(off.rgb[0], 0.1) << "round " << round << ", card colour, headlight off " << off.rgb[0] << ", " << off.rgb[1] << ", " << off.rgb[2];
+        EXPECT_NEAR(keyOnly.rgb[0], off.rgb[0], 0.02) << "round " << round << ": the key lights the card otherwise than before the headlight";
+    }
+}
+
 // With no light and no headlight, the emissive material's card shows its input as it is.
 TEST_F(USDRenderStormTest, TheEmissiveMaterialShowsItsImageUnchangedWithNoLights)
 {

@@ -12,6 +12,21 @@ on:
         description: 'Tag to build and release (e.g. v0.1.0-beta1)'
         required: true
         type: string
+  # nightly.yml calls this with a tag that does not exist yet and the commit
+  # to build; the tag is only created when the release is published, so a
+  # failed build leaves no tag behind.
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      ref:
+        required: true
+        type: string
+      dry_run:
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   # Keyed on the tag, not github.ref: every workflow_dispatch run shares the
@@ -51,13 +66,21 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      CCACHE_MAXSIZE: 6G
+      # Matches ci.yml's release job. Nothing is saved back: a per-tag entry is
+      # never restored again and would crowd main's entries out of the 10 GB
+      # actions/cache quota; the remote storage keeps what this run compiles.
+      CCACHE_MAXSIZE: 3G
+      # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
+      NATRON_BUILD_JOBS: 4
+      # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
+      NATRON_LINK_JOBS: 1
       TAG: ${{ inputs.tag || github.ref_name }}
 
     steps:
       - name: Checkout branch
         uses: actions/checkout@v5.0.1
         with:
+          ref: ${{ inputs.ref }}
           submodules: recursive
           lfs: false
 
@@ -67,10 +90,9 @@ jobs:
         run: tools/ci/ccache-remote-setup.sh
 
       - name: Resolve dispatch tag
-        if: github.event_name == 'workflow_dispatch'
-        # A dispatch always checks out main, but beta-release.yml tags the
-        # commit its Tests run passed on, which main may have moved past.
-        # An existing tag therefore has to be checked out, submodules
+        if: inputs.tag != '' && inputs.ref == ''
+        # A dispatch always checks out main, but the tag may name an older
+        # commit. An existing tag therefore has to be checked out, submodules
         # included, so the build matches the tag. Only a tag that doesn't
         # exist yet is created, at the checked-out HEAD.
         run: |
@@ -114,8 +136,10 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-linux-release-tag-${{ env.TAG }}-${{ github.run_id }}
+          # Falls back to main's release entry, which ci.yml's release job saves.
           restore-keys: |
             ccache-linux-release-tag-${{ env.TAG }}-
+            ccache-linux-release-main-
 
       - name: Reset ccache statistics
         run: ccache -z
@@ -149,9 +173,17 @@ jobs:
       - name: Build (release)
         run: tools/ci/local/build.sh release --no-ccache-stats
 
+      # Same environment as ci.yml's ctest leg: lavapipe as the required Vulkan device, llvmpipe's JIT
+      # kept off AVX-512 (where GPU dispatches hang on Xeon runners), and four cases at a time with a
+      # serial re-run of failures.
       - name: Run ctest suite (release)
         id: run_ctest
         continue-on-error: true
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          NATRON_TEST_REQUIRE_GPU: 1
+          NATRON_CTEST_JOBS: 4
         run: tools/ci/local/test.sh ctest release
 
       - name: Run Python bindings smoke test (release)
@@ -193,13 +225,6 @@ jobs:
           name: Natron Release Artifacts
           path: /tmp/artifacts/*
 
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.restore_ccache.outputs.cache-primary-key }}
-
       - name: Show ccache stats
         if: always()
         run: ccache -s
@@ -222,9 +247,11 @@ jobs:
     # No container here: the release job's image has no `gh` CLI, but the
     # hosted runner does.
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    if: ${{ !inputs.dry_run && (inputs.tag != '' || startsWith(github.ref, 'refs/tags/')) }}
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
+      # Set only by nightly.yml: gh creates the tag at this commit.
+      TARGET: ${{ inputs.ref }}
       GH_TOKEN: ${{ github.token }}
 
     steps:
@@ -240,7 +267,7 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             prerelease_flag=(--prerelease)
           fi
-          gh release create "$TAG" /tmp/artifacts/* --repo "$GITHUB_REPOSITORY" --title "Natron $TAG" --generate-notes "${prerelease_flag[@]}"
+          gh release create "$TAG" /tmp/artifacts/* --repo "$GITHUB_REPOSITORY" --title "Natron $TAG" --generate-notes "${prerelease_flag[@]}" ${TARGET:+--target "$TARGET"}
 
       - name: Job summary
         if: always()

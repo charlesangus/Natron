@@ -348,7 +348,7 @@ isLight(const std::string& aovName)
     static const std::string cyclesPrefix("cycles:");
     static const std::string expressionPrefix("lpe:");
     static const std::set<std::string> passes = {
-        "color", "beauty", "emission", "background", "diffuse", "glossy", "specular", "reflection", "refraction", "transmission", "volume"
+        "color", "beauty", "beauty_aux", "emission", "background", "diffuse", "glossy", "specular", "reflection", "refraction", "transmission", "volume"
     };
 
     if (aovName.compare(0, expressionPrefix.size(), expressionPrefix) == 0) {

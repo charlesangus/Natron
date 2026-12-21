@@ -1335,8 +1335,7 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
         return authorValue(to, edit, shutterAnimated, shutterAt);
     };
     // An exposure attribute exists only when the file authors it or the knob is animated or off
-    // its default: any authored one turns exposure on for the camera in every renderer and the
-    // viewer.
+    // its default: any authored one enables the viewer's camera exposure control.
     using ExposureGetter = PXR_NS::UsdAttribute (PXR_NS::UsdGeomCamera::*)() const;
     using ExposureCreator = PXR_NS::UsdAttribute (PXR_NS::UsdGeomCamera::*)(const PXR_NS::VtValue&, bool) const;
     const auto authorExposure = [&](ExposureGetter getter,
@@ -1355,7 +1354,7 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
         if (fileAuthors && (!file.editExposure || (!isAnimated(knob) && fileHolds<float>(from, edit, fileTime, [&](float v) { return nearlyEqual(knob->getValue(), v); })))) {
             return toFile((camera.*creator)(PXR_NS::VtValue(), false));
         }
-        const bool knobAuthors = (!file.enabled || file.editExposure) && (isAnimated(knob) || (knob->getValue() != knob->getDefaultValue(0)));
+        const bool knobAuthors = (!file.enabled || file.editExposure) && (fileAuthors || isAnimated(knob) || (knob->getValue() != knob->getDefaultValue(0)));
         if (!knobAuthors) {
             return true;
         }

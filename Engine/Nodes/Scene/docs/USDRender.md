@@ -116,8 +116,8 @@ render as it is.
 
 - Exposed: the colour of `rgba`, a visible dome included, the layers of
   `lpe:` expressions, light groups and light passes (such as
-  `cycles:emission` or `cycles:diffuse_direct`), and the colour of deep
-  samples.
+  `cycles:emission`, `cycles:diffuse_direct` or MoonRay's `beauty_aux`), and the
+  colour of deep samples.
 - Not exposed: alpha, depth, normals, ids, Cryptomatte, primvars, albedo and the
   Cycles `_color` passes, ambient occlusion, shadow, and any layer whose AOV the
   node does not know by name.

@@ -233,10 +233,10 @@ TEST(AovLayersTest, UtilityCryptomatteRanksAreRgba)
 
 TEST(AovLayersTest, OnlyAovsOfLightAreLight)
 {
-    for (const char* aov : { "color", "beauty", "emission", "diffuse", "specular", "reflection", "refraction", "lightgroup:key", "lpe:C<RD>[LO]", "cycles:emission", "cycles:background", "cycles:diffuse_direct", "cycles:glossy_indirect", "cycles:transmission_direct", "cycles:volume_indirect" }) {
+    for (const char* aov : { "color", "beauty", "beauty_aux", "emission", "diffuse", "specular", "reflection", "refraction", "lightgroup:key", "lpe:C<RD>[LO]", "cycles:emission", "cycles:background", "cycles:diffuse_direct", "cycles:glossy_indirect", "cycles:transmission_direct", "cycles:volume_indirect" }) {
         EXPECT_TRUE(AovLayers::isLight(aov)) << aov;
     }
-    for (const char* aov : { "", "albedo", "ao", "shadow", "depth", "Z", "primId", "normal", "N", "P", "alpha", "coverage", "mist", "CryptoObject00", "primvars:emission", "primvars:st", "cycles:diffuse_color", "cycles:glossy_color", "cycles:transmission_color", "cycles:ao", "cycles:albedo", "deep", "studio_pass" }) {
+    for (const char* aov : { "", "albedo", "ao", "shadow", "depth", "Z", "primId", "normal", "N", "P", "alpha", "alpha_aux", "weight", "heat_map", "coverage", "mist", "CryptoObject00", "primvars:emission", "primvars:st", "cycles:diffuse_color", "cycles:glossy_color", "cycles:transmission_color", "cycles:ao", "cycles:albedo", "deep", "studio_pass" }) {
         EXPECT_FALSE(AovLayers::isLight(aov)) << aov;
     }
 }

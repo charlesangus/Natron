@@ -1254,3 +1254,52 @@ TEST_F(USDCameraTest, EditingTheLensLeavesExposureAloneAndEditingExposureLeavesT
     EXPECT_TRUE(exposure->isEnabled(0));
     EXPECT_FALSE(focalLength->isEnabled(0));
 }
+
+TEST_F(USDCameraTest, AnExposureKnobSetBackToItsDefaultOverridesTheFilesValue)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string constantPath = writeExposureCamera(dir);
+    const std::string animatedPath = dir.filePath(QString::fromUtf8("animated.usda")).toStdString();
+    writeFile(animatedPath, replaceOnce(readFile(constantPath), "float exposure = -1\n", "float exposure.timeSamples = {\n            1: -1,\n            10: -3,\n        }\n"));
+
+    for (const std::string& path : { constantPath, animatedPath }) {
+        SCOPED_TRACE(path);
+        NodePtr camera = createFileCamera(path);
+        ASSERT_TRUE(bool(camera));
+        setToggle(camera, kUSDCameraParamEditExposure, true);
+        KnobDouble* exposure = getDoubleKnob(camera, kUSDCameraParamExposure);
+        ASSERT_TRUE(exposure != NULL);
+        exposure->setValue(0.);
+
+        PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+        ASSERT_TRUE(bool(stage));
+        PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+        ASSERT_TRUE(bool(usdCamera));
+        ASSERT_TRUE(isAuthored(usdCamera.GetExposureAttr()));
+        EXPECT_EQ((std::size_t)0, usdCamera.GetExposureAttr().GetNumTimeSamples());
+        EXPECT_FLOAT_EQ(0.f, getFloat(usdCamera.GetExposureAttr()));
+        EXPECT_FLOAT_EQ(100.f, getFloat(usdCamera.GetExposureIsoAttr(), PXR_NS::UsdTimeCode(1.)));
+        EXPECT_FLOAT_EQ(400.f, getFloat(usdCamera.GetExposureIsoAttr(), PXR_NS::UsdTimeCode(10.)));
+        EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+        EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+        EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
+    }
+}
+
+TEST_F(USDCameraTest, EditExposureAloneAuthorsNothingOverAFileWithoutExposure)
+{
+    NodePtr camera = createFileCamera(kTrackedCamera);
+    ASSERT_TRUE(bool(camera));
+    setToggle(camera, kUSDCameraParamEditExposure, true);
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+    ASSERT_TRUE(bool(usdCamera));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureIsoAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
+}

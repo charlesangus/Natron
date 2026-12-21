@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flake in M501 - Lens Maps In The Scene gate 8
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+
+Gate 8 (run 50923991283, fast, 4849cff90b): `USDRenderMoonRayDeepTest` failed on shard 2 and passed on retry. M501 changes only tests in that commit, and no MoonRay code. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — MoonRay abort flake in M563 - USDSetAttribute Tweak Modes PR CI
 - type: change-request
 - refs: M906

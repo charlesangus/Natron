@@ -85,10 +85,17 @@ double sampleSeconds(const ChannelCookContext& context,
                      std::size_t sampleIndex);
 
 /**
+ * @brief How many threads, the caller's included, cookChannels() shares a cook of this many
+ * channels between: what the global thread pool has free, at most one fewer than the cores so
+ * that the main thread keeps one, and at least 1.
+ **/
+int cookThreadCount(std::size_t channels);
+
+/**
  * @brief Fills samples (already sampleCount() long) of the channel at index channel. Returns false
- * when it stopped because the cook was cancelled, or with *error set. It is called from several
- * threads, for different channels, and must poll context.isCancelled() at least every
- * kChannelCookCancelInterval samples.
+ * when it stopped because the cook was cancelled, or with *error set. It is called from the calling
+ * thread and from global pool threads, for different channels, and must poll context.isCancelled()
+ * at least every kChannelCookCancelInterval samples.
  **/
 typedef std::function<bool(std::size_t channel,
                            std::vector<double>* samples,
@@ -96,7 +103,8 @@ typedef std::function<bool(std::size_t channel,
     FillChannel;
 
 /**
- * @brief Cooks one channel per name, in parallel over channels, into *out (an empty set). The
+ * @brief Cooks one channel per name, in parallel over channels on cookThreadCount() threads of the
+ * global pool, into *out (an empty set). The
  * values a FillChannel makes get the input 0 channel of the same name added at each sample frame
  * (read like any input: interpolated and extended), and the input's channels that no name matches
  * follow as they are, read at the node's sample frames. Each channel has the context's range,

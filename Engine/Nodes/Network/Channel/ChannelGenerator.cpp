@@ -30,13 +30,13 @@
 #include <exception>
 #include <mutex>
 #include <set>
-#include <system_error>
-#include <thread>
 #include <utility>
 
+#include "Engine/AppManager.h"
 #include "Engine/Nodes/Network/Channel/ChannelNamePattern.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/PoolParallelFor.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -182,6 +182,20 @@ sampleSeconds(const ChannelCookContext& context,
     return context.sampleFrame(sampleIndex) / context.fps();
 }
 
+int
+cookThreadCount(std::size_t channels)
+{
+    int threads = appPTR ? appPTR->getNCPUsAvailableForEffect() : 1;
+
+    if (appPTR) {
+        // Pool threads run at the main thread's priority: a cook on every core would leave it
+        // waiting for a time slice to draw what the cook publishes.
+        threads = std::min(threads, std::max(1, appPTR->getHardwareIdealThreadCount() - 1));
+    }
+
+    return static_cast<int>(std::max<std::size_t>(1, std::min<std::size_t>(channels, static_cast<std::size_t>(std::max(1, threads)))));
+}
+
 bool
 cookChannels(const ChannelCookContext& context,
              const std::vector<std::string>& names,
@@ -195,36 +209,33 @@ cookChannels(const ChannelCookContext& context,
     std::vector<std::vector<double>> results(count);
     std::vector<std::string> errors(count);
     std::vector<char> failed(count, 0);
-    std::atomic<std::size_t> next(0);
     std::atomic<bool> stop(false);
     std::exception_ptr thrown;
     std::mutex thrownMutex;
 
-    const auto work = [&]() {
+    const auto work = [&](int index) {
+        const std::size_t c = static_cast<std::size_t>(index);
+        if (stop.load()) {
+            return;
+        }
         try {
-            for (;;) {
-                const std::size_t c = next.fetch_add(1);
-                if ((c >= count) || stop.load()) {
-                    return;
-                }
-                results[c].assign(sampleCount, 0.);
-                if (!fill(c, &results[c], &errors[c])) {
-                    failed[c] = 1;
-                    stop.store(true);
+            results[c].assign(sampleCount, 0.);
+            if (!fill(c, &results[c], &errors[c])) {
+                failed[c] = 1;
+                stop.store(true);
 
-                    return;
-                }
-                const ChannelSampleSet::Channel* matching = input ? input->find(names[c]) : nullptr;
-                if (matching) {
-                    for (std::size_t i = 0; i < sampleCount; ++i) {
-                        if ((i % kChannelCookCancelInterval == 0) && context.isCancelled()) {
-                            failed[c] = 1;
-                            stop.store(true);
+                return;
+            }
+            const ChannelSampleSet::Channel* matching = input ? input->find(names[c]) : nullptr;
+            if (matching) {
+                for (std::size_t i = 0; i < sampleCount; ++i) {
+                    if ((i % kChannelCookCancelInterval == 0) && context.isCancelled()) {
+                        failed[c] = 1;
+                        stop.store(true);
 
-                            return;
-                        }
-                        results[c][i] += matching->sample(context.sampleFrame(i));
+                        return;
                     }
+                    results[c][i] += matching->sample(context.sampleFrame(i));
                 }
             }
         } catch (...) {
@@ -236,19 +247,7 @@ cookChannels(const ChannelCookContext& context,
         }
     };
 
-    const std::size_t threadCount = std::min<std::size_t>(count, std::max(1u, std::thread::hardware_concurrency()));
-    std::vector<std::thread> threads;
-    try {
-        for (std::size_t t = 1; t < threadCount; ++t) {
-            threads.emplace_back(work);
-        }
-    } catch (const std::system_error&) {
-        // Fewer threads than wanted still finish the work.
-    }
-    work();
-    for (std::thread& thread : threads) {
-        thread.join();
-    }
+    parallelForOnGlobalPool(static_cast<int>(count), cookThreadCount(count), work);
     if (thrown) {
         std::rethrow_exception(thrown);
     }

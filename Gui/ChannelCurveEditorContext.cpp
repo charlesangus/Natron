@@ -56,6 +56,10 @@ static const int kSlowCookMs = 100;
 
 static const int kMissingOutputPollMs = 500;
 
+// Every change of the progress text repaints the tree: faster than this it costs the main thread
+// more than it tells.
+static const int kProgressTextMs = 100;
+
 static const int kChannelsItemType = QTreeWidgetItem::UserType + 101;
 static const int kChannelItemType = QTreeWidgetItem::UserType + 102;
 
@@ -63,6 +67,7 @@ class ChannelTreeItem
     : public QTreeWidgetItem {
 public:
     ChannelTreeItem(CurveWidget* curveWidget,
+                    const ChannelPlotSnapshotPtr& snapshot,
                     const ChannelSampleSetConstPtr& set,
                     std::size_t channelIndex)
         : QTreeWidgetItem(kChannelItemType)
@@ -70,6 +75,7 @@ public:
         , _curve(std::make_shared<ChannelCurveGui>(curveWidget, set, channelIndex))
     {
         setText(0, QString::fromStdString(_name));
+        _curve->setSnapshot(snapshot);
     }
 
     const std::string& name() const
@@ -123,7 +129,9 @@ ChannelCurveEditorContext::ChannelCurveEditorContext(CurveWidget* curveWidget,
     , _rows()
     , _subscription()
     , _published()
+    , _snapshot(std::make_shared<ChannelPlotSnapshot>(curveWidget))
     , _slowCookTimer()
+    , _progressTimer()
     , _missingOutputTimer()
     , _selectedWhileDetached()
     , _groupSelectedWhileDetached(false)
@@ -131,10 +139,15 @@ ChannelCurveEditorContext::ChannelCurveEditorContext(CurveWidget* curveWidget,
     , _visible(true)
     , _showsCooking(false)
     , _outputMissing(false)
+    , _shownPercent(-1)
+    , _progressPending(false)
 {
     _slowCookTimer.setSingleShot(true);
     _slowCookTimer.setInterval(kSlowCookMs);
     QObject::connect(&_slowCookTimer, SIGNAL(timeout()), this, SLOT(onCookIsSlow()));
+    _progressTimer.setSingleShot(true);
+    _progressTimer.setInterval(kProgressTextMs);
+    QObject::connect(&_progressTimer, SIGNAL(timeout()), this, SLOT(onProgressTimeout()));
     _missingOutputTimer.setSingleShot(true);
     _missingOutputTimer.setInterval(kMissingOutputPollMs);
     QObject::connect(&_missingOutputTimer, SIGNAL(timeout()), this, SLOT(refreshSubscription()));
@@ -332,6 +345,15 @@ ChannelCurveEditorContext::onCookIsSlow()
 }
 
 void
+ChannelCurveEditorContext::onProgressTimeout()
+{
+    if (_progressPending) {
+        _progressPending = false;
+        refreshState();
+    }
+}
+
+void
 ChannelCurveEditorContext::onPublished()
 {
     const NodePtr followed = _followed.lock();
@@ -420,7 +442,7 @@ ChannelCurveEditorContext::rebuildRows(const ChannelSampleSetConstPtr& set)
         ChannelTreeItem* row = rows[i];
         const int position = static_cast<int>(i);
         if (!row) {
-            row = new ChannelTreeItem(_curveWidget, set, i);
+            row = new ChannelTreeItem(_curveWidget, _snapshot, set, i);
             rows[i] = row;
             _curveWidget->addCurveAndSetColor(row->curve());
             _channelsItem->insertChild(position, row);
@@ -454,9 +476,25 @@ ChannelCurveEditorContext::refreshState()
     const bool failed = !_published.error.empty();
     const bool cooking = _published.cooking && _showsCooking;
     const QString error = QString::fromStdString(_published.error);
+    int percent = -1;
+    if (cooking) {
+        percent = static_cast<int>(std::floor(_published.progress * 100.));
+        if ((_shownPercent >= 0) && (percent != _shownPercent)) {
+            if (_progressTimer.isActive()) {
+                percent = _shownPercent;
+                _progressPending = true;
+            } else {
+                _progressTimer.start();
+            }
+        }
+    } else {
+        _progressPending = false;
+    }
+    _shownPercent = percent;
+
     QString text = tr("Channels");
     if (cooking) {
-        text = tr("Channels (cooking %1%)").arg(static_cast<int>(std::floor(_published.progress * 100.)));
+        text = tr("Channels (cooking %1%)").arg(percent);
     } else if (failed) {
         text = tr("Channels (error: %1)").arg(error.simplified());
     } else if (_outputMissing) {
@@ -476,6 +514,9 @@ ChannelCurveEditorContext::refreshState()
         }
     }
     if (changed) {
+        if (!cooking && !failed) {
+            _snapshot->release();
+        }
         _curveWidget->update();
     }
 }

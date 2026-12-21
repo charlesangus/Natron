@@ -10,6 +10,9 @@ renamed one through, so 11 are published and drawn. Every series runs with one t
   knob_to_publish    10 x 1000 samples, from just before the knob set to the new channel name reaching the
                      editor's rows, which happens inside the scheduler's publish callback.
   knob_to_repaint    the same edits, to the frameSwapped() of the plot's first paint after the publish.
+  main_thread_cpu    the same edits, the main thread's CPU time from the publish to that frameSwapped(), from
+                     /proc/self/task/<tid>/schedstat. The kernel brings a running thread's count up to date
+                     at its scheduler ticks, so a sample can be off by about one tick.
   main_thread_stall  10 x 1000000 samples, the longest of the knob set and any one processEvents() pass from
                      the edit to that repaint. A pass can hold several events, so this errs high.
   stall_before_publish  the same, over the passes that ended before the publish.
@@ -17,7 +20,7 @@ renamed one through, so 11 are published and drawn. Every series runs with one t
                      once) to the first /proc poll that finds no cook thread runnable, for 20 ms on end.
                      Each raw sample has the gap since the poll before, which is its uncertainty.
 
-A pool thread limits how many nodes cook at once; one cook still uses a thread per core for its channels.
+A cook shares its channels between the global pool's threads, at most one fewer than the cores.
 The main thread sleeps 0.2 ms between passes, which adds at most that much to the first two. Repaints
 include the GL driver: without --display that is software GL under Xvfb, so its cost is in there too.
 
@@ -30,6 +33,7 @@ also after a crash or a timeout. Exits non-zero only when a series has too few s
 import json
 import os
 import sys
+import threading
 import time
 
 DRIVER_ENV = "CHANNEL_COOK_BENCH_DRIVER"
@@ -53,6 +57,7 @@ POOLS = ("one", "all")
 SERIES = (
     ("knob_to_publish", SMALL, True),
     ("knob_to_repaint", SMALL, True),
+    ("main_thread_cpu", SMALL, True),
     ("knob_to_publish", LARGE, False),
     ("main_thread_stall", LARGE, True),
     ("stall_before_publish", LARGE, False),
@@ -313,6 +318,7 @@ def make_plot(gt, noise):
             self.tree = self.editor.findChildren(QTreeWidget)[0]
             self.model = self.tree.model()
             self.widget = [w for w in self.editor.findChildren(QWidget) if gt.class_name(w) == "CurveWidget"][0]
+            self.schedstat = "/proc/self/task/%d/schedstat" % threading.get_native_id()
             self.expect(None)
             self.model.dataChanged.connect(self.on_data_changed)
             self.widget.installEventFilter(self)
@@ -321,11 +327,17 @@ def make_plot(gt, noise):
         def expect(self, name):
             self.name = name
             self.published = self.repainted = None
+            self.cpu_at_publish = self.cpu_at_repaint = None
             self.painting = False
+
+        def cpu_ns(self):
+            with open(self.schedstat) as f:
+                return int(f.read().split()[0])
 
         def on_data_changed(self, first, last, roles):
             if self.name and self.published is None and first.data() == self.name:
                 self.published = time.monotonic()
+                self.cpu_at_publish = self.cpu_ns()
 
         def eventFilter(self, watched, event):
             if self.published is not None and event.type() == QEvent.Paint:
@@ -335,6 +347,7 @@ def make_plot(gt, noise):
         def on_swapped(self):
             if self.painting and self.repainted is None:
                 self.repainted = time.monotonic()
+                self.cpu_at_repaint = self.cpu_ns()
 
         def channel_indexes(self):
             """The model indexes of the channel rows; indexes are values, unlike the items they name."""
@@ -481,7 +494,8 @@ def driver_steps(gt):
         return "c[1-%d] %s" % (CHANNELS - 1, name)
 
     def timed_edit():
-        """One edit until its repaint, as (publish, repaint, stall, stall before the publish) in ms, or None."""
+        """One edit until its repaint, as (publish, repaint, stall, stall before the publish, main thread CPU
+        from the publish to the repaint) in ms, or None."""
         pattern = rename_wave()
         param = wave.getParam("channelName")
         start = time.monotonic()
@@ -497,7 +511,8 @@ def driver_steps(gt):
             if plot.published is None:
                 stall_before = stall
             time.sleep(0.0002)
-        return tuple(1000.0 * s for s in (plot.published - start, plot.repainted - start, stall, stall_before))
+        cpu = (plot.cpu_at_repaint - plot.cpu_at_publish) / 1e9
+        return tuple(1000.0 * s for s in (plot.published - start, plot.repainted - start, stall, stall_before, cpu))
 
     def show_frames(frames):
         for node in (wave, noise):
@@ -523,6 +538,7 @@ def driver_steps(gt):
             if i >= SMALL_WARMUP:
                 for measure, ms in zip(("knob_to_publish", "knob_to_repaint"), times):
                     record(type="sample", measure=measure, frames=SMALL, pool=pool, ms=ms)
+                record(type="sample", measure="main_thread_cpu", frames=SMALL, pool=pool, ms=times[4])
             settle(0.02)
 
     def measure_large(pool):

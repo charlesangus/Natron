@@ -183,6 +183,46 @@ extentBetween(const std::vector<float>& lines,
     return found;
 }
 
+// The segments a set of bands draws: each position's span from low to high, and both edges
+// between successive positions.
+std::vector<float>
+segmentsOf(const ChannelPlotBands& bands)
+{
+    std::vector<float> lines;
+    const std::size_t positions = bands.positionCount();
+
+    for (std::size_t b = 0; b < bands.starts.size(); ++b) {
+        const std::size_t start = bands.starts[b];
+        const std::size_t end = (b + 1 < bands.starts.size()) ? bands.starts[b + 1] : positions;
+        for (std::size_t p = start; p < end; ++p) {
+            const float* const at = &bands.vertices[4 * p];
+            lines.insert(lines.end(), { at[0], at[1], at[2], at[3] });
+            if (p + 1 < end) {
+                const float* const next = at + 4;
+                lines.insert(lines.end(), { at[0], at[1], next[0], next[1] });
+                lines.insert(lines.end(), { at[2], at[3], next[2], next[3] });
+            }
+        }
+    }
+
+    return lines;
+}
+
+// Everything a plot draws as segments.
+std::vector<float>
+allSegments(const ChannelPlotGeometry& geometry)
+{
+    std::vector<float> all = geometry.lines;
+
+    all.insert(all.end(), geometry.extendLines.begin(), geometry.extendLines.end());
+    for (const ChannelPlotBands* bands : { &geometry.bands, &geometry.extendBands }) {
+        const std::vector<float> segments = segmentsOf(*bands);
+        all.insert(all.end(), segments.begin(), segments.end());
+    }
+
+    return all;
+}
+
 std::vector<double>
 unevenSamples(std::size_t count)
 {
@@ -249,8 +289,7 @@ TEST(ChannelPlot, ColumnsSpanTheSamplesInThem)
             const ChannelSampleSet::Channel& channel = set->channel(0);
             ChannelPlotGeometry geometry;
             buildChannelPlot(channel, view, &geometry);
-            std::vector<float> all = geometry.lines;
-            all.insert(all.end(), geometry.extendLines.begin(), geometry.extendLines.end());
+            const std::vector<float> all = allSegments(geometry);
 
             for (int c = 0; c < view.columns; ++c) {
                 const double from = channel.indexAtFrame(view.left) + c * indicesPerColumn;
@@ -268,7 +307,7 @@ TEST(ChannelPlot, ColumnsSpanTheSamplesInThem)
                     }
                 }
                 double low = 0., high = 0.;
-                ASSERT_TRUE(extentBetween(all, c + 0.25, c + 0.75, &low, &high)) << "column " << c;
+                ASSERT_TRUE(extentBetween(all, c + 0.5, c + 0.5, &low, &high)) << "column " << c;
                 EXPECT_LE(low, rowOf(view, sampleLow) + 1.) << "column " << c << ", interpolation " << (int)interpolation << ", extend " << (int)extend;
                 EXPECT_GE(high, rowOf(view, sampleHigh) - 1.) << "column " << c << ", interpolation " << (int)interpolation << ", extend " << (int)extend;
                 EXPECT_GE(low, rowOf(view, nearLow) - 8.) << "column " << c;
@@ -288,13 +327,55 @@ TEST(ChannelPlot, OneSampleSpikeShowsZoomedOut)
 
     buildChannelPlot(set->channel(0), view, &geometry);
 
+    const std::vector<float> bands = segmentsOf(geometry.bands);
+    const double spikeColumn = (654321. - view.left) / (view.right - view.left) * view.columns;
     double low = 0., high = 0.;
-    ASSERT_TRUE(extentBetween(geometry.lines, 0., view.columns, &low, &high));
+    ASSERT_TRUE(extentBetween(bands, 0., view.columns, &low, &high));
     EXPECT_NEAR(rowOf(view, 0.), low, 1e-3);
     EXPECT_NEAR(rowOf(view, 1.), high, 1e-3);
+    ASSERT_TRUE(extentBetween(bands, std::floor(spikeColumn) + 0.5, std::floor(spikeColumn) + 0.5, &low, &high));
+    EXPECT_NEAR(rowOf(view, 1.), high, 1e-3);
+    ASSERT_TRUE(extentBetween(bands, 0., spikeColumn - 2., &low, &high));
+    EXPECT_NEAR(rowOf(view, 0.), high, 1e-3);
     EXPECT_TRUE(geometry.points.empty());
+    EXPECT_TRUE(geometry.lines.empty());
     // Two ends of two numbers per column, however many samples there are.
-    EXPECT_LE(geometry.lines.size() + geometry.extendLines.size(), std::size_t(4 * (view.columns + 24)));
+    EXPECT_LE(geometry.lines.size() + geometry.extendLines.size() + geometry.bands.vertices.size() + geometry.extendBands.vertices.size(),
+              std::size_t(4 * (view.columns + 24)));
+}
+
+TEST(ChannelPlot, BandsRunLeftToRightWithTheLowEdgeUnderTheHighOne)
+{
+    const ChannelPlotView view = makeView(-1499., 2500., -1., 1., 400, 200);
+
+    for (ChannelExtend extend : kExtends) {
+        ChannelDescription description = describe("c", unevenSamples(1000));
+        description.extendLeft = extend;
+        description.extendRight = extend;
+        const ChannelSampleSetConstPtr set = makeSet({ description });
+        ChannelPlotGeometry geometry;
+        buildChannelPlot(set->channel(0), view, &geometry);
+
+        ASSERT_EQ(std::size_t(1), geometry.bands.starts.size()) << "extend " << (int)extend;
+        for (const ChannelPlotBands* bands : { &geometry.bands, &geometry.extendBands }) {
+            const std::size_t positions = bands->positionCount();
+            for (std::size_t b = 0; b < bands->starts.size(); ++b) {
+                const std::size_t start = bands->starts[b];
+                const std::size_t end = (b + 1 < bands->starts.size()) ? bands->starts[b + 1] : positions;
+                ASSERT_GE(end, start + 2) << "extend " << (int)extend;
+                for (std::size_t p = start; p < end; ++p) {
+                    const float* const at = &bands->vertices[4 * p];
+                    EXPECT_EQ(at[0], at[2]);
+                    EXPECT_LE(at[1], at[3]);
+                    EXPECT_GE(at[1], -8.f);
+                    EXPECT_LE(at[3], view.rows + 8.f);
+                    if (p > start) {
+                        EXPECT_GT(at[0], at[-4]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST(ChannelPlot, SegmentCrossingTheViewKeepsItsSlope)
@@ -613,4 +694,130 @@ TEST_F(ChannelCurveEditorContextTest, ANetworkShowsItsOutput)
     QCoreApplication::processEvents();
     _channels->setEditorShown(false);
     EXPECT_FALSE(_channels->isSubscribed());
+}
+
+TEST_F(ChannelCurveEditorContextTest, PlotIsBuiltAgainOnlyWhenTheChannelOrTheViewChanges)
+{
+    const ChannelSampleSetConstPtr set = makeSet({ describe("a", unevenSamples(5000)), describe("b", unevenSamples(300)) });
+    ChannelCurveGui curve(_curveWidget, set, 0);
+    const ChannelPlotView view = makeView(0., 5000., -1., 1., 400, 200);
+
+    curve.plotGeometry(view);
+    EXPECT_EQ(std::size_t(1), curve.plotBuildCount());
+    curve.plotGeometry(view);
+    curve.setOutdated(true);
+    curve.plotGeometry(view);
+    curve.setSelected(true);
+    curve.setColor(QColor(10, 200, 30));
+    curve.setOutdated(false);
+    curve.plotGeometry(view);
+    curve.setChannel(set, 0);
+    curve.plotGeometry(view);
+    EXPECT_EQ(std::size_t(1), curve.plotBuildCount());
+
+    ChannelPlotView panned = view;
+    panned.left += 1.;
+    panned.right += 1.;
+    curve.plotGeometry(panned);
+    EXPECT_EQ(std::size_t(2), curve.plotBuildCount());
+    ChannelPlotView zoomed = panned;
+    zoomed.top = 2.;
+    curve.plotGeometry(zoomed);
+    EXPECT_EQ(std::size_t(3), curve.plotBuildCount());
+    ChannelPlotView resized = zoomed;
+    resized.columns = 401;
+    curve.plotGeometry(resized);
+    EXPECT_EQ(std::size_t(4), curve.plotBuildCount());
+
+    curve.setChannel(set, 1);
+    ChannelPlotGeometry expected;
+    buildChannelPlot(set->channel(1), resized, &expected);
+    EXPECT_EQ(expected.lines, curve.plotGeometry(resized).lines);
+    EXPECT_EQ(std::size_t(5), curve.plotBuildCount());
+
+    // A newer set may hold other samples under the same name and index.
+    curve.setChannel(makeSet({ describe("a", unevenSamples(5000)), describe("b", { 0., 1. }) }), 1);
+    curve.plotGeometry(resized);
+    EXPECT_EQ(std::size_t(6), curve.plotBuildCount());
+}
+
+TEST_F(ChannelCurveEditorContextTest, OutdatedRowsShareOneImage)
+{
+    makeContext();
+    const ChannelSampleSetConstPtr set = makeNamedSet({ "a", "b", "c" });
+    publish(set);
+    std::vector<CurveGuiPtr> shown;
+    ASSERT_TRUE(ChannelCurveEditorContext::recursiveSelect(channelsItem(), &shown));
+    _curveWidget->showCurvesAndHideOthers(shown);
+    ASSERT_EQ(std::size_t(3), shown.size());
+    std::vector<ChannelCurveGuiPtr> curves;
+    for (const CurveGuiPtr& curve : shown) {
+        curves.push_back(std::dynamic_pointer_cast<ChannelCurveGui>(curve));
+        ASSERT_TRUE(bool(curves.back()));
+    }
+    const ChannelPlotSnapshotPtr snapshot = curves.front()->snapshot();
+    ASSERT_TRUE(bool(snapshot));
+    for (const ChannelCurveGuiPtr& curve : curves) {
+        EXPECT_EQ(snapshot, curve->snapshot());
+    }
+    EXPECT_TRUE(snapshot->outdatedMembers().empty());
+
+    publish(ChannelSampleSetConstPtr(), true);
+    ASSERT_TRUE(pumpUntil([&]() { return curves.front()->isOutdated(); }));
+    std::vector<ChannelPlotSnapshot::Member> members = snapshot->outdatedMembers();
+    ASSERT_EQ(std::size_t(3), members.size());
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        EXPECT_EQ(curves[i].get(), members[i].curve);
+        EXPECT_EQ(set.get(), members[i].set);
+        EXPECT_EQ(i, members[i].channelIndex);
+    }
+
+    // What the image shows changes with any of these, so they draw it again.
+    curves[1]->setVisible(false);
+    EXPECT_EQ(std::size_t(2), snapshot->outdatedMembers().size());
+    curves[1]->setVisible(true);
+    curves[2]->setSelected(true);
+    EXPECT_FALSE(members == snapshot->outdatedMembers());
+    curves[2]->setSelected(false);
+    EXPECT_TRUE(members == snapshot->outdatedMembers());
+
+    publish(makeNamedSet({ "a", "b", "c" }, 2.));
+    EXPECT_TRUE(snapshot->outdatedMembers().empty());
+    EXPECT_FALSE(snapshot->holdsImage());
+}
+
+TEST_F(ChannelCurveEditorContextTest, ProgressTextChangesAtMostTenTimesASecond)
+{
+    makeContext();
+    const ChannelSampleSetConstPtr set = makeNamedSet({ "a" });
+    publish(set);
+    const auto publishProgress = [&](double progress) {
+        ChannelCookScheduler::Published published;
+        published.set = set;
+        published.cooking = true;
+        published.progress = progress;
+        _channels->show(published);
+    };
+    publishProgress(0.);
+    ASSERT_TRUE(pumpUntil([&]() { return channelsItem()->text(0).contains(QLatin1String("0%")); }));
+
+    publishProgress(0.1);
+    EXPECT_TRUE(channelsItem()->text(0).contains(QLatin1String("10%")));
+    const std::chrono::steady_clock::time_point shown = std::chrono::steady_clock::now();
+    QStringList texts;
+    for (int i = 2; i <= 9; ++i) {
+        publishProgress(i / 10.);
+        texts << channelsItem()->text(0);
+    }
+    const bool tooSoon = std::chrono::steady_clock::now() - shown < std::chrono::milliseconds(100);
+    if (tooSoon) {
+        for (const QString& text : texts) {
+            EXPECT_TRUE(text.contains(QLatin1String("10%"))) << text.toStdString();
+        }
+    }
+    EXPECT_TRUE(pumpUntil([&]() { return channelsItem()->text(0).contains(QLatin1String("90%")); }));
+    EXPECT_GE(std::chrono::steady_clock::now() - shown, std::chrono::milliseconds(90));
+
+    publish(set);
+    EXPECT_FALSE(channelsItem()->text(0).contains(QLatin1String("%")));
 }

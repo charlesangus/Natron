@@ -38,6 +38,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Network/Channel/ChannelCookScheduler.h"
 
+#include "Gui/ChannelCurveGui.h"
 #include "Gui/GuiFwd.h"
 
 class QTreeWidget;
@@ -130,6 +131,8 @@ private Q_SLOTS:
 
     void onCookIsSlow();
 
+    void onProgressTimeout();
+
 private:
     NodePtr findNodeToFollow() const;
     void onPublished();
@@ -147,7 +150,9 @@ private:
     std::vector<ChannelTreeItem*> _rows; //< children of _channelsItem, in the order of the set
     std::unique_ptr<ChannelCookScheduler::Subscription> _subscription;
     ChannelCookScheduler::Published _published;
+    ChannelPlotSnapshotPtr _snapshot; //< shared by the curves of _rows
     QTimer _slowCookTimer;
+    QTimer _progressTimer; //< runs while a change of the progress text would come too soon
     QTimer _missingOutputTimer;
     std::vector<ChannelTreeItem*> _selectedWhileDetached;
     bool _groupSelectedWhileDetached;
@@ -155,6 +160,8 @@ private:
     bool _visible;
     bool _showsCooking;
     bool _outputMissing;
+    int _shownPercent; //< -1 while the text shows no progress
+    bool _progressPending; //< a newer progress waits for _progressTimer
 };
 
 NATRON_NAMESPACE_EXIT

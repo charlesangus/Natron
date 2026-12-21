@@ -35,7 +35,7 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
 - The GPU is refused by one step: that frame solves on the CPU, with a note naming the node. The next frame tries the GPU again.
 
 ## Phase 884.1: Solver
-- [ ] M884.P1.T1 — Forces input, chain run and notes
+- [x] M884.P1.T1 — Forces input, chain run and notes
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}` (`kInputs` `:354-356`, `pullsInputInRender` `:3649`, the substep loop `:4560-4690`), `Tests/Native/PyroSolver_Test.cpp`
   - approach:
     - Add input 2 "Forces" (`eDataKindNetwork`, optional, `InputTime::Any`), refusing non-microsolvers via `refusesInputNode`. `pullsInputInRender` is true for it.
@@ -85,3 +85,5 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
 - 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.
 - 2026-12-19 — From M882 - Pyro Microsolver Interface: move the speed-field computation before the microsolver slot (design call 5); M882 left it after projection to keep round-1 results unchanged.
 - 2026-12-20 — From M883 - Pyro Field Pass Split: the wind step needs the field's velocity background set on the host before GPU recording; add a host-side prepare hook to PyroMicrosolverStep (or set it when wiring wind). Steps report missing-field notes through per-step note() methods; give the base step a note channel the node can post.
+- 2026-12-21 — P1.T1 (69317a4be2, unbuilt): the solver fills `hooks.makeMicrosolvers`, called per substep, because `hooks.microsolvers` is fixed for the frame. `prepareGpu` and `note` are virtuals on the base step. The node-level GPU match is tested at stepper level. Guide naming waits for the shaping nodes (M887). T2 must keep a reset of the velocity background to 0 when no wind step runs, which `hooks.forces` does today.
+- 2026-12-21 — For M886: a node that keeps a `PyroDiffuseCache` across frames must call `releaseGpu()` itself before its GPU runtime goes.

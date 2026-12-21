@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — Tests link killed in M636 - For-Each Loop Thread Scaling gate g3
+- type: change-request
+- refs: M916
+- from: natron-executor-2
+
+Gate g3 (run 50852131235 attempt 1, release preset, e26ce3c5bf): linking `Tests/Tests` died with "ld terminated with signal 9 [Killed]" while GuiTests objects were still compiling. Every object had compiled. Rerun started. Evidence for M916 - Tests Link Runner OOM, if it is still open; otherwise a recurrence after its fix.
+
 ### 2026-12-21 — retry flakes in M565 - USDConfigureLayer Node gate g3
 - type: change-request
 - refs: M906

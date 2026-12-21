@@ -248,7 +248,7 @@ TEST(VDBWrite, TheGroupChoosesThePrimitives)
 
     VDBWriteParams byNumber;
     byNumber.group = "0";
-    byNumber.groupType = eGeoGroupTypePrimitives;
+    byNumber.groupType = eGeoSelectionClassPrimitives;
     ASSERT_TRUE(VDBWrite::writeFile(detail, byNumber, path, &error)) << error;
     EXPECT_EQ((std::vector<std::string> { "density" }), gridNames(readGrids(path)));
 

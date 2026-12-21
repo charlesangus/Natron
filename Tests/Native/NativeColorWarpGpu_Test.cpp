@@ -224,6 +224,8 @@ class NativeColorWarpGpuTest
     : public BaseTest {
 };
 
+#ifdef NATRON_HAVE_GPU
+
 TEST_F(NativeColorWarpGpuTest, OnlyColourPixelsGoToTheDevice)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_COLORWARP), PLUGIN_MAJOR_NATRON_COLORWARP);
@@ -243,8 +245,6 @@ TEST_F(NativeColorWarpGpuTest, OnlyColourPixelsGoToTheDevice)
     query.nComps = 4;
     EXPECT_TRUE(effect->canRenderOnGpu(query));
 }
-
-#ifdef NATRON_HAVE_GPU
 
 // The three pin sets in every warp space with each kernel, over three and four components and
 // with some colour channels left unprocessed.

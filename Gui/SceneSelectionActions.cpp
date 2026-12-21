@@ -33,6 +33,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -60,6 +61,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -891,6 +893,9 @@ struct ReselectTarget {
     const NodeSpec* spec = nullptr;
     KnobStringPtr group;
     KnobChoicePtr type;
+    // Whether type is an attribute class menu fixing the one class the group is read in,
+    // rather than a Group Type menu.
+    bool typeFixesClass = false;
     NodePtr input;
 };
 
@@ -958,6 +963,9 @@ resolveReselectTarget(const NodePtr& node,
     }
     if (!target->spec->geoGroupTypeKnob.empty()) {
         target->type = std::dynamic_pointer_cast<KnobChoice>(target->node->getKnobByName(std::string(target->spec->geoGroupTypeKnob)));
+    } else if (!target->group->getGeoGroupClassKnob().empty()) {
+        target->type = std::dynamic_pointer_cast<KnobChoice>(target->node->getKnobByName(target->group->getGeoGroupClassKnob()));
+        target->typeFixesClass = bool(target->type);
     }
     // The input the group field's dropdown reads, which Node::declareGeoGroupHint() decided.
     target->input = target->node->getInput(target->group->getGeoGroupInput());
@@ -977,49 +985,65 @@ resolveReselectType(const ReselectTarget& target,
                     GeoComponentEnum* type,
                     std::string* error)
 {
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    GeoGroupSelectionRules rules;
+    const std::vector<int>& declared = target.group->getGeoGroupRuleClasses();
+    if (!declared.empty()) {
+        for (int cls : declared) {
+            rules.classes.push_back((GeoSelectionClassEnum)cls);
+        }
+        rules.fallback = (GeoSelectionClassEnum)target.group->getGeoGroupRuleFallback();
+    } else {
+        const unsigned classes = target.spec->geoGroupClasses;
+        if (classes & eGeoGroupClassPoints) {
+            rules.classes.push_back(eGeoSelectionClassPoints);
+        }
+        if (classes & eGeoGroupClassPrimitives) {
+            rules.classes.push_back(eGeoSelectionClassPrimitives);
+        }
+        if (classes & eGeoGroupClassEdges) {
+            rules.classes.push_back(eGeoSelectionClassEdges);
+        }
+    }
+    if (rules.classes.empty()) {
+        if (error) {
+            *error = tr("the node selects no point, edge or primitive group").toStdString();
+        }
+
+        return false;
+    }
+    std::optional<GeoSelectionClassEnum> groupType;
     if (target.type) {
         const std::vector<ChoiceOption> options = target.type->getEntries_mt_safe();
         const int index = target.type->getValue(0);
-        if ((index >= 0) && (std::size_t(index) < options.size())) {
-            const std::string& id = options[std::size_t(index)].id;
-            if (id == "points") {
-                groupType = eGeoGroupTypePoints;
-            } else if (id == "primitives") {
-                groupType = eGeoGroupTypePrimitives;
-            } else if (id == "edges") {
-                groupType = eGeoGroupTypeEdges;
+        GeoSelectionClassEnum cls = eGeoSelectionClassPoints;
+        if ((index >= 0) && (std::size_t(index) < options.size()) && geoSelectionClassFromId(options[std::size_t(index)].id, &cls)) {
+            groupType = cls;
+            if (target.typeFixesClass) {
+                rules.classes = { cls };
+                rules.fallback = cls;
             }
         }
     }
-    if (groupType == eGeoGroupTypeGuess) {
-        std::vector<GeoGroupTypeEnum> allowed;
-        const unsigned classes = target.spec->geoGroupClasses;
-        if (classes & eGeoGroupClassPoints) {
-            allowed.push_back(eGeoGroupTypePoints);
-        }
-        if (classes & eGeoGroupClassEdges) {
-            allowed.push_back(eGeoGroupTypeEdges);
-        }
-        if (classes & eGeoGroupClassPrimitives) {
-            allowed.push_back(eGeoGroupTypePrimitives);
-        }
-        if (allowed.empty() || !geoGuessGroupType(detail, target.group->getValue(0), allowed, eGeoGroupTypePrimitives, &groupType, error)) {
-            if (allowed.empty() && error) {
-                *error = tr("the node selects no point, edge or primitive group").toStdString();
-            }
-
-            return false;
-        }
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(detail, target.group->getValue(0), groupType, rules, &selection, error)) {
+        return false;
     }
-    switch (groupType) {
-    case eGeoGroupTypePoints:
+    const bool allowed = std::find(rules.classes.begin(), rules.classes.end(), rules.fallback) != rules.classes.end();
+    GeoSelectionClassEnum cls = allowed ? rules.fallback : rules.classes.front();
+    if (!selection.everything()) {
+        cls = selection.groupClass();
+    } else if (groupType && std::find(rules.classes.begin(), rules.classes.end(), *groupType) != rules.classes.end()) {
+        cls = *groupType;
+    }
+    switch (cls) {
+    case eGeoSelectionClassPoints:
+    case eGeoSelectionClassVertices:
         *type = eGeoComponentPoints;
         break;
-    case eGeoGroupTypeEdges:
+    case eGeoSelectionClassEdges:
         *type = eGeoComponentEdges;
         break;
-    default:
+    case eGeoSelectionClassPrimitives:
         *type = eGeoComponentPrimitives;
         break;
     }

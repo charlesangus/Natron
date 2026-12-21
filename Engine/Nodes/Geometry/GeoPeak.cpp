@@ -78,7 +78,7 @@ GeoPeak::peak(GeoDetailBuilder& builder,
               std::string* error)
 {
     GeoElementMask selected;
-    if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.group, &selected, error)) {
+    if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPoints, &selected, error)) {
         return false;
     }
     const bool hadPointNormals = builder.detail().findAttribute(eGeoAttribClassPoint, "N") != nullptr;
@@ -144,16 +144,9 @@ GeoPeak::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoPeakParamGroup);
-    group->setHintToolTip(tr("The points to move: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons, and the prefixes ! (everything the term does not "
-                             "select) and ^ (remove the term's elements). Blank means every point.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
+    _group.declare(this, page, kGeoPeakParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to move."));
     GeoAttribOps::geoOpsAddSeparator(this, page, "groupSeparator");
-    _group = group;
 
     KnobDoublePtr distance = createKnob<KnobDouble>(tr("Distance").toStdString());
     distance->setName(kGeoPeakParamDistance);
@@ -191,7 +184,7 @@ GeoPeak::renderGeometry(const GeoRenderActionArgs& args,
                         std::string* errorMessage)
 {
     GeoPeakParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     p.distance = valueAt<double>(_distance, p.distance, args.time, args.view);
     p.usePointNormals = valueAt<bool>(_usePointNormals, p.usePointNormals, args.time, args.view);
     p.updateNormals = valueAt<bool>(_updateNormals, p.updateNormals, args.time, args.view);

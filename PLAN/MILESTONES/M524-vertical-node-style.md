@@ -98,6 +98,14 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
   - verify: the scripts assert the label text is drawn and not clipped; new screenshots go to the user.
   - size: M
 
+## Phase 524.5: Screenshot Feedback Round 2
+
+- [ ] M524.P5.T1 — Badges and preset icon attached to the vertical node
+  - files: `Gui/VerticalNodeGui.{h,cpp}`, `Gui/NodeGui.{h,cpp}`, `Tests/gui/vertical_node_style.py`
+  - approach: the preset icon goes inside the body, left of the plugin icon. Only badges that are shown take room: the first straddles the body's left edge and any others follow outwards without gaps for hidden ones, laid out again whenever one turns on or off.
+  - verify: the Xvfb script asserts the preset icon is inside the body, the nearest shown badge touches the body, hidden badges leave no gap, and nothing covers a connector, the name, the plugin icon or another badge.
+  - size: L
+
 **Verification gate:** release gate green per `.local/build-mode`; `VerticalLayout_Test` passes; every `Tests/gui/vertical_node_*.py` and `node_style_prefs.py` pass under Xvfb at 1920x1080; M351 - Shader Graph Presentation's `graph_connector_goldens.py` passes unchanged; GUI bench rule (`tools/bench/gui/run.sh --xvfb` vs `baselines/xvfb.jsonl`) with no regression, recorded in `## Decisions`; the user OKs each screenshot.
 
 ## Decisions
@@ -115,3 +123,4 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-12-21 — **Screenshot feedback (user):** connectors replace disconnected pipes, so the dangling input and output stubs in Scope are dropped for Vertical nodes; hovering a connector shows its name; connectors stay clear of the rounded corners; slightly taller body and slightly larger connectors; custom-label screenshots wanted in Ports and Vertical. To try: connectors coloured with the edge colour of the type they accept, and no white ring. Phase 524.4.
 - 2026-12-21 — **Port look, round 1 (written, gate 50841613629 running):** body 34 high, port radius 5, spacing 18, rows inset 11 from the body's edges. Image ports are black with a grey outline because image pipes have no tint; an unconnected input uses its declared type. Clicking a free port still picks up its pipe to carry. Code: 79dd34ef2a on milestone/m524-vertical-node-style.
 - 2026-12-21 — **Gate, round 1 feedback:** run 50841613629 (79dd34ef2a) ctest green on both shards, 11 of 13 GUI scripts green; the other two were test-script faults, fixed in b3c0721255 and green in GUI re-run 50854967544. `shader_graph_drag.py` now expects the drop halo that M491 keeps for cycling a connection.
+- 2026-12-21 — **Round 2 feedback (user, 2026-12-21):** in `vertical_ports_colours.png` the Merge node's preset icon and "P" badge sit in empty space left of the node. Cause of the badge's distance: fixed slots that reserve room for badges that are not shown. Fixed in M524.P5.T1. The user did not comment on the port colours or contrast; they stay as they are unless the user says otherwise.

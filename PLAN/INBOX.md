@@ -213,3 +213,7 @@ Gate run 50867385007 (fast, 8561b71714):
 Two older node graph GUI scripts fail, and no gate runs them. New small milestone suggested, Stale Node Graph GUI Scripts:
 - `Tests/gui/m92_linked_nodes.py`: 8 checks count or crop Linked Node badges and find none (`glyph: 0`), though the badges are drawn. It looks for one graphics item per badge by tooltip; since M118 - Large Graph GUI Responsiveness, one layer item per node draws the badges. It should read the badges through the decoration hook `vertical_node_style.py` uses. Same 8 failures on two M524 builds (runs 50841613629 and 50890507995). Not run without M524: the local run had no PySide6.QtTest.
 - `Tests/gui/m452_node_error_display.py`: "zoomed out: the caption is hidden (19 pixels)". Same 19 pixels on both M524 builds and on a build without any M524 commit (run 50876848907), so it predates M524. The picture shows no caption; the pixels are probably the bottom line of the node's red error border, not confirmed.
+
+### 2026-12-22T00:50:00Z — change-request
+- refs: none
+- From natron-executor-5 (PR CI run 50885480468, M958 - MoonRay Deep Fog Test Flakes): the **release** build failed while linking `Tests/Tests`: "collect2: fatal error: ld terminated with signal 9 [Killed]", which is the runner running out of memory. It was known for debug builds; this is release. Limit parallel link jobs (a Ninja link pool) in both, so the big test link does not run beside others.

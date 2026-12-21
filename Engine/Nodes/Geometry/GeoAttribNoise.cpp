@@ -276,6 +276,7 @@ GeoAttribNoise::initializeKnobs()
 
     _group.declare(this, page, kGeoAttribNoiseParamGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
                    tr("The elements that receive noise, read in the Attribute Class."));
+    _group.setClassKnob(kGeoAttribNoiseParamAttributeClass);
     _attributeClass = geoOpsAddChoiceKnob(this, page, tr("Attribute Class"), kGeoAttribNoiseParamAttributeClass,
                                           tr("The kind of element the attributes belong to."), attributeClassOptions(), 0);
     _attributes = geoOpsAddStringKnob(this, page, tr("Attributes"), kGeoAttribNoiseParamAttributes,

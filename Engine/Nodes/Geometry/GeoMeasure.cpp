@@ -575,6 +575,7 @@ GeoMeasure::initializeKnobs()
 
     _group.declare(this, page, kGeoMeasureParamGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
                    tr("The elements that get a value, read in the Element Type. Elements outside it still shape curvature, gradient and Laplacian."));
+    _group.setClassKnob(kGeoMeasureParamElementType);
 
     std::vector<ChoiceOption> elements;
     elements.push_back(ChoiceOption("points", tr("Points").toStdString(), tr("Write the value on each point.").toStdString()));

@@ -66,13 +66,14 @@ classToolTip(GeoSelectionClassEnum cls)
                            "their endpoints, a vertex group the points the vertices sit on.");
     case eGeoSelectionClassVertices:
         return QObject::tr("Read the group as vertices. A point group selects the vertices on its points, a primitive group "
-                           "the vertices of its primitives.");
+                           "the vertices of its primitives, an edge group the vertices on its endpoints.");
     case eGeoSelectionClassPrimitives:
         return QObject::tr("Read the group as primitives. A point group selects the primitives whose points are all in it, "
-                           "an edge group the primitives whose edges are all in it.");
+                           "a vertex group those whose vertices are all in it, an edge group those whose edges are all in it.");
     case eGeoSelectionClassEdges:
         return QObject::tr("Read the group as edges, named by point paths such as p0-1-2 or edge groups. A point group "
-                           "selects the edges with both ends in it, a primitive group the edges of its primitives.");
+                           "selects the edges with both ends in it, a vertex group the edges through its points, a primitive "
+                           "group the edges of its primitives.");
     }
 
     return QString();
@@ -112,14 +113,23 @@ GeoGroupKnobs::declare(KnobHolder* holder,
 
     const QString groupToolTip = subject + QLatin1Char(' ')
         + QObject::tr("A blank group selects everything. Terms are group names or globs over them, element numbers and "
-                      "ranges (0-10, 0-20:2), \"@attribute op value\" comparisons and \"*\"; \"!term\" selects what the "
+                      "ranges (0-10, 0-20:2), attribute comparisons such as @P.y>0 and \"*\"; \"!term\" selects what the "
                       "term does not and \"^term\" removes it from the selection. A group of another class than the one "
-                      "read is converted: a point group selects the primitives whose points are all in it, a primitive "
-                      "group selects all its points, vertices and edges, an edge group selects its endpoints and the "
-                      "primitives whose edges are all in it.");
+                      "read is converted. A point group selects the vertices on its points, the primitives whose points "
+                      "are all in it and the edges with both ends in it. A vertex group selects the points they sit on, "
+                      "the primitives whose vertices are all in it and the edges through its points. A primitive group "
+                      "selects all its points, vertices and edges. An edge group selects its endpoints, the vertices on "
+                      "them and the primitives whose edges are all in it.");
     KnobStringPtr group = GeoAttribOps::geoOpsAddStringKnob(holder, parent, QString::fromStdString(geoKnobLabelFromScriptName(groupName)),
                                                             groupName, groupToolTip, std::string());
     _group = group;
+    if (group) {
+        std::vector<int> classes;
+        for (GeoSelectionClassEnum cls : rules.classes) {
+            classes.push_back((int)cls);
+        }
+        group->setGeoGroupRules(classes, (int)rules.fallback);
+    }
 
     if (rules.classes.size() < 2 || !typeName) {
         return;
@@ -140,6 +150,14 @@ GeoGroupKnobs::declare(KnobHolder* holder,
                                                            typeName, QObject::tr("The class the group is read in."), options,
                                                            (int)options.size() - 1);
     _type = menu;
+}
+
+void
+GeoGroupKnobs::setClassKnob(const char* classKnob)
+{
+    if (const KnobStringPtr group = _group.lock()) {
+        group->setGeoGroupClassKnob(classKnob ? std::string(classKnob) : std::string());
+    }
 }
 
 std::string

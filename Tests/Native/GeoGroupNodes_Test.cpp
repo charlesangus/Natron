@@ -37,6 +37,9 @@
 #include "Engine/Nodes/Geometry/GeoAttribCreate.h"
 #include "Engine/Nodes/Geometry/GeoDelete.h"
 #include "Engine/Nodes/Geometry/GeoPeak.h"
+#include "Engine/Nodes/Geometry/GeoPolyExtrude.h"
+#include "Engine/Nodes/Geometry/GeoPolyReduce.h"
+#include "Engine/Nodes/Geometry/GeoRemesh.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 
 NATRON_NAMESPACE_USING
@@ -73,6 +76,58 @@ twoQuads()
     builder.addGroup(eGeoAttribClassPrimitive, "right").add(q1);
 
     return builder.finish();
+}
+
+/** The same two quads without the loose point, with point group "middle" = 1 4 on their shared edge. */
+GeoDetail
+twoJoinedQuads()
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(6);
+    const double xy[6][2] = { { 0, 0 }, { 1, 0 }, { 2, 0 }, { 0, 1 }, { 1, 1 }, { 2, 1 } };
+    for (GeoOffset i = 0; i < 6; ++i) {
+        builder.setPointPosition(first + i, xy[i][0], xy[i][1], 0.);
+    }
+    const std::array<GeoOffset, 4> left = { 0, 1, 4, 3 };
+    const std::array<GeoOffset, 4> right = { 1, 2, 5, 4 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, left);
+    builder.appendPrimitive(eGeoPrimitivePolygon, right);
+    GeoElementGroup& middle = builder.addGroup(eGeoAttribClassPoint, "middle");
+    middle.add(GeoOffset(1));
+    middle.add(GeoOffset(4));
+
+    return builder.finish();
+}
+
+// The live point positions in index order, and the live primitive count.
+struct GeometryShape {
+    std::vector<std::array<double, 3>> points;
+    GeoIndex primitives = 0;
+};
+
+GeometryShape
+shapeOf(const GeoDetail& detail)
+{
+    GeometryShape out;
+    detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset p) {
+        out.points.push_back(detail.pointPosition(p));
+    });
+    out.primitives = detail.primitiveCount();
+
+    return out;
+}
+
+void
+expectSameShape(const GeometryShape& a,
+                const GeometryShape& b)
+{
+    ASSERT_EQ(a.points.size(), b.points.size());
+    EXPECT_EQ(a.primitives, b.primitives);
+    for (std::size_t i = 0; i < a.points.size(); ++i) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            EXPECT_EQ(a.points[i][k], b.points[i][k]) << "point " << i;
+        }
+    }
 }
 
 std::vector<GeoOffset>
@@ -248,3 +303,91 @@ TEST_P(GeoGroupNodesTest, TheGroupSelectsTheSameElementsInEveryNode)
 }
 
 INSTANTIATE_TEST_CASE_P(SharedGroupCases, GeoGroupNodesTest, ::testing::ValuesIn(kGroupCases));
+
+namespace {
+
+enum SecondaryGroupEnum {
+    eSecondaryRemeshHardPoints,
+    eSecondaryRemeshHardEdges,
+    eSecondaryPolyReduceLockPoints,
+    eSecondaryPolyReduceLockEdges,
+    eSecondaryPolyExtrudeSplit,
+};
+
+bool
+runSecondary(SecondaryGroupEnum which,
+             const std::string& group,
+             GeometryShape* shape,
+             std::string* error)
+{
+    GeoDetailBuilder builder(twoJoinedQuads());
+    std::string info;
+    bool ok = false;
+    switch (which) {
+    case eSecondaryRemeshHardPoints:
+    case eSecondaryRemeshHardEdges: {
+        GeoRemeshParams params;
+        (which == eSecondaryRemeshHardPoints ? params.hardPointsGroup : params.hardEdgesGroup) = group;
+        params.targetSize = 0.5;
+        ok = geoRemesh(builder, nullptr, params, error, &info);
+        break;
+    }
+    case eSecondaryPolyReduceLockPoints:
+    case eSecondaryPolyReduceLockEdges: {
+        GeoPolyReduceParams params;
+        (which == eSecondaryPolyReduceLockPoints ? params.lockPoints : params.lockEdges) = group;
+        ok = geoPolyReduce(builder, params, error, &info);
+        break;
+    }
+    case eSecondaryPolyExtrudeSplit: {
+        GeoPolyExtrudeParams params;
+        params.divideInto = eGeoExtrudeDivideConnectedComponents;
+        params.useSplitGroup = true;
+        params.splitGroup = group;
+        params.distance = 1.;
+        std::vector<std::string> warnings;
+        ok = GeoPolyExtrude::extrude(builder, nullptr, params, error, &warnings);
+        break;
+    }
+    }
+    if (!ok) {
+        return false;
+    }
+    *shape = shapeOf(builder.finish());
+
+    return true;
+}
+
+class GeoSecondaryGroupTest
+    : public ::testing::TestWithParam<SecondaryGroupEnum> {
+};
+
+} // anonymous namespace
+
+TEST_P(GeoSecondaryGroupTest, BlankSelectsNothingLikeAnUnknownName)
+{
+    GeometryShape blank;
+    GeometryShape unknown;
+    std::string error;
+    ASSERT_TRUE(runSecondary(GetParam(), "", &blank, &error)) << error;
+    ASSERT_TRUE(runSecondary(GetParam(), "nowhere", &unknown, &error)) << error;
+    expectSameShape(blank, unknown);
+}
+
+INSTANTIATE_TEST_CASE_P(SecondaryGroups, GeoSecondaryGroupTest,
+                        ::testing::Values(eSecondaryRemeshHardPoints, eSecondaryRemeshHardEdges, eSecondaryPolyReduceLockPoints,
+                                          eSecondaryPolyReduceLockEdges, eSecondaryPolyExtrudeSplit));
+
+TEST(GeoSecondaryGroup, PolyExtrudeSplitGroupConvertsAPointGroupToItsEdges)
+{
+    GeometryShape unsplit;
+    GeometryShape byPath;
+    GeometryShape byPoints;
+    std::string error;
+    ASSERT_TRUE(runSecondary(eSecondaryPolyExtrudeSplit, "", &unsplit, &error)) << error;
+    ASSERT_TRUE(runSecondary(eSecondaryPolyExtrudeSplit, "p1-4", &byPath, &error)) << error;
+    ASSERT_TRUE(runSecondary(eSecondaryPolyExtrudeSplit, "middle", &byPoints, &error)) << error;
+    // Split apart, each quad gets its own walls along the shared edge.
+    EXPECT_GT(byPath.primitives, unsplit.primitives);
+    expectSameShape(byPath, byPoints);
+}

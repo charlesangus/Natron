@@ -3,7 +3,7 @@
 Graph: GeoPrimitive -> GeoTransform -> GeoDelete -> Viewer1, with both settings panels open.
 
 Checks: both nodes have the params group and groupType, their labels read "Group" and "Group Type",
-and the Group Type option lists are identical. Shot: m633_group_knobs.png (both panels visible).
+and the Group Type option lists are identical. Shot: geo-group-knobs-alike.png (both panels visible).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT.
 """
@@ -85,7 +85,7 @@ try:
         values = list(options.values())
         check(len(values) == 2 and values[0] == values[1], "the Group Type option lists are identical (%r)" % (options,))
         report("NOTE Group Type options: %r" % (values[0] if values else None,))
-        shot("m633_group_knobs.png")
+        shot("geo-group-knobs-alike.png")
 
     run(steps())
 except Exception:

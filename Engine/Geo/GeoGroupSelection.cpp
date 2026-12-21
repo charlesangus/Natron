@@ -282,7 +282,6 @@ bareTerm(std::string_view token,
     return token;
 }
 
-// What one term selects, in the class it was evaluated in.
 struct TermSelection {
     GeoSelectionClassEnum cls = eGeoSelectionClassPoints;
     GeoElementMask mask;

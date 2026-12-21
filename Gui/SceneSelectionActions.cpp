@@ -893,6 +893,9 @@ struct ReselectTarget {
     const NodeSpec* spec = nullptr;
     KnobStringPtr group;
     KnobChoicePtr type;
+    // Whether type is an attribute class menu fixing the one class the group is read in,
+    // rather than a Group Type menu.
+    bool typeFixesClass = false;
     NodePtr input;
 };
 
@@ -960,6 +963,9 @@ resolveReselectTarget(const NodePtr& node,
     }
     if (!target->spec->geoGroupTypeKnob.empty()) {
         target->type = std::dynamic_pointer_cast<KnobChoice>(target->node->getKnobByName(std::string(target->spec->geoGroupTypeKnob)));
+    } else if (!target->group->getGeoGroupClassKnob().empty()) {
+        target->type = std::dynamic_pointer_cast<KnobChoice>(target->node->getKnobByName(target->group->getGeoGroupClassKnob()));
+        target->typeFixesClass = bool(target->type);
     }
     // The input the group field's dropdown reads, which Node::declareGeoGroupHint() decided.
     target->input = target->node->getInput(target->group->getGeoGroupInput());
@@ -980,15 +986,23 @@ resolveReselectType(const ReselectTarget& target,
                     std::string* error)
 {
     GeoGroupSelectionRules rules;
-    const unsigned classes = target.spec->geoGroupClasses;
-    if (classes & eGeoGroupClassPoints) {
-        rules.classes.push_back(eGeoSelectionClassPoints);
-    }
-    if (classes & eGeoGroupClassPrimitives) {
-        rules.classes.push_back(eGeoSelectionClassPrimitives);
-    }
-    if (classes & eGeoGroupClassEdges) {
-        rules.classes.push_back(eGeoSelectionClassEdges);
+    const std::vector<int>& declared = target.group->getGeoGroupRuleClasses();
+    if (!declared.empty()) {
+        for (int cls : declared) {
+            rules.classes.push_back((GeoSelectionClassEnum)cls);
+        }
+        rules.fallback = (GeoSelectionClassEnum)target.group->getGeoGroupRuleFallback();
+    } else {
+        const unsigned classes = target.spec->geoGroupClasses;
+        if (classes & eGeoGroupClassPoints) {
+            rules.classes.push_back(eGeoSelectionClassPoints);
+        }
+        if (classes & eGeoGroupClassPrimitives) {
+            rules.classes.push_back(eGeoSelectionClassPrimitives);
+        }
+        if (classes & eGeoGroupClassEdges) {
+            rules.classes.push_back(eGeoSelectionClassEdges);
+        }
     }
     if (rules.classes.empty()) {
         if (error) {
@@ -1004,6 +1018,10 @@ resolveReselectType(const ReselectTarget& target,
         GeoSelectionClassEnum cls = eGeoSelectionClassPoints;
         if ((index >= 0) && (std::size_t(index) < options.size()) && geoSelectionClassFromId(options[std::size_t(index)].id, &cls)) {
             groupType = cls;
+            if (target.typeFixesClass) {
+                rules.classes = { cls };
+                rules.fallback = cls;
+            }
         }
     }
     GeoGroupSelection selection;

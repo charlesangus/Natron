@@ -66,6 +66,13 @@ public:
                  const GeoGroupSelectionRules& rules,
                  const QString& subject);
 
+    /**
+     * @brief Names the choice knob, outside these knobs, whose option id ("points", "vertices",
+     * "primitives") picks the class the node reads the group in through selectAs() or
+     * geoSelectGroupAs(), so tools that see only the group knob resolve it the same way.
+     **/
+    void setClassKnob(const char* classKnob);
+
     /** @brief Resolves the knobs at @p time over @p detail. */
     bool select(const GeoDetail& detail,
                 double time,

@@ -657,15 +657,21 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
         const std::vector<GeoEdge> selected = selection.edges(input);
         const std::set<GeoEdge> edges(selected.begin(), selected.end());
         GeoElementMask splitPoints;
-        if (splitting && !geoSelectElements(input, eGeoAttribClassPoint, params.splitGroup, &splitPoints, error)) {
+        if (splitting && !geoSelectGroupAs(input, params.splitGroup, eGeoSelectionClassPoints, &splitPoints, error)) {
             return false;
         }
         fronts = geoExtrudeEdgeFronts(input, edges, splitPoints, params.divideInto);
     } else {
         mask = selection.primitives(input);
         std::set<GeoEdge> splitEdges;
-        if (splitting && !geoSelectEdges(input, params.splitGroup, &splitEdges, error)) {
-            return false;
+        if (splitting) {
+            const GeoGroupSelectionRules edgeRules { { eGeoSelectionClassEdges }, eGeoSelectionClassEdges };
+            GeoGroupSelection split;
+            if (!geoResolveGroupSelection(input, params.splitGroup, eGeoSelectionClassEdges, edgeRules, &split, error)) {
+                return false;
+            }
+            const std::vector<GeoEdge> edges = split.edges(input);
+            splitEdges.insert(edges.begin(), edges.end());
         }
         fronts = geoExtrudeFronts(input, mask, splitEdges, params.divideInto);
     }
@@ -1478,8 +1484,10 @@ GeoPolyExtrude::initializeKnobs()
                              tr("Splits connected polygons or edges into separate fronts at Split Group."), false);
     _splitGroup = addString(tr("Split Group"), kGeoPolyExtrudeParamSplitGroup,
                             tr("Where fronts are split. Extruding polygons, the edges they are split along, as an edge group pattern: "
-                               "point paths (p3-4-5), edge group names and @attribute comparisons. Extruding edges, the points they "
-                               "are split at, as a point group pattern. Empty splits nothing."),
+                               "point paths (p3-4-5), edge group names and @attribute comparisons; a point group splits along the "
+                               "edges with both ends in it, a primitive group along its primitives' edges. Extruding edges, the "
+                               "points they are split at, as a point group pattern; an edge or primitive group splits at its points. "
+                               "Empty splits nothing."),
                             "");
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "extrusionSeparator");

@@ -234,6 +234,7 @@ GeoAttribRandomize::initializeKnobs()
 
     _group.declare(this, page, kGeoAttribRandomizeParamGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
                    tr("The elements that receive values, read in the Attribute Class."));
+    _group.setClassKnob(kGeoAttribRandomizeParamAttributeClass);
     _attributeClass = geoOpsAddChoiceKnob(this, page, tr("Attribute Class"), kGeoAttribRandomizeParamAttributeClass,
                                           tr("The kind of element the attribute belongs to."), attributeClassOptions(), 0);
     _attribute = geoOpsAddStringKnob(this, page, tr("Attribute"), kGeoAttribRandomizeParamAttribute,

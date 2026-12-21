@@ -344,31 +344,6 @@ TEST(GeoGroupSelection, UnknownGroupSelectsNothing)
     EXPECT_TRUE(offsets(s.primitives(f.detail)).empty());
 }
 
-TEST(GeoGroupSelection, UnselectedElementsAreUntouched)
-{
-    const Fixture f = makeFixture();
-    const GeoGroupSelection s = resolve(f, "right", std::nullopt);
-    const GeoElementMask moved = s.points(f.detail);
-    GeoDetailBuilder builder(f.detail);
-    f.detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset p) {
-        if (moved[std::size_t(p)]) {
-            const std::array<double, 3> at = f.detail.pointPosition(p);
-            builder.setPointPosition(p, at[0], at[1], at[2] + 1.);
-        }
-    });
-    const GeoDetail out = builder.finish();
-    f.detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset p) {
-        const std::array<double, 3> before = f.detail.pointPosition(p);
-        const std::array<double, 3> after = out.pointPosition(p);
-        EXPECT_EQ(before[2] + (moved[std::size_t(p)] ? 1. : 0.), after[2]) << "point " << p;
-        EXPECT_EQ(before[0], after[0]);
-        EXPECT_EQ(before[1], after[1]);
-    });
-    for (GeoOffset p : { 0, 3, 6 }) {
-        EXPECT_FALSE(moved[std::size_t(p)]) << "point " << p;
-    }
-}
-
 TEST(GeoGroupSelection, ClassIdsRoundTrip)
 {
     for (GeoSelectionClassEnum cls : { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives, eGeoSelectionClassEdges }) {

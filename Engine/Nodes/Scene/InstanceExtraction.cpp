@@ -1440,7 +1440,7 @@ namespace {
                 return false;
             }
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
-            if (prim && prim.IsActive() && prim.IsLoaded() && !prim.IsInstance()) {
+            if (prim && prim.IsActive() && prim.IsLoaded() && !prim.IsInstance() && !prim.IsInstanceProxy()) {
                 plain.add(path);
                 continue;
             }

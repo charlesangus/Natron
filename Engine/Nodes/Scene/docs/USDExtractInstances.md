@@ -42,6 +42,9 @@ instances in square brackets. Entries are separated by spaces.
 
 For native instances, write the paths of the instanceable prims, or a pattern such
 as `/World/tree*`. A match that is not an instance is skipped with a warning.
+A path of a prim inside an instance is an error that names the instance to extract.
+When that instance is extracted too, the prim is left as it is in the copy, with a
+warning.
 
 An empty Instances passes the scene through without a warning. When nothing is
 extracted, the scene also passes through unchanged and the node warns. An instance

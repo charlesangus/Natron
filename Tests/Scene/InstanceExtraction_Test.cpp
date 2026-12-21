@@ -1274,6 +1274,20 @@ TEST(InstanceExtraction, NativeInstancesInsideOthersAreExtractedFromTheCopy)
     EXPECT_FALSE(f.prim("/extracted/tree/leaf").IsInstanceProxy());
 }
 
+TEST(InstanceExtraction, OrdinaryPrimsInsideNativeInstancesNameTheInstanceToExtract)
+{
+    const std::string scene = "def Xform \"Asset\"\n{\n    def Sphere \"Geo\"\n    {\n    }\n}\n"
+                              "def \"a\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n"
+                              "def Xform \"plain\"\n{\n}\n";
+    Fixture f(scene);
+    const std::string error = "/a/Geo is inside the instance /a, where nothing can be hidden or deactivated. Extract /a first, then the instance inside its copy.";
+    EXPECT_EQ(error, f.nativeErrorOf({ "/a/Geo" }));
+    EXPECT_EQ(error, f.nativeErrorOf({ "/plain", "/a/Geo" }));
+    f.extractNative({ "/a", "/a/Geo" });
+    EXPECT_EQ(1u, f.extraction.prims.size());
+    EXPECT_EQ("Inside an instance that is extracted, and left as they are in its copy: /a/Geo.\n", warningsOf(f));
+}
+
 TEST(InstanceExtraction, NativeInstancesThatAreNotDrawnAreSkippedWithAWarning)
 {
     const PXR_NS::SdfLayerRefPtr model = layerOf("def Xform \"Model\"\n{\n}\n");

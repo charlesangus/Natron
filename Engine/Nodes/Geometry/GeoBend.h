@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOBEND "GeoBend"
@@ -54,7 +55,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct GeoBendParams {
-    // A point group pattern (see geoSelectElements()); empty selects every point.
+    // A point group pattern (see geoSelectGroupAs()); empty selects every point.
     std::string group;
     std::array<double, 3> captureOrigin = { 0., 0., 0. };
     std::array<double, 3> captureDirection = { 0., 1., 0. };
@@ -143,7 +144,7 @@ private:
                              ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobDoubleWPtr _captureOrigin;
     KnobDoubleWPtr _captureDirection;
     KnobDoubleWPtr _captureLength;

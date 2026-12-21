@@ -329,7 +329,7 @@ TEST(GeoPolyBevel, PointBevelCutsOneCorner)
 {
     GeoPolyBevelParams params;
     params.group = "0";
-    params.groupType = eGeoPolyBevelGroupTypePoints;
+    params.groupType = eGeoSelectionClassPoints;
     params.offset = 0.25;
     std::string info;
     const GeoDetail out = bevelled(cube(), params, &info);
@@ -471,7 +471,7 @@ TEST(GeoPolyBevel, EdgeGroupsFollowTheBevel)
 
     GeoPolyBevelParams params;
     params.group = "p0-1";
-    params.groupType = eGeoPolyBevelGroupTypeEdges;
+    params.groupType = eGeoSelectionClassEdges;
     params.offset = 0.1;
     params.divisions = 1;
     std::string info;

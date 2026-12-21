@@ -178,12 +178,12 @@ TEST(GeoDeleteTest, DeletingAnEdgeDeletesItsPointsLikeThePointsMode)
     const auto edge = firstEdge(input);
     GeoDeleteParams edges;
     edges.group = edgePattern(edge);
-    edges.groupType = eGeoGroupTypeEdges;
+    edges.groupType = eGeoSelectionClassEdges;
     const GeoDetail byEdge = deleted(input, edges);
 
     GeoDeleteParams points;
     points.group = pointPattern(edge);
-    points.groupType = eGeoGroupTypePoints;
+    points.groupType = eGeoSelectionClassPoints;
     const GeoDetail byPoints = deleted(input, points);
 
     EXPECT_EQ(input.pointCount() - 2, byEdge.pointCount());
@@ -197,13 +197,13 @@ TEST(GeoDeleteTest, DeleteNonSelectedEdgesKeepsOnlyTheEdgePoints)
     const auto edge = firstEdge(input);
     GeoDeleteParams edges;
     edges.group = edgePattern(edge);
-    edges.groupType = eGeoGroupTypeEdges;
+    edges.groupType = eGeoSelectionClassEdges;
     edges.deleteNonSelected = true;
     const GeoDetail byEdge = deleted(input, edges);
 
     GeoDeleteParams points;
     points.group = pointPattern(edge);
-    points.groupType = eGeoGroupTypePoints;
+    points.groupType = eGeoSelectionClassPoints;
     points.deleteNonSelected = true;
     const GeoDetail byPoints = deleted(input, points);
 
@@ -219,7 +219,7 @@ TEST(GeoDeleteTest, GuessResolvesAnEdgePathToEdges)
     const GeoDetail byGuess = deleted(input, guessed);
 
     GeoDeleteParams explicitEdges = guessed;
-    explicitEdges.groupType = eGeoGroupTypeEdges;
+    explicitEdges.groupType = eGeoSelectionClassEdges;
     const GeoDetail byEdge = deleted(input, explicitEdges);
 
     EXPECT_EQ(input.pointCount() - 2, byGuess.pointCount());
@@ -231,7 +231,7 @@ TEST(GeoDeleteTest, DeletingLeftPointsKeepsTheRightHalf)
     const GeoDetail input = gridWithLeftGroup();
     GeoDeleteParams params;
     params.group = "left";
-    params.groupType = eGeoGroupTypePoints;
+    params.groupType = eGeoSelectionClassPoints;
     const GeoDetail out = deleted(input, params);
 
     EXPECT_EQ(5 * 3, out.pointCount());
@@ -263,7 +263,7 @@ TEST(GeoDeleteTest, DeleteNonSelectedGivesTheComplement)
     const GeoDetail input = gridWithLeftGroup();
     GeoDeleteParams params;
     params.group = "left";
-    params.groupType = eGeoGroupTypePoints;
+    params.groupType = eGeoSelectionClassPoints;
     const GeoDetail selected = deleted(input, params);
     params.deleteNonSelected = true;
     const GeoDetail complement = deleted(input, params);
@@ -282,7 +282,7 @@ TEST(GeoDeleteTest, DeletingPrimitivesOptionallyDeletesUnusedPoints)
     const GeoDetail input = gridWithLeftGroup();
     GeoDeleteParams params;
     params.group = "0-3";
-    params.groupType = eGeoGroupTypePrimitives;
+    params.groupType = eGeoSelectionClassPrimitives;
     const GeoDetail out = deleted(input, params);
     EXPECT_EQ(16 - 4, out.primitiveCount());
     EXPECT_EQ(25 - 5, out.pointCount());
@@ -311,7 +311,7 @@ TEST(GeoDeleteTest, DefragmentGivesADenseIdenticalDetail)
     const GeoDetail input = gridWithLeftGroup();
     GeoDeleteParams params;
     params.group = "left";
-    params.groupType = eGeoGroupTypePoints;
+    params.groupType = eGeoSelectionClassPoints;
     const GeoDetail sparse = deleted(input, params);
     GeoDetailBuilder builder(sparse);
     builder.defragment();

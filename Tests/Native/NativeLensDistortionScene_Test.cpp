@@ -33,6 +33,7 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -775,7 +776,11 @@ TEST_F(NativeLensDistortionSceneMapTest, ALiveMapWarpsAsItsFileDoes)
     RenderedPlane actual;
     ASSERT_TRUE(renderRGBA(source, kTime, window, &plain));
     ASSERT_TRUE(renderRGBA(fromFile, kTime, window, &expected));
-    ASSERT_TRUE(renderRGBA(live, kTime, window, &actual));
+    // A live map is only ever rendered on a render thread.
+    bool rendered = false;
+    std::thread renderThread([&]() { rendered = renderRGBA(live, kTime, window, &actual); });
+    renderThread.join();
+    ASSERT_TRUE(rendered);
     EXPECT_FALSE(hasWarning(live));
     EXPECT_FALSE(plain.pixels == actual.pixels);
     // The file stops at the plate's border, past which the live map may go on.

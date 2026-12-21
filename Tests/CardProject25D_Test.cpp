@@ -35,6 +35,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1188,7 +1189,11 @@ TEST_F(CardProject25DTest, ALiveLensMapRendersAsItsFileDoes)
     connectNodes(sceneLens, card, kCardProject25DInputRender, true);
     ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, first));
     RenderedPlane live;
-    ASSERT_TRUE(renderRGBA(card, 1., &live, &error)) << error;
+    // A live map is only ever rendered on a render thread.
+    bool rendered = false;
+    std::thread renderThread([&]() { rendered = renderRGBA(card, 1., &live, &error); });
+    renderThread.join();
+    ASSERT_TRUE(rendered) << error;
     EXPECT_LE(maxInteriorDifference(fromFile, live, 2), 1e-4) << describeInteriorDifference(fromFile, live, 2, 1e-4);
 }
 

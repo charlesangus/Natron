@@ -515,8 +515,9 @@ TEST_F(SceneLensTest, ADownstreamProjectionThroughAMappedLensResolvesOnceItsMapI
     EXPECT_EQ(0, numFailed) << store.getFailure(uri);
     const LiveTextureBufferConstPtr served = store.find(uri);
     ASSERT_TRUE(bool(served));
-    EXPECT_EQ(width, served->getWidth());
-    EXPECT_EQ(height, served->getHeight());
+    // The map has positions up to its edge, so it is served with a texel around it.
+    EXPECT_EQ(width + 2, served->getWidth());
+    EXPECT_EQ(height + 2, served->getHeight());
     store.clear();
 }
 

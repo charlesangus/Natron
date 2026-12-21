@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — m600_nodes_selection Scene Graph failure is on main too
+- type: change-request
+- refs: M907
+- from: natron-executor-2
+
+`Tests/gui/m600_nodes_selection.py` fails "[scene graph] the Scene Graph lists the grid's prim" (33 PASS, 1 FAIL). Seen in M633 - Shared Geometry Group Selection gate g2 (run 50745632540) and reproduced on a main-based build without M633 (local Xvfb, 6c41e82382 AppImage). Same family as M907 - Main GUI Script Failures' `m337_spreadsheet_geo.py` "[scene graph] the Scene Graph lists the grid's scene" (also failed in that gate); add it to M907. Gate g2 also had `NatronUtilityRasterPart4` pass only on retry.
+
 ### 2026-12-21 — retry flakes in M633 - Shared Geometry Group Selection gate g1
 - type: change-request
 - refs: M633

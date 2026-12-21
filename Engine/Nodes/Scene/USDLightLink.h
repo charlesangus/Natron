@@ -85,27 +85,35 @@ NATRON_NAMESPACE_ENTER
  *    non-blank Includes, every other light of the scene excludes the prims; so does every light its
  *    Excludes match, even one its Includes match too. Excluding a prim drops the includes below it.
  *  - Of the paths plain patterns name, the nearest at or above a prim decides, as in any collection, so
- *    a light-centric row can include a prim below one that is excluded. Members of a collection get no
- *    such exception: any exclude at or above them takes them out, and a collection in Excludes takes its
+ *    a light-centric row can include a prim below one that is excluded. Plain are the patterns made of
+ *    paths, wildcards and predicates alone, united or not. The members of any other pattern get no such
+ *    exception: any exclude at or above them takes them out, and in Excludes such a pattern takes its
  *    members out whatever includes them.
  *
- * What a pattern naming prims in a rule row stands for:
- *  - A plain path, or a pattern with wildcards or predicates, brings the prims it matches and everything
- *    below them, also what the pattern leaves out, so nested matches are reduced to the topmost.
- *  - A collection reference brings exactly the members the collection has on the scene, in either of its
- *    modes and with any expansion rule: what is below a member only when it is a member itself.
- *  - In a pattern that mixes references with other terms, each other term stands for its matches and
- *    everything below them, each reference for its members, and the operators combine those sets:
- *    "%actors - /World/hero" leaves out all of /World/hero.
- * Prims a collection lacks are not excluded, and another row can still include them. Prims inside a native
+ * What a pattern naming prims stands for, in a rule row and in a collection row:
+ *  - Each path, with or without wildcards and predicates, stands for the prims it matches and everything
+ *    below them: "//{isa:Mesh}" brings the children of a mesh, whatever their type.
+ *  - Each collection reference stands for exactly the members the collection has on the scene, in either
+ *    of its modes and with any expansion rule: what is below a member only when it is a member itself.
+ *  - The operators then combine those sets of prims. A union ("+" or a space) brings what either side
+ *    holds. A difference takes whole subtrees out: "/World - /World/floor" and "/World// - /World/floor"
+ *    leave out the floor and all below it, "/World - /World/hero/b*" keeps the hero without its
+ *    children named b*, and "/World/hero - /World" is empty. A space binds tighter than the operators, so
+ *    "/World - /World/hero /World/floor" takes out both. An intersection keeps what is in both:
+ *    "/World & //{isa:Sphere}" is the spheres of /World and everything below them. A complement is every
+ *    other prim: "~/World/hero" is the scene without the hero's subtree, the parents of the hero
+ *    included. A complement, or a difference from "//", also holds the root, so prims that later nodes
+ *    add at the top of the scene are members.
+ * Prims such a pattern lacks are not excluded, and another row can still include them. Prims inside a native
  * instance follow the instance. The members are written out as paths in every evaluation, because a
  * link that included the collection itself would lose the members of one in expression mode, could not
  * exclude one, and would let the excludes of one collection cut into another. Later nodes that change
- * the collection therefore leave the link as it is.
- * The patterns of a collection row always bring everything below each match, references included.
+ * the collection therefore leave the link as it is. The members of a collection row's collection are
+ * written out the same way, and its Excludes win over its Includes as in one light-centric row.
  *
  * A link no row changes is not authored. An input link in expression mode, or with a rule other than
- * expandPrims that paths cannot reproduce, is edited as an expression.
+ * expandPrims that paths cannot reproduce, is edited as an expression. A mode the input authors on a
+ * link or a collection is overridden when it would make USD ignore what the node writes there.
  *
  * The rows' knobs can animate. Links cannot vary over time in USD, so an evaluation authors those of its
  * own frame.

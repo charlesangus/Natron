@@ -22,9 +22,9 @@ Rule Count (default 1) is the number of rule rows. Each row has these knobs:
 - Light: the lights the row works on. It is a prim pattern, as in USDPrune. A
   mesh with a light applied to it counts as a light. Blank, the row does
   nothing and the node warns.
-- Includes: the prims the lights light, with everything below them. Blank,
-  the lights light everything except Excludes.
-- Excludes: the prims the lights do not light, with everything below them.
+- Includes: the prims the lights light. Blank, the lights light everything
+  except Excludes.
+- Excludes: the prims the lights do not light.
 - Type: Light Link or Shadow Link.
 - Prim-Centric (off): reads the row the other way around. See below.
 
@@ -36,14 +36,38 @@ spaces, `*` and `?` in names, `//` for any depth, and the set operators `+`, `&`
 match what the input scene has loaded. Prims inside an unloaded payload are not
 matched.
 
+### What a pattern brings
+
+A plain path brings everything below it; a collection such as %actors brings
+only its members, so what the collection excludes stays out. An exclude always
+wins over a collection's members.
+
+Wildcards and predicates work like plain paths: each match brings everything
+below it. The operators then combine these sets of prims:
+
+- `/World - /World/floor` is everything in `/World` except the floor and what is
+  below it.
+- `/World & //{isa:Sphere}` is the spheres in `/World`, with everything below
+  them.
+- `~/World/floor` is the whole scene except the floor and what is below it.
+
+An exclude also wins over the members of a pattern that uses `-`, `&` or `~`.
+What such a pattern leaves out is not excluded, so another row can still include
+it. A space binds tighter than the operators, so
+`/World - /World/floor /World/hero` leaves out both the floor and the hero.
+
+This applies to Includes and Excludes, to Light in a Prim-Centric row, and to the
+patterns of collection rows. Where a pattern names lights, it selects only the
+lights it matches, not the lights below them.
+
 ### Empty Includes means everything except
 
 With Includes blank and Excludes set, each light lights everything except the
 excluded prims. With Includes set, each light lights only the included prims.
 This replaces the includes the light had before; it does not add to them.
 
-A prim that is both included and excluded is excluded. A prim brings everything
-below it, so a nested match is the same as its topmost match.
+A prim that is both included and excluded is excluded. In a pattern without
+operators or collections, a nested match is the same as its topmost match.
 
 ### Prim-Centric
 
@@ -91,22 +115,22 @@ name. A collection row has:
 - Collection Name: the name. A name with namespaces, such as `render:keyLights`,
   is written, but cannot be named in a pattern. Blank, nothing is written and
   the node warns. A blank Collection Prim does the same.
-- Collection Includes: the prims in the collection, with everything below them.
-- Collection Excludes: the prims left out, with everything below them.
+- Collection Includes: the prims in the collection.
+- Collection Excludes: the prims left out.
 
-The collection patterns see the input scene. One collection row cannot name the
-collection of another row. When two rows write the same collection, the later
-one stands. Collections are written before the rules are read, so any rule can
-name them.
+The collection holds exactly the prims these patterns bring, by the same rules
+as Includes and Excludes of a rule row. The collection patterns see the input
+scene. One collection row cannot name the collection of another row. When two
+rows write the same collection, the later one stands. Collections are written
+before the rules are read, so any rule can name them.
 
 To name a collection in a pattern, write `%name` for the first collection of
 that name in the scene, or `/Prim.collection:name` for the one on a given prim.
 A collection that matches nothing, or is missing from the scene, matches nothing
 and the node warns.
 
-A rule that names a collection in Light links exactly the members of that
-collection. A collection of lights named in Light selects those lights. In
-Includes or Excludes, a collection of prims selects those prims.
+A collection of lights named in Light selects those lights. In Includes or
+Excludes, a collection of prims selects exactly its members.
 
 ## Warnings
 
@@ -155,6 +179,15 @@ Keep a key light off the floor:
 - Type: Light Link
 
 The key light lights everything except the floor.
+
+Light the set without its floor, and nothing outside the set:
+
+- Light: `/lights/key`
+- Includes: `/World - /World/floor`
+- Type: Light Link
+
+The key light lights `/World` and everything in it, except the floor and what is
+below the floor.
 
 Light only the hero. Add a second row for its shadows:
 

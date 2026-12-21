@@ -279,7 +279,9 @@ USDCollection::renderScene(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
-        exists = bool(stage->GetPrimAtPath(path));
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        exists = bool(prim);
+        SceneNodeAuthoring::overrideCollectionMode(prim, &spec);
         missing.clear();
         for (const PXR_NS::SdfPath& ancestor : ancestors) {
             if (!stage->GetPrimAtPath(ancestor)) {
@@ -364,7 +366,7 @@ USDCollection::renderScene(const SceneRenderActionArgs& args,
     };
 
     // Of the input, the layer reads only the metadata, whether the prim and its ancestors are
-    // there, and what the patterns matched.
+    // there, the mode of the collection it replaces, and what the patterns matched.
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
     facts.appendString(name);
@@ -375,6 +377,7 @@ USDCollection::renderScene(const SceneRenderActionArgs& args,
     facts.appendBool(spec.includeRoot);
     facts.appendBool(spec.writeExcludes);
     facts.appendBool(spec.expressionMode);
+    facts.appendBool(spec.writeMode);
     facts.appendString(spec.membershipExpression);
     appendPaths(spec.includes, &facts);
     appendPaths(spec.excludes, &facts);

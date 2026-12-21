@@ -307,6 +307,22 @@ const char* const kActorsBody = "    rel collection:set:includes = </World>\n"
                                 "    rel collection:set:excludes = </World/floor>\n";
 const Paths kActorPaths = { "/World", kHero, kBody, kHead };
 const Paths kWorldPaths = { "/World", kFloor, kHero, kBody, kHead };
+
+// The attributes of a collection whose mode is expression and whose expression names the floor.
+std::string
+expressionModeBody(const std::string& name)
+{
+    return "    uniform token collection:" + name + ":mode = \"expression\"\n"
+        + "    uniform pathExpression collection:" + name + ":membershipExpression = \"/World/floor//\"\n";
+}
+
+bool
+hasAuthoredMode(const PXR_NS::UsdStageRefPtr& stage,
+                const char* prim,
+                const char* name)
+{
+    return linkOf(stage, prim, name).GetModeAttr().HasAuthoredValue();
+}
 } // anonymous namespace
 
 class USDLightLinkTest
@@ -946,7 +962,179 @@ INSTANTIATE_TEST_CASE_P(Patterns,
                             CollectionCase { "an intersection with a plain path", kActorsBody, "%set & /World/hero", { kHero, kBody, kHead } },
                             CollectionCase { "an intersection with a predicate", kActorsBody, "%set & //{isa:Sphere}", { kBody, kHead } },
                             CollectionCase { "a plain path without a collection", kActorsBody, "/World - %set", { kFloor } },
-                            CollectionCase { "a complement", kActorsBody, "~%set", { kFloor } }));
+                            CollectionCase { "a complement", kActorsBody, "~%set", { kFloor } },
+                            CollectionCase { "paths: a difference", "", "/World - /World/floor", { "/World", kHero, kBody, kHead } },
+                            CollectionCase { "paths: a difference from any depth", "", "/World// - /World/floor", { "/World", kHero, kBody, kHead } },
+                            CollectionCase { "paths: a difference from everything", "", "// - /World/hero", { "/World", kFloor } },
+                            CollectionCase { "paths: a difference of a wildcard", "", "/World/* - /World/floor", { kHero, kBody, kHead } },
+                            CollectionCase { "paths: a difference with a wildcard", "", "/World - /World/hero/b*", { "/World", kFloor, kHero, kHead } },
+                            CollectionCase { "paths: a difference with a predicate", "", "/World - //{isa:Sphere}", { "/World", kFloor, kHero } },
+                            CollectionCase { "paths: a difference of a difference", "", "/World - (/World/hero - /World/hero/head)", { "/World", kFloor, kHead } },
+                            CollectionCase { "paths: a space binds tighter", "", "/World - /World/floor /World/hero", { "/World" } },
+                            CollectionCase { "paths: an intersection", "", "/World & //hero", { kHero, kBody, kHead } },
+                            CollectionCase { "paths: an intersection with a predicate", "", "/World/hero & //{isa:Sphere}", { kBody, kHead } },
+                            CollectionCase { "paths: a complement", "", "~/World/hero", { "/World", kFloor } },
+                            CollectionCase { "paths: a complement of a predicate", "", "~//{isa:Sphere}", { "/World", kFloor, kHero } },
+                            CollectionCase { "no operator: a wildcard", "", "/World/h*", { kHero, kBody, kHead } },
+                            CollectionCase { "no operator: a predicate", "", "/World//{isa:Sphere}", { kBody, kHead } },
+                            CollectionCase { "no operator: a union", "", "/World/floor + /World/hero", { kFloor, kHero, kBody, kHead } }));
+
+TEST_P(USDLightLinkCollectionTest, ACollectionRowHoldsTheMembersAlone)
+{
+    const CollectionCase& tested = GetParam();
+    SCOPED_TRACE(tested.label);
+    NodePtr node = linker(readUsda(worldWithSet(tested.body)), 1, 2);
+    ASSERT_TRUE(node != nullptr);
+    setCollection(node, 1, "/collections", "made", tested.pattern, "");
+    setCollection(node, 2, "/collections", "rest", "/World", tested.pattern);
+    setRule(node, 1, kKey, "%made", "");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    Paths others;
+    for (const std::string& path : kWorldPaths) {
+        if (std::find(tested.members.begin(), tested.members.end(), path) == tested.members.end()) {
+            others.push_back(path);
+        }
+    }
+    EXPECT_EQ(tested.members, reachedOf(stage, "/collections", "made"));
+    EXPECT_EQ(others, reachedOf(stage, "/collections", "rest"));
+    EXPECT_EQ(tested.members, reachedOf(stage, kKey));
+}
+
+TEST_F(USDLightLinkTest, PatternsWithoutOperatorsKeepTheirMatchesAsTargets)
+{
+    NodePtr node = linker(readUsda(kWorld), 1, 1);
+    ASSERT_TRUE(node != nullptr);
+    setCollection(node, 1, "/collections", "made", "/World/hero /World/floor /World/hero/head", kBody);
+    setRule(node, 1, kKey, "/World/hero + /World/hero/head", kBody);
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Paths({ kFloor, kHero }), includesOf(stage, "/collections", "made"));
+    EXPECT_EQ(Paths({ kBody }), excludesOf(stage, "/collections", "made"));
+    EXPECT_FALSE(includesRoot(stage, "/collections", "made"));
+    EXPECT_EQ(Paths({ kHero }), includesOf(stage, kKey));
+    EXPECT_EQ(Paths({ kBody }), excludesOf(stage, kKey));
+}
+
+TEST_F(USDLightLinkTest, WhatADifferenceLeavesOutCanComeFromAnotherRowAndAnExcludeWins)
+{
+    for (const bool differenceFirst : { true, false }) {
+        SCOPED_TRACE(differenceFirst);
+        NodePtr node = linker(readUsda(kWorld), 4);
+        ASSERT_TRUE(node != nullptr);
+        setRule(node, differenceFirst ? 1 : 2, kKey, "/World - /World/floor", "");
+        setRule(node, differenceFirst ? 2 : 1, kKey, kFloor, "");
+        setRule(node, differenceFirst ? 3 : 4, kFill, "/World/hero - /World/hero/body", "");
+        setRule(node, differenceFirst ? 4 : 3, kFill, kFloor, kHero);
+
+        const PXR_NS::UsdStageRefPtr stage = composed(node);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(kWorldPaths, reachedOf(stage, kKey));
+        EXPECT_FALSE(reaches(stage, kKey, "/Lights"));
+        EXPECT_EQ(Paths({ kFloor }), reachedOf(stage, kFill));
+    }
+}
+
+TEST_F(USDLightLinkTest, AComplementHoldsPrimsAddedLaterAndADifferenceOfAPathDoesNot)
+{
+    NodePtr node = linker(readUsda(kWorld), 2, 1);
+    ASSERT_TRUE(node != nullptr);
+    setCollection(node, 1, "/collections", "made", "~/World/floor", "");
+    setRule(node, 1, kKey, "~/World/floor", "");
+    setRule(node, 2, kFill, "/World - /World/floor", "");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(reaches(stage, kKey, "/AddedLater"));
+    EXPECT_TRUE(reaches(stage, "/collections", "/AddedLater", "made"));
+    EXPECT_FALSE(reaches(stage, kFill, "/AddedLater"));
+    EXPECT_FALSE(reaches(stage, kKey, "/World/floor/AddedLater"));
+}
+
+TEST_F(USDLightLinkTest, ACollectionRowsExcludeWinsOverTheMembersOfACollection)
+{
+    const std::string deep = "    uniform token collection:set:expansionRule = \"explicitOnly\"\n"
+                             "    rel collection:set:includes = [</World/hero/head>, </World/floor>]\n";
+    NodePtr node = linker(readUsda(worldWithSet(deep)), 0, 1);
+    ASSERT_TRUE(node != nullptr);
+    setCollection(node, 1, "/collections", "made", "%set", kHero);
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Paths({ kFloor }), reachedOf(stage, "/collections", "made"));
+}
+
+TEST_F(USDLightLinkTest, ALinkInExpressionModeIsReplacedByALightCentricRow)
+{
+    NodePtr node = linker(readUsda(std::string(kWorld) + "def SphereLight \"spot\"\n{\n" + expressionModeBody(kLight) + expressionModeBody(kShadow) + "}\n"), 3);
+    ASSERT_TRUE(node != nullptr);
+    setRule(node, 1, "/spot", kHero, kHead);
+    setRule(node, 2, "/spot", "", "/World");
+    setShadow(node, 2);
+    setRule(node, 3, kKey, kHero, "");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Paths({ kHero, kBody }), reachedOf(stage, "/spot"));
+    EXPECT_TRUE(reachedOf(stage, "/spot", kShadow).empty());
+    EXPECT_TRUE(reaches(stage, "/spot", "/Lights", kShadow));
+    EXPECT_FALSE(linkOf(stage, "/spot", kLight).IsInExpressionMode());
+    EXPECT_FALSE(hasAuthoredMode(stage, kKey, kLight));
+}
+
+TEST_F(USDLightLinkTest, APrimCentricRowEditsALinkWithAnAuthoredMode)
+{
+    NodePtr node = linker(readUsda(std::string(kWorld)
+                                   + "def SphereLight \"spot\"\n{\n" + expressionModeBody(kLight) + "}\n"
+                                   + "def SphereLight \"rule\"\n{\n"
+                                     "    uniform token collection:lightLink:mode = \"relationship\"\n"
+                                     "    uniform token collection:lightLink:expansionRule = \"explicitOnly\"\n"
+                                     "    uniform bool collection:lightLink:includeRoot = 0\n"
+                                     "    rel collection:lightLink:includes = [</World>, </World/hero/head>]\n"
+                                     "}\n"
+                                     "def SphereLight \"none\"\n{\n"
+                                     "    uniform token collection:lightLink:mode = \"relationship\"\n"
+                                     "    uniform bool collection:lightLink:includeRoot = 0\n"
+                                     "    uniform pathExpression collection:lightLink:membershipExpression = \"/World//\"\n"
+                                     "}\n"),
+                          2);
+    ASSERT_TRUE(node != nullptr);
+    setPrimRule(node, 1, kBody, "/spot /rule /none", "");
+    setPrimRule(node, 2, kHead, "", "/rule");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Paths({ kFloor, kBody }), reachedOf(stage, "/spot"));
+    EXPECT_EQ(Paths({ "/World", kBody }), reachedOf(stage, "/rule"));
+    EXPECT_EQ(Paths({ kBody }), reachedOf(stage, "/none"));
+}
+
+TEST_F(USDLightLinkTest, ACollectionRowReplacesACollectionInExpressionMode)
+{
+    // An authored expression without a mode needs none written over it.
+    const std::string inferred = "    uniform pathExpression collection:set:membershipExpression = \"/World/floor//\"\n";
+    for (const bool authoredMode : { true, false }) {
+        SCOPED_TRACE(authoredMode);
+        NodePtr node = linker(readUsda(worldWithSet(authoredMode ? expressionModeBody("set") : inferred)), 1, 1);
+        ASSERT_TRUE(node != nullptr);
+        setCollection(node, 1, "/Sets", "set", kHero, kHead);
+        setRule(node, 1, kKey, "%set", "");
+
+        PXR_NS::UsdStageRefPtr stage = composed(node);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(Paths({ kHero, kBody }), reachedOf(stage, "/Sets", "set"));
+        EXPECT_EQ(Paths({ kHero, kBody }), reachedOf(stage, kKey));
+        EXPECT_EQ(authoredMode, hasAuthoredMode(stage, "/Sets", "set"));
+
+        // With nothing included, the expression does not come back.
+        setCollection(node, 1, "/Sets", "set", "", "");
+        stage = composed(node);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_TRUE(reachedOf(stage, "/Sets", "set").empty());
+    }
+}
 
 TEST_F(USDLightLinkTest, APlainPathStillBringsItsSubtree)
 {

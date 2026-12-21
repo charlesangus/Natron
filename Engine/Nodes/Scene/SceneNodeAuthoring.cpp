@@ -2272,6 +2272,21 @@ getCollectionBindingNames(const PXR_NS::UsdPrim& prim)
     return names;
 }
 
+void
+overrideCollectionMode(const PXR_NS::UsdPrim& prim,
+                       SceneCollectionSpec* spec)
+{
+    spec->writeMode = false;
+    if (!prim || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(spec->name)) {
+        return;
+    }
+    PXR_NS::TfToken mode;
+    if (const PXR_NS::UsdAttribute attribute = PXR_NS::UsdCollectionAPI(prim, PXR_NS::TfToken(spec->name)).GetModeAttr()) {
+        attribute.Get(&mode);
+    }
+    spec->writeMode = (mode == (spec->expressionMode ? PXR_NS::UsdTokens->relationship : PXR_NS::UsdTokens->expression));
+}
+
 bool
 authorCollection(const PXR_NS::UsdPrim& prim,
                  const SceneCollectionSpec& spec,
@@ -2310,6 +2325,9 @@ authorCollection(const PXR_NS::UsdPrim& prim,
     const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(prim, PXR_NS::TfToken(spec.name));
     const PXR_NS::TfToken rule = spec.expansionRule.IsEmpty() ? PXR_NS::UsdTokens->expandPrims : spec.expansionRule;
     bool authored = collection && collection.CreateExpansionRuleAttr(PXR_NS::VtValue(rule));
+    if (authored && spec.writeMode) {
+        authored = bool(collection.CreateModeAttr(PXR_NS::VtValue(spec.expressionMode ? PXR_NS::UsdTokens->expression : PXR_NS::UsdTokens->relationship)));
+    }
     if (authored && spec.expressionMode) {
         authored = collection.CreateIncludesRel().SetTargets(PXR_NS::SdfPathVector())
             && collection.CreateExcludesRel().SetTargets(PXR_NS::SdfPathVector())

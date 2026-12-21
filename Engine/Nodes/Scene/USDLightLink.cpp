@@ -152,10 +152,10 @@ subtract(const PrimRegion& a,
     return makeRegion(pathsOf({ &a, &b }), [&a, &b](const PXR_NS::SdfPath& path) { return a.contains(path) && !b.contains(path); });
 }
 
-// What a prim pattern of a rule row stands for.
+// What a prim pattern of a rule row or a collection row stands for.
 struct PrimSelection {
-    // Whether the pattern names a collection. The region then is its exact members, and otherwise
-    // the topmost matches with everything below them.
+    // Whether the pattern has operators or names a collection. The region then is its exact
+    // members, and otherwise the topmost matches with everything below them.
     bool exact = false;
     PrimRegion region;
 };
@@ -190,11 +190,12 @@ isLight(const PXR_NS::UsdPrim& prim)
 
 /**
  * @brief One light's lightLink or shadowLink collection while the rows edit it: the regions its
- * members come from (holds()), or its membership expression.
+ * members come from (holds()), or its membership expression. A collection row's collection is made
+ * the same way, from an empty one.
  *
  * Exact selections stay apart from the paths that plain patterns name. Merged into one list of
- * paths, a prim that a collection merely lacks could not be told from one a row excludes, and the
- * nearest path would let a deep member of a collection escape an exclude above it.
+ * paths, a prim that a selection merely lacks could not be told from one a row excludes, and the
+ * nearest path would let a deep member of a selection escape an exclude above it.
  **/
 class LinkState {
 public:
@@ -215,8 +216,10 @@ public:
         const PXR_NS::UsdCollectionMembershipQuery::PathExpansionRuleMap& rules = query.GetAsPathExpansionRuleMap();
         if (rules.empty()) {
             PXR_NS::SdfPathExpression expression;
+            PXR_NS::TfToken mode;
             state._named.root = false;
-            if (collection.GetMembershipExpressionAttr().Get(&expression) && !expression.IsEmpty()) {
+            collection.GetModeAttr().Get(&mode);
+            if ((mode != PXR_NS::UsdTokens->relationship) && collection.GetMembershipExpressionAttr().Get(&expression) && !expression.IsEmpty()) {
                 state._usesExpression = true;
                 state._expression = expression.GetText();
             }
@@ -243,7 +246,7 @@ public:
         return state;
     }
 
-    // Adds what a light-centric row includes and excludes.
+    // Adds what a light-centric row or a collection row includes and excludes.
     void add(const PrimSelection& includes,
              const PrimSelection& excludes)
     {
@@ -418,6 +421,7 @@ appendSpec(const SceneNodeAuthoring::SceneCollectionSpec& spec,
     facts->appendString(spec.name);
     facts->appendBool(spec.includeRoot);
     facts->appendBool(spec.expressionMode);
+    facts->appendBool(spec.writeMode);
     facts->appendString(spec.membershipExpression);
     appendPaths(spec.includes, facts);
     appendPaths(spec.excludes, facts);
@@ -532,8 +536,10 @@ ruleRows()
                                                         "the rule does nothing.")));
     spec.knobs.push_back(patternSpec(kUSDLightLinkRuleIncludes, EffectInstance::tr("Includes"),
                                      EffectInstance::tr("The prims the lights light, with everything below them; no others are lit "
-                                                        "by them. A pattern naming a collection brings the collection's "
-                                                        "members alone. Blank, the lights light everything but Excludes. With "
+                                                        "by them. A collection brings its members alone, and "
+                                                        "/World - /World/floor leaves the floor out. An exclude always "
+                                                        "wins over the members of a collection or of a pattern using "
+                                                        "&, - or ~. Blank, the lights light everything but Excludes. With "
                                                         "Prim-Centric on, the lights that light the prims: every other light in "
                                                         "the scene stops lighting them, and blank leaves the lights as they are.")));
     spec.knobs.push_back(patternSpec(kUSDLightLinkRuleExcludes, EffectInstance::tr("Excludes"),
@@ -614,10 +620,15 @@ collectionRows()
     spec.knobs.push_back(name);
 
     spec.knobs.push_back(patternSpec(kUSDLightLinkCollectionIncludes, EffectInstance::tr("Collection Includes"),
-                                     EffectInstance::tr("The prims in the collection, with everything below them. The other "
+                                     EffectInstance::tr("The prims in the collection, with everything below them. A "
+                                                        "collection brings its members alone, and "
+                                                        "/World - /World/floor leaves the floor out. The other "
                                                         "collections of this node cannot be named here.")));
     spec.knobs.push_back(patternSpec(kUSDLightLinkCollectionExcludes, EffectInstance::tr("Collection Excludes"),
-                                     EffectInstance::tr("The prims left out of the collection, with everything below them.")));
+                                     EffectInstance::tr("The prims left out of the collection, with everything below them; "
+                                                        "of a collection, its members alone. They always win over the "
+                                                        "members Collection Includes takes from a collection or a "
+                                                        "pattern using &, - or ~.")));
 
     return spec;
 } // collectionRows
@@ -731,6 +742,24 @@ withDescendants(const PXR_NS::SdfPathExpression& expression)
 }
 
 /**
+ * @brief Whether expression stands for its exact members: it has a collection reference, or an
+ * operator other than a union, so that a prim below a member need not be one.
+ **/
+bool
+hasExactMembers(const PXR_NS::SdfPathExpression& expression)
+{
+    typedef PXR_NS::SdfPathExpression Expression;
+
+    bool exact = expression.ContainsExpressionReferences();
+    const auto onLogic = [&exact](Expression::Op op, int /*position*/) {
+        exact = exact || ((op != Expression::Union) && (op != Expression::ImpliedUnion));
+    };
+    expression.Walk(onLogic, [](const Expression::ExpressionReference&) { }, [](const Expression::PathPattern&) { });
+
+    return exact;
+}
+
+/**
  * @brief The region that holds the prims of stage in members, all of them, and no other prim of
  * stage. With root, the pseudo-root is a member too.
  **/
@@ -801,7 +830,7 @@ public:
         return _lease.isValid() ? _lease.getStage() : PXR_NS::UsdStageRefPtr();
     }
 
-    // The topmost prims of pattern: a collection holds what is below its members too.
+    // The topmost prims of pattern, which stand for everything below them too.
     bool prims(PrimPatternCache* cache,
                const QString& row,
                const std::string& pattern,
@@ -829,7 +858,7 @@ public:
         return true;
     }
 
-    // What pattern stands for in a rule row, as the class documents.
+    // What pattern stands for in a rule row or a collection row, as the class documents.
     bool selection(PrimPatternCache* cache,
                    const QString& row,
                    const std::string& pattern,
@@ -838,10 +867,9 @@ public:
                    std::string* errorMessage)
     {
         *selected = PrimSelection();
-        PrimSelector::Reach reach;
         PXR_NS::SdfPathExpression expression;
         std::string ignored;
-        if (!PrimSelector::getReach(pattern, &reach, &ignored) || !reach.references || !SceneOps::parsePrimExpression(pattern, &expression, &ignored)) {
+        if (!SceneOps::parsePrimExpression(pattern, &expression, &ignored) || !hasExactMembers(expression)) {
             PXR_NS::SdfPathVector paths;
             if (!prims(cache, row, pattern, consequence, &paths, errorMessage)) {
                 return false;
@@ -1169,7 +1197,9 @@ mergeRules(const std::vector<ResolvedRule>& rules,
     std::vector<LinkEdit> edits;
     for (const std::pair<const std::pair<PXR_NS::SdfPath, bool>, LinkState>& link : links) {
         if (link.second.isChanged()) {
-            edits.push_back(LinkEdit { link.first.first, link.second.toSpec(linkName(link.first.second)) });
+            LinkEdit edit { link.first.first, link.second.toSpec(linkName(link.first.second)) };
+            SceneNodeAuthoring::overrideCollectionMode(stage->GetPrimAtPath(edit.light), &edit.spec);
+            edits.push_back(edit);
         }
     }
 
@@ -1264,15 +1294,20 @@ USDLightLink::renderScene(const SceneRenderActionArgs& args,
                 args.context.reach->add({ edit.path.GetString() });
             }
             findMissing(matcher.getStage(), &edit);
-            edit.spec.name = name;
-            edit.spec.expansionRule = PXR_NS::UsdTokens->expandPrims;
-            edit.spec.blockExpression = true;
+            PrimSelection included;
+            PrimSelection excluded;
             const std::shared_ptr<CollectionPatternCaches> caches = _imp->cachesOf(&_imp->collectionCaches, row);
             const std::string includes = rowValue<KnobString>(_imp->collections, row, kUSDLightLinkCollectionIncludes, args, std::string());
             const std::string excludes = rowValue<KnobString>(_imp->collections, row, kUSDLightLinkCollectionExcludes, args, std::string());
-            if (!matcher.prims(&caches->includes, rowName, includes, tr("the collection includes no prim"), &edit.spec.includes, errorMessage)
-                || !matcher.prims(&caches->excludes, rowName, excludes, tr("the collection excludes no prim"), &edit.spec.excludes, errorMessage)) {
+            if (!matcher.selection(&caches->includes, rowName, includes, tr("the collection includes no prim"), &included, errorMessage)
+                || !matcher.selection(&caches->excludes, rowName, excludes, tr("the collection excludes no prim"), &excluded, errorMessage)) {
                 return fail();
+            }
+            LinkState members(false);
+            members.add(included, excluded);
+            edit.spec = members.toSpec(PXR_NS::TfToken(name));
+            if (const PXR_NS::UsdStageRefPtr stage = matcher.getStage()) {
+                SceneNodeAuthoring::overrideCollectionMode(stage->GetPrimAtPath(edit.path), &edit.spec);
             }
             collections.push_back(edit);
         }

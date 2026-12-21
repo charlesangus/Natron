@@ -39,7 +39,7 @@ data. The types are String, String Array, Token, Token Array, Float, Integer and
 Boolean. Array items are separated by spaces; a String Array item holding spaces
 is quoted. Float is written as a double. A row that
 does not parse, or a second row with the same name, is a node error naming the
-row.
+row. A name is kept whole, so a colon in it does not nest.
 
 **Stage Variables** is a table like Custom Data, with the same rows of Name, Type
 and Value, but only String, String Array, Token, Token Array, Integer and Boolean. Float

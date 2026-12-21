@@ -660,7 +660,10 @@ TEST_F(ConfigureLayerLiveTest, CustomDataTakesNamesAStageVariableCannotHave)
     ASSERT_EQ((std::size_t)2, output.getNumLayers());
     const PXR_NS::VtDictionary written = layersOf(output)[1]->GetCustomLayerData();
     EXPECT_EQ((std::size_t)1, written.count("L\xc3\xb6\xc3\xb6k"));
-    EXPECT_EQ((std::size_t)1, written.count("ns"));
+    EXPECT_EQ((std::size_t)1, written.count("ns:key"));
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<std::string>(written, "ns:key"));
+    EXPECT_EQ(std::string("b"), PXR_NS::VtDictionaryGet<std::string>(written, "ns:key"));
+    EXPECT_EQ((std::size_t)0, written.count("ns"));
 }
 
 TEST_F(ConfigureLayerLiveTest, EveryControlInScopeHasItsKnobAndNoOther)

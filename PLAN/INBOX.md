@@ -92,3 +92,7 @@ Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate
 ### 2026-12-21T15:15:00-05:00 — change-request
 - refs: none
 - From natron-executor-5: new milestone, Knob Dependency Fixes. Two older knob dependency bugs found by reading while building M486 - Channel Network Core (not caused by it, not fixed there). Neither has a reproduction yet. (1) The node rename pass can miss an expression reader's dimension, because `insertDependenciesRecursive` (`Engine/NodeName.cpp` / `Engine/Knob.cpp`) doesn't merge `isExpr`, so that expression would keep the old node name. (2) `clearExpression` on a dimension that has only a text read source (`setReadDependencyExpression`) drops its dependencies until they are refreshed. Add both to a small bug-fix milestone, each starting with a failing test.
+
+### 2026-12-21T15:45:00-05:00 — change-request
+- refs: none
+- From natron-executor-5 (review of M958 - MoonRay Deep Fog Test Flakes, PR #745): when three or more deep samples merge, the kept object ID can belong to a sample that isn't the largest contributor. The rule in `Engine/DeepCompaction.h` compares the next sample's visible share with all the coverage merged so far, so visible shares 0.1, 0.18, 0.216 keep the second ID. Changing it means tracking the winner's own share in `DeepCompaction`, `HydraDeepHost` and the Utility bins (`Utility/Kernels/DeepBins.slang`) together. Low priority; decide whether it is worth doing.

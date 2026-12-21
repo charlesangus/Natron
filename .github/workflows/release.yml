@@ -173,9 +173,17 @@ jobs:
       - name: Build (release)
         run: tools/ci/local/build.sh release --no-ccache-stats
 
+      # Same environment as ci.yml's ctest leg: lavapipe as the required Vulkan device, llvmpipe's JIT
+      # kept off AVX-512 (where GPU dispatches hang on Xeon runners), and four cases at a time with a
+      # serial re-run of failures.
       - name: Run ctest suite (release)
         id: run_ctest
         continue-on-error: true
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          NATRON_TEST_REQUIRE_GPU: 1
+          NATRON_CTEST_JOBS: 4
         run: tools/ci/local/test.sh ctest release
 
       - name: Run Python bindings smoke test (release)

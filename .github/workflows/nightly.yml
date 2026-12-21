@@ -225,9 +225,14 @@ jobs:
 
       # NATRON_TEST_REQUIRE_GPU is deliberately unset: a GPU-off build has no
       # device, so GPU-dependent tests must skip rather than fail.
+      # As ci.yml's ctest leg, minus the Vulkan device this build has no backend for: llvmpipe's
+      # JIT kept off AVX-512, four cases at a time with a serial re-run of failures.
       - name: Run ctest suite (release, GPU off)
         id: run_ctest
         continue-on-error: true
+        env:
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          NATRON_CTEST_JOBS: 4
         run: tools/ci/local/test.sh ctest release
 
       - name: Upload ctest log artifact

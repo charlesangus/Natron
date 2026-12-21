@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 
 #include <QWaitCondition>
 #include <QReadWriteLock>
@@ -468,7 +469,7 @@ public:
     U64 hashFlushDeferredVisit = 0; //< the flush pass whose leaf mark of the node left a walk from it owed to a later reach; same locking
     QMutex hashRecomputeMutex; //< serializes recomputes of this node; no other node's is taken under it
 
-    mutable std::mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
+    mutable std::shared_mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;
 

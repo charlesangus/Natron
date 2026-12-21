@@ -391,6 +391,11 @@ GeoForEachPieces::extract(const GeoDetail& detail,
 
     if (partition.elementClass() == eGeoPieceElementsPrimitives) {
         primitives.assign(members.begin(), members.end());
+        std::size_t numCorners = 0;
+        for (std::size_t prim : primitives) {
+            numCorners += std::size_t(detail.primitiveVertices(GeoOffset(prim)).count);
+        }
+        points.reserve(numCorners);
         for (std::size_t prim : primitives) {
             const GeoVertexRange range = detail.primitiveVertices(GeoOffset(prim));
             for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
@@ -449,6 +454,13 @@ GeoForEachPieces::extract(const GeoDetail& detail,
     std::vector<std::size_t> vertices;
     std::vector<std::int32_t> counts;
     std::vector<GeoOffset> corners;
+    std::size_t numVertices = 0;
+    for (std::size_t prim : primitives) {
+        numVertices += std::size_t(detail.primitiveVertices(GeoOffset(prim)).count);
+    }
+    vertices.reserve(numVertices);
+    corners.reserve(numVertices);
+    counts.reserve(primitives.size());
     std::size_t i = 0;
     while (i < primitives.size()) {
         const GeoPrimitiveTypeEnum type = detail.primitiveType(GeoOffset(primitives[i]));
@@ -470,11 +482,13 @@ GeoForEachPieces::extract(const GeoDetail& detail,
         { eGeoAttribClassVertex, &vertices },
         { eGeoAttribClassPrimitive, &primitives },
     };
+    const std::vector<std::size_t> ascending = sequence(std::max({ points.size(), vertices.size(), primitives.size() }));
+    std::vector<GeoOffset> inPiece;
     for (const auto& [cls, sources] : kept) {
         if (sources->empty()) {
             continue;
         }
-        const std::vector<std::size_t> targets = sequence(sources->size());
+        const std::span<const std::size_t> targets(ascending.data(), sources->size());
         for (std::size_t a = 0; a < detail.attributeCount(cls); ++a) {
             const GeoAttribute& source = detail.attribute(cls, a);
             GeoAttribute* target = builder.attributeForWriting(cls, source.name());
@@ -487,7 +501,7 @@ GeoForEachPieces::extract(const GeoDetail& detail,
             if (!group) {
                 continue;
             }
-            std::vector<GeoOffset> inPiece;
+            inPiece.clear();
             for (std::size_t k = 0; k < sources->size(); ++k) {
                 if (group->contains(GeoOffset((*sources)[k]))) {
                     inPiece.push_back(GeoOffset(k));

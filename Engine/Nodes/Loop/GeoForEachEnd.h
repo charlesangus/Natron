@@ -33,6 +33,7 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <QtCore/QMutex>
@@ -44,6 +45,7 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/RenderContext.h"
+#include "Engine/ViewIdx.h"
 
 #define PLUGINID_NATRON_GEOFOREACHEND "GeoForEachEnd"
 
@@ -70,6 +72,8 @@
 #define kGeoForEachEndDefaultMaxIterations 100000
 
 NATRON_NAMESPACE_ENTER
+
+class GeoForEachBegin;
 
 enum GeoForEachIterationEnum {
     eGeoForEachIteratePieces = 0,
@@ -159,6 +163,9 @@ public:
     };
 
     Settings readSettings() const WARN_UNUSED_RETURN;
+
+    /** @brief readSettings().iteration, reading only its knob. */
+    GeoForEachIterationEnum getIterationMethod() const WARN_UNUSED_RETURN;
 
     /** @brief What a GeoForEachBegin's output reads of this node's settings. */
     void appendBeginKnobsHash(ContentHasher& h) const;
@@ -283,6 +290,120 @@ private:
     std::string _posted;
 
     LoopEndCooks _cooks { this };
+};
+
+/**
+ * @brief What the iterations of one merge cook of a GeoForEachEnd share: its settings, and the
+ * geometry the body reads that no iteration changes. It lives on the stack of that cook's
+ * renderGeometry() and is current, through a Scope, on each thread while it cooks one of the
+ * iterations, so cooks of other frames, or of the same loop for another iteration of an enclosing
+ * one, each have their own.
+ *
+ * The first iteration cooks alone and fills it. After seal() it never changes, so the threads
+ * cooking the others read it without a lock.
+ **/
+class GeoForEachCook {
+public:
+    GeoForEachCook(const GeoForEachEnd* end,
+                   const GeoForEachEnd::Settings& settings,
+                   const std::string& loopName,
+                   const RenderContextPtr& base);
+
+    GeoForEachCook(const GeoForEachCook&) = delete;
+    GeoForEachCook& operator=(const GeoForEachCook&) = delete;
+
+    class Scope {
+    public:
+        explicit Scope(GeoForEachCook* cook);
+        ~Scope();
+
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        GeoForEachCook* _previous;
+    };
+
+    /** @brief The innermost loop cooking an iteration on this thread, or null. */
+    static GeoForEachCook* current() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The innermost cook on this thread of the loop begin opens. Null outside one, and once
+     * the graph changed since it started, when begin may open another loop.
+     **/
+    static GeoForEachCook* of(const GeoForEachBegin* begin) WARN_UNUSED_RETURN;
+
+    const GeoForEachEnd::Settings& settings() const
+    {
+        return _settings;
+    }
+
+    const std::string& loopName() const
+    {
+        return _loopName;
+    }
+
+    const RenderContextName& pieceVariable() const
+    {
+        return _pieceVariable;
+    }
+
+    /** @brief Whether context holds anything the context of the loop itself does not. */
+    bool variesPerIteration(const RenderContextPtr& context) const WARN_UNUSED_RETURN;
+
+    /** @brief What keepInput() kept for the same arguments, or null. */
+    GeoDetailConstPtr findInput(const EffectInstancePtr& input,
+                                const RenderContextPtr& context,
+                                double time,
+                                ViewIdx view,
+                                bool byPassCache) const WARN_UNUSED_RETURN;
+
+    /** @brief Keeps detail for the other iterations; ignored if context varies per iteration, or once sealed. */
+    void keepInput(const EffectInstancePtr& input,
+                   const RenderContextPtr& context,
+                   double time,
+                   ViewIdx view,
+                   bool byPassCache,
+                   const GeoDetailConstPtr& detail);
+
+    /** @brief As findInput(), for the partition of detail by the loop's settings. */
+    const GeoPiecePartition* findPartition(const GeoDetailConstPtr& detail) const WARN_UNUSED_RETURN;
+
+    /** @brief As keepInput(); also ignored on a thread cooking a loop nested in this one. */
+    void keepPartition(const GeoDetailConstPtr& detail,
+                       const GeoPiecePartitionConstPtr& partition);
+
+    void seal()
+    {
+        _sealed = true;
+    }
+
+private:
+    struct KeptInput {
+        EffectInstancePtr input;
+        U64 contextKey;
+        double time;
+        ViewIdx view;
+        bool byPassCache;
+        GeoDetailConstPtr detail;
+    };
+
+    struct KeptPartition {
+        GeoDetailConstPtr detail;
+        GeoPiecePartitionConstPtr partition;
+    };
+
+    GeoForEachEnd::Settings _settings;
+    std::string _loopName;
+    RenderContextName _pieceVariable;
+    RenderContextPtr _base;
+    U64 _graphGeneration;
+    // The loops this one is nested in on the thread that made it, which outlive it.
+    GeoForEachCook* _enclosing;
+    std::vector<EffectInstancePtr> _begins;
+    bool _sealed = false;
+    std::unordered_multimap<const EffectInstance*, KeptInput> _inputs;
+    std::vector<KeptPartition> _partitions;
 };
 
 NATRON_NAMESPACE_EXIT

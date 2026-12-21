@@ -2790,7 +2790,8 @@ public:
                                      double par = 1.,
                                      std::map<int, EffectInstancePtr>* reroutesMap = nullptr);
 
-    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel) WARN_UNUSED_RETURN;
+    // bypassCache neither reads nor fills the actions cache, for a hash that is never asked for again.
+    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel, bool bypassCache = false) WARN_UNUSED_RETURN;
 
     void getFrameRange_public(U64 hash, double *first, double *last, bool bypasscache = false);
 

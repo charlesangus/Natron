@@ -1042,6 +1042,131 @@ TEST_F(GeoForEachTest, NestedLoopsReadBothIterations)
     }
 }
 
+// An outer loop over three named cubes around an inner one over the faces of each. The body moves
+// a face by 1000 along x per cube and by 100 along y per face, so a face taken from the wrong
+// iteration of either loop lands outside the box it is checked against.
+TEST_F(GeoForEachTest, NestedPiecesAreTheSameOnOneAndManyThreads)
+{
+    NodePtr boxes = threeBoxes();
+    NodePtr outerBegin = begin(boxes, eGeoForEachBeginExtractPiece);
+    NodePtr innerBegin = begin(outerBegin, eGeoForEachBeginExtractPiece);
+    NodePtr move = transform(innerBegin);
+    drive(move, kGeoTransformParamTranslate, 0, "loops.outer.iteration", 0., 1000.);
+    drive(move, kGeoTransformParamTranslate, 1, "loop.iteration", 0., 100.);
+    NodePtr inner = end(move, eGeoForEachIteratePieces, eGeoForEachGatherMerge);
+    setString(inner, kGeoForEachEndParamLoopName, "inner");
+    setChoice(inner, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodEachElement);
+    NodePtr outer = end(inner, eGeoForEachIteratePieces, eGeoForEachGatherMerge);
+    setString(outer, kGeoForEachEndParamLoopName, "outer");
+    setChoice(outer, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodAttribute);
+    setString(outer, kGeoForEachEndParamPieceAttribute, "name");
+
+    GeoDetailConstPtr one;
+    GeoDetailConstPtr eight;
+    std::string error;
+    {
+        AppTLS::ThreadBudgetScope budget(1);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(outer, &one, &error, true)) << error;
+    }
+    {
+        AppTLS::ThreadBudgetScope budget(8);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(outer, &eight, &error, true)) << error;
+    }
+    ASSERT_TRUE(one != NULL);
+    ASSERT_TRUE(eight != NULL);
+    GeoDetailSame::expectSame(*one, *eight);
+
+    const std::vector<float> cube = cubePositions();
+    ASSERT_FALSE(cube.empty());
+    double low[2] = { cube[0], cube[1] };
+    double high[2] = { cube[0], cube[1] };
+    for (std::size_t i = 0; i < cube.size(); i += 3) {
+        for (int d = 0; d < 2; ++d) {
+            low[d] = std::min(low[d], (double)cube[i + d]);
+            high[d] = std::max(high[d], (double)cube[i + d]);
+        }
+    }
+    const std::vector<float> after = positions(*eight);
+    ASSERT_EQ((std::size_t)3 * 6 * 4 * 3, after.size());
+    for (std::size_t p = 0; p < after.size() / 3; ++p) {
+        const double x = after[3 * p] - 1010. * (double)(p / 24);
+        const double y = after[3 * p + 1] - 100. * (double)((p % 24) / 4);
+        EXPECT_GE(x, low[0] - 1e-3) << "point " << p;
+        EXPECT_LE(x, high[0] + 1e-3) << "point " << p;
+        EXPECT_GE(y, low[1] - 1e-3) << "point " << p;
+        EXPECT_LE(y, high[1] + 1e-3) << "point " << p;
+    }
+}
+
+TEST_F(GeoForEachTest, EditsBetweenCooksAreSeen)
+{
+    NodePtr boxes = threeBoxes();
+    NodePtr piece = begin(boxes, eGeoForEachBeginExtractPiece);
+    NodePtr move = transform(piece);
+    drive(move, kGeoTransformParamTranslate, 1, "loop.iteration", 0., 3.);
+    NodePtr loop = end(move, eGeoForEachIteratePieces, eGeoForEachGatherMerge);
+    setChoice(loop, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodConnectivity);
+
+    // The loop cooked by several threads through the caches, checked against one that uses neither.
+    const auto cook = [&](const char* edit) -> GeoDetailConstPtr {
+        SCOPED_TRACE(edit);
+        GeoDetailConstPtr many;
+        GeoDetailConstPtr one;
+        std::string error;
+        {
+            AppTLS::ThreadBudgetScope budget(4);
+            EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(loop, &many, &error)) << error;
+        }
+        {
+            AppTLS::ThreadBudgetScope budget(1);
+            EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(loop, &one, &error, true)) << error;
+        }
+        if (!many || !one) {
+            ADD_FAILURE() << "no geometry";
+
+            return std::make_shared<const GeoDetail>();
+        }
+        GeoDetailSame::expectSame(*one, *many);
+
+        return many;
+    };
+
+    const GeoDetailConstPtr first = cook("none");
+    ASSERT_EQ(18, first->primitiveCount());
+
+    setDouble(move, kGeoTransformParamTranslate, 5., 2);
+    const GeoDetailConstPtr moved = cook("body");
+    const std::vector<float> before = positions(*first);
+    const std::vector<float> after = positions(*moved);
+    ASSERT_EQ(before.size(), after.size());
+    for (std::size_t i = 0; i < before.size(); i += 3) {
+        EXPECT_NEAR(before[i + 2] + 5., after[i + 2], 1e-4) << "point " << i / 3;
+    }
+
+    setChoice(loop, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodEachElement);
+    const GeoDetailConstPtr faces = cook("end piece method");
+    EXPECT_EQ(18, faces->primitiveCount());
+    EXPECT_EQ(18 * 4, faces->pointCount());
+
+    setChoice(piece, kGeoForEachBeginParamMethod, (int)eGeoForEachBeginFetchInput);
+    EXPECT_EQ(18 * 18, cook("begin method")->primitiveCount());
+    setChoice(piece, kGeoForEachBeginParamMethod, (int)eGeoForEachBeginExtractPiece);
+    EXPECT_EQ(18, cook("begin method back")->primitiveCount());
+
+    setInt(_cube, kGeoPrimitiveParamCubeSubdivisions, 2, 0);
+    const GeoDetailConstPtr divided = cook("source");
+    EXPECT_GT(divided->primitiveCount(), 18);
+    GeoDetailConstPtr source;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(boxes, &source, &error)) << error;
+    ASSERT_TRUE(source != NULL);
+    EXPECT_EQ(source->primitiveCount(), divided->primitiveCount());
+
+    setInt(loop, kGeoForEachEndParamIterations, 2);
+    setChoice(loop, kGeoForEachEndParamIterationMethod, (int)eGeoForEachIterateCount);
+    EXPECT_EQ(2 * source->primitiveCount(), cook("end iteration method")->primitiveCount());
+}
+
 TEST_F(GeoForEachTest, PiecesBench)
 {
     // A cube copied onto every point of a grid: one connectivity piece per point.

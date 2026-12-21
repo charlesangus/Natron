@@ -44,6 +44,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/FrameArgsOverlay.h"
 #include "Engine/IsolatedJob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -85,10 +86,11 @@ feedbackRegistry()
     return registry;
 }
 
-// A helper of the merge's parallel cooks sets up its own frame instead of inheriting the calling
-// thread's TLS: the calling thread cooks iterations too, pushing and popping each body effect's
-// frame args while a helper's inherited copy would be reading them. It borrows the render's abort
-// state, so a body node polling aborted() stops mid-iteration on the helper as on the caller.
+// A helper of the merge's parallel cooks reads the frame args the calling thread had when it handed
+// the iterations out: the links of that chain never change, whatever the calling thread pushes for
+// the iterations it cooks itself. It does not inherit the calling thread's TLS, which those
+// iterations do write. It borrows the render's abort state, so a body node polling aborted() stops
+// mid-iteration on the helper as on the caller.
 struct LoopAbortState {
     bool isRenderResponseToUserInteraction = false;
     AbortableRenderInfoPtr abortInfo;
@@ -101,11 +103,14 @@ public:
                          const IsolatedJob* job,
                          int runnablePriority,
                          bool scheduledTask,
+                         const FrameArgsOverlayPtr& frameArgsHead,
                          const LoopAbortState& abort)
         : _frame(frameContext, 1, runnablePriority, scheduledTask)
         , _previousJob(IsolatedJob::exchangeCurrent(job))
         , _abort(abort.isRenderResponseToUserInteraction, abort.abortInfo, abort.treeRoot)
     {
+        // _frame puts the head it found back when it ends.
+        FrameArgsOverlay::exchangeHead(frameArgsHead);
     }
 
     ~HelperIterationScope()
@@ -122,7 +127,132 @@ private:
     EffectInstance::InheritedAbortScope _abort;
 };
 
+thread_local GeoForEachCook* tCurrentCook = NULL;
+
 } // anonymous namespace
+
+GeoForEachCook::GeoForEachCook(const GeoForEachEnd* end,
+                               const GeoForEachEnd::Settings& settings,
+                               const std::string& loopName,
+                               const RenderContextPtr& base)
+    : _settings(settings)
+    , _loopName(loopName)
+    , _pieceVariable(GeoForEachEnd::hiddenVariable(loopName, kGeoForEachHiddenPiece))
+    , _base(base)
+    , _graphGeneration(LoopEnd::getGraphGeneration())
+    , _enclosing(tCurrentCook)
+{
+    for (const NodePtr& node : end->getBegins()) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        const GeoForEachBegin* begin = dynamic_cast<const GeoForEachBegin*>(effect.get());
+        if (begin && (begin->pairedEnd().get() == end)) {
+            _begins.push_back(effect);
+        }
+    }
+}
+
+GeoForEachCook::Scope::Scope(GeoForEachCook* cook)
+    : _previous(tCurrentCook)
+{
+    tCurrentCook = cook;
+}
+
+GeoForEachCook::Scope::~Scope()
+{
+    tCurrentCook = _previous;
+}
+
+GeoForEachCook*
+GeoForEachCook::current()
+{
+    return tCurrentCook;
+}
+
+GeoForEachCook*
+GeoForEachCook::of(const GeoForEachBegin* begin)
+{
+    for (GeoForEachCook* cook = tCurrentCook; cook; cook = cook->_enclosing) {
+        for (const EffectInstancePtr& opens : cook->_begins) {
+            if (opens.get() == begin) {
+                return (cook->_graphGeneration == LoopEnd::getGraphGeneration()) ? cook : NULL;
+            }
+        }
+    }
+
+    return NULL;
+}
+
+bool
+GeoForEachCook::variesPerIteration(const RenderContextPtr& context) const
+{
+    if (!context || (context == _base)) {
+        return false;
+    }
+    for (const RenderContext::Entry& entry : context->entries()) {
+        const RenderContextValue* shared = _base ? _base->find(entry.first) : NULL;
+        if (!shared || !renderContextValuesEqual(entry.second, *shared)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+GeoDetailConstPtr
+GeoForEachCook::findInput(const EffectInstancePtr& input,
+                          const RenderContextPtr& context,
+                          double time,
+                          ViewIdx view,
+                          bool byPassCache) const
+{
+    const U64 contextKey = context ? context->hash() : 0;
+    const auto range = _inputs.equal_range(input.get());
+    for (auto it = range.first; it != range.second; ++it) {
+        const KeptInput& kept = it->second;
+        if ((kept.contextKey == contextKey) && (kept.time == time) && (kept.view == view) && (kept.byPassCache == byPassCache)) {
+            return kept.detail;
+        }
+    }
+
+    return GeoDetailConstPtr();
+}
+
+void
+GeoForEachCook::keepInput(const EffectInstancePtr& input,
+                          const RenderContextPtr& context,
+                          double time,
+                          ViewIdx view,
+                          bool byPassCache,
+                          const GeoDetailConstPtr& detail)
+{
+    if (_sealed || !detail || variesPerIteration(context)) {
+        return;
+    }
+    _inputs.emplace(input.get(), KeptInput { input, context ? context->hash() : 0, time, view, byPassCache, detail });
+}
+
+const GeoPiecePartition*
+GeoForEachCook::findPartition(const GeoDetailConstPtr& detail) const
+{
+    for (const KeptPartition& kept : _partitions) {
+        if (kept.detail == detail) {
+            return kept.partition.get();
+        }
+    }
+
+    return NULL;
+}
+
+void
+GeoForEachCook::keepPartition(const GeoDetailConstPtr& detail,
+                              const GeoPiecePartitionConstPtr& partition)
+{
+    // A loop nested in this one's first iteration may ask from several threads, on all of which that
+    // loop is the current one.
+    if (!_sealed && (tCurrentCook == this)) {
+        _partitions.push_back(KeptPartition { detail, partition });
+    }
+}
 
 GeoForEachEnd::GeoForEachEnd(NodePtr node)
     : NativeEffectBase(node)
@@ -307,6 +437,14 @@ GeoForEachEnd::readSettings() const
     }
 
     return s;
+}
+
+GeoForEachIterationEnum
+GeoForEachEnd::getIterationMethod() const
+{
+    KnobChoicePtr iterationMethod = _iterationMethod.lock();
+
+    return iterationMethod ? (GeoForEachIterationEnum)iterationMethod->getValue() : Settings().iteration;
 }
 
 void
@@ -1079,12 +1217,14 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     std::vector<GeoDetailConstPtr> results(run.size());
     std::vector<std::string> errors(run.size());
     std::vector<RenderRoIRetCode> codes(run.size(), eRenderRoIRetCodeOk);
+    GeoForEachCook shared(this, s, loopName, base);
     // Each iteration builds its own context as it starts, so an abort is not held up behind a
     // context for every iteration: at the largest counts that alone takes seconds.
     const auto cook = [&](std::size_t j) {
         GeoForEachBench::ScopedTimer contextTimer(GeoForEachBench::eCounterContext);
         const RenderContextPtr context = iterationContext(base, names, iterations[run[j]], numIterations, args.time, pieces, GeoDetailConstPtr());
         contextTimer.stop();
+        const GeoForEachCook::Scope cooking(&shared);
         const GeoForEachBench::ScopedTimer evaluateTimer(GeoForEachBench::eCounterEvaluate);
         codes[j] = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &results[j], &errors[j]);
     };
@@ -1092,6 +1232,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     // The first iteration cooks alone, so what every iteration shares upstream of the
     // GeoForEachBegins is cooked once before the others start.
     cook(0);
+    shared.seal();
     if (benchThreads > 0) {
         GeoForEachBench::print("first", benchThreads, benchStage.lap());
     }
@@ -1101,6 +1242,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
         const IsolatedJob* const job = IsolatedJob::current();
         const int runnablePriority = AppTLS::currentRunnablePriority();
         const bool scheduledTask = AppTLS::isRunningScheduledTask();
+        const FrameArgsOverlayPtr frameArgsHead = FrameArgsOverlay::currentHead();
         LoopAbortState abort;
         if (!getAbortState(&abort.isRenderResponseToUserInteraction, &abort.abortInfo, &abort.treeRoot)) {
             abort = LoopAbortState();
@@ -1110,7 +1252,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
             std::optional<HelperIterationScope> helperScope;
             if (QThread::currentThread() != callingThread) {
                 const GeoForEachBench::ScopedTimer helperTimer(GeoForEachBench::eCounterHelperScope);
-                helperScope.emplace(frameContext, job, runnablePriority, scheduledTask, abort);
+                helperScope.emplace(frameContext, job, runnablePriority, scheduledTask, frameArgsHead, abort);
             }
             const std::size_t j = (std::size_t)i + 1;
             // On a helper, cancel.check() only sees the abort once the calling thread has polled

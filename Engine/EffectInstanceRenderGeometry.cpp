@@ -31,6 +31,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -41,6 +42,7 @@
 #include "Engine/GeoDetailKey.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Loop/GeoForEachBench.h"
+#include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -135,6 +137,16 @@ installGeometryInputContext(InputContextArgs* inputContext,
         return;
     }
     inputContext->install();
+}
+
+// Whether acting is the very context args carry, already restricted to what their effect reads.
+// Only for a loop's piece or a solver's step, whose restriction is moments old: other args may date
+// from the frame's setup, since when a file the context names can have changed.
+bool
+actingUnderOneUseContextOf(const ParallelRenderArgsPtr& args,
+                           const RenderContextPtr& acting)
+{
+    return acting && (acting == args->context) && (acting->hash() == args->contextKey) && renderContextHasOneUseVariables(acting);
 }
 
 bool
@@ -350,7 +362,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     // Knobs read the context getCurrentRenderContext() gives, which an open actions scope decides
     // over the frame args: the detail is rendered and keyed under that one.
     ContextFrameArgsScope actingContextArgs;
-    if (renderContextsInUse()) {
+    if (renderContextsInUse() && !actingUnderOneUseContextOf(frameArgs, getCurrentRenderContext())) {
         const RenderContextPtr restricted = getCurrentRestrictedRenderContext();
         const U64 contextKey = restricted ? restricted->hash() : 0;
         if (contextKey != frameArgs->contextKey) {
@@ -371,7 +383,14 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     }
 
     const U64 nodeHash = frameArgs->nodeHash;
-    const CleanHashSnapshot clean(getNode(), frameArgs->context);
+    // No one asks again for what a one-use context gives, so looking it up or keeping it only has
+    // the threads of a loop wait on the caches' locks.
+    const bool oneUse = renderContextHasOneUseVariables(frameArgs->context);
+    const bool useCache = !args.byPassCache && !oneUse && (!isWriter() || !isRenderingOwnSequence());
+    std::optional<CleanHashSnapshot> clean;
+    if (useCache) {
+        clean.emplace(getNode(), frameArgs->context);
+    }
 
     ////////////////////////////////////////////////////////////////////////////////////////////
     ////////////////////////////// Check if effect is identity /////////////////////////////////
@@ -383,7 +402,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         bool identity;
 
         try {
-            identity = isIdentity_public(true, nodeHash, args.time, RenderScale(), RectI(), args.view, &identityTime, &identityView, &identityInputNb);
+            identity = isIdentity_public(!oneUse, nodeHash, args.time, RenderScale(), RectI(), args.view, &identityTime, &identityView, &identityInputNb);
         } catch (const std::exception& e) {
             setGeometryError(errorMessage, getScriptName_mt_safe() + ": " + e.what());
 
@@ -434,7 +453,8 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
 
     // Args the setter installed without walking upstream carry no answer. Render threads share
     // them and the flags are bits of one word, so the answer is kept local, as renderRoI() does.
-    const bool timeVaries = frameArgs->frameVaryingComputed ? bool(frameArgs->isFrameVaryingOrAnimated) : isFrameVaryingOrAnimated_Recursive();
+    const bool timeVaries = !useCache ? true : frameArgs->frameVaryingComputed ? bool(frameArgs->isFrameVaryingOrAnimated)
+                                                                               : isFrameVaryingOrAnimated_Recursive();
 
     GeometryCacheRequest cacheRequest;
     cacheRequest.holder = getNode().get();
@@ -442,11 +462,18 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     cacheRequest.time = args.time;
     cacheRequest.view = args.view;
     cacheRequest.timeVaries = timeVaries;
-    cacheRequest.useCache = !args.byPassCache && (!isWriter() || !isRenderingOwnSequence()) && !renderContextHasOneUseVariables(frameArgs->context);
-    cacheRequest.clean = &clean;
+    cacheRequest.useCache = useCache;
+    cacheRequest.clean = clean ? &*clean : NULL;
+
+    // Null unless this output changes from one piece to the next of the loop cooking on this
+    // thread: its inputs that do not are then taken from the loop.
+    GeoForEachCook* cook = GeoForEachCook::current();
+    if (cook && !cook->variesPerIteration(frameArgs->context)) {
+        cook = NULL;
+    }
 
     const GeometryRenderFunc render = [&](GeoDetailConstPtr* renderedDetail) -> RenderRoIRetCode {
-        const FramesNeededMap framesNeeded = getFramesNeeded_public(nodeHash, args.time, args.view, 0);
+        const FramesNeededMap framesNeeded = getFramesNeeded_public(nodeHash, args.time, args.view, 0, oneUse);
 
         GeoRenderActionArgs actionArgs;
         actionArgs.time = args.time;
@@ -471,11 +498,20 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
             collectGeometryFramesForInput(framesNeeded, i, args.view, args.time, &inputTimes);
 
             for (std::set<double>::const_iterator it = inputTimes.begin(); it != inputTimes.end(); ++it) {
+                if (cook) {
+                    if (GeoDetailConstPtr kept = cook->findInput(input, inputContext.context(), *it, args.view, args.byPassCache)) {
+                        actionArgs.inputDetails[i][*it] = std::move(kept);
+                        continue;
+                    }
+                }
                 GeoDetailConstPtr inputDetail;
                 RenderRoIRetCode inputCode = input->evaluateGeometry(EvaluateGeometryArgs(*it, args.view, args.byPassCache), &inputDetail, errorMessage);
 
                 if (inputCode != eRenderRoIRetCodeOk) {
                     return inputCode;
+                }
+                if (cook) {
+                    cook->keepInput(input, inputContext.context(), *it, args.view, args.byPassCache, inputDetail);
                 }
                 actionArgs.inputDetails[i][*it] = inputDetail;
             }

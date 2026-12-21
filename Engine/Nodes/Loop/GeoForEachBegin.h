@@ -37,15 +37,15 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/RenderContext.h"
 
 #define PLUGINID_NATRON_GEOFOREACHBEGIN "GeoForEachBegin"
 
 #define kGeoForEachBeginParamMethod "method"
 
 NATRON_NAMESPACE_ENTER
-
-class GeoForEachEnd;
 
 enum GeoForEachBeginMethodEnum {
     eGeoForEachBeginExtractPiece = 0,
@@ -98,6 +98,9 @@ public:
 
     GeoForEachBeginMethodEnum getMethod() const WARN_UNUSED_RETURN;
 
+    /** @brief The GeoForEachEnd this node opens a loop of, or null for none or several. */
+    std::shared_ptr<GeoForEachEnd> pairedEnd() const WARN_UNUSED_RETURN;
+
     /** @brief The detail-only geometry Fetch Metadata outputs. */
     static GeoDetail metadataDetail(std::int64_t iteration,
                                     std::int64_t numIterations,
@@ -125,10 +128,16 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    std::shared_ptr<GeoForEachEnd> pairedEnd() const WARN_UNUSED_RETURN;
     // Whether this node outputs something other than its input under context.
-    bool computes(const std::shared_ptr<GeoForEachEnd>& end,
-                  const RenderContextPtr& context) const WARN_UNUSED_RETURN;
+    bool computes(const RenderContextPtr& context) const WARN_UNUSED_RETURN;
+    // The piece of input context names in pieceVariable; cook is the loop's when it is cooking.
+    StatusEnum extractPiece(const GeoDetailConstPtr& input,
+                            const GeoForEachEnd::Settings& s,
+                            const RenderContextName& pieceVariable,
+                            GeoForEachCook* cook,
+                            const RenderContextPtr& context,
+                            GeoDetailConstPtr* outputDetail,
+                            std::string* errorMessage) WARN_UNUSED_RETURN;
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
     // Warns when end is null (no GeoForEachEnd closes this loop, or several do), else clears.
@@ -136,7 +145,7 @@ private:
 
     KnobChoiceWPtr _method;
 
-    // Every piece of a cook asks for the pairing; only a graph change rewrites it.
+    // Many threads may ask for the pairing at once; only a graph change rewrites it.
     mutable std::shared_mutex _pairingMutex;
     mutable U64 _pairingGeneration = 0;
     mutable bool _pairingValid = false;

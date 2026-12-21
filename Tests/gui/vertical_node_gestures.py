@@ -18,7 +18,7 @@ Constant, top-aligned. The preferences it changes are restored at the end.
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     NATRON_GUI_TEST_OUT=build/vertical-gestures/out Tests/gui/run-gui-test.sh \\
         Tests/gui/vertical_node_gestures.py build/fast/App/Natron
-Output: gestures-*.png (the node graph viewport).
+Output: gestures-*.png (the nodes each gesture involves).
 
 Drags are synthetic QMouseEvents sent to the NodeGraph's viewport and keys are QKeyEvents sent to
 the NodeGraph. The main window must be active before any drag: QGraphicsItem::isActive() is false
@@ -53,6 +53,8 @@ BESIDE_PORT = 14.0
 PLACE_TOLERANCE = 1.5
 CLASSIC_GAP = 30.0
 STYLE_PORTS = 1
+# Clear of every node the script places, below the copied graph.
+PASTED_SHOT_DROP = 1500.0
 
 try:
     import NatronEngine
@@ -61,6 +63,7 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMainWindow
 
+    import graph_frame_util as gf
     import guitest as gt
     from guitest import check, report, require
 
@@ -254,10 +257,10 @@ try:
         QApplication.processEvents()
         return (x + SWING if swings % 2 == 1 else x, y)
 
-    def shot(graph, label):
-        pix = graph.viewport().grab()
-        path = os.path.join(gt.OUT, "gestures-%s.png" % label)
-        report(("SHOT " if pix.save(path) else "NOTE could not save ") + path)
+    def shot(graph, label, nodes):
+        """Saves nodes, reframed for the shot only: the gestures keep their own view."""
+        with gf.framed(graph, nodes, ZOOM):
+            gf.save_nodes(graph, nodes, "gestures-%s.png" % label)
 
     def cubic_at(points, t):
         (p0, p1, p2, p3) = points
@@ -373,7 +376,7 @@ try:
         move(graph, start, end)
         kiss_at(graph, end)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "01-output-kiss-geometry")
+        shot(graph, "01-output-kiss-geometry", [displace, prim])
         release(graph, end)
         yield ("sleep", SETTLE_MS)
         check(same(displace.getInput(0), prim), "output-kiss: GeoPrimitive feeds the Source connector it was kissed onto "
@@ -386,10 +389,15 @@ try:
         yield ("sleep", SETTLE_MS)
         release(graph, end)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "02-output-kiss-image")
         check(same(displace.getInput(1), image), "output-kiss: the Constant feeds the Image connector it was kissed onto "
               "(input 1 %s)" % name(displace.getInput(1)))
         check(same(displace.getInput(0), prim), "output-kiss: the Source connector keeps GeoPrimitive")
+        # Both were kissed onto neighbouring connectors, so they cover each other.
+        prim.setPosition(-120, 150)
+        image.setPosition(110, 150)
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
+        shot(graph, "02-output-kiss-image", [displace, prim, image])
 
         # ---- an input kiss: a vertical node's free input port dropped on a vertical body.
         gt.section("input-kiss")
@@ -407,7 +415,7 @@ try:
         yield ("sleep", SETTLE_MS)
         release(graph, end)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "03-input-kiss")
+        shot(graph, "03-input-kiss", [upstream, mover])
         check(same(mover.getInput(0), upstream), "input-kiss: GeoTransform's input takes the GeoPrimitive it was kissed onto "
               "(got %s)" % name(mover.getInput(0)))
 
@@ -426,7 +434,7 @@ try:
         yield ("sleep", SETTLE_MS)
         release(graph, pos)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "04-shake")
+        shot(graph, "04-shake", [top, middle, bottom])
         check(middle.getInput(0) is None, "shake: the shaken vertical node's input is disconnected")
         check(bottom.getInput(0) is None, "shake: the vertical node it fed is disconnected")
 
@@ -452,10 +460,10 @@ try:
         press(graph, grip)
         move(graph, grip, end)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "05-drop-insert-hint")
+        shot(graph, "05-drop-insert-hint", [src, dst, mover])
         release(graph, end)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "06-drop-insert")
+        shot(graph, "06-drop-insert", [src, dst, mover])
         check(same(dst.getInput(0), mover) and same(mover.getInput(0), src),
               "drop-insert: the dropped node is spliced into the curved pipe (GeoTransform <- %s, GeoNormals <- %s)"
               % (name(dst.getInput(0)), name(mover.getInput(0))))
@@ -475,7 +483,7 @@ try:
         release_ctrl(graph)
         escape(graph)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "07-dot-insert")
+        shot(graph, "07-dot-insert", [src, dst])
         dot = dst.getInput(0)
         check(is_dot(dot) and same(dot.getInput(0), src),
               "dot-insert: GeoTransform is fed by a Dot the GeoPrimitive feeds (input %s)" % name(dot))
@@ -495,7 +503,7 @@ try:
         send_mouse(graph, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton, Qt.ControlModifier)
         release_ctrl(graph)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "08-bend-point")
+        shot(graph, "08-bend-point", [src, dst])
         dot = dst.getInput(0)
         if check(is_dot(dot) and same(dot.getInput(0), src), "bend-point: the pipe runs through a new Dot (input %s)" % name(dot)):
             dx, dy = dot.getPosition()
@@ -528,7 +536,7 @@ try:
             click(graph, at)
             cursor = hover(graph, at, (at[0] + 60.0, at[1] + side * 60.0))
             yield ("sleep", SETTLE_MS)
-            shot(graph, "09-carried-%s" % what)
+            shot(graph, "09-carried-%s" % what, [src, first])
             check_carried(node, input_nb, cursor, "connector-click: a click on a free %s port picks its pipe up" % what)
             x, y = node.getPosition()
             node.setPosition(x + 10.0, y)
@@ -582,14 +590,14 @@ try:
         check(not output_stub_shown(src), "connector-drag: the connected output hides its stub")
         drag(graph, anchor(src, -1), anchor(second, 0))
         yield ("sleep", SETTLE_MS)
-        shot(graph, "09-second-pipe")
+        shot(graph, "09-second-pipe", [src, first, second])
         check(same(second.getInput(0), src) and same(first.getInput(0), src),
               "connector-drag: a connected output connector pulls a second pipe (GeoNormals <- %s, GeoTransform <- %s)"
               % (name(second.getInput(0)), name(first.getInput(0))))
         check(not output_stub_shown(src), "connector-drag: the stub stays hidden after the second pipe")
         drag(graph, anchor(third, 0), anchor(src, -1))
         yield ("sleep", SETTLE_MS)
-        shot(graph, "10-input-connector-drag")
+        shot(graph, "10-input-connector-drag", [src, first, second, third])
         check(same(third.getInput(0), src), "connector-drag: an input connector dragged onto an output connector connects "
               "(got %s)" % name(third.getInput(0)))
         start = anchor(src, -1)
@@ -614,10 +622,14 @@ try:
         geo = create("GeoPrimitive", 9300, 0)
         displace = create("GeoDisplace", 9150, 300)
         check(displace.connectInput(0, geo) and displace.connectInput(1, constant), "copy-paste: connect the mixed graph")
-        copies = check_pasted("copy-paste mixed", [constant, geo, displace], [(2, 0, 1), (2, 1, 0)])
-        show(graph, copies)
+        originals = [constant, geo, displace]
+        copies = check_pasted("copy-paste mixed", originals, [(2, 0, 1), (2, 1, 0)])
+        # Pasted nodes land on the nodes pasted before them.
+        for original, copy in zip(originals, copies):
+            x, y = original.getPosition()
+            copy.setPosition(x, y + PASTED_SHOT_DROP)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "11-pasted-mixed")
+        shot(graph, "11-pasted-mixed", copies)
 
         # ---- a vertical node created from the Tab menu lands under its input; classic nodes as before.
         gt.section("placement")
@@ -632,7 +644,7 @@ try:
             chain.append(made)
         show(graph, chain)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "12-placement-vertical")
+        shot(graph, "12-placement-vertical", chain)
         for upper, lower in zip(chain, chain[1:]):
             ux, uy, uw, uh = box(upper)
             lx, ly, lw, lh = box(lower)
@@ -678,7 +690,7 @@ try:
               "(Grade <- %s)" % name(grade.getInput(0)))
         drag(graph, anchor(merge, -1), anchor(grade2, 0))
         yield ("sleep", SETTLE_MS)
-        shot(graph, "13-ports-output-drag")
+        shot(graph, "13-ports-output-drag", [source, merge, grade, grade2])
         check(same(grade2.getInput(0), merge) and same(grade.getInput(0), merge),
               "ports: a connected output port pulls a second pipe (second Grade <- %s, Grade <- %s)"
               % (name(grade2.getInput(0)), name(grade.getInput(0))))
@@ -701,7 +713,7 @@ try:
         yield ("sleep", SETTLE_MS)
         drag(graph, anchor(merge, 1), anchor(source, -1))
         yield ("sleep", SETTLE_MS)
-        shot(graph, "14-ports-input-drag")
+        shot(graph, "14-ports-input-drag", [source, merge, grade, grade2])
         check(same(merge.getInput(1), source), "ports: Merge's unconnected A port dragged onto the Constant's output connects "
               "(A <- %s)" % name(merge.getInput(1)))
         check(merge.getInput(0) is None, "ports: Merge's B input stays free")
@@ -719,7 +731,7 @@ try:
         move(graph, start, end)
         kiss_at(graph, end)
         yield ("sleep", SETTLE_MS)
-        shot(graph, "15-ports-kiss")
+        shot(graph, "15-ports-kiss", [feeder, target])
         release(graph, end)
         yield ("sleep", SETTLE_MS)
         check(same(target.getInput(1), feeder) and target.getInput(0) is None,
@@ -734,7 +746,7 @@ try:
         check(ok, "ports: the Blur made from the Tab menu is drawn with ports")
         show(graph, [anchor_node, blur])
         yield ("sleep", SETTLE_MS)
-        shot(graph, "16-ports-placement")
+        shot(graph, "16-ports-placement", [anchor_node, blur])
         ax, ay, aw, ah = box(anchor_node)
         bx, by, bw, bh = box(blur)
         report("NOTE ports placement: Constant at %r, Blur at %r" % (box(anchor_node), box(blur)))

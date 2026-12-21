@@ -19,7 +19,7 @@ STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 600
 SHOT_ZOOM = 2.0
-# Fits the three families side by side in the default layout's node graph.
+# The three families side by side just fit the width of the default layout's node graph.
 FAMILY_ZOOM = 1.5
 MERGE_INPUTS = 10
 DEFAULT_BODY_WIDTH = 80.0
@@ -35,12 +35,13 @@ LABEL = "first line\nsecond line"
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt
-    from PySide6.QtGui import QGuiApplication, QMouseEvent
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, QRectF, QSizeF, Qt
+    from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication
 
+    import graph_frame_util as gf
     import guitest as gt
-    from guitest import check, node_error, plugin_problem, report, require, run, section, viewer_up, widgets_of
+    from guitest import check, node_error, plugin_problem, require, run, section, viewer_up, widgets_of
 
     settings = NatronEngine.natron.getSettings()
     _held = []
@@ -191,7 +192,10 @@ try:
             if not check(len(colours) == 2, "%s: port %d has a colour" % (case, i)):
                 continue
             check(colours[0] == colours[1], "%s: port %d has its pipe's colour (port %s, pipe %s)" % (case, i, colours[0], colours[1]))
-            p = view.mapFromScene(anchor(node, i))
+            at = anchor(node, i)
+            if not check(gf.open_area_of(view, QRectF(at, QSizeF(1.0, 1.0))) is not None, "%s: port %d is in view" % (case, i)):
+                continue
+            p = view.mapFromScene(at)
             seen = image.pixelColor(int(p.x() * ratio), int(p.y() * ratio))
             off = max(abs(a - b) for a, b in zip(rgb(colours[0]), (seen.red(), seen.green(), seen.blue())))
             check(off <= COLOUR_TOLERANCE, "%s: port %d is drawn in %s (got %s)" % (case, i, colours[0], seen.name()))
@@ -220,13 +224,7 @@ try:
         return x, y, w, h
 
     def view_on(node, zoom):
-        view = graph_view()
-        view.resetTransform()
-        view.scale(zoom, zoom)
-        x, y, w, h = node_box(node)
-        view.centerOn(x + w / 2.0, y + h / 2.0)
-        view.viewport().update()
-        QApplication.processEvents()
+        gf.frame(graph_view(), [node], zoom)
 
     def hover(scene_pos):
         view = graph_view()
@@ -241,19 +239,7 @@ try:
         return ""
 
     def save_crop(node, name):
-        QApplication.processEvents()
-        view = graph_view()
-        vp = view.viewport()
-        origin = vp.mapToGlobal(vp.rect().topLeft())
-        pix = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), vp.width(), vp.height())
-        x, y, w, h = node_box(node)
-        tl = view.mapFromScene(QPointF(x - 0.5 * w, y - 1.5 * h))
-        br = view.mapFromScene(QPointF(x + 3.5 * w, y + 3.0 * h))
-        crop = pix.copy(min(tl.x(), br.x()), min(tl.y(), br.y()), abs(br.x() - tl.x()), abs(br.y() - tl.y()))
-        if crop.isNull():
-            crop = pix
-        path = os.path.join(gt.OUT, name)
-        report(("SHOT " if crop.save(path) else "NOTE could not save ") + path)
+        gf.save_nodes(graph_view(), [node], name)
 
     def show_on_viewer(viewer, node):
         if viewer.getInput(0) is not None:
@@ -410,9 +396,9 @@ try:
         require(ok, "image, USD and geometry nodes are all drawn in the vertical style")
         app.clearSelection()
         view = graph_view()
-        view.resetTransform()
-        view.scale(FAMILY_ZOOM, FAMILY_ZOOM)
-        view.centerOn(2735.0, -43.0)
+        gf.enlarge_graph_pane(view)
+        yield ("sleep", SETTLE_MS)
+        gf.frame(view, family, FAMILY_ZOOM)
         hover(QPointF(2600.0, -50.0))
         yield ("sleep", SETTLE_MS)
         for node in family:
@@ -422,8 +408,7 @@ try:
             check_decorations_clear(node, node.getScriptName())
         fills = [str(hook("connectorColors", n, -1)[0]) for n in (constant, camera, primitive)]
         check(len(set(fills)) == 3, "image, USD and geometry outputs have their own colours (got %r)" % fills)
-        path = os.path.join(gt.OUT, "vertical_ports_colours.png")
-        report(("SHOT " if view.viewport().grab().save(path) else "NOTE could not save ") + path)
+        gf.save_nodes(view, family, "vertical_ports_colours.png")
 
         mask = mask_input(image_merge)
         if check(mask is not None, "Merge's mask port is on the right side"):

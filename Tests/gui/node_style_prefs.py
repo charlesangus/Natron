@@ -32,13 +32,13 @@ INK_CONTRAST = 60
 try:
     import NatronEngine
     from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QPointF, Qt
-    from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication
 
+    import graph_frame_util as gf
     import guitest as gt
     import port_graph_util as pg
     import shader_graph_util as sg
-    from guitest import check, plugin_problem, report, require, run, section
+    from guitest import check, plugin_problem, require, run, section
 
     settings = NatronEngine.natron.getSettings()
     _held = []
@@ -130,22 +130,6 @@ try:
             levels = [image.pixelColor(px, py).lightness() for py in range(int(y0), int(y1)) for px in range(int(tl.x()), int(br.x()))]
             found.append(bool(levels) and max(levels) - min(levels) >= INK_CONTRAST)
         return found
-
-    def save_crop(node, name):
-        QApplication.processEvents()
-        view = root()
-        vp = view.viewport()
-        origin = vp.mapToGlobal(vp.rect().topLeft())
-        pix = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), vp.width(), vp.height())
-        x, y = node.getPosition()[0:2]
-        w, h = node.getSize()[0:2]
-        tl = view.mapFromScene(QPointF(x - 1.0 * w, y - 2.5 * h))
-        br = view.mapFromScene(QPointF(x + 2.0 * w, y + 2.0 * h))
-        crop = pix.copy(min(tl.x(), br.x()), min(tl.y(), br.y()), abs(br.x() - tl.x()), abs(br.y() - tl.y()))
-        if crop.isNull():
-            crop = pix
-        path = os.path.join(gt.OUT, name)
-        report(("SHOT " if crop.save(path) else "NOTE could not save ") + path)
 
     def steps():
         try:
@@ -269,15 +253,10 @@ try:
         ok = yield ("until", lambda: "input:A2" in port_rows(root(), merge), POLL_TIMEOUT_S)
         check(ok, "Merge offers A2 once A is connected (got %r)" % port_rows(root(), merge))
 
-        view = root()
-        view.resetTransform()
-        view.scale(SHOT_ZOOM, SHOT_ZOOM)
-        x, y = merge.getPosition()[0:2]
-        w, h = merge.getSize()[0:2]
-        view.centerOn(x + w / 2.0, y)
         app.clearSelection()
+        gf.frame(root(), [merge], SHOT_ZOOM)
         yield ("sleep", SETTLE_MS)
-        save_crop(merge, "node_style_ports_merge.png")
+        gf.save_nodes(root(), [merge], "node_style_ports_merge.png")
 
         rects = decoration_rects(root(), merge)
         decorations = [(n, r) for n, shown, r in rects
@@ -307,9 +286,7 @@ try:
         one_line = shown["label"]
         lone.getParam("label").setValue(LABEL)
         app.clearSelection()
-        x, y = lone.getPosition()[0:2]
-        w, h = lone.getSize()[0:2]
-        root().centerOn(x + w / 2.0, y + h / 2.0)
+        gf.frame(root(), [lone], SHOT_ZOOM)
         yield ("sleep", SETTLE_MS)
         shown = dict((n, r) for n, on, r in decoration_rects(root(), lone) if on)
         require("label" in shown, "a two-line label is shown on the Ports node", repr(shown))
@@ -323,7 +300,7 @@ try:
         check(not hits, "the label is clear of the title and the rows (got %r)" % hits)
         ink = bands_with_ink(text, 2)
         check(ink == [True, True], "both lines of the label are drawn (got %r)" % ink)
-        save_crop(lone, "node_style_ports_custom_label.png")
+        gf.save_nodes(root(), [lone], "node_style_ports_custom_label.png")
 
     run(steps())
 except Exception:

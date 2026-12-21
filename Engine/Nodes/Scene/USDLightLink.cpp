@@ -512,8 +512,8 @@ ruleRows()
     spec.countName = kUSDLightLinkParamRuleCount;
     spec.countLabel = EffectInstance::tr("Rule Count").toStdString();
     spec.countHint = EffectInstance::tr("How many light linking rules the node has. The rules are merged for each light in order: "
-                                        "Includes and Excludes of rules naming the same light add up, and a prim-centric rule "
-                                        "edits what the rules above it left.")
+                                        "Includes and Excludes of rules naming the same light add up. Light-centric rules replace "
+                                        "a light's link, and prim-centric rules then edit it in row order.")
                          .toStdString();
     spec.countDefault = 1;
     spec.countMinimum = 0;

@@ -21,7 +21,7 @@ Rule Count (default 1) is the number of rule rows. Each row has these knobs:
 - Enable (on): off, the row does nothing, as if it were not there.
 - Light: the lights the row works on. It is a prim pattern, as in USDPrune. A
   mesh with a light applied to it counts as a light. Blank, the row does
-  nothing and the node warns.
+  nothing; the node warns if Includes or Excludes are set.
 - Includes: the prims the lights light. Blank, the lights light everything
   except Excludes.
 - Excludes: the prims the lights do not light.
@@ -142,7 +142,7 @@ The node warns, and still writes the links, in these cases:
   the collection is empty. The message says what the rule does as a result.
 - Light matches prims that are not lights. The node skips them and names the
   first.
-- Light is blank.
+- Light is blank while Includes or Excludes are set.
 - A collection row has a blank name or prim.
 - A light is inside a native instance and cannot be linked. Link the prim the
   instance is made from.
@@ -198,7 +198,7 @@ Light only the hero. Add a second row for its shadows:
 
 The rim light lights the hero only, and only the hero casts shadows from it.
 
-Make a prim lit by one light only, using a collection:
+Make a prim lit by the fill lights only, using a collection:
 
 - Collection Count 1: Collection Name `fill`, Collection Includes
   `/lights/fillLeft /lights/fillRight`.
@@ -206,5 +206,3 @@ Make a prim lit by one light only, using a collection:
 
 The hero is lit by the two fill lights only. Every other light stops lighting
 the hero. Every other prim is lit as before.
-
-Tolerance: none recorded.

@@ -1037,6 +1037,7 @@ future core work has solid ground to build on.
 | M975 | Render Settings Camera Re-Render | todo |  |  |  |  |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
 | M976 | Keyer Infinite And NaN Pixels | todo |  |  |  |  |  | [M976-keyer-infinite-and-nan-pixels.md](PLAN/MILESTONES/M976-keyer-infinite-and-nan-pixels.md) |
 | M977 | Stage Variable Paths In USDReference | todo |  |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
+| M978 | Prim Patterns Drop Text After A Newline | todo |  |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |
 
 # Epics
 

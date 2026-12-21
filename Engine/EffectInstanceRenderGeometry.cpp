@@ -382,11 +382,46 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         return eRenderRoIRetCodeAborted;
     }
 
+    // The caches do not keep what a one-use context gives. A loop's iteration on this thread does,
+    // for the other nodes of its body this one feeds; every action is then asked once, and the
+    // threads of the loop need not wait on the locks of the actions cache either.
+    GeoForEachIteration* iteration = NULL;
+    if (renderContextHasOneUseVariables(frameArgs->context) && (!isWriter() || !isRenderingOwnSequence())) {
+        iteration = GeoForEachIteration::current();
+        if (iteration && !iteration->handles(frameArgs->context)) {
+            iteration = NULL;
+        }
+    }
+    if (!iteration) {
+        return evaluateGeometryUnderArgs(args, frameArgs, true, outputDetail, errorMessage);
+    }
+
+    const bool sameAtEveryTime = frameArgs->frameVaryingComputed && !frameArgs->isFrameVaryingOrAnimated;
+    const GeoForEachIteration::Output output {
+        shared_from_this(), frameArgs->nodeHash, frameArgs->context, GeoDetailKey::canonicalTime(args.time, !sameAtEveryTime), args.view, args.byPassCache
+    };
+    if (GeoDetailConstPtr kept = iteration->find(output)) {
+        *outputDetail = std::move(kept);
+
+        return eRenderRoIRetCodeOk;
+    }
+    const RenderRoIRetCode code = evaluateGeometryUnderArgs(args, frameArgs, false, outputDetail, errorMessage);
+    if ((code == eRenderRoIRetCodeOk) && *outputDetail) {
+        iteration->keep(output, *outputDetail);
+    }
+
+    return code;
+} // EffectInstance::evaluateGeometryUnrecorded
+
+EffectInstance::RenderRoIRetCode
+EffectInstance::evaluateGeometryUnderArgs(const EvaluateGeometryArgs& args,
+                                          const ParallelRenderArgsPtr& frameArgs,
+                                          bool actionCaches,
+                                          GeoDetailConstPtr* outputDetail,
+                                          std::string* errorMessage)
+{
     const U64 nodeHash = frameArgs->nodeHash;
-    // No one asks again for what a one-use context gives, so looking it up or keeping it only has
-    // the threads of a loop wait on the caches' locks.
-    const bool oneUse = renderContextHasOneUseVariables(frameArgs->context);
-    const bool useCache = !args.byPassCache && !oneUse && (!isWriter() || !isRenderingOwnSequence());
+    const bool useCache = !args.byPassCache && !renderContextHasOneUseVariables(frameArgs->context) && (!isWriter() || !isRenderingOwnSequence());
     std::optional<CleanHashSnapshot> clean;
     if (useCache) {
         clean.emplace(getNode(), frameArgs->context);
@@ -402,7 +437,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         bool identity;
 
         try {
-            identity = isIdentity_public(!oneUse, nodeHash, args.time, RenderScale(), RectI(), args.view, &identityTime, &identityView, &identityInputNb);
+            identity = isIdentity_public(actionCaches, nodeHash, args.time, RenderScale(), RectI(), args.view, &identityTime, &identityView, &identityInputNb);
         } catch (const std::exception& e) {
             setGeometryError(errorMessage, getScriptName_mt_safe() + ": " + e.what());
 
@@ -473,7 +508,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     }
 
     const GeometryRenderFunc render = [&](GeoDetailConstPtr* renderedDetail) -> RenderRoIRetCode {
-        const FramesNeededMap framesNeeded = getFramesNeeded_public(nodeHash, args.time, args.view, 0, oneUse);
+        const FramesNeededMap framesNeeded = getFramesNeeded_public(nodeHash, args.time, args.view, 0, !actionCaches);
 
         GeoRenderActionArgs actionArgs;
         actionArgs.time = args.time;
@@ -575,6 +610,6 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     *outputDetail = detail;
 
     return eRenderRoIRetCodeOk;
-} // EffectInstance::evaluateGeometryUnrecorded
+} // EffectInstance::evaluateGeometryUnderArgs
 
 NATRON_NAMESPACE_EXIT

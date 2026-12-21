@@ -130,12 +130,12 @@ private:
 
     // Whether this node outputs something other than its input under context.
     bool computes(const RenderContextPtr& context) const WARN_UNUSED_RETURN;
-    // The piece of input context names in pieceVariable; cook is the loop's when it is cooking.
+    // The piece of input current names, or the one shown outside a cook of the loop when it is null;
+    // cook is the loop's when it is cooking.
     StatusEnum extractPiece(const GeoDetailConstPtr& input,
                             const GeoForEachEnd::Settings& s,
-                            const RenderContextName& pieceVariable,
+                            const RenderContextValue* current,
                             GeoForEachCook* cook,
-                            const RenderContextPtr& context,
                             GeoDetailConstPtr* outputDetail,
                             std::string* errorMessage) WARN_UNUSED_RETURN;
     void postMessage(MessageTypeEnum type,

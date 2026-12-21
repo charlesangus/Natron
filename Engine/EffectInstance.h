@@ -4656,6 +4656,13 @@ private:
     RenderRoIRetCode evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
                                                 GeoDetailConstPtr* outputDetail,
                                                 std::string* errorMessage) WARN_UNUSED_RETURN;
+    // evaluateGeometryUnrecorded() once frameArgs, with the context the output is rendered under,
+    // are installed. actionCaches is false when this answer is not asked for again.
+    RenderRoIRetCode evaluateGeometryUnderArgs(const EvaluateGeometryArgs& args,
+                                               const ParallelRenderArgsPtr& frameArgs,
+                                               bool actionCaches,
+                                               GeoDetailConstPtr* outputDetail,
+                                               std::string* errorMessage) WARN_UNUSED_RETURN;
 
     bool onOverlayDrawListPenDown(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenMotion(double time, ViewIdx view, const QPointF& pos);

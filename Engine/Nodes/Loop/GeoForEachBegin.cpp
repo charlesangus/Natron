@@ -236,9 +236,12 @@ GeoForEachBegin::getExtraContextReads() const
     }
     const std::string loopName = end->getLoopName();
     switch (getMethod()) {
-    case eGeoForEachBeginExtractPiece:
-        reads.add(GeoForEachEnd::hiddenVariable(loopName, kGeoForEachHiddenPiece));
+    case eGeoForEachBeginExtractPiece: {
+        const GeoForEachEnd::PieceVariables piece = GeoForEachEnd::pieceVariables(loopName);
+        reads.add(piece.oneUse);
+        reads.add(piece.kept);
         break;
+    }
     case eGeoForEachBeginFetchFeedback:
         reads.add(GeoForEachEnd::hiddenVariable(loopName, kGeoForEachHiddenFeedback));
         break;
@@ -326,7 +329,7 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
         if (GeoForEachCook* cook = GeoForEachCook::of(this)) {
             postMessage(eMessageTypeInfo, std::string());
 
-            return extractPiece(args.getInputDetail(0), cook->settings(), cook->pieceVariable(), cook, context, outputDetail, errorMessage);
+            return extractPiece(args.getInputDetail(0), cook->settings(), cook->pieceVariables().find(context), cook, outputDetail, errorMessage);
         }
     }
     const std::shared_ptr<GeoForEachEnd> end = pairedEnd();
@@ -385,15 +388,14 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusOK;
     }
 
-    return extractPiece(args.getInputDetail(0), end->readSettings(), GeoForEachEnd::hiddenVariable(end->getLoopName(), kGeoForEachHiddenPiece), NULL, context, outputDetail, errorMessage);
+    return extractPiece(args.getInputDetail(0), end->readSettings(), GeoForEachEnd::pieceVariables(end->getLoopName()).find(context), NULL, outputDetail, errorMessage);
 } // GeoForEachBegin::renderGeometry
 
 StatusEnum
 GeoForEachBegin::extractPiece(const GeoDetailConstPtr& input,
                               const GeoForEachEnd::Settings& s,
-                              const RenderContextName& pieceVariable,
+                              const RenderContextValue* current,
                               GeoForEachCook* cook,
-                              const RenderContextPtr& context,
                               GeoDetailConstPtr* outputDetail,
                               std::string* errorMessage)
 {
@@ -427,7 +429,6 @@ GeoForEachBegin::extractPiece(const GeoDetailConstPtr& input,
     }
 
     std::ptrdiff_t piece = -1;
-    const RenderContextValue* current = context ? context->find(pieceVariable) : NULL;
     if (current) {
         // By value, so pieces line up with the GeoForEachEnd's Piece input when it has one.
         if (const std::string* name = std::get_if<std::string>(current)) {

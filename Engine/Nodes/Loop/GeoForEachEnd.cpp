@@ -128,6 +128,25 @@ private:
 };
 
 thread_local GeoForEachCook* tCurrentCook = NULL;
+thread_local GeoForEachIteration* tCurrentIteration = NULL;
+
+// Whether context holds anything base does not.
+bool
+differsFromBase(const RenderContextPtr& context,
+                const RenderContextPtr& base)
+{
+    if (!context || (context == base)) {
+        return false;
+    }
+    for (const RenderContext::Entry& entry : context->entries()) {
+        const RenderContextValue* shared = base ? base->find(entry.first) : NULL;
+        if (!shared || !renderContextValuesEqual(entry.second, *shared)) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 } // anonymous namespace
 
@@ -136,11 +155,11 @@ GeoForEachCook::GeoForEachCook(const GeoForEachEnd* end,
                                const std::string& loopName,
                                const RenderContextPtr& base)
     : _settings(settings)
-    , _loopName(loopName)
-    , _pieceVariable(GeoForEachEnd::hiddenVariable(loopName, kGeoForEachHiddenPiece))
+    , _pieceVariables(GeoForEachEnd::pieceVariables(loopName))
     , _base(base)
     , _graphGeneration(LoopEnd::getGraphGeneration())
     , _enclosing(tCurrentCook)
+    , _enclosingIteration(tCurrentIteration)
 {
     for (const NodePtr& node : end->getBegins()) {
         const EffectInstancePtr effect = node->getEffectInstance();
@@ -185,17 +204,27 @@ GeoForEachCook::of(const GeoForEachBegin* begin)
 bool
 GeoForEachCook::variesPerIteration(const RenderContextPtr& context) const
 {
-    if (!context || (context == _base)) {
-        return false;
-    }
-    for (const RenderContext::Entry& entry : context->entries()) {
-        const RenderContextValue* shared = _base ? _base->find(entry.first) : NULL;
-        if (!shared || !renderContextValuesEqual(entry.second, *shared)) {
-            return true;
+    return differsFromBase(context, _base);
+}
+
+GeoDetailConstPtr
+GeoForEachCook::findIn(const KeptInputs& kept,
+                       const EffectInstancePtr& input,
+                       const RenderContextPtr& context,
+                       double time,
+                       ViewIdx view,
+                       bool byPassCache)
+{
+    const U64 contextKey = context ? context->hash() : 0;
+    const auto range = kept.equal_range(input.get());
+    for (auto it = range.first; it != range.second; ++it) {
+        const KeptInput& candidate = it->second;
+        if ((candidate.contextKey == contextKey) && (candidate.time == time) && (candidate.view == view) && (candidate.byPassCache == byPassCache)) {
+            return candidate.detail;
         }
     }
 
-    return false;
+    return GeoDetailConstPtr();
 }
 
 GeoDetailConstPtr
@@ -205,16 +234,7 @@ GeoForEachCook::findInput(const EffectInstancePtr& input,
                           ViewIdx view,
                           bool byPassCache) const
 {
-    const U64 contextKey = context ? context->hash() : 0;
-    const auto range = _inputs.equal_range(input.get());
-    for (auto it = range.first; it != range.second; ++it) {
-        const KeptInput& kept = it->second;
-        if ((kept.contextKey == contextKey) && (kept.time == time) && (kept.view == view) && (kept.byPassCache == byPassCache)) {
-            return kept.detail;
-        }
-    }
-
-    return GeoDetailConstPtr();
+    return findIn(_inputs, input, context, time, view, byPassCache);
 }
 
 void
@@ -228,7 +248,46 @@ GeoForEachCook::keepInput(const EffectInstancePtr& input,
     if (_sealed || !detail || variesPerIteration(context)) {
         return;
     }
+    // Evaluating the input keeps it itself when it belongs to an enclosing iteration.
+    if (findInput(input, context, time, view, byPassCache)) {
+        return;
+    }
     _inputs.emplace(input.get(), KeptInput { input, context ? context->hash() : 0, time, view, byPassCache, detail });
+}
+
+GeoDetailConstPtr
+GeoForEachCook::findEnclosingOutput(const EffectInstancePtr& effect,
+                                    const RenderContextPtr& context,
+                                    double time,
+                                    ViewIdx view,
+                                    bool byPassCache) const
+{
+    GeoDetailConstPtr found = findInput(effect, context, time, view, byPassCache);
+    if (!found && _sealed) {
+        std::lock_guard<std::mutex> lock(_lateMutex);
+        found = findIn(_late, effect, context, time, view, byPassCache);
+    }
+
+    return found;
+}
+
+void
+GeoForEachCook::keepEnclosingOutput(const EffectInstancePtr& effect,
+                                    const RenderContextPtr& context,
+                                    double time,
+                                    ViewIdx view,
+                                    bool byPassCache,
+                                    const GeoDetailConstPtr& detail)
+{
+    if (!_sealed) {
+        keepInput(effect, context, time, view, byPassCache, detail);
+
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_lateMutex);
+    if (!findIn(_late, effect, context, time, view, byPassCache)) {
+        _late.emplace(effect.get(), KeptInput { effect, context ? context->hash() : 0, time, view, byPassCache, detail });
+    }
 }
 
 const GeoPiecePartition*
@@ -251,6 +310,97 @@ GeoForEachCook::keepPartition(const GeoDetailConstPtr& detail,
     // loop is the current one.
     if (!_sealed && (tCurrentCook == this)) {
         _partitions.push_back(KeptPartition { detail, partition });
+    }
+}
+
+GeoForEachIteration::GeoForEachIteration(GeoForEachCook* cook,
+                                         GeoForEachIteration* enclosing,
+                                         const RenderContextPtr& base,
+                                         const RenderContextPtr& context)
+    : _cook(cook)
+    , _previous(tCurrentIteration)
+    , _enclosing((enclosing == tCurrentIteration) ? enclosing : NULL)
+    , _base(base)
+    , _context(context)
+{
+    tCurrentIteration = this;
+}
+
+GeoForEachIteration::~GeoForEachIteration()
+{
+    tCurrentIteration = _previous;
+}
+
+GeoForEachIteration*
+GeoForEachIteration::current()
+{
+    return tCurrentIteration;
+}
+
+bool
+GeoForEachIteration::agreesWith(const RenderContextPtr& context) const
+{
+    for (const RenderContext::Entry& entry : context->entries()) {
+        if (!entry.first.isOneUse()) {
+            continue;
+        }
+        const RenderContextValue* own = _context ? _context->find(entry.first) : NULL;
+        if (!own || !renderContextValuesEqual(entry.second, *own)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+GeoForEachIteration::handles(const RenderContextPtr& context) const
+{
+    for (const GeoForEachIteration* it = this; it && it->agreesWith(context); it = it->_enclosing) {
+        if (it->_cook || differsFromBase(context, it->_base)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+GeoDetailConstPtr
+GeoForEachIteration::find(const Output& output) const
+{
+    for (const GeoForEachIteration* it = this; it && it->agreesWith(output.context); it = it->_enclosing) {
+        if (differsFromBase(output.context, it->_base)) {
+            for (const Kept& kept : it->_kept) {
+                if ((kept.effect == output.effect.get()) && (kept.nodeHash == output.nodeHash) && (kept.time == output.time) && (kept.view == output.view) && (kept.byPassCache == output.byPassCache)) {
+                    return kept.detail;
+                }
+            }
+
+            return GeoDetailConstPtr();
+        }
+        if (it->_cook) {
+            if (GeoDetailConstPtr kept = it->_cook->findEnclosingOutput(output.effect, output.context, output.time, output.view, output.byPassCache)) {
+                return kept;
+            }
+        }
+    }
+
+    return GeoDetailConstPtr();
+}
+
+void
+GeoForEachIteration::keep(const Output& output,
+                          const GeoDetailConstPtr& detail)
+{
+    for (GeoForEachIteration* it = this; it && it->agreesWith(output.context); it = it->_enclosing) {
+        if (differsFromBase(output.context, it->_base)) {
+            it->_kept.push_back(Kept { output.effect.get(), output.nodeHash, output.time, output.view, output.byPassCache, detail });
+
+            return;
+        }
+        if (it->_cook) {
+            it->_cook->keepEnclosingOutput(output.effect, output.context, output.time, output.view, output.byPassCache, detail);
+        }
     }
 }
 
@@ -303,9 +453,25 @@ RenderContextName
 GeoForEachEnd::hiddenVariable(const std::string& loopName,
                               const std::string& name)
 {
-    // One use: a piece's or a feedback step's body output is never asked for again, so the
-    // geometry cache does not keep it.
-    return RenderContextName::oneUse("geoForEach." + loopName, name);
+    return RenderContextName("geoForEach." + loopName, name);
+}
+
+GeoForEachEnd::PieceVariables
+GeoForEachEnd::pieceVariables(const std::string& loopName)
+{
+    return PieceVariables { RenderContextName::oneUse("geoForEach." + loopName, kGeoForEachHiddenPiece),
+                            hiddenVariable(loopName, kGeoForEachHiddenPiece) };
+}
+
+const RenderContextValue*
+GeoForEachEnd::PieceVariables::find(const RenderContextPtr& context) const
+{
+    if (!context) {
+        return NULL;
+    }
+    const RenderContextValue* found = context->find(oneUse);
+
+    return found ? found : context->find(kept);
 }
 
 const std::vector<std::string>&
@@ -372,7 +538,7 @@ GeoForEachEnd::getBlockPreviewContext(const RenderContextPtr& base,
         count = wanted + 1;
     }
 
-    return iterationContext(base ? base : RenderContext::empty(), getLoopName(), iteration, count, time, false, GeoDetailConstPtr());
+    return iterationContext(base ? base : RenderContext::empty(), getLoopName(), iteration, count, time, ePieceNamingNone, GeoDetailConstPtr());
 }
 
 GeoForEachEnd::Settings
@@ -794,7 +960,9 @@ GeoForEachEnd::getOverriddenContextVariables(int inputNb) const
         overridden.add(RenderContextName::loop(name));
         overridden.add(RenderContextName::loops(loopName, name));
     }
-    overridden.add(hiddenVariable(loopName, kGeoForEachHiddenPiece));
+    const PieceVariables piece = pieceVariables(loopName);
+    overridden.add(piece.oneUse);
+    overridden.add(piece.kept);
     overridden.add(hiddenVariable(loopName, kGeoForEachHiddenFeedback));
 
     return overridden;
@@ -843,13 +1011,12 @@ GeoForEachEnd::fail(const std::string& message,
 GeoForEachEnd::IterationNames
 GeoForEachEnd::iterationNames(const std::string& loopName)
 {
-    static const char* const kNames[8] = { "iteration", "numiterations", "count", "t", "value", "ivalue", "svalue", "frame" };
     IterationNames out;
-    for (int i = 0; i < 8; ++i) {
-        out.loop[i] = RenderContextName::loop(kNames[i]);
-        out.loops[i] = RenderContextName::loops(loopName, kNames[i]);
+    for (const std::string& name : loopVariables()) {
+        out.loop.push_back(RenderContextName::loop(name));
+        out.loops.push_back(RenderContextName::loops(loopName, name));
     }
-    out.piece = hiddenVariable(loopName, kGeoForEachHiddenPiece);
+    out.piece = pieceVariables(loopName);
     out.feedback = hiddenVariable(loopName, kGeoForEachHiddenFeedback);
 
     return out;
@@ -861,10 +1028,10 @@ GeoForEachEnd::iterationContext(const RenderContextPtr& base,
                                 const Iteration& iteration,
                                 std::int64_t count,
                                 double frame,
-                                bool pieces,
+                                PieceNamingEnum pieceNaming,
                                 const GeoDetailConstPtr& feedback) const
 {
-    return iterationContext(base, iterationNames(loopName), iteration, count, frame, pieces, feedback);
+    return iterationContext(base, iterationNames(loopName), iteration, count, frame, pieceNaming, feedback);
 }
 
 RenderContextPtr
@@ -873,14 +1040,14 @@ GeoForEachEnd::iterationContext(const RenderContextPtr& base,
                                 const Iteration& iteration,
                                 std::int64_t count,
                                 double frame,
-                                bool pieces,
+                                PieceNamingEnum pieceNaming,
                                 const GeoDetailConstPtr& feedback) const
 {
     const double t = (count > 1) ? (double)iteration.index / (double)(count - 1) : 0.;
     RenderContext::Builder builder(base);
 
-    const RenderContextName* const sets[2] = { names.loop, names.loops };
-    for (const RenderContextName* set : sets) {
+    for (const std::vector<RenderContextName>* prefixed : { &names.loop, &names.loops }) {
+        const std::vector<RenderContextName>& set = *prefixed;
         builder.set(set[0], iteration.index)
             .set(set[1], count)
             .set(set[2], count)
@@ -890,10 +1057,10 @@ GeoForEachEnd::iterationContext(const RenderContextPtr& base,
             .set(set[6], iteration.svalue)
             .set(set[7], frame);
     }
-    if (pieces) {
-        builder.set(names.piece, iteration.piece);
-    } else {
-        builder.erase(names.piece);
+    builder.erase(names.piece.oneUse);
+    builder.erase(names.piece.kept);
+    if (pieceNaming != ePieceNamingNone) {
+        builder.set((pieceNaming == ePieceNamingOneUse) ? names.piece.oneUse : names.piece.kept, iteration.piece);
     }
     if (feedback) {
         builder.set(names.feedback, (std::int64_t)publishFeedback(feedback));
@@ -1182,6 +1349,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     if ((s.gather == eGeoForEachGatherFeedback) && !s.singlePass) {
         // Holding previous keeps it findable by the next iteration's Fetch Feedback.
         GeoDetailConstPtr previous;
+        GeoForEachIteration* const enclosing = GeoForEachIteration::current();
         for (std::size_t k : run) {
             if (previous && !s.stopAttribute.empty()) {
                 const GeoAttribute* stop = previous->findAttribute(eGeoAttribClassDetail, s.stopAttribute);
@@ -1193,7 +1361,8 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
                     }
                 }
             }
-            const RenderContextPtr context = iterationContext(base, names, iterations[k], numIterations, args.time, pieces, previous);
+            const RenderContextPtr context = iterationContext(base, names, iterations[k], numIterations, args.time, pieces ? ePieceNamingKept : ePieceNamingNone, previous);
+            GeoForEachIteration open(NULL, enclosing, base, context);
             GeoDetailConstPtr result;
             std::string iterationError;
             const RenderRoIRetCode code = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &result, &iterationError);
@@ -1218,13 +1387,16 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     std::vector<std::string> errors(run.size());
     std::vector<RenderRoIRetCode> codes(run.size(), eRenderRoIRetCodeOk);
     GeoForEachCook shared(this, s, loopName, base);
+    // Single Pass cooks one iteration, so it has no other thread to wait on for the caches.
+    const PieceNamingEnum pieceNaming = !pieces ? ePieceNamingNone : (s.singlePass ? ePieceNamingKept : ePieceNamingOneUse);
     // Each iteration builds its own context as it starts, so an abort is not held up behind a
     // context for every iteration: at the largest counts that alone takes seconds.
     const auto cook = [&](std::size_t j) {
         GeoForEachBench::ScopedTimer contextTimer(GeoForEachBench::eCounterContext);
-        const RenderContextPtr context = iterationContext(base, names, iterations[run[j]], numIterations, args.time, pieces, GeoDetailConstPtr());
+        const RenderContextPtr context = iterationContext(base, names, iterations[run[j]], numIterations, args.time, pieceNaming, GeoDetailConstPtr());
         contextTimer.stop();
         const GeoForEachCook::Scope cooking(&shared);
+        GeoForEachIteration open(&shared, shared.enclosingIteration(), base, context);
         const GeoForEachBench::ScopedTimer evaluateTimer(GeoForEachBench::eCounterEvaluate);
         codes[j] = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &results[j], &errors[j]);
     };

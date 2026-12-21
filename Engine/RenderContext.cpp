@@ -206,13 +206,19 @@ RenderContextName::oneUse(const std::string& owner,
 }
 
 bool
+RenderContextName::isOneUse() const
+{
+    return ns.compare(0, 7, "oneUse.") == 0;
+}
+
+bool
 renderContextHasOneUseVariables(const RenderContextPtr& context)
 {
     if (!context) {
         return false;
     }
     for (const RenderContext::Entry& entry : context->entries()) {
-        if (entry.first.ns.compare(0, 7, "oneUse.") == 0) {
+        if (entry.first.isOneUse()) {
             return true;
         }
     }

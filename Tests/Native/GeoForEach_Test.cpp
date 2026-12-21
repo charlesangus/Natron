@@ -43,6 +43,7 @@
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
 #include "GeoDetailSame.h"
+#include "GeoRenderTestEffect.h"
 #include "NativePluginIdentity.h"
 
 #include "Engine/AbortableRenderInfo.h"
@@ -310,6 +311,87 @@ protected:
                                                  RenderStatsPtr());
 
         return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), byPassCache), detail, error);
+    }
+
+    // A translate along x by kGeoRenderTestOffsetX, whose renders cooksOf() counts.
+    NodePtr counted(const NodePtr& input)
+    {
+        NodePtr node = add(kTestPluginIDGeoRenderTranslate);
+        if (node) {
+            connectNodes(input, node, 0, true);
+        }
+
+        return node;
+    }
+
+    // input fed to two transforms, and what they give merged.
+    NodePtr diamond(const NodePtr& input)
+    {
+        NodePtr merge = add(PLUGINID_NATRON_GEOMERGE);
+        for (int k = 0; k < 2; ++k) {
+            NodePtr side = transform(input);
+            setDouble(side, kGeoTransformParamTranslate, 100. * (k + 1), 1);
+            connectNodes(side, merge, k, true);
+        }
+
+        return merge;
+    }
+
+    NodePtr loopNamed(const char* name,
+                      const NodePtr& node)
+    {
+        setString(node, kGeoForEachEndParamLoopName, name);
+
+        return node;
+    }
+
+    // How many times the counted() nodes render while node is pulled over threads.
+    int cooksOf(const NodePtr& node,
+                int threads,
+                bool byPassCache,
+                GeoDetailConstPtr* result)
+    {
+        AppTLS::ThreadBudgetScope budget(threads);
+        std::string error;
+        geoRenderTestTranslateRenderCount() = 0;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, result, &error, byPassCache)) << error;
+        if (!*result) {
+            ADD_FAILURE() << "no geometry";
+            *result = std::make_shared<const GeoDetail>();
+        }
+
+        return geoRenderTestTranslateRenderCount();
+    }
+
+    // Pulls loop on one thread and on four, without the caches and then through them.
+    void expectCookedTimes(const NodePtr& loop,
+                           int times,
+                           GeoIndex primitives)
+    {
+        GeoDetailConstPtr one;
+        GeoDetailConstPtr four;
+        GeoDetailConstPtr cached;
+        EXPECT_EQ(times, cooksOf(loop, 1, true, &one));
+        EXPECT_EQ(times, cooksOf(loop, 4, true, &four));
+        EXPECT_EQ(times, cooksOf(loop, 4, false, &cached));
+        EXPECT_EQ(primitives, one->primitiveCount());
+        GeoDetailSame::expectSame(*one, *four);
+        GeoDetailSame::expectSame(*one, *cached);
+    }
+
+    static void expectShiftedAlongX(const GeoDetail& before,
+                                    const GeoDetail& after,
+                                    double x)
+    {
+        const std::vector<float> from = positions(before);
+        const std::vector<float> to = positions(after);
+        ASSERT_FALSE(from.empty());
+        ASSERT_EQ(from.size(), to.size());
+        for (std::size_t i = 0; i < from.size(); i += 3) {
+            EXPECT_NEAR(from[i] + x, to[i], 1e-4) << "point " << i / 3;
+            EXPECT_NEAR(from[i + 1], to[i + 1], 1e-4) << "point " << i / 3;
+            EXPECT_NEAR(from[i + 2], to[i + 2], 1e-4) << "point " << i / 3;
+        }
     }
 
     std::vector<float> cubePositions()
@@ -1095,6 +1177,132 @@ TEST_F(GeoForEachTest, NestedPiecesAreTheSameOnOneAndManyThreads)
         EXPECT_LE(x, high[0] + 1e-3) << "point " << p;
         EXPECT_GE(y, low[1] - 1e-3) << "point " << p;
         EXPECT_LE(y, high[1] + 1e-3) << "point " << p;
+    }
+}
+
+TEST_F(GeoForEachTest, ABodyNodeFeedingTwoCooksOncePerPiece)
+{
+    NodePtr body = diamond(counted(begin(threeBoxes(), eGeoForEachBeginExtractPiece)));
+    NodePtr loop = end(body, eGeoForEachIteratePieces, eGeoForEachGatherMerge);
+    setChoice(loop, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodEachElement);
+
+    expectCookedTimes(loop, 18, 18 * 2);
+}
+
+TEST_F(GeoForEachTest, ChainedDiamondsCookTheirTopOncePerPiece)
+{
+    NodePtr body = counted(begin(threeBoxes(), eGeoForEachBeginExtractPiece));
+    for (int k = 0; k < 3; ++k) {
+        body = diamond(body);
+    }
+    NodePtr loop = end(body, eGeoForEachIteratePieces, eGeoForEachGatherMerge);
+    setChoice(loop, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodEachElement);
+
+    expectCookedTimes(loop, 18, 18 * 8);
+}
+
+TEST_F(GeoForEachTest, ANestedLoopFeedingTwoCooksOncePerOuterPiece)
+{
+    NodePtr outerBegin = begin(threeBoxes(), eGeoForEachBeginExtractPiece);
+    NodePtr innerBody = counted(begin(outerBegin, eGeoForEachBeginExtractPiece));
+    NodePtr inner = loopNamed("inner", end(innerBody, eGeoForEachIteratePieces, eGeoForEachGatherMerge));
+    setChoice(inner, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodEachElement);
+    NodePtr outer = loopNamed("outer", end(diamond(inner), eGeoForEachIteratePieces, eGeoForEachGatherMerge));
+    setChoice(outer, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodAttribute);
+
+    // Six faces in each of the three boxes.
+    expectCookedTimes(outer, 18, 18 * 2);
+}
+
+TEST_F(GeoForEachTest, AnOuterBodyNodeReadByAnInnerLoopCooksOncePerOuterPiece)
+{
+    NodePtr outerBegin = begin(threeBoxes(), eGeoForEachBeginExtractPiece);
+    NodePtr moved = counted(outerBegin);
+    NodePtr whole = transform(begin(moved, eGeoForEachBeginFetchInput));
+    drive(whole, kGeoTransformParamTranslate, 2, "loop.iteration", 0., 10.);
+    NodePtr innerBody = add(PLUGINID_NATRON_GEOMERGE);
+    connectNodes(begin(moved, eGeoForEachBeginExtractPiece), innerBody, 0, true);
+    connectNodes(whole, innerBody, 1, true);
+    NodePtr inner = loopNamed("inner", end(innerBody, eGeoForEachIteratePieces, eGeoForEachGatherMerge));
+    setChoice(inner, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodEachElement);
+    NodePtr outerBody = add(PLUGINID_NATRON_GEOMERGE);
+    connectNodes(inner, outerBody, 0, true);
+    connectNodes(moved, outerBody, 1, true);
+    NodePtr outer = loopNamed("outer", end(outerBody, eGeoForEachIteratePieces, eGeoForEachGatherMerge));
+    setChoice(outer, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodAttribute);
+
+    // Per box: each of six inner iterations gives a face and the whole box, and the box once more.
+    expectCookedTimes(outer, 3, 3 * (6 * 7 + 6));
+}
+
+// Iterations is part of what every GeoForEachBegin outputs, so a longer count recooks the body from
+// the start; Stop Condition changes how many steps run and leaves the body alone.
+TEST_F(GeoForEachTest, ALongerFeedbackLoopReusesTheStepsAlreadyCooked)
+{
+    NodePtr loop = end(diamond(counted(begin(_cube, eGeoForEachBeginFetchFeedback))), eGeoForEachIterateCount, eGeoForEachGatherFeedback);
+    setInt(loop, kGeoForEachEndParamIterations, 10);
+    setString(loop, kGeoForEachEndParamStopCondition, "loop.iteration >= 3");
+
+    GeoDetailConstPtr result;
+    EXPECT_EQ(3, cooksOf(loop, 1, false, &result));
+    EXPECT_EQ(6 * 8, result->primitiveCount());
+
+    setString(loop, kGeoForEachEndParamStopCondition, "loop.iteration >= 4");
+    EXPECT_EQ(1, cooksOf(loop, 1, false, &result));
+    EXPECT_EQ(6 * 16, result->primitiveCount());
+}
+
+TEST_F(GeoForEachTest, SwitchingTheGatherMethodKeepsThePieces)
+{
+    NodePtr loop = end(diamond(counted(begin(threeBoxes(), eGeoForEachBeginExtractPiece))), eGeoForEachIteratePieces, eGeoForEachGatherMerge);
+    setChoice(loop, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodEachElement);
+
+    GeoDetailConstPtr merged;
+    GeoDetailConstPtr last;
+    GeoDetailConstPtr again;
+    EXPECT_EQ(18, cooksOf(loop, 4, false, &merged));
+    EXPECT_EQ(18 * 2, merged->primitiveCount());
+
+    setChoice(loop, kGeoForEachEndParamGatherMethod, (int)eGeoForEachGatherFeedback);
+    EXPECT_EQ(18, cooksOf(loop, 4, false, &last));
+    EXPECT_EQ(2, last->primitiveCount());
+    // Max Iterations recooks the loop and leaves its body alone.
+    setInt(loop, kGeoForEachEndParamMaxIterations, 1000);
+    EXPECT_EQ(0, cooksOf(loop, 4, false, &again));
+    GeoDetailSame::expectSame(*last, *again);
+
+    setChoice(loop, kGeoForEachEndParamGatherMethod, (int)eGeoForEachGatherMerge);
+    EXPECT_EQ(18, cooksOf(loop, 4, true, &again));
+    GeoDetailSame::expectSame(*merged, *again);
+}
+
+TEST_F(GeoForEachTest, AFeedbackLoopInAMergedOneAndTheReverseGiveEveryPieceItsSteps)
+{
+    NodePtr boxes = threeBoxes();
+    GeoDetailConstPtr source;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(boxes, &source, &error)) << error;
+    ASSERT_TRUE(source != NULL);
+
+    NodePtr piece = begin(boxes, eGeoForEachBeginExtractPiece);
+    NodePtr steps = loopNamed("steps", end(counted(begin(piece, eGeoForEachBeginFetchFeedback)), eGeoForEachIterateCount, eGeoForEachGatherFeedback));
+    setInt(steps, kGeoForEachEndParamIterations, 4);
+    NodePtr merged = loopNamed("merged", end(steps, eGeoForEachIteratePieces, eGeoForEachGatherMerge));
+    setChoice(merged, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodConnectivity);
+
+    NodePtr previous = begin(boxes, eGeoForEachBeginFetchFeedback);
+    NodePtr pieces = loopNamed("pieces", end(counted(begin(previous, eGeoForEachBeginExtractPiece)), eGeoForEachIteratePieces, eGeoForEachGatherMerge));
+    setChoice(pieces, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodConnectivity);
+    NodePtr repeated = loopNamed("repeated", end(pieces, eGeoForEachIterateCount, eGeoForEachGatherFeedback));
+    setInt(repeated, kGeoForEachEndParamIterations, 2);
+
+    for (int threads : { 1, 4 }) {
+        SCOPED_TRACE(threads);
+        GeoDetailConstPtr result;
+        EXPECT_EQ(3 * 4, cooksOf(merged, threads, true, &result));
+        expectShiftedAlongX(*source, *result, 4. * kGeoRenderTestOffsetX);
+        EXPECT_EQ(2 * 3, cooksOf(repeated, threads, true, &result));
+        expectShiftedAlongX(*source, *result, 2. * kGeoRenderTestOffsetX);
     }
 }
 

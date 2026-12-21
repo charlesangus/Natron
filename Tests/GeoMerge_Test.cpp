@@ -310,48 +310,110 @@ TEST(GeoMergeTest, ParallelMergeEqualsSerialMerge)
 
     const GeoAttribute* w = parallel->findAttribute(eGeoAttribClassPoint, "w");
     const GeoAttribute* id = parallel->findAttribute(eGeoAttribClassPoint, "id");
-    const GeoAttribute* label = parallel->findAttribute(eGeoAttribClassPrimitive, "label");
     const GeoAttribute* arr = parallel->findAttribute(eGeoAttribClassPoint, "arr");
+    const GeoAttribute* label = parallel->findAttribute(eGeoAttribClassPrimitive, "label");
+    const GeoAttribute* pw = parallel->findAttribute(eGeoAttribClassPrimitive, "pw");
+    const GeoElementGroup* pts = parallel->findGroup(eGeoAttribClassPoint, "pts");
+    const GeoElementGroup* g = parallel->findGroup(eGeoAttribClassPrimitive, "g");
+    const GeoEdgeGroup* e = parallel->findEdgeGroup("e");
     ASSERT_TRUE(w != NULL);
     ASSERT_TRUE(id != NULL);
-    ASSERT_TRUE(label != NULL);
     ASSERT_TRUE(arr != NULL);
+    ASSERT_TRUE(label != NULL);
+    ASSERT_TRUE(pw != NULL);
+    ASSERT_TRUE(pts != NULL);
+    ASSERT_TRUE(g != NULL);
+    ASSERT_TRUE(e != NULL);
     EXPECT_EQ(3, w->tupleSize());
     EXPECT_TRUE(arr->isArray());
     ASSERT_EQ(eGeoStorageFloat32, w->storage());
     ASSERT_EQ(eGeoStorageInt64, id->storage());
+    ASSERT_EQ(eGeoStorageFloat64, pw->storage());
 
-    // Every input's points land after those of the inputs before it, in order.
-    GeoIndex base = 0;
+    // Every input's elements land after those of the inputs before it, in order. An input without
+    // an attribute takes the default of the first input that has it: input 0's for "w" and "pw".
+    GeoIndex pointBase = 0;
+    GeoIndex primitiveBase = 0;
+    std::size_t edgeCount = 0;
     int k = 0;
     for (const GeoDetailConstPtr& input : inputs) {
         if (!input || (input->pointCount() == 0)) {
             continue;
         }
+        SCOPED_TRACE("input " + std::to_string(k));
         const GeoAttribute* inW = input->findAttribute(eGeoAttribClassPoint, "w");
+        const GeoAttribute* inArr = input->findAttribute(eGeoAttribClassPoint, "arr");
+        const GeoAttribute* inLabel = input->findAttribute(eGeoAttribClassPrimitive, "label");
+        const GeoAttribute* inPw = input->findAttribute(eGeoAttribClassPrimitive, "pw");
+        const GeoElementGroup* inPts = input->findGroup(eGeoAttribClassPoint, "pts");
+        const GeoElementGroup* inG = input->findGroup(eGeoAttribClassPrimitive, "g");
+        const GeoEdgeGroup* inE = input->findEdgeGroup("e");
+        ASSERT_TRUE(inPts != NULL);
+        std::vector<GeoOffset> outPoint(std::size_t(input->pointMap().offsetSize()), -1);
+
         input->pointMap().forEachLive([&](GeoIndex i, GeoOffset o) {
-            const std::size_t out = std::size_t(parallel->pointMap().offsetFromIndex(base + i));
-            EXPECT_EQ(std::int64_t(k) * 1000 + i, id->get<std::int64_t>(out)) << "input " << k << " point " << i;
-            if (!inW) {
-                return;
-            }
-            float expected[3] = { 0.f, 0.f, 0.f };
-            if (inW->storage() == eGeoStorageInt32) {
+            const GeoOffset outOffset = parallel->pointMap().offsetFromIndex(pointBase + i);
+            const std::size_t out = std::size_t(outOffset);
+            outPoint[std::size_t(o)] = outOffset;
+            EXPECT_EQ(input->pointPosition(o), parallel->pointPosition(outOffset)) << "point " << i;
+            EXPECT_EQ(std::int64_t(k) * 1000 + i, id->get<std::int64_t>(out)) << "point " << i;
+
+            float expected[3] = { 0.f, 1.f, 2.f };
+            if (inW && (inW->storage() == eGeoStorageInt32)) {
                 expected[0] = float(inW->get<std::int32_t>(std::size_t(o)));
                 expected[1] = 0.f;
                 expected[2] = 0.f;
-            } else {
+            } else if (inW) {
                 for (int c = 0; c < 3; ++c) {
                     expected[c] = inW->get<float>(std::size_t(o), c);
                 }
             }
             for (int c = 0; c < 3; ++c) {
-                EXPECT_EQ(expected[c], w->get<float>(out, c)) << "input " << k << " point " << i << " component " << c;
+                EXPECT_EQ(expected[c], w->get<float>(out, c)) << "point " << i << " component " << c;
+            }
+
+            std::vector<float> expectedArray;
+            std::vector<float> array;
+            if (inArr) {
+                inArr->getArray<float>(std::size_t(o), expectedArray);
+            }
+            arr->getArray<float>(out, array);
+            EXPECT_EQ(expectedArray, array) << "point " << i;
+
+            EXPECT_EQ(inPts->contains(o), pts->contains(outOffset)) << "point " << i;
+        });
+
+        input->primitiveMap().forEachLive([&](GeoIndex i, GeoOffset o) {
+            const GeoOffset outOffset = parallel->primitiveMap().offsetFromIndex(primitiveBase + i);
+            const std::size_t out = std::size_t(outOffset);
+            EXPECT_EQ(inLabel ? std::string(inLabel->getString(std::size_t(o))) : std::string(), std::string(label->getString(out))) << "primitive " << i;
+            EXPECT_EQ(inPw ? inPw->get<double>(std::size_t(o)) : 0., pw->get<double>(out)) << "primitive " << i;
+            EXPECT_EQ(inG && inG->contains(o), g->contains(outOffset)) << "primitive " << i;
+
+            EXPECT_EQ(input->primitiveType(o), parallel->primitiveType(outOffset)) << "primitive " << i;
+            const GeoVertexRange inVertices = input->primitiveVertices(o);
+            const GeoVertexRange outVertices = parallel->primitiveVertices(outOffset);
+            ASSERT_EQ(inVertices.count, outVertices.count) << "primitive " << i;
+            for (GeoIndex v = 0; v < GeoIndex(inVertices.count); ++v) {
+                EXPECT_EQ(outPoint[std::size_t(input->vertexPoint(inVertices.start + v))], parallel->vertexPoint(outVertices.start + v)) << "primitive " << i << " vertex " << v;
             }
         });
-        base += input->pointCount();
+
+        if (inE) {
+            for (const GeoEdge& edge : inE->edges()) {
+                EXPECT_TRUE(e->contains(outPoint[std::size_t(edge.p0)], outPoint[std::size_t(edge.p1)]));
+                ++edgeCount;
+            }
+        }
+        pointBase += input->pointCount();
+        primitiveBase += input->primitiveCount();
         ++k;
     }
+    EXPECT_EQ(150, k);
+    EXPECT_EQ(pointBase, parallel->pointCount());
+    EXPECT_EQ(primitiveBase, parallel->primitiveCount());
+    EXPECT_GT(edgeCount, std::size_t(0));
+    EXPECT_EQ(edgeCount, e->size());
 }
 
 TEST(GeoMergeTest, MergeCancelledPartWayReturnsNothingAndLeavesLaterMergesWhole)

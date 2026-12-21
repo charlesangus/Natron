@@ -43,3 +43,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-21T02:00:00Z — info
 - from: nightly investigation (PR #740)
 - In Nightly dispatch run 50689003638 (release ctest), four cases aborted with "FAIL: the GPU dispatch hung": `NativeEdgeInputsGpuTest`, `NativeWarpGpuTest`, `NativeWarpGpuChainTest` and `Rows/EdgePolicyMatrixTest`. The cause is configuration. `release.yml` ran ctest without `ci.yml`'s `GALLIUM_OVERRIDE_CPU_CAPS=avx`, so llvmpipe JIT-compiled for AVX-512 and hung. #740 copies `ci.yml`'s ctest environment into `release.yml` and Nightly. No code follow-up is expected unless these cases recur once that is in.
+
+### 2026-12-21T05:00:00Z — flake
+- from: nightly investigation (PR #740)
+- In Nightly dispatch run 50700500288 (release ctest, with `ci.yml`'s ctest environment), `USDRenderMoonRayTest` and `USDRenderMoonRayDeepTest` failed in the parallel run and passed on the serial retry. Together with the 2026-12-20 `OpacityOnlyDrawsNoLight…` entry, this suggests the MoonRay noise bounds are too tight under `ctest -j4` load.

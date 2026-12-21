@@ -416,6 +416,14 @@ struct GpuPrepareArgs {
     }
 };
 
+// A member's own check of what its device work did: any non-zero one of the first `words` 32-bit words of status, once
+// the member's work is done, rejects the region's result.
+struct GpuResultCheck {
+    const gpu::GpuBuffer* status;
+    unsigned int words;
+    std::string reason;
+};
+
 struct GpuRenderArgs {
     GpuQuery query;
     RectI outputRect;
@@ -455,6 +463,10 @@ struct GpuRenderArgs {
     // What the member's prepareGpu() returned for this run, the same for every strip; null when it returned nothing.
     std::shared_ptr<const void> prepared;
 
+    // Where rejectResultIfSet() adds to; the caller's, so that copies of the args share it. Null when the caller reads
+    // no check back.
+    std::vector<GpuResultCheck>* resultChecks;
+
     explicit GpuRenderArgs(gpu::GpuRecordContext& ctx)
         : query()
         , outputRect()
@@ -469,7 +481,28 @@ struct GpuRenderArgs {
         , recordScope(&ctx)
         , refinement()
         , prepared()
+        , resultChecks(nullptr)
     {
+    }
+
+    /**
+     * @brief Has the engine read the first `words` 32-bit words of status back once the work recorded by this
+     * renderGpu() is done. When any is not zero, nothing the region rendered is used: the whole region renders on the
+     * CPU, counted in RenderStats under reason. The words must be written on every path, so clear them first, and
+     * status must last as long as the context, as its scratch() buffers do. An aborted frame and a lost device take
+     * precedence. False when nobody would read them back: the caller must then fail rather than show an unchecked
+     * result.
+     **/
+    bool rejectResultIfSet(const gpu::GpuBuffer& status,
+                           unsigned int words,
+                           const std::string& reason) const WARN_UNUSED_RETURN
+    {
+        if (!resultChecks) {
+            return false;
+        }
+        resultChecks->push_back(GpuResultCheck { &status, words, reason });
+
+        return true;
     }
 
     /**

@@ -123,6 +123,7 @@ const char* const kFallbackRefused = "GPU refused";
 const char* const kFallbackDeviceError = "GPU error";
 const char* const kFallbackNoGpu = "no GPU";
 const char* const kFallbackTooLarge = "too large for the GPU";
+const char* const kFallbackRejected = "GPU result rejected";
 
 // Two layers with one ID can still differ in channel names.
 bool
@@ -604,6 +605,9 @@ private:
         if (isAborted()) {
             return EffectInstance::eRenderRoIRetCodeAborted;
         }
+        if (!resultsAccepted()) {
+            return failed();
+        }
         bool stored;
         {
             const utilityProfile::Span storeTimed("gpu_region_store");
@@ -679,7 +683,10 @@ public:
 
         // Not even the thinnest strip of the region fits the buffers a kernel may bind.
         TooLarge,
-        DeviceError
+        DeviceError,
+
+        // A member's result check was set once the device work was done; failure() is the reason it gave.
+        Rejected
     };
 
     FailureKind failureKind() const
@@ -764,6 +771,54 @@ private:
         } else {
             fail(memberTask, "the node failed to record its GPU work");
         }
+    }
+
+    // Copies the status words of the member's checks to host memory in the command buffer that writes them, for
+    // resultsAccepted() to read.
+    bool recordResultChecks(int memberTask,
+                            const std::vector<GpuResultCheck>& checks,
+                            gpu::GpuRecordContext& recorder)
+    {
+        if (checks.empty()) {
+            return true;
+        }
+        std::size_t words = 0;
+        for (const GpuResultCheck& check : checks) {
+            words += check.words;
+        }
+        const std::shared_ptr<gpu::GpuBuffer> readback = std::make_shared<gpu::GpuBuffer>();
+        const gpu::GpuStatus created = gpu::GpuBuffer::createStaging(recorder.device(), (VkDeviceSize)words * sizeof(std::uint32_t), gpu::kGpuBufferDefaultUsage, *readback);
+        if (!created) {
+            return failGpu(memberTask, "cannot allocate the read-back of its result checks", created);
+        }
+        // Work a stop leaves running still writes it after the run is gone.
+        recorder.hold(readback);
+        std::size_t firstWord = 0;
+        for (const GpuResultCheck& check : checks) {
+            const VkDeviceSize bytes = (VkDeviceSize)check.words * sizeof(std::uint32_t);
+            if (!recorder.copyBuffer(*check.status, 0, *readback, (VkDeviceSize)firstWord * sizeof(std::uint32_t), bytes)) {
+                failRecording(memberTask, recorder);
+
+                return false;
+            }
+            _resultChecks.push_back(PendingResultCheck { memberTask, readback, firstWord, check.words, check.reason });
+            firstWord += check.words;
+        }
+
+        return true;
+    }
+
+    // Only once every submission of the run has been waited for.
+    bool resultsAccepted()
+    {
+        for (const PendingResultCheck& check : _resultChecks) {
+            const std::uint32_t* words = static_cast<const std::uint32_t*>(check.readback->mapped()) + check.firstWord;
+            if (std::any_of(words, words + check.words, [](std::uint32_t word) { return word != 0; })) {
+                return fail(check.task, check.reason.empty() ? std::string(kFallbackRejected) : check.reason, FailureKind::Rejected);
+            }
+        }
+
+        return true;
     }
 
     EffectInstance::RenderRoIRetCode failed()
@@ -2629,6 +2684,8 @@ private:
                 args.outputRect = renderRectOf(member);
                 args.refinement = refinementOf(member);
                 args.prepared = member.prepared;
+                std::vector<GpuResultCheck> resultChecks;
+                args.resultChecks = &resultChecks;
                 if (!setInputs(member, &args)) {
                     fail(member.task, "an input is not on the device");
 
@@ -2650,6 +2707,9 @@ private:
                 if (status != eStatusOK) {
                     failRecording(member.task, recorder);
 
+                    return EffectInstance::eRenderRoIRetCodeFailed;
+                }
+                if (!recordResultChecks(member.task, resultChecks, recorder)) {
                     return EffectInstance::eRenderRoIRetCodeFailed;
                 }
                 if ((member.fullSlot >= 0) && !recordFullScaleDownscale(member, recorder, out.layout.bounds)) {
@@ -3482,6 +3542,8 @@ private:
             args.outputRect = rect;
             args.refinement = refinementOf(member);
             args.prepared = member.prepared;
+            std::vector<GpuResultCheck> resultChecks;
+            args.resultChecks = &resultChecks;
             if (!setInputs(member, &args)) {
                 fail(member.task, "a strip of its input is not on the device");
 
@@ -3503,6 +3565,9 @@ private:
             if (status != eStatusOK) {
                 failRecording(member.task, recorder);
 
+                return EffectInstance::eRenderRoIRetCodeFailed;
+            }
+            if (!recordResultChecks(member.task, resultChecks, recorder)) {
                 return EffectInstance::eRenderRoIRetCodeFailed;
             }
             if ((member.fullSlot >= 0) && !recordFullScaleDownscale(member, recorder, outRect)) {
@@ -4450,6 +4515,16 @@ private:
     // By slot: the device image storeOutputs() made of it, and what makes the store or the viewer holding it evict it.
     std::vector<GpuDeviceImagePtr> _deviceImages;
     std::vector<std::function<void()>> _holderEvicts;
+
+    // The checks the members of every segment and strip recorded, the words of each in readback from firstWord on.
+    struct PendingResultCheck {
+        int task;
+        std::shared_ptr<gpu::GpuBuffer> readback;
+        std::size_t firstWord;
+        unsigned int words;
+        std::string reason;
+    };
+    std::vector<PendingResultCheck> _resultChecks;
     NodePtr _failedNode;
     std::string _failure;
     FailureKind _failureKind;
@@ -4587,7 +4662,7 @@ runGpuRegion(const FrameRenderContextPtr& context,
         report = &localReport;
     }
     const RenderStatsPtr& stats = context->getStats();
-    const char* reason = kFallbackNoGpu;
+    std::string reason = kFallbackNoGpu;
     std::string detail = "no GPU is available";
     int retries = 0;
     NodePtr node;
@@ -4671,6 +4746,10 @@ runGpuRegion(const FrameRenderContextPtr& context,
                 case RegionRun::FailureKind::TooLarge:
                     reason = kFallbackTooLarge;
                     break;
+                case RegionRun::FailureKind::Rejected:
+                    reason = detail;
+                    detail = kFallbackRejected;
+                    break;
                 default:
                     reason = kFallbackDeviceError;
                     break;
@@ -4719,7 +4798,7 @@ runGpuRegion(const FrameRenderContextPtr& context,
     if (stats) {
         stats->noteCpuFallback(reason);
     }
-    logRegion(node, QString::fromUtf8("GPU region rendered on the CPU (%1): %2").arg(QString::fromUtf8(reason), QString::fromUtf8(detail.c_str())));
+    logRegion(node, QString::fromUtf8("GPU region rendered on the CPU (%1): %2").arg(QString::fromUtf8(reason.c_str()), QString::fromUtf8(detail.c_str())));
 
     return renderMembersOnCpu(context, graph, region, leaseCpu, runtime, rootPlanes, report);
 }

@@ -728,7 +728,7 @@ future core work has solid ground to build on.
 | M632 | Linear Input Data Refresh | todo | M299 |  | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
 | M633 | Shared Geometry Group Selection | done | - | natron-executor-2 | E9 |  | | [M633-shared-geometry-group-selection.md](PLAN/MILESTONES/M633-shared-geometry-group-selection.md) |
 | M634 | VDB Grids In Geometry Cache | done | M417 |  | E22 | F22 | | [M634-vdb-grids-in-geometry-cache.md](PLAN/MILESTONES/M634-vdb-grids-in-geometry-cache.md) |
-| M635 | Layered Flatten Clipping And Groups | doing | M79 | natron-executor-5 | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
+| M635 | Layered Flatten Clipping And Groups | doing | M79 | natron-executor-5 | E3 |  | response | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
 | M636 | For-Each Loop Thread Scaling | doing | - | natron-executor-2 | E22 |  | | [M636-for-each-loop-thread-scaling.md](PLAN/MILESTONES/M636-for-each-loop-thread-scaling.md) |
 | M637 | User Knob Property Persistence | done | - | natron-executor-7 | E10 |  | | [M637-user-knob-property-persistence.md](PLAN/MILESTONES/M637-user-knob-property-persistence.md) |
 | M638 | Self-Dimension Expression Listeners | done | - | bosley-executor-2 | E14 |  | | [M638-self-dimension-expression-listeners.md](PLAN/MILESTONES/M638-self-dimension-expression-listeners.md) |
@@ -1137,6 +1137,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M635 - Layered Flatten Clipping And Groups, design and fixtures (natron-executor-5, 2026-12-21):** design sent (`.local/tmp/m635/flatten-design.md`). (1) PSD ground truth for group opacity over overlapping children, a hidden base, clipping inside an isolated group and clipping onto a group: no corpus covers them. (a) someone with Photoshop saves the 64x64 P4 file from the design (recommended), (b) a Photopea-saved PSD, or (c) psd-tools' composite as the reference, labelled as such. (2) Krita fixtures K1/K2 need Krita, which this host cannot download (kde.org unreachable): your desktop, the GPU host or a cloud VM, or build them in Krita from the design. (3) A clipping run whose PSD base is a layer we cannot draw (text, shape, adjustment): leave the clipped layers out of the flatten (recommended) instead of drawing them unclipped?
 
 - **M567 - USD Light Linking, screenshots (natron-executor-5, 2026-12-21):** three Cycles renders (no links, light link, shadow link) and the five-rule panel sent. OK to merge into F38?
 

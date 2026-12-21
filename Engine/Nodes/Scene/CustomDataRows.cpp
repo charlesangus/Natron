@@ -25,6 +25,7 @@
 
 #include "CustomDataRows.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <list>
 
@@ -48,6 +49,19 @@ namespace {
             .arg((qulonglong)row)
             .arg(what)
             .toStdString();
+    }
+
+    // Whether ${name} in an expression parses as a reference to a variable: [A-Za-z_][A-Za-z0-9_]*.
+    bool
+    isExpressionVariableName(const std::string& name)
+    {
+        const auto startsName = [](char c) {
+            return ((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')) || (c == '_');
+        };
+
+        return !name.empty() && startsName(name[0]) && std::all_of(name.begin(), name.end(), [&startsName](char c) {
+            return startsName(c) || ((c >= '0') && (c <= '9'));
+        });
     }
 
     std::vector<std::string>
@@ -167,6 +181,14 @@ toExpressionVariables(const std::string& tableLabel,
 {
     for (std::size_t i = 0; i < data->size(); ++i) {
         SceneLayerCustomDatum& datum = (*data)[i];
+        if (!isExpressionVariableName(datum.name)) {
+            *error = rowError(tableLabel, i + 1,
+                              QCoreApplication::translate("CustomDataRows", "an expression cannot refer to the name %1: use letters, digits and "
+                                                                            "underscores, not starting with a digit.")
+                                  .arg(QString::fromStdString(datum.name)));
+
+            return false;
+        }
         if (datum.value.IsHolding<int>()) {
             datum.value = PXR_NS::VtValue(static_cast<std::int64_t>(datum.value.UncheckedGet<int>()));
         } else if (datum.value.IsHolding<PXR_NS::TfToken>()) {

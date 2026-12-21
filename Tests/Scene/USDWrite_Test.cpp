@@ -3218,6 +3218,60 @@ protected:
         }
     }
 
+    // Writes looks/red.usda and looks/blue.usda in tmp, whose default prims hold a child Red and
+    // Blue, and returns the expression that names one by the variable LOOK.
+    static std::string writeLooks(const QTemporaryDir& tmp)
+    {
+        const std::string dir = tmp.path().toStdString() + "/looks";
+        EXPECT_TRUE(QDir().mkpath(QString::fromStdString(dir)));
+        for (const std::pair<const char*, const char*>& look : { std::make_pair("red", "Red"), std::make_pair("blue", "Blue") }) {
+            PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateNew(dir + "/" + look.first + ".usda");
+            EXPECT_TRUE(layer && layer->ImportFromString(std::string("#usda 1.0\n(\n    defaultPrim = \"Look\"\n)\n\ndef Xform \"Look\"\n{\n    def Scope \"") + look.second + "\"\n    {\n    }\n}\n") && layer->Save());
+        }
+
+        return "`\"" + dir + "/${LOOK}.usda\"`";
+    }
+
+    // /Variable references a look through expression, and /Fixed always the red one.
+    static std::string expressionScene(const std::string& expression,
+                                       const QTemporaryDir& tmp)
+    {
+        return "#usda 1.0\n\n"
+               "def Xform \"Variable\" (\n"
+               "    prepend references = @"
+            + expression + "@\n"
+                           ")\n"
+                           "{\n"
+                           "    asset texture = @`\"./${LOOK}.png\"`@\n"
+                           "}\n\n"
+                           "def Xform \"Fixed\" (\n"
+                           "    prepend references = @"
+            + tmp.path().toStdString() + "/looks/red.usda@\n"
+                                         ")\n"
+                                         "{\n"
+                                         "}\n";
+    }
+
+    // The stage of root, whose variable LOOK is red, has the red look, and the blue one once LOOK is.
+    static void expectFollowsLook(const PXR_NS::SdfLayerRefPtr& root)
+    {
+        const PXR_NS::SdfPath red("/Variable/Red");
+        const PXR_NS::SdfPath blue("/Variable/Blue");
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(root);
+        ASSERT_TRUE(static_cast<bool>(stage));
+        EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(red)));
+        EXPECT_FALSE(static_cast<bool>(stage->GetPrimAtPath(blue)));
+        EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Fixed/Red"))));
+
+        const PXR_NS::VtDictionary written = root->GetExpressionVariables();
+        PXR_NS::VtDictionary changed = written;
+        changed["LOOK"] = PXR_NS::VtValue(std::string("blue"));
+        root->SetExpressionVariables(changed);
+        EXPECT_FALSE(static_cast<bool>(stage->GetPrimAtPath(red)));
+        EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(blue)));
+        root->SetExpressionVariables(written);
+    }
+
     static const std::vector<USDWrite::ExportModeEnum> kModes;
 };
 
@@ -3389,6 +3443,75 @@ TEST_F(USDWriteExplicitMetadataTest, ASavedRegionsStageVariablesAreOnItsFileAndO
     EXPECT_TRUE(hasEdit(file, "a"));
     expectStageVariables(root, "red", 3);
     expectStageVariables(file, "red", 3);
+}
+
+TEST_F(USDWriteExplicitMetadataTest, AReferenceThroughAnExpressionInAFileFollowsTheVariable)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string expression = writeLooks(tmp);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    PXR_NS::SdfLayerRefPtr scene = PXR_NS::SdfLayer::CreateNew(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(scene));
+    ASSERT_TRUE(scene->ImportFromString(expressionScene(expression, tmp)));
+    ASSERT_TRUE(scene->Save());
+    NodePtr reader = after(PLUGINID_NATRON_USDREAD, NodePtr());
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path.toStdString());
+    NodePtr variables = configure(reader, "preceding", "");
+    ASSERT_TRUE(bool(variables));
+    setStageVariables(variables, "red", "3");
+
+    for (const USDWrite::ExportModeEnum mode : { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattenLayers }) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(variables, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectStageVariables(root, "red", 3);
+        expectFollowsLook(root);
+    }
+}
+
+// A layer of the scene itself, whose asset paths the write rewrites in both modes.
+TEST_F(USDWriteExplicitMetadataTest, AReferenceThroughAnExpressionInTheSceneIsWrittenAsAuthored)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string expression = writeLooks(tmp);
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("expression");
+    ASSERT_TRUE(layer->ImportFromString(expressionScene(expression, tmp)));
+    NodePtr variables = configure(read(kLayerStackScene), "preceding", "");
+    ASSERT_TRUE(bool(variables));
+    setStageVariables(variables, "red", "3");
+    const ScenePayload scene = SceneOps::appendLayer(evaluate(variables), layer, 1);
+
+    for (const USDWrite::ExportModeEnum mode : { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattenLayers }) {
+        SCOPED_TRACE((int)mode);
+        ExportSettings settings;
+        settings.outputPath = shotDir(tmp, mode) + QString::fromUtf8("/shot.usda");
+        settings.exportMode = mode;
+        UsdExport::ExportReport report;
+        ASSERT_TRUE(UsdExport::writeScene(scene, settings, &report)) << report.error.toStdString();
+        PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::FindOrOpen(settings.outputPath.toStdString());
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectStageVariables(root, "red", 3);
+        expectFollowsLook(root);
+
+        const auto referenceOf = [&root](const char* path) {
+            PXR_NS::SdfReferenceListOp references;
+            root->HasField(PXR_NS::SdfPath(path), PXR_NS::SdfFieldKeys->References, &references);
+            const std::vector<PXR_NS::SdfReference> items = references.GetAppliedItems();
+
+            return (items.size() == 1) ? items[0].GetAssetPath() : std::string();
+        };
+        EXPECT_EQ(expression, referenceOf("/Variable"));
+        EXPECT_EQ(std::string("../looks/red.usda"), referenceOf("/Fixed"));
+        const PXR_NS::SdfAttributeSpecHandle texture = root->GetAttributeAtPath(PXR_NS::SdfPath("/Variable.texture"));
+        ASSERT_TRUE(static_cast<bool>(texture));
+        const PXR_NS::VtValue texturePath = texture->GetDefaultValue();
+        ASSERT_TRUE(texturePath.IsHolding<PXR_NS::SdfAssetPath>());
+        EXPECT_EQ(std::string("`\"./${LOOK}.png\"`"), texturePath.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+    }
 }
 
 TEST_F(USDWriteExplicitMetadataTest, ALayerBreakKeepsTheMetadataOnTheRoot)

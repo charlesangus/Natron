@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <fstream>
 #include <list>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -617,6 +618,11 @@ TEST_F(ConfigureLayerLiveTest, AStageVariableRowThatCannotBeWrittenFailsNamingIt
         { "", "String", "blue" },
         { "TAKE", "Integer", "three" },
         { "SCALE", "Float", "0.5" },
+        { "MY-LOOK", "String", "blue" },
+        { "MY LOOK", "String", "blue" },
+        { "2ND", "String", "blue" },
+        { "ns:LOOK", "String", "blue" },
+        { "L\xc3\xb6\xc3\xb6K", "String", "blue" },
     };
 
     for (const std::vector<std::string>& row : bad) {
@@ -634,6 +640,98 @@ TEST_F(ConfigureLayerLiveTest, AStageVariableRowThatCannotBeWrittenFailsNamingIt
     setStageVariables(node, { good });
     EXPECT_EQ((std::size_t)2, evaluate(node).getNumLayers());
     EXPECT_TRUE(messageOf(node).isEmpty()) << messageOf(node).toStdString();
+
+    setStageVariables(node, { good, { "_look_2", "String", "blue" } });
+    EXPECT_EQ((std::size_t)2, evaluate(node).getNumLayers());
+    EXPECT_TRUE(messageOf(node).isEmpty()) << messageOf(node).toStdString();
+}
+
+TEST_F(ConfigureLayerLiveTest, CustomDataTakesNamesAStageVariableCannotHave)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    KnobLayerCustomData* customData = dynamic_cast<KnobLayerCustomData*>(node->getKnobByName(kUSDConfigureLayerParamCustomData).get());
+    ASSERT_TRUE(customData != NULL);
+    customData->setTable({ { "L\xc3\xb6\xc3\xb6k", "String", "a" }, { "ns:key", "String", "b" } });
+
+    const ScenePayload output = evaluate(node);
+    EXPECT_TRUE(messageOf(node).isEmpty()) << messageOf(node).toStdString();
+    ASSERT_EQ((std::size_t)2, output.getNumLayers());
+    const PXR_NS::VtDictionary written = layersOf(output)[1]->GetCustomLayerData();
+    EXPECT_EQ((std::size_t)1, written.count("L\xc3\xb6\xc3\xb6k"));
+    EXPECT_EQ((std::size_t)1, written.count("ns"));
+}
+
+TEST_F(ConfigureLayerLiveTest, EveryControlInScopeHasItsKnobAndNoOther)
+{
+    enum ExpectedEnum {
+        // A knob with a companion toggle.
+        eExpectedToggled,
+        // A knob with none: an empty Save Path or table sets nothing, and Applies To always applies.
+        eExpectedPlain,
+        // Left out on purpose: the node has no such control.
+        eExpectedAbsent
+    };
+    struct Control {
+        const char* label;
+        const char* name;
+        ExpectedEnum expected;
+    };
+    const Control controls[] = {
+        { "Applies To", "appliesTo", eExpectedPlain },
+        { "Save Path", "savePath", eExpectedPlain },
+        { "Default Prim", "defaultPrim", eExpectedToggled },
+        { "Comment", "comment", eExpectedToggled },
+        { "Start Time", "startTime", eExpectedToggled },
+        { "End Time", "endTime", eExpectedToggled },
+        { "Time Codes Per Second", "timeCodesPerSecond", eExpectedToggled },
+        { "Frames Per Second", "framesPerSecond", eExpectedToggled },
+        { "Up Axis", "upAxis", eExpectedToggled },
+        { "Meters Per Unit", "metersPerUnit", eExpectedToggled },
+        { "Color Configuration", "colorConfiguration", eExpectedToggled },
+        { "Color Management System", "colorManagementSystem", eExpectedToggled },
+        { "Render Settings Prim Path", "renderSettingsPrimPath", eExpectedToggled },
+        { "Custom Data", "customData", eExpectedPlain },
+        { "Stage Variables", "stageVariables", eExpectedPlain },
+        { "Flatten Input", "flattenInput", eExpectedAbsent },
+        { "Start New Layer", "startNewLayer", eExpectedAbsent },
+        { "Set Input Active Layer to Explicit", "setInputActiveLayerToExplicit", eExpectedAbsent },
+        { "Also Set Metadata on Stage Root Layer", "alsoSetMetadataOnStageRootLayer", eExpectedAbsent },
+    };
+    NodePtr node = configure(NodePtr(), "preceding");
+    ASSERT_TRUE(static_cast<bool>(node));
+
+    std::set<std::string> toggles;
+    for (const Control& control : controls) {
+        SCOPED_TRACE(control.label);
+        const std::string name(control.name);
+        const KnobIPtr knob = node->getKnobByName(name);
+        const KnobIPtr toggle = node->getKnobByName(name + "Authored");
+        EXPECT_EQ(control.expected != eExpectedAbsent, static_cast<bool>(knob)) << name;
+        EXPECT_EQ(control.expected == eExpectedToggled, static_cast<bool>(toggle)) << name << "Authored";
+        if (knob) {
+            EXPECT_EQ(std::string(control.label), knob->getLabel());
+        }
+        if (toggle) {
+            EXPECT_TRUE(dynamic_cast<KnobBool*>(toggle.get()) != NULL);
+            toggles.insert(name + "Authored");
+        }
+    }
+
+    // A control left out has no fixed script name to look for: match its label too.
+    for (const KnobIPtr& knob : node->getKnobs()) {
+        for (const Control& control : controls) {
+            if (control.expected == eExpectedAbsent) {
+                EXPECT_NE(QString::fromUtf8(control.label).toLower(), QString::fromStdString(knob->getLabel()).toLower()) << knob->getName();
+            }
+        }
+        const std::string& name = knob->getName();
+        const std::string suffix("Authored");
+        if ((name.size() > suffix.size()) && (name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+            EXPECT_EQ((std::size_t)1, toggles.count(name)) << name << " is the toggle of no listed control";
+        }
+    }
 }
 
 TEST_F(ConfigureLayerLiveTest, ChangingAValueChangesTheLayer)

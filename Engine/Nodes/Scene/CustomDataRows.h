@@ -61,7 +61,8 @@ bool toDictionary(const std::vector<SceneLayerCustomDatum>& data,
 /**
  * @brief Converts the values of data, as parseRows() left them, to the types USD evaluates in an
  * expression: an integer to an int64, tokens to strings. False, with *error naming the row as
- * parseRows() does, when one has no such type, as a float has none.
+ * parseRows() does, when one has no such type, as a float has none, or a name an expression cannot
+ * refer to, one not matching [A-Za-z_][A-Za-z0-9_]*.
  **/
 bool toExpressionVariables(const std::string& tableLabel,
                            std::vector<SceneLayerCustomDatum>* data,

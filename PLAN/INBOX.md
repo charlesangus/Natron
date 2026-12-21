@@ -61,3 +61,7 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
   - release job: `NatronUtilityGoldenTest`, `USDRenderMoonRayTest`, `USDRenderMoonRayDeepTest`;
   - GPU-off job (first run of the GPU-off tests): `USDRenderMoonRayTest`, `USDShaderTweakCyclesTest`.
 - Same run, GPU-off job: `NativeColorWarpGpuTest.OnlyColourPixelsGoToTheDevice` failed deterministically (it expects `canRenderOnGpu` true without a GPU backend). Fixed on #740 by compiling it only with `NATRON_HAVE_GPU`.
+
+### 2026-12-21T10:00:00Z — flake
+- from: nightly investigation (PR #740)
+- In Nightly dispatch run 50742501264 (both jobs green), these failed in the parallel ctest run and passed on the serial retry: release job `USDRenderMoonRayTest`; GPU-off job `USDRenderMoonRayTest`, `USDRenderMoonRayDeepTest`. The MoonRay render tests have now retried in four consecutive Nightly runs.

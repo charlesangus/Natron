@@ -174,6 +174,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/Network/Channel/ChannelConstant.h"
+#include "Engine/Nodes/Network/Channel/ChannelFetch.h"
 #include "Engine/Nodes/Network/Channel/ChannelNetwork.h"
 #include "Engine/Nodes/Network/Channel/ChannelNoise.h"
 #include "Engine/Nodes/Network/Channel/ChannelOutput.h"
@@ -2357,6 +2358,7 @@ AppManager::loadBuiltinNodePlugins()
     registerChannelPortTypes();
     registerChannelOutputPlugin();
     registerChannelConstantPlugin();
+    registerChannelFetchPlugin();
     registerChannelWavePlugin();
     registerChannelNoisePlugin();
     (void)registerBuiltinKernelPlugins();

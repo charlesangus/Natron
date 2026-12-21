@@ -77,3 +77,7 @@ Gate run 50839599792 (fast, d436d07370, shard 2): `USDRenderMoonRayDeepTest.FogB
 - from: natron-executor-4
 
 Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate` failed in the parallel run and passed on retry. NatronUtilitySamplingDelegate .***Exception: SegFault  9.45 sec. M524 changes only the node graph GUI. Add to the flake evidence.
+
+### 2026-12-21T14:45:00-05:00 — change-request
+- refs: M575
+- From natron-executor-5: M567 - USD Light Linking no longer builds `KnobRowList`. `NativeKnobRepeat` (`Engine/Nodes/NativeKnobRepeat.{h,cpp}`) already has the count, typed blocks, save/load and undo, and gains per-row Add After and Remove in M567.P3.T1. Point M575 - USD Restructure And Graft at it (its assumption, the USDGraft task and the 2026-11-24 decision name `KnobRowList`). Blocks past the count are deleted, not hidden.

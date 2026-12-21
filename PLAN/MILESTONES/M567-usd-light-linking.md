@@ -20,7 +20,7 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 **In:**
 - Phase 1 probe: a test scene and a probe test over Storm, Cycles, MoonRay and Utility, recorded as a table in Decisions and in the node docs.
 - Phase 2: the Cycles Hydra delegate fork reads `lightLink` and `shadowLink` and maps them onto Cycles light sets; the image pin bump in `tools/ci/local/Dockerfile` (user, 2026-11-24: patch Cycles here, not as a follow-up).
-- `USDLightLink` with the row lists above. Rows come from the reusable `KnobRowList` helper that this milestone builds (M567.P3.T1), which M575 - USD Restructure And Graft later reuses for USDGraft.
+- `USDLightLink` with the row lists above. Rows come from `NativeKnobRepeat`, which gains Add After and Remove here (M567.P3.T1), which M575 - USD Restructure And Graft later reuses for USDGraft.
 - A node warning naming the delegates the probe found not to show links.
 - Docs `Engine/Nodes/Scene/docs/USDLightLink.md`, toolbar entry in the USD Lights submenu (M520), icon, tests.
 
@@ -35,9 +35,9 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 - `Light` matches no light: the row warns "no lights matched"; matched prims that are not lights are skipped with a warning naming the first.
 - Empty `Includes` with a set `Excludes`: the light keeps its default root include and gains the excludes ("everything except").
 - Non-empty `Includes`: `includeRoot` is turned off on that collection so only the includes are lit. This replaces the light's existing includes; the node edits, it does not append.
-- Prim-centric row: every light matched by `Includes` gets the prims added to its includes, every light matched by `Excludes` gets them added to its excludes; a light matched by neither is untouched. Rows combine: several rows hitting one light merge, in row order, rather than replacing each other (a replace applies once per light and type, from its first row).
+- Prim-centric row: it chooses which lights reach the prims and leaves every other prim's lighting alone. With `Includes` set, each matched light keeps its links but reaches the prims (removed from its excludes, added to its includes if its root include is off), and every other light on the stage gains them as excludes. Lights matched by `Excludes` gain them as excludes, which wins over `Includes`. Light-centric rows hitting one light merge in row order rather than replacing each other (a replace applies once per light and type, from its first row).
 - Disabled row: contributes nothing. A collection row with a blank name or prim: contributes nothing, warns.
-- A light with a link collection authored upstream: the node's first row for it replaces it.
+- A light with a link collection authored upstream: the node's first light-centric row for it replaces it; a prim-centric row edits it.
 - Cycles light sets are limited to 64 per scene; past that the extra object categories fall back to the default set with a warning naming the count.
 - Delegate that does not honour links: no render error; the node warns, the link is still authored (other tools read it).
 
@@ -48,68 +48,80 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 ## Phase 567.1: Probe
 
 - [ ] M567.P1.T1 — Probe scene and per-delegate render test
-  - files: `Tests/Scene/USDLightLinkDelegates_Test.cpp`, `Tests/CMakeLists.txt`
-  - approach: two spheres and one light, built in memory, with the light's `lightLink` collection excluding sphere B and its `shadowLink` excluding sphere A. Render each delegate (Storm, Cycles, MoonRay, Utility) with and without the links, and compare mean luminance inside each sphere's pixels (primId or a known rect). Parametrise over delegates with `INSTANTIATE_TEST_CASE_P`; absent delegates return early as the existing delegate tests do (no `GTEST_SKIP`). A delegate that does not honour a link is recorded, not failed: the test asserts the recorded table, which Phase 2 updates for Cycles.
-  - verify: the release gate runs the test and prints a table; every available delegate has a light-link and a shadow-link verdict.
+  - files: `Tests/Scene/USDLightLinkDelegates_Test.cpp`, `Tests/SuiteProperties.cmake` (`Tests/Scene/*_Test.cpp` is globbed)
+  - approach: follow `meanLevel()` in `Tests/Scene/LightLevelsTestUtils.h` (`HydraRender::render`, `stormOrSkip`, `moonRayOrSkip`, `cyclesSettings`). Two spheres over a ground plane; compare fixed pixel rects with and without links. Measure a light link, a shadow link and one linked native instance per delegate (Storm, Cycles, MoonRay, Utility); print the table and assert that the unlinked render is lit. Set the REQUIRE_GL, REQUIRE_CYCLES and REQUIRE_MOONRAY variables on the suite.
+  - verify: the gate prints a light-link, shadow-link and instance verdict for all four delegates.
   - size: L
 
-- [ ] M567.P1.T2 — Record the probe table
-  - files: this milestone file (`## Decisions`), `Engine/Nodes/Scene/RenderDelegates.{h,cpp}`
-  - approach: write the table as a Decision; add `honoursLightLinks(delegateId)` and `honoursShadowLinks(delegateId)` to `RenderDelegates` so the node's warning and the docs agree with the tests; the T1 test asserts the constants against the measurement.
-  - verify: gtest — the constants equal the probe verdicts; an unknown delegate id returns false for both.
+- [ ] M567.P1.T2 — Delegate constants the probe asserts
+  - files: `Engine/Nodes/Scene/RenderDelegates.{h,cpp}`, `Tests/Scene/USDLightLinkDelegates_Test.cpp`, `Tests/Scene/RenderDelegates_Test.cpp`
+  - approach: add `honoursLightLinks(id)` and `honoursShadowLinks(id)`, resolving `sceneDefault` first (ids: `CyclesAovs.h`, `MoonRayAovs.h`, `RenderDelegates.h`); the probe asserts them against its measurement. The PM records the measured table under Decisions.
+  - verify: constants equal the measurement; an unknown id returns false for both.
+  - size: M
+
+- [ ] M567.P1.T3 — Register the light-linking scene index for Cycles and MoonRay
+  - files: `Engine/Nodes/Scene/Utility/UtilityRendererPlugin.cpp` (called from `LiveTextureResolver.cpp`), `Tests/Scene/USDLightLinkDelegates_Test.cpp`
+  - approach: `HdsiLightLinkingSceneIndex` is what turns link collections into Hydra categories, and only "Natron Utility" has it. Register it for "Cycles" and "Moonray" with the callback overload of `RegisterSceneIndexForRenderer`, phase 0, `InsertionOrderAtEnd`.
+  - verify: the probe shows MoonRay honouring both links; existing goldens unchanged.
   - size: M
 
 ## Phase 567.2: Cycles fork
 
 - [ ] M567.P2.T1 — Map light and shadow links onto Cycles light sets
-  - files: `.local/forks/cycles/src/hydra/{light.cpp,geometry.inl,render_delegate.cpp,light.h}`, `tools/ci/local/Dockerfile`
-  - approach: Hydra gives each light the token of its `lightLink` and `shadowLink` collection (`GetLightParamValue`) and each geometry the categories it belongs to (`GetCategories`), as hdMoonray reads them. Keep a delegate-wide table of the distinct category combinations of the geometry; give each combination a set index (at most 64, index 0 is "all"); an object's `receiver_light_set`/`blocker_shadow_set` is its combination's index, and a light's `light_set_membership`/`shadow_set_membership` is the bitmask of every combination its category belongs to (a light with no link collection has all bits). A category change on a light or geometry re-syncs the affected objects, as hdMoonray re-syncs geometry. Commit to the fork branch, then bump `NATRON_CYCLES_COMMIT` and its SHA256 in the Dockerfile; rebase on M494's and M568's fork changes, whichever landed first, since all three change the fork and its pin.
-  - verify: the fork builds in the image (release gate); the probe test of M567.P1.T1 now shows Cycles honouring light and shadow links, and the recorded table is updated; a Cycles render without links is unchanged against the existing goldens.
+  - files: `src/hydra/{light,geometry,instancer,render_delegate,session}.{h,cpp}`, `geometry.inl` in `.local/forks/cycles-m567` (branch `natron/m567-light-linking`)
+  - approach: read the link tokens from the light data source and `HdCategoriesSchema` from the prim, as this delegate syncs from data sources; add `DirtyCategories` to `GetInitialDirtyBitsMask`. Collect all lights and geometry first and assign indices once before the render, not in each parallel Sync. Separate light and shadow tables, ignoring tokens no light uses. Index 0 is reserved for objects in every link in use and is the overflow fallback, and every light mask has bit 0; every other combination, "no category" included, gets 1-63. A light with no link has every bit. Set indices per instance, since Cycles has one `Object` each: follow Natron's `UtilityInstancer::computeInstanceCategories` and add the prim's and instancer's own categories. Tag changed objects, and the light manager with `LIGHT_MODIFIED`. Past 63 combinations warn with the count.
+  - verify: review against the index rule; the image build of M567.P2.T2 compiles it.
   - size: L
+
+- [ ] M567.P2.T2 — Bump the Cycles pin
+  - files: `tools/ci/local/deps/pins-image.json`, `Engine/Nodes/Scene/Shaders/manifest/cycles.json`, `Engine/Nodes/Scene/RenderDelegates.cpp`
+  - approach: push the fork branch; set the pin's `version`, `url`, `asset` and `sha256`; `mirror.py upload cycles`; set the manifest's `source.commit`; dispatch `dev-image.yml` before the gate. Set the Cycles constants to true. If F26 - MaterialX Rendering has landed a newer pin, rebase the fork branch on it first.
+  - verify: the probe shows Cycles honouring light, shadow and instance links; Cycles goldens unchanged.
+  - size: M
 
 ## Phase 567.3: The node
 
-- [ ] M567.P3.T1 — A reusable knob row list
-  - files: `Engine/Nodes/KnobRowList.{h,cpp}` (new), `Tests/Native/KnobRowList_Test.cpp` (or beside the existing native-node tests), `Tests/CMakeLists.txt`
-  - approach: a generic helper modelled on `RFVSwitch`'s row handling (`Engine/Nodes/RFV/RFVSwitch.{h,cpp}`, which stays as it is). A node declares a count knob (script name, label, maximum) and a per-row column spec: a knob factory per column plus a script-name prefix, so `light` gives `light<i>`. The helper creates rows up to the maximum, hides the rows past the count as secret, and gives each row Add After and Remove buttons. Those buttons shift the values, animation and expressions of the rows below and change the count, in one undoable edit, then emit a rows-changed callback. Rows are ordinary knobs, so they animate and take expressions, which `KnobTable` cells can't (see `Engine/Nodes/Metadata/docs/MetadataModify.md`). The helper is not specific to light links: M575 - USD Restructure And Graft's USDGraft reuses it.
-  - verify: a gtest on a test holder with two columns (string, bool) checks that the count shows and hides rows, that Add After at row 1 shifts rows 2 onward down with their values and an animated key, that Remove shifts them up, and that a project save/load round trip keeps the rows.
+- [ ] M567.P3.T1 — Add After and Remove for repeated knob rows
+  - files: `Engine/Nodes/NativeKnobRepeat.{h,cpp}`, `Tests/NativeKnobRepeat_Test.cpp`
+  - approach: `NativeKnobRepeat` already has the count, typed blocks, save/load and undo. Add optional Add After and Remove buttons per block that shift the values, animation and expressions of the blocks below and change the count, in one undoable edit. Blocks past the count are deleted, not hidden. A node that does not ask for the buttons is unchanged. M575 - USD Restructure And Graft reuses it.
+  - verify: inserting and removing shift an animated key and an expression; undo and a save/load round trip restore the rows; `GeoAttribCreate` and `GeoFuse` unchanged.
   - size: L
 
 - [ ] M567.P3.T2 — Rule rows and light-centric authoring
-  - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`, `Engine/Nodes/Scene/USDLightLink.reg.inc`, `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`
-  - approach: node with rule rows on `KnobRowList` (M567.P3.T1): `ruleCount` and per row Enable, Light, Includes, Excludes, Type, Prim-Centric (patterns from M562; labels equal the readable script names). A light-centric row writes through `authorCollection()` on `UsdLuxLightAPI::GetLightLinkCollectionAPI()` or `GetShadowLinkCollectionAPI()` of each matched light, with the include-root rules from Edge cases. Row-count limit 1024. Warnings per Edge cases plus the delegate warning from `RenderDelegates`.
+  - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`, `Engine/Nodes/Scene/USDLightLink.reg.inc`, `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`, `Tests/Scene/USDLightLink_Test.cpp`
+  - approach: rule rows on `NativeKnobRepeat` (`countMaximum` 1024): `ruleCount` and per row Enable, Light, Includes, Excludes, Type, Prim-Centric (String knobs set up as prim patterns through `configure`; labels equal the readable script names). `authorCollection()` replaces membership, so merge all rows per light and type in memory, then author each collection once on `GetLightLinkCollectionAPI()` or `GetShadowLinkCollectionAPI()`, with the include-root rules from Edge cases. Warnings per Edge cases plus the delegate warning from `RenderDelegates`.
   - verify: gtest on an in-memory stage — links on two lights from two rows, empty includes keeping the root, non-empty includes dropping it, shadow type writes `shadowLink`, a light named by a collection reference (M566), a disabled row, a non-light match warns, removing a row removes its effect.
   - size: L
 
 - [ ] M567.P3.T3 — Prim-centric rows
   - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`, `Tests/Scene/USDLightLink_Test.cpp`
-  - approach: a row with Prim-Centric on resolves its Light pattern as the target prims and Includes and Excludes as light patterns, then runs the light-centric write per light, merging with what earlier rows wrote to that light (Edge cases).
-  - verify: gtest — three lights, a prim included by one and excluded by another, a light matched by neither unchanged, two rows hitting one light merge, chained nodes merge.
+  - approach: resolve the row's Light pattern as the target prims and Includes and Excludes as light patterns, then apply the prim-centric edge case per light. These rows edit a light's current links, upstream ones included, and never replace them.
+  - verify: gtest — three lights: Includes naming one leaves the prim lit by it alone and every other prim's lighting unchanged; Excludes removes only the named light; an included light whose link had dropped the root still reaches the prim; two rows on one light merge; a light-centric row in a second chained node replaces the first node's link.
   - size: M
 
 - [ ] M567.P3.T4 — Collection rows
-  - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`
-  - approach: `collectionCount` rows of Prim, Name, Includes, Excludes authored with `authorCollection()` (replace semantics, namespaced names allowed) before the rules run, so a rule can name a collection from a row above in the same node by reference.
+  - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`, `Tests/Scene/USDLightLink_Test.cpp`
+  - approach: `collectionCount` rows of Prim, Name, Includes, Excludes authored with `authorCollection()` (replace semantics, namespaced names allowed), composed before the rules resolve, so a rule can name a collection from the same node (`%name` or `%/Prim:name`, `docs/USDCollection.md`).
   - verify: gtest — a collection row then a rule using it by `%name`; a blank name warns and authors nothing.
   - size: M
 
 - [ ] M567.P3.T5 — Docs, toolbar entry, icon
-  - files: `Engine/Nodes/Scene/docs/USDLightLink.md`, `Gui/Resources/Images/NativeNodes/USDLightLink.png`
-  - approach: docs in the style of the other scene nodes: every knob, rule types, prim-centric synthesis, row merging, include-root behaviour, the delegate table from M567.P1.T2 updated for Cycles; no reference-app names. Grouping `PLUGIN_GROUP_USD_Lights` (M520), or `PLUGIN_GROUP_3D_USD` if M520 has not landed.
+  - files: `Engine/Nodes/Scene/docs/USDLightLink.md`, `tools/icons/src/USDLightLink.svg`, `Gui/Resources/Images/NativeNodes/USDLightLink.png`
+  - approach: docs in the style of the other scene nodes: every knob, rule types, prim-centric rows, row merging, include-root behaviour, the delegate table, and that MoonRay applies the first instance's links to every instance; no reference-app names. Grouping `PLUGIN_GROUP_USD_LIGHTS`.
   - verify: the node shows in the submenu; the docs name every knob and the table matches the constants.
   - size: M
 
 - [ ] M567.P3.T6 — Params-to-knob audit
   - files: this milestone file (a checked table)
-  - approach: walk the Light Linker control list in Scope against the built knobs; each In control has a knob and a doc line.
+  - approach: walk the control list in Scope against the built knobs; each In control has a knob and a doc line.
   - verify: the table in the PR body maps every control.
   - size: S
 
 ## Phase 567.4: End-to-end check
 
 - [ ] M567.P4.T1 — Render check and Xvfb GUI script
-  - files: `Tests/gui/usd_lightlink.py`, `Tests/Scene/USDLightLink_Test.cpp`
-  - approach: build two spheres, a light and USDLightLink in the Storm viewer and in Cycles, MoonRay or Utility; add a second rule row, remove a row, edit `Excludes`, and assert the stage and that the viewer render changes (knob-driven refreshes); assert the warning text for a delegate the table says does not show links. The panel at 1920x1080 with five rows is screenshotted.
+  - files: `Tests/gui/usd_lightlink.py`
+  - approach: build two spheres, a light and USDLightLink in the Storm viewer and in Cycles, MoonRay or Utility; add a second rule row, remove a row, edit `Excludes`, and assert the stage and that a delegate that honours links re-renders differently; assert the warning text for a delegate the constants say does not. Screenshot the panel at 1920x1080 with five rows. Pass it with `--gui Tests/gui/usd_lightlink.py`.
   - verify: the script passes under Xvfb at 1920x1080; the user OKs the screenshots.
   - size: M
 
@@ -121,3 +133,6 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 - 2026-11-24 — **Rule structure is Solaris' (user):** several rule rows per node (Enabled, Light or light collection, Includes, Excludes, Type Light or Shadow, Reversed as prim-centric, synthesized into light-centric links) plus collection rows, on a plain knob panel. The three-column drag-and-drop panel is out; M588 owns it.
 - 2026-11-24 — **Patch Cycles here (user):** the Cycles fork gets light and shadow linking in this milestone; Storm's result is recorded only.
 - 2026-11-24 — The reusable row-list helper `KnobRowList` is built here (M567.P3.T1) rather than in M575 - USD Restructure And Graft, because light linking ships first; M575 depends on this milestone and reuses it. RFVSwitch is not migrated onto it (planner). Deps are M562 and M566.
+- 2026-12-21 — **Freshness check (PM, from a consultant's review):** 9 of 10 tasks were stale and are rewritten above. `KnobRowList` is dropped: `NativeKnobRepeat` already does the rows and gains the two buttons. The Cycles pin moved from the Dockerfile to `pins-image.json` and the shader manifest, so the bump is its own task (P2.T2). Index 0 is Cycles' default set, not "all", so the mapping rule changed.
+- 2026-12-21 — **Only Utility gets Hydra link categories today (inferred, the probe settles it):** Natron registers `HdsiLightLinkingSceneIndex` for it alone. P1.T3 registers it for Cycles and MoonRay. PM default, not confirmed by the user: enabling MoonRay this way is in scope, since it needs no fork change.
+- 2026-12-21 — **Prim-centric meaning (PM default, not confirmed by the user):** the earlier text would have made an included light reach only the listed prims, darkening the rest of the scene. A row now chooses which lights reach the prims, and other prims are untouched.

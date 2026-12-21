@@ -200,3 +200,7 @@ Gate run 50867385007 (fast, 8561b71714):
   - Its scan misses 16 `PLUGINID_KERNEL_*` ids and `PLUGINID_NATRON_GEOKERNELGRAPH` (checked by running the id scan on main): teach it how the kernel nodes are registered.
   - CardProject25D and Cryptomatte have no menu icon and are not on the script's known-missing list (read from main, not run): draw the icons.
   - Until then, every gate that includes this script is red.
+
+### 2026-12-22T00:05:00Z — change-request
+- refs: none
+- From natron-executor-5 (found in M567 - USD Light Linking, run 50873896326): a USDRender rendered right after its graph is built writes a wrong-sized file. The first PNG from each Write was 1920x1080 with the 480x270 picture in a corner. Read from the code: USDRender gives the project format until its render settings have been read. Not checked on main. It would hit scripted and command-line renders, where nothing looks at the node first. Read the settings before the format is answered, and test a render as the first thing a script does.

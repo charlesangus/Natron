@@ -161,13 +161,13 @@ All processors created by the scope hold plain absolute prim paths, never wildca
 
 **Which path.** The viewer and the inspector work on the viewed node's stage. Between the viewed node and the scope, a re-parenting node can change a prim's path. The edit's path is mapped back to the scope's output with `SceneReparentNode::mapToInputPath`, the walk `findOwner` already does. A prim that has no path at the scope (made downstream of it) cannot be edited there; the edit is refused with a message saying so.
 
-**Matching.** Find scans the scope's children as text (the knob values), not their matched prims, so it never evaluates or loads anything:
+**Matching.** Find walks the scope's chain from the Output upward, following each node's input back to the scope's Input, and reads knob text (not matched prims), so it never evaluates or loads anything. It counts only nodes on that chain; a node inside the scope that is not connected into it is not found, because it contributes nothing to the scope's output and is not an edit that is in effect:
 
 - transform: an enabled USDEditTransform whose pattern is exactly the prim's path;
 - inspector value: an enabled USDSetAttribute whose pattern is exactly the path and whose attribute name and Primvar match;
 - hide and unhide, deactivate and reactivate: the scope's one enabled node of that shape (USDPrune in Hide mode, USDSetAttribute on `visibility` with `inherited`, USDPrune in Deactivate mode, USDConfigurePrim with only Active authored), whatever paths it lists.
 
-Disabled nodes are skipped: a disabled edit was turned off on purpose, and a new gesture makes a new edit. When several nodes match (a user duplicated one, or two live-session peers created one each), the last one in the chain wins, because it is the strongest. Nodes the user placed by hand count when they have the shape; nothing marks a node as made by the scope.
+Disabled nodes are skipped: a disabled edit was turned off on purpose, and a new gesture makes a new edit. When several nodes match (a user duplicated one, or two live-session peers created one each), the one met first on the walk from the Output (the last in the chain) wins, because it is the strongest. Nodes the user placed by hand count when they are on the chain and have the shape; nothing marks a node as made by the scope.
 
 **Pattern growth or one node per prim.** The choice depends on the kind:
 
@@ -188,11 +188,11 @@ Disabled nodes are skipped: a disabled edit was turned off on purpose, and a new
 
 ### Writing an edit
 
-**One undo step per gesture.** Today the paths mix stacks. `createEditNode` pushes its `ReconnectInputsCommand` through the node graph's `pushUndoCommand` inside the history step `commit` opens. The knob prim tools' `writePrimText` pushes a `KnobUndoCommand` on the knob's own stack while `setOnCurrentNode` pushes a `SetPrimKnobCommand` through the history. Draw-state edits push nothing. Every scope write instead runs inside one `UndoHistory::openStep` / `closeStep`: node creation, the reconnect, pattern edits (`applySceneStringEdit`) and value edits (`SceneKnobEdit` through `applySceneKnobEdits`), labelled by the gesture (`Move <prim>`, `Hide <prim>`, `Set <attribute> on <prim>`). One undo removes the values and any nodes the gesture created. Processors are created with their plain defaults and the values are then written as edits in the same step, rather than seeded as creation defaults the way `createEditNode` does it, so Reset on a knob means "no edit".
+**One undo step per gesture.** Today the paths mix stacks. `createEditNode` pushes its `ReconnectInputsCommand` through the node graph's `pushUndoCommand` inside the history step `commit` opens. The knob prim tools' `writePrimText` pushes a `KnobUndoCommand` on the knob's own stack while `setOnCurrentNode` pushes a `SetPrimKnobCommand` through the history. Draw-state edits push nothing. Every scope write instead runs inside one `UndoHistory::openStep` / `closeStep`: node creation, the reconnect, pattern edits (`applySceneStringEdit`) and value edits (`SceneKnobEdit` through `applySceneKnobEdits`), labelled by the gesture (`Move <prim>`, `Hide <prim>`, `Set <attribute> on <prim>`). One undo removes the values and any nodes the gesture created, provided node creation and the reconnect are undoable without the node graph; today they are not (see "Prototype findings"), so the scope needs a graph-free create-and-reconnect undo command. Processors are created with their plain defaults and the values are then written as edits in the same step, rather than seeded as creation defaults the way `createEditNode` does it, so Reset on a knob means "no edit".
 
 **Keying at the current frame.** The rule is the one `applySceneKnobEdits` already applies: a dimension that is animated gets a key at the current frame (`SceneKnobEdit::animated`, and `hadKey` so undo removes a key it added); a static dimension is written as a value. A new processor starts static. Key Transform (`keyTransforms`) and pivot edits (`commitPivot`) find placers and never create; with a scope they also find its processor for the prim. Toggles cannot animate: USDPrune's mode and every Prim Pattern are not animatable, nor is USDConfigurePrim's Active. A static USDSetAttribute value over an attribute that is time-sampled upstream replaces the animation, and the inspector says so when the edit is made.
 
-**New-processor transform space.** `editExistingNode` solves a drag in the space of the processor's op as composed on the viewed stage, which is exact. A new processor has no op on that stage yet, so `createEditNode` assumes its op goes last in the prim's world frame. That holds unless a node between the scope and the viewed node transforms the prim or an ancestor; then the first drag of a new processor lands off by that transform, and later drags are exact. To check in the spike or the implementation.
+**New-processor transform space.** `editExistingNode` solves a drag in the space of the processor's op as composed on the viewed stage, which is exact. A new processor has no op on that stage yet, so `createEditNode` assumes its op goes last in the prim's world frame. That holds unless a node between the scope and the viewed node transforms the prim or an ancestor; then the first drag of a new processor lands off by that transform, and later drags are exact. Not covered by the prototype; to check in the implementation.
 
 ### Serialization, graph diff and live sessions
 
@@ -336,7 +336,7 @@ The model proposes one USDEditTransform per prim (see "Pattern growth or one nod
 - You see: dragging 3 selected prims adds `Move_Box1`, `Move_Box2`, `Move_Box3` to the scope.
 - Pros: each prim moves exactly by the drag in its own frame; each can be keyed, reset or merged on its own; a later drag of one prim touches only its node.
 - Cons: a drag of 200 prims adds 200 nodes, cluttering the scope and lengthening upstream walks.
-- Implications: the find rule is exact text match on one path; the spike tests a second prim adding a second processor.
+- Implications: the find rule is exact text match on one path; a test-only prototype showed a second prim gets its own processor.
 
 **B. One processor per selection**, reused while the same set is dragged (as Always Edit Node does with `matchesExactly`).
 
@@ -346,3 +346,33 @@ The model proposes one USDEditTransform per prim (see "Pattern growth or one nod
 - Implications: find matches a whole path set; the per-prim keying and reset rules no longer hold per prim.
 
 Leaning: A, for the exactness reasons the model gives. For the user to confirm or reject.
+
+## Prototype findings
+
+A test-only prototype built a Group as a scope between a camera and a merge, with a find-or-create helper that walks the chain from the Output, and drove it through the same edit and undo-history calls the gizmo path uses. It has been removed; its five cases all passed in a remote run.
+
+**What passed**
+
+- An empty scope (Input wired straight to Output) is skipped by `Node::getInput` and found by `getRealInput` or by the containing-group check, as "The scope node" says.
+- Acquiring a processor for a prim moves that prim downstream of the scope. A second acquire for the same prim returns the same node. A second prim gets its own USDEditTransform.
+- The scope round-trips through a project save with its processor and its values.
+- A space-separated Prim Pattern is a union of its paths.
+
+**What it found**
+
+- **(a) A newline in a prim pattern ends it silently.** The text after the newline is ignored without an error. Paths are therefore written space-separated (see "Pattern growth or one node per prim"). The newline behaviour is tracked separately and is not part of this design.
+- **(b) One undo cannot remove a node a gesture created without the node graph.** The existing node creation and reconnect undo commands need the GUI node graph. In a history without it, undo resets the knob values but leaves the created node wired in, and the next gesture then creates a second processor. The scope needs a graph-free create-and-reconnect undo command that records the created node and the connection it replaced and reverses both. The same command serves scripting and live sessions, which have no node graph either. Without it, "one undo step per gesture" in "Writing an edit" does not hold.
+- **(c) Two ways to match processors.** Walking the chain from the Output gives "last wins" directly: the first matching node met is the strongest. Scanning every child of the scope would also count unconnected, hand-placed nodes, which have no effect on the output, and needs a separate rule to order several matches. The model uses the chain walk: "Find-or-create rules" states it, and a node that is not connected into the chain is not an edit in effect and is not found.
+
+## Follow-up milestones
+
+These are text for the user to turn into board rows once the open questions are answered. Question numbers refer to "Open questions". Each entry gives intent, dependencies and the questions it waits on.
+
+1. **Edit Scope Node.** Intent: the Group subclass with its own plugin ID and the acquire functions for transforms (chain walk, find-or-create, one processor per prim, readable names). Dependencies: none on other follow-ups; builds on the existing USDEditTransform and Group machinery. Waits on: question 1 (one scope or several), and question 5 for the transform rule.
+2. **Graph-Free Create-And-Reconnect Undo Command.** Intent: an undo command, usable inside one `UndoHistory` step with no GUI node graph, that creates a node and reconnects an input and reverses both. Dependencies: none. Waits on: none. It can be built first and benefits scripting and live sessions on its own.
+3. **Gizmo Drags Into The Scope.** Intent: route `SceneTransformPolicyTarget` commits, Key Transform and pivot edits into scope processors, one undo step per drag. Dependencies: the Edit Scope Node and the graph-free undo command (1, 2). Waits on: questions 1, 3, 4 and 5 (and 2 if the chooser exists).
+4. **Scene Graph Visibility And Active Toggles.** Intent: hide, unhide, deactivate and reactivate from the Scene Graph panel as USDPrune, USDSetAttribute and USDConfigurePrim edits in the scope, with the disjoint-list rules. Dependencies: the Edit Scope Node and the graph-free undo command (1, 2); the existing Scene Graph panel row menu. Waits on: questions 1 and 3.
+5. **Inspector Value Edits.** Intent: make inspector cells editable through USDSetAttribute processors in the scope, with refusals for unsupported types, relationships and instance proxies. Dependencies: the Edit Scope Node and the graph-free undo command (1, 2); the existing prim inspector, which is read-only today. Waits on: questions 1 and 3.
+6. **Scope Chooser UI.** Intent: the per-viewer menu of upstream scopes, plus None, and the indication of the current scope. Dependencies: the Edit Scope Node (1); only useful with at least one of 3, 4 or 5. Waits on: questions 1, 2 and 3 (not needed if question 1 is decided as a single scope).
+7. **Overridden-Downstream Warning.** Intent: after a scope edit, report when a node downstream of the scope holds a stronger opinion, naming it, without blocking the UI or loading payloads. Dependencies: the Edit Scope Node (1) and at least one edit path (3, 4 or 5) to show it on; the existing `SceneOps::getPropertyOpinions` and `getPrimOpinions`. Waits on: none.
+8. **Set-Merge For Path Lists.** Intent: a graph-merge handler (registered by the native nodes) that merges space-separated path-list knobs as sets, so two sides editing the same toggle list do not conflict. Dependencies: the existing graph diff and merge (M103 - Graph Diff And Merge); it pays off with the toggles milestone (4) but does not require it. Waits on: none.

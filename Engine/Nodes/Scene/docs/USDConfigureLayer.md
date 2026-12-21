@@ -68,6 +68,9 @@ branches that set the same field differently, an explicit value beats one that
 is not, and between two explicit values the stronger input wins, field by field.
 The explicit values are kept by the nodes after this one, so a node that adds
 layers downstream does not bring back the project's values.
+A node after this one that sets a Default Prim or active render settings of its
+own, such as a USDRenderSettings with Make Active on, replaces the explicit one.
+In a stronger USDMerge branch without this node, it does not.
 
 Up Axis and Meters Per Unit are hints about the scene. They never rotate or
 scale it, and USDRead's Match Project Up Axis and Match Project Units still

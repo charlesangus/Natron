@@ -60,6 +60,7 @@
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
@@ -1022,6 +1023,54 @@ TEST_F(ConfigureLayerLiveTest, AMergeKeepsAnExplicitValueOverAStrongerPlainBranc
     ASSERT_EQ((std::size_t)3, output.getNumLayers());
     EXPECT_EQ(std::string("Y"), upAxisOf(layersOf(output).back()));
     expectMetadata(output, SceneMetadata::eUpAxisZ, 0.5, 48.);
+}
+
+TEST_F(ConfigureLayerLiveTest, AMergeKeepsExplicitPrimPathsOverAStrongerPlainBranch)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    NodePtr plain = after(PLUGINID_NATRON_USDRENDERSETTINGS, read());
+    ASSERT_TRUE(ball && node && plain);
+    const std::string name = ball->getScriptName();
+    const SceneMetadata plainMetadata = evaluate(plain).getMetadata();
+    ASSERT_EQ(std::string("World"), plainMetadata.defaultPrim);
+    ASSERT_EQ(std::string(kUSDRenderSettingsDefaultPrimPath), plainMetadata.renderSettingsPrimPath);
+
+    NodePtr merged = merge(node, plain);
+    ASSERT_TRUE(bool(merged));
+    const ScenePayload unset = evaluate(merged);
+    EXPECT_EQ(plainMetadata.defaultPrim, unset.getMetadata().defaultPrim);
+    EXPECT_EQ(plainMetadata.renderSettingsPrimPath, unset.getMetadata().renderSettingsPrimPath);
+
+    author(node, kUSDConfigureLayerParamDefaultPrim, "/" + name);
+    author(node, kUSDConfigureLayerParamRenderSettingsPrimPath, std::string("/Render/Explicit"));
+    NodePtr pruned = pruneSphere(merged, ball);
+    ASSERT_TRUE(bool(pruned));
+    for (const NodePtr& output : { merged, pruned }) {
+        const ScenePayload payload = evaluate(output);
+        EXPECT_EQ(name, payload.getMetadata().defaultPrim);
+        EXPECT_EQ(std::string("/Render/Explicit"), payload.getMetadata().renderSettingsPrimPath);
+    }
+}
+
+TEST_F(ConfigureLayerLiveTest, RenderSettingsMadeActiveDownstreamReplaceTheExplicitOnes)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    NodePtr active = after(PLUGINID_NATRON_USDRENDERSETTINGS, node);
+    NodePtr merged = merge(active, sphere());
+    ASSERT_TRUE(ball && node && active && merged);
+
+    // Evaluated without the explicit value first, so that the settings layer is reused over it.
+    EXPECT_EQ(std::string(kUSDRenderSettingsDefaultPrimPath), evaluate(merged).getMetadata().renderSettingsPrimPath);
+    author(node, kUSDConfigureLayerParamRenderSettingsPrimPath, std::string("/Render/Explicit"));
+    author(node, kUSDConfigureLayerParamDefaultPrim, ball->getScriptName());
+    EXPECT_EQ(std::string("/Render/Explicit"), evaluate(node).getMetadata().renderSettingsPrimPath);
+    for (const NodePtr& output : { active, merged }) {
+        const ScenePayload payload = evaluate(output);
+        EXPECT_EQ(std::string(kUSDRenderSettingsDefaultPrimPath), payload.getMetadata().renderSettingsPrimPath);
+        EXPECT_EQ(ball->getScriptName(), payload.getMetadata().defaultPrim);
+    }
 }
 
 TEST_F(ConfigureLayerLiveTest, AMergeOfTwoConfiguredBranchesTakesTheStrongerFieldByField)

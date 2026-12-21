@@ -3473,6 +3473,40 @@ TEST_F(USDWriteExplicitMetadataTest, AReferenceThroughAnExpressionInAFileFollows
     }
 }
 
+TEST_F(USDWriteExplicitMetadataTest, ASublayerThroughAnExpressionInAFileFollowsTheVariable)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string expression = writeLooks(tmp);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    PXR_NS::SdfLayerRefPtr scene = PXR_NS::SdfLayer::CreateNew(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(scene));
+    ASSERT_TRUE(scene->ImportFromString("#usda 1.0\n(\n    subLayers = [\n        @" + expression + "@\n    ]\n)\n"));
+    ASSERT_TRUE(scene->Save());
+    NodePtr reader = after(PLUGINID_NATRON_USDREAD, NodePtr());
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path.toStdString());
+    NodePtr variables = configure(reader, "preceding", "");
+    ASSERT_TRUE(bool(variables));
+    setStageVariables(variables, "red", "3");
+
+    PXR_NS::SdfLayerRefPtr root = writeShot(variables, tmp, USDWrite::eExportModeLayered);
+    ASSERT_TRUE(static_cast<bool>(root));
+    expectStageVariables(root, "red", 3);
+    const std::vector<std::string> subLayers = scene->GetSubLayerPaths();
+    EXPECT_EQ(std::vector<std::string>(1, expression), subLayers);
+
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(root);
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Look/Red"))));
+    PXR_NS::VtDictionary changed = root->GetExpressionVariables();
+    changed["LOOK"] = PXR_NS::VtValue(std::string("blue"));
+    root->SetExpressionVariables(changed);
+    EXPECT_FALSE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Look/Red"))));
+    EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Look/Blue"))));
+}
+
 // A layer of the scene itself, whose asset paths the write rewrites in both modes.
 TEST_F(USDWriteExplicitMetadataTest, AReferenceThroughAnExpressionInTheSceneIsWrittenAsAuthored)
 {

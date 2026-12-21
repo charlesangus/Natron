@@ -145,7 +145,9 @@ USDConfigureLayer::initializeKnobs()
         { &_knobs->startTime, kUSDConfigureLayerParamStartTime, tr("Start Time"), tr("The file's first time code."), 1. },
         { &_knobs->endTime, kUSDConfigureLayerParamEndTime, tr("End Time"), tr("The file's last time code."), 1. },
         { &_knobs->timeCodesPerSecond, kUSDConfigureLayerParamTimeCodesPerSecond, tr("Time Codes Per Second"),
-          tr("How many time codes make one second of the file's animation."), 24. },
+          tr("How many time codes make one second of the file's animation. It sets the rate of this layer and "
+             "the one later nodes see; existing samples are never rescaled."),
+          24. },
         { &_knobs->framesPerSecond, kUSDConfigureLayerParamFramesPerSecond, tr("Frames Per Second"),
           tr("The playback rate the file suggests."), 24. },
     };

@@ -521,6 +521,12 @@ namespace {
         if (entry.mergeTop) {
             h.appendString("mergeTop");
         }
+        if (entry.overExplicitDefaultPrim) {
+            h.appendString("overExplicitDefaultPrim");
+        }
+        if (entry.overExplicitRenderSettings) {
+            h.appendString("overExplicitRenderSettings");
+        }
         imp->closedStackHash = h.finalize();
         // 0 stands for the empty stack.
         if (imp->closedStackHash == 0) {
@@ -531,8 +537,20 @@ namespace {
 
         imp->metadata = readLayerMetadata(layer, base.getMetadata());
         imp->explicitMetadata = mergeExplicitMetadata(explicitMetadataOf(base), entry.explicitMetadata);
-        // Only the fields every node's layer authors, which would hide an explicit value below. The
-        // others are authored on purpose, so the strongest layer's stands.
+        const SceneLayerRegionSettings& below = getExplicitMetadata(base);
+        const bool replacesDefaultPrim = entry.overExplicitDefaultPrim && below.defaultPrim && layer->HasDefaultPrim();
+        const bool replacesRenderSettings = entry.overExplicitRenderSettings && below.renderSettingsPrimPath
+            && layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdRenderTokens->renderSettingsPrimPath);
+        if (replacesDefaultPrim || replacesRenderSettings) {
+            std::shared_ptr<SceneLayerRegionSettings> replaced = std::make_shared<SceneLayerRegionSettings>(*imp->explicitMetadata);
+            if (replacesDefaultPrim) {
+                replaced->defaultPrim = imp->metadata.defaultPrim;
+            }
+            if (replacesRenderSettings) {
+                replaced->renderSettingsPrimPath = imp->metadata.renderSettingsPrimPath;
+            }
+            imp->explicitMetadata = replaced;
+        }
         if (imp->explicitMetadata) {
             const SceneLayerRegionSettings& settings = *imp->explicitMetadata;
             imp->metadata.upAxis = settings.upAxis.value_or(imp->metadata.upAxis);
@@ -540,6 +558,8 @@ namespace {
                 imp->metadata.metersPerUnit = *settings.metersPerUnit;
             }
             imp->metadata.timeCodesPerSecond = settings.timeCodesPerSecond.value_or(imp->metadata.timeCodesPerSecond);
+            imp->metadata.defaultPrim = settings.defaultPrim.value_or(imp->metadata.defaultPrim);
+            imp->metadata.renderSettingsPrimPath = settings.renderSettingsPrimPath.value_or(imp->metadata.renderSettingsPrimPath);
         }
 
         return ScenePayload(imp);
@@ -6054,6 +6074,21 @@ UnloadedSearch::getError() const
 
 } // namespace SceneOps
 
+namespace {
+// entry, whose layer a node just authored or reuses, on top of the node's input.
+ScenePayload
+appendAuthored(const ScenePayload& upstream,
+               SceneLayerEntry entry)
+{
+    const SceneLayerRegionSettings& below = SceneOps::getExplicitMetadata(upstream);
+
+    entry.overExplicitDefaultPrim = below.defaultPrim.has_value();
+    entry.overExplicitRenderSettings = below.renderSettingsPrimPath.has_value();
+
+    return SceneOps::appendEntry(upstream, entry);
+}
+} // anon namespace
+
 struct SceneLayerMemo::Implementation {
     struct Slot {
         U64 context = 0;
@@ -6188,7 +6223,7 @@ SceneLayerMemo::produce(const Key& key,
         } else {
             SceneLayerEntry top = found.getImpl()->top;
             top.region.reset();
-            slot.output = SceneOps::appendEntry(upstream, top);
+            slot.output = appendAuthored(upstream, top);
         }
         *output = slot.output;
 
@@ -6281,13 +6316,13 @@ SceneLayerMemo::produce(const Key& key,
         u.appendString("unmemoized");
         u.appendU64(++unmemoized);
         entry.hash = u.finalize();
-        *output = SceneOps::appendEntry(upstream, entry);
+        *output = appendAuthored(upstream, entry);
         SceneOps::setLayerOwner(*output, _imp->owner.lock(), true);
 
         return true;
     }
     Implementation::Slot& slot = _imp->use(context);
-    slot.output = SceneOps::appendEntry(upstream, entry);
+    slot.output = appendAuthored(upstream, entry);
     slot.layerHash = layerHash;
     *output = slot.output;
     SceneOps::setLayerOwner(slot.output, _imp->owner.lock(), true);

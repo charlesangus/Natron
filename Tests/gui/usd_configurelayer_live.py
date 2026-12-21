@@ -1,24 +1,8 @@
-"""USDConfigureLayer's explicit Up Axis and Meters Per Unit act live: the node warns that they differ
-from the project's, a USDWrite below it writes them on the root file, and the toggles and values
-survive saving and reopening the project.
+"""USDConfigureLayer's explicit Up Axis and Meters Per Unit reach the scene the viewer shows, the
+file a USDWrite writes and a reopened project.
 
-Graph: USDSphere -> USDConfigureLayer -> USDWrite, at 1920x1080. Up Axis is set to the axis the
-project does not use and Meters Per Unit to 0.5; editing either turns its toggle on.
-
-The viewer-side stage's root metadata has no reader in the existing scripts, so the written file is
-the check of what the scene carries.
-
-Checks:
- 1. Editing Up Axis and Meters Per Unit turns their toggles on; the other toggles stay off.
- 2. The node's warning names the up axis and the meters per unit and says nothing is converted.
- 3. The rendered root file has the node's upAxis and metersPerUnit, not the project's.
- 4. After saving, resetting and reopening the project, the values and toggles are back and a
-    render writes the same metadata.
-
-Screenshots: usd_configurelayer_live_panel.png (the node's settings panel with the warning).
-
-Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
-(default build/gui-test-out/). Exit status 0 only if every check passed.
+The scene and the file are checked separately because a write authors the explicit values on its
+root itself, so the file alone would pass with no live effect.
 """
 import os
 import sys
@@ -165,6 +149,10 @@ try:
         check("meters per unit" in text, "the warning names the meters per unit")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "the scene draws with the explicit metadata")
+        scene = writer.scene()
+        axis, meters = scene.upAxis(), scene.metersPerUnit()
+        check(axis == other_axis, "the viewed scene's up axis is the node's %s (%r)" % (other_axis, axis))
+        check(abs(meters - METERS_PER_UNIT) < 1e-9, "the viewed scene's metersPerUnit is the node's %g (%r)" % (METERS_PER_UNIT, meters))
         yield ("sleep", SETTLE_MS)
 
         yield from open_panel(configure)

@@ -162,6 +162,10 @@ struct SceneLayerEntry {
     // The layer metadata the user set explicitly, which the values every node's layer authors do
     // not override. Null for a layer of anything but a USDConfigureLayer's, or a graft of one.
     std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
+    // The layer's node stacked it over an explicit default prim or render settings path, so one the
+    // layer authors replaces it. A merge cannot tell that from a branch that never saw the value.
+    bool overExplicitDefaultPrim = false;
+    bool overExplicitRenderSettings = false;
     // The layer leaves projection cameras for the composed stage to resolve.
     bool deferredProjections = false;
     // The layer sits above a USDLayerBreak: it composes like any other, but an export that strips
@@ -202,7 +206,8 @@ struct ScenePayloadImpl {
     U64 stackHash = 0;
     U64 contentHash = 0;
     SceneMetadata metadata;
-    // The explicit metadata of every entry of the stack, the stronger winning field by field.
+    // The explicit metadata of every entry of the stack, the stronger winning field by field, with
+    // the prim paths of the layers authored over it.
     // Null when none has any.
     std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
     // The regions entries appended to the payload go into, outermost first.

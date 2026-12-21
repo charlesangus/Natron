@@ -510,9 +510,10 @@ SceneMetadata readLayerMetadata(const PXR_NS::SdfLayerRefPtr& layer,
 /**
  * @brief The layer metadata USDConfigureLayer nodes set explicitly in payload's stack, the stronger
  * node winning field by field, and custom data and expression variables by name; empty when none
- * did. The save path, the node and the colour fields are never set. Its up axis, metres per unit
- * and time codes per second are payload's own (ScenePayload::getMetadata()), whatever the layers
- * above author.
+ * did. The save path, the node and the colour fields are never set. Its up axis, metres per unit,
+ * time codes per second, default prim and render settings path are payload's own
+ * (ScenePayload::getMetadata()), whatever the layers above author. The last two are those of a node
+ * downstream that authors its own over an explicit one.
  **/
 const SceneLayerRegionSettings& getExplicitMetadata(const ScenePayload& payload);
 

@@ -1751,6 +1751,9 @@ authorExplicitLayerMetadata(const SceneLayerEdit& edit,
         recorded->node.clear();
         recorded->colorConfiguration.reset();
         recorded->colorManagementSystem.reset();
+        if (recorded->defaultPrim) {
+            recorded->defaultPrim = layer->GetDefaultPrim().GetString();
+        }
         *edit.explicitMetadata = recorded->isEmpty() ? nullptr : recorded;
     }
 } // authorExplicitLayerMetadata

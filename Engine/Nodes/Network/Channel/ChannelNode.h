@@ -178,6 +178,13 @@ protected:
     void disableAnimation(const std::string& attribute);
 
     /**
+     * @brief Enables or disables an attribute's knob, leaving a linked one disabled: its value is
+     * edited where it is linked to. Main thread.
+     **/
+    void setAttributeEnabled(const char* attribute,
+                             bool enabled);
+
+    /**
      * @brief The value of an attribute that is one value for the whole cook, a choice being its
      * index. An expression on it is evaluated at frame 1, whatever the current frame, so the
      * result depends only on what the content hash covers. False, with *error set, when the

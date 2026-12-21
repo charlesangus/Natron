@@ -49,6 +49,7 @@ outputLayout()
     layout.description = "The result of the channel network: the channels connected here are the ones the network "
                          "makes available outside. With nothing connected the network has no channels.";
     layout.grouping = "Channels";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/ChannelOutput.png";
     layout.targets = { kChannelTarget };
     layout.pages = { kOutputPage };
     layout.builderResult = true;

@@ -54,6 +54,7 @@ waveLayout()
                          "with an offset, an amplitude, a decay and a ramp. A connected input is added to the channels of "
                          "the same name.";
     layout.grouping = "Channels";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/ChannelWave.png";
     layout.category = "Generators";
     layout.targets = { kChannelTarget };
     layout.pages = { kWavePage };

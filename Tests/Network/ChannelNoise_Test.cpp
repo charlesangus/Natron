@@ -571,3 +571,52 @@ TEST_F(ChannelNoise, InvalidSettingsError)
     EXPECT_NE(std::string::npos, error.find("\"a\"")) << error;
     EXPECT_EQ(0u, set.channelCount());
 }
+
+TEST_F(ChannelNoise, KnobsFollowTheTypeAndConstraint)
+{
+    const auto enabled = [this](const char* name) {
+        const NATRON_NAMESPACE::KnobIPtr knob = effect->getAttributeKnob(name);
+        EXPECT_TRUE(bool(knob)) << name;
+
+        return knob && knob->isEnabled(0);
+    };
+
+    setType(ChannelNoiseType::Sparse);
+    EXPECT_FALSE(enabled("harmonics"));
+    EXPECT_FALSE(enabled("harmonicSpread"));
+    EXPECT_FALSE(enabled("roughness"));
+    EXPECT_TRUE(enabled("period"));
+    EXPECT_FALSE(enabled("startValue"));
+    EXPECT_FALSE(enabled("endValue"));
+    EXPECT_FALSE(enabled("meanValue"));
+
+    setType(ChannelNoiseType::HarmonicSummation);
+    EXPECT_TRUE(enabled("harmonics"));
+    EXPECT_TRUE(enabled("harmonicSpread"));
+    EXPECT_TRUE(enabled("roughness"));
+
+    setType(ChannelNoiseType::Random);
+    EXPECT_FALSE(enabled("harmonics"));
+    EXPECT_FALSE(enabled("period"));
+    setInteger("integrals", 1);
+    EXPECT_TRUE(enabled("period"));
+    setInteger("integrals", 0);
+    EXPECT_FALSE(enabled("period"));
+    setType(ChannelNoiseType::Brownian);
+    EXPECT_TRUE(enabled("period"));
+
+    setChoice("constraint", (int)ChannelNoiseConstraint::Start);
+    EXPECT_TRUE(enabled("startValue"));
+    EXPECT_FALSE(enabled("endValue"));
+    EXPECT_FALSE(enabled("meanValue"));
+    setChoice("constraint", (int)ChannelNoiseConstraint::StartAndEnd);
+    EXPECT_TRUE(enabled("startValue"));
+    EXPECT_TRUE(enabled("endValue"));
+    EXPECT_FALSE(enabled("meanValue"));
+    setChoice("constraint", (int)ChannelNoiseConstraint::Mean);
+    EXPECT_FALSE(enabled("startValue"));
+    EXPECT_FALSE(enabled("endValue"));
+    EXPECT_TRUE(enabled("meanValue"));
+    setChoice("constraint", (int)ChannelNoiseConstraint::None);
+    EXPECT_FALSE(enabled("meanValue"));
+}

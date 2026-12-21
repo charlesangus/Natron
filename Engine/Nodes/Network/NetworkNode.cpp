@@ -328,7 +328,7 @@ NetworkNode::registerPlugin(const NetworkNodeLayout& layout)
     const QString label = QString::fromUtf8(layout.label.c_str());
     const QStringList grouping = QString::fromUtf8(layout.grouping.c_str()).split(QLatin1Char('/'), Qt::SkipEmptyParts);
     Plugin* plugin = appPTR->registerPlugin(QString(), grouping, QString::fromUtf8(layout.pluginId.c_str()), label,
-                                            QString(), QStringList(), false, false, binary, false, 1, 0, false);
+                                            QString::fromUtf8(layout.icon.c_str()), QStringList(), false, false, binary, false, 1, 0, false);
 
     if (!plugin) {
         return nullptr;

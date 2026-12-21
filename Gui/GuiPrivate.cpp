@@ -79,6 +79,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -1004,6 +1005,7 @@ networkCategoryIconPath(const std::string& target,
         const char* category;
         const char* iconPath;
     } kCategoryIcons[] = {
+        { kChannelTarget, "Generators", NATRON_ICONS_PATH "natron/channel-generators.svg" },
         { kKernelTarget, "Arithmetic", NATRON_ICONS_PATH "natron/kernel-arithmetic.svg" },
         { kKernelTarget, "Constant", NATRON_ICONS_PATH "natron/kernel-constant.svg" },
         { kKernelTarget, "Context", NATRON_ICONS_PATH "natron/kernel-context.svg" },
@@ -1058,7 +1060,8 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 void
 GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
-                                  const std::optional<std::vector<std::string>>& pluginIds)
+                                  const std::optional<std::vector<std::string>>& pluginIds,
+                                  bool withInputNode)
 {
     std::vector<QAction*> actions;
     if (QMenu* networkMenu = appPTR->getNetworkNodesMenu()) {
@@ -1135,6 +1138,9 @@ GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
     std::vector<QAction*> utilities;
     if (QMenu* nodesMenu = appPTR->getNodesMenu()) {
         for (const char* pluginID : { PLUGINID_NATRON_BACKDROP, PLUGINID_NATRON_DOT, PLUGINID_NATRON_INPUT }) {
+            if (!withInputNode && (std::string(pluginID) == PLUGINID_NATRON_INPUT)) {
+                continue;
+            }
             QAction* utilityTopLevel = nullptr;
             if (QAction* utility = findNodesMenuAction(nodesMenu, QString::fromUtf8(pluginID), &utilityTopLevel)) {
                 utilities.push_back(utility);
@@ -1162,18 +1168,21 @@ GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
 
 std::string
 GuiPrivate::nodesToolBoxContext(std::vector<std::string>* targets,
-                                std::optional<std::vector<std::string>>* pluginIds) const
+                                std::optional<std::vector<std::string>>* pluginIds,
+                                bool* withInputNode) const
 {
     NodeGraph* graph = _lastFocusedGraph ? _lastFocusedGraph : _nodeGraphArea;
     const std::optional<TabMenuBridge::NetworkFilter> filter = TabMenuBridge::networkFilterOf(graph);
 
     targets->clear();
     pluginIds->reset();
+    *withInputNode = true;
     if (!filter) {
         return std::string();
     }
     *targets = filter->targets;
     *pluginIds = filter->pluginIds;
+    *withInputNode = filter->withInputNode;
     std::string context = "network:";
     for (const std::string& target : *targets) {
         context += target + ",";
@@ -1193,7 +1202,8 @@ GuiPrivate::refreshNodesToolBoxContext()
 {
     std::vector<std::string> targets;
     std::optional<std::vector<std::string>> pluginIds;
-    if (nodesToolBoxContext(&targets, &pluginIds) != _nodesToolBoxContext) {
+    bool withInputNode = true;
+    if (nodesToolBoxContext(&targets, &pluginIds, &withInputNode) != _nodesToolBoxContext) {
         rebuildNodesToolBox();
     }
 }
@@ -1216,12 +1226,13 @@ GuiPrivate::rebuildNodesToolBox()
 
     std::vector<std::string> targets;
     std::optional<std::vector<std::string>> pluginIds;
-    _nodesToolBoxContext = nodesToolBoxContext(&targets, &pluginIds);
+    bool withInputNode = true;
+    _nodesToolBoxContext = nodesToolBoxContext(&targets, &pluginIds, &withInputNode);
     _toolbarModeFallback = false;
     _networkModeLabel.clear();
     _networkModeIcon = QIcon();
     if (!_nodesToolBoxContext.empty()) {
-        addNetworkToolButtons(targets, pluginIds);
+        addNetworkToolButtons(targets, pluginIds, withInputNode);
         refreshToolbarModeButton();
 
         return;

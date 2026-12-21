@@ -227,6 +227,11 @@ qt_add_resources(NatronEngine KernelManifest
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.
 set(NatronEngine_NODE_DOCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Channel/docs/ChannelNetwork.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Channel/docs/ChannelConstant.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Channel/docs/ChannelWave.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Channel/docs/ChannelNoise.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Channel/docs/ChannelFetch.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribCreate.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPromote.md
@@ -287,6 +292,12 @@ foreach(nodeDoc IN LISTS NatronEngine_NODE_DOCS)
     get_filename_component(nodeDocName ${nodeDoc} NAME)
     set_source_files_properties(${nodeDoc} PROPERTIES QT_RESOURCE_ALIAS ${nodeDocName})
 endforeach()
+# The help page looks a doc up by plug-in ID, which the channel nodes' IDs do not match to their file names.
+set(nodeDocDir "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Channel/docs")
+set_source_files_properties("${nodeDocDir}/ChannelConstant.md" PROPERTIES QT_RESOURCE_ALIAS channel_Constant.md)
+set_source_files_properties("${nodeDocDir}/ChannelWave.md" PROPERTIES QT_RESOURCE_ALIAS channel_Wave.md)
+set_source_files_properties("${nodeDocDir}/ChannelNoise.md" PROPERTIES QT_RESOURCE_ALIAS channel_Noise.md)
+set_source_files_properties("${nodeDocDir}/ChannelFetch.md" PROPERTIES QT_RESOURCE_ALIAS channel_Fetch.md)
 qt_add_resources(NatronEngine NodeDocs
     PREFIX "/Docs/Nodes"
     FILES ${NatronEngine_NODE_DOCS}

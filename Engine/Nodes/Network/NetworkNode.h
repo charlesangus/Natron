@@ -167,6 +167,8 @@ struct NetworkNodeLayout {
     // The submenu of its target's left toolbar button the node is listed in; empty lists it
     // directly in the button's menu.
     std::string category;
+    // The resource path of the icon the node's menu entries show; empty for none.
+    std::string icon;
     std::vector<std::string> targets;
     std::vector<std::string> pages;
     std::vector<NetworkAttribute> attributes;
@@ -238,7 +240,7 @@ public:
 
     /**
      * @brief Registers the plug-in of layout, which must have been added or have a builder; only
-     * its plug-in ID, label, grouping and targets are read. It is for internal use only: hidden
+     * its plug-in ID, label, grouping, icon and targets are read. It is for internal use only: hidden
      * from the nodes menu, created by ID or from the menu of a builder's graph. Returns null when
      * registration fails.
      **/

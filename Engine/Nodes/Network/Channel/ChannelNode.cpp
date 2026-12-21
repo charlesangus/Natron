@@ -557,15 +557,19 @@ ChannelNode::sampleKnob(const ChannelCookContext& context,
 }
 
 void
+ChannelNode::setAttributeEnabled(const char* attribute,
+                                 bool enabled)
+{
+    const KnobIPtr knob = getAttributeKnob(attribute);
+
+    if (knob && !knob->getMaster(0).second) {
+        knob->setEnabled(0, enabled);
+    }
+}
+
+void
 ChannelNode::refreshChannelPageEnabled()
 {
-    const auto setAttributeEnabled = [this](const char* attribute, bool enabled) {
-        const KnobIPtr knob = getAttributeKnob(attribute);
-        // A linked knob stays disabled: its value is edited where it is linked to.
-        if (knob && !knob->getMaster(0).second) {
-            knob->setEnabled(0, enabled);
-        }
-    };
     double value = 0.;
 
     if (readValue(kChannelNodeParamRange, &value, nullptr)) {

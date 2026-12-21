@@ -34,6 +34,9 @@
 #include <utility>
 #include <vector>
 
+#include <QCoreApplication>
+#include <QThread>
+
 #include "Engine/Nodes/Network/Channel/ChannelGenerator.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Noise.h"
@@ -88,6 +91,7 @@ noiseLayout()
                          "white noise. Each channel's noise depends on the seed and its name only, so adding a channel "
                          "leaves the others as they were. A connected input is added to the channels of the same name.";
     layout.grouping = "Channels";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/ChannelNoise.png";
     layout.category = "Generators";
     layout.targets = { kChannelTarget };
     layout.pages = { kNoisePage };
@@ -434,6 +438,59 @@ ChannelNoise::initializeKnobs()
     };
     for (const char* attribute : wholeCook) {
         disableAnimation(attribute);
+    }
+    refreshNoiseEnabled();
+}
+
+void
+ChannelNoise::onKnobsLoaded()
+{
+    ChannelNode::onKnobsLoaded();
+    refreshNoiseEnabled();
+}
+
+bool
+ChannelNoise::knobChanged(KnobI* k,
+                          ValueChangedReasonEnum reason,
+                          ViewSpec view,
+                          double time,
+                          bool originatedFromMainThread)
+{
+    const bool handled = ChannelNode::knobChanged(k, reason, view, time, originatedFromMainThread);
+
+    if (QThread::currentThread() != qApp->thread()) {
+        return handled;
+    }
+    if ((k == getAttributeKnob(kChannelNoiseParamNoiseType).get()) || (k == getAttributeKnob(kChannelNoiseParamIntegrals).get())
+        || (k == getAttributeKnob(kChannelNoiseParamConstraint).get())) {
+        refreshNoiseEnabled();
+
+        return true;
+    }
+
+    return handled;
+}
+
+void
+ChannelNoise::refreshNoiseEnabled()
+{
+    double value = 0.;
+
+    if (readValue(kChannelNoiseParamNoiseType, &value, nullptr)) {
+        const bool harmonic = (int)value == (int)ChannelNoiseType::HarmonicSummation;
+        // Random ignores the period unless integrals divide by it.
+        const bool randomWithoutIntegrals = ((int)value == (int)ChannelNoiseType::Random)
+            && readValue(kChannelNoiseParamIntegrals, &value, nullptr) && (value < 1.);
+        setAttributeEnabled(kChannelNoiseParamHarmonics, harmonic);
+        setAttributeEnabled(kChannelNoiseParamHarmonicSpread, harmonic);
+        setAttributeEnabled(kChannelNoiseParamRoughness, harmonic);
+        setAttributeEnabled(kChannelNoiseParamPeriod, !randomWithoutIntegrals);
+    }
+    if (readValue(kChannelNoiseParamConstraint, &value, nullptr)) {
+        const int constraint = (int)value;
+        setAttributeEnabled(kChannelNoiseParamStartValue, (constraint == (int)ChannelNoiseConstraint::Start) || (constraint == (int)ChannelNoiseConstraint::StartAndEnd));
+        setAttributeEnabled(kChannelNoiseParamEndValue, constraint == (int)ChannelNoiseConstraint::StartAndEnd);
+        setAttributeEnabled(kChannelNoiseParamMeanValue, constraint == (int)ChannelNoiseConstraint::Mean);
     }
 }
 

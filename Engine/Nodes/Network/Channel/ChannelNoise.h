@@ -149,6 +149,18 @@ public:
 
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
+
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+private:
+    // Disables the knobs the current noise type, integrals and constraint do not use.
+    void refreshNoiseEnabled();
 };
 
 // Registers the plug-in, once however often it is called; registerChannelPortTypes() comes first.

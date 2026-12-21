@@ -2047,6 +2047,7 @@ GuiApplicationManager::getNetworkNodesMenu()
         }
         QAction* action = new QAction(menu);
         action->setText(escapedMenuText(label));
+        action->setIcon(pluginMenuIcon(plugin));
         action->setProperty(kNodesMenuPropPluginOwned, true);
         action->setProperty(kNodesMenuPropPluginID, pluginID);
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());

@@ -61,6 +61,7 @@ fetchLayout()
     layout.label = "Fetch Knob";
     layout.description = "Makes channels of the values and animation of other nodes' parameters, expressions and links included.";
     layout.grouping = "Channels";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/ChannelFetch.png";
     layout.category = "Generators";
     layout.targets = { kChannelTarget };
     layout.pages = { kFetchPage };

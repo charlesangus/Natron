@@ -52,6 +52,7 @@ constantLayout()
     layout.description = "Makes channels that each hold one value, which may be animated. A row names the channels, "
                          "as a pattern, and gives their value. A connected input is added to the channels of the same name.";
     layout.grouping = "Channels";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/ChannelConstant.png";
     layout.category = "Generators";
     layout.targets = { kChannelTarget };
     layout.pages = { kConstantPage };

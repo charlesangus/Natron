@@ -672,7 +672,7 @@ future core work has solid ground to build on.
 | M573 | USDLightMixer Node | done | M520 | natron-executor-1 | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
 | M575 | USD Restructure And Graft | todo | M520, M567 |  | E27 | F38 | | [M575-usd-restructure-and-graft.md](PLAN/MILESTONES/M575-usd-restructure-and-graft.md) |
-| M576 | Point Instance Extract And Prune | doing | M520 | natron-executor-5 | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
+| M576 | Point Instance Extract And Prune | doing | M520 | natron-executor-5 | E27 | F50 | response | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
 | M577 | USDConstraint Node | todo | M520 |  | E27 | F38 | | [M577-usdconstraint-node.md](PLAN/MILESTONES/M577-usdconstraint-node.md) |
 | M578 | Scene Diff Inspector And Writer | todo | M571, M520 |  | E27 | F38 | | [M578-scene-diff-inspector-and-writer.md](PLAN/MILESTONES/M578-scene-diff-inspector-and-writer.md) |
 | M579 | USD Value Clip Sequences | done | - | natron-executor-6 | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
@@ -1135,6 +1135,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M576 - Point Instance Extract And Prune, `[...]` in prim patterns and screenshots (natron-executor-5, 2026-12-21):** proposal: `/World/Box[0-3]` names instances only when Box is a point instancer, and otherwise keeps the USD wildcard meaning (Box0 to Box3), as in the other nodes. OK, and OK on the panel and viewer screenshots?
 
 - **M581 - Edit Scope Design, five design forks (natron-executor-3, 2026-12-21):** the "Open questions" section of `docs/edit-scope.md` (branch `milestone/m581-edit-scope-design`, sent in chat) lays out each with options and trade-offs. (1) One scope per script, or several with a current one? (2) How the current scope is chosen: a per-viewer chooser, a project setting, the scope whose panel is open, or the nearest one upstream (combinable). (3) Scope not upstream of the viewed node: refuse with a message (leaning), fall back to the transform-target preference, or edit unseen. (4) Does the scope replace the transform-target preference while current, become a fourth preference value, or take everything but owner-node edits? (5) Several prims dragged: one processor per prim (leaning) or one per selection? The milestone's spike and doc continue meanwhile; follow-up milestones wait for the answers.
 

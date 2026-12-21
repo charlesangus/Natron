@@ -847,6 +847,43 @@ TEST_F(NativeImageWrangleTest, AMessageOfAnotherOriginStays)
     EXPECT_EQ("from elsewhere", message.toStdString());
 }
 
+TEST_F(NativeImageWrangleTest, AnIdenticalMessageOfAnotherOriginStays)
+{
+    const std::string good("@rgba *= 2;");
+    const std::string broken("@rgba *= missing;");
+    NodePtr source = makeSource();
+    NodePtr node = makeWrangle(source, broken);
+    ASSERT_TRUE(source && node);
+    const std::string text = errorOf(node);
+    ASSERT_NE("", text);
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, good));
+    ASSERT_EQ("", errorOf(node));
+
+    node->setPersistentMessage(eMessageTypeError, text);
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, broken));
+    ASSERT_TRUE(setKnobValues(node, kImageWrangleParamSampleRadius, { 3. }));
+    QCoreApplication::processEvents();
+    EXPECT_EQ(text, errorOf(node));
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, good));
+    EXPECT_EQ(text, errorOf(node)) << "the message was there before the snippet broke";
+}
+
+TEST_F(NativeImageWrangleTest, AMessageOfAnotherTypeWithTheSameTextStays)
+{
+    NodePtr source = makeSource();
+    NodePtr node = makeWrangle(source, "@rgba *= missing;");
+    ASSERT_TRUE(source && node);
+    const std::string text = errorOf(node);
+    ASSERT_NE("", text);
+    node->setPersistentMessage(eMessageTypeWarning, text);
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;")));
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_EQ(text, message.toStdString());
+}
+
 TEST_F(NativeImageWrangleTest, CreateParametersAddsGain)
 {
     NodePtr node = makeWrangle(NodePtr(), "@rgba *= ch(\"gain\");");

@@ -815,6 +815,10 @@ private:
         bool accepted = true;
         std::vector<int> told;
         for (const PendingResultCheck& check : _resultChecks) {
+            const gpu::GpuStatus visible = check.readback->invalidate((VkDeviceSize)check.firstWord * sizeof(std::uint32_t), (VkDeviceSize)check.words * sizeof(std::uint32_t));
+            if (!visible) {
+                return failGpu(check.task, "cannot read back its result checks", visible);
+            }
             const std::uint32_t* words = static_cast<const std::uint32_t*>(check.readback->mapped()) + check.firstWord;
             if (std::none_of(words, words + check.words, [](std::uint32_t word) { return word != 0; })) {
                 continue;

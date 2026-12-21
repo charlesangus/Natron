@@ -2,22 +2,8 @@
 
 Graph: Constant -> ImageWrangle -> Viewer1.
 
-States, each with a screenshot named m484-<state>.png:
-  - panel: the settings panel fits the 1920x1080 screen and shows the snippet editor;
-  - typed: a multi-line snippet typed key by key into the editor keeps its newlines in the knob;
-  - created: pressing Create Parameters adds a "Gain" control, and the node shows no error;
-  - gain-low, gain-high: typing a value into the Gain field changes the pixel the viewer draws;
-  - broken: a snippet with a syntax error shows "line N, column M" on the node and in the viewer;
-  - fixed: the repaired snippet clears the error and the viewer draws the earlier pixel again;
-  - rebroken: undoing the repair brings the error back on the node and in the viewer, and redoing it
-    clears both again;
-  - ramp: a chramp call plus Create Parameters adds a curve parameter, listed as "Falloff", and
-    leaves Gain's value alone;
-  - undone: the panel's undo button removes the curve parameter and keeps Gain;
-  - cpu: with a GPU in the run, a snippet the GPU cannot run gives the node the "Ran on the CPU"
-    message, which is information and so not drawn over the picture, and a snippet that can clears
-    it. Without a GPU the message never shows; the script says which branch
-    ran, and NATRON_TEST_REQUIRE_GPU makes the missing message a failure.
+The "Ran on the CPU" message shows only in a run with a usable GPU. Without one its checks are skipped,
+unless NATRON_TEST_REQUIRE_GPU is set, which makes the missing message a failure.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -235,7 +221,6 @@ try:
         check(message() == "", "an empty snippet shows no message (%r)" % message())
         shot("m484-panel.png")
 
-        # Typed state.
         type_lines(editor, SNIPPET_LINES)
         commit(editor)
         expected = "\n".join(SNIPPET_LINES)
@@ -245,7 +230,6 @@ try:
         check(snippet_value().count("\n") == len(SNIPPET_LINES) - 1, "the knob value has %d line break(s)" % (len(SNIPPET_LINES) - 1))
         shot("m484-typed.png")
 
-        # Created state.
         check(wrangle.getParam("gain") is None, "no gain parameter before Create Parameters")
         button_named(panel, "Create Parameters").click()
         ok = yield ("until", lambda: wrangle.getParam("gain") is not None, POLL_TIMEOUT_S)
@@ -258,7 +242,6 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("m484-created.png")
 
-        # Gain typed into the control.
         field = field_beside(panel, "Gain")
         require(field is not None, "the Gain control has an input field")
         type_into(field, "0.5")
@@ -279,7 +262,6 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("m484-gain-high.png")
 
-        # Broken state.
         show_page(panel, "Controls")
         yield ("sleep", SETTLE_MS)
         editor = editor_of(panel)
@@ -294,7 +276,6 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("m484-broken.png")
 
-        # Fixed state.
         type_lines(editor, SNIPPET_LINES)
         commit(editor)
         ok = yield ("until", lambda: error_message() == "", POLL_TIMEOUT_S)
@@ -305,7 +286,6 @@ try:
         check(ok, "the viewer draws the gain 2 pixel again (%r, wanted %r)" % (drawn_green(), high))
         shot("m484-fixed.png")
 
-        # Rebroken state.
         undo = undo_button(panel)
         require(undo is not None and undo.isEnabled(), "the panel's undo button is enabled after the repair")
         undo.click()
@@ -327,7 +307,6 @@ try:
         ok = yield ("until", lambda: not any(pattern.search(m) for m in viewer_messages()), POLL_TIMEOUT_S)
         check(ok, "redo clears the viewer's error (%r)" % (viewer_messages(),))
 
-        # Ramp state.
         check(wrangle.getParam("falloff") is None, "no falloff parameter before chramp is created")
         type_lines(editor, RAMP_LINES)
         commit(editor)
@@ -346,7 +325,6 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("m484-ramp.png")
 
-        # Undo state.
         undo = undo_button(panel)
         require(undo is not None and undo.isEnabled(), "the panel's undo button is enabled")
         undo.click()
@@ -356,7 +334,6 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("m484-undone.png")
 
-        # CPU message.
         show_page(panel, "Controls")
         yield ("sleep", SETTLE_MS)
         editor = editor_of(panel)

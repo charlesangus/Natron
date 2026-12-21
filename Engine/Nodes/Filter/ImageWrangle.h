@@ -153,13 +153,16 @@ private:
         eCpuReason
     };
 
-    // The last message this node posted, and the state it is about.
+    // The last message this node had to show, and the state it is about.
     struct StateMessage {
         MessageKind kind = MessageKind::eNone;
         std::string text;
         U64 hash = 0;
         double time = 0.;
         ViewIdx view = ViewIdx(0);
+        // False when the node already showed the same message from elsewhere, which is then not this
+        // node's to clear.
+        bool posted = false;
     };
 
     // What the snippet runs with at one time and view.
@@ -285,6 +288,8 @@ private:
     // Whether the calling render is about the node's present state. _messageLock must be held up to the post
     // that depends on it: an edit landing in between then refreshes the message after the post.
     bool isRenderOfCurrentState() const WARN_UNUSED_RETURN;
+
+    static MessageTypeEnum messageType(MessageKind kind);
 
     // Both need _messageLock.
     void postMessage(const StateMessage& message);

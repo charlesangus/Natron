@@ -932,6 +932,12 @@ ImageWrangle::showRenderMessage(MessageKind kind,
     }
 }
 
+MessageTypeEnum
+ImageWrangle::messageType(MessageKind kind)
+{
+    return (kind == MessageKind::eCpuReason) ? eMessageTypeInfo : eMessageTypeError;
+}
+
 void
 ImageWrangle::postMessage(const StateMessage& message)
 {
@@ -939,14 +945,18 @@ ImageWrangle::postMessage(const StateMessage& message)
     if (!node) {
         return;
     }
+    const bool repeated = _message.posted && (messageType(_message.kind) == messageType(message.kind)) && (_message.text == message.text);
     _message = message;
-    const MessageTypeEnum type = (message.kind == MessageKind::eCpuReason) ? eMessageTypeInfo : eMessageTypeError;
+    const MessageTypeEnum type = messageType(message.kind);
     QString shown;
     int shownType = 0;
     node->getPersistentMessage(&shown, &shownType, false);
     if ((shownType == (int)type) && (shown == QString::fromUtf8(message.text.c_str()))) {
+        _message.posted = repeated;
+
         return;
     }
+    _message.posted = true;
     if (type == eMessageTypeInfo) {
         // setPersistentMessage() would open a dialog for an information message, and keep nothing.
         node->setQuietInfoMessage(message.text);
@@ -961,16 +971,16 @@ ImageWrangle::takeBackMessage()
     if (_message.kind == MessageKind::eNone) {
         return;
     }
-    const std::string text = _message.text;
+    const StateMessage message = _message;
     _message = StateMessage();
     const NodePtr node = getNode();
-    if (!node) {
+    if (!node || !message.posted) {
         return;
     }
     QString shown;
     int type = 0;
     node->getPersistentMessage(&shown, &type, false);
-    if (shown == QString::fromUtf8(text.c_str())) {
+    if ((type == (int)messageType(message.kind)) && (shown == QString::fromUtf8(message.text.c_str()))) {
         node->clearPersistentMessage(false);
     }
 }

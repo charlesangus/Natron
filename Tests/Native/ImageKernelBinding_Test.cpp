@@ -256,6 +256,11 @@ TEST(ImageKernelBindingTest, MixingRgbaAndCdWritesIsAnError)
     EXPECT_NE("", compileError("@alpha = @rgba.x;", layouts));
 
     EXPECT_EQ("", compileError("vector c = @Cd; vector4 d = @rgba;", layouts));
+    EXPECT_EQ("", compileError("vector4 a(const vector4 c) { return c; } vector b(const vector c) { return c; }"
+                               " vector4 d = a(@rgba); vector e = b(@Cd);",
+                               layouts));
+    EXPECT_EQ("", compileError("float size(vector c) { return length(c); } float d = size(@Cd) + @rgba.w;", layouts));
+    EXPECT_NE("", compileError("void clear(vector c) { c = 0; } clear(@Cd); float d = @rgba.w;", layouts));
     EXPECT_EQ("", compileError("@Cd = 0; @alpha = 1;", layouts));
     EXPECT_EQ("", compileError("@rgba.x = @opinput1_Cd.x;", layouts));
 }

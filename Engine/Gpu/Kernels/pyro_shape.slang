@@ -3,17 +3,13 @@ import pyro_noise;
 import sparse_tiles;
 
 // Disturbance, turbulence and shredding on one velocity component: the twin of
-// Engine/Geo/Pyro/PyroShape.cpp, which records one dispatch per axis and documents the forces.
-// pyro_shape_apply runs every active force, as pyroApplyShape; pyro_shape_disturb,
-// pyro_shape_turbulence and pyro_shape_shred run one force each, as the passes. One thread per face
-// of the axis's velocity lattice, writing only its own face. Shredding samples every velocity
-// component at the face from shapeCopyX/Y/Z, copies taken before the first dispatch, so no thread
-// reads a face another one writes. pyro_shape_guide writes the mask of the one active force at each
-// scalar voxel centre to shapeGuide. Divisions and roots go through exactdivide so they round as on
-// the CPU.
+// Engine/Geo/Pyro/PyroShape.cpp, which records one dispatch per axis and documents the forces. One
+// thread per face of the axis's velocity lattice, writing only its own face. Shredding samples every
+// velocity component at the face from shapeCopyX/Y/Z, copies taken before the first dispatch, so no
+// thread reads a face another one writes. Divisions and roots go through exactdivide so they round
+// as on the CPU.
 //
-// Every entry shares one binding layout. The helpers here never return early: lavapipe miscompiles
-// early returns inside inlined functions.
+// The helpers here never return early: lavapipe miscompiles early returns inside inlined functions.
 //
 // Groups beyond what one dimension of a dispatch may hold continue along y; groupsX is the x extent.
 
@@ -182,7 +178,6 @@ float shapeHalfDifference(SparseTileLattice lattice, SparseTileChannel channel, 
                   sparseTileSample(lattice, channel, index - step, false));
 }
 
-// The shredding threshold and control weights at scalar index position index: factor is f, 1 - 2t.
 struct ShapeShredWeights {
     float factor;
     float control;
@@ -204,7 +199,6 @@ ShapeShredWeights shapeShredWeights(PyroShapeForce f, SparseTileLattice lattice,
     return weights;
 }
 
-// The central-difference gradient of the shredding threshold field at index.
 float3 shapeShredGradient(PyroShapeForce f, SparseTileLattice lattice, float3 index)
 {
     const SparseTileChannel channel = { shapeShreddingThreshold, 1u, 0u, f.thresholdBackground };
@@ -242,7 +236,6 @@ float shapeShred(PyroShapeParams prm, SparseTileLattice lattice, uint axis, floa
     return change;
 }
 
-// The mask shredding applies at index: f * c, 0 where the threshold field has no gradient.
 float shapeShredMask(PyroShapeParams prm, SparseTileLattice lattice, float3 index)
 {
     const PyroShapeForce f = prm.shredding;
@@ -255,7 +248,7 @@ float shapeShredMask(PyroShapeParams prm, SparseTileLattice lattice, float3 inde
     return mask;
 }
 
-// FaceShaper::disturbance in PyroShape.cpp: amount * weight * n_axis, 0 where the weight is.
+// FaceShaper::disturbance in PyroShape.cpp.
 float shapeDisturb(PyroShapeParams prm, SparseTileLattice lattice, uint axis, float3 index, float3 x, float time)
 {
     const PyroShapeForce f = prm.disturbance;
@@ -285,7 +278,6 @@ float shapeTurbulence(PyroShapeParams prm, SparseTileLattice lattice, uint axis,
     return accel;
 }
 
-// The face a velocity thread updates: its scalar index position and world position.
 struct ShapeFace {
     float3 index;
     float3 x;
@@ -400,8 +392,7 @@ void pyro_shape_shred(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     shapeVelocity[voxel] = shapeFinish(shapeVelocity[voxel], 0.0, shred, prm.dt);
 }
 
-// guideMask in PyroShape.cpp, for whichever single force is active; 0 when none is. One thread per
-// scalar voxel.
+// guideMask in PyroShape.cpp.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void pyro_shape_guide(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)

@@ -69,7 +69,6 @@ struct PyroWindSettings {
     std::array<double, 3> windDirection = { 1., 0., 0. };
 };
 
-/** @brief Buoyancy, gravity and wind together, as pyroApplyForces() applies them in one pass. */
 struct PyroForceSettings
     : PyroBuoyancySettings,
       PyroWindSettings {
@@ -166,7 +165,6 @@ void pyroApplyFieldForce(SparseTileField& field,
                          const PyroFieldForceSettings& settings,
                          const SparseTileField& volumes);
 
-/** @brief pyroApplyBuoyancy() as a microsolver step. */
 class PyroBuoyancyStep : public PyroMicrosolverStep {
 public:
     explicit PyroBuoyancyStep(PyroBuoyancySettings settings);
@@ -201,8 +199,8 @@ private:
 };
 
 /**
- * @brief pyroApplyWind() as a microsolver step. On the GPU the step cannot change the host
- * field, so whoever runs it sets velocityBackground() on the host field before recording it.
+ * @brief On the GPU the step cannot change the host field, so whoever runs it sets
+ * velocityBackground() on the host field before recording it.
  **/
 class PyroWindStep : public PyroMicrosolverStep {
 public:
@@ -232,7 +230,6 @@ private:
     PyroWindSettings _settings;
 };
 
-/** @brief pyroApplyFieldForce() as a microsolver step, on a side input's tiles. */
 class PyroFieldForceStep : public PyroMicrosolverStep {
 public:
     /** @brief @p volumes null makes the step do nothing. */

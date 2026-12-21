@@ -47,12 +47,9 @@
 NATRON_NAMESPACE_ENTER
 
 /*
- * The diffusion pass: each listed field, a scalar or each component of a vector such as Cd, takes
- * one backward Euler step of dv/dt = k laplacian v over dt, solving (1 - dt k laplacian) v' = v by
- * multigrid-preconditioned CG on the voxels whose +x, +y and +z neighbours are active, with no flux
- * through the edge of that set; other voxels keep their values. Away from that edge one step adds
- * 2 k dt to the variance of each axis, whatever dt, so a blur of standard deviation s per second is
- * the diffusion k = s^2 / 2.
+ * One backward Euler step of dv/dt = k laplacian v per listed component. Only voxels whose +x, +y
+ * and +z neighbours are active are solved, as PyroMultigrid::build() needs those neighbours; the
+ * others keep their values, and no flux crosses the edge of the solved set.
  */
 
 struct PyroDiffuseField {
@@ -69,7 +66,10 @@ struct PyroDiffuseSettings {
     int maxIterations = 50;
 };
 
-/** @brief The rate whose diffusion spreads a field by the standard deviation @p perSecond each second. */
+/**
+ * @brief The rate whose diffusion spreads a field by the standard deviation @p perSecond over a
+ * second. Diffusion at rate k adds 2 k dt to the variance of each axis, hence half the square.
+ **/
 double pyroDiffusionForBlur(double perSecond);
 
 /**
@@ -84,8 +84,10 @@ std::string pyroDiffuseNote(const SparseTileField& field,
 
 /**
  * @brief The hierarchy the pass solves on, kept from one call to the next while the active tiles
- * stay the same. Calls sharing one are serialized by its mutex. Release the GPU copy before the
- * runtime it was prepared on goes.
+ * and the GPU device stay the same. Its GPU buffers go back to the pool they came from, so call
+ * releaseGpu() before the runtime it was last used on is recreated or destroyed. mutex guards the
+ * rest: pyroApplyDiffuseGpu(), releaseGpu() and PyroDiffuseStep take it, and a caller passing
+ * multigrid to pyroApplyDiffuse() must hold it.
  **/
 struct PyroDiffuseCache {
     std::mutex mutex;
@@ -93,6 +95,8 @@ struct PyroDiffuseCache {
 #ifdef NATRON_HAVE_GPU
     PyroPressureSolverGpu solver;
     std::uint64_t preparedTopology = 0;
+    const gpu::GpuRuntime* preparedRuntime = nullptr;
+    std::uint64_t preparedGeneration = 0;
     bool prepared = false;
 
     void releaseGpu();
@@ -134,7 +138,6 @@ public:
 
     const PyroDiffuseSettings& settings() const { return _settings; }
 
-    /** @brief pyroDiffuseNote() of @p field. */
     std::string note(const SparseTileField& field) const;
 
     bool gpuRuns(std::string* why) const override;

@@ -68,7 +68,6 @@ constexpr const char* kControl = "control";
 
 } // namespace
 
-// Fields with every voxel distinct, and the comparisons the field passes are checked with.
 class PyroFieldPasses : public ::testing::Test {
 protected:
     static float wave(int i,
@@ -79,7 +78,6 @@ protected:
         return (float)(0.5 + 0.5 * std::sin(0.31 * i + 0.17 * j - 0.23 * k + phase));
     }
 
-    // density, temperature, flame, control, alpha and Cd over a cube of kTiles tiles a side.
     static SparseTileField makeField()
     {
         SparseTileField field = pyroMakeField(kVoxel, 1.);
@@ -114,8 +112,7 @@ protected:
         return field;
     }
 
-    // The largest difference over every field of either, as an absolute difference up to 1 and a
-    // relative one above; 1e30 when a field of one is missing from the other.
+    // Absolute up to 1 and relative above; 1e30 when a field of one is missing from the other.
     static double worstDifference(const SparseTileField& a,
                                   const SparseTileField& b)
     {
@@ -159,7 +156,7 @@ protected:
         return sub;
     }
 
-    // Runs @p step as the stepper does: its fields added first, then the step.
+    // The stepper adds a step's fields before running it.
     static void runCpu(const std::shared_ptr<const PyroMicrosolverStep>& step,
                        SparseTileField& field,
                        double dt)
@@ -169,7 +166,6 @@ protected:
     }
 
 #ifdef NATRON_HAVE_GPU
-    // Runs @p step on the upload of @p field and downloads the result into it; false on a failure.
     static bool runGpu(GpuParityRuntime& rt,
                        const std::shared_ptr<const PyroMicrosolverStep>& step,
                        SparseTileField& field,
@@ -203,7 +199,6 @@ protected:
         return bool(s);
     }
 
-    // The largest difference between @p step run on the CPU and on the GPU from makeField().
     static double cpuGpuDifference(GpuParityRuntime& rt,
                                    const std::shared_ptr<const PyroMicrosolverStep>& step)
     {
@@ -221,7 +216,6 @@ protected:
 
 namespace {
 
-// The combustion pass doing what @p s and @p c have the flame part of the round-1 updates do.
 PyroCombustionPassSettings
 combustionFrom(const PyroFieldSettings& s,
                const PyroCombustionSettings& c)
@@ -257,7 +251,6 @@ dissipateEntry(const std::string& name,
     return f;
 }
 
-// The dissipation pass doing what @p s has the round-1 updates do after the flame part.
 PyroDissipateSettings
 dissipateFrom(const PyroFieldSettings& s)
 {
@@ -303,7 +296,6 @@ rampedControl()
     return control;
 }
 
-// Settings with every combustion feature on, in the given operations.
 void
 emissionSettings(PyroFieldSettings& s,
                  PyroCombustionSettings& c,
@@ -338,7 +330,7 @@ dissipateStep(const PyroDissipateSettings& settings)
 
 } // namespace
 
-TEST_F(PyroFieldPasses, CombustionEqualsTheRoundOneFlameUpdate)
+TEST_F(PyroFieldPasses, CombustionEqualsTheFusedFlameUpdate)
 {
     const PyroDensityEmission densityOps[] = { PyroDensityEmission::eMax, PyroDensityEmission::eAdd };
     const PyroTemperatureEmission temperatureOps[] = { PyroTemperatureEmission::ePull, PyroTemperatureEmission::eAdd };
@@ -356,7 +348,7 @@ TEST_F(PyroFieldPasses, CombustionEqualsTheRoundOneFlameUpdate)
     }
 }
 
-TEST_F(PyroFieldPasses, EachCombustionFeatureAloneEqualsTheRoundOneUpdate)
+TEST_F(PyroFieldPasses, EachCombustionFeatureAloneEqualsTheFusedUpdate)
 {
     for (int feature = 0; feature < 3; ++feature) {
         PyroFieldSettings s;
@@ -402,7 +394,7 @@ TEST_F(PyroFieldPasses, ExpansionReadsTheFlameBeforeItBurns)
     EXPECT_LT(worstDifference(expansionOnly, alone), 1e-6);
 }
 
-TEST_F(PyroFieldPasses, DensityDissipationAndClampBelowEqualTheRoundOneUpdate)
+TEST_F(PyroFieldPasses, DensityDissipationAndClampBelowEqualTheFusedUpdate)
 {
     for (int variant = 0; variant < 3; ++variant) {
         PyroFieldSettings s;
@@ -421,7 +413,7 @@ TEST_F(PyroFieldPasses, DensityDissipationAndClampBelowEqualTheRoundOneUpdate)
     }
 }
 
-TEST_F(PyroFieldPasses, CoolingIsTemperatureDissipationAtTheRoundOneCoolingRate)
+TEST_F(PyroFieldPasses, CoolingIsTemperatureDissipationAtTheFusedCoolingRate)
 {
     for (double rate : { 0.15, 0.5, 0.9 }) {
         PyroFieldSettings s;
@@ -437,7 +429,7 @@ TEST_F(PyroFieldPasses, CoolingIsTemperatureDissipationAtTheRoundOneCoolingRate)
     }
 }
 
-TEST_F(PyroFieldPasses, ColourDissipationEqualsTheRoundOneUpdate)
+TEST_F(PyroFieldPasses, ColourDissipationEqualsTheFusedUpdate)
 {
     for (bool onlyAlpha : { true, false }) {
         PyroFieldSettings s;
@@ -557,6 +549,60 @@ TEST_F(PyroFieldPasses, AMissingReadOnlyFieldIsANoOpWithANote)
     EXPECT_NE(controlNote.find("missing"), std::string::npos) << controlNote;
     EXPECT_TRUE(pyroApplyDissipate(without, kStep, plain).empty());
     EXPECT_EQ(worstDifference(withControl, without), 0.);
+}
+
+TEST_F(PyroFieldPasses, AControlListedLaterIsReadAtItsTarget)
+{
+    PyroDissipateSettings d;
+    PyroDissipateField density;
+    density.name = kPyroDensityField;
+    density.rate = 0.5;
+    density.control = "fuel";
+    d.fields.push_back(density);
+    PyroDissipateField fuel;
+    fuel.name = "fuel";
+    fuel.rate = 0.5;
+    fuel.target = { 0.25f, 0.f, 0.f };
+    d.fields.push_back(fuel);
+
+    SparseTileField missing = makeField();
+    const std::string note = pyroApplyDissipate(missing, kStep, d);
+    EXPECT_NE(note.find("added fuel"), std::string::npos) << note;
+    EXPECT_EQ(note.find("full strength"), std::string::npos) << note;
+    SparseTileField present = makeField();
+    (void)present.addScalarField("fuel", 0.25f);
+    EXPECT_TRUE(pyroApplyDissipate(present, kStep, d).empty());
+    EXPECT_EQ(worstDifference(missing, present), 0.);
+
+    PyroDissipateSettings uncontrolled = d;
+    uncontrolled.fields[0].control.clear();
+    SparseTileField fullStrength = makeField();
+    (void)pyroApplyDissipate(fullStrength, kStep, uncontrolled);
+    EXPECT_GT(worstDifference(missing, fullStrength), 1e-4);
+}
+
+TEST_F(PyroFieldPasses, AVectorUnderTheControlsNameIsNoControl)
+{
+    PyroDissipateSettings d;
+    PyroDissipateField fuel;
+    fuel.name = "fuel";
+    fuel.type = PyroResidentField::Type::eVector;
+    fuel.target = { 0.25f, 0.25f, 0.25f };
+    d.fields.push_back(fuel);
+    PyroDissipateField density;
+    density.name = kPyroDensityField;
+    density.rate = 0.5;
+    density.control = "fuel";
+    d.fields.push_back(density);
+
+    SparseTileField field = makeField();
+    const std::string note = pyroApplyDissipate(field, kStep, d);
+    EXPECT_NE(note.find("no scalar fuel field"), std::string::npos) << note;
+    PyroDissipateSettings uncontrolled = d;
+    uncontrolled.fields[1].control.clear();
+    SparseTileField fullStrength = makeField();
+    (void)pyroApplyDissipate(fullStrength, kStep, uncontrolled);
+    EXPECT_EQ(worstDifference(field, fullStrength), 0.);
 }
 
 TEST_F(PyroFieldPasses, StepsDeclareTheFieldsTheyWrite)
@@ -680,7 +726,6 @@ diffuseOne(const std::string& name,
     return d;
 }
 
-// makeField()'s cube with Cd 0 but for @p value at the centre voxel.
 SparseTileField
 colourDelta(const SparseTileVec3f& value)
 {
@@ -734,7 +779,7 @@ colourMoments(const SparseTileField& field)
 
 } // namespace
 
-TEST_F(PyroFieldPasses, TemperatureDiffusionEqualsTheRoundOneDiffusion)
+TEST_F(PyroFieldPasses, DiffusingTemperatureEqualsPyroDiffuseTemperature)
 {
     PyroTemperatureSettings t;
     t.diffusion = 0.05;
@@ -742,8 +787,8 @@ TEST_F(PyroFieldPasses, TemperatureDiffusionEqualsTheRoundOneDiffusion)
     t.maxIterations = 200;
     SparseTileField expected = makeField();
     PyroMultigrid multigrid;
-    const PyroSolveStats roundOne = pyroDiffuseTemperature(expected, kStep, t, multigrid);
-    EXPECT_TRUE(roundOne.converged);
+    const PyroSolveStats stats = pyroDiffuseTemperature(expected, kStep, t, multigrid);
+    EXPECT_TRUE(stats.converged);
 
     SparseTileField field = makeField();
     PyroDiffuseSettings d = diffuseOne(kPyroTemperatureField, t.diffusion);
@@ -755,18 +800,37 @@ TEST_F(PyroFieldPasses, TemperatureDiffusionEqualsTheRoundOneDiffusion)
 
 TEST_F(PyroFieldPasses, AnyScalarDiffusesAsTemperatureDoes)
 {
-    SparseTileField density = makeField();
+    SparseTileField start = makeField();
+    const int density = start.scalarFieldIndex(kPyroDensityField);
+    const int temperature = start.scalarFieldIndex(kPyroTemperatureField);
+    const std::size_t voxels = start.tileCount() * kSparseTileVoxels;
+    std::copy(start.scalarData(temperature), start.scalarData(temperature) + voxels, start.scalarData(density));
+
+    SparseTileField densityRun = start;
+    SparseTileField temperatureRun = start;
     PyroMultigrid multigrid;
     PyroSolveStats stats;
-    PyroDiffuseSettings d = diffuseOne(kPyroDensityField, 0.05);
-    const std::string note = pyroApplyDiffuse(density, kStep, d, multigrid, &stats);
+    const std::string note = pyroApplyDiffuse(densityRun, kStep, diffuseOne(kPyroDensityField, 0.05), multigrid, &stats);
     EXPECT_TRUE(note.empty()) << note;
     EXPECT_TRUE(stats.converged);
     EXPECT_GT(stats.iterations, 0);
-    const int index = density.scalarFieldIndex(kPyroDensityField);
-    EXPECT_NE(makeField().scalarValue(index, 5, 5, 5), density.scalarValue(index, 5, 5, 5));
-    const int temperature = density.scalarFieldIndex(kPyroTemperatureField);
-    EXPECT_EQ(makeField().scalarValue(temperature, 5, 5, 5), density.scalarValue(temperature, 5, 5, 5));
+    (void)pyroApplyDiffuse(temperatureRun, kStep, diffuseOne(kPyroTemperatureField, 0.05), multigrid, &stats);
+    EXPECT_TRUE(stats.converged);
+
+    double worst = 0.;
+    double moved = 0.;
+    double leaked = 0.;
+    for (std::size_t i = 0; i < voxels; ++i) {
+        const double before = start.scalarData(density)[i];
+        const double diffused = densityRun.scalarData(density)[i];
+        worst = std::max(worst, std::abs(diffused - (double)temperatureRun.scalarData(temperature)[i]));
+        moved = std::max(moved, std::abs(diffused - before));
+        leaked = std::max(leaked, std::abs((double)densityRun.scalarData(temperature)[i] - before));
+        leaked = std::max(leaked, std::abs((double)temperatureRun.scalarData(density)[i] - before));
+    }
+    EXPECT_LT(worst, 1e-6);
+    EXPECT_GT(moved, 1e-3);
+    EXPECT_EQ(leaked, 0.);
 }
 
 TEST_F(PyroFieldPasses, ColourDiffusionOfADeltaSpreadsSymmetrically)
@@ -800,7 +864,7 @@ TEST_F(PyroFieldPasses, ColourDiffusionOfADeltaSpreadsSymmetrically)
     EXPECT_NEAR(m.variance[0], m.variance[2], 1e-4);
 }
 
-TEST_F(PyroFieldPasses, ColourDiffusionSpreadsAsTheRoundOneBlur)
+TEST_F(PyroFieldPasses, ColourDiffusionSpreadsAsTheColourBlur)
 {
     PyroColorSettings blur;
     blur.create = true;
@@ -808,13 +872,13 @@ TEST_F(PyroFieldPasses, ColourDiffusionSpreadsAsTheRoundOneBlur)
     blur.blurRadius = 0.15;
     // A second of blur spreads by the radius, here 1.5 voxels: both variances should be 2.25.
     const double expected = (blur.blurRadius / kVoxel) * (blur.blurRadius / kVoxel);
-    SparseTileField roundOne = colourDelta({ 1.f, 1.f, 1.f });
-    pyroFilterColor(roundOne, 1., blur);
+    SparseTileField blurred = colourDelta({ 1.f, 1.f, 1.f });
+    pyroFilterColor(blurred, 1., blur);
     PyroDiffuseSettings d = diffuseOne(kPyroColorField, pyroDiffusionForBlur(blur.blurRadius));
     d.tolerance = 1e-8;
     SparseTileField field = colourDelta({ 1.f, 1.f, 1.f });
     runCpu(diffuseStep(d), field, 1.);
-    const ColourMoments a = colourMoments(roundOne);
+    const ColourMoments a = colourMoments(blurred);
     const ColourMoments b = colourMoments(field);
     for (int axis = 0; axis < 3; ++axis) {
         EXPECT_NEAR(a.variance[axis], expected, 0.02 * expected) << axis;
@@ -880,5 +944,43 @@ TEST_F(PyroFieldPasses, DiffuseGpuMatchesCpu)
     color.rate = pyroDiffusionForBlur(0.1);
     d.fields.push_back(color);
     EXPECT_LT(cpuGpuDifference(*rt, diffuseStep(d)), 1e-4);
+#endif
+}
+
+TEST_F(PyroFieldPasses, ASharedDiffuseCacheFollowsTheGpuDevice)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> first;
+    std::unique_ptr<GpuParityRuntime> second;
+    if (!createRuntime(first) || !createRuntime(second)) {
+        return;
+    }
+    // Declared after the runtimes, whose pools must outlive the buffers it holds.
+    const std::shared_ptr<PyroDiffuseCache> cache = std::make_shared<PyroDiffuseCache>();
+    const std::shared_ptr<const PyroMicrosolverStep> step
+        = std::make_shared<PyroDiffuseStep>(diffuseOne(kPyroTemperatureField, 0.05), cache);
+    // Copies share the topology's identity, so only the device can make the cache prepare again.
+    const SparseTileField start = makeField();
+    SparseTileField expected = start;
+    runCpu(step, expected, kStep);
+
+    SparseTileField onFirst = start;
+    ASSERT_TRUE(runGpu(*first, step, onFirst, kStep));
+    EXPECT_LT(worstDifference(expected, onFirst), 1e-4);
+    EXPECT_EQ(cache->preparedGeneration, first->runtime().generation());
+
+    SparseTileField onSecond = start;
+    ASSERT_TRUE(runGpu(*second, step, onSecond, kStep));
+    EXPECT_LT(worstDifference(expected, onSecond), 1e-4);
+    EXPECT_EQ(cache->preparedGeneration, second->runtime().generation());
+
+    cache->releaseGpu();
+    EXPECT_FALSE(cache->prepared);
+    const gpu::GpuStatus recreated = second->runtime().recreate();
+    ASSERT_TRUE(bool(recreated)) << recreated.message;
+    SparseTileField afterRecreate = start;
+    ASSERT_TRUE(runGpu(*second, step, afterRecreate, kStep));
+    EXPECT_LT(worstDifference(expected, afterRecreate), 1e-4);
+    EXPECT_EQ(cache->preparedGeneration, second->runtime().generation());
 #endif
 }

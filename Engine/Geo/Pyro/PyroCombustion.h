@@ -93,14 +93,12 @@ int pyroApplyExpansion(SparseTileField& field,
                        const PyroCombustionSettings& settings);
 
 /*
- * The combustion pass: per voxel, the expansion from the flame as it was, then the density and
- * temperature emission from the flame and the flame burn, the same float expressions as the flame
- * part of pyroApplyFieldsPointwise() and pyroApplyExpansion(). The fields it writes are added at 0
- * when missing; without a flame field the emission does nothing and the divergence is 0.
+ * The expansion and the emission read the flame before it burns, which makes the pass equal
+ * pyroApplyExpansion() followed by the flame part of pyroApplyFieldsPointwise(). Without a flame
+ * field the emission does nothing and the divergence is 0.
  */
 
 struct PyroCombustionPassSettings {
-    // Burns the flame when createFlame, and writes the divergence when addExpansion.
     PyroCombustionSettings flame;
     bool emitDensity = false;
     PyroDensityEmission densityOperation = PyroDensityEmission::eMax;
@@ -151,7 +149,6 @@ public:
 
     const PyroCombustionPassSettings& settings() const { return _settings; }
 
-    /** @brief pyroCombustionNote() of @p field. */
     std::string note(const SparseTileField& field) const;
 
     std::vector<PyroResidentField> residentFields() const override;

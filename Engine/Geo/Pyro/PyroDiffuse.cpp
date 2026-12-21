@@ -52,8 +52,7 @@ namespace {
 
 constexpr std::size_t kVoxels = static_cast<std::size_t>(kSparseTileVoxels);
 
-// The flat index of local voxel (x, y, z) of the tile whose neighbour row is @p nb, x, y and z in
-// [-1, 8]; -1 when the tile holding it is inactive.
+// @p x, @p y and @p z are in [-1, 8]; -1 when the tile holding the voxel is inactive.
 std::int64_t
 cellAt(const std::int32_t* nb,
        int x,
@@ -155,7 +154,6 @@ diffusionSolve(const PyroDiffuseSettings& settings)
     return solve;
 }
 
-// A listed field as the pass finds it: its index and stride, index -1 when it is missing.
 struct DiffuseTarget {
     int index = -1;
     int stride = 1;
@@ -340,7 +338,6 @@ groupGrid(std::uint64_t cells,
     return { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u };
 }
 
-// Records the copy of each component of @p vector to or from its plane in @p planes.
 gpu::GpuStatus
 recordPlanes(gpu::GpuRecordContext& ctx,
              gpu::GpuBuffer& vector,
@@ -368,8 +365,11 @@ recordPlanes(gpu::GpuRecordContext& ctx,
 void
 PyroDiffuseCache::releaseGpu()
 {
+    std::lock_guard<std::mutex> lock(mutex);
     solver.release();
     prepared = false;
+    preparedRuntime = nullptr;
+    preparedGeneration = 0;
 }
 
 gpu::GpuStatus
@@ -381,6 +381,7 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
                     PyroDiffuseCache& cache,
                     PyroSolveStats* stats)
 {
+    std::lock_guard<std::mutex> lock(cache.mutex);
     resetStats(stats);
     if (device.tileCount() == 0) {
         return {};
@@ -400,7 +401,8 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
             }
             flushed = true;
         }
-        if (!cache.prepared || (cache.preparedTopology != field.topology().identity())) {
+        if (!cache.prepared || (cache.preparedTopology != field.topology().identity()) || (cache.preparedRuntime != &runtime)
+            || (cache.preparedGeneration != runtime.generation())) {
             cache.prepared = false;
             buildDiffusion(field, t.coupling, cache.multigrid);
             if (gpu::GpuStatus s = cache.solver.prepare(runtime, cache.multigrid); !s) {
@@ -408,6 +410,8 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
             }
             cache.prepared = true;
             cache.preparedTopology = field.topology().identity();
+            cache.preparedRuntime = &runtime;
+            cache.preparedGeneration = runtime.generation();
         }
         PyroSolveStats solved;
         if (t.stride == 1) {
@@ -490,8 +494,6 @@ PyroDiffuseStep::recordGpu(PyroMicrosolverGpu& recorder,
                            SparseTileFieldGpu& device,
                            const PyroSubstep& sub) const
 {
-    std::lock_guard<std::mutex> lock(_cache->mutex);
-
     return pyroApplyDiffuseGpu(recorder, field, device, sub.dt, _settings, *_cache);
 }
 #endif

@@ -195,16 +195,10 @@ gpu::GpuStatus pyroApplyShapeGpu(gpu::GpuRecordContext& ctx,
 #endif
 
 /*
- * Each shaping force as a pass of its own: pyroApplyShape() with only that force's settings, the
- * others at a zero amount, gives the same velocity bit for bit. A pass given a guide field name also
- * writes the force's mask to that scalar field at every voxel centre of the active tiles, adding the
- * field at 0 when it is missing: the threshold weight times the control weight for disturbance and
- * turbulence, and f * c for shredding (f and c as above), 0 where the threshold field has no gradient
- * to shred along. A force at a zero amount, or shredding without its threshold field, writes 0.
- * Disturbance and turbulence weigh a face by the same function evaluated at the face, so on a face
- * whose index position is a voxel centre along the axes the fields vary on, the acceleration is the
- * guide times the unmasked one. Engine/Gpu/Kernels/pyro_shape.slang has an entry per pass and one
- * for the guide.
+ * Each pass gives, bit for bit, the velocity pyroApplyShape() gives with the other forces at a zero
+ * amount. The guide field, added at 0 when missing, receives the force's mask at the voxel centres:
+ * the threshold weight times the control weight, or f * c (as above) for shredding, 0 where there is
+ * no gradient to shred along. An inactive force writes 0.
  *
  * Throws std::invalid_argument when the guide field names the threshold or control field the pass
  * reads, since the pass would then overwrite its own input.
@@ -252,10 +246,9 @@ double pyroShapeNoiseTime(const PyroSubstep& sub,
                           double secondsPerFrame);
 
 /**
- * @brief One shaping force as a microsolver step, run at the substep's dt and noise time. The
- * guide field, when named, is resident and listed by guideFields(). Threshold and control fields
- * are only read, so the step does not add them: a missing one leaves its weight at 1, and a missing
- * shredding threshold field makes the step leave the velocity alone, which note() reports.
+ * @brief Threshold and control fields are only read, so the step does not add them: a missing one
+ * leaves its weight at 1, and a missing shredding threshold field makes the step leave the velocity
+ * alone, which note() reports.
  **/
 class PyroShapeStep : public PyroMicrosolverStep {
 public:
@@ -279,7 +272,7 @@ public:
 
     PyroShapeForceKind force() const { return _force; }
 
-    /** @brief Settings with only force()'s amount non-zero. */
+    /** @brief As given, but with the amounts of the forces other than force() at 0. */
     const PyroShapeSettings& settings() const { return _settings; }
 
     /**

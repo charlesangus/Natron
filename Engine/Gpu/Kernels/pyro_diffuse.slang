@@ -1,10 +1,7 @@
 import sparse_tiles;
 
-// The plane copies of pyroApplyDiffuseGpu() in Engine/Geo/Pyro/PyroDiffuse.cpp. The implicit solve
-// reads and writes one float per voxel, so a vector field's component is copied to a plane before
-// its solve and back after it. Each thread owns one voxel.
-//
-// Bindings: the vector field and the plane.
+// The solve in Engine/Geo/Pyro/PyroDiffuse.cpp reads and writes one float per voxel, so a vector
+// field's component is copied to a plane before it and back after.
 
 static const uint kDiffuseThreads = 256u;
 

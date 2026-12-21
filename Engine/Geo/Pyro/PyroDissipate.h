@@ -43,12 +43,10 @@
 NATRON_NAMESPACE_ENTER
 
 /*
- * The dissipation pass: each listed field moves toward its target, keeping
- * (1 - clamp(rate * weight, 0, 1))^dt of the distance over dt, so a rate of 0.1 keeps 0.9 after one
- * second whatever the substeps: exp(-lambda t) with lambda = -ln(1 - rate). The weight is the
- * remapped control field, 1 without one. The fields are dissipated in list order, each voxel
- * reading its control just before it changes. Cooling is the dissipation of temperature toward 0;
- * the colour dissipation is Cd and alpha toward their defaults.
+ * Each listed field keeps (1 - clamp(rate * weight, 0, 1))^dt of its distance to its target, the
+ * power making the result independent of the substeps. The weight is the remapped control field.
+ * Missing fields are all added first, then the fields are dissipated in list order, so a control
+ * listed earlier is read after its own dissipation and one listed later before it.
  */
 
 struct PyroDissipateField {
@@ -110,7 +108,6 @@ public:
 
     const PyroDissipateSettings& settings() const { return _settings; }
 
-    /** @brief pyroDissipateNote() of @p field. */
     std::string note(const SparseTileField& field) const;
 
     std::vector<PyroResidentField> residentFields() const override;

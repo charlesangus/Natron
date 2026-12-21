@@ -80,7 +80,7 @@ appendNote(std::string& note,
     note += part;
 }
 
-// One listed field as the CPU loop and pyro_dissipate both run it.
+// Shared by the CPU loop and pyro_dissipate so both evaluate the same float expressions.
 struct DissipateTerms {
     int index = -1;
     int control = -1;
@@ -108,6 +108,22 @@ dissipateTerms(const SparseTileField& field,
     }
 
     return t;
+}
+
+// Whether @p name is a scalar field once the pass has added the fields it writes, which it does
+// before dissipating any, so an entry may be controlled by a field listed after it.
+bool
+hasScalarControl(const SparseTileField& field,
+                 const PyroDissipateSettings& settings,
+                 const std::string& name)
+{
+    if (field.scalarFieldIndex(name) >= 0) {
+        return true;
+    }
+
+    return std::any_of(settings.fields.begin(), settings.fields.end(), [&](const PyroDissipateField& f) {
+        return isScalar(f) && (f.name == name) && !existsAsOtherKind(field, f);
+    });
 }
 
 } // anonymous namespace
@@ -159,9 +175,8 @@ pyroDissipateNote(const SparseTileField& field,
             added.push_back(f.name);
             appendNote(note, "added " + f.name + " at its target");
         }
-        const bool addedControl = std::find(added.begin(), added.end(), f.control) != added.end();
-        if ((f.rate > 0.) && !f.control.empty() && (field.scalarFieldIndex(f.control) < 0) && !addedControl) {
-            appendNote(note, "there is no " + f.control + " field, so " + f.name + " dissipates at full strength");
+        if ((f.rate > 0.) && !f.control.empty() && !hasScalarControl(field, settings, f.control)) {
+            appendNote(note, "there is no scalar " + f.control + " field, so " + f.name + " dissipates at full strength");
         }
     }
 

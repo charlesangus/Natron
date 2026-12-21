@@ -1,11 +1,6 @@
 import sparse_tiles;
 
-// The force passes of Engine/Geo/Pyro/PyroForces.cpp, one dispatch per velocity axis:
-// - pyro_forces_apply: buoyancy, density-weighted gravity and wind in one pass (pyroApplyForces);
-// - pyro_buoyancy_apply: buoyancy and density-weighted gravity (pyroApplyBuoyancy);
-// - pyro_wind_apply: the pull toward the wind (pyroApplyWind);
-// - pyro_field_force_apply: one force volume of a side input (pyroApplyFieldForce), dispatched
-//   once per volume.
+// The twins of the passes in Engine/Geo/Pyro/PyroForces.cpp, which records one dispatch per axis.
 // One thread per face of the axis's velocity lattice; each reads and writes only its own face, so
 // the component is updated in place. Positions are taken in scalar index space (scalar voxel
 // centres on integers), where the temperature and density are sampled trilinearly.
@@ -93,7 +88,6 @@ float forcesRemapDensity(float d)
     return r;
 }
 
-// The scalar index position of the face stored at velocity voxel `voxel` of the dispatched axis.
 float3 forcesFacePosition(uint voxel)
 {
     const uint slot = voxel / kSparseTileVoxels;
@@ -107,7 +101,6 @@ float3 forcesFacePosition(uint voxel)
     return p;
 }
 
-// The buoyancy and gravity increment of a face at p whose velocity is v.
 float forcesBuoyancyDelta(float3 p, float v)
 {
     const SparseTileLattice lattice = { forcesCoords, forcesNeighbours, forcesParams.scalarTiles };

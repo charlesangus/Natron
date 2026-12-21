@@ -122,7 +122,6 @@ vectorVolume(const std::string& name,
     return { name, sparseTileExportVector(field, index) };
 }
 
-// A field varying over three tiles a side, so every face differs.
 SparseTileField
 varied()
 {
@@ -176,8 +175,7 @@ substep()
     return sub;
 }
 
-// Side-input tiles holding a vector field @p name over two tiles a side, from origin @p origin,
-// valued by @p value at each voxel; with @p asScalars, the scalar fields <name>.x/.y/.z instead.
+// With @p asScalars, the volume is the scalar fields <name>.x/.y/.z instead of a vector field.
 PyroSideInputTilesConstPtr
 sideTiles(const std::string& name,
           const SparseTileVec3d& origin,
@@ -229,7 +227,7 @@ wavy(int i,
     return { (float)std::sin(0.3 * i + 0.1 * k), (float)(2. * std::cos(0.2 * j - 0.4 * i)), (float)(0.5 * std::sin(0.25 * (i + j + k))) };
 }
 
-// The largest difference between two fields' velocities, relative to the larger value or 1e-3.
+// Relative to the larger value or 1e-3.
 double
 worstVelocityDifference(const SparseTileField& x,
                         const SparseTileField& y)
@@ -538,8 +536,7 @@ TEST(PyroForces, AFieldForceWithoutItsVolumesDoesNothingAndSaysSo)
 #ifdef NATRON_HAVE_GPU
 namespace {
 
-// Runs @p step on the CPU on one copy of varied() and records it on the GPU on another, the host
-// field's velocity background set to @p background first; the worst velocity difference.
+// Recording the wind step needs the host field to have its @p background already.
 double
 gpuDifference(GpuParityRuntime& rt,
               const PyroMicrosolverStep& step,

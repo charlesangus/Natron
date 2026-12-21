@@ -1,10 +1,7 @@
 import sparse_tiles;
 
-// The device pass of pyroApplyDissipate() in Engine/Geo/Pyro/PyroDissipate.cpp, one dispatch per
-// listed field. Each thread owns one float of the field, voxel * stride + component, and evaluates
-// the same float expressions as the C++.
-//
-// Bindings: the field, its control (a scalar field), and the control's ramp.
+// Must evaluate the same float expressions as pyroApplyDissipate() in
+// Engine/Geo/Pyro/PyroDissipate.cpp.
 
 static const uint kDissipateThreads = 256u;
 

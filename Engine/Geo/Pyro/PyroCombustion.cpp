@@ -98,8 +98,7 @@ pyroApplyExpansion(SparseTileField& field,
 
 namespace {
 
-// Which parts of the pass run on a field, shared by the CPU loop and pyro_combustion so both
-// evaluate the same float expressions.
+// Shared by the CPU loop and pyro_combustion so both evaluate the same float expressions.
 struct CombustionTerms {
     int density = -1;
     int temperature = -1;

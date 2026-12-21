@@ -33,12 +33,12 @@
 #include <utility>
 
 #include "Engine/Geo/Pyro/PyroStep.h"
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
 
 #ifdef NATRON_HAVE_GPU
 #include <span>
 #include <type_traits>
 
-#include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/Gpu/GpuRecord.h"
 #endif
 
@@ -48,7 +48,7 @@ namespace {
 
 const char* const kTemperatureField = "temperature";
 
-// The per-face constants of buoyancy and gravity that the CPU passes and pyro_forces.slang share.
+// Shared by the CPU passes and pyro_forces.slang so both use the same constants.
 struct BuoyancyTerms {
     std::array<double, 3> gravityDirection = { 0., 0., 0. };
     double buoyancy = 0.;
@@ -150,8 +150,7 @@ terminalClamp(double increment,
     return increment;
 }
 
-// The buoyancy and gravity increment of a face at scalar index position p whose velocity is v;
-// temperature and density are field indices, -1 to leave their term out.
+// @p temperature and @p density are field indices, -1 to leave their term out.
 double
 buoyancyDelta(const SparseTileField& field,
               const BuoyancyTerms& t,
@@ -190,7 +189,6 @@ faceIndex(int axis,
     return p;
 }
 
-// A force volume of a side input: its vector field, or else its three scalar components.
 struct ForceVolume {
     int vector = -1;
     std::array<int, 3> scalars = { -1, -1, -1 };
@@ -693,7 +691,7 @@ groupGrid(std::uint64_t cells,
     return { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u };
 }
 
-// Records pyro_forces_apply, or pyro_buoyancy_apply when @p wind is null.
+// A null @p wind records pyro_buoyancy_apply.
 gpu::GpuStatus
 recordBuoyancy(gpu::GpuRecordContext& ctx,
                const SparseTileField& field,

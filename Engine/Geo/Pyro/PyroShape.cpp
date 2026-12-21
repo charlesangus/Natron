@@ -438,7 +438,6 @@ public:
     {
     }
 
-    // Every active force at once: the round-1 pass.
     float operator()(int axis,
                      int i,
                      int j,
@@ -461,7 +460,7 @@ public:
         return finish(v, accel, shred);
     }
 
-    // @p force alone, as operator() computes it when that is the only active force.
+    // Must stay bit for bit what operator() gives when @p force is the only active one.
     float pass(PyroShapeForceKind force,
                int axis,
                int i,
@@ -523,8 +522,6 @@ private:
         return out;
     }
 
-    // amount * weight * n_axis, 0 where the weight is: adding it to an accumulated acceleration is
-    // the same as skipping it there.
     float disturbance(int axis,
                       const Face& face) const
     {
@@ -558,8 +555,7 @@ private:
         return _field.sampleVelocity({ static_cast<double>(x), static_cast<double>(y), static_cast<double>(z) });
     }
 
-    // The change shredding makes to the axis face; the threshold field is present whenever
-    // shredding is active.
+    // The threshold field is present whenever shredding is active.
     float shredding(int axis,
                     const Face& face) const
     {
@@ -604,9 +600,8 @@ forEachFace(const SparseTileField& field,
     });
 }
 
-// Sets each face of the velocity to @p face(axis, i, j, k, value). With @p fromCopy, every new value
-// is computed from the velocity as it was before any is written, as shredding, which samples every
-// component at the face, needs.
+// Shredding samples every component at the face, so it needs @p fromCopy: every new value computed
+// before any is written.
 template <typename Face>
 void
 shapeVelocity(SparseTileField& field,
@@ -639,7 +634,7 @@ shapeVelocity(SparseTileField& field,
     }
 }
 
-// The mask @p force applies at scalar index position @p index; pyro_shape.slang's shapeGuideMask.
+// pyro_shape.slang's shapeGuideMask must match.
 float
 guideMask(const SparseTileField& field,
           const ShapeTerms& t,
@@ -724,7 +719,6 @@ onlyShredding(const PyroShreddingSettings& s)
     return out;
 }
 
-// The settings of @p force alone, the others' amounts at 0.
 PyroShapeSettings
 onlyForce(PyroShapeForceKind force,
           const PyroShapeSettings& s)
@@ -1110,8 +1104,7 @@ groupGrid(std::uint64_t cells,
     return { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u };
 }
 
-// Records @p velocityKernel over the three velocity components when a force of @p t is active, then
-// pyro_shape_guide into scalar field @p guide when it is not -1.
+// A @p guide of -1 records no guide.
 gpu::GpuStatus
 recordShape(gpu::GpuRecordContext& ctx,
             SparseTileFieldGpu& device,

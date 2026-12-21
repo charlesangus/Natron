@@ -460,7 +460,6 @@ TEST(PyroShape, ABlockSizeBelowOneVoxelIsReportedAsClamped)
 
 namespace {
 
-// Temperature and density varying smoothly over every axis, and a small velocity.
 SparseTileField
 noisyField()
 {
@@ -641,7 +640,6 @@ seedOf(PyroShapeForceKind force,
     return s.shredding.noise.seed;
 }
 
-// Density 0.04 * i and a second field, heat, 1 - 0.03 * i: both vary along x only. Velocity 0.
 SparseTileField
 xRampField()
 {
@@ -661,9 +659,8 @@ xRampField()
     return field;
 }
 
-// On the y faces of interior voxels, which sample the x-only fields at a voxel centre along x,
-// whether the masked step's change is the guide times the unmasked step's change. Counts the faces
-// where the guide is strictly between 0 and 1 in @p partial.
+// Only the y faces are compared: they sample xRampField() at a voxel centre along x, where the guide
+// is written. @p partial counts those whose guide is strictly between 0 and 1.
 void
 expectGuideScalesTheForce(PyroShapeForceKind force,
                           const PyroShapeSettings& masked,

@@ -1,10 +1,7 @@
 import sparse_tiles;
 
-// The device pass of pyroApplyCombustion() in Engine/Geo/Pyro/PyroCombustion.cpp. Each thread owns
-// one voxel, slot * 512 + its offset in the tile, and evaluates the same float expressions as the
-// C++: the expansion from the flame as it was, then the emission and the burn.
-//
-// Bindings: density, temperature, flame, divergence, and the packed remap ramps.
+// Must evaluate the same float expressions as pyroApplyCombustion() in
+// Engine/Geo/Pyro/PyroCombustion.cpp.
 
 static const uint kCombustionThreads = 256u;
 

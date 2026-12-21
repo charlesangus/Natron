@@ -125,6 +125,8 @@ PoolQueueWait::className(Class cls)
         return "parallel_for";
     case eClassHandoff:
         return "handoff";
+    case eClassChannelCook:
+        return "channel_cook";
     case eClassCount:
         break;
     }

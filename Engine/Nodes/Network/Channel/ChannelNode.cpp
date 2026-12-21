@@ -34,6 +34,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Network/Channel/ChannelCookScheduler.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Project.h"
 
@@ -271,6 +272,12 @@ ChannelNode::ChannelNode(NodePtr node)
 
 ChannelNode::~ChannelNode()
 {
+}
+
+void
+ChannelNode::quitBackgroundWork(bool blocking)
+{
+    ChannelCookScheduler::quitCooksOf(this, blocking);
 }
 
 void

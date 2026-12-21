@@ -66,6 +66,7 @@
 #include "Engine/MemoryInfo.h" // getSystemTotalRAM, isApplication32Bits, printAsRAM
 #include "Engine/Node.h"
 #include "Engine/Nodes/Loop/LoopFrameCache.h"
+#include "Engine/Nodes/Network/Channel/ChannelCookScheduler.h"
 #include "Engine/Nodes/Raw/RawDemosaic.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/OSGLContext.h"
@@ -2898,6 +2899,9 @@ Settings::onKnobValueChanged(KnobI* k,
             appPTR->setApplicationsCachesMaximumMemoryPercent( getRamMaximumPercent() );
         }
         LoopFrameBudget::refreshShared();
+        for (const AppInstancePtr& app : appPTR->getAppInstances()) {
+            app->getChannelCookScheduler()->cache().refreshBudget();
+        }
         setCachingLabels();
     } else if (k == _diskCachePath.get()) {
         QString path = QString::fromUtf8(_diskCachePath->getValue().c_str());

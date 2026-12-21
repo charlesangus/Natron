@@ -143,6 +143,11 @@ public:
      **/
     virtual bool dependsOnProjectFrameRange() const OVERRIDE WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Cancels the node's cooks and, blocking, waits for them. Any thread but one that cooks.
+     **/
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE;
+
 protected:
     /**
      * @brief An override calls this one first, then disableAnimation() on each of its attributes

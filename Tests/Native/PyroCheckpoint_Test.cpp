@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +41,7 @@
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "Native/PyroMicrosolverTestSupport.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -64,41 +66,41 @@ NATRON_NAMESPACE_USING
 
 namespace {
 
-struct DensityMoments {
-    double mass = 0.;
-    double meanY = 0.;
-};
-
-DensityMoments
-densityMoments(const SparseTileField& field)
+double
+largestDifference(const float* a,
+                  const float* b,
+                  std::size_t count)
 {
-    DensityMoments m;
-    const int density = field.scalarFieldIndex(kPyroDensityField);
-    if (density < 0) {
-        return m;
+    double largest = 0.;
+    for (std::size_t i = 0; i < count; ++i) {
+        largest = std::max(largest, std::abs((double)a[i] - (double)b[i]));
     }
-    const float* data = field.scalarData(density);
-    double weightedY = 0.;
-    for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
-        const SparseTileCoord c = field.topology().coordOf(static_cast<std::int32_t>(slot));
-        for (int z = 0; z < kSparseTileDim; ++z) {
-            for (int y = 0; y < kSparseTileDim; ++y) {
-                for (int x = 0; x < kSparseTileDim; ++x) {
-                    const float d = data[slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)];
-                    if (d <= 0.f) {
-                        continue;
-                    }
-                    const SparseTileVec3d world = field.indexToWorld({ (double)(c.x * kSparseTileDim + x), (double)(c.y * kSparseTileDim + y),
-                                                                       (double)(c.z * kSparseTileDim + z) });
-                    m.mass += d;
-                    weightedY += d * world[1];
-                }
-            }
-        }
-    }
-    m.meanY = (m.mass > 0.) ? weightedY / m.mass : 0.;
 
-    return m;
+    return largest;
+}
+
+// Expects the same tiles, and the same values in every scalar field and in the velocity.
+void
+expectSameFields(const SparseTileField& a,
+                 const SparseTileField& b)
+{
+    ASSERT_TRUE(a.topology().coords() == b.topology().coords());
+    ASSERT_TRUE(a.velocityTopology().coords() == b.velocityTopology().coords());
+    ASSERT_EQ(a.scalarFieldCount(), b.scalarFieldCount());
+    for (int f = 0; f < a.scalarFieldCount(); ++f) {
+        ASSERT_EQ(a.scalarFieldName(f), b.scalarFieldName(f));
+        EXPECT_EQ(0., largestDifference(a.scalarData(f), b.scalarData(f), a.tileCount() * (std::size_t)kSparseTileVoxels)) << a.scalarFieldName(f);
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_EQ(0., largestDifference(a.velocityData(axis), b.velocityData(axis), a.velocityTileCount() * (std::size_t)kSparseTileVoxels)) << "velocity " << axis;
+    }
+}
+
+double
+largestValue(const float* data,
+             std::size_t count)
+{
+    return (count > 0) ? (double)*std::max_element(data, data + count) : 0.;
 }
 
 std::size_t
@@ -315,6 +317,12 @@ class PyroCheckpointTest
 protected:
     DisableUnreachableRAMPurging _noPurging;
 
+    virtual void SetUp() OVERRIDE
+    {
+        pyrotest::registerPushMicrosolverOnce();
+        BaseTest::SetUp();
+    }
+
     virtual void TearDown() OVERRIDE
     {
         for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
@@ -337,13 +345,12 @@ protected:
         return node;
     }
 
-    // A fog sphere of radius 0.5 named density, sourced by a sparse PyroSolver of voxel 0.2.
-    NodePtr smallSolver()
+    // A fog sphere of radius 0.5 named density.
+    NodePtr sphereVolume()
     {
         NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
         NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
-        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
-        if (!sphere || !volume || !node) {
+        if (!sphere || !volume) {
             return NodePtr();
         }
         setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
@@ -352,7 +359,26 @@ protected:
         setBool(volume, kVDBFromPolygonsParamFogVDB, true);
         setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
         setDouble(volume, kVDBFromPolygonsParamVoxelSize, kVoxel);
+
+        return volume;
+    }
+
+    // A sparse PyroSolver of voxel 0.2 sourcing a fog sphere, with a push microsolver in Forces
+    // that reads the sphere as its side input.
+    NodePtr smallSolver()
+    {
+        NodePtr volume = sphereVolume();
+        NodePtr push = add(kPyroTestPushMicrosolverID);
+        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+        if (!volume || !push || !node) {
+            return NodePtr();
+        }
+        setDouble(push, kPyroTestPushParamVelocity, 0.03);
+        connectNodes(volume, push, pyrotest::kPushSideInput, true);
         connectNodes(volume, node, 0, true);
+        connectNodes(push, node, kForcesInput, true);
+        // The test microsolver's kernel is not in the application's GPU runtime.
+        setChoice(node, kPyroSolverParamUseGpu, (int)ePyroUseGpuOff);
         setDouble(node, kPyroSolverParamVoxelSize, kVoxel);
         setChoice(node, kPyroSolverParamSimulationType, (int)ePyroSimulationSparse);
         for (int d = 0; d < 3; ++d) {
@@ -361,6 +387,16 @@ protected:
         }
 
         return node;
+    }
+
+    static void expectCheckpointIgnoredNote(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+        EXPECT_TRUE(message.contains(QString::fromUtf8("the checkpoint at frame 5 ("))) << message.toStdString();
+        EXPECT_TRUE(message.contains(QString::fromUtf8("was saved by another simulation and is ignored"))) << message.toStdString();
+        EXPECT_EQ((int)eMessageTypeInfo, type);
     }
 
     static void saveCheckpointsTo(const NodePtr& node,
@@ -438,22 +474,22 @@ protected:
         return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
     }
 
-    DensityMoments solvedAt(const NodePtr& node,
-                            double time)
+    SparseTileField solvedAt(const NodePtr& node,
+                             double time)
     {
         GeoDetailConstPtr detail;
         std::string error;
+        SparseTileField field = pyroMakeField(kVoxel, 1.);
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
         EXPECT_TRUE(detail != NULL);
-        if (!detail) {
-            return DensityMoments();
+        if (detail) {
+            EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
         }
-        SparseTileField field = pyroMakeField(kVoxel, 1.);
-        EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
 
-        return densityMoments(field);
+        return field;
     }
 
+    static constexpr int kForcesInput = 2;
     static constexpr double kVoxel = 0.2;
     std::vector<NodePtr> _nodes;
 };
@@ -474,16 +510,40 @@ TEST_F(PyroCheckpointTest, ColdCacheGoesOnFromTheNewestCheckpoint)
     pyro->forgetSolvedFrames();
     EXPECT_EQ(0u, pyro->getSimCache().ramFrameCount());
     EXPECT_FALSE(pyro->getResidentFrame(nullptr));
-    const DensityMoments resumed = solvedAt(node, 22.);
+    const SparseTileField resumed = solvedAt(node, 22.);
     EXPECT_EQ(22u, pyro->getSolvedFrameCount()) << "only frames 21 and 22 should be solved";
 
     NodePtr reference = smallSolver();
     ASSERT_TRUE(reference != NULL);
-    const DensityMoments whole = solvedAt(reference, 22.);
+    const SparseTileField whole = solvedAt(reference, 22.);
     EXPECT_EQ(22u, solver(reference)->getSolvedFrameCount());
-    ASSERT_GT(whole.mass, 0.);
-    EXPECT_NEAR(whole.mass, resumed.mass, 1e-3 * whole.mass);
-    EXPECT_NEAR(whole.meanY, resumed.meanY, 1e-3);
+    const int density = whole.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    ASSERT_GT(largestValue(whole.scalarData(density), whole.tileCount() * (std::size_t)kSparseTileVoxels), 0.);
+    // The resumed frames differ from these if they miss the microsolver or its side input.
+    ASSERT_GT(largestValue(whole.velocityData(1), whole.velocityTileCount() * (std::size_t)kSparseTileVoxels), 0.);
+    expectSameFields(whole, resumed);
+}
+
+TEST_F(PyroCheckpointTest, AMicrosolverEditMakesTheCheckpointsStale)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    saveCheckpointsTo(node, dir, 0);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    (void)solvedAt(node, 6.);
+    ASSERT_EQ(6u, pyro->getSolvedFrameCount());
+    ASSERT_TRUE(std::filesystem::exists(dir.path().toStdString() + "/pyro.v1.0005.ngeo"));
+
+    NodePtr push = node->getInput(kForcesInput);
+    ASSERT_TRUE(push != NULL);
+    setDouble(push, kPyroTestPushParamVelocity, 0.06);
+    (void)solvedAt(node, 7.);
+    EXPECT_EQ(13u, pyro->getSolvedFrameCount()) << "the checkpoint at frame 5 was resumed from";
+    expectCheckpointIgnoredNote(node);
 }
 
 TEST_F(PyroCheckpointTest, ACheckpointOfAnotherSimulationIsIgnored)
@@ -502,11 +562,7 @@ TEST_F(PyroCheckpointTest, ACheckpointOfAnotherSimulationIsIgnored)
     setDouble(node, kPyroSolverParamTimeScale, 0.5);
     (void)solvedAt(node, 7.);
     EXPECT_EQ(13u, pyro->getSolvedFrameCount()) << "the checkpoint at frame 5 was resumed from";
-    QString message;
-    int type = 0;
-    node->getPersistentMessage(&message, &type, false);
-    EXPECT_TRUE(message.contains(QString::fromUtf8("ignored"))) << message.toStdString();
-    EXPECT_EQ((int)eMessageTypeInfo, type);
+    expectCheckpointIgnoredNote(node);
 }
 
 TEST_F(PyroCheckpointTest, TrailLengthTwoKeepsTwoFiles)

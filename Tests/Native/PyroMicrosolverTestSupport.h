@@ -47,6 +47,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
+#include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/KnobTypes.h"
@@ -218,7 +219,8 @@ pushMicrosolverSpec()
 }
 
 /**
- * @brief Adds Velocity to every y face each substep. Its GPU form runs only on a runtime
+ * @brief Adds Velocity to every y face each substep, times one plus the largest density of the
+ * volume in Side, so a step made without its side input gives another result. Its GPU form runs only on a runtime
  * createRampRuntime() made, so a PyroSolver reading it must have Use GPU off.
  **/
 class PushMicrosolver
@@ -236,9 +238,20 @@ public:
 
     virtual PyroMicrosolverStepConstPtr makeStep(double substepTime,
                                                  ViewIdx view,
-                                                 const PyroMicrosolverInputs& /*inputs*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+                                                 const PyroMicrosolverInputs& inputs) const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
-        return std::make_shared<AddVelocityStep>(1, (float)geoKnobValueAt<double>(_velocity, 0., substepTime, view), 0.f);
+        float velocity = (float)geoKnobValueAt<double>(_velocity, 0., substepTime, view);
+        if (const PyroSideInputTilesConstPtr& side = inputs.tiles.at(kPushSideInput)) {
+            const SparseTileField& field = side->field();
+            const int density = field.scalarFieldIndex(kPyroDensityField);
+            const std::size_t count = field.tileCount() * kSparseTileVoxels;
+            if ((density >= 0) && (count > 0)) {
+                const float* data = field.scalarData(density);
+                velocity *= 1.f + *std::max_element(data, data + count);
+            }
+        }
+
+        return std::make_shared<AddVelocityStep>(1, velocity, 0.f);
     }
 
     virtual std::vector<int> sideInputs() const OVERRIDE FINAL

@@ -142,15 +142,16 @@ struct LiveEdit {
 std::string
 ballPrim(const char* name,
          double x,
-         bool instanced)
+         bool instanced,
+         const std::string& prototype = "/Ball")
 {
     const std::string translate = "        double3 xformOp:translate = (" + std::to_string(x) + ", " + std::to_string(kBallY) + ", " + std::to_string(kBallHeight) + ")\n"
         + "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
 
     return std::string("    def Xform \"") + name + "\" (\n"
         + (instanced ? "        instanceable = true\n" : "")
-        + "        prepend references = </Ball>\n"
-          "    )\n"
+        + "        prepend references = <" + prototype + ">\n"
+        + "    )\n"
           "    {\n"
         + translate + "    }\n";
 }
@@ -159,6 +160,41 @@ std::string
 ballPair(bool instanced)
 {
     return ballPrim("A", -kBallX, instanced) + ballPrim("B", kBallX, instanced);
+}
+
+// The balls of ballPair(), each in a native instance of a group that holds it and another below it in the
+// frame, out of every region. With two placements per group, links given to them in the wrong order show.
+std::string
+ballsInGroups(const std::string& groupContents)
+{
+    return "    class Xform \"Group\" {\n"
+        + groupContents + "    }\n"
+        + ballPrim("A", -kBallX, true, "/World/Group") + ballPrim("B", kBallX, true, "/World/Group");
+}
+
+std::string
+ballsInNestedInstances()
+{
+    return ballsInGroups("        def Xform \"Inner\" (instanceable = true\n"
+                         "            prepend references = </Ball>) {\n"
+                         "        }\n"
+                         "        def Xform \"Below\" (instanceable = true\n"
+                         "            prepend references = </Ball>) {\n"
+                         "            double3 xformOp:translate = (0, -3, 0)\n"
+                         "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                         "        }\n");
+}
+
+std::string
+ballsInNestedPointInstancers()
+{
+    return ballsInGroups("        def PointInstancer \"Points\" {\n"
+                         "            rel prototypes = </World/Group/Points/Ball>\n"
+                         "            int[] protoIndices = [0, 0]\n"
+                         "            point3f[] positions = [(0, 0, 0), (0, -3, 0)]\n"
+                         "            def Xform \"Ball\" (prepend references = </Ball>) {\n"
+                         "            }\n"
+                         "        }\n");
 }
 
 // The balls of ballPair() as the two instances of one point instancer.
@@ -675,6 +711,29 @@ expectSeparateLinks(const DelegateCase& delegate,
     EXPECT_LT(linked.shadowB, kShadowFraction * linked.ground) << where << ": B, in the shadow link, casts no shadow";
 }
 
+// A link to everything except the native instance A must leave the balls nested in it unlit and those in B lit.
+void
+expectLinkReachesNestedBalls(const DelegateCase& delegate,
+                             const char* nesting,
+                             const std::string& balls)
+{
+    Levels unlinked;
+    Levels linked;
+
+    if (!renderLevels(delegate, overGround(balls, distantSun(std::string())), &unlinked)
+        || !renderLevels(delegate, overGround(balls, distantSun(lightExcludes("/World/A"))), &linked)) {
+        return;
+    }
+
+    const std::string where = std::string(delegate.name) + ", " + nesting;
+
+    printRow(levelsRow(delegate.name, nesting, unlinked) + levelsRow(delegate.name, "light excludes A", linked));
+    expectLit(delegate, nesting, unlinked);
+    EXPECT_TRUE(unlit(linked.ballA, unlinked.ballA)) << where << ": A, out of the link, went from " << unlinked.ballA << " to " << linked.ballA;
+    EXPECT_TRUE(unchanged(linked.ballB, unlinked.ballB)) << where << ": B, in the link, went from " << unlinked.ballB << " to " << linked.ballB;
+    EXPECT_TRUE(unchanged(linked.ground, unlinked.ground)) << where << ": the ground went from " << unlinked.ground << " to " << linked.ground;
+}
+
 // Points one of the sun's exclude lists at paths; none clears it.
 std::function<void(const PXR_NS::UsdStageRefPtr&)>
 sunExcludes(const std::vector<std::string>& paths)
@@ -836,6 +895,18 @@ TEST(USDLightLinkDelegates, ALinkToAPointInstancerHoldsForAllItsInstances)
             EXPECT_TRUE(unlit(linked.ballB, unlinked.ballB)) << delegate.name << ": the second instance went from " << unlinked.ballB << " to " << linked.ballB;
             EXPECT_TRUE(unchanged(linked.ground, unlinked.ground)) << delegate.name << ": the ground went from " << unlinked.ground << " to " << linked.ground;
         }
+        HydraRender::releaseAllCpuEngines();
+    }
+}
+
+TEST(USDLightLinkDelegates, ALinkExcludingANativeInstanceHoldsForTheInstancesNestedInIt)
+{
+    for (const DelegateCase& delegate : linkingDelegates()) {
+        if (!linksEachInstance(delegate.id)) {
+            continue;
+        }
+        expectLinkReachesNestedBalls(delegate, "nested instances", ballsInNestedInstances());
+        expectLinkReachesNestedBalls(delegate, "nested points", ballsInNestedPointInstancers());
         HydraRender::releaseAllCpuEngines();
     }
 }

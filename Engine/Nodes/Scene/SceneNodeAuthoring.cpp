@@ -35,6 +35,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -1687,6 +1688,61 @@ authorLayerMetadata(const SceneLayerEdit& edit)
                          (edit.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
     edit.layer->SetField(root, PXR_NS::UsdGeomTokens->metersPerUnit, getMetersPerUnit(edit));
 }
+
+void
+authorExplicitLayerMetadata(const SceneLayerEdit& edit,
+                            const SceneLayerRegionSettings& settings)
+{
+    const PXR_NS::SdfPath& root = PXR_NS::SdfPath::AbsoluteRootPath();
+    const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
+
+    authorLayerMetadata(edit);
+
+    // The project's values just authored would hide the ones a file or an earlier node set.
+    std::optional<SceneMetadata::UpAxisEnum> upAxis = settings.upAxis;
+    std::optional<double> metersPerUnit = settings.metersPerUnit;
+    if (!edit.upstream.isEmpty()) {
+        const SceneMetadata& metadata = edit.upstream.getMetadata();
+        upAxis = upAxis.value_or(metadata.upAxis);
+        metersPerUnit = metersPerUnit.value_or(metadata.metersPerUnit);
+    }
+    if (upAxis) {
+        layer->SetField(root, PXR_NS::UsdGeomTokens->upAxis, (*upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
+    }
+    if (metersPerUnit) {
+        layer->SetField(root, PXR_NS::UsdGeomTokens->metersPerUnit, *metersPerUnit);
+    }
+    if (settings.defaultPrim) {
+        // A root prim's path names it as well as its name does.
+        const std::string& name = *settings.defaultPrim;
+        layer->SetDefaultPrim(PXR_NS::TfToken((!name.empty() && (name[0] == '/') && (name.find('/', 1) == std::string::npos)) ? name.substr(1) : name));
+    }
+    if (settings.timeCodesPerSecond) {
+        layer->SetTimeCodesPerSecond(*settings.timeCodesPerSecond);
+    }
+    if (settings.framesPerSecond) {
+        layer->SetFramesPerSecond(*settings.framesPerSecond);
+    }
+    if (settings.startTime) {
+        layer->SetStartTimeCode(*settings.startTime);
+    }
+    if (settings.endTime) {
+        layer->SetEndTimeCode(*settings.endTime);
+    }
+    if (settings.comment) {
+        layer->SetDocumentation(*settings.comment);
+    }
+    if (settings.renderSettingsPrimPath) {
+        layer->SetField(root, PXR_NS::UsdRenderTokens->renderSettingsPrimPath, *settings.renderSettingsPrimPath);
+    }
+    if (!settings.customData.empty()) {
+        PXR_NS::VtDictionary customData;
+        for (const SceneLayerCustomDatum& datum : settings.customData) {
+            customData[datum.name] = datum.value;
+        }
+        layer->SetCustomLayerData(customData);
+    }
+} // authorExplicitLayerMetadata
 
 PXR_NS::UsdStageRefPtr
 openLayerStage(const SceneLayerEdit& edit,

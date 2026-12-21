@@ -31,11 +31,13 @@
 #include <QString>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CustomDataRows.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 
@@ -241,7 +243,7 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
         } else if (KnobFile* file = dynamic_cast<KnobFile*>(knob.get())) {
             settings.colorConfiguration = file->getValue();
         } else if (KnobDouble* number = dynamic_cast<KnobDouble*>(knob.get())) {
-            const double value = number->getValueAtTime(args.time);
+            const double value = number->getValue();
             if (name == kUSDConfigureLayerParamStartTime) {
                 settings.startTime = value;
             } else if (name == kUSDConfigureLayerParamEndTime) {
@@ -271,20 +273,57 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
     // A region a USDLayerBegin opened has no settings until a node inside it configures it.
     const bool openIsBare = open && open->settings.node.empty();
 
-    if (following) {
-        if (openIsBare && (SceneOps::countRegionEntries(input, open.get()) == 0)) {
-            *outputScene = SceneOps::setOpenRegionSettings(input, settings);
-        } else {
-            *outputScene = SceneOps::openRegion(input, node, settings);
+    // The colour fields and the save path concern only the files a write makes.
+    SceneLayerRegionSettings live = settings;
+    live.node.clear();
+    live.savePath.clear();
+    live.colorConfiguration.reset();
+    live.colorManagementSystem.reset();
+    const auto emitMetadataLayer = [this, &live, errorMessage](const ScenePayload& upstream, ScenePayload* emitted) {
+        if (live.isEmpty()) {
+            *emitted = upstream;
+
+            return true;
+        }
+        ContentHasher facts;
+        SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
+        facts.appendU64(live.hash());
+        SceneLayerReads reads;
+        reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+        reads.factsDigest = facts.finalize();
+        reads.frameRange = false;
+        const SceneLayerMemo::AuthorFunc author = [live](const SceneLayerEdit& edit, std::string* /*error*/) {
+            SceneNodeAuthoring::authorExplicitLayerMetadata(edit, live);
+
+            return true;
+        };
+        if (!emitSceneLayer(upstream, reads, author, emitted, errorMessage)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return false;
         }
 
-        return eStatusOK;
+        return true;
+    };
+
+    // The metadata layer never counts towards which region is configured: both tests read the input.
+    const std::size_t openEntries = openIsBare ? SceneOps::countRegionEntries(input, open.get()) : 0;
+
+    if (following) {
+        const ScenePayload opened = (openIsBare && (openEntries == 0)) ? SceneOps::setOpenRegionSettings(input, settings)
+                                                                       : SceneOps::openRegion(input, node, settings);
+
+        // Emitted once the region is open, so that the layer belongs to it.
+        return emitMetadataLayer(opened, outputScene) ? eStatusOK : eStatusFailed;
     }
-    if (openIsBare && (SceneOps::countRegionEntries(input, open.get()) == SceneOps::getPrecedingRun(input).size())) {
-        *outputScene = SceneOps::setOpenRegionSettings(input, settings);
-    } else {
-        *outputScene = SceneOps::claimPreceding(input, node, settings);
+
+    const bool configuresOpen = openIsBare && (openEntries == SceneOps::getPrecedingRun(input).size());
+    // Emitted first, so that the region gathers the layer with the ones it configures.
+    ScenePayload gathered;
+    if (!emitMetadataLayer(input, &gathered)) {
+        return eStatusFailed;
     }
+    *outputScene = configuresOpen ? SceneOps::setOpenRegionSettings(gathered, settings) : SceneOps::claimPreceding(gathered, node, settings);
 
     return eStatusOK;
 } // USDConfigureLayer::renderScene

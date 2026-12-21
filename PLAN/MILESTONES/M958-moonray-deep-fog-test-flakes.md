@@ -65,7 +65,7 @@ Split out of M906 - Gate Flakes Round 2's Phase 906.1 (user, 2026-12-20). `USDRe
   - verify: the Decisions entry names, for each of the five tests, the failure mode with T1 evidence (the probe lines of a failing iteration), and says whether product or test is wrong.
   - size: L
 
-- [ ] M958.P1.T3 — Fix the product cause T2 found
+- [x] M958.P1.T3 — Fix the product cause T2 found
   - files: as T2 names: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (MoonRay converged and readout path), the engine settings path, or the openmoonray/hdMoonray fork if the early publish is there
   - approach:
     - **Early read:** hold the read until the deep resource and the beauty belong to the same, final pass. This is MoonRay's analogue of M835's Cycles "Rendering Done" wait, stopping on cancel. Add a deterministic regression check: a `HydraRender` unit test that fakes MoonRay stats, as the `CyclesFrameCheck.*` tests do, or a MoonRay test asserting that the probe's beauty and deep pass ids match.
@@ -76,7 +76,7 @@ Split out of M906 - Gate Flakes Round 2's Phase 906.1 (user, 2026-12-20). `USDRe
   - verify: the new regression check fails with the fix reverted (record the run id in the commit message) and passes with it. `--repeat-test USDRenderMoonRayDeepTest:30` (abort cases filtered) on release at parallel 8 shows zero FAILED lines for every test whose cause was in the product.
   - size: L
 
-- [ ] M958.P1.T4 — Make the remaining deep checks measure what they claim
+- [x] M958.P1.T4 — Make the remaining deep checks measure what they claim
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (the tests T2 found test-side)
   - approach: for each test T2 judged test-side, change the check, not its number:
     - **Two-render comparisons** (`OpacityOnlyGivesFogTheCoverageOfFull`, `VolumeCompressionResMergesFogSamples`) judge per-pixel alpha at 0.01 between two independent 2-spp renders. Compare against the measured noise of two Full renders of the same scene, as `OpacityOnlyDrawsNoLight...` already does with `repeatDeep`. Or compare per-pixel means over the fog region. Or raise the samples until the two estimates' noise is far below 0.01. Whichever is chosen, the test must still fail when Opacity Only drops the fog's transmittance; give it a check that a fog-less opacity render fails.
@@ -268,3 +268,4 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
 - 2026-12-21 — More evidence from before the fix (natron-executor-1, F38 PR CI runs 50834681568 and 50834910268): `OpacityOnlyGivesFogTheCoverageOfFull`, `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` and `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` each failed, with a different case failing on the serial retry. All three are in the 30x repeats that check the fix (runs 50862702270 and 50862764910).
 - 2026-12-21 — Release repeat with the fix (8 at once, run 50862702270): 30 of 30 passed, against 20 of 30 before it, and the full ctest passed. Flattened deep is within 0.004 of its own flat image in every render that is compared.
 - 2026-12-21 — Known limit, not caused by this milestone (read from the MoonRay source, not confirmed by a render): in `ACardInsideFogHeldOutBehindIt...` deep differs from its own flat by up to 0.178 on about 300 pixels. MoonRay resolves a part-present surface at random once a ray's throughput is below 0.25. The flat pass counts the fog in that throughput and the deep surface pass does not, so the flat image is noisy where the deep samples hold the exact coverage. The difference is noise and falls with more pixel samples. The fork commits do not touch `PathIntegrator.cc`, where this happens. A follow-up is in the inbox.
+- 2026-12-21 — Debug repeat with the fix (6 at once, run 50862764910): 30 of 30 passed, against 24 of 30 before it, and the full ctest passed (1511). The branch now includes M367 - USD Camera Exposure (4da53f29b7), which changes the same readback, and merges after it. That merge was not in the repeats; PR CI covers it.

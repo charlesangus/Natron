@@ -257,3 +257,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T05:10:00Z — change-request
 - refs: none
 - From natron-executor-5: PR CI run 50885480468 (M958 - MoonRay Deep Fog Test Flakes) failed again only in "Build · release", the link killed by signal 9 (runner out of memory), while every test passed; rerun with --failed. Second time today; belongs with the release link OOM entry already filed.
+
+### 2026-12-22T05:40:00Z — change-request
+- refs: none
+- From natron-executor-5: flakes in gate run 50901602946 (M576 - Point Instance Extract And Prune, no Natron Utility changes): `NatronUtilityRasterPart4` timed out at 300 s and `NatronUtilityGoldenTest` failed at 140 s; both passed on retry. RasterPart4 also flaked in M486's gate today. For the current gate-flakes milestone.

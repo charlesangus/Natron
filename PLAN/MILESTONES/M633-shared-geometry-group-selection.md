@@ -34,7 +34,7 @@ Extract the Group / Group Type logic into one shared component that every native
 
 ## Phase 633.2: Move the nodes onto it
 
-- [ ] M633.P2.T1 — Move every Geo* node with a group knob onto the shared component
+- [x] M633.P2.T1 — Move every Geo* node with a group knob onto the shared component
   - files: each node from T1's table (`Engine/Nodes/Geo*` / `Engine/Geo/*`), and their existing node tests
   - approach: replace each node's group knobs and selection code with the component, keeping its script names. Remove the old per-node helpers once unused.
   - verify: every node's existing tests pass; a parametrised test runs the same group cases through each moved node
@@ -54,3 +54,4 @@ Extract the Group / Group Type logic into one shared component that every native
 - 2026-12-21 — (user) An explicit Group Type with a group of another class converts the group (same rule everywhere, in the tooltip), as this file planned, rather than erroring.
 - 2026-12-21 — (user) GeoWrangle and GeoKernelGraph move onto the shared component: Group becomes a pattern and an unknown name selects nothing, like every other node.
 - 2026-12-21 — P2.T1 excludes GeoWrangle and GeoKernelGraph: M483 - Particle Kernel Graph Node (doing, earlier row) changes GeoKernelGraph.{h,cpp}, GeoKernelCook.h and GeoWrangle.h on its branch. Split into P2.T2, run after M483 merges.
+- 2026-12-21 — P2.T1 in 614137e2b2, f97c960822, 0cacc7cc19 (every Geo node with a group knob except Wrangle/KernelGraph; GeoOpUtils GeoGroupTypeEnum/geoGuessGroupType removed; new GeoGroupNodes_Test parametrised over Transform, AttribCreate, Peak, Delete). Gate g2 (run 50745632540): ctest 1509/1509 (NatronUtilityRasterPart4 retry), geo GUI scripts 6/8; m337_spreadsheet_geo and m600_nodes_selection fail only on the Scene Graph listing, which fails on main too (M907, inbox).

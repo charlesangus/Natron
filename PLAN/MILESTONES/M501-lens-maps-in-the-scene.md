@@ -47,25 +47,25 @@ Lenses with no model travel in the scene as maps (design: `PLAN/DESIGN/2026-11-1
 
 ## Phase 501.3: Consumers
 
-- [ ] M501.P3.T1 — CardProject25D and LensDistortion map-only lenses
+- [x] M501.P3.T1 — CardProject25D and LensDistortion map-only lenses
   - files: `Engine/Nodes/Transform/CardProject25D.cpp`, `Engine/Nodes/Transform/LensDistortion.cpp`, `Tests/CardProject25D_Test.cpp`, `Tests/Native/NativeLensDistortionScene_Test.cpp`
   - approach: CardProject25D feeds the loaded maps to M437's existing map stages, CPU and GPU. LensDistortion with Model Source Scene and a map-only lens warps through the map with STMap's sampler, CPU and GPU.
   - verify: gtest: map-only output equals the same maps connected as inputs (CardProject25D) or through STMap (LensDistortion), CPU and GPU parity included.
   - size: M
 
-- [ ] M501.P3.T2 — USDProjectUV map-only lenses
+- [x] M501.P3.T2 — USDProjectUV map-only lenses
   - files: `Engine/Nodes/Scene/USDProjectUV.cpp`, `Tests/Scene/USDProjectUV_Test.cpp`
   - approach: sample the undistort map bilinearly at each vertex's aperture position.
   - verify: gtest: for a map baked from a barrel model, vertex UVs match the model path within one texel.
   - size: M
 
-- [ ] M501.P3.T3 — USDProject3D uses the lens's own map
+- [x] M501.P3.T3 — USDProject3D uses the lens's own map
   - files: `Engine/Nodes/Scene/USDProject3D.cpp`, `Engine/Nodes/Scene/SceneLensMapBake.cpp`, `Tests/Scene/USDProject3D_Test.cpp`
   - approach: for a map-only lens, author its undistort map (or the loader's inverse of its redistort map) on `lensMap` instead of baking one.
   - verify: gtest: a projection with a map-only lens matches the model-baked projection in Storm within tolerance.
   - size: M
 
-- [ ] M501.P3.T4 — GUI check
+- [x] M501.P3.T4 — GUI check
   - files: new `Tests/gui/m501_lens_maps.py`
   - approach: Xvfb script: LensDistortion STMap output → USDLensDistortion map input, model None → CardProject25D and USDProject3D; render, then abort and re-render.
   - verify: the script passes locally and in the remote `--gui` gate.
@@ -82,3 +82,4 @@ Lenses with no model travel in the scene as maps (design: `PLAN/DESIGN/2026-11-1
 - 2026-12-21 — **Gate fixes:** a static map now loads once instead of once per frame (`SceneLensMaps::getLoadKey()`), and the slow `CardProject25DGpuLensTest` cases are their own suite. Code: 4aa9d215a1. Gate 2 (run 50853459953) then failed only `USDProject3DTest.AMapOnlyLensAuthorsItsOwnMapWhereAModelBakesOne`.
 - 2026-12-21 — **Alpha 0 keeps its position:** in a lens map, alpha 0 marks a texel outside the plate but red and green may still hold a valid position. USDProject3D's `bakeFromMaps()` zeroed them, which would bend linear filtering along the plate edge; it now keeps them. Code: 8561b71714. Gate 3: run 50867385007.
 - 2026-12-21 — **Map aspect:** a lens map's format spans the camera aperture's width and keeps its own aspect ratio, as lens models scale by width. It was stretched in x and y separately, so a square map under the 36x24 aperture came out squashed vertically. Fixed in all four consumers through `SceneLensMaps::getFormatFrame()`; the lens's Pixel Aspect Ratio applies to the map, or the map's own while that is 1. No warning is given when a map's aspect differs from the aperture's, because the default 36x24 camera would warn for most plates. Found by eye in the gate 3 screenshots; the GUI check now compares card pixels only and waits for up-to-date pictures. Code: 3bfcdcdb76. Gate 3 (run 50867385007) passed otherwise; gate 4: run 50876848907.
+- 2026-12-21 — **Gate passed:** run 50876848907 (fast, 3bfcdcdb76): ctest 1509/1509 with no retries; GUI scripts m501_lens_maps 114/0, scene_projection_delegates 94/0, m437 106/0, m498 43/0, m499 45/0. Map and model pictures differ by 0.0 on both nodes; the six pictures were sent to the user, who has not commented yet.

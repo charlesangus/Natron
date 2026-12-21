@@ -192,3 +192,69 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
 ## Decisions
 
 - 2026-12-20 — (user) Split out of M906 - Gate Flakes Round 2 and placed as the first todo row: the deep suite now fails its ctest retry and blocks PR CI on unrelated branches (inbox 2026-12-20, refs M500, M524). M906.P1.T1-T4 became M958.P1.T1-T4 unchanged apart from their IDs; M906 keeps them struck through with a pointer.
+- 2026-12-21 — T1 evidence so far: release, parallel 8, run 50835319214 on 3ad9c88969: 10 of 30 iterations failed (`OpacityOnlyDrawsNoLight...` 7, `OpacityOnlyGivesFog...` 3, the other three 0). Logs in `.local/tmp/m958-p1-evidence/rel-p8-50835319214`. Debug at parallel 6 (50843331679) and release at parallel 1 (50843337450) still running.
+- 2026-12-21 — T2 diagnosis (consultant, from source and matching values; the race itself is not reproduced in isolation):
+
+  **Do identical renders repeat?** For the fog scenes the colour does and the deep does not.
+  - `OpacityOnlyGivesFog...` gave one colour hash in 30/30 iterations for Full and one for Opacity Only. Its deep hashes and sample counts vary.
+  - The lit scene does not repeat even in colour: 27 distinct hashes for `before`, 30 for `after`.
+
+  **Arrival -1.000 means complete, not early.**
+  - hdMoonray omits `totalClockTime` once `isFrameComplete()` (`RenderDelegate.cc:237`). That requires all deep bands (`ArrasRenderer.cc:696`).
+  - Bands start only after the FINISHED snapshot (`RenderContextDriver_onIdle.cc`, `sendDelta`). Every probed read, passing or failing, was -1.
+
+  **The race**
+  - Deep plus a volume shader makes "auto" pick SCALAR (`RenderContext.cc:3435`, "volume rendering with deep output").
+  - SCALAR uses the unlocked `addSample8x8` (`DeepBuffer.cc:207-210`), which does plain `+=` and list appends.
+  - Rendering is PROGRESSIVE (`RenderContextDriver.cc:269`). `TileWorkQueue::reserveNextTileGroup` starts the next pass with no barrier, so two threads can be on one pixel.
+  - `finishPixel` locks, but only for volume segments.
+
+  | Test | Failure here | Verdict | Confidence |
+  |---|---|---|---|
+  | `OpacityOnlyGivesFog...` | 3/30 (iter 2, 13, 19). Opacity Only's Veil .5 → .375 (2, 13) or Back loses .25 (19). Its flat alpha stays 1. | Product: the race | High |
+  | `VolumeCompression...` | 0/30, but 1 in `ctest-shard1.log:1625-1654`. Veil .5 → .375 at 28,23, no fog there, both flat alphas .5. | Product: same race, not compression | High |
+  | `OpacityOnlyDrawsNoLight...` mode A | 4/30 (iter 1, 3, 26, 30). Always .0666697 at 8,10. Flat equals `before`, but the deep Back sample is too bright. | Product suspected, mechanism unknown | Low |
+  | Same test, mode B | 3/30 (iter 10, 12, 29). Flat moves by .0142 or .0251 and deep follows. | Test bound unsound | Medium-high |
+  | `...FlattensToTheColour...` | 0/30 | Same scalar path, so exposed. One lost Veil sample at 16 spp is .031, about 4.9e-4 rmse in alpha alone against 6e-4. The historic .00143 fits several losses. | Medium, inferred |
+  | `...HeldOutByACard...` | 0/30 | Same exposure. No failing samples here, so the cause of its past failures is not shown. | Low-medium |
+
+  - **The lit scene is not this race.** It has no bound volume, so "auto" should pick VECTORIZED, which takes the lock. The logs do not print the mode.
+  - **Mode B:** `repeat` also differs from `before` by these steps, so Opacity Only is not needed. When `repeat` happens to match, the bound collapses to 2e-3.
+
+  **Ruled out**
+  - *Early read:* see arrival above.
+  - *Carry-over:* requested and engine samples match, engines are fresh, and Opacity Only's flat is identical 30/30. This clears the fog and volume failures. For the lit test, `after` never gave the commonest hash (0/30, against 3 and 7), so an effect there is not excluded. The historic 4096-sample case did not recur.
+  - *Runner dependence:* one machine both passes and fails. The historic .0807453 is not explained.
+  - *Sampling noise:* fog colour is identical and losses are whole samples (.125 or .25 at 4 spp). This replaces the milestone's "pass-level noise at 2 spp" (line 60).
+
+  **Smallest product fix**
+  - In `DeepBuffer::addSample` (`lib/rendering/pbr/core/DeepBuffer.cc:207-210`), always select `addSample8x8Safe` and correct the comment. Then bump the openmoonray pin and image. The lock is per pixel and already used in vector mode.
+  - **Regression check:** many threads released together call `addSample` on one pixel in SCALAR mode, then `resolveRows` must give the exact total coverage. Without the fix this fails with near certainty at high counts, but it is not strictly deterministic. I found no existing unit tests in that fork, so it needs a home.
+  - For a strictly deterministic check, add a test hook that pauses one thread between reading and writing the segment.
+
+  **Test changes**
+  - **Fog and volume tests:** keep the 0.01 bounds, which caught a real defect. First assert that each render's flattened deep alpha equals its own flat alpha, so a loss is reported as a loss.
+    - *Mutations:* restore the unlocked path; drop fog from Opacity Only; ignore the compression setting.
+  - **`OpacityOnlyDrawsNoLight...`:** check three things separately.
+    - Deep equals its own flat in every Full render. This keeps mode A visible.
+    - `after` against several Full renders, using region means over the Veil and Back, not one pair's worst pixel.
+    - Exact channel list and content for `after`.
+    - *Mutations:* carry the opacity-only content or the no-light state into `after`.
+  - Do not absorb mode A into a wider bound.
+
+  **Pending repeats and probe**
+  - **Confirms the race:** fog losses in multiples of .125 at 4 spp (.031 at 16 spp) with flat unchanged, rarer when unloaded, and also present in debug.
+  - **Refutes it:** a fog failure where deep equals its own flat, a failure with one render thread, or a mode other than SCALAR.
+  - **Best single test:** fog scenes with `executionMode` "vectorized" are not valid (unsupported with deep volumes), so compare one render thread against many.
+  - **Add to the probe, for every render including passes:**
+    - resolved execution mode and thread count;
+    - worst deep-against-own-flat difference, its pixel, and the count over .01;
+    - a deep hash without Z, because Z depends on which sample arrives first (`mRayZ`);
+    - for mode A, raw `mTotalWeight` and channel sums per segment.
+
+  **Not settled**
+  - Mode A's mechanism. In the vector path each deep add mirrors a flat add (`Film.cc:940-992`), so deep brighter than flat should not happen.
+  - Why the lit colour varies between runs.
+  - Whether `after`'s distinct hashes are systematic.
+
+- 2026-12-21 — T3 plan: lock the scalar path in the moonray fork, on top of the pin M513 - MoonRay OIDN Denoiser introduces (openmoonray 49bdb343a3), so this milestone merges after M513. The fork has no unit tests, so the regression check is the Natron test that each render's flattened deep alpha equals its own flat alpha, repeated under load.

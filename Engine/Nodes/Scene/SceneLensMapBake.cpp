@@ -197,14 +197,17 @@ namespace {
                     float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
                     const double u = request.regionX + in[0] * request.regionWidth;
                     const double v = request.regionY + in[1] * request.regionHeight;
-                    if ((in[3] <= 0.f) || !std::isfinite(u) || !std::isfinite(v)) {
+                    if (!std::isfinite(u) || !std::isfinite(v)) {
                         std::fill(texel, texel + 4, 0.f);
                         continue;
                     }
+                    // Maps written as bake() writes a model's have alpha 0 off the plate with the
+                    // position still in red and green. Zeroing it would bend the positions that
+                    // linear filtering reads along the plate's edge.
                     texel[0] = (float)u;
                     texel[1] = (float)v;
                     texel[2] = 0.f;
-                    texel[3] = ((u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
+                    texel[3] = ((in[3] > 0.f) && (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
                 }
             });
         }

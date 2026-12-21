@@ -67,7 +67,8 @@ struct Request {
     LensModels::Frame frame = LensModels::Frame();
     LiveTextureWindow window;
     // Set for a lens that has maps and no model: the texels are its undistort map, as
-    // SceneLensMaps loads it, and window is that map's, whose format is the lens's.
+    // SceneLensMaps loads it, and window is that map's, whose format is the lens's. A texel of
+    // alpha 0 keeps its red and green.
     bool fromMaps = false;
     SceneLensMaps::Request maps;
     // With fromMaps, what the loaded texels depend on (the files' stamps included), and the

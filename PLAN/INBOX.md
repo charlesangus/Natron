@@ -44,3 +44,7 @@ Gate g1 (run 50676211369, release, 1edb599a2b) ctest shard 1: `NatronUtilityRast
 ### 2026-12-21T10:00:00Z — flake
 - from: nightly investigation (PR #740)
 - In Nightly dispatch run 50742501264 (both jobs green), these failed in the parallel ctest run and passed on the serial retry: release job `USDRenderMoonRayTest`; GPU-off job `USDRenderMoonRayTest`, `USDRenderMoonRayDeepTest`. The MoonRay render tests have now retried in four consecutive Nightly runs.
+
+### 2026-12-21T11:00:00-05:00 — change-request
+- refs: none
+- From natron-executor-5: new milestone, Natron Utility Camera Exposure. Goal: offline Natron Utility renders apply the camera's exposure scale once, so they match the 3D viewer. M367 - USD Camera Exposure leaves Utility out because F7 - Natron Utility Core was to apply it, but USDRender has no exposure code for it, while the viewer already scales Utility frames (M365 - Delegate Display Transform). Use the shared helper M367.P2.T1 adds (`Engine/Nodes/Scene/CameraExposure.h`); cover the CPU, GPU device-frame and deep paths, light AOVs only. Deps: M367.

@@ -31,10 +31,10 @@
   },
   {
     "name": "openmoonray",
-    "version": "ceb69635ba31",
+    "version": "538190df70cf",
     "kind": "git",
     "repo": "https://github.com/charlesangus/openmoonray.git",
-    "commit": "ceb69635ba31a61776940d1484d563dc2e7c099c",
+    "commit": "538190df70cf8a76d2f576992eb4d6fdc72cc13d",
     "allowed_origins": [
       "https://github.com/charlesangus/",
       "https://github.com/dreamworksanimation/"
@@ -61,10 +61,10 @@
       "moonray/moonray_arras/mcrt_messages": "930c1381e15935e94475b62ca76f70ac1fe99307",
       "moonray/moonray_arras/mcrt_dataio": "fe9dc636443901506cea5323b29c2a6c30b2de52",
       "moonray/moonray_arras/mcrt_computation": "c87e479b7011162066f9b1a12f0020e1c664bb52",
-      "moonray/hydra/hdMoonray": "a653291045eb18d9a112d87e8d7a642fb911c5b3"
+      "moonray/hydra/hdMoonray": "be5fefb707c76aef3172427a2d58370e4bdd995d"
     },
-    "asset": "openmoonray-ceb69635ba31.tar.gz",
-    "sha256": "1d3366a2d142ef142eadb8a0b52caa580b7e4259732d909e0433ed1679697ac2"
+    "asset": "openmoonray-538190df70cf.tar.gz",
+    "sha256": "4f87464d92659f2d4b0d637c74ce13ad3d566284473736827c0138224bcee249"
   },
   {
     "name": "ccache-storage-http",

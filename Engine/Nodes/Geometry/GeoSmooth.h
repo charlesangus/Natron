@@ -33,6 +33,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOSMOOTH "GeoSmooth"
@@ -54,7 +55,7 @@ enum GeoSmoothMethodEnum {
 
 /** @brief What GeoSmooth does; the defaults are the knobs' defaults. */
 struct GeoSmoothParams {
-    // A point group pattern (see geoSelectElements()); empty for every point.
+    // A point group pattern (see geoSelectGroupAs()); empty for every point.
     std::string group;
     // A float point attribute; P smooths the shape.
     std::string attribute = "P";
@@ -128,7 +129,7 @@ private:
 
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _attribute;
     KnobChoiceWPtr _method;
     KnobDoubleWPtr _strength;

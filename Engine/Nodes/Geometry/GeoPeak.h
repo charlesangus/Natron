@@ -33,6 +33,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOPEAK "GeoPeak"
@@ -46,7 +47,7 @@ NATRON_NAMESPACE_ENTER
 
 /** @brief What GeoPeak does; the defaults are the knobs' defaults. */
 struct GeoPeakParams {
-    // A point group pattern (see geoSelectElements()); empty for every point.
+    // A point group pattern (see geoSelectGroupAs()); empty for every point.
     std::string group;
     double distance = 0.1;
     bool usePointNormals = true;
@@ -103,7 +104,7 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobDoubleWPtr _distance;
     KnobBoolWPtr _usePointNormals;
     KnobBoolWPtr _updateNormals;

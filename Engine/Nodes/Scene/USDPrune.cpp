@@ -30,6 +30,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -259,6 +260,62 @@ struct InstancePruneRequest {
     double framesPerSecond = 0.;
 };
 
+// Adds to kept the prototypes of every point instancer at or below a path of work, then those of the
+// instancers found there, until nothing is new. A walk never enters a prim twice, which also ends a
+// cycle, and does not enter an unloaded payload. Each followed prim is added to reach as well, so
+// that loading a payload there is noticed. False when aborted.
+bool
+followPrototypes(const PXR_NS::UsdStageRefPtr& stage,
+                 std::vector<PXR_NS::SdfPath> work,
+                 const std::function<bool()>& aborted,
+                 std::vector<PXR_NS::SdfPath>* kept,
+                 std::vector<std::string>* reach)
+{
+    std::set<PXR_NS::SdfPath> walked;
+    while (!work.empty()) {
+        const PXR_NS::SdfPath root = work.back();
+        work.pop_back();
+        if (aborted()) {
+            return false;
+        }
+        const PXR_NS::UsdPrim rootPrim = stage->GetPrimAtPath(root);
+        if (!rootPrim) {
+            continue;
+        }
+        bool inside = false;
+        for (PXR_NS::SdfPath above = root; !inside && !above.IsAbsoluteRootPath(); above = above.GetParentPath()) {
+            inside = walked.count(above) != 0;
+        }
+        if (inside) {
+            continue;
+        }
+        walked.insert(root);
+        reach->push_back(root.GetString());
+        PXR_NS::UsdPrimRange range(rootPrim, PXR_NS::UsdTraverseInstanceProxies());
+        for (auto it = range.begin(); it != range.end(); ++it) {
+            const PXR_NS::SdfPath path = it->GetPath();
+            if ((path != root) && walked.count(path)) {
+                it.PruneChildren();
+                continue;
+            }
+            if (!it->IsA<PXR_NS::UsdGeomPointInstancer>()) {
+                continue;
+            }
+            reach->push_back(path.GetString());
+            PXR_NS::SdfPathVector prototypes;
+            PXR_NS::UsdGeomPointInstancer(*it).GetPrototypesRel().GetForwardedTargets(&prototypes);
+            for (const PXR_NS::SdfPath& prototype : prototypes) {
+                if (prototype.IsPrimPath() && !walked.count(prototype)) {
+                    kept->push_back(prototype);
+                    work.push_back(prototype);
+                }
+            }
+        }
+    }
+
+    return true;
+} // followPrototypes
+
 // Returns false with *errorMessage set when an entry cannot be read, and with it empty when aborted
 // turned true.
 bool
@@ -277,6 +334,7 @@ readInstancePrune(const PXR_NS::UsdStageRefPtr& stage,
         times.push_back(PXR_NS::UsdTimeCode(frameToTime(frame)));
     }
     std::vector<std::string> paths;
+    std::vector<PXR_NS::SdfPath> prototypeRoots;
     for (const InstanceSelector::Entry& entry : request.entries) {
         paths.push_back(entry.path);
         // Isolating around every instance prunes none, but still has to know that there are some.
@@ -300,6 +358,7 @@ readInstancePrune(const PXR_NS::UsdStageRefPtr& stage,
             for (const PXR_NS::SdfPath& prototype : prototypes) {
                 if (prototype.IsPrimPath()) {
                     result->kept.push_back(prototype);
+                    prototypeRoots.push_back(prototype);
                 }
             }
         }
@@ -311,6 +370,9 @@ readInstancePrune(const PXR_NS::UsdStageRefPtr& stage,
             return false;
         }
         result->removals.push_back(std::move(removal));
+    }
+    if (!prototypeRoots.empty() && !followPrototypes(stage, std::move(prototypeRoots), aborted, &result->kept, &paths)) {
+        return false;
     }
     result->loadReach = SceneOps::getLoadReach(stage, paths);
 

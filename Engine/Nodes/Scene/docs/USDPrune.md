@@ -55,7 +55,8 @@ by Deactivate or Hide as Mode says.
   bindings; and every render settings, render product, render var and render
   pass prim.
 - An instance entry keeps the instances it selects, with their instancer, its
-  ancestors and the instancer's prototypes, and prunes the instancer's other
+  ancestors and the instancer's prototypes, and the prototypes of every point
+  instancer at or below a kept prototype, however far down, and prunes the instancer's other
   instances by Mode, those that appear at later frames included. An entry that
   selects no instance keeps nothing. When Prim Pattern also matches the instancer
   or a prim above it, every instance is kept.

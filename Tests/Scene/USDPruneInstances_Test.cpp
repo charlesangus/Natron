@@ -123,6 +123,16 @@ instancerOf(const PXR_NS::UsdStageRefPtr& stage)
 
 Mask
 maskAt(const PXR_NS::UsdStageRefPtr& stage,
+       const char* path,
+       double time = 1.)
+{
+    const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+
+    return instancer ? instancer.ComputeMaskAtTime(PXR_NS::UsdTimeCode(time)) : Mask();
+}
+
+Mask
+maskAt(const PXR_NS::UsdStageRefPtr& stage,
        double time = 1.)
 {
     return instancerOf(stage).ComputeMaskAtTime(PXR_NS::UsdTimeCode(time));
@@ -202,6 +212,36 @@ warning(const std::string& text)
 {
     return std::make_pair((int)eMessageTypeWarning, text);
 }
+// A point instancer of three instances named name, drawing the prims targets name.
+std::string
+instancerBody(const std::string& name,
+              const std::string& targets,
+              const std::string& indent)
+{
+    return indent + "def PointInstancer \"" + name + "\"\n" + indent + "{\n"
+        + indent + "    rel prototypes = [" + targets + "]\n"
+        + indent + "    point3f[] positions = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]\n"
+        + indent + "    int[] protoIndices = [0, 0, 0]\n"
+        + indent + "}\n";
+}
+
+// /World/outer draws /World/Protos/Holder, which holds /World/Protos/Holder/inner. What inner draws
+// is innerTargets; /World/Far holds a leaf and a prim nothing draws.
+std::string
+nestedScene(const std::string& innerTargets,
+            const std::string& extra = std::string())
+{
+    return "def Xform \"World\"\n{\n"
+        + instancerBody("outer", "</World/Protos/Holder>", "    ")
+        + "    def Scope \"Protos\"\n    {\n        def Scope \"Holder\"\n        {\n"
+        + instancerBody("inner", innerTargets, "            ")
+        + "        }\n    }\n"
+          "    def Scope \"Far\"\n    {\n        def Sphere \"Leaf\"\n        {\n        }\n"
+          "        def Sphere \"Spare\"\n        {\n        }\n    }\n"
+        + extra
+        + "    def Mesh \"Box\"\n    {\n    }\n}\n";
+}
+
 } // anonymous namespace
 
 class USDPruneInstancesTest
@@ -573,4 +613,53 @@ TEST_F(USDPruneInstancesTest, ASecondIsolateOfTheSameInputGivesTheSameLayer)
     const ScenePayload viewed = evaluate(node, SceneEvaluationContext(SceneEvaluationContext::makeId(), SceneLoadSetPtr()));
     EXPECT_EQ(topLayer(rendered), topLayer(viewed));
     EXPECT_EQ(queries, std::dynamic_pointer_cast<USDPrune>(node->getEffectInstance())->getPatternQueryCount());
+}
+
+TEST_F(USDPruneInstancesTest, IsolatingFollowsAKeptPrototypesOwnPrototypes)
+{
+    NodePtr node = prune(readUsda(nestedScene("</World/Far/Leaf>")), "/World/outer[1]", kDeactivate, true);
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Texts({ "/World/Box", "/World/Far/Spare" }), inactivePrims(stage));
+    EXPECT_EQ(Mask({ false, true, false }), maskAt(stage, "/World/outer"));
+    EXPECT_EQ(Mask(), maskAt(stage, "/World/Protos/Holder/inner"));
+    EXPECT_EQ(kNoMessage, messageOf(node));
+}
+
+TEST_F(USDPruneInstancesTest, IsolatingFollowsThreeLevels)
+{
+    const std::string extra = "    def Scope \"Deep\"\n    {\n        def Scope \"Holder\"\n        {\n"
+        + instancerBody("innermost", "</World/Far/Leaf>", "            ")
+        + "        }\n        def Sphere \"Spare\"\n        {\n        }\n    }\n";
+    NodePtr node = prune(readUsda(nestedScene("</World/Deep/Holder>", extra)), "/World/outer[0]", kDeactivate, true);
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Texts({ "/World/Box", "/World/Deep/Spare", "/World/Far/Spare" }), inactivePrims(stage));
+}
+
+TEST_F(USDPruneInstancesTest, IsolatingEndsOnAPrototypeCycle)
+{
+    const std::string extra = "    def Scope \"Loop\"\n    {\n"
+        + instancerBody("again", "</World/Protos/Holder>", "        ")
+        + "    }\n";
+    NodePtr node = prune(readUsda(nestedScene("</World/Loop>", extra)), "/World/outer[0]", kDeactivate, true);
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Texts({ "/World/Box", "/World/Far" }), inactivePrims(stage));
+}
+
+TEST_F(USDPruneInstancesTest, IsolatingNoticesAChangedNestedPrototypesRelationship)
+{
+    NodePtr toLeaf = readUsda(nestedScene("</World/Far/Leaf>"));
+    NodePtr toSpare = readUsda(nestedScene("</World/Far/Spare>"));
+    NodePtr node = prune(toLeaf, "/World/outer[1]", kDeactivate, true);
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Texts({ "/World/Box", "/World/Far/Spare" }), inactivePrims(stage));
+
+    node->disconnectInput(0);
+    ASSERT_TRUE(node->connectInput(toSpare, 0));
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Texts({ "/World/Box", "/World/Far/Leaf" }), inactivePrims(stage));
 }

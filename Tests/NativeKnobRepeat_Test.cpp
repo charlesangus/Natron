@@ -736,7 +736,8 @@ TEST_F(NativeKnobRepeatTest, WithoutRowButtonsTheKnobListIsUnchanged)
             }
         }
     }
-    const std::vector<std::string> expected = { "layers", "layer1", "amount1", "mode1", "tint1", "layer2", "amount2", "mode2", "tint2", "gain" };
+    // The node itself puts its channel selector and a separator at the head of the page.
+    const std::vector<std::string> expected = { kNodeParamChannelSet, kNodeParamLayerSeparator, "layers", "layer1", "amount1", "mode1", "tint1", "layer2", "amount2", "mode2", "tint2", "gain" };
     EXPECT_EQ(expected, names);
     EXPECT_FALSE(bool(node->getKnobByName("addAfter1")));
     EXPECT_FALSE(bool(node->getKnobByName("remove1")));

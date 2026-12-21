@@ -77,9 +77,9 @@ PANEL_ROWS = 5
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QMetaObject, QRect
+    from PySide6.QtCore import Q_ARG, QMetaObject, QRect
     from PySide6.QtGui import QGuiApplication, QImage
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QScrollArea
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QScrollArea, QTabBar
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, Vt
 
     import guitest as gt
@@ -140,8 +140,11 @@ try:
         return ((ndc[0] + 1.0) / 2.0 * WIDTH, (1.0 - ndc[1]) / 2.0 * HEIGHT)
 
     def lit_point(centre):
-        """The sphere's surface point whose normal faces the light, so a patch there is as bright as it gets."""
-        return tuple(c - SPHERE_RADIUS * d for c, d in zip(centre, light_direction))
+        """The sphere's surface point facing halfway between the light and the camera. The point facing the light
+        itself lies so near the outline that a patch there takes in the ground behind it."""
+        to_camera = (Gf.Vec3d(*CAMERA_POSITION) - Gf.Vec3d(*centre)).GetNormalized()
+        normal = (to_camera - light_direction).GetNormalized()
+        return tuple(c + SPHERE_RADIUS * n for c, n in zip(centre, normal))
 
     def shadow_point(centre):
         """Where the ray from the sphere's centre along the light's travel meets the ground."""
@@ -234,6 +237,8 @@ try:
         if image is None or image.isNull():
             report("NOTE the Write produced no readable image at " + path)
             return None
+        check((image.width(), image.height()) == (WIDTH, HEIGHT),
+              "%s is %dx%d (got %dx%d)" % (os.path.basename(path), WIDTH, HEIGHT, image.width(), image.height()))
         return image
 
     def reference_of(label, delegate):
@@ -242,11 +247,11 @@ try:
         return references[delegate]
 
     def luminance(image, name):
-        """The mean grey, 0 to 255, of the patch around a named point; the point is scaled to the image."""
+        """The mean grey, 0 to 255, of the patch around a named point."""
         if image is None:
             return None
-        cx = int(round(POINTS[name][0] * image.width() / float(WIDTH)))
-        cy = int(round(POINTS[name][1] * image.height() / float(HEIGHT)))
+        cx = int(round(POINTS[name][0]))
+        cy = int(round(POINTS[name][1]))
         total = 0.0
         count = 0
         for y in range(cy - PATCH_RADIUS, cy + PATCH_RADIUS + 1):
@@ -287,11 +292,27 @@ try:
                      "%s: %s goes dark (%.1f, reference %.1f, at most %.0f%% of it)"
                      % (context, name, got, expected, DARK_SHARE[delegate] * 100))
 
-    def settle_patches(context, delegate, ref, img, lit, dark):
+    def shadow_as_reference(context, delegate, ref, img, name):
+        """The scene has a single light, so a shadow is dark in the reference, and black in some renderers."""
+        ground, expected, got = luminance(ref, "ground"), luminance(ref, name), luminance(img, name)
+        if ground is None or expected is None or got is None:
+            return check(False, "%s: the ground and the %s point can be read from both images" % (context, name))
+        ok = ground >= MIN_LIT and expected <= SHADOW_SHARE * ground
+        check(ok, "%s: the reference has %s (%.1f, lit ground %.1f)" % (context, name, expected, ground))
+        return check(abs(got - expected) <= tolerance(delegate, expected) and ok,
+                     "%s: %s keeps its reference level (%.1f against %.1f)" % (context, name, got, expected))
+
+    def settle_patches(context, delegate, ref, img, lit, dark, shadows=()):
         for name in lit:
             same_as_reference(context, delegate, ref, img, name)
         for name in dark:
             dark_against_reference(context, delegate, ref, img, name)
+        for name in shadows:
+            shadow_as_reference(context, delegate, ref, img, name)
+
+    def has_settings_format(node):
+        fmt = node.getOutputFormat(1, 0)
+        return (fmt.x1, fmt.y1, fmt.width(), fmt.height()) == (0, 0, WIDTH, HEIGHT)
 
     def row(light, includes="", excludes="", type_=LIGHT_LINK, reversed_=False, enable=True):
         return {"light": light, "includes": includes, "excludes": excludes, "type": type_,
@@ -456,8 +477,22 @@ try:
         return None
 
     def node_graph_view():
-        views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
-        return hold(views[0]) if views else None
+        graphs = [hold(g) for g in gt.widgets_of("NodeGraph")]
+        for graph in graphs:
+            if graph.isVisible():
+                return graph
+        # A finished render leaves the Progress panel current in the node graph's pane.
+        for graph in graphs:
+            pane = hold(graph.parentWidget())
+            while pane is not None and gt.class_name(pane) != "TabWidget":
+                pane = hold(pane.parentWidget())
+            bars = pane.findChildren(QTabBar) if pane is not None else []
+            for i in range(bars[0].count() if bars else 0):
+                QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
+                QApplication.processEvents()
+                if graph.isVisible():
+                    return graph
+        return None
 
     def state_scene(delegates):
         section("1 scene in the viewer and the render")
@@ -504,12 +539,17 @@ try:
         if stage is not None:
             check(not link_authored(stage, LIGHT_LINK) and not link_authored(stage, SHADOW_LINK),
                   "with no rule, no link is authored on " + KEY)
+        # A USDRender gives the project's format until it has read its settings, and a Write rendered
+        # before then keeps that size.
+        for node, name in ((render, "linked"), (ref_render, "reference")):
+            ok = yield ("until", lambda n=node: has_settings_format(n), POLL_TIMEOUT_S)
+            check(ok, "the %s USDRender takes the settings' %dx%d within %g s" % (name, WIDTH, HEIGHT, POLL_TIMEOUT_S))
         for label, delegate, ref, img in renders("none", delegates):
             context = "1 %s" % label
             if ref is None or img is None:
                 check(False, "%s: both renders are readable" % context)
                 continue
-            settle_patches(context, delegate, ref, img, ("A", "B", "ground", "shadow A", "shadow B"), ())
+            settle_patches(context, delegate, ref, img, ("A", "B", "ground"), (), ("shadow A", "shadow B"))
         use_delegate(UTILITY_ID)
 
     def state_include(delegates):
@@ -600,9 +640,9 @@ try:
                 continue
             lit_ground = luminance(ref, "ground")
             shadowed = [luminance(ref, n) for n in ("shadow A", "shadow B")]
-            casts = lit_ground is not None and all(s is not None and s <= SHADOW_SHARE * lit_ground for s in shadowed)
+            casts = lit_ground is not None and lit_ground >= MIN_LIT and all(s is not None and s <= SHADOW_SHARE * lit_ground for s in shadowed)
             check(casts, "%s: the reference has both shadows (ground %s, shadows %s)" % (context, lit_ground, shadowed))
-            settle_patches(context, delegate, ref, img, ("A", "B", "ground", "shadow B"), ())
+            settle_patches(context, delegate, ref, img, ("A", "B", "ground"), (), ("shadow B",))
             if lit_ground is None or luminance(img, "shadow A") is None:
                 check(False, "%s: the shadow A point can be read" % context)
                 continue
@@ -683,7 +723,10 @@ try:
         view = node_graph_view()
         if not check(view is not None, "8: the node graph is on screen"):
             return
+        # The slot opens a panel only for a node selected alone.
+        app.clearSelection()
         app.selectNode(link, True)
+        QApplication.processEvents()
         QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(link) is not None, POLL_TIMEOUT_S)
         if not check(ok, "8: the panel opens within %g s" % POLL_TIMEOUT_S):

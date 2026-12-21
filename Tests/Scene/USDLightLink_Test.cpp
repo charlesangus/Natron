@@ -512,7 +512,7 @@ TEST_F(USDLightLinkTest, AMatchThatIsNoLightIsSkippedWithAWarning)
     ASSERT_TRUE(bool(stage));
     int type = -1;
     const std::string message = getMessage(node, &type);
-    EXPECT_TRUE(contains(message, "/World/hero/body and 1 more prims are not lights")) << message;
+    EXPECT_TRUE(contains(message, "/World/hero/head and 1 more prims are not lights")) << message;
     EXPECT_TRUE(contains(message, "no lights matched")) << message;
     EXPECT_EQ((int)eMessageTypeWarning, type);
 }

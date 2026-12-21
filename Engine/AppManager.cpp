@@ -173,6 +173,8 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/Channel/ChannelNetwork.h"
+#include "Engine/Nodes/Network/Channel/ChannelOutput.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
@@ -2333,6 +2335,8 @@ AppManager::loadBuiltinNodePlugins()
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
+    registerBuiltInPlugin<ChannelNetwork>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_CHANNELNETWORK, ChannelNetwork::builderTargets());
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2348,6 +2352,7 @@ AppManager::loadBuiltinNodePlugins()
     (void)registerBuiltinShaderPlugins();
     registerKernelPortTypes();
     registerChannelPortTypes();
+    registerChannelOutputPlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelParameterPlugin();

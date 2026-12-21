@@ -34,6 +34,8 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/Channel/ChannelCookScheduler.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Project.h"
@@ -306,6 +308,24 @@ ChannelNode::addChannelPage(NetworkNodeLayout* layout)
     layout->attributes.push_back(numberAttribute(kChannelNodeParamDefaultValue, 0., -1., 1.,
                                                  "The value outside the samples where the extend is Default Value, and of a channel "
                                                  "without samples."));
+}
+
+bool
+ChannelNode::passesFirstInputThrough() const
+{
+    NodePtr node = getNode();
+
+    while (node) {
+        const KnobBoolPtr disabled = node->getDisabledKnob();
+        if (disabled && disabled->getValueAtTime(kWholeCookFrame)) {
+            return true;
+        }
+        const NodeCollectionPtr collection = node->getGroup();
+        const NodeGroup* const group = dynamic_cast<const NodeGroup*>(collection.get());
+        node = group ? group->getNode() : NodePtr();
+    }
+
+    return false;
 }
 
 bool

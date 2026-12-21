@@ -44,6 +44,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/Channel/ChannelNode.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/PoolQueueWait.h"
 #include "Engine/Project.h"
 #include "Engine/RenderScheduler.h"
@@ -391,6 +392,7 @@ struct ChannelCookScheduler::Implementation
 
     Resolved resolve(const NodePtr& node, bool launch);
     Resolved resolveChannelNode(const NodePtr& node, const EffectInstancePtr& effect, Record* record, bool launch);
+    Resolved passInputThrough(const NodePtr& node, Record* record, U64 marks, U64 key, bool launch);
     Resolved launchTask(const NodePtr& node, const EffectInstancePtr& effect, Record* record, U64 marks, U64 key, const std::vector<Resolved>& inputs);
     void noteFailure(Record* record, U64 key, const std::string& error, bool marked);
     Published published(const NodePtr& node) const;
@@ -607,6 +609,9 @@ ChannelCookScheduler::Implementation::resolveChannelNode(const NodePtr& node,
 
         return result;
     }
+    if (channelNodeOf(effect)->passesFirstInputThrough()) {
+        return passInputThrough(node, record, marks, key, launch);
+    }
     const std::map<U64, Failure>::const_iterator failure = record->failures.find(key);
     if ((failure != record->failures.end()) && failure->second.stands) {
         record->task.reset();
@@ -633,7 +638,7 @@ ChannelCookScheduler::Implementation::resolveChannelNode(const NodePtr& node,
     const int inputCount = node->getNInputs();
     inputs.reserve(inputCount);
     for (int i = 0; i < inputCount; ++i) {
-        inputs.push_back(resolve(node->getInput(i), launchInputs));
+        inputs.push_back(resolve(networkInputOf(*node, i), launchInputs));
         if (inputs.back().kind == Resolved::eBlocked) {
             blocked = true;
         } else if ((inputs.back().kind == Resolved::eFailed) && !failed) {
@@ -657,6 +662,37 @@ ChannelCookScheduler::Implementation::resolveChannelNode(const NodePtr& node,
     }
 
     return launchTask(node, effect, record, marks, key, inputs);
+}
+
+Resolved
+ChannelCookScheduler::Implementation::passInputThrough(const NodePtr& node,
+                                                       Record* record,
+                                                       U64 marks,
+                                                       U64 key,
+                                                       bool launch)
+{
+    static const ChannelSampleSetConstPtr emptySet = std::make_shared<const ChannelSampleSet>();
+
+    record->task.reset();
+    record->recentKeys.clear();
+    record->restarts = 0;
+
+    Resolved result = (node->getNInputs() > 0) ? resolve(networkInputOf(*node, 0), launch) : Resolved();
+    if (result.kind == Resolved::eAbsent) {
+        result.kind = Resolved::eReady;
+        result.set = emptySet;
+    }
+    if (result.kind == Resolved::eReady) {
+        const bool marked = node->getHashMarkCount() != marks;
+        record->set = result.set;
+        // A set that may be newer than key is shown but never found again by it.
+        record->setKey = marked ? 0 : key;
+        if (!marked) {
+            cache->insert(key, result.set);
+        }
+    }
+
+    return result;
 }
 
 Resolved

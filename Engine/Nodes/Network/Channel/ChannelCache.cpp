@@ -39,6 +39,7 @@ ChannelCache::ChannelCache(std::size_t budget)
     , _bytes(0)
     , _entries()
     , _index()
+    , _charges()
 {
 }
 
@@ -94,7 +95,7 @@ ChannelCache::insert(U64 key,
 
         std::unordered_map<U64, EntryList::iterator>::iterator found = _index.find(key);
         if (found != _index.end()) {
-            _bytes -= found->second->bytes;
+            releaseLocked(*found->second);
             dropped.splice(dropped.end(), _entries, found->second);
             _index.erase(found);
         }
@@ -102,10 +103,14 @@ ChannelCache::insert(U64 key,
         Entry entry;
         entry.key = key;
         entry.set = set;
-        entry.bytes = bytes;
         _entries.push_front(entry);
         _index[key] = _entries.begin();
-        _bytes += bytes;
+        Charge& charge = _charges[set.get()];
+        if (charge.entries == 0) {
+            charge.bytes = bytes;
+            _bytes += bytes;
+        }
+        ++charge.entries;
 
         evictLocked(&dropped);
     }
@@ -133,6 +138,7 @@ ChannelCache::clear()
         std::lock_guard<std::mutex> l(_mutex);
         dropped.swap(_entries);
         _index.clear();
+        _charges.clear();
         _bytes = 0;
     }
 }
@@ -154,11 +160,22 @@ ChannelCache::entryCount() const
 }
 
 void
+ChannelCache::releaseLocked(const Entry& entry)
+{
+    const std::unordered_map<const ChannelSampleSet*, Charge>::iterator charge = _charges.find(entry.set.get());
+
+    if (--charge->second.entries == 0) {
+        _bytes -= charge->second.bytes;
+        _charges.erase(charge);
+    }
+}
+
+void
 ChannelCache::evictLocked(EntryList* dropped)
 {
     while (_bytes > _budget && _entries.size() > 1) {
         EntryList::iterator last = std::prev(_entries.end());
-        _bytes -= last->bytes;
+        releaseLocked(*last);
         _index.erase(last->key);
         dropped->splice(dropped->end(), _entries, last);
     }

@@ -38,6 +38,9 @@ NATRON_NAMESPACE_ENTER
  * is meant for render threads, so it never cooks, and neither it nor insert() calls out or frees
  * a set while holding the lock.
  *
+ * A set stored under several keys is charged once, until the last of them goes: a node that passes
+ * its input through shares the input's set.
+ *
  * The budget only evicts. It never refuses or trims a set, and the entry inserted or looked up
  * last is always kept, so one set larger than the whole budget still stays. A reader holding an
  * evicted set keeps it alive; what it holds is no longer charged here.
@@ -72,8 +75,8 @@ public:
     std::size_t getBudget() const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Stores set under key, replacing any set already there, charging its byteSize(), then
-     * evicts down to the budget. A null set is ignored.
+     * @brief Stores set under key, replacing any set already there, charging its byteSize()
+     * unless another key holds it, then evicts down to the budget. A null set is ignored.
      **/
     void insert(U64 key,
                 const ChannelSampleSetConstPtr& set);
@@ -96,13 +99,20 @@ private:
     struct Entry {
         U64 key = 0;
         ChannelSampleSetConstPtr set;
+    };
+
+    struct Charge {
         std::size_t bytes = 0;
+        std::size_t entries = 0;
     };
 
     typedef std::list<Entry> EntryList;
 
     // Under _mutex. Moves the evicted sets to *dropped, which the caller destroys unlocked.
     void evictLocked(EntryList* dropped);
+
+    // Under _mutex. Takes an entry's share off the charge of its set.
+    void releaseLocked(const Entry& entry);
 
     mutable std::mutex _mutex;
     std::size_t _budget;
@@ -111,6 +121,7 @@ private:
     // Most recently used first.
     EntryList _entries;
     std::unordered_map<U64, EntryList::iterator> _index;
+    std::unordered_map<const ChannelSampleSet*, Charge> _charges;
 };
 
 NATRON_NAMESPACE_EXIT

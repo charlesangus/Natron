@@ -95,6 +95,8 @@ struct ChannelKnobValues {
  * content hash does not cover. Expressions take the Python lock, so nothing may wait for a cook
  * while holding it.
  *
+ * A node that passesFirstInputThrough() is not cooked: its set is its first input's, shared.
+ *
  * An expression that fails at some frames only changes its validity, which the content hash covers,
  * during every cook. Whoever schedules cooks must not start over for that alone: a failed cook
  * whose node was not edited stands.
@@ -124,6 +126,16 @@ public:
      **/
     bool resolveCookSettings(ChannelCookSettings* settings,
                              std::string* error) const;
+
+    /**
+     * @brief True when the node's set is the one its first input reads, or an empty one with
+     * nothing connected there, whatever the node's other knobs and inputs hold. By default that is
+     * a disabled node: by its own disable knob or that of a group around it, all of which the
+     * content hash covers. Being one value for the whole cook, the disable knob is read at frame 1
+     * when it has an expression. The lifetime is ignored: a cook covers all frames at once.
+     * Main thread.
+     **/
+    virtual bool passesFirstInputThrough() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Computes the node's channels into *out, an empty set. False when it failed, with

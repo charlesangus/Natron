@@ -33,6 +33,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -276,9 +277,13 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
             why = "A Group takes its inputs through Group Input nodes, not Input nodes.";
         } else if (getGraphInputCount() > 0) {
             why = "This graph takes its inputs through its Input nodes and has no room for another.";
+        } else if (supportsTarget(kChannelTarget)) {
+            why = "A channel network takes no image input.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
-        if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
+        if (supportsTarget(kChannelTarget) && !hostsPlugin(pluginId)) {
+            why = "A channel network holds channel nodes only, not " + layout->label + " nodes.";
+        } else if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
             why = "This graph holds " + std::to_string(getGraphInputCount()) + " " + layout->label + " nodes, one for each of its inputs.";
         } else if (layout->groupConnector && !group) {
             why = layout->label + " nodes belong inside a Group only.";
@@ -291,6 +296,8 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
     } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
         // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
         why = "Only Groups can be created inside this graph, not other builders.";
+    } else if (supportsTarget(kChannelTarget) && isUnnestedBuilder(pluginId)) {
+        why = "A channel network cannot be created inside another one.";
     }
     if (why.empty()) {
         return false;

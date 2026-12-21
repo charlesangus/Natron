@@ -141,6 +141,30 @@ TEST(ChannelCache, OversizeEntryKept)
     EXPECT_EQ(1u, none.entryCount());
 }
 
+TEST(ChannelCache, SharedSetChargedOnce)
+{
+    const std::size_t unit = setBytes();
+    ChannelCache cache(2 * unit);
+    const ChannelSampleSetConstPtr shared = makeSet(kSamples, 1.);
+    cache.insert(1, shared);
+    cache.insert(2, shared);
+    cache.insert(2, shared);
+    EXPECT_EQ(2u, cache.entryCount());
+    EXPECT_EQ(unit, cache.bytes());
+
+    // It stays charged until the last key holding it goes.
+    cache.insert(1, makeSet(kSamples, 2.));
+    EXPECT_TRUE(cache.lookup(2) == shared);
+    EXPECT_EQ(2 * unit, cache.bytes());
+    cache.insert(2, makeSet(kSamples, 3.));
+    EXPECT_EQ(2 * unit, cache.bytes());
+
+    cache.clear();
+    EXPECT_EQ(0u, cache.bytes());
+    cache.insert(1, shared);
+    EXPECT_EQ(unit, cache.bytes());
+}
+
 TEST(ChannelCache, HeldSetSurvivesEviction)
 {
     const std::size_t unit = setBytes();

@@ -102,6 +102,10 @@ inline constexpr uint32_t kSplineWarpGpuMapRead = 128;
 inline constexpr uint32_t kSplineWarpGpuMapInvert = 256;
 inline constexpr uint32_t kSplineWarpGpuMapSmooth = 512;
 inline constexpr uint32_t kSplineWarpGpuMapEdgeBlack = 1024;
+// The Source is upstream of concatenated nodes, whose chain the fourth bound buffer holds after
+// kSplineWarpGpuChainCropWords words of format crop: warpchain.slang's crop flags, then the rect.
+inline constexpr uint32_t kSplineWarpGpuChain = 2048;
+inline constexpr uint32_t kSplineWarpGpuChainCropWords = 5;
 
 // The image sampled: offset and stride in floats, bounds in pixels.
 inline void

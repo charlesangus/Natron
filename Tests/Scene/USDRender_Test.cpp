@@ -68,7 +68,9 @@
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
 #include "FlatExrReader.h"
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"

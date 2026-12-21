@@ -150,6 +150,7 @@
 #include "Engine/OfxHost.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -165,12 +166,19 @@
 #include "Engine/TrackerNode.h"
 
 #include "Engine/Nodes/Deep/DeepRead.h"
+#include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
+#include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
+#include "Engine/Nodes/Network/Kernel/KernelParameter.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
@@ -893,6 +901,11 @@ AppManager::~AppManager()
             appsEmpty = _imp->_appInstances.empty();
         }
     }
+
+    // Overlay map fetches run on the global pool and use the app TLS and the plugins.
+    setTeardownStage("waiting for overlay map fetches");
+    OverlayMapFetch::abortAllFetches(true);
+    SceneCaches::releaseOverlayMaps(5000);
 
     // The nodes are gone, so every scene job is cancelled; they read the caches, Python and the
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.
@@ -1973,6 +1986,7 @@ AppManager::clearCaches(bool inRamOnly)
         _imp->_geoDetailCache->clear();
     }
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseOverlayMaps(0);
     // Not freeGpuMemory(): the GPU pool's free buffers are what the next renders reuse.
     SceneCaches::releaseRenderEngines();
     SceneCaches::releaseLiveTextures();
@@ -2314,6 +2328,10 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
     registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
+    registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
+    registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2327,6 +2345,12 @@ AppManager::loadBuiltinNodePlugins()
 
     // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
     (void)registerBuiltinShaderPlugins();
+    registerKernelPortTypes();
+    (void)registerBuiltinKernelPlugins();
+    registerKernelContextPlugins(GeoKernelContext::instance());
+    registerKernelParameterPlugin();
+    registerKernelStructurePlugins();
+    registerKernelGroupPlugins();
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
 
@@ -3141,6 +3165,28 @@ AppManager::getPinnedImageOrCreate(const ImageKey& key,
                                    ImagePtr* returnValue) const
 {
     return _imp->_nodeCache->getOrCreatePinned(key.forEntry(params->getMipmapLevel(), params->getComponents(), params->getBitDepth()), params, returnValue);
+}
+
+void
+AppManager::createUnpublishedImage(const ImageKey& key,
+                                   const ImageParamsPtr& params,
+                                   ImagePtr* returnValue) const
+{
+    _imp->_nodeCache->createUnpublished(key.forEntry(params->getMipmapLevel(), params->getComponents(), params->getBitDepth()), params, returnValue);
+}
+
+CachePurgeStamp
+AppManager::nodeCachePurgeStamp() const
+{
+    return _imp->_nodeCache->purgeStamp();
+}
+
+ImagePtr
+AppManager::publishImage(const ImagePtr& image,
+                         const CachePurgeStamp& stamp,
+                         bool* published) const
+{
+    return _imp->_nodeCache->publishOrGetExisting(image, stamp, published);
 }
 
 void

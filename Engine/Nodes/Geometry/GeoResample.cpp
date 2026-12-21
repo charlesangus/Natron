@@ -147,7 +147,7 @@ GeoResample::resample(GeoDetailBuilder& builder,
     }
 
     GeoElementMask mask(builder.detail().elementOffsetSize(eGeoAttribClassPrimitive), 0);
-    if (!geoSelectElements(builder.detail(), eGeoAttribClassPrimitive, params.group, &mask, error)) {
+    if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPrimitives, &mask, error)) {
         return false;
     }
     if (!params.useMaximumSegmentLength && !params.useMaximumSegments) {
@@ -218,16 +218,8 @@ GeoResample::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoResampleParamGroup);
-    group->setHintToolTip(tr("The primitives to resample: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons, and the prefixes ! (everything the term does not "
-                             "select) and ^ (remove the term's elements). Blank means every primitive. Primitives that "
-                             "are not curves pass through.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoResampleParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The primitives to resample. Primitives that are not curves pass through."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "segmentsSeparator");
     KnobBoolPtr useLength = createKnob<KnobBool>(tr("Use Maximum Segment Length").toStdString());
@@ -381,7 +373,7 @@ GeoResample::renderGeometry(const GeoRenderActionArgs& args,
                             std::string* errorMessage)
 {
     GeoResampleParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     p.useMaximumSegmentLength = valueAt<bool>(_useMaximumSegmentLength, p.useMaximumSegmentLength, args.time, args.view);
     p.maximumSegmentLength = valueAt<double>(_maximumSegmentLength, p.maximumSegmentLength, args.time, args.view);
     p.useMaximumSegments = valueAt<bool>(_useMaximumSegments, p.useMaximumSegments, args.time, args.view);

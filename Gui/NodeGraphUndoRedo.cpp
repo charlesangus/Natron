@@ -726,11 +726,11 @@ PortConnectCommand::PortConnectCommand(NodeGraph* graph,
 {
     assert(dst);
     NodePtr node = dst->getNode();
-    NodePtr oldSrc = node->getInput(inputNb);
+    NodePtr oldSrc = node->getRealInput(inputNb);
     if (oldSrc) {
         _oldSrc = std::dynamic_pointer_cast<NodeGui>(oldSrc->getNodeGui());
     }
-    NetworkNode* network = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
+    const NetworkPorts* network = networkPortsOf(node);
     if (network && (inputNb >= 0) && (inputNb < node->getNInputs())) {
         _oldOutput = network->getOutputForInput(node->getInputLabel(inputNb));
     }
@@ -759,7 +759,7 @@ PortConnectCommand::apply(const NodeGuiWPtr& src,
                           const std::string& output)
 {
     NodeGuiPtr dst = _dst.lock();
-    NetworkNode* network = dst ? dynamic_cast<NetworkNode*>(dst->getNode()->getEffectInstance().get()) : NULL;
+    NetworkPorts* network = dst ? networkPortsOf(dst->getNode()) : NULL;
 
     if (!network || lostNode(_oldSrc) || lostNode(_newSrc)) {
         setObsolete(true);
@@ -861,6 +861,28 @@ PortPromoteConnectCommand::redo()
     }
 }
 
+bool
+PortPromoteConnectCommand::setInput(int inputNb)
+{
+    NodeGuiPtr dst = _dst.lock();
+    NodeGuiPtr src = _newSrc.lock();
+
+    if (!_connect || !dst || !src) {
+        return false;
+    }
+    const int previous = _connect->getInputNb();
+    _connect->undo();
+    _connect.reset(new PortConnectCommand(_graph, dst, inputNb, src, _newOutput));
+    _connect->redo();
+    if (!_connect->isObsolete()) {
+        return true;
+    }
+    _connect.reset(new PortConnectCommand(_graph, dst, previous, src, _newOutput));
+    _connect->redo();
+
+    return false;
+}
+
 PortWireCommand::PortWireCommand(NodeGraph* graph,
                                  const NodeGuiPtr& fixed,
                                  const ConnectorHit& fixedEnd,
@@ -937,19 +959,30 @@ PortWireCommand::redo()
     _done = true;
 }
 
-void
+bool
 PortWireCommand::setPort(const ConnectorHit& port)
 {
     if (!_done) {
         _port = port;
         _connect.reset();
 
-        return;
+        return true;
     }
+    const ConnectorHit previous = _port;
     undo();
     _port = port;
     _connect.reset();
     redo();
+    if (!isObsolete()) {
+        return true;
+    }
+    // A refused connection is never made, so the previous one is made again from the same state.
+    setObsolete(false);
+    _port = previous;
+    _connect.reset();
+    redo();
+
+    return false;
 }
 
 ClassicWireCommand::ClassicWireCommand(NodeGraph* graph,
@@ -998,7 +1031,9 @@ ClassicWireCommand::redo()
         return;
     }
     if (!_connect) {
-        _connect.reset(new ConnectCommand(_graph, dst, _inputNb, NodeGuiPtr(), source));
+        NodePtr previous = dst->getNode()->getInput(_inputNb);
+        NodeGuiPtr previousGui = previous ? std::dynamic_pointer_cast<NodeGui>(previous->getNodeGui()) : NodeGuiPtr();
+        _connect.reset(new ConnectCommand(_graph, dst, _inputNb, previousGui, source));
     }
     _connect->redo();
     // ConnectCommand leaves a refused connection unmade without saying so.
@@ -2625,7 +2660,7 @@ InlineGroupCommand::InlineGroupCommand(NodeGraph* graph,
 
         std::list<NodeGuiPtr> nodesToCopy;
         for (NodesList::iterator it2 = nodes.begin(); it2 != nodes.end(); ++it2) {
-            GroupInput* inp = dynamic_cast<GroupInput*>( (*it2)->getEffectInstance().get() );
+            const bool inp = actsAsGroupInput((*it2)->getEffectInstance().get());
             GroupOutput* output = dynamic_cast<GroupOutput*>( (*it2)->getEffectInstance().get() );
             if ( !inp && !output && !(*it2)->getParentMultiInstance() ) {
                 NodeGuiIPtr gui_i = (*it2)->getNodeGui();

@@ -200,6 +200,13 @@ natron/lighting-scene.svg | Natron custom ("lighting-scene", light bulb) | GPL-2
 natron/link-cursor.svg | Natron custom ("link-cursor", arrow tip at the hotspot with a black halo) | GPL-2.0-or-later
 natron/link-mult-cursor.svg | Natron custom ("link-mult-cursor", link-cursor plus a small x) | GPL-2.0-or-later
 natron/look-through.svg | Natron custom ("look-through", eye at the top left over a movie camera at the bottom right) | GPL-2.0-or-later
+natron/kernel-arithmetic.svg | Natron custom ("kernel-arithmetic", plus, times and equals signs) | GPL-2.0-or-later
+natron/kernel-constant.svg | Natron custom ("kernel-constant", a plain outline square) | GPL-2.0-or-later
+natron/kernel-context.svg | Natron custom ("kernel-context", a two-prong plug with a cable) | GPL-2.0-or-later
+natron/kernel-logic.svg | Natron custom ("kernel-logic", a branching path from one source to two outputs) | GPL-2.0-or-later
+natron/kernel-noise.svg | Natron custom ("kernel-noise", scattered dots of varying size) | GPL-2.0-or-later
+natron/kernel-trigonometry.svg | Natron custom ("kernel-trigonometry", a sine wave over its axis) | GPL-2.0-or-later
+natron/kernel-vector.svg | Natron custom ("kernel-vector", an arrow from the origin of two axes) | GPL-2.0-or-later
 natron/loop.svg | Natron custom ("loop", begin and end blocks joined by a link, with a return arrow from end to begin) | GPL-2.0-or-later
 natron/marker-break.svg | Natron custom ("marker-break", four-point star key marker) | GPL-2.0-or-later
 natron/marker-c.svg | Natron custom ("marker-c", ring with a C inside) | GPL-2.0-or-later

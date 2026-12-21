@@ -104,3 +104,7 @@ Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate
 ### 2026-12-21T16:10:00-05:00 — change-request
 - refs: M367
 - From natron-executor-5 (review of M367 - USD Camera Exposure, PR #747): USDComponentOutput's thumbnail can render through a scene camera (Thumbnail Camera), but its request (`Engine/Nodes/Scene/USDComponentOutput.cpp`, about lines 1834-1857) sets no exposure scale and leaves Storm's own exposure compensation on. A camera that authors exposure is therefore exposed by Storm and not by Cycles or MoonRay, so the same thumbnail differs greatly between renderers. Found by reading the code, not reproduced. Predates M367. Suggested fix: one helper shared with USDRender that sets the scale from `CameraExposureOps::read()` and turns Storm's compensation off, with a test per renderer.
+
+### 2026-12-21T16:20:00-05:00 — change-request
+- refs: none
+- From natron-executor-5 (noticed while building M486 - Channel Network Core): `KnobHelper::getDimensionContentHashRecursive` (`Engine/Knob.cpp`, about line 9011) follows expression dependencies without remembering ones it has already hashed, so a diamond-shaped chain of expressions (each layer read twice by the next) looks exponential to hash. Found by reading the code, not measured. Suggested work: a gtest with about 24 diamond layers and a time limit; if it is slow, memoise per hash pass without changing any hash value, then compare `tools/bench/hash_bench.py` with main.

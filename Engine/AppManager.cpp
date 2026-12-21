@@ -173,7 +173,9 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/Channel/ChannelConstant.h"
 #include "Engine/Nodes/Network/Channel/ChannelNetwork.h"
+#include "Engine/Nodes/Network/Channel/ChannelNoise.h"
 #include "Engine/Nodes/Network/Channel/ChannelOutput.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Nodes/Network/Channel/ChannelWave.h"
@@ -2354,7 +2356,9 @@ AppManager::loadBuiltinNodePlugins()
     registerKernelPortTypes();
     registerChannelPortTypes();
     registerChannelOutputPlugin();
+    registerChannelConstantPlugin();
     registerChannelWavePlugin();
+    registerChannelNoisePlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelParameterPlugin();

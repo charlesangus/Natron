@@ -500,9 +500,23 @@ ChannelNode::readText(const std::string& attribute,
                       std::string* error) const
 {
     const KnobIPtr knob = getAttributeKnob(attribute);
+    if (!knob) {
+        setError(error, "The parameter " + attribute + " is missing");
+
+        return false;
+    }
+
+    return readTextKnob(knob, text, error);
+}
+
+bool
+ChannelNode::readTextKnob(const KnobIPtr& knob,
+                          std::string* text,
+                          std::string* error)
+{
     KnobStringBase* string = dynamic_cast<KnobStringBase*>(knob.get());
     if (!string) {
-        setError(error, knob ? knobTitle(knob) + " is not text" : "The parameter " + attribute + " is missing");
+        setError(error, knob ? knobTitle(knob) + " is not text" : std::string("A parameter is missing"));
 
         return false;
     }

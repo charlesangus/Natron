@@ -194,6 +194,14 @@ protected:
                   std::string* error) const;
 
     /**
+     * @brief readText() of a text knob that is not an attribute, such as one a node adds in
+     * blocks.
+     **/
+    static bool readTextKnob(const KnobIPtr& knob,
+                             std::string* text,
+                             std::string* error);
+
+    /**
      * @brief Reads a dimension of a numeric knob over the samples of context: at each sample's
      * frame when it is animated, driven or has an expression, itself or through the knob it is
      * linked to, and once otherwise. False when cancelled, or with *error set when knob is not

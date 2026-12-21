@@ -113,61 +113,25 @@ struct Selection {
     GeoElementMask points;
 };
 
+GeoGroupSelectionRules
+groupRules(PyroSourceModeEnum mode)
+{
+    return GeoGroupSelectionRules { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives },
+                                    mode == ePyroSourceModeKeepInput ? eGeoSelectionClassPoints : eGeoSelectionClassPrimitives };
+}
+
 bool
 selectElements(const GeoDetail& detail,
                const PyroSourceParams& params,
                Selection* selection,
                std::string* error)
 {
-    selection->primitives.assign(detail.elementOffsetSize(eGeoAttribClassPrimitive), 0);
-    selection->points.assign(detail.elementOffsetSize(eGeoAttribClassPoint), 0);
-    if (isBlank(params.group)) {
-        detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset offset) {
-            selection->primitives[std::size_t(offset)] = 1;
-        });
-        detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
-            selection->points[std::size_t(offset)] = 1;
-        });
-
-        return true;
+    GeoGroupSelection group;
+    if (!geoResolveGroupSelection(detail, params.group, params.groupType, groupRules(params.mode), &group, error)) {
+        return false;
     }
-    GeoGroupTypeEnum type = eGeoGroupTypePrimitives;
-    if (params.groupType == ePyroSourceGroupPoints) {
-        type = eGeoGroupTypePoints;
-    } else if (params.groupType == ePyroSourceGroupGuess) {
-        const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypePrimitives };
-        const GeoGroupTypeEnum fallback = params.mode == ePyroSourceModeKeepInput ? eGeoGroupTypePoints : eGeoGroupTypePrimitives;
-        if (!geoGuessGroupType(detail, params.group, allowed, fallback, &type, error)) {
-            return false;
-        }
-    }
-    if (type == eGeoGroupTypePoints) {
-        if (!geoSelectElements(detail, eGeoAttribClassPoint, params.group, &selection->points, error)) {
-            return false;
-        }
-        detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
-            const GeoVertexRange range = detail.primitiveVertices(prim);
-            bool all = range.count > 0;
-            for (GeoOffset v = 0; v < range.count && all; ++v) {
-                all = selection->points[std::size_t(detail.vertexPoint(range.start + v))] != 0;
-            }
-            selection->primitives[std::size_t(prim)] = all ? 1 : 0;
-        });
-    } else {
-        if (!geoSelectElements(detail, eGeoAttribClassPrimitive, params.group, &selection->primitives, error)) {
-            return false;
-        }
-        std::fill(selection->points.begin(), selection->points.end(), 0);
-        detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
-            if (!selection->primitives[std::size_t(prim)]) {
-                return;
-            }
-            const GeoVertexRange range = detail.primitiveVertices(prim);
-            for (GeoOffset v = 0; v < range.count; ++v) {
-                selection->points[std::size_t(detail.vertexPoint(range.start + v))] = 1;
-            }
-        });
-    }
+    selection->primitives = group.primitives(detail);
+    selection->points = group.points(detail);
 
     return true;
 }
@@ -996,30 +960,11 @@ PyroSource::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kPyroSourceParamGroup);
-    group->setHintToolTip(tr("The part of the input to source from: element numbers and ranges, group names or globs, * for everything, "
-                             "@attribute comparisons, and the prefixes ! and ^. Blank means all of it.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
-
-    KnobChoicePtr groupType = createKnob<KnobChoice>(tr("Group Type").toStdString());
-    groupType->setName(kPyroSourceParamGroupType);
-    groupType->setHintToolTip(tr("Whether the group pattern selects points or primitives.").toStdString());
-    {
-        std::vector<ChoiceOption> types;
-        types.push_back(option("guess", tr("Guess from Group"),
-                               tr("The class the group pattern names: a group name means the class that has it, and plain numbers mean primitives (points when keeping the input's points).")));
-        types.push_back(option("points", tr("Points")));
-        types.push_back(option("primitives", tr("Primitives")));
-        groupType->populateChoices(types);
+    _group.declare(this, page, kPyroSourceParamGroup, kPyroSourceParamGroupType, groupRules(ePyroSourceModeSurfaceScatter),
+                   tr("The part of the input to source from."));
+    if (const KnobChoicePtr groupType = _group.typeKnob()) {
+        groupType->setHintToolTip(tr("The class the group is read in. With Keep Input, Guess from Group reads a group naming no class as points.").toStdString());
     }
-    groupType->setDefaultValue((int)ePyroSourceGroupGuess);
-    groupType->setAnimationEnabled(false);
-    page->addKnob(groupType);
-    _groupType = groupType;
 
     KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode").toStdString());
     mode->setName(kPyroSourceParamMode);
@@ -1175,6 +1120,11 @@ PyroSource::updateVisibility()
         const bool keep = m == (int)ePyroSourceModeKeepInput;
         const bool volume = m == (int)ePyroSourceModeVolumeScatter;
         const bool deform = volume && getInput(1);
+        if (const KnobStringPtr k = _group.groupKnob()) {
+            // The viewer reselects from the knob alone, so the knob must guess as the render does.
+            const GeoGroupSelectionRules rules = groupRules((PyroSourceModeEnum)m);
+            k->setGeoGroupRules(std::vector<int>(rules.classes.begin(), rules.classes.end()), (int)rules.fallback);
+        }
         const KnobBoolPtr useDensity = _useDensityAttribute.lock();
         if (useDensity) {
             useDensity->setSecret(!surface);
@@ -1259,8 +1209,8 @@ PyroSource::readParams(double time,
                        ViewSpec view) const
 {
     PyroSourceParams p;
-    p.group = valueAt<std::string>(_group, p.group, time, view);
-    p.groupType = (PyroSourceGroupTypeEnum)std::clamp(valueAt<int>(_groupType, (int)p.groupType, time, view), 0, (int)ePyroSourceGroupPrimitives);
+    p.group = _group.pattern(time, view);
+    p.groupType = _group.type(time, view);
     p.mode = (PyroSourceModeEnum)std::clamp(valueAt<int>(_mode, (int)p.mode, time, view), 0, (int)ePyroSourceModeVolumeScatter);
     p.particleSeparation = valueAt<double>(_particleSeparation, p.particleSeparation, time, view);
     p.particleScale = valueAt<double>(_particleScale, p.particleScale, time, view);

@@ -30,11 +30,14 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
 
@@ -73,12 +76,6 @@ enum PyroSourceModeEnum {
     ePyroSourceModeVolumeScatter,
 };
 
-enum PyroSourceGroupTypeEnum {
-    ePyroSourceGroupGuess = 0,
-    ePyroSourceGroupPoints,
-    ePyroSourceGroupPrimitives,
-};
-
 /** @brief One attribute the node adds to the points it exports. */
 struct PyroSourceAttribute {
     std::string name;
@@ -97,7 +94,9 @@ struct PyroSourceCommonAttribute {
 
 struct PyroSourceParams {
     std::string group;
-    PyroSourceGroupTypeEnum groupType = ePyroSourceGroupGuess;
+    // Points or primitives; nullopt guesses the class from the group, and a group naming no class
+    // reads as points when keeping the input's points and as primitives otherwise.
+    std::optional<GeoSelectionClassEnum> groupType;
     PyroSourceModeEnum mode = ePyroSourceModeSurfaceScatter;
     double particleSeparation = 0.1;
     double particleScale = 1.;
@@ -209,8 +208,7 @@ private:
     void updateEntryVisibility(int block);
 
     NativeKnobRepeat _entries;
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _particleSeparation;
     KnobDoubleWPtr _particleScale;

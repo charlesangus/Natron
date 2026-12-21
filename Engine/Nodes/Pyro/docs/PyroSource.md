@@ -17,11 +17,13 @@ The output holds only points. The input's polygons are not passed on.
 ## Parameters
 
 - **Group** chooses the part of the input to source from: element numbers and ranges, group names or globs, `*` for everything, `@attribute` comparisons, and the prefixes `!` and `^`. Blank means all of it.
-- **Group Type** chooses what the group pattern selects:
-  - **Guess from Group** takes the class the pattern names: a group name means the class that has it, and plain numbers mean primitives (points when keeping the input's points).
-  - **Points** selects points.
-  - **Primitives** selects primitives.
+- **Group Type** chooses the class the group pattern is read in:
+  - **Points** reads it as points.
+  - **Primitives** reads it as primitives.
+  - **Guess from Group** takes the class the pattern names: a group name means the class that has it, and plain numbers mean primitives (points with Keep Input). A pattern that names groups of several classes is an error.
   Guess from Group by default.
+
+  A group of another class is converted: points become the primitives whose points are all selected, and primitives become the points they use.
 - **Mode** chooses which points the node exports:
   - **Surface Scatter** scatters points over the polygons of the input.
   - **Keep Input** uses the input's points as they are.

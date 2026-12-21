@@ -179,3 +179,9 @@ Gate run 50867385007 (fast, 8561b71714):
 - From natron-executor-5 (found in M484 - Image Kernel Binding And Wrangle, gate run 50867171585; read from code, not tested):
   - `Node::clearPersistentMessageInternal()` empties a persistent message's text but keeps its old type, so code that checks only the type sees an error that is gone. Reset the type too, and check the callers.
   - `EffectInstance::getComponentsNeededDefault()` adds every layer a node writes to every input's plan. A node that writes a layer its input lacks then pulls that input a second time each frame, outside the plan. ImageWrangle is fixed in M484. SplineWarp declares its mask layer the same way and has no override, so it may do it too. Consider fixing the default instead of each node.
+
+### 2026-12-21T22:45:00Z — change-request
+- refs: none
+- From natron-executor-5, known flakes seen again, both green or gone on the rerun:
+  - `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (USDRenderMoonRay_Test.cpp:644, 1.186 s against 1 s; first pass 1.491 s) in run 50882278035 on M486 - Channel Network Core, which changes no MoonRay code. Belongs with M908 - MoonRay First Pass Blocks Cancel.
+  - `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` in run 50873896326 on M567 - USD Light Linking. Fixed by M958 - MoonRay Deep Fog Test Flakes (PR #745), not merged yet.

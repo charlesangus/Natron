@@ -81,12 +81,29 @@ NATRON_NAMESPACE_ENTER
  *  - The rows then apply in order. A light-centric row adds its Includes and its Excludes. A prim both
  *    included and excluded this way is excluded, whichever row comes first.
  *  - A prim-centric row edits what the rows above it left. Where its Includes match the light, the
- *    prims become lit: they and what is below them leave the excludes, and they are included when nothing above
- *    them is. With a non-blank Includes, every other light of the scene excludes the prims; so does every
- *    light its Excludes match, even one its Includes match too. Excluding a prim drops the includes below it.
- *  - Of the paths the link then names, the nearest at or above a prim decides, as in any collection.
- * A matched prim brings everything below it, also what its pattern leaves out, so nested matches of
- * one pattern are reduced to the topmost.
+ *    prims become lit: they leave the excludes, and they are included when nothing above them is. With a
+ *    non-blank Includes, every other light of the scene excludes the prims; so does every light its
+ *    Excludes match, even one its Includes match too. Excluding a prim drops the includes below it.
+ *  - Of the paths plain patterns name, the nearest at or above a prim decides, as in any collection, so
+ *    a light-centric row can include a prim below one that is excluded. Members of a collection get no
+ *    such exception: any exclude at or above them takes them out, and a collection in Excludes takes its
+ *    members out whatever includes them.
+ *
+ * What a pattern naming prims in a rule row stands for:
+ *  - A plain path, or a pattern with wildcards or predicates, brings the prims it matches and everything
+ *    below them, also what the pattern leaves out, so nested matches are reduced to the topmost.
+ *  - A collection reference brings exactly the members the collection has on the scene, in either of its
+ *    modes and with any expansion rule: what is below a member only when it is a member itself.
+ *  - In a pattern that mixes references with other terms, each other term stands for its matches and
+ *    everything below them, each reference for its members, and the operators combine those sets:
+ *    "%actors - /World/hero" leaves out all of /World/hero.
+ * Prims a collection lacks are not excluded, and another row can still include them. Prims inside a native
+ * instance follow the instance. The members are written out as paths in every evaluation, because a
+ * link that included the collection itself would lose the members of one in expression mode, could not
+ * exclude one, and would let the excludes of one collection cut into another. Later nodes that change
+ * the collection therefore leave the link as it is.
+ * The patterns of a collection row always bring everything below each match, references included.
+ *
  * A link no row changes is not authored. An input link in expression mode, or with a rule other than
  * expandPrims that paths cannot reproduce, is edited as an expression.
  *

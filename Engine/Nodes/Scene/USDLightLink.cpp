@@ -26,10 +26,12 @@
 #include "USDLightLink.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -48,6 +50,7 @@
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePredicates.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
@@ -75,15 +78,100 @@ struct CollectionPatternCaches {
     PrimPatternCache excludes;
 };
 
-// A rule row's patterns, matched. Whether targets are the lit prims and includes and excludes the
-// lights, or the other way around, is the row's primCentric.
+/**
+ * @brief A set of prims: a prim is in it when the nearest path at or above it says so, or root when
+ * there is none.
+ **/
+struct PrimRegion {
+    // Sorted so that a prim's descendants follow it.
+    typedef std::map<PXR_NS::SdfPath, bool> Paths;
+
+    bool root = false;
+    Paths paths;
+
+    bool contains(const PXR_NS::SdfPath& prim) const
+    {
+        for (PXR_NS::SdfPath path = prim; !path.IsEmpty() && !path.IsAbsoluteRootPath(); path = path.GetParentPath()) {
+            const Paths::const_iterator it = paths.find(path);
+            if (it != paths.end()) {
+                return it->second;
+            }
+        }
+
+        return root;
+    }
+
+    bool isEmpty() const
+    {
+        return !root && std::none_of(paths.begin(), paths.end(), [](const Paths::value_type& path) { return path.second; });
+    }
+};
+
+std::set<PXR_NS::SdfPath>
+pathsOf(const std::vector<const PrimRegion*>& regions)
+{
+    std::set<PXR_NS::SdfPath> paths;
+    for (const PrimRegion* region : regions) {
+        for (const PrimRegion::Paths::value_type& path : region->paths) {
+            paths.insert(path.first);
+        }
+    }
+
+    return paths;
+}
+
+// The region of what contains accepts, which can only change at paths.
+template <typename CONTAINS>
+PrimRegion
+makeRegion(const std::set<PXR_NS::SdfPath>& paths,
+           const CONTAINS& contains)
+{
+    PrimRegion region;
+    region.root = contains(PXR_NS::SdfPath::AbsoluteRootPath());
+    for (const PXR_NS::SdfPath& path : paths) {
+        const bool contained = contains(path);
+        if (contained != region.contains(path)) {
+            region.paths.emplace(path, contained);
+        }
+    }
+
+    return region;
+}
+
+PrimRegion
+unite(const PrimRegion& a,
+      const PrimRegion& b)
+{
+    return makeRegion(pathsOf({ &a, &b }), [&a, &b](const PXR_NS::SdfPath& path) { return a.contains(path) || b.contains(path); });
+}
+
+PrimRegion
+subtract(const PrimRegion& a,
+         const PrimRegion& b)
+{
+    return makeRegion(pathsOf({ &a, &b }), [&a, &b](const PXR_NS::SdfPath& path) { return a.contains(path) && !b.contains(path); });
+}
+
+// What a prim pattern of a rule row stands for.
+struct PrimSelection {
+    // Whether the pattern names a collection. The region then is its exact members, and otherwise
+    // the topmost matches with everything below them.
+    bool exact = false;
+    PrimRegion region;
+};
+
 struct ResolvedRule {
     bool shadow = false;
     bool primCentric = false;
     bool hasIncludes = false;
-    PXR_NS::SdfPathVector targets;
-    PXR_NS::SdfPathVector includes;
-    PXR_NS::SdfPathVector excludes;
+    // The lights and their prims of a light-centric row.
+    PXR_NS::SdfPathVector lights;
+    PrimSelection includes;
+    PrimSelection excludes;
+    // The prims and their lights of a prim-centric row.
+    PrimSelection prims;
+    PXR_NS::SdfPathVector includedLights;
+    PXR_NS::SdfPathVector excludedLights;
 };
 
 struct CollectionEdit {
@@ -101,15 +189,19 @@ isLight(const PXR_NS::UsdPrim& prim)
 }
 
 /**
- * @brief One light's lightLink or shadowLink collection while the rows edit it: whether each path
- * it names is included or excluded, or its membership expression.
+ * @brief One light's lightLink or shadowLink collection while the rows edit it: the regions its
+ * members come from (holds()), or its membership expression.
+ *
+ * Exact selections stay apart from the paths that plain patterns name. Merged into one list of
+ * paths, a prim that a collection merely lacks could not be told from one a row excludes, and the
+ * nearest path would let a deep member of a collection escape an exclude above it.
  **/
 class LinkState {
 public:
     // An empty link: everything is a member with the root in, nothing without.
     explicit LinkState(bool includeRoot = true)
-        : _includeRoot(includeRoot)
     {
+        _named.root = includeRoot;
     }
 
     // The link name of light as its stage composes it.
@@ -123,7 +215,7 @@ public:
         const PXR_NS::UsdCollectionMembershipQuery::PathExpansionRuleMap& rules = query.GetAsPathExpansionRuleMap();
         if (rules.empty()) {
             PXR_NS::SdfPathExpression expression;
-            state._includeRoot = false;
+            state._named.root = false;
             if (collection.GetMembershipExpressionAttr().Get(&expression) && !expression.IsEmpty()) {
                 state._usesExpression = true;
                 state._expression = expression.GetText();
@@ -131,84 +223,102 @@ public:
 
             return state;
         }
-        state._includeRoot = false;
+        state._named.root = false;
         for (const auto& rule : rules) {
             if (rule.second == PXR_NS::UsdTokens->explicitOnly) {
                 state._usesExpression = true;
                 state._expression = PXR_NS::UsdComputePathExpressionFromCollectionMembershipQueryRuleMap(rules).GetText();
-                state._paths.clear();
+                state._named.paths.clear();
 
                 return state;
             }
             const bool included = (rule.second != PXR_NS::UsdTokens->exclude);
             if (rule.first.IsAbsoluteRootPath()) {
-                state._includeRoot = included;
+                state._named.root = included;
             } else {
-                state._paths[rule.first] = included;
+                state._named.paths[rule.first] = included;
             }
         }
 
         return state;
     }
 
-    // Adds a light-centric row's targets.
-    void add(const PXR_NS::SdfPathVector& includes,
-             const PXR_NS::SdfPathVector& excludes)
+    // Adds what a light-centric row includes and excludes.
+    void add(const PrimSelection& includes,
+             const PrimSelection& excludes)
     {
-        for (const PXR_NS::SdfPath& path : includes) {
-            _paths.emplace(path, true);
+        if (includes.exact) {
+            _members = unite(_members, includes.region);
+        } else {
+            _named.paths.insert(includes.region.paths.begin(), includes.region.paths.end());
         }
-        for (const PXR_NS::SdfPath& path : excludes) {
-            _paths[path] = false;
+        if (excludes.exact) {
+            _removed = unite(_removed, excludes.region);
+        } else {
+            for (const PrimRegion::Paths::value_type& path : excludes.region.paths) {
+                _named.paths[path.first] = false;
+            }
+            _excluded = unite(_excluded, excludes.region);
         }
         _changed = true;
     }
 
-    // Makes the link reach prims and everything below them.
-    void reach(const PXR_NS::SdfPathVector& prims)
+    // Makes the link reach prims.
+    void reach(const PrimSelection& prims)
     {
-        if (prims.empty()) {
+        if (prims.region.isEmpty()) {
             return;
         }
         if (_usesExpression) {
-            combine("+", prims);
+            combine("+", prims.region);
 
             return;
         }
-        for (const PXR_NS::SdfPath& prim : prims) {
-            for (Paths::iterator it = _paths.lower_bound(prim); (it != _paths.end()) && it->first.HasPrefix(prim);) {
-                if (it->second) {
-                    ++it;
-                } else {
-                    it = _paths.erase(it);
-                    _changed = true;
-                }
+        if (holdsAll(prims.region)) {
+            return;
+        }
+        _changed = true;
+        _removed = subtract(_removed, prims.region);
+        if (prims.exact) {
+            _members = unite(_members, prims.region);
+            _excluded = subtract(_excluded, prims.region);
+
+            return;
+        }
+        for (const PrimRegion::Paths::value_type& prim : prims.region.paths) {
+            for (PrimRegion::Paths::iterator it = _named.paths.lower_bound(prim.first); (it != _named.paths.end()) && it->first.HasPrefix(prim.first);) {
+                it = it->second ? std::next(it) : _named.paths.erase(it);
             }
-            if (!includes(prim)) {
-                _paths[prim] = true;
-                _changed = true;
+            if (!_named.contains(prim.first)) {
+                _named.paths[prim.first] = true;
             }
         }
     }
 
-    // Takes prims and everything below them out of the link.
-    void leave(const PXR_NS::SdfPathVector& prims)
+    // Takes prims out of the link.
+    void leave(const PrimSelection& prims)
     {
-        if (prims.empty()) {
+        if (prims.region.isEmpty()) {
             return;
         }
         if (_usesExpression) {
-            combine("-", prims);
+            combine("-", prims.region);
 
             return;
         }
-        for (const PXR_NS::SdfPath& prim : prims) {
-            for (Paths::iterator it = _paths.lower_bound(prim); (it != _paths.end()) && it->first.HasPrefix(prim);) {
-                it = _paths.erase(it);
-            }
-            _paths[prim] = false;
-        }
         _changed = true;
+        if (prims.exact) {
+            _removed = unite(_removed, prims.region);
+
+            return;
+        }
+        for (const PrimRegion::Paths::value_type& prim : prims.region.paths) {
+            for (PrimRegion::Paths::iterator it = _named.paths.lower_bound(prim.first); (it != _named.paths.end()) && it->first.HasPrefix(prim.first);) {
+                it = _named.paths.erase(it);
+            }
+            _named.paths[prim.first] = false;
+        }
+        _excluded = unite(_excluded, prims.region);
     }
 
     bool isChanged() const
@@ -228,9 +338,10 @@ public:
 
             return spec;
         }
-        spec.includeRoot = _includeRoot;
+        const PrimRegion link = (_members.isEmpty() && _removed.isEmpty()) ? _named : makeRegion(pathsOf({ &_named, &_members, &_excluded, &_removed }), [this](const PXR_NS::SdfPath& path) { return holds(path); });
+        spec.includeRoot = link.root;
         spec.blockExpression = true;
-        for (const std::pair<const PXR_NS::SdfPath, bool>& path : _paths) {
+        for (const PrimRegion::Paths::value_type& path : link.paths) {
             (path.second ? spec.includes : spec.excludes).push_back(path.first);
         }
 
@@ -238,34 +349,42 @@ public:
     }
 
 private:
-    // Sorted so that a prim's descendants follow it.
-    typedef std::map<PXR_NS::SdfPath, bool> Paths;
-
-    bool includes(const PXR_NS::SdfPath& prim) const
+    bool holds(const PXR_NS::SdfPath& prim) const
     {
-        for (PXR_NS::SdfPath path = prim; !path.IsEmpty() && !path.IsAbsoluteRootPath(); path = path.GetParentPath()) {
-            const Paths::const_iterator it = _paths.find(path);
-            if (it != _paths.end()) {
-                return it->second;
-            }
-        }
+        return (_named.contains(prim) || (_members.contains(prim) && !_excluded.contains(prim))) && !_removed.contains(prim);
+    }
 
-        return _includeRoot;
+    bool holdsAll(const PrimRegion& prims) const
+    {
+        if (prims.root && !holds(PXR_NS::SdfPath::AbsoluteRootPath())) {
+            return false;
+        }
+        const std::set<PXR_NS::SdfPath> paths = pathsOf({ &prims, &_named, &_members, &_excluded, &_removed });
+
+        return std::all_of(paths.begin(), paths.end(), [this, &prims](const PXR_NS::SdfPath& path) { return !prims.contains(path) || holds(path); });
     }
 
     void combine(const char* operation,
-                 const PXR_NS::SdfPathVector& prims)
+                 const PrimRegion& prims)
     {
-        std::string text = "(" + _expression + ") " + operation + " (";
-        for (std::size_t i = 0; i < prims.size(); ++i) {
-            text += (i ? " " : "") + prims[i].GetString() + "//";
+        PXR_NS::UsdCollectionMembershipQuery::PathExpansionRuleMap rules;
+        if (prims.root) {
+            rules[PXR_NS::SdfPath::AbsoluteRootPath()] = PXR_NS::UsdTokens->expandPrims;
         }
-        _expression = text + ")";
+        for (const PrimRegion::Paths::value_type& path : prims.paths) {
+            rules[path.first] = path.second ? PXR_NS::UsdTokens->expandPrims : PXR_NS::UsdTokens->exclude;
+        }
+        _expression = "(" + _expression + ") " + operation + " (" + PXR_NS::UsdComputePathExpressionFromCollectionMembershipQueryRuleMap(rules).GetText() + ")";
         _changed = true;
     }
 
-    bool _includeRoot;
-    Paths _paths;
+    // The paths plain patterns and the input link name, where the nearest decides.
+    PrimRegion _named;
+    // What exact selections include, which _excluded overrules: everything plain patterns exclude.
+    PrimRegion _members;
+    PrimRegion _excluded;
+    // What exact selections exclude, whatever includes it.
+    PrimRegion _removed;
     bool _usesExpression = false;
     std::string _expression;
     bool _changed = false;
@@ -413,11 +532,13 @@ ruleRows()
                                                         "the rule does nothing.")));
     spec.knobs.push_back(patternSpec(kUSDLightLinkRuleIncludes, EffectInstance::tr("Includes"),
                                      EffectInstance::tr("The prims the lights light, with everything below them; no others are lit "
-                                                        "by them. Blank, the lights light everything but Excludes. With "
+                                                        "by them. A pattern naming a collection brings the collection's "
+                                                        "members alone. Blank, the lights light everything but Excludes. With "
                                                         "Prim-Centric on, the lights that light the prims: every other light in "
                                                         "the scene stops lighting them, and blank leaves the lights as they are.")));
     spec.knobs.push_back(patternSpec(kUSDLightLinkRuleExcludes, EffectInstance::tr("Excludes"),
-                                     EffectInstance::tr("The prims the lights do not light, with everything below them. With "
+                                     EffectInstance::tr("The prims the lights do not light, with everything below them; of a "
+                                                        "collection, its members alone. With "
                                                         "Prim-Centric on, the lights that do not light the prims, even when "
                                                         "Includes names them.")));
 
@@ -570,6 +691,80 @@ struct USDLightLink::Implementation {
 
 namespace {
 /**
+ * @brief expression with each of its path patterns also matching everything below its matches, and
+ * its collection references as they are.
+ **/
+PXR_NS::SdfPathExpression
+withDescendants(const PXR_NS::SdfPathExpression& expression)
+{
+    typedef PXR_NS::SdfPathExpression Expression;
+
+    std::vector<Expression> operands;
+    const auto takeOperand = [&operands]() {
+        Expression operand = operands.back();
+        operands.pop_back();
+
+        return operand;
+    };
+    const auto onLogic = [&](Expression::Op op, int position) {
+        if (op == Expression::Complement) {
+            if (position == 1) {
+                operands.push_back(Expression::MakeComplement(takeOperand()));
+            }
+        } else if (position == 2) {
+            Expression right = takeOperand();
+            Expression left = takeOperand();
+            operands.push_back(Expression::MakeOp(op, std::move(left), std::move(right)));
+        }
+    };
+    const auto onReference = [&operands](const Expression::ExpressionReference& reference) {
+        operands.push_back(Expression::MakeAtom(Expression::ExpressionReference(reference)));
+    };
+    const auto onPattern = [&operands](const Expression::PathPattern& pattern) {
+        Expression::PathPattern stretched(pattern);
+        stretched.AppendStretchIfPossible();
+        operands.push_back(Expression::MakeAtom(std::move(stretched)));
+    };
+    expression.Walk(onLogic, onReference, onPattern);
+
+    return operands.empty() ? Expression() : operands.back();
+}
+
+/**
+ * @brief The region that holds the prims of stage in members, all of them, and no other prim of
+ * stage. With root, the pseudo-root is a member too.
+ **/
+PrimRegion
+regionOfMembers(const PXR_NS::UsdStageRefPtr& stage,
+                const PXR_NS::SdfPathVector& members,
+                bool root)
+{
+    const std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> set(members.begin(), members.end());
+    PrimRegion region;
+    const auto leaveOutChildren = [&set, &region](const PXR_NS::UsdPrim& prim) {
+        for (const PXR_NS::UsdPrim& child : prim.GetChildren()) {
+            if (set.find(child.GetPath()) == set.end()) {
+                region.paths.emplace(child.GetPath(), false);
+            }
+        }
+    };
+
+    region.root = root;
+    if (root) {
+        leaveOutChildren(stage->GetPseudoRoot());
+    }
+    for (const PXR_NS::SdfPath& member : members) {
+        const PXR_NS::SdfPath parent = member.GetParentPath();
+        if (parent.IsAbsoluteRootPath() ? !root : (set.find(parent) == set.end())) {
+            region.paths.emplace(member, true);
+        }
+        leaveOutChildren(stage->GetPrimAtPath(member));
+    }
+
+    return region;
+}
+
+/**
  * @brief Matches the patterns of one evaluation's rows on one scene, on one stage, and gathers the
  * warnings.
  **/
@@ -630,6 +825,47 @@ public:
         }
         *paths = found.paths;
         PXR_NS::SdfPath::RemoveDescendentPaths(paths);
+
+        return true;
+    }
+
+    // What pattern stands for in a rule row, as the class documents.
+    bool selection(PrimPatternCache* cache,
+                   const QString& row,
+                   const std::string& pattern,
+                   const QString& consequence,
+                   PrimSelection* selected,
+                   std::string* errorMessage)
+    {
+        *selected = PrimSelection();
+        PrimSelector::Reach reach;
+        PXR_NS::SdfPathExpression expression;
+        std::string ignored;
+        if (!PrimSelector::getReach(pattern, &reach, &ignored) || !reach.references || !SceneOps::parsePrimExpression(pattern, &expression, &ignored)) {
+            PXR_NS::SdfPathVector paths;
+            if (!prims(cache, row, pattern, consequence, &paths, errorMessage)) {
+                return false;
+            }
+            for (const PXR_NS::SdfPath& path : paths) {
+                selected->region.paths.emplace(path, true);
+            }
+
+            return true;
+        }
+        expression = withDescendants(expression);
+        SceneNodeAuthoring::PatternMatches found;
+        if (!match(cache, row, expression.GetText(), &found, errorMessage)) {
+            return false;
+        }
+        warnReferences(row, found);
+        selected->exact = true;
+        if (const PXR_NS::UsdStageRefPtr stage = getStage()) {
+            selected->region = regionOfMembers(stage, found.paths, holdsRoot(stage, expression));
+        }
+        if (selected->region.isEmpty()) {
+            found.warnings.clear();
+            warn(row, SceneNodeAuthoring::describeNoMatch(pattern, found, consequence.toStdString()));
+        }
 
         return true;
     }
@@ -711,6 +947,18 @@ public:
     }
 
 private:
+    // Whether expression accepts the pseudo-root, which no traversal visits: a collection with
+    // includeRoot must also hold the prims that later nodes add beside the ones of this scene.
+    static bool holdsRoot(const PXR_NS::UsdStageRefPtr& stage,
+                          const PXR_NS::SdfPathExpression& expression)
+    {
+        ScenePredicates::PathEval eval;
+        std::string ignored;
+
+        return ScenePredicates::link(SceneOps::resolvePrimExpressionReferences(stage, expression, nullptr), ScenePredicates::library(), &eval, &ignored)
+            && eval.Match(PXR_NS::SdfPath::AbsoluteRootPath(), ScenePredicates::PrimOfPath { PXR_NS::UsdStageWeakPtr(stage) }).GetValue();
+    }
+
     bool match(PrimPatternCache* cache,
                const QString& row,
                const std::string& pattern,
@@ -875,7 +1123,7 @@ mergeRules(const std::vector<ResolvedRule>& rules,
         if (rule.primCentric) {
             continue;
         }
-        for (const PXR_NS::SdfPath& light : rule.targets) {
+        for (const PXR_NS::SdfPath& light : rule.lights) {
             bool& includeRoot = replaced.emplace(std::make_pair(light, rule.shadow), true).first->second;
             includeRoot = includeRoot && !rule.hasIncludes;
         }
@@ -894,27 +1142,27 @@ mergeRules(const std::vector<ResolvedRule>& rules,
     };
     for (const ResolvedRule& rule : rules) {
         if (!rule.primCentric) {
-            for (const PXR_NS::SdfPath& light : rule.targets) {
+            for (const PXR_NS::SdfPath& light : rule.lights) {
                 linkOf(light, rule.shadow).add(rule.includes, rule.excludes);
             }
             continue;
         }
-        if (rule.targets.empty()) {
+        if (rule.prims.region.isEmpty()) {
             continue;
         }
         if (rule.hasIncludes) {
-            const std::set<PXR_NS::SdfPath> reaching(rule.includes.begin(), rule.includes.end());
+            const std::set<PXR_NS::SdfPath> reaching(rule.includedLights.begin(), rule.includedLights.end());
             for (const PXR_NS::SdfPath& light : everyLight) {
                 LinkState& link = linkOf(light, rule.shadow);
                 if (reaching.find(light) != reaching.end()) {
-                    link.reach(rule.targets);
+                    link.reach(rule.prims);
                 } else {
-                    link.leave(rule.targets);
+                    link.leave(rule.prims);
                 }
             }
         }
-        for (const PXR_NS::SdfPath& light : rule.excludes) {
-            linkOf(light, rule.shadow).leave(rule.targets);
+        for (const PXR_NS::SdfPath& light : rule.excludedLights) {
+            linkOf(light, rule.shadow).leave(rule.prims);
         }
     }
 
@@ -1089,16 +1337,16 @@ USDLightLink::renderScene(const SceneRenderActionArgs& args,
         }
         const std::shared_ptr<RulePatternCaches> caches = _imp->cachesOf(&_imp->ruleCaches, row);
         const bool resolved = rule.primCentric
-            ? (matcher.prims(&caches->light, rowName, light, tr("the rule does nothing"), &rule.targets, errorMessage)
-               && matcher.lights(&caches->includes, rowName, includes, tr("no light lights the rule's prims"), &rule.includes, errorMessage)
-               && matcher.lights(&caches->excludes, rowName, excludes, tr("the rule excludes no light"), &rule.excludes, errorMessage))
-            : (matcher.lights(&caches->light, rowName, light, tr("the rule does nothing"), &rule.targets, errorMessage)
-               && matcher.prims(&caches->includes, rowName, includes, tr("the rule includes no prim"), &rule.includes, errorMessage)
-               && matcher.prims(&caches->excludes, rowName, excludes, tr("the rule excludes no prim"), &rule.excludes, errorMessage));
+            ? (matcher.selection(&caches->light, rowName, light, tr("the rule does nothing"), &rule.prims, errorMessage)
+               && matcher.lights(&caches->includes, rowName, includes, tr("no light lights the rule's prims"), &rule.includedLights, errorMessage)
+               && matcher.lights(&caches->excludes, rowName, excludes, tr("the rule excludes no light"), &rule.excludedLights, errorMessage))
+            : (matcher.lights(&caches->light, rowName, light, tr("the rule does nothing"), &rule.lights, errorMessage)
+               && matcher.selection(&caches->includes, rowName, includes, tr("the rule includes no prim"), &rule.includes, errorMessage)
+               && matcher.selection(&caches->excludes, rowName, excludes, tr("the rule excludes no prim"), &rule.excludes, errorMessage));
         if (!resolved) {
             return fail();
         }
-        needsEveryLight = needsEveryLight || (rule.primCentric && rule.hasIncludes && !rule.targets.empty());
+        needsEveryLight = needsEveryLight || (rule.primCentric && rule.hasIncludes && !rule.prims.region.isEmpty());
         rules.push_back(rule);
     }
     PXR_NS::SdfPathVector everyLight;

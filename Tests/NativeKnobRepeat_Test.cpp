@@ -46,6 +46,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
+#include "Engine/KnobLinkGroup.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
@@ -59,10 +60,13 @@
 #include "Engine/ViewIdx.h"
 
 #define kKnobRepeatTestPluginID "test.natron.built-in.KnobRepeat"
+#define kRowButtonsTestPluginID "test.natron.built-in.KnobRepeatRowButtons"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+const char* const kThirdRowExpression = "thisNode.amount1.get() * 3";
 
 RepeatedBlockSpec
 layerBlockSpec()
@@ -169,17 +173,134 @@ private:
     NativeKnobRepeat _layers;
 };
 
+RepeatedBlockSpec
+rowButtonsBlockSpec()
+{
+    RepeatedBlockSpec spec = layerBlockSpec();
+    spec.countMaximum = 5;
+    spec.rowButtons = true;
+
+    RepeatedKnobSpec offset;
+    offset.type = RepeatedKnobSpec::Type::Int;
+    offset.stem = "offset";
+    offset.label = "Offset";
+    offset.dimension = 2;
+    offset.defaults = { 7., 8. };
+    spec.knobs.push_back(offset);
+
+    RepeatedKnobSpec active;
+    active.type = RepeatedKnobSpec::Type::Bool;
+    active.stem = "active";
+    active.label = "Active";
+    active.defaults = { 1. };
+    spec.knobs.push_back(active);
+
+    RepeatedKnobSpec pattern;
+    pattern.type = RepeatedKnobSpec::Type::String;
+    pattern.stem = "pattern";
+    pattern.label = "Pattern";
+    pattern.defaultString = "none";
+    spec.knobs.push_back(pattern);
+
+    return spec;
+}
+
+// Counts what a button press costs the node.
+class RowButtonsTestEffect
+    : public NativeEffectBase {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new RowButtonsTestEffect(n);
+    }
+
+    explicit RowButtonsTestEffect(NodePtr n)
+        : NativeEffectBase(n)
+        , rowsChanged(0)
+        , evaluations(0)
+        , blocksInPlace(true)
+        , layers(rowButtonsBlockSpec())
+    {
+    }
+
+    int rowsChanged;
+    int evaluations;
+    bool blocksInPlace;
+    NativeKnobRepeat layers;
+
+private:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Source", .kind = eDataKindImage, .optional = true },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = kRowButtonsTestPluginID,
+        .label = "Test Knob Repeat Row Buttons",
+        .outputKind = eDataKindImage,
+        .inputs = kInputs,
+    };
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
+
+    virtual void initializeKnobs() OVERRIDE FINAL
+    {
+        KnobPagePtr page = createKnob<KnobPage>(std::string("Controls"));
+
+        layers.create(this, page);
+
+        KnobDoublePtr gain = createKnob<KnobDouble>(std::string("Gain"));
+        gain->setName("gain");
+        page->addKnob(gain);
+    }
+
+    virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL
+    {
+        layers.onKnobsAboutToBeLoaded(serialization);
+    }
+
+    virtual void onKnobsLoaded() OVERRIDE FINAL
+    {
+        layers.onKnobsLoaded();
+    }
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum /*reason*/,
+                             ViewSpec /*view*/,
+                             double /*time*/,
+                             bool /*originatedFromMainThread*/) OVERRIDE FINAL
+    {
+        if (!layers.onKnobChanged(k)) {
+            return false;
+        }
+        ++rowsChanged;
+        blocksInPlace = blocksInPlace && (layers.getBlockCount() == layers.getCountKnob()->getValue());
+
+        return true;
+    }
+
+    virtual void evaluate(bool isSignificant,
+                          bool refreshMetadatas) OVERRIDE FINAL
+    {
+        ++evaluations;
+        NativeEffectBase::evaluate(isSignificant, refreshMetadatas);
+    }
+};
+
+template <typename EFFECT>
 void
 registerKnobRepeatTestPluginOnce()
 {
     static std::once_flag once;
 
     std::call_once(once, []() {
-        EffectInstancePtr node(KnobRepeatTestEffect::BuildEffect(NodePtr()));
+        EffectInstancePtr node(EFFECT::BuildEffect(NodePtr()));
         std::map<std::string, void (*)()> functions;
 
         testRegisteredPluginIds().insert(node->getPluginID());
-        functions.insert(std::make_pair("BuildEffect", (void (*)())&KnobRepeatTestEffect::BuildEffect));
+        functions.insert(std::make_pair("BuildEffect", (void (*)())&EFFECT::BuildEffect));
         LibraryBinary* binary = new LibraryBinary(functions);
 
         std::list<std::string> grouping;
@@ -250,7 +371,8 @@ protected:
     virtual void SetUp() OVERRIDE
     {
         BaseTest::SetUp();
-        registerKnobRepeatTestPluginOnce();
+        registerKnobRepeatTestPluginOnce<KnobRepeatTestEffect>();
+        registerKnobRepeatTestPluginOnce<RowButtonsTestEffect>();
         getApp()->getProject()->reset(false, true);
     }
 
@@ -264,6 +386,120 @@ protected:
     NodePtr createRepeatNode()
     {
         return createNode(QString::fromUtf8(kKnobRepeatTestPluginID));
+    }
+
+    // Three rows: the first plain, the second animated, the third set by an expression.
+    NodePtr createRowsNode()
+    {
+        NodePtr node = createNode(QString::fromUtf8(kRowButtonsTestPluginID));
+        if (!node) {
+            return node;
+        }
+        countOf(node)->setValue(3);
+        amountOf(node, 1)->setValue(2.);
+        amountOf(node, 2)->setValueAtTime(1., 1., ViewSpec::all(), 0);
+        amountOf(node, 2)->setValueAtTime(10., 5., ViewSpec::all(), 0);
+        modeOf(node, 2)->setValue(1);
+        modeOf(node, 2)->setEnabled(0, false);
+        tintOf(node, 2)->setValue(0.25, ViewSpec::all(), 1);
+        rowKnob<KnobInt>(node, "offset", 2)->setValue(20, ViewSpec::all(), 1);
+        rowKnob<KnobBool>(node, "active", 2)->setValue(false);
+        rowKnob<KnobString>(node, "pattern", 2)->setValue("second");
+        rowKnob<KnobString>(node, "pattern", 2)->setEnabled(0, false);
+        amountOf(node, 3)->setExpression(0, kThirdRowExpression, false, true);
+        rowKnob<KnobString>(node, "pattern", 3)->setValue("third");
+
+        return node;
+    }
+
+    static RowButtonsTestEffect* effectOf(const NodePtr& node)
+    {
+        return dynamic_cast<RowButtonsTestEffect*>(node->getEffectInstance().get());
+    }
+
+    template <typename KNOB_TYPE>
+    static std::shared_ptr<KNOB_TYPE> rowKnob(const NodePtr& node,
+                                              const std::string& stem,
+                                              int block)
+    {
+        return std::dynamic_pointer_cast<KNOB_TYPE>(node->getKnobByName(NativeKnobRepeat::knobName(stem, block)));
+    }
+
+    void press(const NodePtr& node,
+               const std::string& stem,
+               int block)
+    {
+        KnobButtonPtr button = rowKnob<KnobButton>(node, stem, block);
+        ASSERT_TRUE(bool(button)) << stem << block;
+        UndoStepGuard step(getApp(), "test");
+        button->trigger();
+    }
+
+    static void expectSecondRowAt(const NodePtr& node,
+                                  int block)
+    {
+        ASSERT_TRUE(bool(amountOf(node, block)));
+        EXPECT_TRUE(amountOf(node, block)->isAnimated(0));
+        EXPECT_EQ(1., amountOf(node, block)->getValueAtTime(1., 0));
+        EXPECT_EQ(5., amountOf(node, block)->getValueAtTime(10., 0));
+        EXPECT_EQ(1, modeOf(node, block)->getValue());
+        EXPECT_FALSE(modeOf(node, block)->isEnabled(0));
+        EXPECT_EQ(1., tintOf(node, block)->getValue(0));
+        EXPECT_EQ(0.25, tintOf(node, block)->getValue(1));
+        EXPECT_EQ(7, rowKnob<KnobInt>(node, "offset", block)->getValue(0));
+        EXPECT_EQ(20, rowKnob<KnobInt>(node, "offset", block)->getValue(1));
+        EXPECT_FALSE(rowKnob<KnobBool>(node, "active", block)->getValue());
+        EXPECT_EQ(std::string("second"), rowKnob<KnobString>(node, "pattern", block)->getValue());
+        EXPECT_FALSE(rowKnob<KnobString>(node, "pattern", block)->isEnabled(0));
+    }
+
+    static void expectThirdRowAt(const NodePtr& node,
+                                 int block)
+    {
+        ASSERT_TRUE(bool(amountOf(node, block)));
+        EXPECT_EQ(std::string(kThirdRowExpression), amountOf(node, block)->getExpression(0));
+        EXPECT_TRUE(amountOf(node, block)->isExpressionValid(0, NULL));
+        EXPECT_EQ(6., amountOf(node, block)->getValue());
+        EXPECT_FALSE(amountOf(node, block)->isAnimated(0));
+        EXPECT_EQ(0, modeOf(node, block)->getValue());
+        EXPECT_TRUE(modeOf(node, block)->isEnabled(0));
+        EXPECT_TRUE(rowKnob<KnobBool>(node, "active", block)->getValue());
+        EXPECT_EQ(std::string("third"), rowKnob<KnobString>(node, "pattern", block)->getValue());
+        EXPECT_TRUE(rowKnob<KnobString>(node, "pattern", block)->isEnabled(0));
+    }
+
+    static void expectDefaultRowAt(const NodePtr& node,
+                                   int block)
+    {
+        ASSERT_TRUE(bool(amountOf(node, block)));
+        EXPECT_FALSE(amountOf(node, block)->isAnimated(0));
+        EXPECT_TRUE(amountOf(node, block)->getExpression(0).empty());
+        EXPECT_EQ(0.5, amountOf(node, block)->getValue());
+        EXPECT_EQ(0, modeOf(node, block)->getValue());
+        EXPECT_TRUE(modeOf(node, block)->isEnabled(0));
+        EXPECT_EQ(1., tintOf(node, block)->getValue(1));
+        EXPECT_EQ(7, rowKnob<KnobInt>(node, "offset", block)->getValue(0));
+        EXPECT_EQ(8, rowKnob<KnobInt>(node, "offset", block)->getValue(1));
+        EXPECT_TRUE(rowKnob<KnobBool>(node, "active", block)->getValue());
+        EXPECT_EQ(std::string("none"), rowKnob<KnobString>(node, "pattern", block)->getValue());
+        EXPECT_TRUE(rowKnob<KnobString>(node, "pattern", block)->isEnabled(0));
+    }
+
+    static void expectOriginalRows(const NodePtr& node)
+    {
+        EXPECT_EQ(3, countOf(node)->getValue());
+        EXPECT_FALSE(bool(amountOf(node, 4)));
+        EXPECT_EQ(2., amountOf(node, 1)->getValue());
+        expectSecondRowAt(node, 2);
+        expectThirdRowAt(node, 3);
+    }
+
+    static bool areLinked(const KnobIPtr& a,
+                          const KnobIPtr& b)
+    {
+        const KnobLinkGroupPtr group = a->getLinkGroup(0);
+
+        return group && (group == b->getLinkGroup(0)) && group->isMemberLinked(a.get(), 0) && group->isMemberLinked(b.get(), 0);
     }
 
     static KnobIntPtr countOf(const NodePtr& node)
@@ -481,6 +717,308 @@ TEST_F(NativeKnobRepeatTest, UndoOfACountChangeRestoresTheBlocks)
     expectRestored();
 
     recorder->commands.clear();
+}
+
+TEST_F(NativeKnobRepeatTest, WithoutRowButtonsTheKnobListIsUnchanged)
+{
+    NodePtr node = createRepeatNode();
+    ASSERT_TRUE(bool(node));
+    countOf(node)->setValue(2);
+
+    KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(countOf(node)->getParentKnob());
+    ASSERT_TRUE(bool(page));
+    std::vector<std::string> names;
+    for (const KnobIPtr& child : page->getChildren()) {
+        names.push_back(child->getName());
+        if (KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(child)) {
+            for (const KnobIPtr& knob : group->getChildren()) {
+                names.push_back(knob->getName());
+            }
+        }
+    }
+    const std::vector<std::string> expected = { "layers", "layer1", "amount1", "mode1", "tint1", "layer2", "amount2", "mode2", "tint2", "gain" };
+    EXPECT_EQ(expected, names);
+    EXPECT_FALSE(bool(node->getKnobByName("addAfter1")));
+    EXPECT_FALSE(bool(node->getKnobByName("remove1")));
+}
+
+TEST_F(NativeKnobRepeatTest, RowButtonsAreNamedAndSitAfterTheRowsKnobs)
+{
+    NodePtr node = createRowsNode();
+    ASSERT_TRUE(bool(node));
+    KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(node->getKnobByName("layer2"));
+    ASSERT_TRUE(bool(group));
+    const std::vector<KnobIPtr> children = group->getChildren();
+    ASSERT_EQ(8u, children.size());
+    EXPECT_EQ(std::string("addAfter2"), children[6]->getName());
+    EXPECT_EQ(std::string("Add After 2"), children[6]->getLabel());
+    EXPECT_FALSE(children[6]->getHintToolTip().empty());
+    EXPECT_FALSE(children[6]->isNewLineActivated());
+    EXPECT_EQ(std::string("remove2"), children[7]->getName());
+    EXPECT_EQ(std::string("Remove 2"), children[7]->getLabel());
+    EXPECT_FALSE(children[7]->getHintToolTip().empty());
+    EXPECT_EQ(2, effectOf(node)->layers.blockOfKnob(children[7].get()));
+}
+
+// The rows below an insertion move down whole, and one undo step brings them back exactly, however
+// often it is replayed.
+TEST_F(NativeKnobRepeatTest, AddAfterInTheMiddleMovesTheRowsBelowAndUndoes)
+{
+    NodePtr node = createRowsNode();
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr gain = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName("gain"));
+    ASSERT_TRUE(bool(gain));
+    ASSERT_NO_THROW(gain->setExpression(0, "thisNode.offset2.get()[1]", false, true));
+    EXPECT_EQ(20., gain->getValue());
+    expectOriginalRows(node);
+    const std::size_t knobsBefore = node->getKnobs().size();
+
+    std::shared_ptr<StepRecorder> recorder = std::make_shared<StepRecorder>();
+    getApp()->setUndoRecorder(recorder);
+    const auto expectInserted = [&node, &gain]() {
+        EXPECT_EQ(4, countOf(node)->getValue());
+        EXPECT_EQ(2., amountOf(node, 1)->getValue());
+        expectDefaultRowAt(node, 2);
+        expectSecondRowAt(node, 3);
+        expectThirdRowAt(node, 4);
+        EXPECT_FALSE(bool(amountOf(node, 5)));
+        EXPECT_EQ(std::string("thisNode.offset2.get()[1]"), gain->getExpression(0));
+        EXPECT_EQ(8., gain->getValue());
+        EXPECT_EQ(childIndex(node, "layer4") + 1, childIndex(node, "gain"));
+    };
+
+    press(node, "addAfter", 1);
+    expectInserted();
+    ASSERT_EQ(1u, recorder->commands.size());
+    const std::size_t knobsAfter = node->getKnobs().size();
+    EXPECT_GT(knobsAfter, knobsBefore);
+
+    for (int i = 0; i < 3; ++i) {
+        {
+            UndoReplayGuard replaying(getApp());
+            recorder->commands.back()->undo();
+        }
+        expectOriginalRows(node);
+        EXPECT_EQ(20., gain->getValue());
+        EXPECT_EQ(knobsBefore, node->getKnobs().size());
+        {
+            UndoReplayGuard replaying(getApp());
+            recorder->commands.back()->redo();
+        }
+        expectInserted();
+        EXPECT_EQ(knobsAfter, node->getKnobs().size());
+    }
+    EXPECT_EQ(1u, recorder->commands.size());
+    recorder->commands.clear();
+}
+
+// Removing a row moves the ones below up. An expression elsewhere that reads the last row is invalid
+// while that row is gone and valid again once undo brings it back.
+TEST_F(NativeKnobRepeatTest, RemoveMovesTheRowsBelowUpAndUndoes)
+{
+    NodePtr node = createRowsNode();
+    ASSERT_TRUE(bool(node));
+    countOf(node)->setValue(4);
+    ASSERT_TRUE(bool(amountOf(node, 4)));
+    amountOf(node, 4)->setValue(9.);
+    KnobDoublePtr gain = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName("gain"));
+    ASSERT_TRUE(bool(gain));
+    ASSERT_NO_THROW(gain->setExpression(0, "thisNode.amount4.get()", false, true));
+
+    std::shared_ptr<StepRecorder> recorder = std::make_shared<StepRecorder>();
+    getApp()->setUndoRecorder(recorder);
+    press(node, "remove", 2);
+    ASSERT_EQ(1u, recorder->commands.size());
+
+    const auto expectRemoved = [&node, &gain]() {
+        EXPECT_EQ(3, countOf(node)->getValue());
+        EXPECT_FALSE(bool(amountOf(node, 4)));
+        EXPECT_EQ(2., amountOf(node, 1)->getValue());
+        expectThirdRowAt(node, 2);
+        EXPECT_EQ(9., amountOf(node, 3)->getValue());
+        EXPECT_TRUE(amountOf(node, 3)->getExpression(0).empty());
+        EXPECT_FALSE(gain->isExpressionValid(0, NULL));
+    };
+    expectRemoved();
+
+    for (int i = 0; i < 2; ++i) {
+        {
+            UndoReplayGuard replaying(getApp());
+            recorder->commands.back()->undo();
+        }
+        EXPECT_EQ(4, countOf(node)->getValue());
+        expectSecondRowAt(node, 2);
+        expectThirdRowAt(node, 3);
+        EXPECT_EQ(9., amountOf(node, 4)->getValue());
+        EXPECT_TRUE(gain->isExpressionValid(0, NULL));
+        EXPECT_EQ(9., gain->getValue());
+        {
+            UndoReplayGuard replaying(getApp());
+            recorder->commands.back()->redo();
+        }
+        expectRemoved();
+    }
+    recorder->commands.clear();
+}
+
+TEST_F(NativeKnobRepeatTest, MovedRowsSurviveASaveAndLoad)
+{
+    ProjectPtr project = getApp()->getProject();
+    NodePtr node = createRowsNode();
+    ASSERT_TRUE(bool(node));
+    press(node, "addAfter", 1);
+    press(node, "addAfter", 4);
+    press(node, "remove", 5);
+    ASSERT_EQ(4, countOf(node)->getValue());
+    const std::string name = node->getScriptName();
+    node.reset();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("knob-repeat-rows.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    EXPECT_EQ(4, countOf(loaded)->getValue());
+    EXPECT_EQ(2., amountOf(loaded, 1)->getValue());
+    expectDefaultRowAt(loaded, 2);
+    expectSecondRowAt(loaded, 3);
+    expectThirdRowAt(loaded, 4);
+    EXPECT_FALSE(bool(amountOf(loaded, 5)));
+    EXPECT_TRUE(bool(rowKnob<KnobButton>(loaded, "remove", 4)));
+}
+
+// A two-way link and an alias follow their row, and the numbered knobs they left are free.
+TEST_F(NativeKnobRepeatTest, LinksFollowTheirRow)
+{
+    NodePtr node = createRowsNode();
+    NodePtr other = createNode(QString::fromUtf8(kRowButtonsTestPluginID));
+    ASSERT_TRUE(bool(node) && bool(other));
+    KnobDoublePtr partner = std::dynamic_pointer_cast<KnobDouble>(other->getKnobByName("gain"));
+    KnobStringPtr alias = rowKnob<KnobString>(other, "pattern", 1);
+    ASSERT_TRUE(bool(partner) && bool(alias));
+    ASSERT_TRUE(partner->linkTo(0, amountOf(node, 2), 0));
+    ASSERT_TRUE(alias->setKnobAsAliasOfThis(rowKnob<KnobString>(node, "pattern", 2), true));
+    ASSERT_TRUE(areLinked(partner, amountOf(node, 2)));
+
+    std::shared_ptr<StepRecorder> recorder = std::make_shared<StepRecorder>();
+    getApp()->setUndoRecorder(recorder);
+    press(node, "addAfter", 1);
+    ASSERT_EQ(1u, recorder->commands.size());
+    EXPECT_TRUE(areLinked(partner, amountOf(node, 3)));
+    EXPECT_FALSE(bool(amountOf(node, 2)->getLinkGroup(0)));
+    EXPECT_EQ(rowKnob<KnobString>(node, "pattern", 3), alias->getAliasMaster());
+    EXPECT_EQ(5., partner->getValueAtTime(10., 0));
+    EXPECT_EQ(std::string("second"), alias->getValue());
+    expectSecondRowAt(node, 3);
+    expectDefaultRowAt(node, 2);
+
+    {
+        UndoReplayGuard replaying(getApp());
+        recorder->commands.back()->undo();
+    }
+    EXPECT_TRUE(areLinked(partner, amountOf(node, 2)));
+    EXPECT_FALSE(bool(amountOf(node, 3)->getLinkGroup(0)));
+    EXPECT_EQ(rowKnob<KnobString>(node, "pattern", 2), alias->getAliasMaster());
+    expectOriginalRows(node);
+
+    press(node, "remove", 2);
+    ASSERT_EQ(2u, recorder->commands.size());
+    EXPECT_FALSE(bool(partner->getLinkGroup(0)));
+    EXPECT_FALSE(bool(alias->getAliasMaster()));
+    EXPECT_EQ(5., partner->getValueAtTime(10., 0));
+    {
+        UndoReplayGuard replaying(getApp());
+        recorder->commands.back()->undo();
+    }
+    EXPECT_TRUE(areLinked(partner, amountOf(node, 2)));
+    EXPECT_EQ(rowKnob<KnobString>(node, "pattern", 2), alias->getAliasMaster());
+    expectOriginalRows(node);
+    recorder->commands.clear();
+}
+
+TEST_F(NativeKnobRepeatTest, APressNotifiesAndEvaluatesOnce)
+{
+    NodePtr node = createRowsNode();
+    ASSERT_TRUE(bool(node));
+    RowButtonsTestEffect* effect = effectOf(node);
+    ASSERT_TRUE(effect != NULL);
+
+    for (const char* stem : { "addAfter", "remove" }) {
+        effect->rowsChanged = 0;
+        effect->evaluations = 0;
+        press(node, stem, 1);
+        EXPECT_EQ(1, effect->rowsChanged) << stem;
+        EXPECT_EQ(1, effect->evaluations) << stem;
+        EXPECT_TRUE(effect->blocksInPlace) << stem;
+        EXPECT_FALSE(effect->layers.isMovingBlocks()) << stem;
+    }
+}
+
+// The buttons stop at the count's range, and removing the only row leaves none.
+TEST_F(NativeKnobRepeatTest, RowButtonsRespectTheCountRange)
+{
+    NodePtr node = createRowsNode();
+    ASSERT_TRUE(bool(node));
+    std::shared_ptr<StepRecorder> recorder = std::make_shared<StepRecorder>();
+    getApp()->setUndoRecorder(recorder);
+
+    countOf(node)->setValue(5);
+    recorder->commands.clear();
+    EXPECT_FALSE(node->getKnobByName("addAfter1")->isEnabled(0));
+    press(node, "addAfter", 1);
+    EXPECT_EQ(5, countOf(node)->getValue());
+    expectSecondRowAt(node, 2);
+    EXPECT_TRUE(recorder->commands.empty());
+
+    countOf(node)->setValue(1);
+    recorder->commands.clear();
+    EXPECT_TRUE(node->getKnobByName("addAfter1")->isEnabled(0));
+    press(node, "remove", 1);
+    EXPECT_EQ(0, countOf(node)->getValue());
+    EXPECT_FALSE(bool(amountOf(node, 1)));
+    EXPECT_FALSE(bool(node->getKnobByName("remove1")));
+    ASSERT_EQ(1u, recorder->commands.size());
+    {
+        UndoReplayGuard replaying(getApp());
+        recorder->commands.back()->undo();
+    }
+    EXPECT_EQ(1, countOf(node)->getValue());
+    ASSERT_TRUE(bool(amountOf(node, 1)));
+    EXPECT_EQ(2., amountOf(node, 1)->getValue());
+    recorder->commands.clear();
+}
+
+// Something else decides a count with an expression or a plain two-way link, so a press leaves the
+// rows alone.
+TEST_F(NativeKnobRepeatTest, RowButtonsLeaveADrivenCountAlone)
+{
+    NodePtr node = createRowsNode();
+    NodePtr other = createNode(QString::fromUtf8(kRowButtonsTestPluginID));
+    ASSERT_TRUE(bool(node) && bool(other));
+    std::shared_ptr<StepRecorder> recorder = std::make_shared<StepRecorder>();
+    getApp()->setUndoRecorder(recorder);
+
+    ASSERT_NO_THROW(countOf(node)->setExpression(0, "3", false, true));
+    press(node, "addAfter", 1);
+    press(node, "remove", 1);
+    EXPECT_EQ(std::string("3"), countOf(node)->getExpression(0));
+    EXPECT_TRUE(recorder->commands.empty());
+    expectOriginalRows(node);
+    countOf(node)->clearExpression(0, true);
+    countOf(node)->setValue(3);
+    recorder->commands.clear();
+
+    ASSERT_TRUE(countOf(other)->linkTo(0, countOf(node), 0));
+    recorder->commands.clear();
+    press(node, "remove", 1);
+    EXPECT_TRUE(recorder->commands.empty());
+    expectOriginalRows(node);
 }
 
 NATRON_NAMESPACE_EXIT

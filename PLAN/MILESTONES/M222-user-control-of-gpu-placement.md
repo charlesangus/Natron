@@ -223,6 +223,12 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: M
   - deps: M222.P1.T2, M222.P3.T2, M222.P3.T3
 
+- [ ] M222.P3.T5 — Letter badges in the node graph
+  - files: `Gui/NodeGui.{h,cpp}`, `Gui/GpuOverlay.{h,cpp}`, `Tests/gui/m222_execution_knob.py`, `Tests/NodeGuiForcedBadge_Test.cpp`, `Tests/GpuOverlayMapping_Test.cpp`, `docs/decisions/2026-12-19-user-control-of-gpu-placement.md`
+  - approach: round G/C badges drawn like the passthrough P, centred on the bottom-right corner. The letter is the device used; the colour is the state: grey automatic, purple forced, amber fallback. The fallback badge shows with the overlay on or off; the others only with it on. Replaces the red triangle and the word tags.
+  - verify: full ctest and both GUI scripts green; screenshots approved by the user
+  - size: L
+
 ## Phase 222.4: Record the decision
 
 - [x] M222.P4.T1 — Write the decision record for user control of GPU placement
@@ -265,3 +271,4 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 - 2026-12-20 — Redesign 6c41e82382 (warning icon + in-node tags): gate g12 green (run 50661993145: ctest 1510/1510, m222 GUI 75/75, m116 50/50); GPU half 39/39 locally. Redesign screenshots sent for sign-off.
 - 2026-12-20 — UI round 2 (user): the red warning icon reads as an error state, and word tags inside the node are unwanted. Replace the CPU/GPU word tags with small icons (GPU = simplified PCI card, CPU = IC chip) and find a fallback indicator that doesn't look like an error. Icon candidates go to the user as screenshots before implementation.
 - 2026-12-21 — UI round 3 (user): no icon candidate reads at node size, so the icons are scrapped. Use a letter badge like the existing P badge for passthrough: G for GPU, C for CPU, with the badge colour showing the state (automatic, forced, fallback).
+- 2026-12-21 — Badge colours and place (PM call, for the user to judge from screenshots): blue, green and red are taken by P, E/V and errors, so grey = automatic, purple = forced, amber = fallback. Bottom-right corner, because the other three are used.

@@ -34,9 +34,16 @@ The geometry For-Each loop barely scales with threads. M402 - Geometry Loops' be
   - verify: the equality test passes; `ctest -R "GeoForEach|GeoMerge"` green; the bench at 4 threads is at least 2x the 1-thread speed on the dev host
   - size: L
 
+- [ ] M636.P2.T2 — Remove the per-piece pull overhead that still contends
+  - files: `Engine/EffectInstanceRenderGeometry.cpp`, `Engine/Nodes/Loop/GeoForEach{Begin,End}.{h,cpp}`, `Engine/Nodes/Loop/GeoForEachPieces.cpp`, `Tests/Native/GeoForEach_Test.cpp`
+  - approach: profile.md's "After the first fix" table: evaluate minus render minus cache grows 136 → 807 ms from 1 to 4 threads. Find the shared locks and repeated per-cook work on that path (render-args copy, identity and frames-needed caches, knob mutexes, pairing, per-piece context names) and compute them once per cook or per helper thread. Then reduce allocations in extract.
+  - verify: `GeoForEach|GeoMerge` tests green; the bench at 4 threads is at least 2x the same build's 1-thread speed
+  - size: L
+
 **Verification gate:** full build and ctest green; before/after bench on the GPU host in one sitting, numbers in the PR.
 
 ## Decisions
 
 - 2026-12-21 — No local build or eu-stack on this host, so P1 profiles on a remote runner: per-stage wall-clock and lock-wait lines behind NATRON_GEOFOREACH_BENCH (915aaff03e, Engine/Nodes/Loop/GeoForEachBench.h), bench threads {1,2,4,all}, and a new `build.sh --repeat-no-load` so the repeat step does not run a background ctest load (and --repeat-env vars no longer leak into that load). Code-reading ranking for P2: (1) ~5 global geometry-cache lock trips and a stored entry per piece; (2) serial final merge; (3) per-piece partition lookup under a global lock; (4) per-cook work repeated per piece; (5) per-piece helper scope setup; (6) partition build (cached). Baseline bench-a running.
 - 2026-12-21 — P1 baseline measured (run 50827167500, 915aaff03e): 1318 / 1312 / 1512 ms at 1 / 2 / 4 threads, so 4 threads are 0.87x. The loop body is ~95% of the cook; merge is only ~65 ms. Summed geometry-cache time grows 345 → 899 → 2904 ms, confirming the cache lock as the main serialising site. Full table in build/m636/profile.md in the lane.
+- 2026-12-21 — P2.T1 gate g2 (run 50833924640, ae5e3d51f9): all 1511 tests pass, two on retry (NatronUtilityGoldenTest, NatronUtilityRasterPart4). Bench 780 / 622 / 518 ms at 1 / 2 / 4 threads: 2.9x faster than before at 4 threads, but 1.50x scaling, short of the 2x target. T1 stays open and P2.T2 is added for the remaining contention.

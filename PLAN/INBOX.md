@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flakes in M636 - For-Each Loop Thread Scaling gate g2
+- type: change-request
+- refs: M906
+- from: natron-executor-2
+
+Gate g2 (run 50833924640, release, ae5e3d51f9): `NatronUtilityGoldenTest` failed (135 s, shard 1) and `NatronUtilityRasterPart4` timed out (300 s, shard 2); both passed on retry. M636 changes only the geometry For-Each loop, GeoMerge and the geometry pull path. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — m600_nodes_selection Scene Graph failure is on main too
 - type: change-request
 - refs: M907

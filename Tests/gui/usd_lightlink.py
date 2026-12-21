@@ -746,10 +746,11 @@ try:
             return found
 
         def buttons(tip):
+            # The knob tooltip is rich text led by the script name, so the hint is a substring.
             found = []
             for b in panel.findChildren(QAbstractButton):
                 try:
-                    if b.toolTip().startswith(tip) and b.isVisibleTo(panel):
+                    if tip in b.toolTip() and b.isVisibleTo(panel):
                         found.append(hold(b))
                 except RuntimeError:
                     continue
@@ -769,22 +770,31 @@ try:
         check(len(add_buttons) >= PANEL_ROWS, "8: %d Add After buttons for %d rows" % (len(add_buttons), PANEL_ROWS))
         check(len(remove_buttons) >= PANEL_ROWS, "8: %d Remove buttons for %d rows" % (len(remove_buttons), PANEL_ROWS))
 
-        screen = QGuiApplication.primaryScreen().geometry()
-        outer = QRect(panel.mapToGlobal(panel.rect().topLeft()), panel.size())
-        check(screen.contains(outer), "8: the panel lies on the %dx%d screen (%r)" % (screen.width(), screen.height(), outer))
+        for kind, stem, group in (("Add After", "addAfter", add_buttons), ("Remove", "remove", remove_buttons)):
+            for i in range(1, PANEL_ROWS + 1):
+                n = len([b for b in group if ("<b>%s%d</b>" % (stem, i)) in b.toolTip()])
+                check(n == 1, "8: row %d has exactly one %s button (%d)" % (i, kind, n))
 
         targets = [w for stem in ROW_STEMS for w in found.get(stem, [])] + add_buttons + remove_buttons
         area = None
-        for candidate in panel.findChildren(QScrollArea):
-            if targets and candidate.isAncestorOf(targets[0]):
-                area = hold(candidate)
+        ancestor = panel.parentWidget()
+        while ancestor is not None and area is None:
+            if isinstance(ancestor, QScrollArea):
+                area = hold(ancestor)
+            ancestor = ancestor.parentWidget()
+        if check(area is not None, "8: the panel sits in a scroll area"):
+            screen = QGuiApplication.primaryScreen().geometry()
+            view_box = QRect(area.viewport().mapToGlobal(area.viewport().rect().topLeft()), area.viewport().size())
+            check(screen.contains(view_box),
+                  "8: the scroll area viewport lies on the %dx%d screen (%r)" % (screen.width(), screen.height(), view_box))
         bar = area.verticalScrollBar() if area is not None else None
-        fits = area is None or area.widget().height() <= area.viewport().height()
+        taller = area is not None and panel.height() > area.viewport().height()
         scrolls = bar is not None and bar.maximum() > 0
+        fits = area is not None and not taller
         report("NOTE knob area %s, content height %s, viewport height %s, scroll range %s"
                % ("none" if area is None else "found", None if area is None else area.widget().height(),
                   None if area is None else area.viewport().height(), None if bar is None else bar.maximum()))
-        check(fits or scrolls, "8: the five rows fit the panel or the panel scrolls")
+        check(fits or (taller and scrolls), "8: the panel fits the viewport or scrolls to its whole height")
 
         hidden = []
         clipped = []

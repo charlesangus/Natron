@@ -370,7 +370,7 @@ TEST(GeoUVProject, PointGroupOnScatteredPointsWritesOnlyThosePoints)
     }
 
     params.group = "1-2";
-    params.groupType = eGeoGroupTypePoints;
+    params.groupType = eGeoSelectionClassPoints;
     const GeoDetail numbered = project(input, params);
     const GeoAttribute* numberedUV = numbered.findAttribute(eGeoAttribClassPoint, "uv");
     ASSERT_NE(nullptr, numberedUV);
@@ -390,7 +390,7 @@ TEST(GeoUVProject, PrimitiveGroupSkipsFreePoints)
     GeoUVProjectParams params;
     params.attributeClass = eGeoAttribClassPoint;
     params.group = "left";
-    params.groupType = eGeoGroupTypePrimitives;
+    params.groupType = eGeoSelectionClassPrimitives;
     const GeoDetail out = project(input, params);
     const GeoAttribute* uv = out.findAttribute(eGeoAttribClassPoint, "uv");
     ASSERT_NE(nullptr, uv);
@@ -409,7 +409,7 @@ TEST(GeoUVProject, PointGroupWritesTheVerticesOnThosePointsForTheVertexClass)
 
     GeoUVProjectParams params;
     params.group = "chosen";
-    params.groupType = eGeoGroupTypePoints;
+    params.groupType = eGeoSelectionClassPoints;
     const GeoDetail out = project(input, params);
     const GeoAttribute* uv = out.findAttribute(eGeoAttribClassVertex, "uv");
     ASSERT_NE(nullptr, uv);

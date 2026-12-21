@@ -64,6 +64,12 @@
 #define kUSDCameraParamEditLens "editLens"
 #define kUSDCameraParamEditShutter "editShutter"
 #define kUSDCameraParamEditClipping "editClipping"
+#define kUSDCameraParamEditExposure "editExposure"
+#define kUSDCameraParamExposure "exposure"
+#define kUSDCameraParamExposureTime "exposureTime"
+#define kUSDCameraParamExposureIso "exposureIso"
+#define kUSDCameraParamExposureFStop "exposureFStop"
+#define kUSDCameraParamExposureResponsivity "exposureResponsivity"
 
 NATRON_NAMESPACE_ENTER
 
@@ -90,7 +96,7 @@ struct SceneLayerEdit;
  * units, and its world transform, its ancestors' flattened in, as one xformOp:transform. The
  * knobs then show the file's values at the current frame, disabled. An Edit toggle per group
  * enables its knobs and authors them over the file's: the transform knobs as an offset in the
- * camera's space (ops after the file's matrix), lens and clipping as replacement values.
+ * camera's space (ops after the file's matrix), lens, clipping and exposure as replacement values.
  **/
 class USDCamera
     : public NativeEffectBase {
@@ -183,6 +189,7 @@ private:
     std::vector<KnobIPtr> getLensKnobs() const;
     std::vector<KnobIPtr> getShutterKnobs() const;
     std::vector<KnobIPtr> getClippingKnobs() const;
+    std::vector<KnobIPtr> getExposureKnobs() const;
 
     // The shutter:open and shutter:close the shutter knobs give at time, in frames: Shutter placed
     // by Shutter Position, or Shutter Open and Close under Custom.
@@ -207,7 +214,8 @@ private:
                         bool transform,
                         bool lens,
                         bool shutter,
-                        bool clipping);
+                        bool clipping,
+                        bool exposure);
 
     // showFileValues() of every group not being edited.
     void showFileValues(double time);
@@ -237,6 +245,12 @@ private:
     KnobBoolWPtr _editLens;
     KnobBoolWPtr _editShutter;
     KnobBoolWPtr _editClipping;
+    KnobBoolWPtr _editExposure;
+    KnobDoubleWPtr _exposure;
+    KnobDoubleWPtr _exposureTime;
+    KnobDoubleWPtr _exposureIso;
+    KnobDoubleWPtr _exposureFStop;
+    KnobDoubleWPtr _exposureResponsivity;
     std::unique_ptr<FileCamera> _fileCamera;
 };
 

@@ -34,6 +34,21 @@ With Read From File on, the file camera's shutter is kept until Edit Shutter
 (`editShutter`) is on; Edit Lens covers projection to Focus Distance only. Turning
 Edit Shutter on starts from the file's shutter at the current frame, under Custom.
 
+Exposure (`exposure`, default 0, in stops), Exposure Time (`exposureTime`, 1), Exposure
+Iso (`exposureIso`, 100), Exposure F Stop (`exposureFStop`, 1) and Exposure
+Responsivity (`exposureResponsivity`, 1) author the camera's `exposure`,
+`exposure:time`, `exposure:iso`, `exposure:fStop` and `exposure:responsivity`. Together
+they scale the light a render and the viewer show by responsivity x time x (iso / 100) x
+2^exposure / fStop^2, which is 1 at the defaults. Exposure F Stop sets brightness; F Stop
+sets depth of field, and the shutter is separate. An attribute is authored only when the
+file camera authors it, or its knob is animated or off its default, so an untouched
+camera authors no exposure and the viewer's camera exposure control stays off for it.
+
+With Read From File on, the file camera's exposure is kept until Edit Exposure
+(`editExposure`) is on, which starts from the file's values at the current frame and
+replaces only the attributes whose knob is changed. Edit Lens does not cover exposure,
+and Edit Exposure does not unlock the lens.
+
 The transform is translate (double), rotate in the chosen order (degrees) and scale
 (scale x Uniform Scale), authored as the prim's xformOpOrder.
 

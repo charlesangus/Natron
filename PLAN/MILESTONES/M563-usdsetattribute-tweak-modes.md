@@ -84,7 +84,7 @@ The new modes read the attribute's composed value on the input stage (borrowed t
   - verify: a reviewer checks the page's mode names, script names and defaults against the knobs.
   - size: S
 
-- [ ] M563.P2.T2 — Xvfb GUI script
+- [x] M563.P2.T2 — Xvfb GUI script
   - files: `Tests/gui/usd_setattribute_modes.py`
   - approach: under Xvfb at 1920x1080 build Sphere -> USDSetAttribute from Python; set `radius`, Mode Add with value 2, assert the composed `radius` through the viewer-side stage query; switch to Multiply, then Remove (Value hidden, attribute back at its fallback); point it at a missing attribute with Ignore Missing off (node error text) and on (no error); save and reload the project and assert Mode and Ignore Missing persist. Screenshot of the node's knob page in Add mode.
   - verify: the script passes in the remote `--gui` gate; the user OKs the screenshot (one file).
@@ -109,3 +109,4 @@ The new modes read the attribute's composed value on the input stage (borrowed t
 - 2026-12-19 — gate green on 17426000c3 (run 50426735009): 1446/1446 ctest, both GUI scripts pass. Review round 1 closed (all 10 fixed, replies posted). PR #715 marked ready; PR CI 50434235791 (PM).
 - 2026-12-20 — Screenshot review: the attribute name needs a picker of existing/known attributes, not only free text: offer the attributes present on the matched prims and the ones their schemas define, while still accepting a typed name for a new attribute (user).
 - 2026-12-20 — Attribute picker in e70f3439a0 (script fixes 69fd002378, 488b777e51): a chevron beside Attribute Name opens a filterable menu of the matched prims' authored, schema and applied-API attributes with their types (primvars only when Primvar is on), filled off the main thread through the same input-stage path as the type lookup. Release gate: ctest 1446/1446; GUI usd_setattribute_modes (55). Picker screenshot sent (PM).
+- 2026-12-21 — User approved the attribute picker and its screenshot (user).

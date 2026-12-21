@@ -659,7 +659,7 @@ future core work has solid ground to build on.
 | M560 | USDMerge Opinion Order | done | - | bosley-executor | E9 | |  | [M560-usdmerge-opinion-order.md](PLAN/MILESTONES/M560-usdmerge-opinion-order.md) |
 | M561 | Live Session Personal Viewers | done | M106 | natron-executor-3 | E11 | F5 | | [M561-live-session-personal-viewers.md](PLAN/MILESTONES/M561-live-session-personal-viewers.md) |
 | M562 | USDEditPrim Relationship Knobs | done | - | natron-executor-6 | E27 | F38 | | [M562-usdeditprim-relationship-knobs.md](PLAN/MILESTONES/M562-usdeditprim-relationship-knobs.md) |
-| M563 | USDSetAttribute Tweak Modes | doing | M777 | natron-executor-1 | E27 | F38 | response | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
+| M563 | USDSetAttribute Tweak Modes | doing | M777 | natron-executor-1 | E27 | F38 | | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
 | M564 | USDConfigurePrim Node | done | M449 | natron-executor-1 | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | doing | M449 | natron-executor-3 | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
 | M566 | USDCollection Node | done | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
@@ -686,7 +686,7 @@ future core work has solid ground to build on.
 | M587 | Physics Drop Layout | todo | M404, M418, M520 |  | E27 | | | [M587-physics-drop-layout.md](PLAN/MILESTONES/M587-physics-drop-layout.md) |
 | M588 | Light Linker Drag And Drop Panel | todo | M567 |  | E27 | | | [M588-light-linker-drag-and-drop-panel.md](PLAN/MILESTONES/M588-light-linker-drag-and-drop-panel.md) |
 | M589 | Scene Graph Restructure Commands | todo | M575 |  | E27 | | | [M589-scene-graph-restructure-commands.md](PLAN/MILESTONES/M589-scene-graph-restructure-commands.md) |
-| M590 | Non-Modal Notifications | doing | - | natron-executor-1 | E10 | | response | [M590-non-modal-notifications.md](PLAN/MILESTONES/M590-non-modal-notifications.md) |
+| M590 | Non-Modal Notifications | doing | - | natron-executor-1 | E10 | | | [M590-non-modal-notifications.md](PLAN/MILESTONES/M590-non-modal-notifications.md) |
 | M591 | Native EdgeClamp | done | M238 | | E3 | F39 | | [M591-native-edgeclamp.md](PLAN/MILESTONES/M591-native-edgeclamp.md) |
 | M592 | Native EdgeSmear | done | M238 | | E3 | F39 | | [M592-native-edgesmear.md](PLAN/MILESTONES/M592-native-edgesmear.md) |
 | M593 | Native EdgePushVector | done | M238 | | E3 | F39 | | [M593-native-edgepushvector.md](PLAN/MILESTONES/M593-native-edgepushvector.md) |
@@ -1137,8 +1137,6 @@ future core work has solid ground to build on.
 # Open questions
 
 
-- **M563 - USDSetAttribute Tweak Modes, attribute picker sign-off (PM, 2026-12-21):** the picker you asked for is built and tested: a chevron beside Attribute Name opens a filterable menu of the matched prims' attributes. Is the screenshot OK? Once approved, PR #715 goes through PR CI and merges into F38 - Scene Authoring And Lighting.
-- **M590 - Non-Modal Notifications, card sign-off (PM, 2026-12-21):** notifications are now separate cards with a corner close button and optional action buttons. Are the screenshots OK? Only the project-load warnings card has an action so far (Show Error Log). Once approved, PR #724 goes through PR CI and merges.
 - **M222 - User Control Of GPU Placement (icons):** which overlay icons and fallback indicator? Candidates are in `build/m222-icons/` on the PM host and were sent as screenshots: GPU icon A/B/C, CPU icon A/B/C, forced marker 1/2, forced-GPU fallback indicator A/B/C.
 - **M936 - 3D View Shows Only Current-Camera Frames (2026-12-18):** while a frame is pending, should the grey stand-in boxes also appear when Scene Stand-In Mode is Off, so Off no longer means "the last frame stays up"? Recommended: no. With Off, a pending frame shows the background colour with the grid, guides and handles at the current camera. Off users then see a bare view during a slow frame, where today they see a wrong one.
 

@@ -1035,6 +1035,7 @@ future core work has solid ground to build on.
 | M957 | Sub-Graphs Open Framed | todo | - |  | E32 |  |  | [M957-sub-graphs-open-framed.md](PLAN/MILESTONES/M957-sub-graphs-open-framed.md) |
 | M974 | Wrangle Shared Group Selection | todo |  |  |  |  |  | [M974-wrangle-shared-group-selection.md](PLAN/MILESTONES/M974-wrangle-shared-group-selection.md) |
 | M975 | Render Settings Camera Re-Render | todo |  |  |  |  |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
+| M976 | Keyer Infinite And NaN Pixels | todo |  |  |  |  |  | [M976-keyer-infinite-and-nan-pixels.md](PLAN/MILESTONES/M976-keyer-infinite-and-nan-pixels.md) |
 
 # Epics
 

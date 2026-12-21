@@ -3260,3 +3260,12 @@ New milestone, after M483 - Particle Kernel Graph Node merges (it changes these 
 
 Found while writing M628 - Texture Budget For Small Devices' GUI check (`Tests/gui/m628_textured_viewer.py`). Build USDCard + USDCamera + USDLight → USDMerge → USDRenderSettings → USDRender → Viewer. The first render runs before the stage offers a camera and shows "The render settings prim at /Render/rendersettings names no camera to render through." Once the Camera menu fills, the node auto-selects /Cam (and setting it explicitly by option string does the same), but no new render is triggered, so the viewer keeps the stale error until something upstream changes. The test nudges the camera's translate to force a render. New milestone: a camera choice, explicit or automatic, on USDRenderSettings invalidates the downstream render; then drop the nudge from the M628 script.
   - applied 2026-12-21 by natron-executor-2: follow-up row M975 - Render Settings Camera Re-Render
+
+### change-request — 2026-12-18 — natron-executor-3
+- refs: M317
+Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - Traditional Keyer's problem-pixel tests (ae3c2fcbd3):
+- With the default Soft Color inside replace, an untouched pixel with infinite luma comes out with NaN RGB. Should it pass through unchanged, per the scene-linear "values pass through" rule?
+- ColorDifferenceKeyer turns a float-max blue pixel into alpha -inf with NaN RGB. Its alpha is unclamped by design, but the RGB is NaN.
+- On a blue screen, ColorDifferenceKeyer gives infinite white (and negative infinite white) a NaN alpha, because the colour difference is inf − inf. Should a NaN difference key nothing?
+- `boundForKeying` in `Engine/Nodes/Image/ColorMath.h` has no callers, and its comment still refers to "the OpenFX keyers". Delete it.
+  - applied 2026-12-21 by natron-executor-3: follow-up row M976 - Keyer Infinite And NaN Pixels

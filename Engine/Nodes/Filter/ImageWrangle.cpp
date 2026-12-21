@@ -29,6 +29,7 @@
 #include <array>
 #include <bitset>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <list>
 #include <memory>
@@ -48,6 +49,10 @@
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -71,6 +76,17 @@ isSameLayer(const ImageLayerDesc& a,
             const ImageLayerDesc& b)
 {
     return (a.isColorLayer() && b.isColorLayer()) || (a.getLayerID() == b.getLayerID());
+}
+
+// The instructions of a snippet that weigh as much as one Point node's work on a pixel: a colour
+// op's handful of operations on each of four channels.
+const double kInstructionsPerPointWeight = 16.;
+
+// The layer a render of query computes: the colour plane in the channels asked for.
+ImageLayerDesc
+gpuTargetLayer(const GpuQuery& query)
+{
+    return query.plane.isColorLayer() ? ImageLayerDesc::mapNCompsToColorLayer(query.nComps) : query.plane;
 }
 
 } // namespace
@@ -645,5 +661,226 @@ ImageWrangle::renderOp(const RenderActionArgs& args,
 
     return eStatusOK;
 } // ImageWrangle::renderOp
+
+bool
+ImageWrangle::compiledSetup(double time,
+                            ViewIdx view,
+                            KernelSetup* setup) const
+{
+    // Setting up only reads knobs and the layers of the inputs.
+    const_cast<ImageWrangle*>(this)->setupKernel(time, view, setup);
+
+    return !setup->blank && setup->compiled->program;
+}
+
+std::vector<ImageLayerDesc>
+ImageWrangle::gpuInputLayers(int inputNb,
+                             const ImageLayerDesc& plane,
+                             double time,
+                             ViewIdx view) const
+{
+    KernelSetup setup;
+    if (!compiledSetup(time, view, &setup)) {
+        return std::vector<ImageLayerDesc>();
+    }
+
+    return imageKernelGpuLayers(*setup.compiled, inputNb, plane);
+}
+
+GpuWeight
+ImageWrangle::gpuWeight(double time,
+                        ViewIdx view,
+                        unsigned int /*mipmapLevel*/) const
+{
+    KernelSetup setup;
+    if (!compiledSetup(time, view, &setup)) {
+        return GpuWeight::point();
+    }
+    const KernelProgram& program = *setup.compiled->program;
+    if (imageKernelLoops(program)) {
+        return GpuWeight::heavy();
+    }
+
+    return GpuWeight::filter(kGpuPointWeight * (double)program.instructions.size() / kInstructionsPerPointWeight);
+}
+
+bool
+ImageWrangle::canRenderOpOnGpu(const GpuQuery& query) const
+{
+#ifdef NATRON_HAVE_GPU
+    const StagePlan stages = resolveGpuPlan(query);
+    if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps < 1) || (query.nComps > 4) || !canRunStagesGpu(stages, query)) {
+        return false;
+    }
+    KernelSetup setup;
+    if (!compiledSetup(query.time, query.view, &setup)) {
+        return false;
+    }
+    const ImageLayerDesc target = gpuTargetLayer(query);
+    if ((target.getNumComponents() != query.nComps) || !_gpuPlans.plan(setup.compiled, target)->runsOnGpu()) {
+        return false;
+    }
+    if (stageFinishIsCopy(stages.applyMask, (float)stages.mix, false, query.nComps, stages.processChannels)) {
+        return true;
+    }
+    // The finish blends with the Source as it is handed over, in the channels of its own layer.
+    const std::vector<ImageLayerDesc>& present = setup.compiled->layouts[kImageWrangleInputSource].layers;
+
+    return std::none_of(present.begin(), present.end(), [&](const ImageLayerDesc& layer) {
+        return isSameLayer(layer, target) && (layer.getNumComponents() != query.nComps);
+    });
+#else
+    Q_UNUSED(query);
+
+    return false;
+#endif
+}
+
+bool
+ImageWrangle::readsGpuInput(int inputNb,
+                            const ImageLayerDesc& plane,
+                            double time,
+                            ViewIdx view) const
+{
+    if ((inputNb < 0) || (inputNb >= kImageWrangleImageInputs)) {
+        return StagedImageEffect::readsGpuInput(inputNb, plane, time, view);
+    }
+
+    return !gpuInputLayers(inputNb, plane, time, view).empty();
+}
+
+bool
+ImageWrangle::getOpGpuInputLayer(int inputNb,
+                                 const ImageLayerDesc& plane,
+                                 double time,
+                                 ViewIdx view,
+                                 ImageLayerDesc* layer) const
+{
+    stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
+    const std::vector<ImageLayerDesc> layers = gpuInputLayers(inputNb, plane, time, view);
+    if (!layers.empty()) {
+        *layer = layers.front();
+    }
+
+    return true;
+}
+
+bool
+ImageWrangle::getGpuExtraInputLayers(int inputNb,
+                                     const ImageLayerDesc& plane,
+                                     double time,
+                                     ViewIdx view,
+                                     std::vector<ImageLayerDesc>* layers) const
+{
+    const std::vector<ImageLayerDesc> read = gpuInputLayers(inputNb, plane, time, view);
+    if (read.size() > 1) {
+        layers->insert(layers->end(), read.begin() + 1, read.end());
+    }
+
+    return true;
+}
+
+RectI
+ImageWrangle::getOpGpuInputRoI(int inputNb,
+                               double time,
+                               ViewIdx view,
+                               const RectI& outputRect,
+                               const RenderScale& scale) const
+{
+    const RectI window = StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
+    const double radius = sampleRadiusAt(time, view);
+    KernelSetup setup;
+    if ((inputNb < 0) || (inputNb >= kImageWrangleImageInputs) || !(radius > 0.) || !compiledSetup(time, view, &setup)) {
+        return window;
+    }
+    const OfxPointD s = scale.toOfxPointD();
+    const Resampler::FilterSpec filter = _filterKnobs.read(time, view);
+    // No image reaches further, and the sums below must not overflow.
+    const double reach = 1 << 28;
+    const int dx = (int)std::min(reach, std::ceil(ImageKernelCook::windowGrowth(*setup.compiled, inputNb, radius, filter, s.x)));
+    const int dy = (int)std::min(reach, std::ceil(ImageKernelCook::windowGrowth(*setup.compiled, inputNb, radius, filter, s.y)));
+
+    return RectI(window.x1 - dx, window.y1 - dy, window.x2 + dx, window.y2 + dy);
+}
+
+StatusEnum
+ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
+{
+#ifdef NATRON_HAVE_GPU
+    const GpuQuery& query = args.query;
+    KernelSetup setup;
+    if (!canRenderOpOnGpu(query) || !compiledSetup(query.time, query.view, &setup)) {
+        return eStatusFailed;
+    }
+    const std::shared_ptr<const ImageKernelGpuPlan> plan = _gpuPlans.plan(setup.compiled, gpuTargetLayer(query));
+
+    ImageKernelRunOptions options;
+    ImageKernelCook::fillRunOptions(*this, query.time, query.view, setup.parameters, &options);
+    options.window = args.outputRect;
+    options.scale = query.mappedScale;
+    options.sampleRadius = sampleRadiusAt(query.time, query.view);
+    options.filter = query.draftMode ? Resampler::FilterSpec(Resampler::eFilterImpulse) : _filterKnobs.read(query.time, query.view);
+
+    ImageKernelGpuInputs inputs;
+    for (int i = 0; i < kImageWrangleImageInputs; ++i) {
+        inputs.edgeModes.push_back((i == kImageWrangleInputSource) ? resolvedEdgeMode(query.time, query.view) : stageInputEdgeMode(*this, i, query.time, query.view));
+    }
+    GpuRenderArgs finishArgs = args;
+    // Unset, the blend reads the Source as zero, as for a layer it does not have.
+    if (kImageWrangleInputSource < (int)finishArgs.inputs.size()) {
+        finishArgs.inputs[kImageWrangleInputSource] = GpuImageView();
+    }
+    for (std::size_t k = 0; k < plan->views.size(); ++k) {
+        const ImageKernelGpuPlan::View& read = plan->views[k];
+        const bool handedOver = (k == 0) || (plan->views[k - 1].input != read.input);
+        GpuRenderArgs one = args;
+        if (!handedOver) {
+            const auto handed = std::find_if(args.layerInputs.begin(), args.layerInputs.end(), [&read](const GpuLayerInput& input) {
+                return (input.inputNb == read.input) && (input.layer == read.layer);
+            });
+            if ((handed == args.layerInputs.end()) || (read.input >= (int)one.inputs.size())) {
+                return eStatusFailed;
+            }
+            one.inputs[(std::size_t)read.input] = handed->view;
+        }
+        GpuImageView view;
+        if (!stageGpuInputView(*this, one, read.input, &view)) {
+            return eStatusFailed;
+        }
+        if (handedOver && (read.input == kImageWrangleInputSource) && isSameLayer(read.layer, plan->target)) {
+            finishArgs.inputs[kImageWrangleInputSource] = view;
+        }
+        inputs.views.push_back(view);
+    }
+
+    const StagePlan stages = resolveGpuPlan(query);
+    if (stageFinishIsCopy(stages.applyMask, (float)stages.mix, false, query.nComps, stages.processChannels)) {
+        const StatusEnum status = recordImageKernelGpu(*plan, args, options, inputs, args.output);
+        if (status == eStatusOK) {
+            clearPersistentMessage(false);
+        }
+
+        return status;
+    }
+
+    GpuImageView computed;
+    computed.bounds = args.outputRect;
+    computed.nComps = query.nComps;
+    computed.rowStrideFloats = args.outputRect.width() * query.nComps;
+    if (!args.context.scratch((std::uint64_t)computed.rowStrideFloats * args.outputRect.height() * sizeof(float), computed.buffer) || !computed.buffer) {
+        return eStatusFailed;
+    }
+    if (recordImageKernelGpu(*plan, args, options, inputs, computed) != eStatusOK) {
+        return eStatusFailed;
+    }
+    clearPersistentMessage(false);
+
+    return recordStagesGpuFinish(stages, finishArgs, computed);
+#else
+    Q_UNUSED(args);
+
+    return eStatusFailed;
+#endif
+} // ImageWrangle::renderOpGpu
 
 NATRON_NAMESPACE_EXIT

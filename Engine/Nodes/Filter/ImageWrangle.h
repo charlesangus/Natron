@@ -35,8 +35,10 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/GpuWeight.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Nodes/Filter/ImageKernelCook.h"
+#include "Engine/Nodes/Filter/ImageKernelGpu.h"
 #include "Engine/Nodes/Image/FilterKnobs.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/RectD.h"
@@ -123,6 +125,23 @@ public:
      **/
     std::vector<std::string> createParameters();
 
+    virtual GpuWeight gpuWeight(double time,
+                                ViewIdx view,
+                                unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // False for an input the snippet does not read for plane, of which the GPU then needs no layer.
+    virtual bool readsGpuInput(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The layers beyond the first the snippet reads from an input for plane.
+    virtual bool getGpuExtraInputLayers(int inputNb,
+                                        const ImageLayerDesc& plane,
+                                        double time,
+                                        ViewIdx view,
+                                        std::vector<ImageLayerDesc>* layers) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
     // What the snippet runs with at one time and view.
     struct KernelSetup {
@@ -178,11 +197,33 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool getOpGpuInputLayer(int inputNb,
+                                    const ImageLayerDesc& plane,
+                                    double time,
+                                    ViewIdx view,
+                                    ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual RectI getOpGpuInputRoI(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   const RectI& outputRect,
+                                   const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     std::string snippetText() const;
 
     double sampleRadiusAt(double time, ViewIdx view) const;
 
     void setupKernel(double time, ViewIdx view, KernelSetup* setup);
+
+    // The setup of a snippet that has a program; false when it is blank or does not compile.
+    bool compiledSetup(double time, ViewIdx view, KernelSetup* setup) const WARN_UNUSED_RETURN;
+
+    // The layers the GPU render of plane reads from image input inputNb.
+    std::vector<ImageLayerDesc> gpuInputLayers(int inputNb, const ImageLayerDesc& plane, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     // Fills the outputs of a render that needs none of what the snippet writes.
     StatusEnum copyLayers(const RenderActionArgs& args, const KernelSetup& setup, RenderImages* images) WARN_UNUSED_RETURN;
@@ -196,6 +237,7 @@ private:
     KnobChoiceWPtr _filter;
     Resampler::FilterKnobs _filterKnobs;
     ImageKernelCook _cook;
+    ImageKernelGpuPlans _gpuPlans;
 };
 
 NATRON_NAMESPACE_EXIT

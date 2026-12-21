@@ -167,7 +167,7 @@ try:
         writer_name = writer.getScriptName()
 
         section("text composes over the input")
-        source = param(inline, "usdSource")
+        source = param(inline, "USDSource")
         check(source.getLabel() == "USD Source", "the knob is labelled USD Source (got %r)" % source.getLabel())
         source.setValue(over_sphere(sphere_name))
         yield ("sleep", SETTLE_MS)
@@ -178,7 +178,7 @@ try:
         path = os.path.join(work_dir, PROJECT_NAME)
         require(app.saveProjectAs(path), "save the project to " + path)
         text = over_sphere(sphere_name, '(\n    subLayers = [@./%s@]\n)\n' % SUBLAYER_NAME)
-        param(inline, "usdSource").setValue(text)
+        param(inline, "USDSource").setValue(text)
         yield ("sleep", SETTLE_MS)
         stage = flattened(inline, writer)
         check(stage is not None and stage.GetPrimAtPath("/FromSub").IsValid(),
@@ -194,13 +194,13 @@ try:
         inline = app.getNode(inline_name)
         writer = app.getNode(writer_name)
         require(writer is not None, "the USDWrite is back after reopening")
-        check(param(inline, "usdSource").getValue() == text, "the text survives the reload")
+        check(param(inline, "USDSource").getValue() == text, "the text survives the reload")
         stage = flattened(inline, writer)
         check_composed(stage, sphere_name, "reloaded")
         check(stage is not None and stage.GetPrimAtPath("/FromSub").IsValid(), "the sublayer resolves after the reload")
 
         section("syntax error")
-        param(inline, "usdSource").setValue(BAD_TEXT)
+        param(inline, "USDSource").setValue(BAD_TEXT)
         ok = yield ("until", lambda: gt.node_error(inline).startswith("line 3: "), POLL_TIMEOUT_S)
         check(ok, "the error is led by the line it names (%r)" % gt.node_error(inline))
         opened = yield from open_settings_panel(app, inline)
@@ -209,7 +209,7 @@ try:
         gt.shot("m569-inline-error.png")
 
         section("fixed")
-        param(inline, "usdSource").setValue(over_sphere(sphere_name))
+        param(inline, "USDSource").setValue(over_sphere(sphere_name))
         ok = yield ("until", lambda: gt.node_error(inline) == "", POLL_TIMEOUT_S)
         check(ok, "fixing the text clears the error (%r)" % gt.node_error(inline))
         gt.finish()

@@ -122,7 +122,7 @@ USDInline::initializeKnobs()
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
     KnobStringPtr source = createKnob<KnobString>(tr("USD Source"));
-    source->setName(kUSDInlineParamUsdSource);
+    source->setName(kUSDInlineParamUSDSource);
     source->setHintToolTip(tr("usda text, starting with the #usda 1.0 header, added over the input as the strongest "
                               "layer at this node. Its prims, overrides, sublayers, references, payloads and variants "
                               "compose as written. Relative asset paths resolve against the project directory. Layer "

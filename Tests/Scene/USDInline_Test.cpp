@@ -167,7 +167,7 @@ protected:
     static void setText(const NodePtr& node,
                         const std::string& text)
     {
-        KnobStringPtr source = getKnob<KnobString>(node, kUSDInlineParamUsdSource);
+        KnobStringPtr source = getKnob<KnobString>(node, kUSDInlineParamUSDSource);
 
         ASSERT_TRUE(bool(source));
         source->setValue(text);
@@ -369,7 +369,7 @@ TEST_F(USDInlineTest, TheSourceKnobIsLabelledByItsName)
 {
     NodePtr node = createInline(NodePtr(), "#usda 1.0\n");
     ASSERT_TRUE(bool(node));
-    KnobStringPtr source = getKnob<KnobString>(node, kUSDInlineParamUsdSource);
+    KnobStringPtr source = getKnob<KnobString>(node, kUSDInlineParamUSDSource);
     ASSERT_TRUE(bool(source));
     EXPECT_EQ(std::string("USD Source"), source->getLabel());
     EXPECT_TRUE(source->isMultiLine());

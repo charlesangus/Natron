@@ -41,7 +41,7 @@
 
 #define PLUGINID_NATRON_USDINLINE "USDInline"
 
-#define kUSDInlineParamUsdSource "usdSource"
+#define kUSDInlineParamUSDSource "USDSource"
 
 NATRON_NAMESPACE_ENTER
 

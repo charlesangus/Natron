@@ -1661,6 +1661,7 @@ private:
     std::set<const Function*> _called;
     std::map<std::string, std::vector<const Function*>> _userFunctions;
     std::set<std::string> _writtenBindings;
+    std::vector<KernelAttributeRequest> _boundAttributes;
 
     // ---- registers and emission
 
@@ -2429,14 +2430,19 @@ private:
             request.name = e.text;
             request.input = e.input;
             request.typeExplicit = prefixed.has_value();
-            request.type = prefixed ? *prefixed : knownAttributeType(e.text);
+            request.type = prefixed ? *prefixed : _binding.attributeType(e.text, e.input).value_or(knownAttributeType(e.text));
             request.write = _writtenBindings.count(bindingKey(e.text, e.input)) != 0;
             KernelBindResult result = _binding.bindAttribute(request);
             if (!result.variable) {
                 fail(e.loc, result.error.empty() ? "unknown attribute '" + shown + "'" : result.error);
             }
+            const std::string conflict = _binding.checkAttributes(request, _boundAttributes);
+            if (!conflict.empty()) {
+                fail(e.loc, conflict);
+            }
             b.variable = *result.variable;
             b.type = request.type;
+            _boundAttributes.push_back(std::move(request));
         }
         const KernelBank bank = kernelBankOf(b.type);
         const int n = b.type.array ? 1 : kernelComponentCount(b.type.base);
@@ -3532,6 +3538,7 @@ private:
                 args[i] = readLValue(lvalues[i]);
             }
         }
+        std::vector<KernelLiteral> literals(sig.params.size());
         for (std::size_t i = 0; i < sig.params.size(); ++i) {
             if (!sig.params[i].constant) {
                 continue;
@@ -3540,7 +3547,7 @@ private:
             if (!isLiteral(arg)) {
                 fail(arg.loc, "argument " + std::to_string(i + 1) + " of '" + e.text + "' must be a literal");
             }
-            KernelLiteral literal;
+            KernelLiteral& literal = literals[i];
             literal.type = arg.kind == ExprKind::eInt ? B::eInt : arg.kind == ExprKind::eFloat ? B::eFloat
                                                                                                : B::eString;
             literal.intValue = arg.intValue;
@@ -3550,6 +3557,10 @@ private:
             if (!error.empty()) {
                 fail(arg.loc, error);
             }
+        }
+        const std::string callError = _binding.checkCall(sig, literals);
+        if (!callError.empty()) {
+            fail(e.loc, callError);
         }
         const std::vector<Loc> locs = argLocs(e);
         std::vector<Value> results;

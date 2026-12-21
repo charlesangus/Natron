@@ -35,3 +35,7 @@ The geometry For-Each loop barely scales with threads. M402 - Geometry Loops' be
   - size: L
 
 **Verification gate:** full build and ctest green; before/after bench on the GPU host in one sitting, numbers in the PR.
+
+## Decisions
+
+- 2026-12-21 — No local build or eu-stack on this host, so P1 profiles on a remote runner: per-stage wall-clock and lock-wait lines behind NATRON_GEOFOREACH_BENCH (915aaff03e, Engine/Nodes/Loop/GeoForEachBench.h), bench threads {1,2,4,all}, and a new `build.sh --repeat-no-load` so the repeat step does not run a background ctest load (and --repeat-env vars no longer leak into that load). Code-reading ranking for P2: (1) ~5 global geometry-cache lock trips and a stored entry per piece; (2) serial final merge; (3) per-piece partition lookup under a global lock; (4) per-cook work repeated per piece; (5) per-piece helper scope setup; (6) partition build (cached). Baseline bench-a running.

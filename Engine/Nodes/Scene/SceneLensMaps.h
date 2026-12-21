@@ -33,6 +33,7 @@
 #include <string>
 
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Global/GlobalDefines.h"
 
 // Free of USD, so that image nodes can load the maps of a scene lens.
@@ -82,6 +83,8 @@ struct Request {
     std::string redistortMap;
     MapType mapType = eMapTypeSTMap;
     double idistortScale = 1.;
+    // The lens's own; at 1, which a lens that says nothing has, the map's applies.
+    double pixelAspectRatio = 1.;
     // The frame natron:// maps are rendered at, and the scene's live textures that render them.
     double frame = 0.;
     LiveTextureSourceList liveTextures;
@@ -129,6 +132,16 @@ Status load(const Request& request,
 /// The @p direction map of @p request when it is loaded already, else null. Any thread.
 MapConstPtr findLoaded(const Request& request,
                        Direction direction);
+
+/**
+ * @brief The region the format of a map of @p request spans, @p window being that map's, for a
+ * lens over @p aperture. Like a lens's reference size, the format spans the aperture's width; its
+ * height keeps the format's own aspect ratio, centred, so a map never stretches the lens. It is
+ * @p aperture itself when the aspects agree within 0.1%.
+ **/
+LensModels::Frame getFormatFrame(const Request& request,
+                                 const LiveTextureWindow& window,
+                                 const LensModels::Frame& aperture);
 
 /// Names what loading @p request reads: equal for two requests that one load serves. A file's names
 /// its stamp but no frame; only a natron:// map's names the frame it is rendered at.

@@ -126,7 +126,8 @@ SceneLensKnobs::create(KnobHolder* holder,
 
     KnobDoublePtr aspect = AppManager::createKnob<KnobDouble>(holder, tr("Pixel Aspect Ratio"));
     aspect->setName(kSceneLensAttrPixelAspectRatio);
-    aspect->setHintToolTip(tr("The width over the height of a pixel of the Reference Size."));
+    aspect->setHintToolTip(tr("The width over the height of a pixel of the Reference Size and of the lens maps. "
+                              "At 1, a map that has its own pixel aspect ratio keeps it."));
     aspect->setDefaultValue(1.);
     aspect->setMinimum(0.001);
     aspect->setDisplayMinimum(0.5);

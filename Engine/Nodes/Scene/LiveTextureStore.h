@@ -152,6 +152,7 @@ typedef std::shared_ptr<const LiveTextureBuffer> LiveTextureBufferConstPtr;
 struct LiveTextureWindow {
     RectI format;
     RectI window;
+    double pixelAspectRatio = 1.;
 
     bool isNull() const
     {

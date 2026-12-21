@@ -270,6 +270,57 @@ TEST_F(SceneLensMapsTest, AnAbortedInversionReturnsPromptlyAndKeepsNothing)
     EXPECT_TRUE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == undistort);
 }
 
+TEST_F(SceneLensMapsTest, AMapsFormatSpansTheAperturesWidthAtItsOwnAspect)
+{
+    // Canonically 128 x 48, centred at y = 34.
+    const LensModels::Frame aperture = { 5., 10., 69., 58., 2. };
+    SceneLensMaps::Request request;
+    LiveTextureWindow window;
+    const auto expectSpan = [&](double y1, double y2) {
+        const LensModels::Frame frame = SceneLensMaps::getFormatFrame(request, window, aperture);
+        EXPECT_EQ(aperture.x1, frame.x1);
+        EXPECT_EQ(aperture.x2, frame.x2);
+        EXPECT_EQ(aperture.par, frame.par);
+        EXPECT_NEAR(y1, frame.y1, 1e-9);
+        EXPECT_NEAR(y2, frame.y2, 1e-9);
+    };
+    window.format = window.window = RectI(0, 0, 100, 100);
+    expectSpan(-30., 98.);
+    window.pixelAspectRatio = 2.;
+    expectSpan(2., 66.);
+    // The lens's own pixel aspect ratio wins over the map's.
+    request.pixelAspectRatio = 4.;
+    expectSpan(18., 50.);
+
+    request.pixelAspectRatio = 1.;
+    window.pixelAspectRatio = 1.;
+    window.format = window.window = RectI(0, 0, 8000, 3001);
+    EXPECT_TRUE(SceneLensMaps::getFormatFrame(request, window, aperture) == aperture);
+}
+
+// USDProject3D and the projecting cameras of the scene view read a map through this request.
+TEST_F(SceneLensMapsTest, ABakeOfASquareMapSpansTheAperturesWidthAtItsOwnAspect)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request maps;
+    maps.undistortMap = dir.path().toStdString() + "/square.exr";
+    writeExr(maps.undistortMap, 8, 8, 0, 0, 8, 8, std::vector<float>(8 * 8 * 4, 0.5f));
+    if (HasFatalFailure()) {
+        return;
+    }
+    const LensModels::Frame plate = { 0., 0., 200., 100., 1. };
+    // Wider than the plate, as Fill leaves an aperture cropped by it.
+    const LensModels::Frame aperture = { -50., 0., 250., 100., 1. };
+    SceneLensMapBake::Request request;
+    std::string error;
+    ASSERT_EQ(SceneLensMaps::eStatusLoaded, SceneLensMapBake::makeMapRequest(maps, aperture, plate, std::function<bool()>(), &request, &error)) << error;
+    EXPECT_NEAR(-0.25, request.regionX, 1e-12);
+    EXPECT_NEAR(1.5, request.regionWidth, 1e-12);
+    EXPECT_NEAR(-1., request.regionY, 1e-12);
+    EXPECT_NEAR(3., request.regionHeight, 1e-12);
+}
+
 TEST_F(SceneLensMapsTest, AMissingMapIsAnError)
 {
     SceneLensMaps::Request request;

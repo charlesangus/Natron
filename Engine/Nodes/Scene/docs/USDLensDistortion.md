@@ -54,6 +54,9 @@ The lens can also carry an undistort map and a redistort map:
 - The redistort map lives in distorted space and holds undistorted positions.
 - (0, 0) is the bottom left of the reference format, the map's display window;
   overscan lives in its data window. Alpha 0 means the pixel has no position.
+- The display window spans the width of the camera's full aperture and keeps its
+  own aspect ratio, taken with Pixel Aspect Ratio, or with the map's own pixel
+  aspect ratio while that is 1.
 - With one map only, nodes applying the lens use its numerical inverse, at the
   map's resolution, for the other direction.
 

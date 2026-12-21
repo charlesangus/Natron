@@ -131,11 +131,12 @@ namespace {
     fillMapRequest(const SceneLensMaps::Request& maps,
                    U64 mapsHash,
                    const LiveTextureWindow& window,
-                   const LensModels::Frame& lens,
+                   const LensModels::Frame& aperture,
                    const LensModels::Frame& plate,
                    Request* request,
                    std::string* error)
     {
+        const LensModels::Frame lens = SceneLensMaps::getFormatFrame(maps, window, aperture);
         const double width = plate.x2 - plate.x1;
         const double height = plate.y2 - plate.y1;
         if (!(width > 0.) || !(height > 0.) || !(lens.x2 > lens.x1) || !(lens.y2 > lens.y1)) {
@@ -259,6 +260,7 @@ makeRequest(const LensModels::Model& model,
     request->model = model;
     request->frame = frame;
     request->window.format = format;
+    request->window.pixelAspectRatio = pixelAspectRatio;
     request->window.window = window;
 
     return true;
@@ -266,7 +268,7 @@ makeRequest(const LensModels::Model& model,
 
 SceneLensMaps::Status
 makeMapRequest(const SceneLensMaps::Request& maps,
-               const LensModels::Frame& lens,
+               const LensModels::Frame& aperture,
                const LensModels::Frame& plate,
                const std::function<bool()>& aborted,
                Request* request,
@@ -286,7 +288,7 @@ makeMapRequest(const SceneLensMaps::Request& maps,
         outcome.error = *error;
     }
     setOutcome(outcomeKey(maps, mapsHash), outcome);
-    if (outcome.loaded && !fillMapRequest(maps, mapsHash, map->window, lens, plate, request, error)) {
+    if (outcome.loaded && !fillMapRequest(maps, mapsHash, map->window, aperture, plate, request, error)) {
         return SceneLensMaps::eStatusFailed;
     }
 
@@ -295,7 +297,7 @@ makeMapRequest(const SceneLensMaps::Request& maps,
 
 MapLookup
 findMapRequest(const SceneLensMaps::Request& maps,
-               const LensModels::Frame& lens,
+               const LensModels::Frame& aperture,
                const LensModels::Frame& plate,
                Request* request,
                std::string* error)
@@ -316,7 +318,7 @@ findMapRequest(const SceneLensMaps::Request& maps,
         return eMapLookupFailed;
     }
 
-    return fillMapRequest(maps, mapsHash, outcome.window, lens, plate, request, error) ? eMapLookupLoaded : eMapLookupFailed;
+    return fillMapRequest(maps, mapsHash, outcome.window, aperture, plate, request, error) ? eMapLookupLoaded : eMapLookupFailed;
 }
 
 bool

@@ -490,6 +490,10 @@ namespace {
 
             return eStatusFailed;
         }
+        const double pixelAspectRatio = spec.get_float_attribute("PixelAspectRatio", 1.f);
+        if (std::isfinite(pixelAspectRatio) && (pixelAspectRatio > 0.)) {
+            window.pixelAspectRatio = pixelAspectRatio;
+        }
         const std::shared_ptr<LiveTextureBuffer> buffer = createBuffer(window.window, path, error);
         if (!buffer) {
             return eStatusFailed;
@@ -581,6 +585,7 @@ namespace {
         }
         LiveTextureWindow window;
         window.format = format;
+        window.pixelAspectRatio = source.window.pixelAspectRatio;
         if (!toPixel(std::floor(std::min(minX, (double)format.x1)), &window.window.x1) || !toPixel(std::floor(std::min(minY, (double)format.y1)), &window.window.y1)
             || !toPixel(std::ceil(std::max(maxX, (double)format.x2)), &window.window.x2) || !toPixel(std::ceil(std::max(maxY, (double)format.y2)), &window.window.y2)) {
             *error = "The lens map " + path + " holds positions out of range, so it cannot be inverted.";
@@ -743,6 +748,7 @@ makeRequest(const SceneLens::LensSample& sample,
     request.redistortMap = sample.redistortMap;
     request.mapType = (sample.mapType == SceneLens::eMapTypeIDistort) ? eMapTypeIDistort : eMapTypeSTMap;
     request.idistortScale = sample.idistortScale;
+    request.pixelAspectRatio = sample.pixelAspectRatio;
     request.frame = frame;
     request.liveTextures = liveTextures;
 
@@ -797,6 +803,31 @@ findLoaded(const Request& request,
     std::lock_guard<std::mutex> lock(cache.mutex);
 
     return cache.findLocked(key);
+}
+
+LensModels::Frame
+getFormatFrame(const Request& request,
+               const LiveTextureWindow& window,
+               const LensModels::Frame& aperture)
+{
+    const double tolerance = 1e-3;
+    const double par = (request.pixelAspectRatio != 1.) ? request.pixelAspectRatio : window.pixelAspectRatio;
+    const double width = (aperture.x2 - aperture.x1) * aperture.par;
+    const double height = aperture.y2 - aperture.y1;
+
+    if (window.format.isNull() || !(par > 0.) || !(width > 0.) || !(height > 0.)) {
+        return aperture;
+    }
+    const double fitted = width * window.format.height() / (window.format.width() * par);
+    if (std::abs(height / fitted - 1.) <= tolerance) {
+        return aperture;
+    }
+    const double centre = 0.5 * (aperture.y1 + aperture.y2);
+    LensModels::Frame frame = aperture;
+    frame.y1 = centre - 0.5 * fitted;
+    frame.y2 = centre + 0.5 * fitted;
+
+    return frame;
 }
 
 std::string

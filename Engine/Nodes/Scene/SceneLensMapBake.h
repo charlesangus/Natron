@@ -97,12 +97,13 @@ bool makeRequest(const LensModels::Model& model,
 
 /**
  * @brief The request for the undistort map of @p maps, loaded on the calling thread, which must
- * not be the main thread. The window is the loaded map's. @p lens is the region of @p plate the
- * lens spans, both in pixels of the plate. Fails with *error set when the map cannot be loaded;
+ * not be the main thread. The window is the loaded map's. @p aperture is the region the
+ * camera's full aperture spans, in pixels like @p plate; the map's format is fitted to it by
+ * SceneLensMaps::getFormatFrame(). Fails with *error set when the map cannot be loaded;
  * eStatusAborted when @p aborted returned true.
  **/
 SceneLensMaps::Status makeMapRequest(const SceneLensMaps::Request& maps,
-                                     const LensModels::Frame& lens,
+                                     const LensModels::Frame& aperture,
                                      const LensModels::Frame& plate,
                                      const std::function<bool()>& aborted,
                                      Request* request,
@@ -122,7 +123,7 @@ enum MapLookup {
  * a makeMapRequest() succeeds.
  **/
 MapLookup findMapRequest(const SceneLensMaps::Request& maps,
-                         const LensModels::Frame& lens,
+                         const LensModels::Frame& aperture,
                          const LensModels::Frame& plate,
                          Request* request,
                          std::string* error) WARN_UNUSED_RETURN;

@@ -374,7 +374,7 @@ struct LensMapPlane {
 // until a render has loaded one of them.
 OverlayPointMap::PreparedLegConstPtr
 mappedOverlayLeg(const SceneLensMaps::Request& maps,
-                 const LensModels::Frame& frame,
+                 const LensModels::Frame& aperture,
                  bool distort,
                  double formatPar)
 {
@@ -390,10 +390,14 @@ mappedOverlayLeg(const SceneLensMaps::Request& maps,
     const SceneLensMaps::MapConstPtr undistorts = loaded[1];
     const double par = (formatPar > 0.) ? formatPar : 1.;
 
-    return OverlayPointMap::makePreparedLeg([distorts, undistorts, frame, distort, par](OverlayPointMap::Direction direction, const Point& in, Point* out) {
+    const LensModels::Frame distortsFrame = distorts ? SceneLensMaps::getFormatFrame(maps, distorts->window, aperture) : aperture;
+    const LensModels::Frame undistortsFrame = undistorts ? SceneLensMaps::getFormatFrame(maps, undistorts->window, aperture) : aperture;
+
+    return OverlayPointMap::makePreparedLeg([distorts, undistorts, distortsFrame, undistortsFrame, distort, par](OverlayPointMap::Direction direction, const Point& in, Point* out) {
         const bool distorting = (direction == OverlayPointMap::eDirectionForward) ? distort : !distort;
         const SceneLensMaps::MapConstPtr& wanted = distorting ? distorts : undistorts;
         const SceneLensMaps::MapConstPtr& map = wanted ? wanted : (distorting ? undistorts : distorts);
+        const LensModels::Frame& frame = (map == distorts) ? distortsFrame : undistortsFrame;
         const OverlayPointMap::PointFn apply = [&map, &frame, par](const Point& p, Point* q) {
             double position[2];
             if (!lensMapPosition(*map, frame, p.x / par, p.y, position)) {
@@ -1660,7 +1664,7 @@ LensDistortion::renderOp(const RenderActionArgs& args,
     LensMapPlane mapPlane;
     if (lens.mapped && !sourceFormat.isNull()) {
         RenderCancellation cancel(this);
-        mapPlane.fill(*lens.map, lens.frame, sourceFormat, toSourceX, args.roi, scaleX, scaleY, appPTR->getNCPUsAvailableForEffect(), cancel);
+        mapPlane.fill(*lens.map, SceneLensMaps::getFormatFrame(lens.maps, lens.map->window, lens.frame), sourceFormat, toSourceX, args.roi, scaleX, scaleY, appPTR->getNCPUsAvailableForEffect(), cancel);
         if (aborted()) {
             return eStatusOK;
         }
@@ -2041,7 +2045,7 @@ LensDistortion::renderMapGpu(const GpuRenderArgs& args,
         params.flags |= kWarpGpuSample;
         LensMapPlane plane;
         RenderCancellation cancel(this);
-        plane.fill(*map, lens.frame, sourceFormat, geometry.par / geometry.sourcePar, args.outputRect, scaleX, scaleY, appPTR->getNCPUsAvailableForEffect(), cancel);
+        plane.fill(*map, SceneLensMaps::getFormatFrame(lens.maps, map->window, lens.frame), sourceFormat, geometry.par / geometry.sourcePar, args.outputRect, scaleX, scaleY, appPTR->getNCPUsAvailableForEffect(), cancel);
         if (aborted()) {
             return eStatusFailed;
         }

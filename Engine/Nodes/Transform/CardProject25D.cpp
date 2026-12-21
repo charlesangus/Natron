@@ -1403,7 +1403,7 @@ CardProject25D::loadLensMaps(bool load,
             }
             const RectI& format = map->window.format;
             const RectI& window = map->window.window;
-            const LensModels::Frame& span = side.map->span;
+            const LensModels::Frame span = SceneLensMaps::getFormatFrame(side.map->request, map->window, side.map->span);
             const double pixelWidth = (span.x2 - span.x1) / format.width();
             const double pixelHeight = (span.y2 - span.y1) / format.height();
             side.map->frame = RectD((span.x1 + (window.x1 - format.x1) * pixelWidth) * side.par,
@@ -1433,6 +1433,7 @@ CardProject25D::sameLensMap(const LensMap& a,
 
     return (a.request.undistortMap == b.request.undistortMap) && (a.request.redistortMap == b.request.redistortMap)
         && (a.request.mapType == b.request.mapType) && (a.request.idistortScale == b.request.idistortScale)
+        && (a.request.pixelAspectRatio == b.request.pixelAspectRatio)
         && (a.span.x1 == b.span.x1) && (a.span.y1 == b.span.y1) && (a.span.x2 == b.span.x2) && (a.span.y2 == b.span.y2) && (a.span.par == b.span.par)
         && (!liveMap || (a.request.frame == b.request.frame));
 }

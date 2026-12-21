@@ -661,6 +661,37 @@ TEST_F(NativeLensDistortionSceneMapTest, AMapOfAnotherResolutionWarpsAlike)
     }
 }
 
+// A square map over the 4:3 plate spans the plate's width as the model does, and is not squashed.
+TEST_F(NativeLensDistortionSceneMapTest, AMapOfAnotherAspectWarpsAsItsModel)
+{
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    const RectI window = paritySourceWindow(source, kTime, 0);
+    const double k1 = -0.2;
+    const std::string path = mapPath();
+    ASSERT_TRUE(LensMapTest::writeRadialMap(path, 256, 256, 1., k1)) << path;
+    NodePtr lens = makeSceneNode(source, mapScene("            asset undistortMap = @" + path + "@\n").c_str());
+    ASSERT_TRUE(bool(lens));
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamDirection, std::string(kLensDistortionDirectionUndistort)));
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamOutputMode, std::string(kLensDistortionOutputSTMap)));
+    RenderedPlane positions;
+    ASSERT_TRUE(renderRGBA(lens, kTime, window, &positions));
+
+    const LensModels::Model model = LensMapTest::radialModel(kParitySourceWidth, kParitySourceHeight, 1., k1);
+    double worst = 0.;
+    for (int y = 0; y < kParitySourceHeight; ++y) {
+        for (int x = 0; x < kParitySourceWidth; ++x) {
+            LensModels::Sample expected;
+            ASSERT_TRUE(model.map(LensModels::eDirectionDistort, x + 0.5, y + 0.5, &expected));
+            const std::size_t i = ((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 4;
+            worst = std::max(worst, std::abs(positions.pixels[i] - expected.x / kParitySourceWidth));
+            worst = std::max(worst, std::abs(positions.pixels[i + 1] - expected.y / kParitySourceHeight));
+        }
+    }
+    // The map's texels are a quarter of a pixel, between which it is linear.
+    EXPECT_LE(worst, 1e-4);
+}
+
 TEST_F(NativeLensDistortionSceneMapTest, AnOverscanMapIsUsedOutsideItsFormat)
 {
     NodePtr source = makeSource();

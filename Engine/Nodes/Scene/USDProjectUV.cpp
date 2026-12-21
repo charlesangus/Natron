@@ -230,6 +230,7 @@ isSameMap(const SceneLensSource::Resolved& a,
 {
     return (a.maps.undistortMap == b.maps.undistortMap) && (a.maps.redistortMap == b.maps.redistortMap)
         && (a.maps.mapType == b.maps.mapType) && (a.maps.idistortScale == b.maps.idistortScale)
+        && (a.maps.pixelAspectRatio == b.maps.pixelAspectRatio)
         && (a.frame.x1 == b.frame.x1) && (a.frame.y1 == b.frame.y1) && (a.frame.x2 == b.frame.x2) && (a.frame.y2 == b.frame.y2);
 }
 } // anonymous namespace
@@ -1262,6 +1263,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 const CameraSample& camera = cameraSamples[(cameraSamples.size() == 1) ? 0 : std::min(f, cameraSamples.size() - 1)];
                 const SceneLensSource::Resolved* lens = lensSamples.empty() ? nullptr : &lensSamples[std::min(f, lensSamples.size() - 1)];
                 const SceneLensMaps::Map* const lensMap = lensMaps.empty() ? nullptr : lensMaps[std::min(f, lensMaps.size() - 1)].get();
+                const LensModels::Frame lensMapFrame = lensMap ? SceneLensMaps::getFormatFrame(lens->maps, lensMap->window, lens->frame) : LensModels::Frame();
                 const bool lensActive = lens && (lens->status == SceneLensSource::Resolved::eStatusModel);
                 PXR_NS::VtVec3fArray points;
                 PXR_NS::VtIntArray counts;
@@ -1304,7 +1306,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                         }
                     }
                     if (lensMap && !isBehind) {
-                        if (!sampleUndistortMap(*lensMap, lens->frame, settings.formatWidth, settings.formatHeight, &uv)) {
+                        if (!sampleUndistortMap(*lensMap, lensMapFrame, settings.formatWidth, settings.formatHeight, &uv)) {
                             ++computed->pointsUndistorted;
                         }
                     }

@@ -1029,6 +1029,50 @@ TEST_F(CardProject25DTest, ALensMapOfAnotherResolutionRendersAlike)
     }
 }
 
+// The lens a map was made from renders as the map does whatever the map's own aspect ratio: the
+// model scales with the aperture's width alone, so the map must not stretch to the aperture's height.
+TEST_F(CardProject25DTest, ALensMapOfAnotherAspectRendersAsItsModel)
+{
+    const double k1 = -0.2;
+    NodePtr source;
+    NodePtr reader;
+    NodePtr card;
+    makeLensSetup(lensScene("            uniform token model = \"nuke\"\n"
+                            "            float parameters:k1 = -0.2\n"),
+                  &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::string error;
+    RenderedPlane plain;
+    ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+    RenderedPlane modelled;
+    ASSERT_TRUE(renderRGBA(card, 1., &modelled, &error)) << error;
+    ASSERT_GT(maxInteriorDifference(plain, modelled, 3), 0.02);
+
+    struct MapFormat {
+        int width;
+        int height;
+        double par;
+    };
+    const MapFormat formats[3] = { { 256, 192, 1. }, { 256, 256, 1. }, { 128, 256, 2. } };
+    for (const MapFormat& format : formats) {
+        SCOPED_TRACE(std::to_string(format.width) + "x" + std::to_string(format.height));
+        const std::string path = mapPath();
+        ASSERT_TRUE(LensMapTest::writeRadialMap(path, format.width, format.height, format.par, k1)) << path;
+        makeLensSetup(lensScene("            asset undistortMap = @" + path + "@\n"), &source, &reader, &card);
+        if (HasFatalFailure()) {
+            return;
+        }
+        ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+        RenderedPlane mapped;
+        ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
+        // Stretching the square map moves the frame's top edge by about 2 pixels, 0.08 in green.
+        EXPECT_LE(maxInteriorDifference(modelled, mapped, 3), 5e-3) << describeInteriorDifference(modelled, mapped, 3, 5e-3);
+    }
+}
+
 // The render lens sends the frame's edge past the format, onto a larger card, and the projection
 // lens brings it back: the two cancel only where the projection map's overscan is read.
 TEST_F(CardProject25DTest, AnOverscanLensMapIsUsedOutsideItsFormat)

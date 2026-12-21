@@ -50,9 +50,9 @@ no longer exists on the camera (a dangling Lens); the Source then passes through
 A lens can have lens maps and no model. The node then warps the Source through the map, with the
 result STMap gives for it: Distort reads the lens's redistort map and Undistort its undistort map,
 and a lens with one direction only has the other solved from it. The map's format spans the
-reference format, so the map's resolution can differ from the plate's. A pixel is black where the
-map's alpha is 0 or past the image the map holds, whose pixels outside its format serve the
-overscan. A map that is missing, cannot be read or holds no position is an error on the node. The
+width of the reference format and keeps its own aspect ratio, so the map's resolution and shape can
+differ from the plate's. A pixel is black where the map's alpha is 0 or past the image the map
+holds, whose pixels outside its format serve the overscan. A map that is missing, cannot be read or holds no position is an error on the node. The
 region of definition covers the output format and the Source, before `cropToFormat`: raise
 `overscan` to keep what the map pushes out of the frame. STMap output gives the map's own positions
 in the Source format, and renders on the CPU. When a lens has both a model and maps, the model is used.

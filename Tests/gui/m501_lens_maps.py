@@ -7,18 +7,26 @@ feeds USDLensDistortion2 (lens "modelLens", Radial, the same K1), which feeds Ca
 Projection and Render inputs and USDProject3D1's Camera input. USDProject3D1 feeds USDCard1's Material
 input; Viewer1 shows CardProject25D1, then USDCard1.
 
+The plate is square and the camera's aperture is 3:2, so a map stretched over the aperture instead of
+fitted to its width gives another picture than the model.
+
 Sections:
   card     CardProject25D1 with Projection Lens and Render Lens None, then mapsLens, then modelLens: each
-           renders with no error or warning, the map-only lens differs from None, and the map-only
-           output matches the lens authored as a model within a small tolerance;
+           renders with no error or warning, None shows the card, the map-only lens differs from None,
+           and the map-only output matches the lens authored as a model within a small tolerance;
   project  the same three lenses in USDProject3D1's Lens menu, seen on USDCard1 in the scene view;
   abort    a LensDistortion1 K1 edit followed by a second one while the first is rendering: the edits
            return and the event loop turns around within a generous limit, the viewer ends on the
            final coefficient's picture, matching the model lens at that coefficient, and no node
            keeps an error.
 
-Shots, crops of the viewer: m501_card_maps.png and m501_card_model.png, m501_project3d_maps.png and
-m501_project3d_model.png, m501_card_none.png.
+Pictures are compared over the card, not the whole viewer, and only once the viewer is up to date and
+steady. A lens is reached through None each time, so the picture compared cannot be the one an earlier
+lens left on screen.
+
+Shots, crops of the viewer: m501_card_none.png, m501_card_maps.png and m501_card_model.png,
+m501_project3d_none.png, m501_project3d_maps.png and m501_project3d_model.png, m501_abort_maps.png and
+m501_abort_model.png.
 
 Run through Tests/gui/run-gui-test.sh, at 1920x1080. Screenshots and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -32,19 +40,30 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 60.0
-SETTLE_MS = 500
+STEADY_S = 1.0
 K1 = -0.2
 K1_ABORT = -0.4
 K1_FINAL = -0.3
 CAMERA_DISTANCE = 5.0
 FOCAL_LENGTH = 144.0
-CHECKER_BOX_PX = 32
+# Large enough that rendering it takes a while, which the abort section needs. With boxes of an eighth of
+# it, about 38 pixels on screen, a small shift of the picture changes few pixels and a large one many.
+PLATE_FORMAT = "square_2K"
+CHECKER_BOX_PX = 256
 NONE_ID = ":none"
 MAPS_LENS = "mapsLens"
 MODEL_LENS = "modelLens"
+# Half the contrast between the two greys of the checkers: a pixel at an edge changes by more only when the
+# edge moves by half a pixel.
 DIFF_MIN = 40
-DIFFER_MIN_FRACTION = 0.02
-MATCH_MAX_FRACTION = 0.03
+# Above the scene view's background and below the darker grey of the checkers.
+LIT_MIN = 50
+CARD_MIN_FRACTION = 0.1
+# Fractions of the card. A map of the plate's own size places every point within a small part of a pixel of
+# the model, so the pictures should agree; a shift of the whole card by half a pixel each way changes 0.04 of
+# it, and a map stretched to the 3:2 aperture 0.16.
+MATCH_MAX_FRACTION = 0.02
+DIFFER_MIN_FRACTION = 0.06
 SAMPLE_STEP = 3
 RESPONSE_LIMIT_S = 5.0
 ABORT_DELAY_MS = 40
@@ -111,17 +130,32 @@ try:
         origin = w.mapToGlobal(QPoint(0, 0))
         return QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), w.width(), w.height()).toImage()
 
+    def lit(c):
+        return max(c.red(), c.green(), c.blue()) > LIT_MIN
+
+    def card_fraction(image):
+        """The part of image the card covers."""
+        if image is None:
+            return 0.0
+        samples = [lit(image.pixelColor(x, y)) for y in range(0, image.height(), SAMPLE_STEP) for x in range(0, image.width(), SAMPLE_STEP)]
+        return sum(samples) / float(len(samples)) if samples else 0.0
+
     def differing_fraction(a, b):
-        if a is None or b is None:
+        """The part of the card, where either image shows it, that differs; None when the images cannot be
+        compared, which neither matches nor differs."""
+        if a is None or b is None or a.width() != b.width() or a.height() != b.height():
             return None
-        n = total = 0
-        for y in range(0, min(a.height(), b.height()), SAMPLE_STEP):
-            for x in range(0, min(a.width(), b.width()), SAMPLE_STEP):
+        n = area = total = 0
+        for y in range(0, a.height(), SAMPLE_STEP):
+            for x in range(0, a.width(), SAMPLE_STEP):
                 ca, cb = a.pixelColor(x, y), b.pixelColor(x, y)
                 total += 1
+                if not lit(ca) and not lit(cb):
+                    continue
+                area += 1
                 if max(abs(ca.red() - cb.red()), abs(ca.green() - cb.green()), abs(ca.blue() - cb.blue())) > DIFF_MIN:
                     n += 1
-        return n / float(total) if total else None
+        return n / float(area) if area and area >= CARD_MIN_FRACTION * total else None
 
     def differs(a, b):
         f = differing_fraction(a, b)
@@ -130,6 +164,43 @@ try:
     def matches(a, b):
         f = differing_fraction(a, b)
         return f is not None and f <= MATCH_MAX_FRACTION
+
+    def up_to_date(class_name):
+        v = visible(class_name)
+        if v is None or v.property("natronStaleCueVisible"):
+            return False
+        if class_name == "SceneViewport":
+            return scene_drawn() and not v.property("natronSceneOutOfDate")
+        return not v.property("natronViewerStale")
+
+    def settle(class_name, accept):
+        """Waits until the viewer is up to date and has shown one picture accept() takes for STEADY_S. Returns
+        whether it did, and the last picture seen."""
+        seen = {"image": None, "since": 0.0}
+
+        def settled():
+            if not up_to_date(class_name):
+                seen["since"] = 0.0
+                return False
+            image = grab(class_name)
+            now = time.time()
+            if not seen["since"] or image != seen["image"]:
+                seen["image"], seen["since"] = image, now
+                return False
+            return now - seen["since"] >= STEADY_S and accept(image)
+
+        ok = yield ("until", settled, POLL_TIMEOUT_S)
+        return ok, seen["image"] if ok else grab(class_name)
+
+    def through_none(class_name, pick, none, lens_name, label):
+        """Picks lens None, waits for its picture, then picks lens_name and returns its settled picture."""
+        pick(NONE_ID)
+        ok, image = yield from settle(class_name, lambda i: matches(none, i))
+        check(ok, "%s: the picture of lens None is back first (differing fraction %r)" % (label, differing_fraction(none, image)))
+        pick(lens_name)
+        ok, image = yield from settle(class_name, lambda i: differs(none, i))
+        check(ok, "%s: the viewer settles on a picture that differs from lens None (differing fraction %r)" % (label, differing_fraction(none, image)))
+        return image
 
     def save(image, name):
         path = os.path.join(gt.OUT, name)
@@ -156,10 +227,11 @@ try:
         gt.require(ok, "the main window is up")
         gt.close_all_panels()
 
-        app.addFormat("lensMapsPlate 256x256")
         project_format = app.getProjectParam("outputFormat")
-        format_options = list(project_format.getOptions())
-        project_format.setValue(next((i for i, o in enumerate(format_options) if "lensMapsPlate" in str(o)), len(format_options) - 1))
+        format_options = [str(o) for o in project_format.getOptions()]
+        plate = next((i for i, o in enumerate(format_options) if PLATE_FORMAT in o), None)
+        gt.require(plate is not None, "the project lists the format %s (got %r)" % (PLATE_FORMAT, format_options))
+        project_format.setValue(plate)
 
         camera = create("USDCamera", 0, 0)
         param(camera, "translate").set(0.0, 0.0, CAMERA_DISTANCE)
@@ -241,31 +313,25 @@ try:
             QApplication.processEvents()
 
         pick_card(NONE_ID)
-        yield ("sleep", SETTLE_MS)
         check(chosen(projection_lens) == NONE_ID and chosen(render_lens) == NONE_ID,
               "CardProject25D1: both lenses are None (got %r, %r)" % (chosen(projection_lens), chosen(render_lens)))
-        ok = yield ("until", lambda: grab("ViewerGL") is not None, POLL_TIMEOUT_S)
-        yield ("sleep", SETTLE_MS)
-        card_none = grab("ViewerGL")
+        ok, card_none = yield from settle("ViewerGL", lambda i: card_fraction(i) >= CARD_MIN_FRACTION)
         save(card_none, "m501_card_none.png")
+        gt.require(ok, "the viewer shows the card with lens None (covering %.3f of it, at least %g)" % (card_fraction(card_none), CARD_MIN_FRACTION))
         no_error(card, "lens None")
 
         pick_card(MAPS_LENS)
         check(MAPS_LENS in chosen(projection_lens) and MAPS_LENS in chosen(render_lens),
               "CardProject25D1: both lenses are %s (got %r, %r)" % (MAPS_LENS, chosen(projection_lens), chosen(render_lens)))
-        ok = yield ("until", lambda: differs(card_none, grab("ViewerGL")), POLL_TIMEOUT_S)
-        check(ok, "the map-only lens differs from lens None in the viewer (differing fraction %r)" % differing_fraction(card_none, grab("ViewerGL")))
-        yield ("sleep", SETTLE_MS)
-        card_maps = grab("ViewerGL")
+        ok, card_maps = yield from settle("ViewerGL", lambda i: differs(card_none, i))
+        check(ok, "the map-only lens differs from lens None in the viewer (differing fraction %r)" % differing_fraction(card_none, card_maps))
         save(card_maps, "m501_card_maps.png")
         for node in (card, maps, model, lens_node, camera):
             no_error(node, "card maps")
 
-        pick_card(MODEL_LENS)
-        ok = yield ("until", lambda: matches(card_maps, grab("ViewerGL")) and differs(card_none, grab("ViewerGL")), POLL_TIMEOUT_S)
-        card_model = grab("ViewerGL")
+        card_model = yield from through_none("ViewerGL", pick_card, card_none, MODEL_LENS, "card model")
         save(card_model, "m501_card_model.png")
-        check(ok, "the map-only output matches the same lens authored as a model (differing fraction %r, at most %g)"
+        check(matches(card_maps, card_model), "the map-only output matches the same lens authored as a model (differing fraction %r, at most %g)"
               % (differing_fraction(card_maps, card_model), MATCH_MAX_FRACTION))
         for node in (card, maps, model, lens_node):
             no_error(node, "card model")
@@ -278,30 +344,27 @@ try:
             ok = yield ("until", lambda lens_name=lens_name: any(lens_name in o for o in options(project_lens)), POLL_TIMEOUT_S)
             check(ok, "USDProject3D1: Lens lists %r (got %r)" % (lens_name, options(project_lens)))
 
-        project_lens.set(NONE_ID)
-        yield ("sleep", SETTLE_MS)
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
-        check(ok, "USDCard1 draws with Lens None (error %r)" % scene_error())
-        yield ("sleep", SETTLE_MS)
-        project_none = grab("SceneViewport")
+        def pick_project(lens_name):
+            project_lens.set(lens_name)
+            QApplication.processEvents()
 
-        project_lens.set(MAPS_LENS)
+        pick_project(NONE_ID)
+        ok, project_none = yield from settle("SceneViewport", lambda i: card_fraction(i) >= CARD_MIN_FRACTION)
+        save(project_none, "m501_project3d_none.png")
+        gt.require(ok, "USDCard1 draws with Lens None (error %r)" % scene_error())
+
+        pick_project(MAPS_LENS)
         check(MAPS_LENS in chosen(project_lens), "USDProject3D1: Lens is %s (got %r)" % (MAPS_LENS, chosen(project_lens)))
-        ok = yield ("until", lambda: scene_drawn() and differs(project_none, grab("SceneViewport")), POLL_TIMEOUT_S)
+        ok, project_maps = yield from settle("SceneViewport", lambda i: differs(project_none, i))
         check(ok, "the map-only lens reshapes the projection on USDCard1 (differing fraction %r, error %r)"
-              % (differing_fraction(project_none, grab("SceneViewport")), scene_error()))
-        yield ("sleep", SETTLE_MS)
-        project_maps = grab("SceneViewport")
+              % (differing_fraction(project_none, project_maps), scene_error()))
         save(project_maps, "m501_project3d_maps.png")
         for node in (project, geo, maps, model):
             no_error(node, "project maps")
 
-        project_lens.set(MODEL_LENS)
-        ok = yield ("until", lambda: scene_drawn() and matches(project_maps, grab("SceneViewport"))
-                    and differs(project_none, grab("SceneViewport")), POLL_TIMEOUT_S)
-        project_model = grab("SceneViewport")
+        project_model = yield from through_none("SceneViewport", pick_project, project_none, MODEL_LENS, "project model")
         save(project_model, "m501_project3d_model.png")
-        check(ok, "the map-only projection matches the lens authored as a model (differing fraction %r, at most %g, error %r)"
+        check(matches(project_maps, project_model), "the map-only projection matches the lens authored as a model (differing fraction %r, at most %g, error %r)"
               % (differing_fraction(project_maps, project_model), MATCH_MAX_FRACTION, scene_error()))
         for node in (project, geo, maps, model):
             no_error(node, "project model")
@@ -310,9 +373,8 @@ try:
         show(card)
         ok = yield ("until", gt.viewer_up, POLL_TIMEOUT_S)
         gt.require(ok, "the image viewer is back")
-        pick_card(MAPS_LENS)
-        ok = yield ("until", lambda: matches(card_maps, grab("ViewerGL")), POLL_TIMEOUT_S)
-        check(ok, "the map-only card render is back before the edit (differing fraction %r)" % differing_fraction(card_maps, grab("ViewerGL")))
+        card_again = yield from through_none("ViewerGL", pick_card, card_none, MAPS_LENS, "before the edit")
+        check(matches(card_maps, card_again), "the map-only card render is back before the edit (differing fraction %r)" % differing_fraction(card_maps, card_again))
 
         gaps = []
         last = [time.time()]
@@ -347,18 +409,18 @@ try:
         check(ok and fired[0] - scheduled < RESPONSE_LIMIT_S,
               "the event loop turns around after the aborted render in %.2f s (limit %g s)" % ((fired[0] - scheduled) if fired else -1.0, RESPONSE_LIMIT_S))
 
-        ok = yield ("until", lambda: differs(card_maps, grab("ViewerGL")), POLL_TIMEOUT_S)
-        check(ok, "the viewer shows the new coefficient's picture (differing fraction %r)" % differing_fraction(card_maps, grab("ViewerGL")))
-        yield ("sleep", SETTLE_MS)
-        final_maps = grab("ViewerGL")
+        ok, final_maps = yield from settle("ViewerGL", lambda i: differs(card_maps, i))
+        check(ok, "the viewer shows the new coefficient's picture (differing fraction %r)" % differing_fraction(card_maps, final_maps))
+        save(final_maps, "m501_abort_maps.png")
         ticker.stop()
         check(bool(gaps) and max(gaps) < RESPONSE_LIMIT_S, "the event loop never stalled past %g s during the abort (longest gap %.2f s)"
               % (RESPONSE_LIMIT_S, max(gaps) if gaps else -1.0))
 
-        pick_card(MODEL_LENS)
-        ok = yield ("until", lambda: matches(final_maps, grab("ViewerGL")) and differs(card_model, grab("ViewerGL")), POLL_TIMEOUT_S)
-        check(ok, "the map-only render at K1 %g matches the model lens at K1 %g (differing fraction %r)"
-              % (K1_FINAL, K1_FINAL, differing_fraction(final_maps, grab("ViewerGL"))))
+        final_model = yield from through_none("ViewerGL", pick_card, card_none, MODEL_LENS, "after the abort")
+        save(final_model, "m501_abort_model.png")
+        check(differs(card_model, final_model), "the model lens's picture follows its K1 to %g (differing fraction %r)" % (K1_FINAL, differing_fraction(card_model, final_model)))
+        check(matches(final_maps, final_model), "the map-only render at K1 %g matches the model lens at K1 %g (differing fraction %r, at most %g)"
+              % (K1_FINAL, K1_FINAL, differing_fraction(final_maps, final_model), MATCH_MAX_FRACTION))
         for node in (card, maps, model, lens_node, camera):
             no_error(node, "after the abort")
         check(not gt.viewer_messages(), "the viewer draws no persistent message (got %r)" % (gt.viewer_messages(),))

@@ -44,6 +44,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -104,6 +105,52 @@ writeScalingMap(const std::string& path,
                 double scale)
 {
     return writeScalingMap(path, width, height, RectI(0, 0, width, height), scale);
+}
+
+// The radial model with coefficient k1 alone, over a width x height format of pixel aspect ratio par.
+inline LensModels::Model
+radialModel(int width,
+            int height,
+            double par,
+            double k1)
+{
+    const LensModels::Frame frame = { 0., 0., (double)width, (double)height, par };
+    const LensModels::NukeParams params = { k1, 0., 0., 0., 1., 0., 0. };
+
+    return LensModels::makeNuke(frame, params);
+}
+
+/*
+ * Writes radialModel()'s undistort STMap, as a float EXR covering its display window alone. Unlike a
+ * scaling, a radial lens looks different once its map is stretched along one axis.
+ */
+inline bool
+writeRadialMap(const std::string& path,
+               int width,
+               int height,
+               double par,
+               double k1)
+{
+    const LensModels::Model model = radialModel(width, height, par, k1);
+    std::vector<float> pixels;
+    pixels.reserve((std::size_t)width * height * 4);
+    for (int y = height - 1; y >= 0; --y) {
+        for (int x = 0; x < width; ++x) {
+            LensModels::Sample s;
+            if (!model.map(LensModels::eDirectionDistort, x + 0.5, y + 0.5, &s)) {
+                return false;
+            }
+            pixels.push_back((float)(s.x / width));
+            pixels.push_back((float)(s.y / height));
+            pixels.push_back(0.f);
+            pixels.push_back(1.f);
+        }
+    }
+    OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
+    spec.attribute("PixelAspectRatio", (float)par);
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+
+    return out && out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) && out->close();
 }
 
 /*

@@ -3236,3 +3236,11 @@ The two GUI failures are being fixed on the M308 branch.
 - refs: M573
 - M573 - USDLightMixer Node PR CI (run 50598279086, e64121bd2c) debug Test leg on a slow runner: timeouts in NatronUtilityRasterPart4, USDRenderMoonRayLooksTest, Backends/NatronUtilityAovFilm, Backends/NatronUtilityCancelLatency, Backends/NatronUtilityDeep, Backends/NatronUtilityProjection; abort-latency failures `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.44 s) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (1.41 s). The 2048x2048 MoonRay render took 63 s (passes elsewhere in ~38 s). Rerunning the failed job.
   - applied 2026-12-20 by cat-plan drain: flake report added to the evidence of M908 - MoonRay First Pass Blocks Cancel and M906 - Gate Flakes Round 2
+
+### 2026-12-20 — MoonRay deep fog failure in M628 - Texture Budget For Small Devices gate g2
+- type: change-request
+- refs: M958
+- from: natron-executor-2
+
+Gate g2 (run 50683213507, release, 15bd968d97): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed and failed again on rerun. M628 touches only the Storm texture budget, not MoonRay. Same family as M958 - MoonRay Deep Fog Test Flakes; add to its evidence.
+  - applied 2026-12-21 by natron-executor-5: added to the evidence of M958 - MoonRay Deep Fog Test Flakes

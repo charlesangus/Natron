@@ -158,6 +158,7 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
   - M289 gate 3 50117267996: retry (L35).
   - M289 gate 4 50136106357: retry (L33).
   - M852 gate 50354766156 (a768647251, main 699d5ad04f merged): both (O L701).
+  - M628 gate g2 50683213507 (15bd968d97), release: both.
 - `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog`:
   - M363 gate 15 50038311954: 3.3 s, then the retry failed Flattens… (O L46).
   - M491 gate 1 50039434306: the same test, retry (O L46).

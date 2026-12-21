@@ -28,13 +28,6 @@ Gate g1 (release, 097be2fced): `NatronUtilityGoldenTest` (shard 1) and `NatronUt
 
 Found while writing M628 - Texture Budget For Small Devices' GUI check (`Tests/gui/m628_textured_viewer.py`). Build USDCard + USDCamera + USDLight → USDMerge → USDRenderSettings → USDRender → Viewer. The first render runs before the stage offers a camera and shows "The render settings prim at /Render/rendersettings names no camera to render through." Once the Camera menu fills, the node auto-selects /Cam (and setting it explicitly by option string does the same), but no new render is triggered, so the viewer keeps the stale error until something upstream changes. The test nudges the camera's translate to force a render. New milestone: a camera choice, explicit or automatic, on USDRenderSettings invalidates the downstream render; then drop the nudge from the M628 script.
 
-### 2026-12-20 — MoonRay deep fog failure in M628 - Texture Budget For Small Devices gate g2
-- type: change-request
-- refs: M958
-- from: natron-executor-2
-
-Gate g2 (run 50683213507, release, 15bd968d97): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed and failed again on rerun. M628 touches only the Storm texture budget, not MoonRay. Same family as M958 - MoonRay Deep Fog Test Flakes; add to its evidence.
-
 ### 2026-12-20 — retry flakes in M628 - Texture Budget For Small Devices gate g1
 - type: change-request
 - refs: M628

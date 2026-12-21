@@ -40,6 +40,12 @@ Extract the Group / Group Type logic into one shared component that every native
   - verify: every node's existing tests pass; a parametrised test runs the same group cases through each moved node
   - size: L
 
+- [ ] M633.P2.T2 — Move GeoWrangle and GeoKernelGraph onto the shared component
+  - files: `Engine/Nodes/Geometry/GeoWrangle.{h,cpp}`, `Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp}`, their tests
+  - approach: after M483 - Particle Kernel Graph Node merges (it changes these files), replace their single-name group with `GeoGroupKnobs`; Group becomes a pattern and an unknown name selects nothing (user, 2026-12-21).
+  - verify: their existing tests pass, updated for the pattern/unknown-name rule
+  - size: M
+
 **Verification gate:** full build and ctest green; Xvfb screenshot of two nodes' Group knobs side by side showing identical presentation, sent to the user.
 
 ## Decisions
@@ -47,3 +53,4 @@ Extract the Group / Group Type logic into one shared component that every native
 - 2026-12-21 — P1 in 097be2fced: `Engine/Geo/GeoGroupSelection.{h,cpp}` (pure resolver + class conversion) and `Engine/Nodes/Geometry/GeoGroupKnobs.{h,cpp}` (knob declaration, Guess last and default, labels from script names), `Tests/Native/GeoGroupSelection_Test.cpp` (14 cases). Audit rules: point group on a primitive op needs all its points (GeoDelete keeps its own any-point promotion for deletion); per-node Guess fallback; Guess recognises vertex groups; blank = every element; unknown name selects nothing. Gate g1 green (ctest 1509).
 - 2026-12-21 — (user) An explicit Group Type with a group of another class converts the group (same rule everywhere, in the tooltip), as this file planned, rather than erroring.
 - 2026-12-21 — (user) GeoWrangle and GeoKernelGraph move onto the shared component: Group becomes a pattern and an unknown name selects nothing, like every other node.
+- 2026-12-21 — P2.T1 excludes GeoWrangle and GeoKernelGraph: M483 - Particle Kernel Graph Node (doing, earlier row) changes GeoKernelGraph.{h,cpp}, GeoKernelCook.h and GeoWrangle.h on its branch. Split into P2.T2, run after M483 merges.

@@ -326,6 +326,16 @@ protected:
         return dynamic_cast<USDWrite*>(node->getEffectInstance().get());
     }
 
+    static QString messageOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+
+        node->getPersistentMessage(&message, &type, false);
+
+        return message;
+    }
+
     // A write runs on a render thread, and the live textures it exports are not rendered on the
     // main thread, which the tests run on. The write is under the abort state of abortInfo when set.
     static StatusEnum writeOffMainThread(const NodePtr& node,
@@ -994,7 +1004,7 @@ TEST_F(USDWriteLiveTextureTest, TwoTexturesOfOneFileNameAreExportedToTwoFiles)
     entry.liveTextures = std::make_shared<const LiveTextureSourceList>(sources);
     const ScenePayload scene = SceneOps::appendEntry(ScenePayload(), entry);
 
-    UsdExport::ExportSettings settings;
+    ExportSettings settings;
     settings.outputPath = tmp.path() + QString::fromUtf8("/scene.usda");
     settings.exportMode = USDWrite::eExportModeFlattened;
     settings.view = ViewIdx(0);
@@ -1255,16 +1265,6 @@ protected:
         ASSERT_TRUE(lens->connectInput(camera, 0));
         projector->disconnectInput(kUSDProject3DInputCamera);
         ASSERT_TRUE(projector->connectInput(lens, kUSDProject3DInputCamera));
-    }
-
-    static QString messageOf(const NodePtr& node)
-    {
-        QString message;
-        int type = 0;
-
-        node->getPersistentMessage(&message, &type, false);
-
-        return message;
     }
 
     // The bounds of the card's UVs at time.

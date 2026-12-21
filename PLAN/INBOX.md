@@ -55,3 +55,7 @@ Gate g1 (run 50676211369, release, 1edb599a2b) ctest shard 1: `NatronUtilityRast
 ### 2026-12-21T11:00:00-05:00 — change-request
 - refs: none
 - From natron-executor-5: new milestone, Natron Utility Camera Exposure. Goal: offline Natron Utility renders apply the camera's exposure scale once, so they match the 3D viewer. M367 - USD Camera Exposure leaves Utility out because F7 - Natron Utility Core was to apply it, but USDRender has no exposure code for it, while the viewer already scales Utility frames (M365 - Delegate Display Transform). Use the shared helper M367.P2.T1 adds (`Engine/Nodes/Scene/CameraExposure.h`); cover the CPU, GPU device-frame and deep paths, light AOVs only. Deps: M367.
+
+### 2026-12-21T13:15:00-05:00 — change-request
+- refs: M906
+- Flake, from natron-executor-5: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed once (122 s) and passed the ctest retry in M958 - MoonRay Deep Fog Test Flakes run 50835319214 (release, 3ad9c88969, shard 1). M958 changes only MoonRay probes, MoonRay tests and the repeat tool. Add to the evidence of M906 - Gate Flakes Round 2, or the current flakes milestone.

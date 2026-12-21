@@ -89,13 +89,37 @@ Load state and draw states, Hide included, are viewer-only: they change what the
 - Prim inspector edits and active or visibility toggles do not exist yet, so they are new paths.
 - Hide and the other draw states are viewer-only; an "authored" hide is a new feature, distinct from the draw state, which Bake already converts to rules.
 
-## Verification
+## Reference behaviours
 
-```
-rg -n 'applySceneKnobEdits\(' --glob '*.cpp' --glob '*.h' .
-rg -n 'createNode\(|TabMenuBridge::launch|CreateNodeArgs args' Gui/SceneSelectionActions.cpp
-```
+Two existing designs inform this. They are described here by behaviour only.
 
-Callers of `applySceneKnobEdits` (non-test): `SceneTransformPolicyTarget::commit`, `commitPivot`, `keyTransforms` in `Gui/SceneTransformTarget.cpp`; `SceneViewport::commitOpHandleDrag` (two calls) and `SceneViewport::writeGeoDrag` (three calls: created GeoTransform, preview, commit) in `Gui/SceneViewport.cpp`. Test callers: `Tests/SceneGizmo_Test.cpp` and `Tests/GeoTransformHandles_Test.cpp`.
+### One design: a container node as the edit target
 
-Node-creating actions in `Gui/SceneSelectionActions.cpp`: `createFromSelection` and `createFromComponents` (both through `TabMenuBridge::launch`) and `bakeToNode` (through `createExpandHierarchyAfter`, the only direct `createNode`).
+- The scope is an ordinary container with a scene in and out; interactive tools create ordinary nodes in it as needed. It has no hidden state of its own.
+- Several scopes can exist in a graph. Each editor and viewer has a "current scope" menu; a global default can be set once and editors follow it unless overridden, and an editor can also be set to "none", which blocks edits into any scope. A "source" target (edit the node that produces the value) sits beside the scopes.
+- The menu lists only scopes upstream of the node being viewed. A scope on another branch cannot be chosen, so there is no edit-anyway path.
+- Viewer shortcuts prune, hide and unhide the selection "from the current scope"; inspector edits are made in place and create or update a node in the scope. Edits can be disabled or removed, and an edit can be refused with a stated reason.
+- A scope upstream of the node that creates a value can still be edited, but the cell is marked as overridden downstream. Edits that a downstream node overrides are shown as such, not silently lost.
+- Created edits use create-if-missing semantics, and undoing the creation of an edit needed explicit care.
+- Not established by the reference: whether transform handles follow the current scope.
+
+### A second design: session-layer overrides
+
+- Viewer-only edits (active, visible, draw mode, selectable, solo) live in a layer on the viewer's own copy of the displayed node's data. They are stronger than anything the graph authors, are never in the node network, and are not saved with the scene.
+- Because they attach to the displayed node, branch placement does not matter; they cannot be diffed, merged or shared as graph edits.
+- Authored edits (transforms) are nodes. An edit tool creates a node for the selection, or enters an existing selected one. Edits are listed per prim, can be cleared, and edits whose prim no longer exists can be removed or retargeted.
+- A user-facing target layer exists only as a node that mimics editing a lower layer; there is no edit-target chooser.
+
+### What transfers to Natron
+
+- Scope as a Group, edits as ordinary nodes: matches the milestone's aim (diff, merge, undo, live sessions) and needs no new graph machinery.
+- A per-viewer current scope with a project default, listing only scopes upstream of the viewed node, is a proven chooser shape. It also answers the "not upstream" case by construction, at the cost of hiding the scope.
+- Downstream-override marking maps to the inspector's opinion provenance (`SceneOps::getPropertyOpinions`).
+- Per-prim retarget or clear for orphaned edits maps to the processor-whose-prim-disappears rule.
+- "None" as an explicit choice maps to keeping today's transform-target preference.
+
+### What does not transfer
+
+- The session-layer design splits viewer-only overrides from authored edits. Natron's draw states are already viewer-only (see above); making an authored hide is a different, deliberate act.
+- The reference leaves transform-handle targeting unspecified, so the relation to the transform-target preference is a Natron decision.
+- Neither reference covers keying at the current frame, instance proxies, unloaded payloads or live sessions.

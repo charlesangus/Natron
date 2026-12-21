@@ -31,12 +31,12 @@ How metadata is derived today: `SceneOps::readLayerMetadata` (`Engine/Nodes/Scen
 - Explicit Start Time after End Time: warning, authored as given.
 - Stage Variable rows with a repeated or empty name, or text that does not parse for its type: node error naming the row.
 - A second Configure Layer downstream with the same field: the stronger (later) node wins for that field only; the earlier node's other fields persist.
-- USDMerge of branches that configure the same field differently: the merge's existing rule applies (metadata follows the strongest input, `mergeStacks`); nothing new.
+- USDMerge of branches that configure the same field differently: explicit values beat non-explicit ones; between two explicit ones the stronger input wins, field by field.
 - Time-varying knobs: layer metadata is not animated, so the metadata knobs are non-animatable and read as plain values (M449's `renderScene` reads some at `args.time`; T1 switches them to `getValue`).
 - No backward compatibility: nothing imported from old projects.
 
 **Assumptions:**
-- `readLayerMetadata` needs only the root fields listed; layer-level `doc`, start/end time codes, `framesPerSecond` and `customLayerData` live on the layer but are not part of `SceneMetadata`, so they are visible to USDWrite and `usdview`-style tools through the composed root layer rather than through `SceneMetadata`.
+- `readLayerMetadata` needs only the root fields listed. Layer-level `doc`, start/end time codes, `framesPerSecond` and `customLayerData` are not part of `SceneMetadata`, and the composed root omits them (`writeRootMetadata`), so USDWrite takes them from the payload's explicit metadata (P1.T4).
 - The pxr build supports layer `expressionVariables` (`SdfFieldKeys->ExpressionVariables`, USD 24.03 or newer). T4 checks the build's version first; if absent, Stage Variables move to Out and the task is dropped.
 - Authoring `upAxis`/`metersPerUnit` explicitly on an interior layer does not disturb `SceneLayerMemo` keys, because project values are already in every layer's key and the explicit ones are hashed into this node's facts.
 
@@ -48,9 +48,15 @@ How metadata is derived today: `SceneOps::readLayerMetadata` (`Engine/Nodes/Scen
   - verify: gtest on in-memory payloads: Sphere -> ConfigureLayer(upAxis Z, metersPerUnit 0.01, defaultPrim) gives `output.getMetadata()` of Z, 0.01, the default prim, while the project's own values are still authored by the layers upstream; an untoggled field keeps the upstream value; a node with no live field emits no layer (payload unchanged, same stack hash); a second ConfigureLayer downstream overriding only `metersPerUnit` leaves the first's `upAxis`.
   - size: L
 
+- [ ] M565.P1.T4 — Explicit metadata survives the nodes downstream (runs before P1.T2)
+  - files: `Engine/Nodes/Scene/ScenePayloadImpl.h`, `Engine/Nodes/Scene/SceneOps.{h,cpp}`, `Engine/Nodes/Scene/SceneNodeAuthoring.cpp`, `Engine/Nodes/Scene/SceneReparentNode.cpp`, `Tests/Scene/ConfigureLayerLive_Test.cpp`, `Tests/Scene/SceneUpAxis_Test.cpp`
+  - approach: record a ConfigureLayer's explicit fields on its stack entry, accumulate them in the payload in `appendRaw`, and overlay `upAxis`, `metersPerUnit` and `timeCodesPerSecond` on the payload's metadata. Ordinary layers keep authoring the project's values, so a graph with no ConfigureLayer is unchanged. Carry the set through strip, merge and reparent, but not through material grafts, and compare it before `SceneLayerMemo` reuses an identical layer.
+  - verify: explicit Z, 0.5 and 48 survive a prune, a set-attribute, a reparent and a layer break; an explicit value equal to the project's stays when the project changes; merges follow the Edge cases rule; an uncorrected USDRead then a prune still gives the project's values.
+  - size: L
+
 - [ ] M565.P1.T2 — USDWrite follows the live metadata
   - files: `Engine/Nodes/Scene/USDWrite.cpp`, `Tests/Scene/USDWrite_Test.cpp`
-  - approach: confirm `authorStageMetadata` reads the payload's metadata (it does) and make the start/end time, frames per second, comment and custom layer data of an explicit node layer reach the written root: where a field is explicit on the final stack's strongest configuring layer, `authorStageMetadata` uses it instead of the project range (`startTime`, `endTime`, `framesPerSecond` parameters of `writeFrameRange`). M449's region override at write time stays and wins when a region lands in the root file; add a test that the two agree.
+  - approach: add `SceneOps::getExplicitMetadata(payload)` and never scan layers. After each `authorStageMetadata` call in `USDWriteFiles.cpp`, author the explicit start and end time, frames per second, comment and custom data (by name) from it, then let `authorRegionMetadata` run, so a region landing in the root file still wins. Explicit start and end never feed the range that clips samples. The region writer stores the Comment with `SetDocumentation`, as the live layer does.
   - verify: tests: a graph with explicit upAxis Z, a comment and a start time of 10 writes those on the root file; the project's values appear when no node sets them; with a region landing in the root, the region's value wins and matches the live payload; an M448 break above the node still writes the metadata on the root.
   - size: M
 
@@ -96,3 +102,6 @@ How metadata is derived today: `SceneOps::readLayerMetadata` (`Engine/Nodes/Scen
 - 2026-11-24 — The node already exists in M449 with the same fields but no live effect; this milestone is written as its extension, not a second node (PM draft, confirmed by the user the same day).
 - 2026-11-24 — An explicit Up Axis or Meters Per Unit is metadata only, never a conversion (PM draft; matches M241's policy and Solaris).
 - 2026-11-24 — **Extend M449's USDConfigureLayer rather than add a node (user):** one node and one set of controls; M565 adds the live layer, the precedence rule, Stage Variables and the audit on top of it.
+- 2026-12-21 — **Explicit metadata is carried by the payload (opus consultant).** Every ordinary node's layer authors the project's up axis and units, so a node after USDConfigureLayer would have overridden the explicit values. New task P1.T4 records them on the stack entry and overlays them. Making ordinary layers author upstream's values was rejected: it would change graphs with no ConfigureLayer, against M241 - Up Axis And Units Policy.
+- 2026-12-21 — The Comment is the layer's `doc` in both the live layer and the written file, matching the user's "doc string" (2026-11-24).
+- 2026-12-21 — P1.T1 is written at 822bf58c80, not compiled yet: this host has no container, so the milestone's code is verified in one remote gate and the boxes are checked then.

@@ -129,3 +129,7 @@ Same two runs (50834681568, 50834910268): `NatronUtilityGoldenTest.TexturedSubdi
 ### 2026-12-21T17:00:00-05:00 — change-request
 - refs: none
 - From natron-executor-5 (found in M567 - USD Light Linking): `SceneNodeAuthoring::authorCollectionBinding`, used by USDAssignMaterial, never overrides the input collection's `mode`. If the input already has a collection with the node's own binding name in `expression` mode, USD ignores the paths the node writes. Rare. M567 fixes the same bug for USDLightLink and USDCollection with `overrideCollectionMode()`; USDAssignMaterial needs a field on the binding spec, an entry in its cache facts and a test. Found by reading the code, not reproduced. Needs M567 merged.
+
+### 2026-12-21T17:40:00-05:00 — change-request
+- refs: none
+- From natron-executor-5 (freshness check of M576 - Point Instance Extract And Prune): USDPrune's Prune Unselected should keep the sources of internal references held by the kept prims. Today isolating a prim that references another prim on the same stage can prune its source, so the kept prim loses its geometry. Found by reasoning and a USD probe, not reproduced in Natron. M576's extracted instances make this common. Needs M576 merged.

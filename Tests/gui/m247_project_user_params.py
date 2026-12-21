@@ -22,11 +22,11 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 import guitest as gt
 from guitest import check
 import knob_edit_common as cm
+import notification_common as nc
 
 from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
 from PySide6.QtGui import QFocusEvent
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QPlainTextEdit, QTabWidget,
-                               QToolButton, QWidget)
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QPlainTextEdit, QTabWidget
 import shiboken6
 
 PROJ = "project"
@@ -37,85 +37,7 @@ VARIABLES_PAGE = "variables"
 VARIABLES_GROUP = "projectVariables"
 VARIABLES_HEADER = "Project Variables"
 
-
 NOTIFY_TIMEOUT_S = 5.0
-
-
-def named(name, kind=QWidget):
-    for w in QApplication.allWidgets():
-        try:
-            if w.objectName() == name and isinstance(w, kind):
-                return w
-        except RuntimeError:
-            continue
-    return None
-
-
-def unread_text():
-    b = named("notificationButton", QToolButton)
-    return b.text() if b is not None else None
-
-
-def notification_popup():
-    w = named("notificationPopup")
-    return w if (w is not None and w.isVisible()) else None
-
-
-def notification_rows():
-    """The visible rows, top to bottom, as {label objectName: text} snapshots."""
-    p = notification_popup()
-    if p is None:
-        return []
-    found = [r for r in p.findChildren(QWidget, "notificationCard") if r.isVisible()]
-    found.sort(key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
-    # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
-    # the label texts are read while p is still held.
-    snapshots = []
-    for r in found:
-        labels = {}
-        for name in ("notificationTitle", "notificationCount", "notificationTime", "notificationMessage"):
-            label = r.findChild(QLabel, name)
-            labels[name] = label.text() if label is not None else None
-        snapshots.append(labels)
-    return snapshots
-
-
-def row_label(row, name):
-    return row.get(name)
-
-
-def open_notifications():
-    if notification_popup() is None:
-        b = named("notificationButton", QToolButton)
-        gt.require(b is not None, "found the notification button")
-        b.click()
-    ok = yield ("until", lambda: notification_popup() is not None, NOTIFY_TIMEOUT_S)
-    gt.require(ok, "the notification popup opened")
-    yield ("sleep", 300)
-
-
-def close_notifications():
-    p = notification_popup()
-    if p is not None:
-        p.hide()
-    yield ("sleep", 200)
-
-
-def click_notification_button(name):
-    p = notification_popup()
-    b = p.findChild(QAbstractButton, name) if p is not None else None
-    if b is None:
-        return False
-    b.click()
-    return True
-
-
-def clear_notifications():
-    yield from open_notifications()
-    gt.require(click_notification_button("notificationClear"), "the notification popup has a Clear button")
-    ok = yield ("until", lambda: not notification_rows() and not unread_text(), NOTIFY_TIMEOUT_S)
-    gt.require(ok, "Clear emptied the notifications (rows %d, button %r)" % (len(notification_rows()), unread_text()))
-    yield from close_notifications()
 
 
 def project_panel():
@@ -310,20 +232,20 @@ def steps():
     check(parent_of("float1") == VARIABLES_GROUP,
           "an add next to a variable joins the group (parent %r)" % parent_of("float1"))
 
-    yield from clear_notifications()
+    yield from nc.clear_history()
     cm.add(PROJ, "Button")
     gt.require(QApplication.activeModalWidget() is None,
                "adding a Button on the Variables page raises no modal dialog (%r)" % QApplication.activeModalWidget())
-    ok = yield ("until", lambda: unread_text() == "1", NOTIFY_TIMEOUT_S)
-    check(ok, "the refusal posts one notification (button shows %r)" % unread_text())
-    yield from open_notifications()
-    rows = notification_rows()
-    titles = [row_label(r, "notificationTitle") for r in rows]
-    texts = [row_label(r, "notificationMessage") or "" for r in rows]
+    ok = yield ("until", lambda: nc.unread_text() == "1", NOTIFY_TIMEOUT_S)
+    check(ok, "the refusal posts one notification (button shows %r)" % nc.unread_text())
+    yield from nc.open_history()
+    rows = nc.cards()
+    titles = [r["notificationTitle"] for r in rows]
+    texts = [r["notificationMessage"] or "" for r in rows]
     check(titles == ["Add parameter"], "the notification is titled Add parameter (got %r)" % (titles,))
     check(len(texts) == 1 and "holds only parameters that hold a value" in texts[0],
           "the notification says the Variables page holds only parameters that hold a value (%r)" % (texts,))
-    yield from close_notifications()
+    yield from nc.close_history()
     check(project_param(PROJ, "button1") is None, "a Button is refused on the Variables page")
     page_children = cm.child_names(PROJ, VARIABLES_PAGE)
     check(page_children == [VARIABLES_GROUP],

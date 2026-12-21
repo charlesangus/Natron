@@ -15,7 +15,7 @@ The checks, in order:
 Every modal dialog (the open dialog and the replace prompt) is driven from QTimer callbacks (see
 run() in guitest.py): the action that raises it is triggered from a single-shot timer, and the
 script waits for QApplication's active modal widget to be the dialog it expects. Refusals are read
-from the status bar notification button and its popup.
+from the status bar notification button and the notification history.
 
 Usage (natron-dev container):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
@@ -43,12 +43,12 @@ try:
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QAction, QImage
     from PySide6.QtCore import QSettings
-    from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow,
-                                   QToolButton, QWidget)
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow
     import shiboken6
 
     import guitest as gt
     from guitest import check, report, require
+    import notification_common as nc
 
     import faulthandler
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
@@ -99,77 +99,6 @@ try:
         w = QApplication.activeModalWidget()
         return gt.class_name(w) if w is not None else None
 
-    def named(name, kind=QWidget):
-        for w in QApplication.allWidgets():
-            try:
-                if w.objectName() == name and isinstance(w, kind):
-                    return w
-            except RuntimeError:
-                continue
-        return None
-
-    def notification_button():
-        return named("notificationButton", QToolButton)
-
-    def unread_text():
-        b = notification_button()
-        return b.text() if b is not None else None
-
-    def notification_popup():
-        w = named("notificationPopup")
-        return w if (w is not None and w.isVisible()) else None
-
-    def notification_rows():
-        """The visible rows, top to bottom, as {label objectName: text} snapshots."""
-        p = notification_popup()
-        if p is None:
-            return []
-        found = [r for r in p.findChildren(QWidget, "notificationCard") if r.isVisible()]
-        found.sort(key=lambda r: r.mapTo(p, r.rect().topLeft()).y())
-        # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
-        # the label texts are read while p is still held.
-        snapshots = []
-        for r in found:
-            labels = {}
-            for name in ("notificationTitle", "notificationCount", "notificationTime", "notificationMessage"):
-                label = r.findChild(QLabel, name)
-                labels[name] = label.text() if label is not None else None
-            snapshots.append(labels)
-        return snapshots
-
-    def row_label(row, name):
-        return row.get(name)
-
-    def open_notifications():
-        if notification_popup() is None:
-            b = notification_button()
-            require(b is not None, "found the notification button")
-            b.click()
-        ok = yield ("until", lambda: notification_popup() is not None, NOTIFY_TIMEOUT_S)
-        require(ok, "the notification popup opened")
-        yield ("sleep", 300)
-
-    def close_notifications():
-        p = notification_popup()
-        if p is not None:
-            p.hide()
-        yield ("sleep", 200)
-
-    def click_notification_button(name):
-        p = notification_popup()
-        b = p.findChild(QAbstractButton, name) if p is not None else None
-        if b is None:
-            return False
-        b.click()
-        return True
-
-    def clear_notifications():
-        yield from open_notifications()
-        require(click_notification_button("notificationClear"), "the notification popup has a Clear button")
-        ok = yield ("until", lambda: not notification_rows() and not unread_text(), NOTIFY_TIMEOUT_S)
-        require(ok, "Clear emptied the notifications (rows %d, button %r)" % (len(notification_rows()), unread_text()))
-        yield from close_notifications()
-
     def dialog_text(dialog):
         return "\n".join(l.text() for l in dialog.findChildren(QLabel) if l.text())
 
@@ -212,7 +141,7 @@ try:
     def open_through_dialog(path, expect_error):
         """File > Open with path typed in. Returns (notification messages, leftover modal class)."""
         if expect_error:
-            yield from clear_notifications()
+            yield from nc.clear_history()
         window = main_windows()[0]
         action = menu_action(window, "Open Project...")
         require(action is not None, "found the File > Open Project action")
@@ -235,17 +164,17 @@ try:
             check(ok, "File > Open returned for " + os.path.basename(path))
         texts = []
         if expect_error:
-            ok = yield ("until", lambda: unread_text() == "1", NOTIFY_TIMEOUT_S)
-            check(ok, "the notification button shows 1 unread (got %r)" % unread_text())
-            yield from open_notifications()
-            rows = notification_rows()
-            texts = [row_label(r, "notificationMessage") or "" for r in rows]
-            titles = [row_label(r, "notificationTitle") for r in rows]
-            counts = [row_label(r, "notificationCount") for r in rows]
+            ok = yield ("until", lambda: nc.unread_text() == "1", NOTIFY_TIMEOUT_S)
+            check(ok, "the notification button shows 1 unread (got %r)" % nc.unread_text())
+            yield from nc.open_history()
+            rows = nc.cards()
+            texts = [r["notificationMessage"] or "" for r in rows]
+            titles = [r["notificationTitle"] for r in rows]
+            counts = [r["notificationCount"] for r in rows]
             check(titles == ["Open Project"], "the notification is titled Open Project (got %r)" % (titles,))
             check(counts in ([None], [""]), "the notification was posted once (counts %r)" % (counts,))
             gt.shot("m16-open-error-%s.png" % os.path.basename(path).replace(".", "-"))
-            yield from close_notifications()
+            yield from nc.close_history()
         return texts, extra
 
     def expect_refusal(path, needle, label):

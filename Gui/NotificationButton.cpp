@@ -25,13 +25,8 @@
 
 #include "NotificationButton.h"
 
-#include <deque>
-
 #include <QColor>
 #include <QIcon>
-#include <QStatusBar>
-#include <QStringList>
-#include <QTextDocumentFragment>
 #include <QTimer>
 
 #include "Engine/AppManager.h"
@@ -41,35 +36,18 @@
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiDefines.h"
-#include "Gui/NotificationPopup.h"
+#include "Gui/NotificationToasts.h"
 #include "Gui/ThemedIcon.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
 
-const int kStatusMessageTimeoutMs = 8000;
-
-// The button and the status bar text are refreshed at most this often, so a burst of posts from a
-// render or load thread does not flood the event loop with redraws.
+// The button is refreshed at most this often, so a burst of posts from a render or load thread does
+// not flood the event loop with redraws.
 const int kRefreshIntervalMs = 100;
 
 const char* const kButtonIconPath = NATRON_ICONS_PATH "lucide/bell.svg";
-
-QColor
-severityColor(NotificationSeverityEnum severity)
-{
-    switch (severity) {
-    case eNotificationSeverityInfo:
-        break;
-    case eNotificationSeverityWarning:
-        return QColor(245, 165, 20);
-    case eNotificationSeverityError:
-        return QColor(230, 60, 50);
-    }
-
-    return ThemedIcon::themeSelectionColor();
-}
 
 QString
 severityName(NotificationSeverityEnum severity)
@@ -86,31 +64,14 @@ severityName(NotificationSeverityEnum severity)
     return NotificationButton::tr("information");
 }
 
-QString
-firstLine(const Notification& entry)
-{
-    const QString plain = entry.isHtml ? QTextDocumentFragment::fromHtml(entry.message).toPlainText() : entry.message;
-    const QStringList lines = plain.split(QLatin1Char('\n'));
-
-    for (const QString& line : lines) {
-        const QString trimmed = line.trimmed();
-        if (!trimmed.isEmpty()) {
-            return trimmed;
-        }
-    }
-
-    return QString();
-}
-
 } // anon namespace
 
 NotificationButton::NotificationButton(Gui* gui,
                                        QWidget* parent)
     : QToolButton(parent)
     , _gui(gui)
-    , _popup()
+    , _toasts(0)
     , _refreshTimer(0)
-    , _postedTimer(0)
 {
     setObjectName(QString::fromUtf8("notificationButton"));
     setAutoRaise(true);
@@ -124,16 +85,12 @@ NotificationButton::NotificationButton(Gui* gui,
     _refreshTimer->setInterval(kRefreshIntervalMs);
     QObject::connect(_refreshTimer, &QTimer::timeout, this, &NotificationButton::refresh);
 
-    _postedTimer = new QTimer(this);
-    _postedTimer->setSingleShot(true);
-    _postedTimer->setInterval(kRefreshIntervalMs);
-    QObject::connect(_postedTimer, &QTimer::timeout, this, &NotificationButton::showNewestInStatusBar);
-
-    QObject::connect(this, &QToolButton::clicked, this, &NotificationButton::togglePopup);
+    QObject::connect(this, &QToolButton::clicked, this, &NotificationButton::toggleHistory);
 
     NotificationCenter* center = &appPTR->getNotificationCenter();
     QObject::connect(center, &NotificationCenter::changed, this, &NotificationButton::onCenterChanged, Qt::QueuedConnection);
-    QObject::connect(center, &NotificationCenter::posted, this, &NotificationButton::onCenterPosted, Qt::QueuedConnection);
+
+    _toasts = new NotificationToasts(_gui, this);
 
     ThemedIcon::connectThemeChanged(this, [this]() {
         refresh();
@@ -144,12 +101,6 @@ NotificationButton::NotificationButton(Gui* gui,
 
 NotificationButton::~NotificationButton()
 {
-}
-
-NotificationPopup*
-NotificationButton::getPopup() const
-{
-    return _popup.data();
 }
 
 bool
@@ -172,14 +123,6 @@ NotificationButton::onCenterChanged()
 }
 
 void
-NotificationButton::onCenterPosted(quint64 /*id*/)
-{
-    if (!_postedTimer->isActive()) {
-        _postedTimer->start();
-    }
-}
-
-void
 NotificationButton::refresh()
 {
     _refreshTimer->stop();
@@ -194,52 +137,32 @@ NotificationButton::refresh()
     const QString iconPath = QString::fromUtf8(kButtonIconPath);
 
     if (hasUnread) {
-        const QColor color = severityColor(highest);
+        const QColor color = notificationSeverityColor(highest);
         setIcon(QIcon(ThemedIcon::cachedPixmap(iconPath, iconSize().width(), color, devicePixelRatioF())));
         setText(QString::number(unread));
         setStyleSheet(QString::fromUtf8("QToolButton#notificationButton { color: %1; }").arg(color.name()));
-        setToolTip(tr("%1 unread notification(s), the most severe is %2. Click to show the history.")
+        setToolTip(tr("%1 unread notification(s), the most severe is %2. Click to show or hide the history.")
                        .arg(unread)
                        .arg(severityName(highest)));
     } else {
         setIcon(ThemedIcon::icon(iconPath, iconSize().width()));
         setText(QString());
         setStyleSheet(QString());
-        setToolTip(tr("No unread notifications. Click to show the history."));
+        setToolTip(tr("No unread notifications. Click to show or hide the history."));
     }
 }
 
 void
-NotificationButton::showNewestInStatusBar()
+NotificationButton::toggleHistory()
 {
     if (isGuiClosing()) {
         return;
     }
-    const std::deque<Notification> entries = appPTR->getNotificationCenter().entries();
-    if (entries.empty()) {
-        return;
+    if (_toasts->isHistoryShown()) {
+        _toasts->hideHistory();
+    } else {
+        _toasts->showHistory();
     }
-    const Notification& newest = entries.back();
-    const QString line = firstLine(newest);
-    const QString text = line.isEmpty() ? newest.title : QString::fromUtf8("%1: %2").arg(newest.title, line);
-    _gui->statusBar()->showMessage(text, kStatusMessageTimeoutMs);
-}
-
-void
-NotificationButton::togglePopup()
-{
-    if (isGuiClosing()) {
-        return;
-    }
-    if (_popup && _popup->isVisible()) {
-        _popup->hide();
-
-        return;
-    }
-    if (!_popup) {
-        _popup = new NotificationPopup(_gui, _gui);
-    }
-    _popup->showAbove(this);
 }
 
 NATRON_NAMESPACE_EXIT

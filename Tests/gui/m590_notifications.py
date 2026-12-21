@@ -1,14 +1,17 @@
-"""Notifications are non-modal: app.notify never blocks or raises a dialog, the status bar button
-counts unread ones, its popup shows them as cards newest first, each with a close button and a
-button per follow-up action, and project load warnings arrive as one notification instead of a
-message box.
+"""Notifications are non-modal: app.notify never blocks, raises a dialog or takes the focus. Each one
+appears by itself as a card floating over the bottom right corner of the main window, and the status
+bar button counts the unread ones and shows the history as the same cards.
 
 The checks, in order:
-  main thread    an info, a warning and an error return at once with no modal widget; the button
-                 shows the unread count and names the highest severity; opening the popup lists
-                 the cards newest first and clears the count
-  other thread   the same three posted from a threading.Thread
-  Clear          empties the popup; Show Error Log opens the log window
+  toasts         a post shows a card with nothing clicked, the focus stays in the text field it was
+                 in, and the unread count and highest severity show on the button; three cards stack
+                 newest at the bottom and the window beneath is reachable between them
+  time out       info and warning leave after a while, still unread, and errors stay; hovering holds
+                 a card; a long message is cut until Show More is clicked
+  limit          never more than 4 toasts; one that times out makes room before an error does
+  other thread   posts from a threading.Thread return at once and show cards
+  history        the button shows and hides it, Escape hides it, opening it clears the unread count,
+                 a new post joins it; Clear All and Show Error Log work
   actions        a card shows a button per action and none without; malformed actions raise
                  TypeError and post nothing; a card's close button removes it from the history;
                  an action button runs its callback, and a callback that raises posts an error
@@ -16,7 +19,7 @@ The checks, in order:
                  exactly one notification titled "Project loader", whose Show Error Log action
                  opens the log window
   repeats        600 identical posts give one card whose count is 600
-  many           30 distinct posts give a scrolling list of cards
+  many           30 distinct posts give a history that the mouse wheel moves through
 
 Usage (natron-dev container):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
@@ -41,13 +44,19 @@ INSTANT_S = 0.5
 THREAD_JOIN_S = 10.0
 REPEATS = 600
 DISTINCT = 30
+MAX_TOASTS = 4
+# Long enough that no toast leaves during a check that is not about time outs.
+HELD_MS = 120000
+SHORT_MS = 1500
 
 try:
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMainWindow, QScrollArea, QToolButton, QWidget
+    from PySide6.QtWidgets import QApplication, QLineEdit
+    import shiboken6
 
     import guitest as gt
-    from guitest import check, report, require
+    from guitest import check, require
+    import notification_common as nc
 
     import faulthandler
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
@@ -57,86 +66,9 @@ try:
     SAVED = os.path.join(WORK, "saved.ntpz")
     DANGLING = os.path.join(WORK, "dangling.ntpz")
 
-    def main_windows():
-        return [w for w in QApplication.topLevelWidgets()
-                if isinstance(w, QMainWindow) and w.isVisible()]
-
-    def named(name, kind=QWidget):
-        for w in QApplication.allWidgets():
-            try:
-                if w.objectName() == name and isinstance(w, kind):
-                    return w
-            except RuntimeError:
-                continue
-        return None
-
-    def button():
-        return named("notificationButton", QToolButton)
-
-    def popup():
-        w = named("notificationPopup")
-        return w if (w is not None and w.isVisible()) else None
-
     def modal_class():
         w = QApplication.activeModalWidget()
         return gt.class_name(w) if w is not None else None
-
-    def button_text():
-        b = button()
-        return b.text() if b is not None else None
-
-    def cards():
-        """The visible cards, top to bottom, as snapshots of their title, count, action labels and close button."""
-        p = popup()
-        if p is None:
-            return []
-        found = [c for c in p.findChildren(QWidget, "notificationCard") if c.isVisible()]
-        found.sort(key=lambda c: c.mapTo(p, c.rect().topLeft()).y())
-        # PySide invalidates child wrappers once the popup wrapper they were found through is freed, so
-        # everything is read while p is still held.
-        snapshots = []
-        for c in found:
-            snap = {}
-            for name in ("notificationTitle", "notificationCount"):
-                label = c.findChild(QLabel, name)
-                snap[name] = label.text() if label is not None else None
-            buttons = [b for b in c.findChildren(QAbstractButton, "notificationAction") if b.isVisible()]
-            buttons.sort(key=lambda b: int(b.property("actionIndex")))
-            snap["actions"] = [b.text() for b in buttons]
-            close = c.findChild(QAbstractButton, "notificationCardClose")
-            snap["close"] = close is not None and close.isVisible()
-            snapshots.append(snap)
-        return snapshots
-
-    def card_title(card):
-        return card["notificationTitle"]
-
-    def card_count(card):
-        return card["notificationCount"]
-
-    def card_titles():
-        return [card_title(c) for c in cards()]
-
-    def press_in_card(title, name, index=None):
-        """Clicks the button called name on the card titled title, the action at index for an action button."""
-        p = popup()
-        if p is None:
-            return False
-        for c in p.findChildren(QWidget, "notificationCard"):
-            label = c.findChild(QLabel, "notificationTitle")
-            if label is None or label.text() != title:
-                continue
-            for b in c.findChildren(QAbstractButton, name):
-                if index is None or int(b.property("actionIndex")) == index:
-                    b.click()
-                    return True
-        return False
-
-    def press(name):
-        p = popup()
-        b = p.findChild(QAbstractButton, name) if p is not None else None
-        require(b is not None, "the popup has the %s button" % name)
-        b.click()
 
     def notify(severity, title, message, actions=None):
         started = time.time()
@@ -153,26 +85,50 @@ try:
         for w in gt.widgets_of("LogWindow"):
             w.hide()
 
-    def open_popup():
-        b = button()
-        require(b is not None, "found the notification button")
-        b.click()
-        ok = yield ("until", lambda: popup() is not None, UPDATE_TIMEOUT_S)
-        require(ok, "clicking the button opened the popup")
-        yield ("sleep", 300)
+    def shows(*wanted):
+        """Waits for the cards on screen to be exactly those titled wanted, top to bottom."""
+        ok = yield ("until", lambda: nc.titles() == list(wanted), UPDATE_TIMEOUT_S)
+        return ok
 
-    def close_popup():
-        p = popup()
-        if p is not None:
-            p.hide()
-        yield ("sleep", 200)
+    def unread(wanted):
+        ok = yield ("until", lambda: nc.unread_text() == wanted, UPDATE_TIMEOUT_S)
+        return ok
+
+    def focus_a_text_field():
+        """Puts the focus in a text field of the main window and returns its address."""
+        window = nc.main_window()
+        for edit in window.findChildren(QLineEdit):
+            if edit.isVisible() and edit.isEnabled():
+                edit.setFocus()
+                if focused_address() == shiboken6.getCppPointer(edit)[0]:
+                    return focused_address()
+        return None
+
+    def focused_address():
+        window = nc.main_window()
+        w = window.focusWidget()
+        return shiboken6.getCppPointer(w)[0] if w is not None else None
+
+    def notification_ui_in_gaps():
+        """Per gap between two stacked cards, the notification widget found there, or None."""
+        window = nc.main_window()
+        rects = [c["rect"] for c in nc.cards()]
+        found = []
+        for above, below in zip(rects, rects[1:]):
+            point = above.center()
+            point.setY((above.bottom() + below.top()) // 2)
+            hit = None
+            w = window.childAt(point)
+            while w is not None and w is not window:
+                if w.objectName().startswith("notification"):
+                    hit = w.objectName()
+                w = w.parentWidget()
+            found.append(hit)
+        return found
 
     def empty_history():
-        yield from open_popup()
-        press("notificationClear")
-        ok = yield ("until", lambda: len(cards()) == 0, UPDATE_TIMEOUT_S)
-        check(ok, "Clear empties the popup (cards: %d)" % len(cards()))
-        yield from close_popup()
+        yield from nc.clear_history()
+        check(nc.cards() == [], "no card is left (got %r)" % nc.titles())
 
     def build_dangling_project():
         shutil.rmtree(WORK, ignore_errors=True)
@@ -199,40 +155,113 @@ try:
         build_dangling_project()
         yield ("sleep", SETTLE_MS)
         yield from empty_history()
-        check(button_text() == "", "no unread count on a clean history (got %r)" % button_text())
+        check(nc.unread_text() == "", "no unread count on a clean history (got %r)" % nc.unread_text())
+        nc.set_timeouts(HELD_MS, HELD_MS)
 
-        gt.section("main thread")
-        slowest = notify("warning", "Main warning", "a warning\nsecond line")
+        gt.section("toasts")
+        focused = focus_a_text_field()
+        require(focused is not None, "a text field of the main window has the focus")
+        slowest = notify("info", "Main info", "an info")
         check(slowest < INSTANT_S, "app.notify returned at once (%.3f s)" % slowest)
-        check(modal_class() is None, "no modal widget after a warning")
-        ok = yield ("until", lambda: button_text() == "1", UPDATE_TIMEOUT_S)
-        check(ok, "the button shows 1 unread (got %r)" % button_text())
-        check("warning" in button().toolTip(), "the tooltip names warning (got %r)" % button().toolTip())
-        gt.shot("m590-button.png")
+        check(modal_class() is None, "no modal widget after an info")
+        ok = yield from shows("Main info")
+        check(ok, "the card appeared with nothing clicked (got %r)" % nc.titles())
+        check(not nc.history_shown(), "the history stays closed")
+        yield ("sleep", SETTLE_MS)
+        check(focused_address() == focused, "the focus stayed in the text field")
+        ok = yield from unread("1")
+        check(ok, "the button shows 1 unread (got %r)" % nc.unread_text())
+        check("information" in nc.button_tooltip(), "the tooltip names information (got %r)" % nc.button_tooltip())
+        gt.shot("m590-toast-single.png")
 
-        slowest = max(notify("info", "Main info", "an info"), notify("error", "Main error", "an error"))
-        check(slowest < INSTANT_S, "info and error returned at once (%.3f s)" % slowest)
+        slowest = max(notify("warning", "Main warning", "a warning\nsecond line"),
+                      notify("error", "Main error", "an error"))
+        check(slowest < INSTANT_S, "warning and error returned at once (%.3f s)" % slowest)
         check(modal_class() is None, "no modal widget after the three posts")
-        ok = yield ("until", lambda: button_text() == "3", UPDATE_TIMEOUT_S)
-        check(ok, "the button shows 3 unread (got %r)" % button_text())
-        check("error" in button().toolTip(), "the tooltip names error (got %r)" % button().toolTip())
+        ok = yield from shows("Main info", "Main warning", "Main error")
+        check(ok, "three cards, newest at the bottom (got %r)" % nc.titles())
+        ok = yield from unread("3")
+        check(ok, "the button shows 3 unread (got %r)" % nc.unread_text())
+        check("error" in nc.button_tooltip(), "the tooltip names error (got %r)" % nc.button_tooltip())
+        yield ("sleep", SETTLE_MS)
+        check(focused_address() == focused, "the focus is still in the text field")
+        check(all(c["close"] and c["actions"] == [] for c in nc.cards()),
+              "each card has a close button and no action buttons")
+        rects = [c["rect"] for c in nc.cards()]
+        check(all(a.bottom() < b.top() for a, b in zip(rects, rects[1:])), "the cards do not touch (%r)" % (rects,))
+        gaps = notification_ui_in_gaps()
+        check(gaps == [None, None], "the window is reachable between the cards (got %r)" % (gaps,))
+        gt.shot("m590-toast-stack.png")
 
         try:
             app.notify("fatal", "Bad", "not a severity")
             check(False, "an unknown severity raised ValueError")
         except ValueError:
             check(True, "an unknown severity raised ValueError")
+        yield from empty_history()
 
-        yield from open_popup()
-        titles = card_titles()
-        check(titles == ["Main error", "Main info", "Main warning"],
-              "cards are newest first (got %r)" % (titles,))
-        check(all(c["close"] and c["actions"] == [] for c in cards()),
-              "each card has a close button and no action buttons")
-        ok = yield ("until", lambda: button_text() == "", UPDATE_TIMEOUT_S)
-        check(ok, "opening the popup cleared the unread count (got %r)" % button_text())
-        gt.shot("m590-popup.png")
-        yield from close_popup()
+        gt.section("time out")
+        nc.set_timeouts(SHORT_MS, SHORT_MS)
+        notify("error", "Stays", "an error")
+        notify("info", "Leaves first", "an info")
+        notify("warning", "Leaves too", "a warning")
+        ok = yield from shows("Stays", "Leaves first", "Leaves too")
+        check(ok, "the three cards are shown (got %r)" % nc.titles())
+        ok = yield ("until", lambda: nc.titles() == ["Stays"], SHORT_MS / 1000.0 + UPDATE_TIMEOUT_S)
+        check(ok, "info and warning left and the error stayed (got %r)" % nc.titles())
+        yield ("sleep", SHORT_MS)
+        check(nc.titles() == ["Stays"], "the error is still there later (got %r)" % nc.titles())
+        check(nc.unread_text() == "3", "the cards that left are still unread (got %r)" % nc.unread_text())
+
+        notify("info", "Hovered", "held by the mouse")
+        ok = yield ("until", lambda: "Hovered" in nc.titles(), UPDATE_TIMEOUT_S)
+        require(ok, "the card to hover is shown")
+        require(nc.hover("Hovered", True), "the mouse entered the card")
+        yield ("sleep", 2 * SHORT_MS)
+        check("Hovered" in nc.titles(), "a hovered card stays past its time (got %r)" % nc.titles())
+        require(nc.hover("Hovered", False), "the mouse left the card")
+        yield ("sleep", SHORT_MS // 3)
+        check("Hovered" in nc.titles(), "its time starts again when the mouse leaves (got %r)" % nc.titles())
+        ok = yield ("until", lambda: "Hovered" not in nc.titles(), SHORT_MS / 1000.0 + UPDATE_TIMEOUT_S)
+        check(ok, "it leaves after that (got %r)" % nc.titles())
+        yield from empty_history()
+        nc.set_timeouts(HELD_MS, HELD_MS)
+
+        notify("info", "Long", "\n".join("line %d" % i for i in range(20)))
+        ok = yield from shows("Long")
+        require(ok, "the long message is shown")
+        yield ("sleep", SETTLE_MS)
+        cut = nc.cards()[0]["rect"].height()
+        check(nc.press_in_card("Long", "notificationToastMore"), "clicked Show More")
+        yield ("sleep", SETTLE_MS)
+        full = nc.cards()[0]["rect"].height()
+        check(full > 1.5 * cut, "Show More shows the whole message (height %d -> %d)" % (cut, full))
+        check(nc.press_in_card("Long", "notificationToastMore"), "clicked Show Less")
+        yield ("sleep", SETTLE_MS)
+        check(nc.cards()[0]["rect"].height() == cut, "Show Less cuts it again")
+        yield from empty_history()
+
+        gt.section("limit")
+        steps = [("error", "E1", ["E1"]),
+                 ("info", "I1", ["E1", "I1"]),
+                 ("warning", "W1", ["E1", "I1", "W1"]),
+                 ("error", "E2", ["E1", "I1", "W1", "E2"]),
+                 ("error", "E3", ["E1", "W1", "E2", "E3"]),
+                 ("error", "E4", ["E1", "E2", "E3", "E4"]),
+                 ("error", "E5", ["E2", "E3", "E4", "E5"])]
+        most = 0
+        for severity, title, wanted in steps:
+            notify(severity, title, "message of " + title)
+            for _ in range(4):
+                yield ("sleep", 40)
+                most = max(most, len(nc.cards()))
+            ok = yield from shows(*wanted)
+            check(ok, "after %s the toasts are %r (got %r)" % (title, wanted, nc.titles()))
+        check(most <= MAX_TOASTS, "never more than %d toasts (saw %d)" % (MAX_TOASTS, most))
+        yield from nc.open_history()
+        check(nc.titles() == [title for _, title, _ in steps],
+              "the ones pushed out are in the history (got %r)" % nc.titles())
+        yield from empty_history()
 
         gt.section("other thread")
         durations = []
@@ -250,23 +279,39 @@ try:
         require(ok and not thread.is_alive(), "the posting thread finished")
         check(bool(durations) and durations[0] < INSTANT_S, "threaded posts returned at once (%r)" % (durations,))
         check(modal_class() is None, "no modal widget after the threaded posts")
-        ok = yield ("until", lambda: button_text() == "3", UPDATE_TIMEOUT_S)
-        check(ok, "the button shows 3 unread from the thread (got %r)" % button_text())
-        check("error" in button().toolTip(), "the tooltip names error (got %r)" % button().toolTip())
-        yield from open_popup()
-        titles = card_titles()
-        check(titles[:3] == ["Thread error", "Thread warning", "Thread info"] and len(titles) == 6,
-              "six cards, the thread's three first (got %r)" % (titles,))
+        ok = yield from shows("Thread info", "Thread warning", "Thread error")
+        check(ok, "the thread's three cards appeared (got %r)" % nc.titles())
+        ok = yield from unread("3")
+        check(ok, "the button shows 3 unread from the thread (got %r)" % nc.unread_text())
 
-        gt.section("clear and error log")
-        press("notificationClear")
-        ok = yield ("until", lambda: len(cards()) == 0, UPDATE_TIMEOUT_S)
-        check(ok, "Clear empties the popup (cards: %d)" % len(cards()))
-        press("notificationShowErrorLog")
+        gt.section("history")
+        yield from nc.open_history()
+        check(nc.titles() == ["Thread info", "Thread warning", "Thread error"],
+              "the history lists them newest at the bottom (got %r)" % nc.titles())
+        ok = yield from unread("")
+        check(ok, "opening the history cleared the unread count (got %r)" % nc.unread_text())
+        notify("info", "Joins", "posted while the history is open")
+        ok = yield from shows("Thread info", "Thread warning", "Thread error", "Joins")
+        check(ok, "a new post joins the open history (got %r)" % nc.titles())
+        yield ("sleep", SETTLE_MS)
+        gt.shot("m590-history.png")
+        yield from nc.close_history()
+        check(nc.cards() == [], "hiding the history takes its cards away (got %r)" % nc.titles())
+        yield from nc.open_history()
+        check(len(nc.cards()) == 4, "it lists them again (got %r)" % nc.titles())
+        nc.press_escape()
+        ok = yield ("until", lambda: not nc.history_shown() and nc.cards() == [], UPDATE_TIMEOUT_S)
+        check(ok, "Escape hides the history")
+        yield from nc.open_history()
+        check(nc.press_history_button("notificationHistoryClear"), "clicked Clear All")
+        ok = yield ("until", lambda: nc.cards() == [] and nc.empty_card_shown(), UPDATE_TIMEOUT_S)
+        check(ok, "Clear All leaves only the No Notifications card (cards: %r)" % nc.titles())
+        check(nc.press_history_button("notificationHistoryLog"), "clicked Show Error Log")
         ok = yield ("until", log_window_shown, UPDATE_TIMEOUT_S)
         check(ok, "Show Error Log opened the log window")
         hide_log_windows()
-        yield from close_popup()
+        yield from nc.close_history()
+        check(not nc.empty_card_shown(), "the No Notifications card goes with the history")
 
         gt.section("actions")
         ran = []
@@ -289,72 +334,56 @@ try:
                 check(False, "malformed actions %r raised TypeError" % (bad,))
             except TypeError:
                 check(True, "malformed actions %r raised TypeError" % (bad,))
-        ok = yield ("until", lambda: button_text() == "3", UPDATE_TIMEOUT_S)
-        check(ok, "the malformed posts added nothing (unread %r)" % button_text())
-
-        yield from open_popup()
-        found = cards()
-        titles = [card_title(c) for c in found]
-        check(titles == ["To dismiss", "Without actions", "With actions"],
-              "three cards newest first, none from the malformed posts (got %r)" % (titles,))
-        by_title = dict((card_title(c), c) for c in found)
-        got = by_title.get("With actions", {}).get("actions")
+        ok = yield from unread("3")
+        check(ok, "the malformed posts added nothing (unread %r)" % nc.unread_text())
+        ok = yield from shows("With actions", "Without actions", "To dismiss")
+        check(ok, "three cards, none from the malformed posts (got %r)" % nc.titles())
+        found = dict((c["notificationTitle"], c) for c in nc.cards())
+        got = found.get("With actions", {}).get("actions")
         check(got == ["Retry", "Broken"], "the card with actions shows Retry and Broken (got %r)" % (got,))
-        got = [by_title.get(t, {}).get("actions") for t in ("Without actions", "To dismiss")]
+        got = [found.get(t, {}).get("actions") for t in ("Without actions", "To dismiss")]
         check(got == [[], []], "the cards without actions show no action buttons (got %r)" % (got,))
-        check(all(c["close"] for c in found), "every card has a close button")
-        gt.shot("m590-popup-actions.png")
+        yield ("sleep", SETTLE_MS)
+        gt.shot("m590-toast-actions.png")
 
-        check(press_in_card("To dismiss", "notificationCardClose"), "clicked the close button of To dismiss")
-        ok = yield ("until", lambda: "To dismiss" not in card_titles(), UPDATE_TIMEOUT_S)
-        check(ok, "the dismissed card left the popup (got %r)" % (card_titles(),))
-        titles = card_titles()
-        check(titles == ["Without actions", "With actions"], "the other cards stay (got %r)" % (titles,))
-        check(popup() is not None, "the popup stays open after a dismissal")
-        yield from close_popup()
-        yield from open_popup()
-        titles = card_titles()
-        check(titles == ["Without actions", "With actions"],
-              "the dismissal is gone from the history, not just hidden (got %r)" % (titles,))
+        check(nc.press_in_card("To dismiss", "notificationToastClose"), "clicked the close button of To dismiss")
+        ok = yield from shows("With actions", "Without actions")
+        check(ok, "the dismissed card left and the others stay (got %r)" % nc.titles())
+        yield from nc.open_history()
+        check(nc.titles() == ["With actions", "Without actions"],
+              "the dismissal is gone from the history, not just hidden (got %r)" % nc.titles())
 
-        check(press_in_card("With actions", "notificationAction", 0), "clicked Retry")
+        check(nc.press_in_card("With actions", "notificationAction", 0), "clicked Retry")
         ok = yield ("until", lambda: ran == ["retry"], UPDATE_TIMEOUT_S)
         check(ok, "the Retry callback ran once (got %r)" % (ran,))
         check(modal_class() is None, "no modal widget after an action")
-        check(press_in_card("With actions", "notificationAction", 1), "clicked Broken")
-        ok = yield ("until", lambda: "Notification action" in card_titles(), UPDATE_TIMEOUT_S)
-        check(ok, "a callback that raises posts an error notification (got %r)" % (card_titles(),))
+        check(nc.press_in_card("With actions", "notificationAction", 1), "clicked Broken")
+        ok = yield ("until", lambda: "Notification action" in nc.titles(), UPDATE_TIMEOUT_S)
+        check(ok, "a callback that raises posts an error notification (got %r)" % nc.titles())
         check(ran == ["retry"], "Broken did not run Retry (got %r)" % (ran,))
         check(modal_class() is None, "no modal widget after a failing action")
-        press("notificationClear")
-        ok = yield ("until", lambda: len(cards()) == 0, UPDATE_TIMEOUT_S)
-        check(ok, "Clear empties the popup (cards: %d)" % len(cards()))
-        yield from close_popup()
+        yield from empty_history()
 
         gt.section("load warnings")
         check(modal_class() is None, "no modal widget before the load")
         loaded = app.loadProject(DANGLING)
         check(loaded is not None, "loadProject returned a project")
         check(modal_class() is None, "no modal widget right after loadProject (got %r)" % modal_class())
-        ok = yield ("until", lambda: button_text() == "1", LOAD_TIMEOUT_S)
-        check(ok, "the button shows exactly 1 unread after the load (got %r)" % button_text())
+        ok = yield ("until", lambda: nc.unread_text() == "1", LOAD_TIMEOUT_S)
+        check(ok, "the button shows exactly 1 unread after the load (got %r)" % nc.unread_text())
         yield ("sleep", SETTLE_MS)
         check(modal_class() is None, "no modal dialog after the load settled (got %r)" % modal_class())
-        gt.shot("m590-load-warnings.png")
-        yield from open_popup()
-        found = cards()
-        titles = [card_title(c) for c in found]
-        check(titles == ["Project loader"], "one notification titled Project loader (got %r)" % (titles,))
+        found = nc.cards()
+        check(nc.titles() == ["Project loader"], "one card titled Project loader (got %r)" % nc.titles())
         got = found[0]["actions"] if found else None
         check(got == ["Show Error Log"], "the load warnings card offers Show Error Log (got %r)" % (got,))
+        gt.shot("m590-load-warnings.png")
         hide_log_windows()
-        check(press_in_card("Project loader", "notificationAction", 0), "clicked the card's Show Error Log")
+        check(nc.press_in_card("Project loader", "notificationAction", 0), "clicked the card's Show Error Log")
         ok = yield ("until", log_window_shown, UPDATE_TIMEOUT_S)
         check(ok, "the load warnings action opened the log window")
         hide_log_windows()
-        press("notificationClear")
-        yield ("sleep", 300)
-        yield from close_popup()
+        yield from empty_history()
 
         gt.section("repeats")
         started = time.time()
@@ -362,36 +391,33 @@ try:
             app.notify("warning", "Repeat", "the same message")
         check(time.time() - started < 10.0, "%d posts returned promptly (%.2f s)" % (REPEATS, time.time() - started))
         check(modal_class() is None, "no modal widget after the repeats")
-        yield ("sleep", 300)
-        yield from open_popup()
-        found = cards()
-        check(len(found) == 1, "one card for %d identical posts (got %d)" % (REPEATS, len(found)))
-        counts = [card_count(c) for c in found]
+        ok = yield from shows("Repeat")
+        check(ok, "one card for %d identical posts (got %r)" % (REPEATS, nc.titles()))
+        counts = [c["notificationCount"] for c in nc.cards()]
         want = "×%d" % REPEATS
         check(counts == [want], "the card's count is %s (got %r)" % (want, counts))
-        press("notificationClear")
-        yield ("sleep", 300)
-        yield from close_popup()
+        yield from empty_history()
 
         gt.section("many")
-        for i in range(DISTINCT):
-            app.notify(("info", "warning", "error")[i % 3], "Notification %02d" % i, "message number %d\nmore detail" % i)
+        names = ["Notification %02d" % i for i in range(DISTINCT)]
+        for i, name in enumerate(names):
+            app.notify(("info", "warning", "error")[i % 3], name, "message number %d\nmore detail" % i)
+        yield ("sleep", SETTLE_MS)
+        check(len(nc.cards()) == MAX_TOASTS, "%d toasts for %d posts (got %r)" % (MAX_TOASTS, DISTINCT, nc.titles()))
+        yield from nc.open_history()
+        shown = nc.titles()
+        check(0 < len(shown) < DISTINCT and shown == names[-len(shown):],
+              "the history shows the newest that fit (got %r)" % (shown,))
+        check(all(c["rect"].top() >= 0 for c in nc.cards()), "every card is inside the window")
+        require(bool(shown), "there is a card to turn the wheel over")
+        require(nc.wheel(shown[-1], 3), "turned the wheel over a card")
         yield ("sleep", 300)
-        yield from open_popup()
-        check(len(cards()) >= 1, "the popup lists cards (got %d)" % len(cards()))
-        p = popup()
-        scroll = p.findChild(QScrollArea, "notificationList") if p is not None else None
-        maximum = scroll.verticalScrollBar().maximum() if scroll is not None else 0
-        check(maximum > 0, "%d cards make the list scroll (scroll range %d)" % (DISTINCT, maximum))
-        if scroll is not None:
-            scroll.verticalScrollBar().setValue(maximum // 2)
-        scroll = None
-        p = None
-        yield ("sleep", 200)
-        gt.shot("m590-popup-many.png")
-        press("notificationClear")
+        scrolled = nc.titles()
+        check(scrolled[-1:] == names[-4:-3], "three notches move to older cards (got %r)" % (scrolled,))
+        require(bool(scrolled) and nc.wheel(scrolled[0], -10), "turned the wheel back")
         yield ("sleep", 300)
-        yield from close_popup()
+        check(nc.titles() == shown, "and back to the newest (got %r)" % nc.titles())
+        yield from empty_history()
 
     def start():
         global app
@@ -399,7 +425,7 @@ try:
         gt.run(test())
 
     def window_up():
-        return bool(main_windows()) and button() is not None
+        return nc.main_window() is not None
 
     def wait_for_window():
         deadline = time.time() + 60.0

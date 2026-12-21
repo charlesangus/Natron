@@ -28,9 +28,7 @@
 
 #include "Global/Macros.h"
 
-#include <QPointer>
 #include <QToolButton>
-#include <QtGlobal>
 
 #include "Engine/EngineFwd.h"
 #include "Gui/GuiFwd.h"
@@ -39,11 +37,11 @@ class QTimer;
 
 NATRON_NAMESPACE_ENTER
 
-class NotificationPopup;
+class NotificationToasts;
 
 /**
  * @brief The status bar button of a main window that shows how many notifications are unread,
- * tinted by the most severe of them, and opens the notification history. Every window has one;
+ * tinted by the most severe of them, and shows or hides the notification history. Every window has one;
  * they all follow the application's single NotificationCenter, so reading in one window clears
  * the count in all of them.
  **/
@@ -58,29 +56,22 @@ public:
 
     virtual ~NotificationButton() OVERRIDE;
 
-    NotificationPopup* getPopup() const;
-
 public Q_SLOTS:
 
     void refresh();
 
-    void togglePopup();
+    void toggleHistory();
 
 private Q_SLOTS:
 
     void onCenterChanged();
 
-    void onCenterPosted(quint64 id);
-
-    void showNewestInStatusBar();
-
 private:
     bool isGuiClosing() const;
 
     Gui* _gui;
-    QPointer<NotificationPopup> _popup;
+    NotificationToasts* _toasts;
     QTimer* _refreshTimer;
-    QTimer* _postedTimer;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -837,29 +837,59 @@ QToolButton#ColorSelectorButton:pressed {
     left: 0px;
 }
 
-/* A card in the notification history: raised above the list, its action buttons drawn in the base
-   colour so they stand out from it. */
-QFrame#notificationCard {
+/* The notification cards and the button bar under the history. Each floats on its own over the main
+   window, one step lighter than it. The corner radius is repeated in NotificationToasts.cpp for the
+   accent strip and the shadow. */
+QFrame#notificationToast,
+QFrame#notificationHistoryEmpty,
+QFrame#notificationHistoryBar {
     background-color: %3;
     border: 1px solid %4;
-    border-radius: 6px;
+    border-radius: 8px;
 }
-QFrame#notificationCard QLabel,
-QFrame#notificationCard QWidget#notificationActions {
+QFrame#notificationHistoryBar {
+    border-radius: 13px;
+}
+QWidget#notificationToastShadow,
+QWidget#notificationActions,
+QFrame#notificationToast QLabel,
+QFrame#notificationHistoryEmpty QLabel {
     background-color: transparent;
 }
-QFrame#notificationCard QPushButton {
+QFrame#notificationToast QLabel#notificationTime,
+QFrame#notificationToast QLabel#notificationCount,
+QFrame#notificationHistoryEmpty QLabel {
+    color: %12;
+}
+QFrame#notificationToast QPushButton,
+QFrame#notificationHistoryBar QPushButton {
+    background-color: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+QFrame#notificationToast QPushButton#notificationToastMore {
+    color: %12;
+    padding: 4px 0px;
+}
+QFrame#notificationToast QPushButton:hover,
+QFrame#notificationHistoryBar QPushButton:hover {
     background-color: %2;
 }
-QFrame#notificationCard QPushButton:pressed {
+QFrame#notificationToast QPushButton#notificationToastMore:hover {
+    background-color: transparent;
+    color: %5;
+}
+QFrame#notificationToast QPushButton:pressed,
+QFrame#notificationHistoryBar QPushButton:pressed {
     background-color: %4;
 }
-QToolButton#notificationCardClose {
+QToolButton#notificationToastClose {
     background-color: transparent;
     border: none;
     border-radius: 3px;
     padding: 1px;
 }
-QToolButton#notificationCardClose:hover {
-    background-color: %4;
+QToolButton#notificationToastClose:hover {
+    background-color: %2;
 }

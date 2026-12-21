@@ -123,3 +123,108 @@ Two existing designs inform this. They are described here by behaviour only.
 - The session-layer design splits viewer-only overrides from authored edits. Natron's draw states are already viewer-only (see above); making an authored hide is a different, deliberate act.
 - The reference leaves transform-handle targeting unspecified, so the relation to the transform-target preference is a Natron decision.
 - Neither reference covers keying at the current frame, instance proxies, unloaded payloads or live sessions.
+
+## Proposed model
+
+The scope is a Group whose children are ordinary scene nodes. Every interactive edit made "into the scope" finds or creates one of those nodes (a processor) and writes its knobs. The scope has no state of its own beyond its children, so everything below follows from the nodes inside it. Where a rule depends on a fork in "Open questions" (one scope or several, how the current scope is chosen, a scope not upstream of the viewed node, replace or join the transform-target preference), the rule is written against "the scope the edit goes to" and holds whichever way the fork is decided.
+
+### The scope node
+
+A Group with Input and Output passes scene data unchanged: `NodeGroup::getOutputDataKind` and `getInputDataKind` return `eDataKindPolymorphic`, so the scope needs no new graph machinery. Two ways to mark a Group as a scope:
+
+| | Group subclass (own plugin ID, like `NetworkBuilder` or `TrackerNode`) | Plain Group with a marker knob |
+| --- | --- | --- |
+| Serialization | The plugin ID says what it is; children serialize as for any Group. | A bool knob saved with the Group. Either it is added to every Group, or it is a user knob that a user can delete or rename. |
+| Python | Created by plugin ID; scripts reach the children through the Group API like any NodeGroup subclass. | Any Group, including one built by a script, becomes a scope by setting a knob. |
+| Group UI | Its own menu entry, icon and colour, and room for scope actions (list or clear edits, orphan list) as knobs. | Looks like any Group unless the node graph reads the knob. Scope actions sit on every Group or nowhere. |
+| Kind-agnostic | The same: both are Groups with polymorphic data kinds. | The same. |
+| Finding it | `dynamic_cast` on a node's containing group. | A knob lookup on a node's containing group. |
+| Diff | A scope appears as a node type (`+ EditScope1`). | A scope appears as a knob change on a Group. |
+| PyPlug instances | Not a scope by construction. | Must refuse the marker: a PyPlug update would overwrite edits. |
+
+Proposed: the subclass. No backward compatibility means there is no existing Group to convert, and an explicit type keeps the scope visible in the graph, in diffs and in Python.
+
+Finding a scope in the graph needs care. Upstream walks that use `Node::getInput` go through groups transparently: `applyNodeRedirectionsUpstream` jumps from a pass-through Group to its Output's input and from an Input to the Group's outer input, so the Group node itself is never visited, and an empty scope (Input wired straight to Output) is not seen at all. A search for "scopes upstream of the viewed node" therefore walks with `getRealInput` and descends through Group nodes, or tests each visited node's containing group. Either way it reads only connections, no scene data, so it runs on the UI thread.
+
+### Processors per edit kind
+
+The processors are existing nodes in `Engine/Nodes/Scene/`:
+
+- **Transform drag: USDEditTransform** in Append mode. It has a Prim Pattern (`primPattern`), Mode (`mode`: Append, Replace), the translate, rotate, scale and uniform scale knobs and Pivot (`pivot`). Append keeps every upstream op, including animated ones, and adds one op after them.
+- **Inspector value: USDSetAttribute.** It has Prim Pattern, Attribute Name (`attributeName`), Value Type (`valueType`, from `USDSetAttributeLookup::getValueTypes`), Primvar (`primvar`) and a value knob built for the type. It takes any attribute name, custom or schema, and any type in its list. USDEditPrim is the other candidate and is not proposed: it needs a schema chosen per node, its attribute knobs depend on that schema (an attribute with no schema has none), and one node covers many attributes, so it is a coarser unit than one cell. Values outside USDSetAttribute's types (arrays, matrices) and relationships are not editable in place; the inspector says why. USDEditPrim's relationship modes can take relationships later.
+- **Visibility toggle: USDPrune in Hide mode** (`mode` = `hide`, Prune Unselected off) for hide. For unhide of a prim hidden upstream of the scope: **USDSetAttribute** on `visibility`, type `token`, value `inherited`.
+- **Active toggle: USDPrune in Deactivate mode** (`mode` = `deactivate`) for deactivate. USDSetAttribute cannot reactivate: active is prim metadata, not an attribute. Reactivation of a prim deactivated upstream of the scope uses **USDConfigurePrim** with its Active knob (`active`) authored on and set on; its tooltip states that a Prim Pattern of plain paths reaches an inactive prim.
+
+All processors created by the scope hold plain absolute prim paths, never wildcards. A plain path means the same thing whatever the viewer has loaded, and it can be matched as text without evaluating anything.
+
+### Find-or-create rules
+
+**Which path.** The viewer and the inspector work on the viewed node's stage. Between the viewed node and the scope, a re-parenting node can change a prim's path. The edit's path is mapped back to the scope's output with `SceneReparentNode::mapToInputPath`, the walk `findOwner` already does. A prim that has no path at the scope (made downstream of it) cannot be edited there; the edit is refused with a message saying so.
+
+**Matching.** Find scans the scope's children as text (the knob values), not their matched prims, so it never evaluates or loads anything:
+
+- transform: an enabled USDEditTransform whose pattern is exactly the prim's path;
+- inspector value: an enabled USDSetAttribute whose pattern is exactly the path and whose attribute name and Primvar match;
+- hide and unhide, deactivate and reactivate: the scope's one enabled node of that shape (USDPrune in Hide mode, USDSetAttribute on `visibility` with `inherited`, USDPrune in Deactivate mode, USDConfigurePrim with only Active authored), whatever paths it lists.
+
+Disabled nodes are skipped: a disabled edit was turned off on purpose, and a new gesture makes a new edit. When several nodes match (a user duplicated one, or two live-session peers created one each), the last one in the chain wins, because it is the strongest. Nodes the user placed by hand count when they have the shape; nothing marks a node as made by the scope.
+
+**Pattern growth or one node per prim.** The choice depends on the kind:
+
+- *Transforms: one USDEditTransform per prim.* A USDEditTransform applies one transform to every prim it matches, each in its own frame (`editExistingNode` solves the delta in the last prim's op space). Prims whose frames differ would not move by the same world delta, and dragging one prim later would move the others too. One node per prim keeps each prim exact, keyable on its own and merged on its own. A drag of several prims finds or creates one processor per prim, all in the gesture's one undo step. The cost is many nodes for large selections.
+- *Inspector values: one USDSetAttribute per prim and attribute.* The value belongs to one cell.
+- *Toggles: one growing node per kind per scope.* A toggle carries no per-prim value, and bulk toggles from the Scene Graph panel can touch hundreds of rows; hundreds of nodes would clutter the scope and lengthen every upstream walk. Paths are written one per line, sorted, so the graph merge's line-based string handling (M103 - Graph Diff And Merge) conflicts only when two sides touch neighbouring lines.
+
+**Toggle rules.** The hide and unhide lists stay disjoint, as do the deactivate and reactivate lists, so their order in the chain does not matter:
+
+- hide: remove the path from the unhide list if it is there; otherwise add it to the Hide list if the prim is visible;
+- unhide: remove the path from the Hide list if it is there; otherwise add it to the unhide list. If an ancestor is invisible, unhiding the prim shows nothing, so the edit is refused with a message naming the ancestor;
+- deactivate and reactivate follow the same pattern with the Deactivate and reactivate lists;
+- a list left empty deletes its node in the same step.
+
+**Chain order.** A new processor goes between the Output and its current input, at the end of the chain, so the newest edit is the strongest. A processor that is found is edited in place and does not move. If the Output has no input, the new node connects the Input to the Output.
+
+**A processor whose prim disappears** (renamed, removed or deactivated upstream) stays. It matches nothing and warns. It is never deleted automatically: an upstream change must not destroy edits or make diff noise. A follow-up adds retarget and clear to the scope's panel. A prim under an unloaded payload has not disappeared: when the nearest existing ancestor holds an unloaded payload, the state is unknown and is not reported as missing, and nothing is loaded to find out.
+
+### Writing an edit
+
+**One undo step per gesture.** Today the paths mix stacks. `createEditNode` pushes its `ReconnectInputsCommand` through the node graph's `pushUndoCommand` inside the history step `commit` opens. The knob prim tools' `writePrimText` pushes a `KnobUndoCommand` on the knob's own stack while `setOnCurrentNode` pushes a `SetPrimKnobCommand` through the history. Draw-state edits push nothing. Every scope write instead runs inside one `UndoHistory::openStep` / `closeStep`: node creation, the reconnect, pattern edits (`applySceneStringEdit`) and value edits (`SceneKnobEdit` through `applySceneKnobEdits`), labelled by the gesture (`Move <prim>`, `Hide <prim>`, `Set <attribute> on <prim>`). One undo removes the values and any nodes the gesture created. Processors are created with their plain defaults and the values are then written as edits in the same step, rather than seeded as creation defaults the way `createEditNode` does it, so Reset on a knob means "no edit".
+
+**Keying at the current frame.** The rule is the one `applySceneKnobEdits` already applies: a dimension that is animated gets a key at the current frame (`SceneKnobEdit::animated`, and `hadKey` so undo removes a key it added); a static dimension is written as a value. A new processor starts static. Key Transform (`keyTransforms`) and pivot edits (`commitPivot`) find placers and never create; with a scope they also find its processor for the prim. Toggles cannot animate: USDPrune's mode and every Prim Pattern are not animatable, nor is USDConfigurePrim's Active. A static USDSetAttribute value over an attribute that is time-sampled upstream replaces the animation, and the inspector says so when the edit is made.
+
+**New-processor transform space.** `editExistingNode` solves a drag in the space of the processor's op as composed on the viewed stage, which is exact. A new processor has no op on that stage yet, so `createEditNode` assumes its op goes last in the prim's world frame. That holds unless a node between the scope and the viewed node transforms the prim or an ancestor; then the first drag of a new processor lands off by that transform, and later drags are exact. To check in the spike or the implementation.
+
+### Serialization, graph diff and live sessions
+
+- **Serialization:** nodes only. The scope saves as a Group with its children; there is no index from prim to processor, because find rebuilds it from the knobs each time.
+- **Graph diff and merge** (M103 - Graph Diff And Merge): processors are ordinary nodes inside a Group, which the merge recurses into. One node per prim for transforms and values means two artists editing different prims merge cleanly as node additions. Toggle lists merge line by line, as above. A set-merge handler for path-list knobs (native nodes may register their own) would remove the neighbouring-line conflicts; it is a candidate follow-up. Processors get readable names from kind and prim leaf (`Move_Box1`, `Hide1`) so the readable diff says what each edit is.
+- **Live sessions** (M105 - Live Session Core, M106 - Live Session Presence And Undo): scope edits are graph operations like any other. Two peers may find nothing and each create a processor for the same prim; both nodes survive, the later one in the chain wins, and find keeps choosing it, so nothing is lost and a duplicate can be deleted by hand. One step per gesture is one entry on the peer's own undo stack.
+
+### Overridden-downstream warning
+
+After a gesture, a worker job reads the viewed node's stage under the stage lock (as the inspector does) and calls `SceneOps::getPropertyOpinions` for the edited property at the current frame. For active, which is metadata, it calls `getPrimOpinions`. Each `SceneOpinion` names its `owner` node. If the strongest opinion is owned by a node downstream of the scope, the edit is overridden: the viewer and the inspector name that node. For a transform the property is `xformOpOrder`: the edit is overridden when a downstream node authored an order that drops the processor's op, as a Replace-mode USDEditTransform does. The check never blocks the UI thread and never loads a payload; an unloaded branch gives "unknown", not "overridden".
+
+### Instances and unloaded payloads
+
+- **No authoring inside instance proxies.** The transform widget already drops instance proxies and prims in prototypes (`SceneTransformWidget.cpp`, `IsInstanceProxy`, `IsInPrototype`). Inspector edits and toggles on such a prim are refused with a message naming the instance root. The instance root itself is an ordinary prim and can be moved, hidden or deactivated. Making it non-instanceable is a separate, explicit act (USDConfigurePrim's Instanceable).
+- **Never load a payload to make an edit.** Plain paths author without loading. Prims inside an unloaded payload are not on the viewer stage, so they cannot be picked; the payload's own prim can be edited. The orphan and override checks treat unloaded branches as unknown.
+
+### Handle drags outside the policy, and the open node
+
+- `commitOpHandleDrag` edits the USDEditTransform whose panel is open, and `writeGeoDrag` edits the geometry node whose handles are drawn. Both target a node the user chose explicitly, so they keep doing so with a scope current. A scope processor whose panel is open is edited by its own handles like any USDEditTransform. The one creating branch, `geoDragCreates` with `createGeoTransformAfter`, works on the geometry chain, which a scene scope does not sit on; moving it into a scope is left for later.
+- `createEditNode` opens the new node's settings panel (`openSettingsPanel`) so that the next drag finds it as the open node. Scope find-or-create matches by prim and does not need the panel; a drag of several prims would open one panel per prim. Scope creations therefore do not open panels. How this sits beside the Open Edit policy depends on the replace-or-join fork.
+
+### Summary per edit kind
+
+| Edit kind | Processor | Find-or-create rule | Undo |
+| --- | --- | --- | --- |
+| Transform drag | USDEditTransform, Append mode, one plain path | The enabled USDEditTransform in the scope whose pattern is exactly the mapped path, else a new one before the Output. One per prim; a drag of several prims acquires one each. | One step `Move <prim>`: creations, reconnects and knob edits; keys at the frame only for animated dimensions. |
+| Inspector value | USDSetAttribute, one plain path, the attribute's name and type | The enabled USDSetAttribute with that exact path, attribute name and Primvar flag, else a new one before the Output. Types outside its list and relationships are refused. | One step `Set <attribute> on <prim>`: creation and the value (keyed if the value knob is animated). |
+| Visibility toggle | USDPrune Hide (hide); USDSetAttribute `visibility` = `inherited` (unhide of a prim hidden upstream) | One growing node of each per scope, one sorted path per line. Hide removes the path from the unhide list or adds it to the Hide list; unhide does the reverse. A list left empty deletes its node. Unhide under an invisible ancestor is refused. | One step `Hide <prim>` / `Unhide <prim>`, including a node created or deleted. Not animatable. |
+| Active toggle | USDPrune Deactivate (deactivate); USDConfigurePrim Active on (reactivate of a prim deactivated upstream) | Same as visibility with the Deactivate and reactivate lists. | One step `Deactivate <prim>` / `Activate <prim>`. Not animatable. |
+
+### How the forks bear on the model
+
+- **One or several scopes, and how the current one is chosen:** every rule above takes the scope as an input (`acquire...(scope, path, ...)`), so it does not care how the scope was chosen.
+- **Scope not upstream of the viewed node:** path mapping fails because the viewed node's history does not contain the scope. "Refuse" stops there. "Fall back to the transform-target preference" runs today's `SceneTransformPolicyTarget::commit`. "Edit anyway" writes the unmapped path and skips the override check, because the edit is not in the viewed history.
+- **Replace or join the transform-target preference:** the scope path is a separate target either way, a new `SceneTransformTarget` or a branch of `commit`. Replacing means the preference is not read while a scope is current. Joining means it becomes another value of `Settings::Viewer3DTransformTargetEnum`, or Owner first with the scope taking the unowned prims instead of `createEditNode`.

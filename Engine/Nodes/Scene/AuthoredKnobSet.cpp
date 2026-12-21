@@ -88,6 +88,24 @@ AuthoredKnobSet::add(KnobHolder* holder,
                      const KnobIPtr& knob,
                      SubjectEnum subject)
 {
+    return addPlaced(holder, knob, subject, [&page](const KnobIPtr& placed) { page->addKnob(placed); });
+}
+
+KnobBoolPtr
+AuthoredKnobSet::add(KnobHolder* holder,
+                     const KnobGroupPtr& group,
+                     const KnobIPtr& knob,
+                     SubjectEnum subject)
+{
+    return addPlaced(holder, knob, subject, [&group](const KnobIPtr& placed) { (void)group->addKnob(placed); });
+}
+
+KnobBoolPtr
+AuthoredKnobSet::addPlaced(KnobHolder* holder,
+                           const KnobIPtr& knob,
+                           SubjectEnum subject,
+                           const std::function<void(const KnobIPtr&)>& place)
+{
     KnobBoolPtr authored = AppManager::createKnob<KnobBool>(holder, std::string());
     const QString label = QString::fromStdString(knob->getLabel());
     QString tooltip;
@@ -112,8 +130,8 @@ AuthoredKnobSet::add(KnobHolder* holder,
     authored->setAnimationEnabled(false);
     authored->setDefaultValue(false);
     authored->setAddNewLine(false);
-    page->addKnob(authored);
-    page->addKnob(knob);
+    place(authored);
+    place(knob);
 
     {
         std::lock_guard<std::mutex> l(_lock);

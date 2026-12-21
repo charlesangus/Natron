@@ -2387,9 +2387,10 @@ selectPrimsWithPredicate(const PXR_NS::UsdStageRefPtr& stage,
                          const std::string& expression,
                          std::vector<PXR_NS::SdfPath>* paths,
                          std::string* errorMessage,
-                         const PXR_NS::Usd_PrimFlagsPredicate& predicate)
+                         const PXR_NS::Usd_PrimFlagsPredicate& predicate,
+                         std::vector<std::string>* warnings)
 {
-    return selectPrimsImpl(stage, expression, paths, errorMessage, std::function<bool()>(), predicate);
+    return selectPrimsImpl(stage, expression, paths, errorMessage, std::function<bool()>(), predicate, warnings);
 }
 
 bool

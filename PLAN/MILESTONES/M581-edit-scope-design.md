@@ -49,7 +49,7 @@ Designs an Edit Scope: a group node marked as the edit target. Interactive edits
 
 ## Phase 581.2: Design
 
-- [ ] M581.P2.T1 — Node model and processor rules
+- [x] M581.P2.T1 — Node model and processor rules
   - files: `docs/edit-scope.md`
   - approach: propose the scope as a Group subclass or a Group with a marker knob (with trade-offs), the processor node per edit kind, and the find-or-create rules: matching an existing processor by prim and kind, chain order inside the scope, pattern growth versus one node per prim, and what happens to a processor whose prim disappears. Cover undo (one step per gesture), keying at frame, serialization and graph-diff behaviour, live sessions, and the overridden-downstream warning.
   - verify: each edit kind named in `## Scope` (transform drag, inspector value, visibility toggle, active toggle) has a row stating its processor, its find-or-create rule and its undo.

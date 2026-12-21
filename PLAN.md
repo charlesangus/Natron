@@ -1134,6 +1134,7 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M222 - User Control Of GPU Placement (icons):** which overlay icons and fallback indicator? Candidates are in `build/m222-icons/` on the PM host and were sent as screenshots: GPU icon A/B/C, CPU icon A/B/C, forced marker 1/2, forced-GPU fallback indicator A/B/C.
 - **M524 - Vertical Node Style screenshot sign-off (PM, 2026-12-21):** the gate asks for your OK on each screenshot. 25 shots from gate run 50614219938 (920544c8fe) were sent in chat: node look, pipe shapes, Ports style, gestures. PR #738's review round is closed; main was merged (7b83e166f4) and PR CI is re-running. Reply OK, or list changes. The GUI bench rule is still open for a Docker host (inbox).
 - **M936 - 3D View Shows Only Current-Camera Frames (2026-12-18):** while a frame is pending, should the grey stand-in boxes also appear when Scene Stand-In Mode is Off, so Off no longer means "the last frame stays up"? Recommended: no. With Off, a pending frame shows the background colour with the grid, guides and handles at the current camera. Off users then see a bare view during a slow frame, where today they see a wrong one.
 

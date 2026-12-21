@@ -242,3 +242,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T02:40:00Z — change-request
 - refs: none
 - From natron-executor-5: flake seen again. `NatronUtilityRasterPart4` failed once and passed on the retry in gate run 50893981711 (M486 - Channel Network Core, which changes no Natron Utility code). Belongs with the RenderIsolation/Raster flakes already filed for M906 - Gate Flakes Round 2.
+
+### 2026-12-22T03:30:00Z — change-request
+- refs: none
+- From natron-executor-5: `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed in gate run 50892276222 (M367 - USD Camera Exposure). M958 - MoonRay Deep Fog Test Flakes (PR #745) fixes it and merges after M367.

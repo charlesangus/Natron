@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,7 +39,10 @@
 #include <QCoreApplication>
 #include <QObject>
 #include <QString>
+#include <QTemporaryDir>
 #include <QThread>
+#include <QUndoCommand>
+#include <QUndoStack>
 
 #include <gtest/gtest.h>
 
@@ -50,13 +54,22 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Network/Channel/ChannelCookScheduler.h"
 #include "Engine/Nodes/Network/Channel/ChannelNetwork.h"
+#include "Engine/Nodes/Network/Channel/ChannelNode.h"
 #include "Engine/Nodes/Network/Channel/ChannelOutput.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
+
+#include "Gui/KnobGuiContainerI.h"
+#include "Gui/KnobGuiValue.h"
+#include "Gui/KnobUndoCommand.h"
+
+#include "Serialization/ProjectBundleTestHelpers.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -148,10 +161,43 @@ networkTestLayout()
     out.type = kChannelPortType;
     out.typeClass = PortTypeClass::Channel;
     layout.outputs = { out };
+    ChannelNode::addChannelPage(&layout);
     layout.buildEffect = &NetworkTestNode::build;
 
     return layout;
 }
+
+// A settings panel's undo stack without the panel, so KnobUndoCommand runs as it does from the GUI.
+class UndoStackContainer
+    : public KnobGuiContainerI {
+public:
+    virtual Gui* getGui() const OVERRIDE FINAL
+    {
+        return nullptr;
+    }
+
+    virtual const QUndoCommand* getLastUndoCommand() const OVERRIDE FINAL
+    {
+        return undoStack.index() > 0 ? undoStack.command(undoStack.index() - 1) : nullptr;
+    }
+
+    virtual void pushUndoCommand(QUndoCommand* cmd) OVERRIDE FINAL
+    {
+        undoStack.push(cmd);
+    }
+
+    virtual KnobGuiPtr getKnobGui(const KnobIPtr& /*knob*/) const OVERRIDE FINAL
+    {
+        return KnobGuiPtr();
+    }
+
+    virtual int getItemsSpacingOnSameLine() const OVERRIDE FINAL
+    {
+        return 0;
+    }
+
+    mutable QUndoStack undoStack;
+};
 
 void
 registerNetworkTestPluginOnce()
@@ -185,6 +231,8 @@ protected:
 
     virtual void TearDown() OVERRIDE
     {
+        _first.reset();
+        _second.reset();
         _output.reset();
         _container.reset();
         getApp()->getProject()->reset(false, true);
@@ -283,8 +331,78 @@ protected:
         return message.toStdString();
     }
 
+    // first feeds second, second feeds the Output; the set cooked is "out" = gain of first + gain of second.
+    void buildChain(double firstGain,
+                    double secondGain)
+    {
+        _first = createInside(kNetworkTestPluginID);
+        _second = createInside(kNetworkTestPluginID);
+        ASSERT_TRUE(effectOf(_first) && effectOf(_second) && effectOf(_output));
+        setGain(_first, firstGain);
+        setGain(_second, secondGain);
+        ASSERT_TRUE(connect(_first, _second));
+        ASSERT_TRUE(connect(_second, _output));
+    }
+
+    static NodePtr innerByScriptName(const NodePtr& container,
+                                     const std::string& scriptName)
+    {
+        ChannelNetwork* const network = networkOf(container);
+        if (!network) {
+            return NodePtr();
+        }
+        for (const NodePtr& node : network->getNodes()) {
+            if (node->getScriptName() == scriptName) {
+                return node;
+            }
+        }
+
+        return NodePtr();
+    }
+
+    // Saves the project, resets it and loads the file back, then points the fixture at the loaded
+    // network. With dropCooks the cooked sets are forgotten in between, as in a new session.
+    bool saveAndReload(bool dropCooks,
+                       std::string* yaml = nullptr)
+    {
+        const std::string name = _container->getScriptName();
+        const std::string firstName = _first ? _first->getScriptName() : std::string();
+        const std::string secondName = _second ? _second->getScriptName() : std::string();
+        const ProjectPtr project = getApp()->getProject();
+        QTemporaryDir tmp;
+        if (!tmp.isValid()) {
+            return false;
+        }
+        const QString fileName = QString::fromUtf8("channelnetwork.ntpz");
+        if (!saveProjectBundle(project, tmp, fileName, yaml)) {
+            return false;
+        }
+        _first.reset();
+        _second.reset();
+        _output.reset();
+        _container.reset();
+        if (dropCooks) {
+            scheduler().cancelAllAndWait();
+        }
+        project->reset(false, true);
+        if (!project->loadProject(tmp.path() + QLatin1Char('/'), fileName)) {
+            return false;
+        }
+        _container = project->getNodeByName(name);
+        if (!networkOf(_container)) {
+            return false;
+        }
+        _output = networkOf(_container)->getResultNode();
+        _first = innerByScriptName(_container, firstName);
+        _second = innerByScriptName(_container, secondName);
+
+        return bool(_output);
+    }
+
     NodePtr _container;
     NodePtr _output;
+    NodePtr _first;
+    NodePtr _second;
 };
 
 TEST_F(ChannelNetworkTest, CreatesOneOutput)
@@ -537,4 +655,217 @@ TEST_F(ChannelNetworkTest, OutputCooksACopyOfItsInput)
     ChannelSampleSet unconnected;
     ASSERT_TRUE(output->cook(ChannelCookContext(ChannelCookSettings()), &unconnected, &error));
     EXPECT_EQ(0u, unconnected.channelCount());
+}
+
+TEST_F(ChannelNetworkTest, SaveLoadRestoresGraphAndKey)
+{
+    buildChain(2., 3.);
+    ASSERT_EQ(5., cookedValue());
+    const U64 containerHash = _container->getContentHash();
+    const U64 outputHash = _output->getContentHash();
+    const U64 firstHash = _first->getContentHash();
+    const U64 secondHash = _second->getContentHash();
+    const std::string firstName = _first->getScriptName();
+    const std::string secondName = _second->getScriptName();
+    const std::string outputName = _output->getScriptName();
+    EXPECT_NE(firstHash, secondHash);
+
+    ASSERT_TRUE(saveAndReload(false));
+    ASSERT_TRUE(bool(_first) && bool(_second));
+    ChannelNetwork* const network = networkOf(_container);
+    EXPECT_EQ(3u, network->getNodes().size());
+    EXPECT_EQ(1u, network->getResultNodes().size());
+    EXPECT_EQ(PLUGINID_CHANNEL_OUTPUT, _output->getPluginID());
+    EXPECT_EQ(outputName, _output->getScriptName());
+    EXPECT_EQ(_second, _output->getRealInput(0));
+    EXPECT_EQ(_first, _second->getRealInput(0));
+    EXPECT_FALSE(bool(_first->getRealInput(0)));
+    EXPECT_FALSE(bool(_second->getRealInput(1)));
+
+    EXPECT_EQ(firstHash, _first->getContentHash());
+    EXPECT_EQ(secondHash, _second->getContentHash());
+    EXPECT_EQ(outputHash, _output->getContentHash());
+    EXPECT_EQ(containerHash, _container->getContentHash());
+    EXPECT_EQ(5., cookedValue());
+    EXPECT_FALSE(_container->hasPersistentMessage());
+}
+
+TEST_F(ChannelNetworkTest, CacheNotSaved)
+{
+    buildChain(1000.25, 234.);
+    ASSERT_EQ(1234.25, cookedValue());
+    const ChannelSampleSetConstPtr before = scheduler().published(_output).set;
+    ASSERT_TRUE(bool(before));
+    ASSERT_EQ(1u, before->channelCount());
+    const std::vector<double> samples = before->channel(0).samples();
+    EXPECT_GT(scheduler().cache().entryCount(), 0u);
+    const U64 key = _output->getContentHash();
+
+    std::string yaml;
+    ASSERT_TRUE(saveAndReload(true, &yaml));
+    EXPECT_EQ(std::string::npos, yaml.find("1234.25"));
+    EXPECT_EQ(key, _output->getContentHash());
+
+    // Cooks start from the event loop, so nothing is cooked or cached right after the load.
+    EXPECT_EQ(0u, scheduler().cache().entryCount());
+    EXPECT_FALSE(bool(scheduler().lookup(_output)));
+
+    EXPECT_EQ(1234.25, cookedValue());
+    const ChannelSampleSetConstPtr after = scheduler().published(_output).set;
+    ASSERT_TRUE(bool(after));
+    ASSERT_EQ(1u, after->channelCount());
+    EXPECT_EQ(samples, after->channel(0).samples());
+    EXPECT_EQ(key, _output->getContentHash());
+    EXPECT_TRUE(bool(scheduler().lookup(_output)));
+}
+
+TEST_F(ChannelNetworkTest, RangeChangeRekeysAfterLoad)
+{
+    buildChain(2., 3.);
+    KnobChoice* const range = dynamic_cast<KnobChoice*>(effectOf(_second)->getAttributeKnob(kChannelNodeParamRange).get());
+    KnobDouble* const start = dynamic_cast<KnobDouble*>(effectOf(_second)->getAttributeKnob(kChannelNodeParamStart).get());
+    KnobDouble* const end = dynamic_cast<KnobDouble*>(effectOf(_second)->getAttributeKnob(kChannelNodeParamEnd).get());
+    ASSERT_TRUE(range != nullptr && start != nullptr && end != nullptr);
+    range->setValue((int)ChannelRangeMode::Custom);
+    start->setValue(1.);
+    end->setValue(10.);
+    ASSERT_EQ(5., cookedValue());
+    const std::size_t shortCount = scheduler().published(_output).set->channel(0).samples().size();
+    const U64 shortKey = _container->getContentHash();
+
+    ASSERT_TRUE(saveAndReload(true));
+    ASSERT_TRUE(bool(_second));
+    EXPECT_EQ(shortKey, _container->getContentHash());
+    EXPECT_EQ(5., cookedValue());
+    const ChannelSampleSetConstPtr shortSet = scheduler().published(_output).set;
+    ASSERT_TRUE(bool(shortSet));
+    EXPECT_EQ(shortCount, shortSet->channel(0).samples().size());
+
+    KnobDouble* const loadedEnd = dynamic_cast<KnobDouble*>(effectOf(_second)->getAttributeKnob(kChannelNodeParamEnd).get());
+    ASSERT_TRUE(loadedEnd != nullptr);
+    EXPECT_EQ(10., loadedEnd->getValue());
+    loadedEnd->setValue(20.);
+    EXPECT_NE(shortKey, _container->getContentHash());
+    EXPECT_EQ(5., cookedValue());
+    const ChannelSampleSetConstPtr longSet = scheduler().published(_output).set;
+    ASSERT_TRUE(bool(longSet));
+    EXPECT_GT(longSet->channel(0).samples().size(), shortCount);
+
+    loadedEnd->setValue(10.);
+    EXPECT_EQ(shortKey, _container->getContentHash());
+    EXPECT_EQ(5., cookedValue());
+    EXPECT_EQ(shortSet, scheduler().published(_output).set);
+}
+
+TEST_F(ChannelNetworkTest, CopyPasteCooksEqual)
+{
+    buildChain(2., 3.);
+    ASSERT_EQ(5., cookedValue());
+    const ChannelSampleSetConstPtr original = scheduler().published(_output).set;
+    ASSERT_TRUE(bool(original));
+    const U64 containerHash = _container->getContentHash();
+    const U64 outputHash = _output->getContentHash();
+
+    Serialization::NodeSerializationPtr copy = std::make_shared<Serialization::NodeSerialization>();
+    _container->toSerialization(copy.get(), false);
+    CreateNodeArgs args(copy->pluginID, getApp()->getProject());
+    args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, copy);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+    const NodePtr pasted = getApp()->createNode(args);
+    ASSERT_TRUE(bool(pasted));
+    ASSERT_TRUE(pasted != _container);
+    const NodeGroupPtr pastedGroup = std::dynamic_pointer_cast<NodeGroup>(pasted->getEffectInstance());
+    ASSERT_TRUE(bool(pastedGroup));
+    std::map<std::string, bool> moduleUpdatesProcessed;
+    EXPECT_TRUE(NodeCollection::restoreFromSerialization(copy->children, pastedGroup, true, &moduleUpdatesProcessed));
+
+    ChannelNetwork* const pastedNetwork = networkOf(pasted);
+    ASSERT_TRUE(pastedNetwork != nullptr);
+    EXPECT_NE(_container->getScriptName(), pasted->getScriptName());
+    EXPECT_EQ(3u, pastedNetwork->getNodes().size());
+    EXPECT_EQ(1u, pastedNetwork->getResultNodes().size());
+    const NodePtr pastedOutput = pastedNetwork->getResultNode();
+    ASSERT_TRUE(bool(pastedOutput));
+    EXPECT_TRUE(pastedOutput != _output);
+    ASSERT_TRUE(bool(pastedOutput->getRealInput(0)));
+    EXPECT_TRUE(pastedOutput->getRealInput(0) != _second);
+    ASSERT_TRUE(bool(pastedOutput->getRealInput(0)->getRealInput(0)));
+
+    // The key is the content, so the copy shares the original's cooked set.
+    EXPECT_EQ(outputHash, pastedOutput->getContentHash());
+    EXPECT_EQ(containerHash, pasted->getContentHash());
+    pumpPosted();
+    ASSERT_TRUE(pumpUntil([&]() { return !scheduler().published(pastedOutput).cooking && bool(scheduler().published(pastedOutput).set); }));
+    const ChannelSampleSetConstPtr copied = scheduler().published(pastedOutput).set;
+    ASSERT_TRUE(bool(copied));
+    ASSERT_EQ(1u, copied->channelCount());
+    EXPECT_EQ(original->channel(0).samples(), copied->channel(0).samples());
+    EXPECT_FALSE(pasted->hasPersistentMessage());
+
+    // Editing the copy leaves the original alone.
+    setGain(pastedOutput->getRealInput(0), 10.);
+    EXPECT_NE(outputHash, pastedOutput->getContentHash());
+    EXPECT_EQ(outputHash, _output->getContentHash());
+    EXPECT_EQ(5., cookedValue());
+    pasted->destroyNode(false, false);
+}
+
+TEST_F(ChannelNetworkTest, UndoRestoresKey)
+{
+    buildChain(2., 3.);
+    ASSERT_EQ(5., cookedValue());
+    const U64 containerHash = _container->getContentHash();
+    const U64 outputHash = _output->getContentHash();
+    const ChannelSampleSetConstPtr original = scheduler().published(_output).set;
+
+    KnobIPtr knob = effectOf(_first)->getAttributeKnob("gain");
+    ASSERT_TRUE(bool(knob));
+    UndoStackContainer container;
+    const KnobGuiPtr gui = std::make_shared<KnobGuiDouble>(knob, &container);
+    gui->pushUndoCommand(new KnobUndoCommand<double>(gui, 2., 7., 0, false));
+    ASSERT_EQ(1, container.undoStack.count());
+    EXPECT_NE(containerHash, _container->getContentHash());
+    EXPECT_NE(outputHash, _output->getContentHash());
+    EXPECT_EQ(10., cookedValue());
+
+    container.undoStack.undo();
+    EXPECT_EQ(containerHash, _container->getContentHash());
+    EXPECT_EQ(outputHash, _output->getContentHash());
+    EXPECT_EQ(5., cookedValue());
+    EXPECT_EQ(original, scheduler().published(_output).set);
+
+    container.undoStack.redo();
+    EXPECT_NE(containerHash, _container->getContentHash());
+    EXPECT_EQ(10., cookedValue());
+
+    container.undoStack.undo();
+    EXPECT_EQ(containerHash, _container->getContentHash());
+    EXPECT_EQ(5., cookedValue());
+}
+
+TEST_F(ChannelNetworkTest, OtherBuildersRefuseChannelNodes)
+{
+    const std::vector<std::string> builders = { PLUGINID_NATRON_GEOKERNELGRAPH, PLUGINID_NATRON_USDMATERIALBUILDER };
+    for (const std::string& builderId : builders) {
+        const NodePtr builder = create(builderId, getApp()->getProject());
+        ASSERT_TRUE(bool(builder)) << builderId;
+        const NetworkBuilder* const effect = dynamic_cast<const NetworkBuilder*>(builder->getEffectInstance().get());
+        ASSERT_TRUE(effect != nullptr) << builderId;
+        const size_t before = effect->getNodes().size();
+
+        const std::vector<std::string> channelNodes = { kNetworkTestPluginID, PLUGINID_CHANNEL_OUTPUT };
+        for (const std::string& pluginId : channelNodes) {
+            EXPECT_TRUE(effect->acceptsPlugin(pluginId)) << builderId << " " << pluginId;
+            std::string reason;
+            EXPECT_TRUE(effect->refusesNewNode(pluginId, &reason)) << builderId << " " << pluginId;
+            EXPECT_FALSE(reason.empty()) << builderId << " " << pluginId;
+            EXPECT_FALSE(bool(create(pluginId, std::dynamic_pointer_cast<NodeCollection>(builder->getEffectInstance())))) << builderId << " " << pluginId;
+        }
+        EXPECT_EQ(before, effect->getNodes().size()) << builderId;
+        EXPECT_FALSE(effect->refusesNewNode(PLUGINID_NATRON_DOT, nullptr)) << builderId;
+        builder->destroyNode(false, false);
+    }
 }

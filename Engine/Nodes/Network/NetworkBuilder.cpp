@@ -283,6 +283,9 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
         if (supportsTarget(kChannelTarget) && !hostsPlugin(pluginId)) {
             why = "A channel network holds channel nodes only, not " + layout->label + " nodes.";
+        } else if (!supportsTarget(kChannelTarget) && !hostsPlugin(pluginId)
+                   && std::find(layout->targets.begin(), layout->targets.end(), std::string(kChannelTarget)) != layout->targets.end()) {
+            why = "Channel nodes belong inside a channel network only, not " + getPluginLabel() + " graphs.";
         } else if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
             why = "This graph holds " + std::to_string(getGraphInputCount()) + " " + layout->label + " nodes, one for each of its inputs.";
         } else if (layout->groupConnector && !group) {

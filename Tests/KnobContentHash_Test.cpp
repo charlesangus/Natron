@@ -25,21 +25,32 @@
 
 #include "Global/Macros.h"
 
+#include <list>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <QTemporaryDir>
 
 #include <gtest/gtest.h>
 
 #include "BaseTest.h"
+#include "MultiTimeTestEffect.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -53,7 +64,203 @@ makeDoubleKnob(const NodePtr& node,
     return AppManager::createKnob<KnobDouble>(node->getEffectInstance().get(), name, 1, false);
 }
 
+#define kTestPluginIDPathReader "test.natron.built-in.PathReader"
+
+// Its path knob names a parameter of another node, "Node.param", and depends on it.
+class PathReaderEffect
+    : public NativeEffectBase {
+public:
+    struct Change {
+        KnobReadDependencyChangeEnum type;
+        std::string oldName;
+        std::string newName;
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = kTestPluginIDPathReader,
+        .label = "Test Path Reader",
+        .grouping = "Other/Test",
+        .outputKind = eDataKindImage,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new PathReaderEffect(n);
+    }
+
+    explicit PathReaderEffect(NodePtr n)
+        : NativeEffectBase(n)
+    {
+    }
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
+
+    virtual void addAcceptedComponents(int /*inputNb*/,
+                                       std::list<ImageLayerDesc>* comps) OVERRIDE FINAL
+    {
+        comps->push_back(ImageLayerDesc::getRGBAComponents());
+    }
+
+    virtual void addSupportedBitDepth(std::list<ImageBitDepthEnum>* depths) const OVERRIDE FINAL
+    {
+        depths->push_back(eImageBitDepthFloat);
+    }
+
+    virtual void onReadDependenciesChanged(const KnobIPtr& reader,
+                                           int dimension,
+                                           KnobReadDependencyChangeEnum change,
+                                           const std::string& oldName,
+                                           const std::string& newName) OVERRIDE FINAL
+    {
+        EXPECT_EQ(0, dimension);
+        changes.push_back(Change { change, oldName, newName });
+        if (reader != path.lock()) {
+            return;
+        }
+        if (change == eKnobReadDependencyRefreshed) {
+            resolve();
+        } else if (change == eKnobReadDependencyRenamed) {
+            const std::string current = path.lock()->getValue();
+            ASSERT_EQ(0u, current.find(oldName + "."));
+            path.lock()->setValue(newName + current.substr(oldName.size()));
+        }
+    }
+
+    int countOf(KnobReadDependencyChangeEnum type) const
+    {
+        int count = 0;
+        for (const Change& change : changes) {
+            count += (change.type == type);
+        }
+
+        return count;
+    }
+
+    std::weak_ptr<KnobString> path;
+    std::weak_ptr<KnobDouble> amount;
+    std::vector<Change> changes;
+    int pathChanges = 0;
+
+private:
+    virtual void initializeKnobs() OVERRIDE FINAL
+    {
+        KnobPagePtr page = createKnob<KnobPage>(std::string("Controls"));
+        KnobStringPtr pathKnob = createKnob<KnobString>(std::string("Path"));
+        pathKnob->setName("path");
+        pathKnob->setAnimationEnabled(false);
+        page->addKnob(pathKnob);
+        path = pathKnob;
+
+        KnobDoublePtr amountKnob = createKnob<KnobDouble>(std::string("Amount"));
+        amountKnob->setName("amount");
+        page->addKnob(amountKnob);
+        amount = amountKnob;
+    }
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum /*reason*/,
+                             ViewSpec /*view*/,
+                             double /*time*/,
+                             bool /*originatedFromMainThread*/) OVERRIDE FINAL
+    {
+        if (k != path.lock().get()) {
+            return false;
+        }
+        ++pathChanges;
+        resolve();
+
+        return true;
+    }
+
+    void resolve()
+    {
+        const std::string value = path.lock()->getValue();
+        const std::size_t dot = value.rfind('.');
+        std::vector<std::pair<KnobIPtr, int>> targets;
+        if (dot != std::string::npos) {
+            const NodePtr node = getApp()->getProject()->getNodeByFullySpecifiedName(value.substr(0, dot));
+            if (node) {
+                targets.push_back(std::make_pair(node->getKnobByName(value.substr(dot + 1)), 0));
+            }
+        }
+        path.lock()->setReadDependencies(0, targets);
+    }
+};
+
+struct PathNode {
+    NodePtr node;
+    KnobStringPtr path;
+    KnobDoublePtr amount;
+
+    PathReaderEffect* effect() const
+    {
+        return dynamic_cast<PathReaderEffect*>(node->getEffectInstance().get());
+    }
+
+    std::string pathToAmount() const
+    {
+        return node->getFullyQualifiedName() + ".amount";
+    }
+};
+
+bool
+isRead(const KnobIPtr& target,
+       const KnobIPtr& reader)
+{
+    KnobI::ListenerDimsMap listeners;
+    target->getListeners(listeners);
+    KnobI::ListenerDimsMap::const_iterator found = listeners.find(reader);
+
+    return (found != listeners.end()) && found->second[0].isListening;
+}
+
 } // namespace
+
+class KnobContentHash
+    : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        static std::once_flag once;
+        std::call_once(once, []() {
+            MultiTimeTest::registerPlugin<PathReaderEffect>();
+        });
+    }
+
+    PathNode wrap(const NodePtr& node)
+    {
+        PathNode ret;
+        ret.node = node;
+        PathReaderEffect* effect = node ? ret.effect() : 0;
+        if (effect) {
+            ret.path = effect->path.lock();
+            ret.amount = effect->amount.lock();
+        }
+
+        return ret;
+    }
+
+    PathNode make(const NodeCollectionPtr& group = NodeCollectionPtr())
+    {
+        CreateNodeArgs args(kTestPluginIDPathReader, group ? group : NodeCollectionPtr(getApp()->getProject()));
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+
+        return wrap(getApp()->createNode(args));
+    }
+
+    NodePtr makeGroup()
+    {
+        CreateNodeArgs args(PLUGINID_NATRON_GROUP, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+
+        return getApp()->createNode(args);
+    }
+};
 
 TEST_F(BaseTest, KnobContentHashIsStableAndIgnoresIdentity)
 {
@@ -326,4 +533,217 @@ TEST_F(BaseTest, KnobTangentWeightChangesValueSignalsAndHash)
     tangents.right = tangents.left + 1.;
     ASSERT_TRUE(knob->setTangentsAtTime(eCurveChangeReasonInternal, ViewSpec::all(), 0, 10., tangents, &changed));
     EXPECT_EQ(eKeyframeTypeBroken, changed.getInterpolation());
+}
+
+TEST_F(KnobContentHash, StructuredReadMovesListenerHash)
+{
+    PathNode reader = make();
+    PathNode target = make();
+    PathNode other = make();
+    ASSERT_TRUE(reader.path && target.amount && other.amount);
+
+    reader.path->setValue(target.pathToAmount());
+    ASSERT_TRUE(isRead(target.amount, reader.path));
+    const U64 before = reader.path->getContentHash();
+
+    target.amount->setValue(3.);
+    const U64 after = reader.path->getContentHash();
+    EXPECT_NE(before, after);
+
+    other.amount->setValue(5.);
+    EXPECT_EQ(after, reader.path->getContentHash());
+
+    reader.path->setReadDependencies(0, std::vector<std::pair<KnobIPtr, int>>());
+    EXPECT_FALSE(isRead(target.amount, reader.path));
+    const U64 unread = reader.path->getContentHash();
+    target.amount->setValue(4.);
+    EXPECT_EQ(unread, reader.path->getContentHash());
+}
+
+TEST_F(KnobContentHash, StructuredReadNotifiesOnKeyEdit)
+{
+    PathNode reader = make();
+    PathNode target = make();
+    ASSERT_TRUE(reader.path && target.amount);
+    reader.path->setValue(target.pathToAmount());
+
+    int changes = reader.effect()->pathChanges;
+    U64 hash = reader.path->getContentHash();
+    target.amount->setValueAtTime(1, 1., ViewSpec::all(), 0);
+    EXPECT_LT(changes, reader.effect()->pathChanges);
+    EXPECT_NE(hash, reader.path->getContentHash());
+
+    changes = reader.effect()->pathChanges;
+    hash = reader.path->getContentHash();
+    target.amount->setValueAtTime(10, 2., ViewSpec::all(), 0);
+    EXPECT_LT(changes, reader.effect()->pathChanges);
+    EXPECT_NE(hash, reader.path->getContentHash());
+
+    changes = reader.effect()->pathChanges;
+    reader.amount->setValue(7.);
+    EXPECT_EQ(changes, reader.effect()->pathChanges);
+}
+
+TEST_F(KnobContentHash, StructuredReadClearedOnTargetDelete)
+{
+    PathNode reader = make();
+    PathNode target = make();
+    ASSERT_TRUE(reader.path && target.amount);
+    KnobDoublePtr user = target.node->getEffectInstance()->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_TRUE(bool(user));
+
+    reader.path->setValue(target.node->getFullyQualifiedName() + ".extra");
+    ASSERT_TRUE(isRead(user, reader.path));
+    U64 hash = reader.path->getContentHash();
+    target.node->getEffectInstance()->deleteKnob(user.get(), false);
+    EXPECT_EQ(1, reader.effect()->countOf(eKnobReadDependencyDeleted));
+    EXPECT_FALSE(isRead(user, reader.path));
+    EXPECT_NE(hash, reader.path->getContentHash());
+    std::string error;
+    EXPECT_TRUE(reader.path->isExpressionValid(0, &error)) << error;
+
+    reader.path->setValue(target.pathToAmount());
+    ASSERT_TRUE(isRead(target.amount, reader.path));
+    hash = reader.path->getContentHash();
+    target.node->destroyNode(true, false);
+    EXPECT_EQ(2, reader.effect()->countOf(eKnobReadDependencyDeleted));
+    EXPECT_FALSE(isRead(target.amount, reader.path));
+    EXPECT_NE(hash, reader.path->getContentHash());
+}
+
+TEST_F(KnobContentHash, StructuredReadRestoredWhenTargetDeletionIsUndone)
+{
+    NodePtr group = makeGroup();
+    ASSERT_TRUE(bool(group));
+    PathNode reader = make();
+    PathNode target = make(std::dynamic_pointer_cast<NodeGroup>(group->getEffectInstance()));
+    ASSERT_TRUE(reader.path && target.amount);
+    reader.path->setValue(target.pathToAmount());
+    ASSERT_TRUE(isRead(target.amount, reader.path));
+    const U64 hash = reader.path->getContentHash();
+
+    // What removing the enclosing group in the node graph and undoing it do.
+    group->deactivate(std::list<NodePtr>(), true, false, true, false);
+    EXPECT_EQ(1, reader.effect()->countOf(eKnobReadDependencyDeleted));
+    EXPECT_FALSE(isRead(target.amount, reader.path));
+    EXPECT_NE(hash, reader.path->getContentHash());
+
+    group->activate(std::list<NodePtr>(), true, false);
+    EXPECT_EQ(1, reader.effect()->countOf(eKnobReadDependencyRestored));
+    EXPECT_TRUE(isRead(target.amount, reader.path));
+    EXPECT_EQ(hash, reader.path->getContentHash());
+}
+
+TEST_F(KnobContentHash, StructuredReadSurvivesReload)
+{
+    ProjectPtr project = getApp()->getProject();
+    // The reader is saved, and so restored, before the node it reads.
+    PathNode reader = make();
+    PathNode target = make();
+    ASSERT_TRUE(reader.path && target.amount);
+    target.amount->setValue(3.);
+    reader.path->setValue(target.pathToAmount());
+    const U64 hash = reader.path->getContentHash();
+    const std::string readerName = reader.node->getFullyQualifiedName();
+    const std::string targetName = target.node->getFullyQualifiedName();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("structured-reads.ntp");
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, 0));
+    project->reset(false, true);
+    reader = PathNode();
+    target = PathNode();
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    reader = wrap(project->getNodeByFullySpecifiedName(readerName));
+    target = wrap(project->getNodeByFullySpecifiedName(targetName));
+    ASSERT_TRUE(reader.path && target.amount);
+    EXPECT_LE(1, reader.effect()->countOf(eKnobReadDependencyRefreshed));
+    EXPECT_TRUE(isRead(target.amount, reader.path));
+    EXPECT_EQ(hash, reader.path->getContentHash());
+    target.amount->setValue(4.);
+    EXPECT_NE(hash, reader.path->getContentHash());
+}
+
+TEST_F(KnobContentHash, RenameNotifiesReader)
+{
+    NodePtr group = makeGroup();
+    ASSERT_TRUE(bool(group));
+    PathNode reader = make();
+    PathNode target = make(std::dynamic_pointer_cast<NodeGroup>(group->getEffectInstance()));
+    ASSERT_TRUE(reader.path && target.amount);
+    reader.path->setValue(target.pathToAmount());
+
+    const std::string oldTarget = target.node->getFullyQualifiedName();
+    target.node->setScriptName("RenamedTarget");
+    ASSERT_EQ(1, reader.effect()->countOf(eKnobReadDependencyRenamed));
+    EXPECT_EQ(oldTarget, reader.effect()->changes.back().oldName);
+    EXPECT_EQ(group->getFullyQualifiedName() + ".RenamedTarget", reader.effect()->changes.back().newName);
+    EXPECT_EQ(target.pathToAmount(), reader.path->getValue());
+
+    const std::string oldGroup = group->getFullyQualifiedName();
+    group->setScriptName("RenamedGroup");
+    ASSERT_EQ(2, reader.effect()->countOf(eKnobReadDependencyRenamed));
+    EXPECT_EQ(oldGroup, reader.effect()->changes.back().oldName);
+    EXPECT_EQ("RenamedGroup", reader.effect()->changes.back().newName);
+    EXPECT_EQ("RenamedGroup.RenamedTarget.amount", reader.path->getValue());
+    EXPECT_TRUE(isRead(target.amount, reader.path));
+
+    reader.node->setScriptName("RenamedReader");
+    EXPECT_EQ(2, reader.effect()->countOf(eKnobReadDependencyRenamed));
+}
+
+TEST_F(KnobContentHash, StructuredReadCycleTerminates)
+{
+    PathNode a = make();
+    PathNode b = make();
+    ASSERT_TRUE(a.path && b.path);
+    a.path->setValue(b.node->getFullyQualifiedName() + ".path");
+    b.path->setValue(a.node->getFullyQualifiedName() + ".path");
+    ASSERT_TRUE(isRead(a.path, b.path));
+    ASSERT_TRUE(isRead(b.path, a.path));
+
+    const U64 hash = a.path->getContentHash();
+    EXPECT_EQ(hash, a.path->getContentHash());
+    const int changes = b.effect()->pathChanges;
+    a.path->setValue(b.node->getFullyQualifiedName() + ".amount");
+    EXPECT_LT(changes, b.effect()->pathChanges);
+    EXPECT_FALSE(isRead(b.path, a.path));
+    EXPECT_NE(hash, a.path->getContentHash());
+
+    std::vector<std::pair<KnobIPtr, int>> self(1, std::make_pair(KnobIPtr(a.path), -1));
+    a.path->setReadDependencies(0, self);
+    EXPECT_FALSE(isRead(a.path, a.path));
+}
+
+TEST_F(KnobContentHash, StructuredReadIsExclusiveWithReadSourceAndExpression)
+{
+    PathNode node = make();
+    PathNode first = make();
+    PathNode second = make();
+    ASSERT_TRUE(node.amount && first.amount && second.amount);
+    KnobDoublePtr reader = node.amount;
+    const std::vector<std::pair<KnobIPtr, int>> targets(1, std::make_pair(KnobIPtr(first.amount), 0));
+    const std::string source = second.node->getScriptName() + ".amount.getValue()";
+
+    reader->setReadDependencyExpression(0, source);
+    ASSERT_TRUE(isRead(second.amount, reader));
+    reader->setReadDependencies(0, targets);
+    EXPECT_TRUE(isRead(first.amount, reader));
+    EXPECT_FALSE(isRead(second.amount, reader));
+
+    // An expression stands in for the targets until it is cleared.
+    reader->setExpression(0, source, false, true);
+    EXPECT_FALSE(isRead(first.amount, reader));
+    EXPECT_TRUE(isRead(second.amount, reader));
+    reader->clearExpression(0, true);
+    EXPECT_TRUE(isRead(first.amount, reader));
+    EXPECT_FALSE(isRead(second.amount, reader));
+    EXPECT_EQ(1, node.effect()->countOf(eKnobReadDependencyRefreshed));
+
+    reader->setReadDependencyExpression(0, source);
+    EXPECT_FALSE(isRead(first.amount, reader));
+    EXPECT_TRUE(isRead(second.amount, reader));
 }

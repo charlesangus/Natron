@@ -16,15 +16,20 @@ Turning the per-pass headlight off leaves path-traced renders unlit. Main's per-
 
 ## Phase 630.1: Diagnose and fix
 
-- [ ] M630.P1.T1 — Find why scene lights stay off after the headlight is switched off
+- [x] M630.P1.T1 — Find why scene lights stay off after the headlight is switched off
   - files: read-only: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (~:1866, ~:3949 `applyHeadlight`), the draw filter, UsdImagingGL engine light setup; notes to `build/m630/diagnosis.md`
   - approach: trace the on→off sequence on a live Cycles engine: which lights the scene index or the render delegate holds before and after, and whether the scene lights are re-added. Check UsdImaging's light pruning flag, the built-in default light, and Natron's draw filter. Compare with the remake path at ~:1866.
   - verify: the notes name the cause with file:line and propose either a live fix or a remake on every headlight change, with its cost (one engine rebuild per toggle)
   - size: L
-- [ ] M630.P1.T2 — Fix the live path, or remake the engine on any headlight change
+- [x] M630.P1.T2 — Fix the live path, or remake the engine on any headlight change
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp`; `Tests/Scene/USDRenderStorm_Test.cpp` (~:1796), the Cycles render tests in `Tests/Scene/`
   - approach: apply T1's chosen fix. Add a test per delegate that renders with a key light, headlight on, then headlight off, and checks the cube is lit by the key light (a colour channel above a threshold), not just dimmer.
   - verify: the new off-after-on test fails on main and passes with the fix, for Cycles at least; `ctest -R "USDRender|CyclesDelegate"` green
   - size: M
 
 **Verification gate:** full build and ctest green; the on→off→on sequence renders lit in every bundled delegate in the tests.
+
+## Decisions
+
+- 2026-12-20 — T1 diagnosis: main already rebuilds the engine on every headlight toggle since M365 - Delegate Display Transform (244ea505aa; `HydraRenderImpl.cpp` ~7556-7564, ~7735/~7833 `dropEngine()` keeping the shown frame; the USDRender node path keeps scene lights on and rebuilds on any headlight change ~3655-3669). Root cause of the original bug: the live engine toggles `params.enableSceneLights`, which OpenUSD implements as a light-pruning layer; turning the headlight off re-inserts the stage lights as new prims mid-render, and Cycles leaves the refining render dark. The draw filter passes them unchanged, so it is not the cause. Fix kept as M365 left it (rebuild per toggle: one engine rebuild + re-sync, Cycles restarts sampling; old frame stays shown). Per this file's edge case, T2 is tests only.
+- 2026-12-20 — T2 in c6af81f69d: `ProgressiveRenderTest.TheStageLightsComeBackAfterTheHeadlightOn{Cycles,MoonRay,NatronUtility}` and `USDRenderStormTest.TheKeyLightStillLightsTheSceneAfterTheHeadlight` (key only, then on/off/on/off; key-lit red checked each off state). They guard regressions; they cannot fail on main since main already rebuilds. Gate g1 running.

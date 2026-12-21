@@ -87,10 +87,10 @@ enum GeoForEachGatherEnum {
  * variables and the hidden variables its GeoForEachBegins read, and gathers the results: merged
  * in iteration order, or each iteration starting from the one before and the last kept.
  *
- * The hidden variables live in the namespace "geoForEach.<loop name>": "piece" names the piece
- * of the iteration (by value, see GeoPiecePartition), so each GeoForEachBegin extracts it from
- * its own input; "feedback" is the content hash of the iteration before, published while the
- * loop cooks (findFeedback()).
+ * The hidden variables live in the one-use namespace "oneUse.geoForEach.<loop name>" (see
+ * RenderContextName::oneUse()): "piece" names the piece of the iteration (by value, see
+ * GeoPiecePartition), so each GeoForEachBegin extracts it from its own input; "feedback" is the
+ * content hash of the iteration before, published while the loop cooks (findFeedback()).
  **/
 class GeoForEachEnd
     : public NativeEffectBase,
@@ -235,8 +235,24 @@ private:
                      double time,
                      std::string* error) const;
 
+    // The variable names an iteration sets, built once per cook rather than once per iteration.
+    struct IterationNames {
+        RenderContextName loop[8];
+        RenderContextName loops[8];
+        RenderContextName piece;
+        RenderContextName feedback;
+    };
+    static IterationNames iterationNames(const std::string& loopName);
+
     RenderContextPtr iterationContext(const RenderContextPtr& base,
                                       const std::string& loopName,
+                                      const Iteration& iteration,
+                                      std::int64_t count,
+                                      double frame,
+                                      bool pieces,
+                                      const GeoDetailConstPtr& feedback) const;
+    RenderContextPtr iterationContext(const RenderContextPtr& base,
+                                      const IterationNames& names,
                                       const Iteration& iteration,
                                       std::int64_t count,
                                       double frame,

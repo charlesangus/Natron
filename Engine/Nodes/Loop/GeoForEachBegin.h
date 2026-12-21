@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <memory>
+#include <shared_mutex>
 #include <string>
 
 #include <QtCore/QMutex>
@@ -134,13 +136,16 @@ private:
 
     KnobChoiceWPtr _method;
 
-    mutable QMutex _pairingMutex;
+    // Every piece of a cook asks for the pairing; only a graph change rewrites it.
+    mutable std::shared_mutex _pairingMutex;
     mutable U64 _pairingGeneration = 0;
     mutable bool _pairingValid = false;
     mutable std::weak_ptr<GeoForEachEnd> _pairedEnd;
 
     QMutex _messageMutex;
     std::string _posted;
+    // Mirrors !_posted.empty(), so clearing a message that was never posted takes no lock.
+    std::atomic<bool> _hasPosted { false };
 };
 
 NATRON_NAMESPACE_EXIT

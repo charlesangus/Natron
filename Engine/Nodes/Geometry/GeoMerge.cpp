@@ -25,21 +25,30 @@
 
 #include "GeoMerge.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <QThreadPool>
 
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoTopology.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Loop/GeoForEachBench.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -118,53 +127,269 @@ struct AppendedInput {
     std::vector<GeoOffset> primitiveRemap;
 };
 
-AppendedInput
-appendTopology(GeoDetailBuilder& builder,
-               const GeoDetail& in)
-{
-    AppendedInput out;
-    out.srcOffsets[eGeoAttribClassPoint] = geoLiveOffsets(in.pointMap());
-    const std::vector<std::size_t>& points = out.srcOffsets[eGeoAttribClassPoint];
-    out.pointRemap.assign(std::size_t(in.pointMap().offsetSize()), -1);
-    const GeoOffset firstPoint = points.empty() ? builder.detail().pointMap().offsetSize() : builder.appendPoints(GeoIndex(points.size()));
-    out.dstBegin[eGeoAttribClassPoint] = std::size_t(firstPoint);
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        out.pointRemap[points[i]] = firstPoint + GeoOffset(i);
-    }
-
-    out.dstBegin[eGeoAttribClassVertex] = std::size_t(builder.detail().vertexMap().offsetSize());
-    out.dstBegin[eGeoAttribClassPrimitive] = std::size_t(builder.detail().primitiveMap().offsetSize());
-    out.vertexRemap.assign(std::size_t(in.vertexMap().offsetSize()), -1);
-    out.primitiveRemap.assign(std::size_t(in.primitiveMap().offsetSize()), -1);
-    std::vector<std::size_t>& vertices = out.srcOffsets[eGeoAttribClassVertex];
-    std::vector<std::size_t>& primitives = out.srcOffsets[eGeoAttribClassPrimitive];
-    primitives = geoLiveOffsets(in.primitiveMap());
-
-    // Primitives go in runs of one type, so the appended ones keep the input's order.
-    std::size_t i = 0;
+// Every appended input's destination, fixed before anything is written so that the topology
+// arrays and the attribute values of different inputs can be filled concurrently.
+struct MergeLayout {
+    std::vector<AppendedInput> pieces;
+    std::size_t base[3] = { 0, 0, 0 };
+    std::size_t total[3] = { 0, 0, 0 };
+    std::vector<std::size_t> begins[3];
+    std::vector<GeoPrimitiveTypeEnum> types;
     std::vector<std::int32_t> counts;
     std::vector<GeoOffset> corners;
-    while (i < primitives.size()) {
-        const GeoPrimitiveTypeEnum type = in.primitiveType(GeoOffset(primitives[i]));
-        counts.clear();
-        corners.clear();
-        const std::size_t runBegin = i;
-        for (; i < primitives.size() && in.primitiveType(GeoOffset(primitives[i])) == type; ++i) {
-            const GeoVertexRange range = in.primitiveVertices(GeoOffset(primitives[i]));
-            counts.push_back(std::int32_t(range.count));
-            for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
-                out.vertexRemap[std::size_t(v)] = GeoOffset(out.dstBegin[eGeoAttribClassVertex] + vertices.size());
-                vertices.push_back(std::size_t(v));
-                corners.push_back(out.pointRemap[std::size_t(in.vertexPoint(v))]);
-            }
+};
+
+void
+collectSourceOffsets(const GeoDetail& in,
+                     AppendedInput& out)
+{
+    out.srcOffsets[eGeoAttribClassPoint] = geoLiveOffsets(in.pointMap());
+    std::vector<std::size_t>& primitives = out.srcOffsets[eGeoAttribClassPrimitive];
+    primitives = geoLiveOffsets(in.primitiveMap());
+    std::vector<std::size_t>& vertices = out.srcOffsets[eGeoAttribClassVertex];
+    for (std::size_t prim : primitives) {
+        const GeoVertexRange range = in.primitiveVertices(GeoOffset(prim));
+        for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
+            vertices.push_back(std::size_t(v));
         }
-        const GeoOffset first = builder.appendPrimitives(type, counts, corners);
-        for (std::size_t k = runBegin; k < i; ++k) {
-            out.primitiveRemap[primitives[k]] = first + GeoOffset(k - runBegin);
+    }
+}
+
+void
+layOutInput(const GeoDetail& in,
+            AppendedInput& piece,
+            MergeLayout& layout)
+{
+    const std::vector<std::size_t>& points = piece.srcOffsets[eGeoAttribClassPoint];
+    const std::vector<std::size_t>& vertices = piece.srcOffsets[eGeoAttribClassVertex];
+    const std::vector<std::size_t>& primitives = piece.srcOffsets[eGeoAttribClassPrimitive];
+
+    piece.pointRemap.assign(std::size_t(in.pointMap().offsetSize()), -1);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        piece.pointRemap[points[i]] = GeoOffset(piece.dstBegin[eGeoAttribClassPoint] + i);
+    }
+
+    piece.vertexRemap.assign(std::size_t(in.vertexMap().offsetSize()), -1);
+    const std::size_t vertexSlot = piece.dstBegin[eGeoAttribClassVertex] - layout.base[eGeoAttribClassVertex];
+    for (std::size_t j = 0; j < vertices.size(); ++j) {
+        piece.vertexRemap[vertices[j]] = GeoOffset(piece.dstBegin[eGeoAttribClassVertex] + j);
+        layout.corners[vertexSlot + j] = piece.pointRemap[std::size_t(in.vertexPoint(GeoOffset(vertices[j])))];
+    }
+
+    piece.primitiveRemap.assign(std::size_t(in.primitiveMap().offsetSize()), -1);
+    const std::size_t primitiveSlot = piece.dstBegin[eGeoAttribClassPrimitive] - layout.base[eGeoAttribClassPrimitive];
+    for (std::size_t i = 0; i < primitives.size(); ++i) {
+        const GeoOffset prim = GeoOffset(primitives[i]);
+        piece.primitiveRemap[primitives[i]] = GeoOffset(piece.dstBegin[eGeoAttribClassPrimitive] + i);
+        layout.types[primitiveSlot + i] = in.primitiveType(prim);
+        layout.counts[primitiveSlot + i] = std::int32_t(in.primitiveVertices(prim).count);
+    }
+}
+
+void
+appendLaidOutTopology(GeoDetailBuilder& builder,
+                      const MergeLayout& layout)
+{
+    if (layout.total[eGeoAttribClassPoint] > 0) {
+        const GeoOffset first = builder.appendPoints(GeoIndex(layout.total[eGeoAttribClassPoint]));
+        if (std::size_t(first) != layout.base[eGeoAttribClassPoint]) {
+            throw std::logic_error("GeoMerge: the appended points do not start where they were laid out");
         }
     }
 
+    // Primitives go in runs of one type, so the appended ones keep the inputs' order.
+    std::size_t i = 0;
+    std::size_t vertexCursor = 0;
+    while (i < layout.types.size()) {
+        const GeoPrimitiveTypeEnum type = layout.types[i];
+        const std::size_t runBegin = i;
+        const std::size_t runVertexBegin = vertexCursor;
+        for (; i < layout.types.size() && layout.types[i] == type; ++i) {
+            vertexCursor += std::size_t(layout.counts[i]);
+        }
+        const GeoOffset first = builder.appendPrimitives(type,
+                                                         std::span<const std::int32_t>(layout.counts.data() + runBegin, i - runBegin),
+                                                         std::span<const GeoOffset>(layout.corners.data() + runVertexBegin, vertexCursor - runVertexBegin));
+        if (std::size_t(first) != layout.base[eGeoAttribClassPrimitive] + runBegin) {
+            throw std::logic_error("GeoMerge: the appended primitives do not start where they were laid out");
+        }
+    }
+    if (std::size_t(builder.detail().vertexMap().offsetSize()) != layout.base[eGeoAttribClassVertex] + layout.total[eGeoAttribClassVertex]) {
+        throw std::logic_error("GeoMerge: the appended vertices do not end where they were laid out");
+    }
+}
+
+bool
+isNumericStorage(GeoStorageEnum storage)
+{
+    return storage == eGeoStorageInt32 || storage == eGeoStorageInt64 || storage == eGeoStorageFloat32 || storage == eGeoStorageFloat64;
+}
+
+template <typename F>
+void
+visitNumeric(GeoStorageEnum storage,
+             F&& f)
+{
+    switch (storage) {
+    case eGeoStorageInt32:
+        f(std::int32_t());
+        break;
+    case eGeoStorageInt64:
+        f(std::int64_t());
+        break;
+    case eGeoStorageFloat32:
+        f(float());
+        break;
+    case eGeoStorageFloat64:
+        f(double());
+        break;
+    case eGeoStorageDict:
+    case eGeoStorageString:
+        break;
+    }
+}
+
+// One merged point, vertex or primitive attribute and, per appended input, the attribute its
+// values come from, or null for the merged default.
+struct AttributeCopy {
+    GeoAttribClassEnum cls = eGeoAttribClassPoint;
+    GeoAttribute* dst = nullptr;
+    const GeoAttribute* defaults = nullptr;
+    std::vector<const GeoAttribute*> sources;
+    // Plain numeric values are written page by page from several threads; strings, dicts and
+    // arrays intern into per-attribute tables and pools, so one thread fills them in input order.
+    bool paged = false;
+};
+
+struct CopyJob {
+    std::size_t attribute;
+    std::size_t pageBegin;
+    std::size_t pageEnd;
+};
+
+// What geoFillWithDefaultOf() leaves in an element: the default converted like a copied value,
+// or the destination's own default when the source default is not a plain number.
+template <typename D>
+std::array<D, GeoAttribute::kMaxTupleSize>
+convertedDefault(const GeoAttribute& defaults,
+                 const GeoAttribute& dst)
+{
+    std::array<D, GeoAttribute::kMaxTupleSize> out {};
+    if (defaults.isArray() || !isNumericStorage(defaults.storage())) {
+        dst.getDefault<D>(std::span<D>(out.data(), std::size_t(dst.tupleSize())));
+
+        return out;
+    }
+    const int shared = std::min(defaults.tupleSize(), dst.tupleSize());
+    visitNumeric(defaults.storage(), [&](auto zero) {
+        using S = decltype(zero);
+        std::array<S, GeoAttribute::kMaxTupleSize> in {};
+        defaults.template getDefault<S>(std::span<S>(in.data(), std::size_t(defaults.tupleSize())));
+        for (int c = 0; c < shared; ++c) {
+            out[std::size_t(c)] = static_cast<D>(in[std::size_t(c)]);
+        }
+    });
+
     return out;
+}
+
+// Writes the same values geoCopyAttributeElements() and geoFillWithDefaultOf() would, but only
+// into pages [pageBegin, pageEnd), so disjoint page ranges can be written concurrently.
+template <typename D>
+void
+copyPages(const AttributeCopy& copy,
+          const MergeLayout& layout,
+          std::size_t pageBegin,
+          std::size_t pageEnd)
+{
+    const std::vector<std::size_t>& begins = layout.begins[copy.cls];
+    const std::size_t rangeBegin = layout.base[copy.cls];
+    const std::size_t rangeEnd = rangeBegin + layout.total[copy.cls];
+    const std::size_t dstTuple = std::size_t(copy.dst->tupleSize());
+    const std::array<D, GeoAttribute::kMaxTupleSize> fallback = convertedDefault<D>(*copy.defaults, *copy.dst);
+    std::tuple<std::vector<std::int32_t>, std::vector<std::int64_t>, std::vector<float>, std::vector<double>> buffers;
+
+    for (std::size_t page = pageBegin; page < pageEnd; ++page) {
+        const std::size_t pageStart = page << kGeoPageBits;
+        const std::size_t lo = std::max(pageStart, rangeBegin);
+        const std::size_t hi = std::min(pageStart + kGeoPageSize, rangeEnd);
+        if (lo >= hi) {
+            continue;
+        }
+        D* data = copy.dst->pageForWriting<D>(page);
+        // Empty inputs share their begin with the next one, so the input holding lo is the last
+        // whose begin is not past it.
+        std::size_t k = std::size_t(std::upper_bound(begins.begin(), begins.end(), lo) - begins.begin()) - 1;
+        for (; k < begins.size() && begins[k] < hi; ++k) {
+            const std::vector<std::size_t>& srcOffsets = layout.pieces[k].srcOffsets[copy.cls];
+            const std::size_t segmentBegin = std::max(lo, begins[k]);
+            const std::size_t segmentEnd = std::min(hi, begins[k] + srcOffsets.size());
+            if (segmentBegin >= segmentEnd) {
+                continue;
+            }
+            const std::size_t n = segmentEnd - segmentBegin;
+            D* out = data + (segmentBegin - pageStart) * dstTuple;
+            const GeoAttribute* src = copy.sources[k];
+            if (!src) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    std::copy_n(fallback.data(), dstTuple, out + i * dstTuple);
+                }
+                continue;
+            }
+            const std::span<const std::size_t> offsets(srcOffsets.data() + (segmentBegin - begins[k]), n);
+            const std::size_t srcTuple = std::size_t(src->tupleSize());
+            visitNumeric(src->storage(), [&](auto zero) {
+                using S = decltype(zero);
+                if constexpr (std::is_same_v<S, D>) {
+                    if (srcTuple == dstTuple) {
+                        src->template copyDense<S>(offsets, std::span<S>(out, n * dstTuple));
+
+                        return;
+                    }
+                }
+                std::vector<S>& in = std::get<std::vector<S>>(buffers);
+                in.resize(n * srcTuple);
+                src->template copyDense<S>(offsets, std::span<S>(in));
+                const std::size_t shared = std::min(srcTuple, dstTuple);
+                for (std::size_t i = 0; i < n; ++i) {
+                    for (std::size_t c = 0; c < dstTuple; ++c) {
+                        out[i * dstTuple + c] = c < shared ? static_cast<D>(in[i * srcTuple + c]) : D(0);
+                    }
+                }
+            });
+        }
+    }
+}
+
+void
+copyWholeAttribute(const AttributeCopy& copy,
+                   const MergeLayout& layout,
+                   RenderCancellation& cancel)
+{
+    for (std::size_t k = 0; k < layout.pieces.size(); ++k) {
+        if (cancel.check()) {
+            return;
+        }
+        const AppendedInput& piece = layout.pieces[k];
+        const std::vector<std::size_t>& srcOffsets = piece.srcOffsets[copy.cls];
+        if (srcOffsets.empty()) {
+            continue;
+        }
+        const std::size_t begin = piece.dstBegin[copy.cls];
+        if (copy.sources[k]) {
+            geoCopyAttributeElements(*copy.sources[k], srcOffsets, *copy.dst, sequence(begin, srcOffsets.size()));
+        } else {
+            geoFillWithDefaultOf(*copy.defaults, *copy.dst, begin, begin + srcOffsets.size());
+        }
+    }
+}
+
+int
+mergeThreadCount()
+{
+    const int budget = AppTLS::currentThreadBudget();
+
+    return budget > 0 ? budget : QThreadPool::globalInstance()->maxThreadCount();
 }
 
 template <typename T, typename AddFn>
@@ -249,6 +474,140 @@ mergeGroups(GeoDetailBuilder& builder,
         }
         builder.addEdgeGroup(name).add(edges);
     }
+}
+
+// Appends details[1..] to the builder, which already holds details[0] and every merged
+// attribute. Returns false when cancelled, leaving the builder partly written.
+bool
+appendInputs(GeoDetailBuilder& builder,
+             const std::vector<const GeoDetail*>& details,
+             const ClassUnion (&unions)[kGeoAttribClassCount],
+             const std::function<bool()>& cancelled)
+{
+    constexpr GeoAttribClassEnum elementClasses[] = { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive };
+    constexpr std::size_t kPagesPerJob = 4;
+    RenderCancellation cancel(cancelled);
+    const int threads = mergeThreadCount();
+
+    MergeLayout layout;
+    layout.pieces.resize(details.size() - 1);
+    const int pieceCount = int(layout.pieces.size());
+    parallelForCancellable(pieceCount, threads, cancel, [&](int k) {
+        collectSourceOffsets(*details[std::size_t(k) + 1], layout.pieces[std::size_t(k)]);
+    });
+    if (cancel.check()) {
+        return false;
+    }
+
+    for (GeoAttribClassEnum cls : elementClasses) {
+        layout.base[cls] = std::size_t(builder.detail().indexMap(cls).offsetSize());
+        layout.begins[cls].resize(layout.pieces.size());
+        std::size_t cursor = layout.base[cls];
+        for (std::size_t k = 0; k < layout.pieces.size(); ++k) {
+            layout.pieces[k].dstBegin[cls] = cursor;
+            layout.begins[cls][k] = cursor;
+            cursor += layout.pieces[k].srcOffsets[cls].size();
+        }
+        layout.total[cls] = cursor - layout.base[cls];
+    }
+    layout.types.resize(layout.total[eGeoAttribClassPrimitive]);
+    layout.counts.resize(layout.total[eGeoAttribClassPrimitive]);
+    layout.corners.resize(layout.total[eGeoAttribClassVertex]);
+    parallelForCancellable(pieceCount, threads, cancel, [&](int k) {
+        layOutInput(*details[std::size_t(k) + 1], layout.pieces[std::size_t(k)], layout);
+    });
+    if (cancel.check()) {
+        return false;
+    }
+    appendLaidOutTopology(builder, layout);
+    layout.types = std::vector<GeoPrimitiveTypeEnum>();
+    layout.counts = std::vector<std::int32_t>();
+    layout.corners = std::vector<GeoOffset>();
+
+    std::vector<AttributeCopy> copies;
+    for (GeoAttribClassEnum cls : elementClasses) {
+        if (layout.total[cls] == 0) {
+            continue;
+        }
+        for (const MergedAttribute& merged : unions[cls].attributes) {
+            GeoAttribute* dst = builder.attributeForWriting(cls, merged.desc.name);
+            if (!dst) {
+                continue;
+            }
+            AttributeCopy copy;
+            copy.cls = cls;
+            copy.dst = dst;
+            copy.defaults = details[merged.defaultInput]->findAttribute(cls, merged.desc.name);
+            copy.sources.resize(layout.pieces.size());
+            for (std::size_t k = 0; k < layout.pieces.size(); ++k) {
+                const GeoAttribute* src = details[k + 1]->findAttribute(cls, merged.desc.name);
+                copy.sources[k] = (src && compatible(*src, merged.desc)) ? src : nullptr;
+            }
+            copy.paged = isNumericStorage(dst->storage()) && !dst->isArray() && (dst->desc() == merged.desc);
+            if (copy.paged) {
+                dst->makePageTableUnique();
+            }
+            copies.push_back(std::move(copy));
+        }
+    }
+
+    // The attributes filled by one thread go first, so they start before the page jobs.
+    std::vector<CopyJob> jobs;
+    for (std::size_t a = 0; a < copies.size(); ++a) {
+        if (!copies[a].paged) {
+            jobs.push_back({ a, 0, 0 });
+        }
+    }
+    for (std::size_t a = 0; a < copies.size(); ++a) {
+        if (!copies[a].paged) {
+            continue;
+        }
+        const GeoAttribClassEnum cls = copies[a].cls;
+        const std::size_t firstPage = layout.base[cls] >> kGeoPageBits;
+        const std::size_t pageEnd = ((layout.base[cls] + layout.total[cls] - 1) >> kGeoPageBits) + 1;
+        for (std::size_t page = firstPage; page < pageEnd; page += kPagesPerJob) {
+            jobs.push_back({ a, page, std::min(page + kPagesPerJob, pageEnd) });
+        }
+    }
+    parallelForCancellable(int(jobs.size()), threads, cancel, [&](int j) {
+        const CopyJob& job = jobs[std::size_t(j)];
+        const AttributeCopy& copy = copies[job.attribute];
+        if (!copy.paged) {
+            copyWholeAttribute(copy, layout, cancel);
+
+            return;
+        }
+        visitNumeric(copy.dst->storage(), [&](auto zero) {
+            copyPages<decltype(zero)>(copy, layout, job.pageBegin, job.pageEnd);
+        });
+    });
+    if (cancel.check()) {
+        return false;
+    }
+    // Page writes leave every touched page dense; uniform ones go back to shared constant pages
+    // as fill() and scatterDense() would have kept them.
+    parallelForCancellable(int(copies.size()), threads, cancel, [&](int a) {
+        const AttributeCopy& copy = copies[std::size_t(a)];
+        if (copy.paged) {
+            copy.dst->endWriting();
+            copy.dst->compactConstantPages();
+        }
+    });
+    if (cancel.check()) {
+        return false;
+    }
+
+    // Shared tables number their entries in first-seen order and groups list members in input
+    // order, so both stay serial.
+    for (std::size_t k = 0; k < layout.pieces.size(); ++k) {
+        if (cancel.check()) {
+            return false;
+        }
+        remapSharedTables(builder, *details[k + 1], layout.pieces[k]);
+        mergeGroups(builder, *details[k + 1], layout.pieces[k]);
+    }
+
+    return true;
 }
 } // anonymous namespace
 
@@ -335,34 +694,8 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
     unionTimer.stop();
 
     GeoForEachBench::ScopedTimer appendTimer(GeoForEachBench::eCounterMergeAppend);
-    for (std::size_t k = 1; k < details.size(); ++k) {
-        if (cancelled && cancelled()) {
-            return std::nullopt;
-        }
-        const GeoDetail& in = *details[k];
-        const AppendedInput appended = appendTopology(builder, in);
-        for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive }) {
-            const std::vector<std::size_t>& srcOffsets = appended.srcOffsets[cls];
-            if (srcOffsets.empty()) {
-                continue;
-            }
-            const std::vector<std::size_t> dstOffsets = sequence(appended.dstBegin[cls], srcOffsets.size());
-            for (const MergedAttribute& merged : unions[cls].attributes) {
-                GeoAttribute* dst = builder.attributeForWriting(cls, merged.desc.name);
-                if (!dst) {
-                    continue;
-                }
-                const GeoAttribute* src = in.findAttribute(cls, merged.desc.name);
-                if (src && compatible(*src, merged.desc)) {
-                    geoCopyAttributeElements(*src, srcOffsets, *dst, dstOffsets);
-                } else {
-                    const GeoAttribute& defaults = *details[merged.defaultInput]->findAttribute(cls, merged.desc.name);
-                    geoFillWithDefaultOf(defaults, *dst, dstOffsets.front(), dstOffsets.back() + 1);
-                }
-            }
-        }
-        remapSharedTables(builder, in, appended);
-        mergeGroups(builder, in, appended);
+    if (!appendInputs(builder, details, unions, cancelled)) {
+        return std::nullopt;
     }
     appendTimer.stop();
 

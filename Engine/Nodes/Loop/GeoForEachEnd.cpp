@@ -173,7 +173,9 @@ RenderContextName
 GeoForEachEnd::hiddenVariable(const std::string& loopName,
                               const std::string& name)
 {
-    return RenderContextName("geoForEach." + loopName, name);
+    // One use: a piece's or a feedback step's body output is never asked for again, so the
+    // geometry cache does not keep it.
+    return RenderContextName::oneUse("geoForEach." + loopName, name);
 }
 
 const std::vector<std::string>&
@@ -650,6 +652,7 @@ GeoForEachEnd::getOverriddenContextVariables(int inputNb) const
         return overridden;
     }
     const std::string loopName = getLoopName();
+    const IterationNames names = iterationNames(loopName);
     for (const std::string& name : loopVariables()) {
         overridden.add(RenderContextName::loop(name));
         overridden.add(RenderContextName::loops(loopName, name));
@@ -700,6 +703,21 @@ GeoForEachEnd::fail(const std::string& message,
     return eStatusFailed;
 }
 
+GeoForEachEnd::IterationNames
+GeoForEachEnd::iterationNames(const std::string& loopName)
+{
+    static const char* const kNames[8] = { "iteration", "numiterations", "count", "t", "value", "ivalue", "svalue", "frame" };
+    IterationNames out;
+    for (int i = 0; i < 8; ++i) {
+        out.loop[i] = RenderContextName::loop(kNames[i]);
+        out.loops[i] = RenderContextName::loops(loopName, kNames[i]);
+    }
+    out.piece = hiddenVariable(loopName, kGeoForEachHiddenPiece);
+    out.feedback = hiddenVariable(loopName, kGeoForEachHiddenFeedback);
+
+    return out;
+}
+
 RenderContextPtr
 GeoForEachEnd::iterationContext(const RenderContextPtr& base,
                                 const std::string& loopName,
@@ -709,17 +727,23 @@ GeoForEachEnd::iterationContext(const RenderContextPtr& base,
                                 bool pieces,
                                 const GeoDetailConstPtr& feedback) const
 {
+    return iterationContext(base, iterationNames(loopName), iteration, count, frame, pieces, feedback);
+}
+
+RenderContextPtr
+GeoForEachEnd::iterationContext(const RenderContextPtr& base,
+                                const IterationNames& names,
+                                const Iteration& iteration,
+                                std::int64_t count,
+                                double frame,
+                                bool pieces,
+                                const GeoDetailConstPtr& feedback) const
+{
     const double t = (count > 1) ? (double)iteration.index / (double)(count - 1) : 0.;
     RenderContext::Builder builder(base);
-    const RenderContextName names[2][8] = {
-        { RenderContextName::loop("iteration"), RenderContextName::loop("numiterations"), RenderContextName::loop("count"), RenderContextName::loop("t"),
-          RenderContextName::loop("value"), RenderContextName::loop("ivalue"), RenderContextName::loop("svalue"), RenderContextName::loop("frame") },
-        { RenderContextName::loops(loopName, "iteration"), RenderContextName::loops(loopName, "numiterations"), RenderContextName::loops(loopName, "count"),
-          RenderContextName::loops(loopName, "t"), RenderContextName::loops(loopName, "value"), RenderContextName::loops(loopName, "ivalue"),
-          RenderContextName::loops(loopName, "svalue"), RenderContextName::loops(loopName, "frame") },
-    };
 
-    for (const RenderContextName(&set)[8] : names) {
+    const RenderContextName* const sets[2] = { names.loop, names.loops };
+    for (const RenderContextName* set : sets) {
         builder.set(set[0], iteration.index)
             .set(set[1], count)
             .set(set[2], count)
@@ -730,14 +754,14 @@ GeoForEachEnd::iterationContext(const RenderContextPtr& base,
             .set(set[7], frame);
     }
     if (pieces) {
-        builder.set(hiddenVariable(loopName, kGeoForEachHiddenPiece), iteration.piece);
+        builder.set(names.piece, iteration.piece);
     } else {
-        builder.erase(hiddenVariable(loopName, kGeoForEachHiddenPiece));
+        builder.erase(names.piece);
     }
     if (feedback) {
-        builder.set(hiddenVariable(loopName, kGeoForEachHiddenFeedback), (std::int64_t)publishFeedback(feedback));
+        builder.set(names.feedback, (std::int64_t)publishFeedback(feedback));
     } else {
-        builder.erase(hiddenVariable(loopName, kGeoForEachHiddenFeedback));
+        builder.erase(names.feedback);
     }
 
     return builder.build();
@@ -1031,7 +1055,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
                     }
                 }
             }
-            const RenderContextPtr context = iterationContext(base, loopName, iterations[k], numIterations, args.time, pieces, previous);
+            const RenderContextPtr context = iterationContext(base, names, iterations[k], numIterations, args.time, pieces, previous);
             GeoDetailConstPtr result;
             std::string iterationError;
             const RenderRoIRetCode code = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &result, &iterationError);
@@ -1059,7 +1083,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     // context for every iteration: at the largest counts that alone takes seconds.
     const auto cook = [&](std::size_t j) {
         GeoForEachBench::ScopedTimer contextTimer(GeoForEachBench::eCounterContext);
-        const RenderContextPtr context = iterationContext(base, loopName, iterations[run[j]], numIterations, args.time, pieces, GeoDetailConstPtr());
+        const RenderContextPtr context = iterationContext(base, names, iterations[run[j]], numIterations, args.time, pieces, GeoDetailConstPtr());
         contextTimer.stop();
         const GeoForEachBench::ScopedTimer evaluateTimer(GeoForEachBench::eCounterEvaluate);
         codes[j] = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &results[j], &errors[j]);

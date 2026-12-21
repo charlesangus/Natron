@@ -26,8 +26,11 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -37,6 +40,9 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/TLSHolder.h"
+
+#include "GeoDetailSame.h"
 
 NATRON_NAMESPACE_USING
 
@@ -166,4 +172,216 @@ TEST(GeoMergeTest, SameNamedGroupsUnion)
     ASSERT_NE(nullptr, bPoints);
     EXPECT_EQ(1u, bPoints->countLive(out.pointMap()));
     EXPECT_TRUE(bPoints->contains(out.pointMap().offsetFromIndex(aPoints + 2)));
+}
+
+namespace {
+GeoAttributeDesc
+desc(const char* name,
+     GeoStorageEnum storage,
+     int tupleSize,
+     bool isArray)
+{
+    GeoAttributeDesc d = desc(name, storage);
+    d.tupleSize = tupleSize;
+    d.isArray = isArray;
+
+    return d;
+}
+
+// Piece k of a merge whose inputs disagree on attribute types and tuple sizes, leave attributes
+// out, carry strings, arrays, groups and edge groups, mix primitive types and have holes.
+GeoDetailConstPtr
+makeMixedPiece(int k)
+{
+    GeoDetailBuilder builder;
+    if (k % 3 == 0) {
+        const float w[3] = { float(k), 1.f, 2.f };
+        builder.addAttribute(eGeoAttribClassPoint, desc("w", eGeoStorageFloat32, 3, false)).setDefault<float>(std::span<const float>(w, 3));
+    } else if (k % 3 == 1) {
+        builder.addAttribute(eGeoAttribClassPoint, desc("w", eGeoStorageInt32));
+    }
+    builder.addAttribute(eGeoAttribClassPoint, desc("id", (k % 2 == 0) ? eGeoStorageInt64 : eGeoStorageInt32));
+    if (k % 2 == 0) {
+        builder.addAttribute(eGeoAttribClassPrimitive, desc("label", eGeoStorageString));
+    }
+    if (k % 4 == 1) {
+        builder.addAttribute(eGeoAttribClassPoint, desc("arr", eGeoStorageFloat32, 2, true));
+    }
+    if (k % 5 == 0) {
+        const double pw = 0.25 * k;
+        builder.addAttribute(eGeoAttribClassPrimitive, desc("pw", eGeoStorageFloat64)).setDefault<double>(std::span<const double>(&pw, 1));
+    }
+
+    GeoShapeParams p;
+    p.shape = (k % 4 == 3) ? eGeoShapeCube : eGeoShapeGrid;
+    p.cubeSubdivisions = { 2, 2, 2 };
+    p.gridRows = 6 + k % 5;
+    p.gridColumns = 9;
+    buildGeoShape(p, builder);
+
+    const GeoIndexMap& points = builder.detail().pointMap();
+    if (k % 4 == 2) {
+        const std::int32_t three = 3;
+        const GeoOffset corners[3] = { points.offsetFromIndex(0), points.offsetFromIndex(1), points.offsetFromIndex(2) };
+        builder.appendPrimitives(eGeoPrimitivePolyline, std::span<const std::int32_t>(&three, 1), std::span<const GeoOffset>(corners, 3));
+    }
+    if (k % 6 == 5) {
+        const GeoOffset first = builder.detail().primitiveMap().offsetFromIndex(0);
+        builder.deletePrimitives(std::span<const GeoOffset>(&first, 1), true);
+    }
+
+    GeoAttribute* w = builder.attributeForWriting(eGeoAttribClassPoint, "w");
+    GeoAttribute* id = builder.attributeForWriting(eGeoAttribClassPoint, "id");
+    GeoAttribute* arr = builder.attributeForWriting(eGeoAttribClassPoint, "arr");
+    std::vector<GeoOffset> grouped;
+    builder.detail().pointMap().forEachLive([&](GeoIndex i, GeoOffset o) {
+        if (w && (k % 3 == 1)) {
+            w->set<std::int32_t>(std::size_t(o), std::int32_t(i * k));
+        } else if (w && (i % 4 == 0)) {
+            w->set<float>(std::size_t(o), 0.5f * float(i), 1);
+        }
+        if (k % 2 == 0) {
+            id->set<std::int64_t>(std::size_t(o), std::int64_t(k) * 1000 + i);
+        } else {
+            id->set<std::int32_t>(std::size_t(o), std::int32_t(k * 1000 + i));
+        }
+        if (arr && (i % 3 != 0)) {
+            const float values[4] = { float(k), float(i), float(k + 1), float(i + 1) };
+            arr->setArray<float>(std::size_t(o), std::span<const float>(values, std::size_t(2 * (i % 3))));
+        }
+        if (i % 7 == 0) {
+            grouped.push_back(o);
+        }
+    });
+    builder.addGroup(eGeoAttribClassPoint, "pts").add(grouped);
+
+    GeoAttribute* label = builder.attributeForWriting(eGeoAttribClassPrimitive, "label");
+    builder.detail().primitiveMap().forEachLive([&](GeoIndex i, GeoOffset o) {
+        if (label) {
+            label->setString(std::size_t(o), "L" + std::to_string((k + i) % 5));
+        }
+        if ((k % 2 == 0) && (i == 0)) {
+            builder.addGroup(eGeoAttribClassPrimitive, "g").add(o);
+        }
+    });
+    if (k % 3 == 0) {
+        const GeoIndexMap& livePoints = builder.detail().pointMap();
+        const GeoEdge edge(livePoints.offsetFromIndex(0), livePoints.offsetFromIndex(1));
+        builder.addEdgeGroup("e").add(std::span<const GeoEdge>(&edge, 1));
+    }
+
+    return std::make_shared<const GeoDetail>(builder.finish());
+}
+
+std::vector<GeoDetailConstPtr>
+mixedPieces(int count)
+{
+    std::vector<GeoDetailConstPtr> pieces;
+    for (int k = 0; k < count; ++k) {
+        pieces.push_back(makeMixedPiece(k));
+        if (k % 17 == 8) {
+            pieces.push_back(nullptr);
+            pieces.push_back(std::make_shared<const GeoDetail>());
+        }
+    }
+
+    return pieces;
+}
+} // namespace
+
+TEST(GeoMergeTest, ParallelMergeEqualsSerialMerge)
+{
+    const std::vector<GeoDetailConstPtr> inputs = mixedPieces(150);
+    std::vector<std::string> serialWarnings;
+    std::vector<std::string> parallelWarnings;
+    std::optional<GeoDetail> serial;
+    std::optional<GeoDetail> parallel;
+    {
+        AppTLS::ThreadBudgetScope budget(1);
+        serial = GeoMerge::merge(inputs, &serialWarnings);
+    }
+    {
+        AppTLS::ThreadBudgetScope budget(8);
+        parallel = GeoMerge::merge(inputs, &parallelWarnings);
+    }
+    EXPECT_EQ(serialWarnings, parallelWarnings);
+    EXPECT_GT(serial->pointCount(), GeoIndex(3 * kGeoPageSize));
+    GeoDetailSame::expectSame(*serial, *parallel);
+
+    const GeoAttribute* w = parallel->findAttribute(eGeoAttribClassPoint, "w");
+    const GeoAttribute* id = parallel->findAttribute(eGeoAttribClassPoint, "id");
+    const GeoAttribute* label = parallel->findAttribute(eGeoAttribClassPrimitive, "label");
+    const GeoAttribute* arr = parallel->findAttribute(eGeoAttribClassPoint, "arr");
+    ASSERT_TRUE(w != NULL);
+    ASSERT_TRUE(id != NULL);
+    ASSERT_TRUE(label != NULL);
+    ASSERT_TRUE(arr != NULL);
+    EXPECT_EQ(3, w->tupleSize());
+    EXPECT_TRUE(arr->isArray());
+    ASSERT_EQ(eGeoStorageFloat32, w->storage());
+    ASSERT_EQ(eGeoStorageInt64, id->storage());
+
+    // Every input's points land after those of the inputs before it, in order.
+    GeoIndex base = 0;
+    int k = 0;
+    for (const GeoDetailConstPtr& input : inputs) {
+        if (!input || (input->pointCount() == 0)) {
+            continue;
+        }
+        const GeoAttribute* inW = input->findAttribute(eGeoAttribClassPoint, "w");
+        input->pointMap().forEachLive([&](GeoIndex i, GeoOffset o) {
+            const std::size_t out = std::size_t(parallel->pointMap().offsetFromIndex(base + i));
+            EXPECT_EQ(std::int64_t(k) * 1000 + i, id->get<std::int64_t>(out)) << "input " << k << " point " << i;
+            if (!inW) {
+                return;
+            }
+            float expected[3] = { 0.f, 0.f, 0.f };
+            if (inW->storage() == eGeoStorageInt32) {
+                expected[0] = float(inW->get<std::int32_t>(std::size_t(o)));
+                expected[1] = 0.f;
+                expected[2] = 0.f;
+            } else {
+                for (int c = 0; c < 3; ++c) {
+                    expected[c] = inW->get<float>(std::size_t(o), c);
+                }
+            }
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_EQ(expected[c], w->get<float>(out, c)) << "input " << k << " point " << i << " component " << c;
+            }
+        });
+        base += input->pointCount();
+        ++k;
+    }
+}
+
+TEST(GeoMergeTest, MergeCancelledPartWayReturnsNothingAndLeavesLaterMergesWhole)
+{
+    const std::vector<GeoDetailConstPtr> inputs = mixedPieces(60);
+    const GeoDetail full = GeoMerge::merge(inputs, nullptr);
+    std::size_t nonNull = 0;
+    for (const GeoDetailConstPtr& input : inputs) {
+        nonNull += input ? 1 : 0;
+    }
+
+    for (int threads : { 1, 8 }) {
+        AppTLS::ThreadBudgetScope budget(threads);
+        bool cancelledAtLeastOnceAfterTheUnion = false;
+        for (std::size_t after = 1; after < nonNull + 80; ++after) {
+            std::atomic<std::size_t> asked(0);
+            const std::function<bool()> cancelled = [&]() { return ++asked >= after; };
+            const std::optional<GeoDetail> out = GeoMerge::merge(inputs, nullptr, cancelled);
+            if (after <= nonNull + 1) {
+                EXPECT_FALSE(out.has_value()) << threads << " threads, cancelled at ask " << after;
+            }
+            if (!out) {
+                cancelledAtLeastOnceAfterTheUnion = cancelledAtLeastOnceAfterTheUnion || (after > nonNull);
+                continue;
+            }
+            EXPECT_EQ(full.contentHash(), out->contentHash()) << threads << " threads, cancelled at ask " << after;
+        }
+        EXPECT_TRUE(cancelledAtLeastOnceAfterTheUnion) << threads << " threads";
+        const std::optional<GeoDetail> again = GeoMerge::merge(inputs, nullptr, std::function<bool()>());
+        ASSERT_TRUE(again.has_value());
+        EXPECT_EQ(full.contentHash(), again->contentHash());
+    }
 }

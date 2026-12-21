@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <list>
 #include <mutex>
+#include <shared_mutex>
 #include <utility>
 
 #include "Engine/Geo/GeoConnectivity.h"
@@ -48,10 +49,10 @@ struct KeptPartition {
     GeoPiecePartitionConstPtr partition;
 };
 
-std::mutex&
+std::shared_mutex&
 keptPartitionsMutex()
 {
-    static std::mutex m;
+    static std::shared_mutex m;
 
     return m;
 }
@@ -200,9 +201,20 @@ GeoForEachPieces::partition(const GeoDetail& detail,
                             std::string* error)
 {
     const U64 contentHash = detail.contentHash();
+    // Every piece of a loop asks for the same partition, which is then already the most recent,
+    // so that hit only needs a shared lock.
     {
         GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPartition);
-        std::lock_guard<std::mutex> lock(keptPartitionsMutex());
+        std::shared_lock<std::shared_mutex> lock(keptPartitionsMutex());
+        wait.stop();
+        const std::list<KeptPartition>& kept = keptPartitions();
+        if (!kept.empty() && (kept.front().contentHash == contentHash) && (kept.front().settings == settings)) {
+            return kept.front().partition;
+        }
+    }
+    {
+        GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPartition);
+        std::lock_guard<std::shared_mutex> lock(keptPartitionsMutex());
         wait.stop();
         std::list<KeptPartition>& kept = keptPartitions();
         for (std::list<KeptPartition>::iterator it = kept.begin(); it != kept.end(); ++it) {
@@ -353,7 +365,7 @@ GeoForEachPieces::partition(const GeoDetail& detail,
     }
 
     {
-        std::lock_guard<std::mutex> lock(keptPartitionsMutex());
+        std::lock_guard<std::shared_mutex> lock(keptPartitionsMutex());
         std::list<KeptPartition>& kept = keptPartitions();
         KeptPartition entry;
         entry.contentHash = contentHash;

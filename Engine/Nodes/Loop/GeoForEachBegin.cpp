@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <variant>
 
 #include <QtCore/QString>
@@ -167,7 +168,7 @@ GeoForEachBegin::pairedEnd() const
     const U64 generation = LoopEnd::getGraphGeneration();
     {
         GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPairing);
-        QMutexLocker k(&_pairingMutex);
+        std::shared_lock<std::shared_mutex> k(_pairingMutex);
         wait.stop();
         if (_pairingValid && (_pairingGeneration == generation)) {
             return _pairedEnd.lock();
@@ -176,7 +177,7 @@ GeoForEachBegin::pairedEnd() const
     const std::shared_ptr<GeoForEachEnd> end = GeoForEachEnd::pairedEndOf(getNode());
 
     GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPairing);
-    QMutexLocker k(&_pairingMutex);
+    std::lock_guard<std::shared_mutex> k(_pairingMutex);
     wait.stop();
     _pairedEnd = end;
     _pairingGeneration = generation;
@@ -288,11 +289,15 @@ void
 GeoForEachBegin::postMessage(MessageTypeEnum type,
                              const std::string& message)
 {
+    if (message.empty() && !_hasPosted.load(std::memory_order_acquire)) {
+        return;
+    }
     GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitMessage);
     QMutexLocker k(&_messageMutex);
     wait.stop();
 
     refreshLoopMessage(getNode(), type, message, &_posted);
+    _hasPosted.store(!_posted.empty(), std::memory_order_release);
 }
 
 void

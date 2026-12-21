@@ -42,6 +42,7 @@
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "GeoDetailSame.h"
 #include "NativePluginIdentity.h"
 
 #include "Engine/AbortableRenderInfo.h"
@@ -489,6 +490,53 @@ TEST_F(GeoForEachTest, OneAndEightThreadsGiveTheSameResult)
     EXPECT_GT(one->primitiveCount(), 3);
     EXPECT_EQ(positions(*one), positions(*eight));
     EXPECT_EQ(one->contentHash(), eight->contentHash());
+}
+
+TEST_F(GeoForEachTest, OneThreadAndAllThreadsGiveIdenticalPieces)
+{
+    const int side = 16;
+    NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(grid != NULL);
+    setChoice(grid, kGeoPrimitiveParamType, (int)eGeoShapeGrid);
+    setDouble(grid, kGeoPrimitiveParamGridSize, 10. * side, 0);
+    setDouble(grid, kGeoPrimitiveParamGridSize, 10. * side, 1);
+    setInt(grid, kGeoPrimitiveParamGridRows, side - 1);
+    setInt(grid, kGeoPrimitiveParamGridColumns, side - 1);
+    NodePtr copies = add(PLUGINID_NATRON_GEOCOPYTOPOINTS);
+    ASSERT_TRUE(copies != NULL);
+    connectNodes(_cube, copies, 0, true);
+    connectNodes(grid, copies, 1, true);
+    NodePtr marked = wrangle(copies, "f@mark = @primnum * 0.5;", 1);
+    NodePtr field = wrangle(marked, "i@pid = @ptnum;", 0);
+
+    NodePtr piece = begin(field, eGeoForEachBeginExtractPiece);
+    NodePtr grouping = wrangle(piece, "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4);", 1);
+    NodePtr named = wrangle(grouping, "s@side = \"s\"; i@local = @primnum;", 1);
+    NodePtr move = transform(named);
+    drive(move, kGeoTransformParamTranslate, 1, "loop.t", 0., 10.);
+    drive(move, kGeoTransformParamRotate, 1, "loop.t", 0., 360.);
+    NodePtr loop = end(move, eGeoForEachIteratePieces, eGeoForEachGatherMerge);
+    setChoice(loop, kGeoForEachEndParamPieceMethod, (int)eGeoPieceMethodConnectivity);
+
+    const int allThreads = std::max(2, (int)std::thread::hardware_concurrency());
+    GeoDetailConstPtr one;
+    GeoDetailConstPtr all;
+    std::string error;
+    {
+        AppTLS::ThreadBudgetScope budget(1);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(loop, &one, &error, true)) << error;
+    }
+    {
+        AppTLS::ThreadBudgetScope budget(allThreads);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(loop, &all, &error, true)) << error;
+    }
+    ASSERT_TRUE(one != NULL);
+    ASSERT_TRUE(all != NULL);
+    EXPECT_EQ((GeoIndex)side * side * 6, one->primitiveCount());
+    EXPECT_TRUE(one->findAttribute(eGeoAttribClassPrimitive, "side") != NULL);
+    EXPECT_TRUE(one->findAttribute(eGeoAttribClassPoint, "pid") != NULL);
+    EXPECT_TRUE(one->findGroup(eGeoAttribClassPrimitive, "picked") != NULL);
+    GeoDetailSame::expectSame(*one, *all);
 }
 
 // Helper threads need independent frame args because the calling thread pushes and pops

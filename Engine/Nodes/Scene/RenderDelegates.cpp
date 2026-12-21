@@ -41,6 +41,7 @@
 #include <pxr/imaging/hf/pluginDesc.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -169,6 +170,12 @@ find(const std::string& id,
 namespace {
     std::atomic<bool> gUtilityUnavailableForFallback(false);
     std::atomic<std::uint64_t> gAvailabilityGeneration(0);
+
+    std::string
+    resolveSceneDefault(const std::string& id)
+    {
+        return id == kRenderDelegateSceneDefaultId ? sceneDefaultFallback() : id;
+    }
 } // namespace
 
 void
@@ -196,6 +203,22 @@ sceneDefaultFallback()
     }
 
     return kRenderDelegateStormId;
+}
+
+bool
+honoursLightLinks(const std::string& id)
+{
+    const std::string delegate = resolveSceneDefault(id);
+
+    return (delegate == kRenderDelegateUtilityId) || (delegate == kMoonRayRendererId);
+}
+
+bool
+honoursShadowLinks(const std::string& id)
+{
+    const std::string delegate = resolveSceneDefault(id);
+
+    return (delegate == kRenderDelegateUtilityId) || (delegate == kMoonRayRendererId);
 }
 
 std::string

@@ -1290,6 +1290,37 @@ public:
         return _nameMenuProvider;
     }
 
+    // What GeoGroupKnobs resolves the field with, for code that sees only the knob: the
+    // GeoSelectionClassEnum values it reads the group in, in Group Type order, the one a group
+    // naming no class reads as, and the choice knob outside the group knobs (an attribute class
+    // menu) whose option id fixes the class, or empty. Plain ints keep the geometry headers out.
+    void setGeoGroupRules(const std::vector<int>& classes,
+                          int fallback)
+    {
+        _geoGroupRuleClasses = classes;
+        _geoGroupRuleFallback = fallback;
+    }
+
+    const std::vector<int>& getGeoGroupRuleClasses() const
+    {
+        return _geoGroupRuleClasses;
+    }
+
+    int getGeoGroupRuleFallback() const
+    {
+        return _geoGroupRuleFallback;
+    }
+
+    void setGeoGroupClassKnob(const std::string& classKnob)
+    {
+        _geoGroupClassKnob = classKnob;
+    }
+
+    const std::string& getGeoGroupClassKnob() const
+    {
+        return _geoGroupClassKnob;
+    }
+
     virtual bool supportsInViewerContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return !_multiLine;
@@ -1320,6 +1351,9 @@ private:
     int _geoGroupInput = 0;
     unsigned int _geoGroupClasses = 0;
     NameMenuProvider _nameMenuProvider;
+    std::vector<int> _geoGroupRuleClasses;
+    int _geoGroupRuleFallback = 0;
+    std::string _geoGroupClassKnob;
 };
 
 /******************************KnobGroup**************************************/

@@ -242,12 +242,50 @@ TEST(GpuTextureBudget, FallbackBudgetIsHalfTheCard)
     EXPECT_EQ(std::uint64_t(4) << 30, automaticGpuTextureBudget(0));
 }
 
-TEST(GpuTextureBudget, HeadroomIsASixteenthOfTheCardAndAtLeastOneGiB)
+TEST(GpuTextureBudget, HeadroomIsASixteenthOfTheCardAndAtMostOneGiB)
 {
-    EXPECT_EQ(std::uint64_t(1536) * kMB, automaticGpuTextureHeadroom(std::uint64_t(24) << 30));
-    EXPECT_EQ(std::uint64_t(3) << 30, automaticGpuTextureHeadroom(std::uint64_t(48) << 30));
-    EXPECT_EQ(std::uint64_t(1) << 30, automaticGpuTextureHeadroom(std::uint64_t(8) << 30));
-    EXPECT_EQ(std::uint64_t(1) << 30, automaticGpuTextureHeadroom(0));
+    EXPECT_EQ(std::uint64_t(1) << 30, automaticGpuTextureHeadroom(std::uint64_t(24) << 30));
+    EXPECT_EQ(std::uint64_t(1) << 30, automaticGpuTextureHeadroom(std::uint64_t(48) << 30));
+    EXPECT_EQ(std::uint64_t(512) * kMB, automaticGpuTextureHeadroom(std::uint64_t(8) << 30));
+    EXPECT_EQ(std::uint64_t(128) * kMB, automaticGpuTextureHeadroom(std::uint64_t(2) << 30));
+    EXPECT_EQ(0u, automaticGpuTextureHeadroom(0));
+}
+
+TEST(GpuTextureBudget, RendererNamesOfCpuRasterisersAreSoftware)
+{
+    EXPECT_TRUE(gpuRendererIsSoftware("llvmpipe (LLVM 17.0.6, 256 bits)"));
+    EXPECT_TRUE(gpuRendererIsSoftware("Mesa softpipe"));
+    EXPECT_TRUE(gpuRendererIsSoftware("SWRAST"));
+    EXPECT_FALSE(gpuRendererIsSoftware("NVIDIA GeForce RTX 4090/PCIe/SSE2"));
+    EXPECT_FALSE(gpuRendererIsSoftware(""));
+}
+
+TEST(GpuTextureBudget, LimitOfALlvmpipeLikeDeviceIsTheSoftwareDefault)
+{
+    EXPECT_EQ(kSoftwareGpuTextureBudget, automaticGpuTextureLimit(0, 32 * kMB, true));
+    EXPECT_EQ(std::uint64_t(512) * kMB, automaticGpuTextureLimit(std::uint64_t(8) << 30, 32 * kMB, true));
+    EXPECT_GT(automaticGpuTextureLimit(0, 32 * kMB, true), 0u);
+}
+
+TEST(GpuTextureBudget, LimitOfA2GiBCardStaysPositive)
+{
+    const std::uint64_t total = std::uint64_t(2) << 30;
+    EXPECT_EQ(std::uint64_t(1408) * kMB, automaticGpuTextureLimit(total, std::uint64_t(1536) * kMB, false));
+    EXPECT_EQ(std::uint64_t(64) * kMB, automaticGpuTextureLimit(total, std::uint64_t(192) * kMB, false));
+    EXPECT_EQ(0u, automaticGpuTextureLimit(total, 100 * kMB, false));
+}
+
+TEST(GpuTextureBudget, LimitOfA24GiBCardKeepsOneGiBFree)
+{
+    const std::uint64_t total = std::uint64_t(24) << 30;
+    EXPECT_EQ(std::uint64_t(19) << 30, automaticGpuTextureLimit(total, std::uint64_t(20) << 30, false));
+}
+
+TEST(GpuTextureBudget, LimitWithoutAFreeFigureIsHalfTheCard)
+{
+    EXPECT_EQ(std::uint64_t(1) << 30, automaticGpuTextureLimit(std::uint64_t(2) << 30, 0, false));
+    EXPECT_EQ(std::uint64_t(12) << 30, automaticGpuTextureLimit(std::uint64_t(24) << 30, 0, false));
+    EXPECT_EQ(std::uint64_t(4) << 30, automaticGpuTextureLimit(0, 0, false));
 }
 
 TEST(GpuTextureBudget, AutomaticUsesTheFallbackUntilFreeMemoryIsKnown)

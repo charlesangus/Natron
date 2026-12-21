@@ -40,6 +40,8 @@
 
 #include <gtest/gtest.h>
 
+#include "Native/PyroMicrosolverTestSupport.h"
+
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroCollision.h"
@@ -612,7 +614,7 @@ TEST(PyroCollisionTest, StaticSphereTurnsRisingSmokeAside)
     PyroStepper stepper(std::move(field));
     PyroStepHooks hooks;
     hooks.collision = rasterize(frame, settings.collision);
-    hooks.microsolvers = { lift(kBuoyancy) };
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(kBuoyancy) });
     for (int f = 1; f <= 6; ++f) {
         std::string error;
         ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
@@ -697,7 +699,7 @@ TEST(PyroCollisionTest, GroundPlaneClosedBelowKeepsSmokeAbove)
     fillBall(field, { 0., -0.15, 0. }, 0.2);
     PyroStepper stepper(std::move(field));
     PyroStepHooks hooks;
-    hooks.microsolvers = { lift(-kBuoyancy) };
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(-kBuoyancy) });
     for (int f = 1; f <= 6; ++f) {
         std::string error;
         ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
@@ -769,7 +771,7 @@ TEST(PyroCollisionTest, GroundPlaneOnTheActiveRegionEdgeStaysClosed)
     fillBall(field, { 0., -1.3, 0. }, 0.25);
     PyroStepper stepper(std::move(field));
     PyroStepHooks hooks;
-    hooks.microsolvers = { lift(-kBuoyancy) };
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(-kBuoyancy) });
     for (int f = 1; f <= 4; ++f) {
         std::string error;
         ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
@@ -958,7 +960,7 @@ TEST(PyroCollisionTest, StepWithAColliderGpuMatchesCpu)
     ASSERT_TRUE(frame != nullptr);
     PyroStepHooks hooks;
     hooks.collision = rasterize(frame, settings.collision);
-    hooks.microsolvers = { lift(kBuoyancy) };
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(kBuoyancy) });
 
     const auto make = []() {
         SparseTileField field = stepField();

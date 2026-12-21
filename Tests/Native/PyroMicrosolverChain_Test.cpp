@@ -162,16 +162,16 @@ protected:
         return node;
     }
 
-    static std::vector<const PyroMicrosolverNode*> effectsOf(const std::vector<NodePtr>& nodes)
+    static std::vector<const EffectInstance*> effectsOf(const std::vector<NodePtr>& nodes)
     {
-        std::vector<const PyroMicrosolverNode*> effects;
+        std::vector<const EffectInstance*> effects;
 
         for (const NodePtr& node : nodes) {
             EXPECT_TRUE(node != nullptr);
             if (!node) {
                 continue;
             }
-            effects.push_back(dynamic_cast<const PyroMicrosolverNode*>(node->getEffectInstance().get()));
+            effects.push_back(node->getEffectInstance().get());
         }
 
         return effects;
@@ -180,11 +180,19 @@ protected:
     void expectChain(const NodePtr& head,
                      const std::vector<NodePtr>& expected)
     {
-        std::vector<const PyroMicrosolverNode*> chain;
+        std::vector<PyroChainedMicrosolver> chain;
         std::string reason;
 
         EXPECT_TRUE(pyroCollectMicrosolvers(head, 0., &chain, &reason)) << reason;
-        EXPECT_TRUE(chain == effectsOf(expected));
+        std::vector<const EffectInstance*> effects;
+        for (const PyroChainedMicrosolver& chained : chain) {
+            effects.push_back(chained.effect.get());
+        }
+        EXPECT_TRUE(effects == effectsOf(expected));
+        ASSERT_EQ(expected.size(), chain.size());
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            EXPECT_EQ(expected[i]->getScriptName_mt_safe(), chain[i].name);
+        }
     }
 };
 
@@ -303,7 +311,7 @@ TEST_F(PyroMicrosolverChainTest, AGroupWithoutAnOutputFailsNamingIt)
     ASSERT_TRUE(input != nullptr);
     ASSERT_TRUE(group->connectInput(a, 0));
 
-    std::vector<const PyroMicrosolverNode*> chain;
+    std::vector<PyroChainedMicrosolver> chain;
     std::string reason;
     EXPECT_FALSE(pyroCollectMicrosolvers(group, 0., &chain, &reason));
     EXPECT_NE(std::string::npos, reason.find(group->getFullyQualifiedName()));
@@ -320,7 +328,7 @@ TEST_F(PyroMicrosolverChainTest, ADiamondFailsNamingTheNodeReachedTwice)
     ASSERT_TRUE(merge->connectInput(b, 0));
     ASSERT_TRUE(merge->connectInput(c, 1));
 
-    std::vector<const PyroMicrosolverNode*> chain;
+    std::vector<PyroChainedMicrosolver> chain;
     std::string reason;
     EXPECT_FALSE(pyroCollectMicrosolvers(merge, 0., &chain, &reason));
     EXPECT_EQ(a->getFullyQualifiedName() + " is reached twice", reason);
@@ -336,7 +344,7 @@ TEST_F(PyroMicrosolverChainTest, ANetworkNodeThatIsNotAMicrosolverIsRefusedAndFa
     EXPECT_EQ(Node::eCanConnectInput_refusedNode, b->canConnectInput(shader, 0));
     ASSERT_TRUE(b->connectInput(shader, 0));
 
-    std::vector<const PyroMicrosolverNode*> chain;
+    std::vector<PyroChainedMicrosolver> chain;
     std::string reason;
     EXPECT_FALSE(pyroCollectMicrosolvers(b, 0., &chain, &reason));
     EXPECT_NE(std::string::npos, reason.find(shader->getFullyQualifiedName()));

@@ -151,6 +151,15 @@ public:
 
 #ifdef NATRON_HAVE_GPU
     /**
+     * @brief Puts what recordGpu() reads besides @p field on @p runtime. Runs before any step of
+     * the substep is recorded, so an upload refused for lack of device memory (see
+     * SparseTileFieldGpu::isOutOfDeviceMemory()) makes the frame solve on the CPU instead of
+     * failing it. Does nothing by default.
+     **/
+    virtual gpu::GpuStatus uploadSideInputs(gpu::GpuRuntime& runtime,
+                                            const SparseTileField& field) const;
+
+    /**
      * @brief Records the step on @p device, the upload of @p field, whose topology, field indices
      * and backgrounds are current but whose values may be stale. The stepper orders later work
      * after it. Fails by default.

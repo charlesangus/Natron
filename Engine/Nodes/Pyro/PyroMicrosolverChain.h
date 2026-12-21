@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -37,17 +38,23 @@ NATRON_NAMESPACE_ENTER
 
 class PyroMicrosolverNode;
 
+/** @brief A microsolver that outlives the deletion of its node, which a render can run across. */
+struct PyroChainedMicrosolver {
+    std::shared_ptr<const PyroMicrosolverNode> effect;
+    // The node's script name, which the effect cannot give once the node is gone.
+    std::string name;
+};
+
 /**
  * @brief The microsolvers upstream of head, running order first to last, as they stand at time:
  * Dots and disabled nodes are skipped, a disabled PyroMerge passes its Input 1 on, a PyroMerge
  * joins its inputs' chains in input order, and a Group is entered through its Output and left
- * through the matching GroupInput. The pointers are valid while the nodes live. False with the
- * reason, naming the node, when a node is not a microsolver, a Group has no Output, or a node
- * is reached twice.
+ * through the matching GroupInput. False with the reason, naming the node, when a node is not a
+ * microsolver, a Group has no Output, or a node is reached twice.
  **/
 bool pyroCollectMicrosolvers(const NodePtr& head,
                              double time,
-                             std::vector<const PyroMicrosolverNode*>* out,
+                             std::vector<PyroChainedMicrosolver>* out,
                              std::string* reason) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT

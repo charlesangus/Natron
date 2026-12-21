@@ -80,7 +80,10 @@
 #include "Engine/ViewIdx.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Gpu/GpuTestSelector.h"
+
 #include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/GpuContext.h"
 #endif
 
 NATRON_NAMESPACE_USING
@@ -217,7 +220,7 @@ TEST(PyroStep, BuoyancyMakesDensityRise)
     PyroStepper stepper(ballField(5));
     const PyroStepSettings settings = denseSettings();
     PyroStepHooks hooks;
-    hooks.microsolvers = { lift(kBuoyancy) };
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(kBuoyancy) });
 
     double previous = densityMoments(stepper.field()).meanY;
     for (int frame = 1; frame <= 6; ++frame) {
@@ -307,7 +310,7 @@ TEST(PyroStep, CpuAndGpuAgreeAtFrameTen)
     }
     const PyroStepSettings settings = denseSettings();
     PyroStepHooks hooks;
-    hooks.microsolvers = { lift(kBuoyancy) };
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(kBuoyancy) });
 
     PyroStepper cpu(ballField(5));
     PyroStepper gpu(ballField(5));
@@ -405,7 +408,7 @@ TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
     settings.maxSubsteps = 4;
     settings.fixedSubsteps = true;
     PyroStepHooks hooks;
-    hooks.microsolvers = { lift(kBuoyancy) };
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(kBuoyancy) });
 
     PyroStepper whole(ballField(5));
     PyroStepper stopped(ballField(5));
@@ -422,11 +425,11 @@ TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
     // the step polls.
     PyroStepHooks stopping = hooks;
     bool stop = false;
-    stopping.makeMicrosolvers = [&stop, &hooks](const SparseTileField&,
+    stopping.makeMicrosolvers = [&stop, &hooks](const SparseTileField& field,
                                                 const PyroSubstep& sub) {
         stop = stop || (sub.index == 1);
 
-        return hooks.microsolvers;
+        return hooks.makeMicrosolvers(field, sub);
     };
     stopping.aborted = [&stop]() {
         return stop;
@@ -456,6 +459,55 @@ TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
     ASSERT_TRUE(empty.get() != NULL) << error;
     EXPECT_EQ(0u, empty->field().tileCount());
 }
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// Installs a forced GPU context for its lifetime: the application's own may refuse the device, as
+// Auto ignores CPU-type ones.
+class ForcedGpuContext {
+public:
+    ForcedGpuContext()
+    {
+        GpuContextOptions options;
+        options.mode = GpuResolvedMode::Force;
+        options.device = gputest::cpuFallbackSelector();
+        std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
+        options.infoLog = [unavailable](const std::string& line) {
+            *unavailable = line;
+        };
+        std::unique_ptr<GpuContext> forced(new GpuContext(options));
+        if (!forced->waitForInit(std::chrono::seconds(60)) || !forced->isAvailable()) {
+            _reason = unavailable->empty() ? std::string("no Vulkan device") : *unavailable;
+
+            return;
+        }
+        _previous = appPTR->swapGpuContextForTests(std::move(forced));
+        _installed = true;
+    }
+
+    ~ForcedGpuContext()
+    {
+        if (_installed) {
+            std::unique_ptr<GpuContext> forced = appPTR->swapGpuContextForTests(std::move(_previous));
+            forced.reset();
+        }
+    }
+
+    ForcedGpuContext(const ForcedGpuContext&) = delete;
+    ForcedGpuContext& operator=(const ForcedGpuContext&) = delete;
+
+    bool installed() const { return _installed; }
+    const std::string& reason() const { return _reason; }
+
+private:
+    std::unique_ptr<GpuContext> _previous;
+    bool _installed = false;
+    std::string _reason;
+};
+
+} // namespace
+#endif
 
 class PyroSolverTest
     : public BaseTest {
@@ -804,6 +856,7 @@ protected:
     virtual void SetUp() OVERRIDE
     {
         pyrotest::registerPushMicrosolverOnce();
+        pyrotest::registerMicrosolverOnce<pyrotest::CpuOnlyMicrosolver>();
         PyroSolverTest::SetUp();
     }
 
@@ -818,13 +871,29 @@ protected:
         return node;
     }
 
-    static bool saysNothingMoves(const NodePtr& node)
+    // cpuSolverOn() with a temperature nothing moves, which every frame notes.
+    NodePtr hotSolverOn(const NodePtr& source)
+    {
+        NodePtr node = cpuSolverOn(source);
+        if (node) {
+            setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
+        }
+
+        return node;
+    }
+
+    static std::string messageOf(const NodePtr& node)
     {
         QString message;
         int type = 0;
         node->getPersistentMessage(&message, &type, false);
 
-        return message.contains(QString::fromUtf8("Nothing in Forces moves the smoke"));
+        return message.toStdString();
+    }
+
+    static bool saysNothingMoves(const NodePtr& node)
+    {
+        return messageOf(node).find("Nothing in Forces moves the smoke") != std::string::npos;
     }
 };
 
@@ -911,20 +980,90 @@ TEST_F(PyroSolverForcesTest, TemperatureWithNothingMovingItIsNoted)
     NodePtr up = push(0.5);
     ASSERT_TRUE(source && up);
     NodePtr cold = cpuSolverOn(source);
-    NodePtr hot = cpuSolverOn(source);
-    NodePtr moved = cpuSolverOn(source);
-    ASSERT_TRUE(cold && hot && moved);
-    for (const NodePtr& node : { hot, moved }) {
-        setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
-    }
+    NodePtr hot = hotSolverOn(source);
+    NodePtr moved = hotSolverOn(source);
+    NodePtr stopped = hotSolverOn(source);
+    ASSERT_TRUE(cold && hot && moved && stopped);
     connectNodes(up, moved, 2, true);
+    setDouble(stopped, kPyroSolverParamTimeScale, 0.);
 
-    for (const NodePtr& node : { cold, hot, moved }) {
+    for (const NodePtr& node : { cold, hot, moved, stopped }) {
         (void)solvedAt(node, 2., 0.2);
     }
     EXPECT_FALSE(saysNothingMoves(cold));
     EXPECT_TRUE(saysNothingMoves(hot));
     EXPECT_FALSE(saysNothingMoves(moved));
+    EXPECT_FALSE(saysNothingMoves(stopped)) << "nothing would move with the time stopped";
+}
+
+TEST_F(PyroSolverForcesTest, NotesOfASolvedFrameComeBackWhenItIsShownAgain)
+{
+    NodePtr node = hotSolverOn(sphereVolume(0.5, 0.2));
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    (void)solvedAt(node, 3., 0.2);
+    ASSERT_TRUE(saysNothingMoves(node));
+
+    for (const int frame : { 1, 3, 3, 2 }) {
+        (void)solvedAt(node, frame, 0.2);
+        EXPECT_TRUE(saysNothingMoves(node)) << "frame " << frame;
+    }
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 0., &detail, &error)) << error;
+    EXPECT_FALSE(saysNothingMoves(node));
+
+    setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverExportGroup, 2, kPyroSolverExportField), "nowhere");
+    for (const int frame : { 2, 4 }) {
+        (void)solvedAt(node, frame, 0.2);
+        EXPECT_TRUE(saysNothingMoves(node)) << "frame " << frame;
+        EXPECT_NE(std::string::npos, messageOf(node).find("nowhere")) << "frame " << frame;
+    }
+    EXPECT_EQ(4u, pyro->getSolvedFrameCount());
+
+    NodePtr up = push(0.5);
+    ASSERT_TRUE(up != NULL);
+    connectNodes(up, node, 2, true);
+    for (const int frame : { 3, 2 }) {
+        (void)solvedAt(node, frame, 0.2);
+        EXPECT_FALSE(saysNothingMoves(node)) << "frame " << frame;
+    }
+}
+
+TEST_F(PyroSolverForcesTest, AMicrosolverWithoutAGpuFormIsNamedAndTheNextFrameSolvesOnTheGpu)
+{
+#ifdef NATRON_HAVE_GPU
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    NodePtr microsolver = add(kPyroTestCpuOnlyMicrosolverID);
+    ASSERT_TRUE(node && microsolver);
+    setChoice(node, kPyroSolverParamUseGpu, (int)ePyroUseGpuOn);
+    connectNodes(microsolver, node, 2, true);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    const std::string refusal = microsolver->getScriptName_mt_safe() + " does not run on the GPU";
+
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_NE(std::string::npos, messageOf(node).find(refusal + " (")) << messageOf(node);
+    EXPECT_EQ(0u, pyro->getGpuSolvedFrameCount());
+
+    (void)solvedAt(node, 2., 0.2);
+    EXPECT_EQ(std::string::npos, messageOf(node).find(refusal)) << messageOf(node);
+    EXPECT_EQ(1u, pyro->getGpuSolvedFrameCount()) << messageOf(node);
+
+    (void)solvedAt(node, 3., 0.2);
+    EXPECT_NE(std::string::npos, messageOf(node).find(refusal + ": the CPU")) << "a refusal without a reason: " << messageOf(node);
+    EXPECT_EQ(1u, pyro->getGpuSolvedFrameCount());
+
+    // The resident state may hold device buffers, which must not outlive the context.
+    pyro->resetSimulation();
+#endif
 }
 
 TEST_F(PyroSolverForcesTest, ANodeThatIsNotAMicrosolverIsRefusedAndFailsTheFrame)
@@ -1056,6 +1195,36 @@ TEST_F(PyroSolverTest, AnInputThatAbortsOrFailsKeepsTheSolvedState)
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, (double)frame, &detail, &error)) << error;
         EXPECT_EQ(solved + 1, pyro->getSolvedFrameCount());
     }
+}
+
+TEST_F(PyroSolverForcesTest, ASideInputThatFailsKeepsTheSolvedState)
+{
+    const TriangleInputScope restore;
+    NodePtr source = sphereVolume(0.5, 0.2);
+    NodePtr side = add(kTestPluginIDGeoRenderTriangle);
+    NodePtr up = push(0.5);
+    ASSERT_TRUE(source && side && up);
+    NodePtr node = cpuSolverOn(source);
+    ASSERT_TRUE(node != NULL);
+    connectNodes(side, up, pyrotest::kPushSideInput, true);
+    connectNodes(up, node, 2, true);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    (void)solvedAt(node, 4., 0.2);
+    ASSERT_EQ(4u, pyro->getSolvedFrameCount());
+
+    geoRenderTestTriangleError() = "the input failed";
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, 5., &detail, &error));
+    EXPECT_NE(std::string::npos, error.find(up->getScriptName_mt_safe())) << error;
+    geoRenderTestTriangleError().clear();
+
+    int kept = 0;
+    EXPECT_TRUE(pyro->getResidentFrame(&kept));
+    EXPECT_EQ(4, kept);
+    (void)solvedAt(node, 5., 0.2);
+    EXPECT_EQ(5u, pyro->getSolvedFrameCount());
 }
 
 TEST_F(PyroSolverTest, AResetDuringAFrameKeepsNoFrameOfTheOldSeries)

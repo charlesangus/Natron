@@ -477,11 +477,17 @@ private:
                                    int frame,
                                    std::string* note) const;
 
-    // Outputs the exported fields of solved frame @p frame of @p solved, never null, and posts the
-    // message about it. An empty message clears the one posted only when @p clearMessage is true.
+    // What solving a frame reported.
+    struct FrameNotes {
+        std::vector<std::string> notes;
+        bool warning = false;
+    };
+
+    // Outputs the exported fields of solved frame @p frame of @p solved, never null, and posts
+    // @p notes with the missing export fields, or clears the message posted when there are neither.
     StatusEnum outputFrame(const GeoDetailConstPtr& solved,
                            int frame,
-                           bool clearMessage,
+                           const FrameNotes& notes,
                            GeoDetailConstPtr* outputDetail);
 
     // The hash a solved series is kept under: the render hash's ingredients without the Output
@@ -668,6 +674,17 @@ private:
     int _outputFrame = 0;
     bool _outputKept = false;
     bool _hasOutput = false;
+
+    // The notes of the frames solved, which showing a kept frame posts again. Kept apart from the
+    // solved frames because a walk holds the resident state, and the cache only details.
+    void rememberNotes(const GeoSimSeries& series,
+                       int frame,
+                       const FrameNotes& notes);
+    FrameNotes notesOf(const GeoSimSeries& series,
+                       int frame) const WARN_UNUSED_RETURN;
+    void forgetNotesExcept(U64 hash);
+    mutable std::mutex _frameNotesMutex;
+    std::map<GeoSimSeries, std::map<int, FrameNotes>> _frameNotes;
 
     // The cancel flag of the range job running for each Compute Range button; main thread only.
     std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _rangeJobs;

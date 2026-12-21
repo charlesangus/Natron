@@ -136,11 +136,16 @@ try:
         check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
 
     def play(first_asked_ms=None):
+        # Returns the frames shown without the kept-frame label, which a frame solved to be shown
+        # does not have.
         started = time.monotonic()
-        yield from show(1, first_asked_ms)
-        for frame in range(2, LAST_FRAME + 1):
-            yield from show(frame)
+        solved = []
+        for frame in range(1, LAST_FRAME + 1):
+            yield from show(frame, first_asked_ms if frame == 1 else None)
+            if not kept_label_shown():
+                solved.append(frame)
         report("NOTE frames 1 to %d shown in %.2f s" % (LAST_FRAME, time.monotonic() - started))
+        return solved
 
     def line_covers_all():
         return all(f in cached_frames() for f in range(1, LAST_FRAME + 1))
@@ -157,7 +162,8 @@ try:
         require(ok, "the scene view and the timeline are up")
 
         section("playback")
-        yield from play(connected_ms)
+        solved = yield from play(connected_ms)
+        check(solved, "the first playback solves frames, shown without the kept-frame label (%r)" % (solved,))
         ok = yield ("until", line_covers_all, POLL_TIMEOUT_S)
         check(ok, "the cache line holds frames 1 to %d (%r)" % (LAST_FRAME, cached_frames()))
         ram = ram_frames()
@@ -175,6 +181,7 @@ try:
         section("scrub")
         for frame in SCRUB_FRAMES:
             yield from show(frame)
+            check(kept_label_shown(), "scrubbing to frame %d shows the kept frame rather than solving it again" % frame)
             check(line_covers_all(), "scrubbing to frame %d leaves frames 1 to %d cached (%r)" % (frame, LAST_FRAME, cached_frames()))
 
         section("bypass")

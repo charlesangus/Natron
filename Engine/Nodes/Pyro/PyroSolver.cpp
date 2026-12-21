@@ -2230,19 +2230,58 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
 StatusEnum
 PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
                         int frame,
-                        bool clearMessage,
+                        const FrameNotes& notes,
                         GeoDetailConstPtr* outputDetail)
 {
-    std::string message;
-    *outputDetail = exportOutput(solved, frame, &message);
+    std::string missing;
+    *outputDetail = exportOutput(solved, frame, &missing);
     if (!*outputDetail) {
         *outputDetail = std::make_shared<const GeoDetail>();
     }
-    if (clearMessage || !message.empty()) {
-        postMessage(eMessageTypeInfo, message);
+    std::vector<std::string> all = notes.notes;
+    if (!missing.empty()) {
+        all.push_back(missing);
     }
+    postMessage(notes.warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(all));
 
     return eStatusOK;
+}
+
+void
+PyroSolver::rememberNotes(const GeoSimSeries& series,
+                          int frame,
+                          const FrameNotes& notes)
+{
+    std::lock_guard<std::mutex> lock(_frameNotesMutex);
+    if (notes.notes.empty()) {
+        const auto found = _frameNotes.find(series);
+        if (found != _frameNotes.end()) {
+            found->second.erase(frame);
+        }
+    } else {
+        _frameNotes[series][frame] = notes;
+    }
+}
+
+PyroSolver::FrameNotes
+PyroSolver::notesOf(const GeoSimSeries& series,
+                    int frame) const
+{
+    std::lock_guard<std::mutex> lock(_frameNotesMutex);
+    const auto found = _frameNotes.find(series);
+    if (found == _frameNotes.end()) {
+        return FrameNotes();
+    }
+    const auto notes = found->second.find(frame);
+
+    return (notes != found->second.end()) ? notes->second : FrameNotes();
+}
+
+void
+PyroSolver::forgetNotesExcept(U64 hash)
+{
+    std::lock_guard<std::mutex> lock(_frameNotesMutex);
+    std::erase_if(_frameNotes, [hash](const auto& entry) { return entry.first.hash != hash; });
 }
 
 void
@@ -2961,6 +3000,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     U64 current = 0;
     if (node && node->getHashValueIfUpToDate(&current) && (solveHash() == series.hash)) {
         _simCache->retainHash(series.hash);
+        forgetNotesExcept(series.hash);
     }
     if (!caching) {
         _simCache->clear();
@@ -2978,7 +3018,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         return kept;
     };
     const auto showKept = [&](const GeoDetailConstPtr& kept) {
-        const StatusEnum status = outputFrame(kept, frame, true, outputDetail);
+        const StatusEnum status = outputFrame(kept, frame, notesOf(series, frame), outputDetail);
         if (status == eStatusOK) {
             (void)commitOutput(series, resetGeneration, frame, true);
         }
@@ -3031,6 +3071,8 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     }
     const bool checkpointing = pyroCheckpointsEnabled(s.checkpoints);
     std::vector<std::string> checkpointNotes;
+    // What this walk last reported, as posted.
+    FrameNotes shown;
     std::vector<SparseTileCoord> resumeTiles;
     if (checkpointing && (state->frame < frame)) {
         const auto stopSearch = [&]() {
@@ -3051,6 +3093,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         for (const std::string& unreadable : search.unreadable) {
             checkpointNotes.push_back(getScriptName_mt_safe() + ": " + tr("a checkpoint could not be read and is ignored: %1").arg(QString::fromUtf8(unreadable.c_str())).toStdString());
         }
+        shown.notes = checkpointNotes;
         if (search.found) {
             dropPartialFrame(*state);
             state.reset(new Resident);
@@ -3058,6 +3101,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             state->frame = search.checkpoint.frame;
             state->output = search.checkpoint.solved;
             resumeTiles = search.checkpoint.tiles;
+            rememberNotes(series, state->frame, shown);
             if (caching && !commitOutput(series, resetGeneration, state->frame, true, state->output, !s.cacheSimulation)) {
                 return eStatusFailed;
             }
@@ -3104,7 +3148,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         step.sourceOnly = h < s.startFrame + s.framesBeforeSolve;
         PyroStepper& stepper = *state->stepper;
 
-        std::vector<const PyroMicrosolverNode*> chain;
+        std::vector<PyroChainedMicrosolver> chain;
         std::string chainError;
         if (!pyroCollectMicrosolvers(getNode()->getInput(kForcesInput), (double)h, &chain, &chainError)) {
             return stop(fail(tr("Forces at frame %1: %2").arg(h).arg(QString::fromUtf8(chainError.c_str())).toStdString(), errorMessage));
@@ -3177,8 +3221,9 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                                             const PyroSubstep& sub) {
                 std::vector<PyroMicrosolverStepConstPtr> steps;
                 chainRan = true;
-                for (const PyroMicrosolverNode* microsolver : chain) {
-                    const std::string name = microsolver->getScriptName_mt_safe();
+                for (const PyroChainedMicrosolver& chained : chain) {
+                    const std::shared_ptr<const PyroMicrosolverNode>& microsolver = chained.effect;
+                    const std::string& name = chained.name;
                     PyroMicrosolverInputs inputs;
                     inputs.geometry.resize((std::size_t)microsolver->getNInputs());
                     inputs.tiles.resize(inputs.geometry.size());
@@ -3302,8 +3347,9 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             if (!checkpointWarning.empty()) {
                 all.push_back(checkpointWarning);
             }
-            const bool warning = !gpu.unavailable.empty() || !checkpointWarning.empty() || state->stepWarning;
-            postMessage(warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(all));
+            shown.notes = std::move(all);
+            shown.warning = !gpu.unavailable.empty() || !checkpointWarning.empty() || state->stepWarning;
+            postMessage(shown.warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(shown.notes));
         };
         postNotes();
 
@@ -3328,26 +3374,37 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             return progress.cancelled() ? _walks.endCancelledRender(errorMessage) : eStatusFailed;
         }
         if ((result != PyroStepResult::eOk) || !stepper.syncHost(&stepError)) {
-            return fail(tr("frame %1 failed: %2").arg(h).arg(QString::fromUtf8(stepError.c_str())).toStdString(), errorMessage);
+            const StatusEnum failed = fail(tr("frame %1 failed: %2").arg(h).arg(QString::fromUtf8(stepError.c_str())).toStdString(), errorMessage);
+            if (!running.editedSinceStart()) {
+                dropPartialFrame(*state);
+                keepResident(std::move(state));
+            }
+
+            return failed;
         }
 
-        if (!stats.cpuReason.empty()) {
-            const std::string name = chain[(std::size_t)stats.cpuMicrosolver]->getScriptName_mt_safe();
-            stepNotes.push_back(getScriptName_mt_safe() + ": " + tr("%1 does not run on the GPU (%2): the CPU solves instead.").arg(QString::fromUtf8(name.c_str())).arg(QString::fromUtf8(stats.cpuReason.c_str())).toStdString());
+        const bool solvedOnCpuInstead = stats.cpuMicrosolver >= 0;
+        if (solvedOnCpuInstead) {
+            const QString name = QString::fromUtf8(chain[(std::size_t)stats.cpuMicrosolver].name.c_str());
+            const QString note = stats.cpuReason.empty() ? tr("%1 does not run on the GPU: the CPU solves instead.").arg(name)
+                                                         : tr("%1 does not run on the GPU (%2): the CPU solves instead.").arg(name).arg(QString::fromUtf8(stats.cpuReason.c_str()));
+            stepNotes.push_back(getScriptName_mt_safe() + ": " + note.toStdString());
         }
-        if (!step.sourceOnly && (chain.empty() || chainRan) && !chainMoves && anyTemperature(stepper.field())) {
+        if (!step.sourceOnly && (secondsPerFrame > 0.) && (chain.empty() || chainRan) && !chainMoves && anyTemperature(stepper.field())) {
             stepNotes.push_back(getScriptName_mt_safe() + ": " + tr("Nothing in Forces moves the smoke: connect PyroBuoyancy to make temperature rise.").toStdString());
         }
         state->stepNotes = std::move(stepNotes);
         state->stepWarning = expansionLost;
         postNotes();
+        // Before the frame is kept, from when another render may show it.
+        rememberNotes(series, h, shown);
 
         GeoDetailBuilder builder;
         (void)sparseTileExportToDetail(stepper.field(), builder);
         const GeoDetailConstPtr result_detail = std::make_shared<const GeoDetail>(builder.finish());
 
         ++_solvedFrames;
-        if (stepper.usesGpu() && stats.cpuReason.empty()) {
+        if (stepper.usesGpu() && !solvedOnCpuInstead) {
             ++_gpuSolvedFrames;
         }
         if (!commitOutput(series, resetGeneration, h, false, caching ? result_detail : GeoDetailConstPtr(), !s.cacheSimulation)) {
@@ -3365,6 +3422,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             } else if (written == PyroCheckpointWriteResult::eFailed) {
                 checkpointWarning = getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 could not be written: %2").arg(h).arg(QString::fromUtf8(writeError.c_str())).toStdString();
                 postNotes();
+                rememberNotes(series, h, shown);
             }
         }
         if (!progress.solved(h, (double)(h - from) / (double)total)) {
@@ -3377,7 +3435,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetailConstPtr solved = state->output;
     keepResident(std::move(state));
 
-    return outputFrame(solved, frame, false, outputDetail);
+    return outputFrame(solved, frame, shown, outputDetail);
 } // PyroSolver::renderGeometry
 
 NATRON_NAMESPACE_EXIT

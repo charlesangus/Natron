@@ -537,6 +537,17 @@ PyroFieldForceStep::applyCpu(SparseTileField& field,
 
 namespace {
 
+// Whether the step changes the velocity of @p field, given active tiles.
+bool
+fieldForceActs(const SparseTileField& field,
+               const PyroFieldForceSettings& settings,
+               const SparseTileField& volumes)
+{
+    const bool scalable = (settings.mode != PyroFieldForceMode::eScaled) || (field.scalarFieldIndex(settings.densityField) >= 0);
+
+    return scalable && (settings.scale != 0.) && !resolveForceVolumes(volumes, settings.volumes, nullptr).empty();
+}
+
 constexpr std::uint32_t kThreads = 256;
 constexpr std::uint64_t kMaxGroupsX = 65535;
 // Vulkan refuses zero-sized buffers.
@@ -704,12 +715,11 @@ pyroApplyFieldForceGpu(gpu::GpuRuntime& runtime,
                        const PyroSideInputTiles& volumes)
 {
     const SparseTileField& host = volumes.field();
-    const std::vector<ForceVolume> list = resolveForceVolumes(host, settings.volumes, nullptr);
-    const bool scaled = settings.mode == PyroFieldForceMode::eScaled;
-    const int density = scaled ? field.scalarFieldIndex(settings.densityField) : -1;
-    if (list.empty() || (settings.scale == 0.) || (scaled && (density < 0)) || (device.velocityTileCount() == 0)) {
+    if ((device.velocityTileCount() == 0) || !fieldForceActs(field, settings, host)) {
         return {};
     }
+    const std::vector<ForceVolume> list = resolveForceVolumes(host, settings.volumes, nullptr);
+    const int density = (settings.mode == PyroFieldForceMode::eScaled) ? field.scalarFieldIndex(settings.densityField) : -1;
     gpu::GpuBuffer* empty = nullptr;
     if (gpu::GpuStatus s = ctx.scratch(kMinBufferBytes, empty); !s) {
         return s;
@@ -798,6 +808,18 @@ PyroWindStep::recordGpu(PyroMicrosolverGpu& recorder,
     }
 
     return pyroApplyWindGpu(recorder.context(), field, device, sub.dt, _settings);
+}
+
+gpu::GpuStatus
+PyroFieldForceStep::uploadSideInputs(gpu::GpuRuntime& runtime,
+                                     const SparseTileField& field) const
+{
+    if (!_volumes || (field.velocityTileCount() == 0) || (_volumes->field().tileCount() == 0) || !fieldForceActs(field, _settings, _volumes->field())) {
+        return {};
+    }
+    const SparseTileFieldGpu* uploaded = nullptr;
+
+    return _volumes->device(runtime, &uploaded);
 }
 
 gpu::GpuStatus

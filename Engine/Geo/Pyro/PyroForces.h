@@ -204,6 +204,9 @@ public:
                   const PyroSubstep& sub) const override;
 
 #ifdef NATRON_HAVE_GPU
+    gpu::GpuStatus uploadSideInputs(gpu::GpuRuntime& runtime,
+                                    const SparseTileField& field) const override;
+
     gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
                              const SparseTileField& field,
                              SparseTileFieldGpu& device,

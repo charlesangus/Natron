@@ -121,6 +121,13 @@ PyroMicrosolverStep::prepareGpu(SparseTileField& /*field*/,
 
 #ifdef NATRON_HAVE_GPU
 gpu::GpuStatus
+PyroMicrosolverStep::uploadSideInputs(gpu::GpuRuntime& /*runtime*/,
+                                      const SparseTileField& /*field*/) const
+{
+    return {};
+}
+
+gpu::GpuStatus
 PyroMicrosolverStep::recordGpu(PyroMicrosolverGpu& /*recorder*/,
                                const SparseTileField& /*field*/,
                                SparseTileFieldGpu& /*device*/,

@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -68,10 +69,21 @@
 
 #define kPyroTestPushMicrosolverID "test.natron.built-in.PyroPushMicrosolver"
 #define kPyroTestPushParamVelocity "velocity"
+#define kPyroTestCpuOnlyMicrosolverID "test.natron.built-in.PyroCpuOnlyMicrosolver"
 
 NATRON_NAMESPACE_ENTER
 
 namespace pyrotest {
+
+/** @brief A PyroStepHooks::makeMicrosolvers that gives every substep @p steps. */
+inline std::function<std::vector<PyroMicrosolverStepConstPtr>(const SparseTileField&, const PyroSubstep&)>
+fixedMicrosolvers(std::vector<PyroMicrosolverStepConstPtr> steps)
+{
+    return [steps = std::move(steps)](const SparseTileField& /*field*/,
+                                      const PyroSubstep& /*sub*/) {
+        return steps;
+    };
+}
 
 // The CPU twin of pyro_microsolver_test.slang: each value gains value + slope * c, c being the
 // voxel's coordinate inside its tile along the axis.
@@ -202,6 +214,12 @@ public:
     }
 };
 
+// A step the GPU does not run that gives no reason.
+class SilentCpuOnlyStep : public CpuOnlyStep {
+public:
+    bool gpuRuns(std::string* /*why*/) const override { return false; }
+};
+
 inline constexpr int kPushSideInput = 1;
 
 inline constexpr InputSpec kPushMicrosolverInputs[] = {
@@ -279,17 +297,55 @@ private:
     KnobDoubleWPtr _velocity;
 };
 
-inline void
-registerPushMicrosolverOnce()
+/** @brief Gives a CpuOnlyStep in frame 1, a SilentCpuOnlyStep in frame 3 and nothing to do in other frames. */
+class CpuOnlyMicrosolver
+    : public PyroMicrosolverNode {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new CpuOnlyMicrosolver(n);
+    }
+
+    explicit CpuOnlyMicrosolver(NodePtr n)
+        : PyroMicrosolverNode(n)
+    {
+    }
+
+    virtual PyroMicrosolverStepConstPtr makeStep(double substepTime,
+                                                 ViewIdx /*view*/,
+                                                 const PyroMicrosolverInputs& /*inputs*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        if (substepTime <= 1.) {
+            return std::make_shared<CpuOnlyStep>();
+        }
+        if ((substepTime > 2.) && (substepTime <= 3.)) {
+            return std::make_shared<SilentCpuOnlyStep>();
+        }
+
+        return PyroMicrosolverStepConstPtr();
+    }
+
+private:
+    static constexpr NodeSpec kNodeSpec = PyroMicrosolverNode::makeSpec(kPyroTestCpuOnlyMicrosolverID, "Test Pyro CPU Only Microsolver", "");
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
+};
+
+template <typename Microsolver>
+void
+registerMicrosolverOnce()
 {
     static std::once_flag once;
 
     std::call_once(once, []() {
-        EffectInstancePtr node(PushMicrosolver::BuildEffect(NodePtr()));
+        EffectInstancePtr node(Microsolver::BuildEffect(NodePtr()));
         std::map<std::string, void (*)()> functions;
 
         testRegisteredPluginIds().insert(node->getPluginID());
-        functions.insert(std::make_pair("BuildEffect", (void (*)())&PushMicrosolver::BuildEffect));
+        functions.insert(std::make_pair("BuildEffect", (void (*)())&Microsolver::BuildEffect));
         LibraryBinary* binary = new LibraryBinary(functions);
         const QString label = QString::fromUtf8(node->getPluginLabel().c_str());
         Plugin* p = appPTR->registerPlugin(QString(), QStringList(QString::fromUtf8(PLUGIN_GROUP_OTHER)), QString::fromUtf8(node->getPluginID().c_str()), label,
@@ -297,6 +353,12 @@ registerPushMicrosolverOnce()
         // Registered after AppManager::load(), which assigns the label script names are made from.
         p->setLabelWithoutSuffix(Plugin::makeLabelWithoutSuffix(label));
     });
+}
+
+inline void
+registerPushMicrosolverOnce()
+{
+    registerMicrosolverOnce<PushMicrosolver>();
 }
 
 } // namespace pyrotest

@@ -343,6 +343,7 @@ PyroStepper::deviceStage(std::string* error)
 
 bool
 PyroStepper::admitMicrosolvers(const std::vector<PyroMicrosolverStepConstPtr>& steps,
+                               const std::function<bool()>& aborted,
                                bool* onGpu,
                                PyroStepStats* stats,
                                std::string* error)
@@ -367,6 +368,38 @@ PyroStepper::admitMicrosolvers(const std::vector<PyroMicrosolverStepConstPtr>& s
         stats->cpuReason = refusal;
         stats->cpuMicrosolver = refusing;
     }
+#ifdef NATRON_HAVE_GPU
+    if (*onGpu && _runtime) {
+        // Otherwise a field too large for the device would be blamed on a side input.
+        if (!deviceStage(error)) {
+            return false;
+        }
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            if (aborted && aborted()) {
+                return true;
+            }
+            if (!steps[i]) {
+                continue;
+            }
+            const gpu::GpuStatus s = steps[i]->uploadSideInputs(*_runtime, _field);
+            if (s) {
+                continue;
+            }
+            if (!SparseTileFieldGpu::isOutOfDeviceMemory(s)) {
+                return fail(error, "pyro step: copying a side input to the GPU failed: " + s.message);
+            }
+            if (!hostStage(error)) {
+                return false;
+            }
+            *onGpu = false;
+            stats->cpuReason = "its side input does not fit in the GPU memory";
+            stats->cpuMicrosolver = static_cast<int>(i);
+            break;
+        }
+    }
+#else
+    (void)aborted;
+#endif
 
     return true;
 }
@@ -433,20 +466,22 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
     }
     const bool idle = settings.sourceOnly || (sub.dt <= 0.) || (_field.tileCount() == 0);
-    std::vector<PyroMicrosolverStepConstPtr> made;
-    if (!idle && hooks.makeMicrosolvers) {
+    if (idle) {
+        return true;
+    }
+    std::vector<PyroMicrosolverStepConstPtr> microsolvers;
+    if (hooks.makeMicrosolvers) {
         try {
-            made = hooks.makeMicrosolvers(_field, sub);
+            microsolvers = hooks.makeMicrosolvers(_field, sub);
         } catch (const std::exception& e) {
             return fail(error, e.what());
         }
-        if (!admitMicrosolvers(made, onGpu, stats, error)) {
+        if (!admitMicrosolvers(microsolvers, hooks.aborted, onGpu, stats, error)) {
             return false;
         }
-    }
-    const std::vector<PyroMicrosolverStepConstPtr>& microsolvers = hooks.makeMicrosolvers ? made : hooks.microsolvers;
-    if (idle) {
-        return true;
+        if (hooks.aborted && hooks.aborted()) {
+            return true;
+        }
     }
     const bool windy = std::any_of(microsolvers.begin(), microsolvers.end(), [](const PyroMicrosolverStepConstPtr& step) {
         return step && step->setsVelocityBackground();
@@ -628,9 +663,6 @@ PyroStepper::step(int frame,
         _collisionWritten = false;
     }
     bool onGpu = usesGpu();
-    if (!hooks.makeMicrosolvers && !admitMicrosolvers(hooks.microsolvers, &onGpu, out, error)) {
-        return PyroStepResult::eFailed;
-    }
 
     const double globalDt = settings.timeScale / settings.framesPerSecond / settings.globalSubsteps;
     int index = 0;

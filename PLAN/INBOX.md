@@ -228,3 +228,9 @@ Two older node graph GUI scripts fail, and no gate runs them. New small mileston
 ### 2026-12-22T01:50:00Z — change-request
 - refs: none
 - From natron-executor-5 (run 50887179447, M576 - Point Instance Extract And Prune, which changes no MoonRay code): `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed in the parallel run (belongs with M908 - MoonRay First Pass Blocks Cancel), and `.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed on the rerun (fixed by M958 - MoonRay Deep Fog Test Flakes, PR #745, not merged yet).
+
+### 2026-12-21T21:30:00Z — change-request
+- refs: M896
+- from: natron-executor-8
+
+Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAttributes' Group to the shared geometry group knobs (`GeoGroupKnobs`, from M633 - Shared Geometry Group Selection). It still uses the points-only `geoSelectElements`, so a primitive group is not converted to points as it is on the other points-only geometry nodes. PyroSource already moved in M884 - PyroSolver Core With Forces Input.

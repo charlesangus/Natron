@@ -116,6 +116,7 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RenderStats.h"
@@ -216,6 +217,41 @@ moonRayOrSkip()
 
     return false;
 }
+
+// With NATRON_TEST_PROBE set, names the machine in the log: MoonRay's output can depend on its
+// instruction set and core count.
+class ProbeMachine : public ::testing::Environment {
+public:
+    virtual void SetUp() override
+    {
+        if (!utilityProfile::probeEnabled() || _printed) {
+            return;
+        }
+        _printed = true;
+        std::ifstream cpuinfo("/proc/cpuinfo");
+        std::string line;
+        std::string model;
+        std::string flags;
+        int cores = 0;
+        while (std::getline(cpuinfo, line)) {
+            const std::size_t colon = line.find(':');
+            const std::string value = (colon == std::string::npos) ? std::string() : line.substr(std::min(colon + 2, line.size()));
+            if (line.compare(0, 9, "processor") == 0) {
+                ++cores;
+            } else if (model.empty() && (line.compare(0, 10, "model name") == 0)) {
+                model = value;
+            } else if (flags.empty() && (line.compare(0, 5, "flags") == 0)) {
+                flags = value;
+            }
+        }
+        std::fprintf(stderr, "[  PROBE   ] machine: cpu \"%s\", avx512 %d, cores %d\n", model.c_str(), (int)(flags.find("avx512") != std::string::npos), cores);
+    }
+
+private:
+    bool _printed = false;
+};
+
+::testing::Environment* const probeMachine = ::testing::AddGlobalTestEnvironment(new ProbeMachine);
 
 std::uint32_t
 bitsOf(float value)
@@ -3431,25 +3467,82 @@ flattenedChannels(const HydraDeepBuffer& deep,
     return flat;
 }
 
+// The deep samples of pixel (x, y) of result and its flat colour, for a failure's message.
+std::string
+describePixel(const HydraRender::Result& result,
+              int x,
+              int y)
+{
+    std::ostringstream text;
+    text << "flat rgba";
+    for (std::size_t i = pixel(y, x) * 4; i < std::min(pixel(y, x) * 4 + 4, result.rgba.size()); ++i) {
+        text << " " << result.rgba[i];
+    }
+    text << ", deep samples (";
+    for (std::size_t c = 0; c < result.deep.channelNames.size(); ++c) {
+        text << (c ? " " : "") << result.deep.channelNames[c];
+    }
+    text << "):";
+    const std::uint32_t count = result.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+    for (std::uint32_t s = 0; s < count; ++s) {
+        text << " [";
+        for (std::size_t c = 0; c < result.deep.channelNames.size(); ++c) {
+            text << (c ? " " : "") << result.deep.channel((int)c, (std::uint32_t)x, (std::uint32_t)y)[s];
+        }
+        text << "]";
+    }
+
+    return text.str();
+}
+
+// The worst difference between two renders and the pixel it is at.
+struct WorstDifference {
+    double value = 0.;
+    int x = 0;
+    int y = 0;
+
+    void add(double difference,
+             int atX,
+             int atY)
+    {
+        if (difference > value) {
+            value = difference;
+            x = atX;
+            y = atY;
+        }
+    }
+
+    std::string describe(const char* nameA,
+                         const HydraRender::Result& a,
+                         const char* nameB,
+                         const HydraRender::Result& b) const
+    {
+        std::ostringstream text;
+        text << "worst at pixel " << x << "," << y << "; " << nameA << ": " << describePixel(a, x, y) << "; " << nameB << ": " << describePixel(b, x, y);
+
+        return text.str();
+    }
+};
+
 // The worst difference, over every pixel and channel, between a's and b's flattened deep frames, and
 // between their flat colours.
 void
 worstDifferences(const HydraRender::Result& a,
                  const HydraRender::Result& b,
-                 double* worstDeep,
-                 double* worstFlat)
+                 WorstDifference* worstDeep,
+                 WorstDifference* worstFlat)
 {
     const std::vector<std::string> rgba = { "R", "G", "B", "A" };
-    *worstDeep = 0.;
-    *worstFlat = 0.;
+    *worstDeep = WorstDifference();
+    *worstFlat = WorstDifference();
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
             const std::vector<double> deepA = flattenedChannels(a.deep, x, y, rgba);
             const std::vector<double> deepB = flattenedChannels(b.deep, x, y, rgba);
             for (std::size_t c = 0; c < rgba.size(); ++c) {
-                *worstDeep = std::max(*worstDeep, std::abs(deepA[c] - deepB[c]));
+                worstDeep->add(std::abs(deepA[c] - deepB[c]), x, y);
                 const std::size_t i = pixel(y, x) * 4 + c;
-                *worstFlat = std::max(*worstFlat, (double)std::abs(a.rgba[i] - b.rgba[i]));
+                worstFlat->add(std::abs(a.rgba[i] - b.rgba[i]), x, y);
             }
         }
     }
@@ -3506,16 +3599,18 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMat
         EXPECT_LE(std::abs(opacity.rgba[veil + c]), 1e-4f) << "channel " << c << " of the Veil under Opacity Only";
     }
 
-    double repeatDeep = 0.;
-    double repeatFlat = 0.;
+    WorstDifference repeatDeep;
+    WorstDifference repeatFlat;
     worstDifferences(before, repeat, &repeatDeep, &repeatFlat);
-    double worstDeep = 0.;
-    double worstFlat = 0.;
+    WorstDifference worstDeep;
+    WorstDifference worstFlat;
     worstDifferences(before, after, &worstDeep, &worstFlat);
     // The worst of 4096 values from two independent renders: another pair's worst stays within half
     // as much again of it, and 2e-3 covers the half-float rounding of a pair that happens to match.
-    EXPECT_LE(worstDeep, 1.5 * repeatDeep + 2e-3) << "the deep frame of the Full render after Opacity Only; two Full renders differ by " << repeatDeep;
-    EXPECT_LE(worstFlat, 1.5 * repeatFlat + 2e-3) << "the flat colour of the Full render after Opacity Only; two Full renders differ by " << repeatFlat;
+    EXPECT_LE(worstDeep.value, 1.5 * repeatDeep.value + 2e-3) << "the deep frame of the Full render after Opacity Only; two Full renders differ by " << repeatDeep.value << "; "
+                                                              << worstDeep.describe("before", before, "after", after) << "; repeat: " << describePixel(repeat, worstDeep.x, worstDeep.y);
+    EXPECT_LE(worstFlat.value, 1.5 * repeatFlat.value + 2e-3) << "the flat colour of the Full render after Opacity Only; two Full renders differ by " << repeatFlat.value << "; "
+                                                              << worstFlat.describe("before", before, "after", after) << "; repeat: " << describePixel(repeat, worstFlat.x, worstFlat.y);
 }
 
 // Opacity Only gives fog with a card inside it the coverage Full gives: tracing camera rays alone
@@ -3542,24 +3637,17 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyGivesFogTheCoverageOfFull)
     ASSERT_TRUE(rendered);
 
     const std::vector<std::string> alpha = { "A" };
-    double worst = 0.;
-    int worstX = 0;
-    int worstY = 0;
+    WorstDifference worst;
     double least = 1.;
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
             const double fullAlpha = flattenedChannels(full.deep, x, y, alpha)[0];
             least = std::min(least, fullAlpha);
-            const double d = std::abs(flattenedChannels(opacity.deep, x, y, alpha)[0] - fullAlpha);
-            if (d > worst) {
-                worst = d;
-                worstX = x;
-                worstY = y;
-            }
+            worst.add(std::abs(flattenedChannels(opacity.deep, x, y, alpha)[0] - fullAlpha), x, y);
         }
     }
     EXPECT_GT(least, 0.) << "a pixel the fog does not cover";
-    EXPECT_LE(worst, 0.01) << "at pixel " << worstX << "," << worstY;
+    EXPECT_LE(worst.value, 0.01) << worst.describe("full", full, "opacity only", opacity);
 }
 
 // A low Volume Compression Res merges a VDB fog's volume samples into fewer than a high one keeps,
@@ -3603,8 +3691,8 @@ TEST_F(USDRenderMoonRayDeepTest, VolumeCompressionResMergesFogSamples)
 
     std::uint64_t lowSamples = 0;
     std::uint64_t highSamples = 0;
-    double worst = 0.;
-    double worstFlat = 0.;
+    WorstDifference worst;
+    WorstDifference worstFlat;
     int partial = 0;
     const std::vector<std::string> alpha = { "A" };
     for (int y = 0; y < kSize; ++y) {
@@ -3612,16 +3700,16 @@ TEST_F(USDRenderMoonRayDeepTest, VolumeCompressionResMergesFogSamples)
             lowSamples += low.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
             highSamples += high.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
             const double flatLow = flattenedChannels(low.deep, x, y, alpha)[0];
-            worst = std::max(worst, std::abs(flatLow - flattenedChannels(high.deep, x, y, alpha)[0]));
-            worstFlat = std::max(worstFlat, (double)std::abs(low.rgba[pixel(y, x) * 4 + 3] - high.rgba[pixel(y, x) * 4 + 3]));
+            worst.add(std::abs(flatLow - flattenedChannels(high.deep, x, y, alpha)[0]), x, y);
+            worstFlat.add(std::abs(low.rgba[pixel(y, x) * 4 + 3] - high.rgba[pixel(y, x) * 4 + 3]), x, y);
             if (flatLow > 0.05 && flatLow < 0.99) {
                 ++partial;
             }
         }
     }
     EXPECT_LT(lowSamples, highSamples);
-    EXPECT_LE(worst, 0.01);
-    EXPECT_LE(worstFlat, 0.01) << "the flat render's alpha";
+    EXPECT_LE(worst.value, 0.01) << worst.describe("low", low, "high", high);
+    EXPECT_LE(worstFlat.value, 0.01) << "the flat render's alpha; " << worstFlat.describe("low", low, "high", high);
     EXPECT_GT(partial, 20) << "pixels where the fog, not an opaque card, decides the alpha";
 }
 
@@ -3927,7 +4015,7 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardFlattensToTheColourOfTheS
     }
     const double rmse = std::sqrt(squares / (4. * kSize * kSize));
     EXPECT_LE(rmse, 6e-4) << "colour at " << (colourIsHalf ? "half" : "float") << " precision; worst " << worst
-                          << " at pixel " << worstX << "," << worstY;
+                          << " at pixel " << worstX << "," << worstY << "; " << describePixel(result, worstX, worstY);
 }
 
 // A half-presence card inside the fog box lies inside one of MoonRay's volume segments. Held out

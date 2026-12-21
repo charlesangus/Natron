@@ -532,7 +532,7 @@ future core work has solid ground to build on.
 | M354 | MoonRay Native Shaders | done | M352, M325, M343 | | E9 | F2 | | [M354-moonray-native-shaders.md](PLAN/MILESTONES/M354-moonray-native-shaders.md) |
 | M355 | Shader Tweak Node | done | M343, M353, M354 | | E9 | F2 | | [M355-shader-tweak-node.md](PLAN/MILESTONES/M355-shader-tweak-node.md) |
 | M356 | Automatic Preview Shader | done | M352 |  | E9 | F2 | | [M356-automatic-preview-shader.md](PLAN/MILESTONES/M356-automatic-preview-shader.md) |
-| M357 | Repo Cleanup | doing | - | natron-executor-5 | E14 |  | | [M357-repo-cleanup.md](PLAN/MILESTONES/M357-repo-cleanup.md) |
+| M357 | Repo Cleanup | todo | - | | E14 |  | | [M357-repo-cleanup.md](PLAN/MILESTONES/M357-repo-cleanup.md) |
 | M364 | Delegate Cancel Responsiveness | done | M254 | bosley-native-nodes | E9 | F9 | | [M364-delegate-cancel-responsiveness.md](PLAN/MILESTONES/M364-delegate-cancel-responsiveness.md) |
 | M365 | Delegate Display Transform | done | M254, M340 | | E9 |  |  | [M365-delegate-display-transform.md](PLAN/MILESTONES/M365-delegate-display-transform.md) |
 | M368 | Native Instance Material Binding | done | M341, M342 | bosley-native-nodes | E9 | F9 | | [M368-native-instance-material-binding.md](PLAN/MILESTONES/M368-native-instance-material-binding.md) |
@@ -728,7 +728,7 @@ future core work has solid ground to build on.
 | M632 | Linear Input Data Refresh | todo | M299 |  | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
 | M633 | Shared Geometry Group Selection | done | - | natron-executor-2 | E9 |  | | [M633-shared-geometry-group-selection.md](PLAN/MILESTONES/M633-shared-geometry-group-selection.md) |
 | M634 | VDB Grids In Geometry Cache | done | M417 |  | E22 | F22 | | [M634-vdb-grids-in-geometry-cache.md](PLAN/MILESTONES/M634-vdb-grids-in-geometry-cache.md) |
-| M635 | Layered Flatten Clipping And Groups | todo | M79 |  | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
+| M635 | Layered Flatten Clipping And Groups | doing | M79 | natron-executor-5 | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
 | M636 | For-Each Loop Thread Scaling | doing | - | natron-executor-2 | E22 |  | | [M636-for-each-loop-thread-scaling.md](PLAN/MILESTONES/M636-for-each-loop-thread-scaling.md) |
 | M637 | User Knob Property Persistence | done | - | natron-executor-7 | E10 |  | | [M637-user-knob-property-persistence.md](PLAN/MILESTONES/M637-user-knob-property-persistence.md) |
 | M638 | Self-Dimension Expression Listeners | done | - | bosley-executor-2 | E14 |  | | [M638-self-dimension-expression-listeners.md](PLAN/MILESTONES/M638-self-dimension-expression-listeners.md) |

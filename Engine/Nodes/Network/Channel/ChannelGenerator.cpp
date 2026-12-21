@@ -32,6 +32,9 @@
 #include <set>
 #include <utility>
 
+#include <QThread>
+#include <QThreadPool>
+
 #include "Engine/AppManager.h"
 #include "Engine/Nodes/Network/Channel/ChannelNamePattern.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
@@ -182,10 +185,49 @@ sampleSeconds(const ChannelCookContext& context,
     return context.sampleFrame(sampleIndex) / context.fps();
 }
 
+namespace {
+    bool
+    callerIsPoolThread()
+    {
+        return QThreadPool::globalInstance()->contains(QThread::currentThread());
+    }
+
+    // Gives the calling pool thread's slot back to the pool until the end of the scope. The caller
+    // only works through the cook's channels and waits for its helpers, which is what the slot is
+    // given back for: counting it would leave a one-thread pool cooking on that thread alone.
+    class PoolSlotRelease {
+    public:
+        explicit PoolSlotRelease(bool release)
+            : _released(release)
+        {
+            if (_released) {
+                QThreadPool::globalInstance()->releaseThread();
+            }
+        }
+
+        ~PoolSlotRelease()
+        {
+            if (_released) {
+                QThreadPool::globalInstance()->reserveThread();
+            }
+        }
+
+        PoolSlotRelease(const PoolSlotRelease&) = delete;
+        PoolSlotRelease& operator=(const PoolSlotRelease&) = delete;
+
+    private:
+        const bool _released;
+    };
+} // namespace
+
 int
 cookThreadCount(std::size_t channels)
 {
     int threads = appPTR ? appPTR->getNCPUsAvailableForEffect() : 1;
+
+    if (callerIsPoolThread()) {
+        ++threads;
+    }
 
     if (appPTR) {
         // Pool threads run at the main thread's priority: a cook on every core would leave it
@@ -247,7 +289,11 @@ cookChannels(const ChannelCookContext& context,
         }
     };
 
-    parallelForOnGlobalPool(static_cast<int>(count), cookThreadCount(count), work);
+    const int threads = cookThreadCount(count);
+    {
+        const PoolSlotRelease slot((threads > 1) && callerIsPoolThread());
+        parallelForOnGlobalPool(static_cast<int>(count), threads, work);
+    }
     if (thrown) {
         std::rethrow_exception(thrown);
     }

@@ -150,7 +150,6 @@ private:
     std::vector<ChannelTreeItem*> _rows; //< children of _channelsItem, in the order of the set
     std::unique_ptr<ChannelCookScheduler::Subscription> _subscription;
     ChannelCookScheduler::Published _published;
-    ChannelPlotSnapshotPtr _snapshot; //< shared by the curves of _rows
     QTimer _slowCookTimer;
     QTimer _progressTimer; //< runs while a change of the progress text would come too soon
     QTimer _missingOutputTimer;

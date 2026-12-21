@@ -86,8 +86,9 @@ double sampleSeconds(const ChannelCookContext& context,
 
 /**
  * @brief How many threads, the caller's included, cookChannels() shares a cook of this many
- * channels between: what the global thread pool has free, at most one fewer than the cores so
- * that the main thread keeps one, and at least 1.
+ * channels between: what the global thread pool has free, plus the caller when it is a thread of
+ * that pool (cookChannels() gives its slot back while the cook runs), at most one fewer than the
+ * cores so that the main thread keeps one, and at least 1.
  **/
 int cookThreadCount(std::size_t channels);
 

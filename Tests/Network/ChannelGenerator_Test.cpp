@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -203,6 +204,56 @@ TEST(ChannelGenerator, ThreadCountLeavesTheMainThreadACore)
         const PoolThreads threads(1);
         EXPECT_EQ(1, ChannelGenerator::cookThreadCount(1000));
     }
+}
+
+// A cook is started on a pool thread, which gives its slot back while it cooks: a one-thread pool
+// still cooks on two threads.
+TEST(ChannelGenerator, CookOnTheOnlyPoolThreadAlsoUsesAnother)
+{
+    const int cores = appPTR->getHardwareIdealThreadCount();
+    const int expected = std::min(2, std::max(1, cores - 1));
+    const PoolThreads threads(1);
+    const ChannelCookContext context(settingsFor(3000));
+    std::mutex mutex;
+    std::set<const QThread*> seen;
+    std::atomic<int> entered(0);
+    std::atomic<bool> met(false);
+
+    const ChannelGenerator::FillChannel fill = [&](std::size_t channel, std::vector<double>* samples, std::string*) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            seen.insert(QThread::currentThread());
+        }
+        // Holds the first channels until a second thread takes one, so the first cannot take them all.
+        ++entered;
+        for (int waited = 0; !met.load() && (waited < 2000); ++waited) {
+            if (entered.load() >= expected) {
+                met.store(true);
+            } else {
+                QThread::msleep(1);
+            }
+        }
+        met.store(true);
+
+        return fillUneven(channel, samples);
+    };
+    std::atomic<int> poolCount(0);
+    std::atomic<bool> cooked(false);
+    ChannelSampleSet out;
+    std::string error;
+
+    QThreadPool::globalInstance()->start([&]() {
+        poolCount.store(ChannelGenerator::cookThreadCount(8));
+        cooked.store(ChannelGenerator::cookChannels(context, namesFor(8), fill, &out, &error));
+    });
+    QThreadPool::globalInstance()->waitForDone();
+
+    EXPECT_TRUE(cooked.load()) << error;
+    EXPECT_EQ(8u, out.channelCount());
+    EXPECT_EQ(expected, poolCount.load());
+    EXPECT_EQ(static_cast<std::size_t>(expected), seen.size());
+    EXPECT_EQ(0, QThreadPool::globalInstance()->activeThreadCount());
+    EXPECT_EQ(1, QThreadPool::globalInstance()->maxThreadCount());
 }
 
 TEST(ChannelGenerator, SameSamplesWithOneAndAllPoolThreads)

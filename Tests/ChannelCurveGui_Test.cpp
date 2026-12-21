@@ -344,6 +344,45 @@ TEST(ChannelPlot, OneSampleSpikeShowsZoomedOut)
               std::size_t(4 * (view.columns + 24)));
 }
 
+TEST(ChannelPlot, StrokesSpanEachBandPositionAndShowFlatStretches)
+{
+    std::vector<double> samples(1000000, 0.);
+    samples[654321] = 1.;
+    const ChannelSampleSetConstPtr set = makeSet({ describe("c", samples) });
+    ChannelPlotView view = makeView(-1000., 1002000., -0.5, 1.5, 800, 400);
+    view.pixelRatio = 2.;
+    ChannelPlotGeometry geometry;
+
+    buildChannelPlot(set->channel(0), view, &geometry);
+
+    for (const ChannelPlotBands* bands : { &geometry.bands, &geometry.extendBands }) {
+        ASSERT_EQ(bands->vertices.size(), bands->strokes.size());
+        for (std::size_t p = 0; p < bands->positionCount(); ++p) {
+            const float* const at = &bands->vertices[4 * p];
+            const float* const stroke = &bands->strokes[4 * p];
+            EXPECT_EQ(at[0], stroke[0]);
+            EXPECT_EQ(at[2], stroke[2]);
+            EXPECT_LE(stroke[1], at[1]);
+            EXPECT_GE(stroke[3], at[3]);
+            EXPECT_GE(stroke[3] - stroke[1], 3.f - 1e-3f) << "position " << p;
+            EXPECT_NEAR(0.5f * (at[1] + at[3]), 0.5f * (stroke[1] + stroke[3]), 1e-3f);
+        }
+    }
+    ASSERT_FALSE(geometry.bands.strokes.empty());
+}
+
+TEST(ChannelPlot, DimmedColourIsOpaqueAndNearerTheBackground)
+{
+    const QColor color(200, 100, 0);
+    const QColor background(0, 0, 100);
+    const QColor dimmed = ChannelCurveGui::dimmedColor(color, background);
+
+    EXPECT_DOUBLE_EQ(1., dimmed.alphaF());
+    EXPECT_NEAR(0.4 * color.redF() + 0.6 * background.redF(), dimmed.redF(), 1. / 255.);
+    EXPECT_NEAR(0.4 * color.greenF() + 0.6 * background.greenF(), dimmed.greenF(), 1. / 255.);
+    EXPECT_NEAR(0.4 * color.blueF() + 0.6 * background.blueF(), dimmed.blueF(), 1. / 255.);
+}
+
 TEST(ChannelPlot, BandsRunLeftToRightWithTheLowEdgeUnderTheHighOne)
 {
     const ChannelPlotView view = makeView(-1499., 2500., -1., 1., 400, 200);
@@ -724,66 +763,52 @@ TEST_F(ChannelCurveEditorContextTest, PlotIsBuiltAgainOnlyWhenTheChannelOrTheVie
     zoomed.top = 2.;
     curve.plotGeometry(zoomed);
     EXPECT_EQ(std::size_t(3), curve.plotBuildCount());
+    ChannelPlotView sharper = zoomed;
+    sharper.pixelRatio = 2.;
+    curve.plotGeometry(sharper);
+    EXPECT_EQ(std::size_t(4), curve.plotBuildCount());
     ChannelPlotView resized = zoomed;
     resized.columns = 401;
     curve.plotGeometry(resized);
-    EXPECT_EQ(std::size_t(4), curve.plotBuildCount());
+    EXPECT_EQ(std::size_t(5), curve.plotBuildCount());
 
     curve.setChannel(set, 1);
     ChannelPlotGeometry expected;
     buildChannelPlot(set->channel(1), resized, &expected);
     EXPECT_EQ(expected.lines, curve.plotGeometry(resized).lines);
-    EXPECT_EQ(std::size_t(5), curve.plotBuildCount());
+    EXPECT_EQ(std::size_t(6), curve.plotBuildCount());
 
     // A newer set may hold other samples under the same name and index.
     curve.setChannel(makeSet({ describe("a", unevenSamples(5000)), describe("b", { 0., 1. }) }), 1);
     curve.plotGeometry(resized);
-    EXPECT_EQ(std::size_t(6), curve.plotBuildCount());
+    EXPECT_EQ(std::size_t(7), curve.plotBuildCount());
 }
 
-TEST_F(ChannelCurveEditorContextTest, OutdatedRowsShareOneImage)
+TEST_F(ChannelCurveEditorContextTest, OutdatedRowsAreDimmedWithoutBuildingTheirPlotsAgain)
 {
     makeContext();
-    const ChannelSampleSetConstPtr set = makeNamedSet({ "a", "b", "c" });
-    publish(set);
+    publish(makeNamedSet({ "a", "b" }));
     std::vector<CurveGuiPtr> shown;
     ASSERT_TRUE(ChannelCurveEditorContext::recursiveSelect(channelsItem(), &shown));
     _curveWidget->showCurvesAndHideOthers(shown);
-    ASSERT_EQ(std::size_t(3), shown.size());
+    ASSERT_EQ(std::size_t(2), shown.size());
     std::vector<ChannelCurveGuiPtr> curves;
     for (const CurveGuiPtr& curve : shown) {
         curves.push_back(std::dynamic_pointer_cast<ChannelCurveGui>(curve));
         ASSERT_TRUE(bool(curves.back()));
     }
-    const ChannelPlotSnapshotPtr snapshot = curves.front()->snapshot();
-    ASSERT_TRUE(bool(snapshot));
+    const ChannelPlotView view = makeView(0., 100., -2., 2., 400, 200);
     for (const ChannelCurveGuiPtr& curve : curves) {
-        EXPECT_EQ(snapshot, curve->snapshot());
+        curve->plotGeometry(view);
     }
-    EXPECT_TRUE(snapshot->outdatedMembers().empty());
 
     publish(ChannelSampleSetConstPtr(), true);
     ASSERT_TRUE(pumpUntil([&]() { return curves.front()->isOutdated(); }));
-    std::vector<ChannelPlotSnapshot::Member> members = snapshot->outdatedMembers();
-    ASSERT_EQ(std::size_t(3), members.size());
-    for (std::size_t i = 0; i < members.size(); ++i) {
-        EXPECT_EQ(curves[i].get(), members[i].curve);
-        EXPECT_EQ(set.get(), members[i].set);
-        EXPECT_EQ(i, members[i].channelIndex);
+    for (const ChannelCurveGuiPtr& curve : curves) {
+        EXPECT_TRUE(curve->isOutdated());
+        curve->plotGeometry(view);
+        EXPECT_EQ(std::size_t(1), curve->plotBuildCount());
     }
-
-    // What the image shows changes with any of these, so they draw it again.
-    curves[1]->setVisible(false);
-    EXPECT_EQ(std::size_t(2), snapshot->outdatedMembers().size());
-    curves[1]->setVisible(true);
-    curves[2]->setSelected(true);
-    EXPECT_FALSE(members == snapshot->outdatedMembers());
-    curves[2]->setSelected(false);
-    EXPECT_TRUE(members == snapshot->outdatedMembers());
-
-    publish(makeNamedSet({ "a", "b", "c" }, 2.));
-    EXPECT_TRUE(snapshot->outdatedMembers().empty());
-    EXPECT_FALSE(snapshot->holdsImage());
 }
 
 TEST_F(ChannelCurveEditorContextTest, ProgressTextChangesAtMostTenTimesASecond)

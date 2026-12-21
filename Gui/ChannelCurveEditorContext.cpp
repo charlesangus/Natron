@@ -67,7 +67,6 @@ class ChannelTreeItem
     : public QTreeWidgetItem {
 public:
     ChannelTreeItem(CurveWidget* curveWidget,
-                    const ChannelPlotSnapshotPtr& snapshot,
                     const ChannelSampleSetConstPtr& set,
                     std::size_t channelIndex)
         : QTreeWidgetItem(kChannelItemType)
@@ -75,7 +74,6 @@ public:
         , _curve(std::make_shared<ChannelCurveGui>(curveWidget, set, channelIndex))
     {
         setText(0, QString::fromStdString(_name));
-        _curve->setSnapshot(snapshot);
     }
 
     const std::string& name() const
@@ -129,7 +127,6 @@ ChannelCurveEditorContext::ChannelCurveEditorContext(CurveWidget* curveWidget,
     , _rows()
     , _subscription()
     , _published()
-    , _snapshot(std::make_shared<ChannelPlotSnapshot>(curveWidget))
     , _slowCookTimer()
     , _progressTimer()
     , _missingOutputTimer()
@@ -442,7 +439,7 @@ ChannelCurveEditorContext::rebuildRows(const ChannelSampleSetConstPtr& set)
         ChannelTreeItem* row = rows[i];
         const int position = static_cast<int>(i);
         if (!row) {
-            row = new ChannelTreeItem(_curveWidget, _snapshot, set, i);
+            row = new ChannelTreeItem(_curveWidget, set, i);
             rows[i] = row;
             _curveWidget->addCurveAndSetColor(row->curve());
             _channelsItem->insertChild(position, row);
@@ -514,9 +511,6 @@ ChannelCurveEditorContext::refreshState()
         }
     }
     if (changed) {
-        if (!cooking && !failed) {
-            _snapshot->release();
-        }
         _curveWidget->update();
     }
 }

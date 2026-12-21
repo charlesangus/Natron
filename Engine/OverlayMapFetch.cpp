@@ -56,7 +56,7 @@ namespace {
     const unsigned kMaxMipmapLevel = 20;
     const std::size_t kCacheCapacity = 32;
     // Failures are notified, so retrying at once would redraw and render in a loop.
-    const std::chrono::milliseconds kFailedRetryDelay(2000);
+    const std::chrono::milliseconds kRetryDelay(2000);
 
     struct Key {
         const EffectInstance* owner;
@@ -81,6 +81,8 @@ namespace {
         double time = 0.;
         ViewIdx view;
         std::vector<Channel> channels;
+        // What a load() runs in place of rendering the input.
+        Work work;
         AbortableRenderInfoPtr abortInfo;
     };
 
@@ -99,7 +101,7 @@ namespace {
         const AppInstance* app = 0;
         const EffectInstance* input = 0;
         AbortableRenderInfoPtr abortInfo;
-        std::chrono::steady_clock::time_point failedAt;
+        std::chrono::steady_clock::time_point finishedAt;
         U64 lastUse = 0;
     };
 
@@ -416,7 +418,20 @@ namespace {
             const EffectInstancePtr input = job->input.lock();
             const EffectInstancePtr owner = job->owner.lock();
             const NodePtr requester = owner ? owner->getNode() : NodePtr();
-            if (input && requester && requester->isActivated() && !job->abortInfo->isAborted()) {
+            const bool wanted = requester && requester->isActivated() && !job->abortInfo->isAborted();
+            if (wanted && job->work) {
+                const AbortableRenderInfoPtr abortInfo = job->abortInfo;
+                bool loaded = false;
+                try {
+                    loaded = job->work([abortInfo]() { return abortInfo->isAborted(); });
+                } catch (const std::exception&) {
+                    loaded = false;
+                }
+                appPTR->getAppTLS()->cleanupTLSForThread();
+                if (loaded) {
+                    image = std::make_shared<MapImage>();
+                }
+            } else if (wanted && input) {
                 image = render(input, requester, job->abortInfo, job->time, job->view, job->channels);
             }
         }
@@ -431,7 +446,7 @@ namespace {
                 } else {
                     found->second.image = image;
                     found->second.state = image ? eEntryStateDone : eEntryStateFailed;
-                    found->second.failedAt = std::chrono::steady_clock::now();
+                    found->second.finishedAt = std::chrono::steady_clock::now();
                 }
             }
         }
@@ -549,6 +564,97 @@ MapImage::seedGrid(U64 key,
     return _seed;
 }
 
+namespace {
+    // Answers job from the cache, or queues it: see fetch() and load().
+    MapImageConstPtr
+    request(const JobPtr& job,
+            OverlayPointMap::Result* result)
+    {
+        const Key& key = job->key;
+        Cache& c = cache();
+        JobPtr launch;
+        {
+            std::lock_guard<std::mutex> lock(c.mutex);
+            std::map<Key, Entry>::iterator found = c.entries.find(key);
+            const bool tearingDown = (c.teardowns.find(job->app) != c.teardowns.end());
+            if (tearingDown && ((found == c.entries.end()) || (found->second.state != eEntryStateDone))) {
+                // Nothing may render through a node leaving the graph; the owner fetches again once it has left.
+                c.toldAfterTeardown[job->app][key.owner] = job->owner;
+                *result = OverlayPointMap::ePending;
+
+                return MapImageConstPtr();
+            }
+            if (found != c.entries.end()) {
+                Entry& entry = found->second;
+                const bool recent = std::chrono::steady_clock::now() - entry.finishedAt < kRetryDelay;
+                entry.lastUse = ++c.clock;
+                switch (entry.state) {
+                case eEntryStateDone:
+                    if (job->work && !recent && !tearingDown) {
+                        c.entries.erase(found);
+                        break;
+                    }
+                    *result = OverlayPointMap::eMapped;
+
+                    return entry.image;
+                case eEntryStateFailed:
+                    if (recent) {
+                        *result = OverlayPointMap::eUnmappable;
+
+                        return MapImageConstPtr();
+                    }
+                    c.entries.erase(found);
+                    break;
+                case eEntryStateQueued:
+                case eEntryStateRunning:
+                    *result = OverlayPointMap::ePending;
+
+                    return MapImageConstPtr();
+                }
+            }
+
+            job->abortInfo = AbortableRenderInfo::create(true, 0);
+
+            Entry& entry = c.entries[key];
+            entry.app = job->app;
+            entry.input = job->inputRaw;
+            entry.abortInfo = job->abortInfo;
+            entry.lastUse = ++c.clock;
+            Slot& slot = c.fetchSlots[SlotKey(key.owner, key.inputNb)];
+            if (slot.running) {
+                if (slot.queued) {
+                    eraseEntryOf(c, *slot.queued);
+                }
+                slot.queued = job;
+                entry.state = eEntryStateQueued;
+            } else {
+                slot.running = job;
+                entry.state = eEntryStateRunning;
+                launch = job;
+            }
+            evict(c);
+        }
+        *result = OverlayPointMap::ePending;
+        if (launch) {
+            start(launch);
+        }
+
+        return MapImageConstPtr();
+    } // request
+
+    // Whether owner may start anything, *app being its application.
+    bool
+    canFetch(const EffectInstancePtr& owner,
+             AppInstancePtr* app)
+    {
+        const NodePtr node = owner ? owner->getNode() : NodePtr();
+
+        *app = owner ? owner->getApp() : AppInstancePtr();
+
+        return node && node->isActivated() && *app && (*app)->getProject() && !(*app)->getProject()->isProjectClosing();
+    }
+} // anon namespace
+
 MapImageConstPtr
 fetch(const EffectInstancePtr& owner,
       int inputNb,
@@ -558,96 +664,58 @@ fetch(const EffectInstancePtr& owner,
       OverlayPointMap::Result* result)
 {
     const EffectInstancePtr input = owner ? owner->getInput(inputNb) : EffectInstancePtr();
-    const NodePtr ownerNode = owner ? owner->getNode() : NodePtr();
-    const AppInstancePtr app = owner ? owner->getApp() : AppInstancePtr();
+    AppInstancePtr app;
 
-    if (!input || !ownerNode || !ownerNode->isActivated() || !app || !app->getProject() || app->getProject()->isProjectClosing()) {
+    if (!input || !canFetch(owner, &app)) {
         *result = OverlayPointMap::eUnmappable;
 
         return MapImageConstPtr();
     }
-    Key key;
-    key.owner = owner.get();
-    key.inputNb = inputNb;
-    key.inputHash = input->getHash();
-    key.time = time;
-    key.view = (int)view;
-    key.channels = describeChannels(channels);
+    const JobPtr job = std::make_shared<Job>();
+    job->key.owner = owner.get();
+    job->key.inputNb = inputNb;
+    job->key.inputHash = input->getHash();
+    job->key.time = time;
+    job->key.view = (int)view;
+    job->key.channels = describeChannels(channels);
+    job->app = app.get();
+    job->inputRaw = input.get();
+    job->owner = owner;
+    job->input = input;
+    job->time = time;
+    job->view = view;
+    job->channels = channels;
 
-    Cache& c = cache();
-    JobPtr launch;
-    {
-        std::lock_guard<std::mutex> lock(c.mutex);
-        std::map<Key, Entry>::iterator found = c.entries.find(key);
-        const bool tearingDown = (c.teardowns.find(app.get()) != c.teardowns.end());
-        if (tearingDown && ((found == c.entries.end()) || (found->second.state != eEntryStateDone))) {
-            // Nothing may render through a node leaving the graph; the owner fetches again once it has left.
-            c.toldAfterTeardown[app.get()][owner.get()] = owner;
-            *result = OverlayPointMap::ePending;
-
-            return MapImageConstPtr();
-        }
-        if (found != c.entries.end()) {
-            Entry& entry = found->second;
-            entry.lastUse = ++c.clock;
-            switch (entry.state) {
-            case eEntryStateDone:
-                *result = OverlayPointMap::eMapped;
-
-                return entry.image;
-            case eEntryStateFailed:
-                if (std::chrono::steady_clock::now() - entry.failedAt < kFailedRetryDelay) {
-                    *result = OverlayPointMap::eUnmappable;
-
-                    return MapImageConstPtr();
-                }
-                c.entries.erase(found);
-                break;
-            case eEntryStateQueued:
-            case eEntryStateRunning:
-                *result = OverlayPointMap::ePending;
-
-                return MapImageConstPtr();
-            }
-        }
-
-        JobPtr job = std::make_shared<Job>();
-        job->key = key;
-        job->app = app.get();
-        job->inputRaw = input.get();
-        job->owner = owner;
-        job->input = input;
-        job->time = time;
-        job->view = view;
-        job->channels = channels;
-        job->abortInfo = AbortableRenderInfo::create(true, 0);
-
-        Entry& entry = c.entries[key];
-        entry.app = job->app;
-        entry.input = job->inputRaw;
-        entry.abortInfo = job->abortInfo;
-        entry.lastUse = ++c.clock;
-        Slot& slot = c.fetchSlots[SlotKey(key.owner, inputNb)];
-        if (slot.running) {
-            if (slot.queued) {
-                eraseEntryOf(c, *slot.queued);
-            }
-            slot.queued = job;
-            entry.state = eEntryStateQueued;
-        } else {
-            slot.running = job;
-            entry.state = eEntryStateRunning;
-            launch = job;
-        }
-        evict(c);
-    }
-    *result = OverlayPointMap::ePending;
-    if (launch) {
-        start(launch);
-    }
-
-    return MapImageConstPtr();
+    return request(job, result);
 } // fetch
+
+OverlayPointMap::Result
+load(const EffectInstancePtr& owner,
+     int slot,
+     const std::string& key,
+     const Work& work)
+{
+    OverlayPointMap::Result result = OverlayPointMap::eUnmappable;
+    AppInstancePtr app;
+
+    if (!work || !canFetch(owner, &app)) {
+        return result;
+    }
+    const JobPtr job = std::make_shared<Job>();
+    job->key.owner = owner.get();
+    // Below the inputs, whose maps have slots of their own.
+    job->key.inputNb = -1 - slot;
+    job->key.inputHash = 0;
+    job->key.time = 0.;
+    job->key.view = 0;
+    job->key.channels = key;
+    job->app = app.get();
+    job->owner = owner;
+    job->work = work;
+    (void)request(job, &result);
+
+    return result;
+}
 
 void
 abortFetches(const EffectInstance* effect,

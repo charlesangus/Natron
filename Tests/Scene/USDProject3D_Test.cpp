@@ -45,8 +45,6 @@
 
 #include <gtest/gtest.h>
 
-#include <OpenImageIO/imageio.h>
-
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
@@ -89,6 +87,7 @@
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
+#include "LensMapTestUtils.h"
 
 NATRON_NAMESPACE_USING
 
@@ -2558,27 +2557,7 @@ writeMapFile(const std::string& path,
              const LiveTextureBufferConstPtr& buffer,
              const RectI& window)
 {
-    const int width = buffer->getWidth();
-    const int height = buffer->getHeight();
-    std::vector<float> pixels((std::size_t)width * height * 4);
-    for (int j = 0; j < height; ++j) {
-        const float* row = buffer->getRow(j);
-        std::copy(row, row + 4 * (std::size_t)width, pixels.begin() + (std::size_t)(height - 1 - j) * width * 4);
-    }
-    OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
-    spec.x = window.x1;
-    spec.y = 1000 - window.y2;
-    spec.full_x = 0;
-    spec.full_y = 0;
-    spec.full_width = 2000;
-    spec.full_height = 1000;
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
-    if (!out || !out->open(path, spec)) {
-        return false;
-    }
-    const bool written = out->write_image(OIIO::TypeDesc::FLOAT, pixels.data());
-
-    return out->close() && written;
+    return LensMapTest::writeExr(path, 2000, 1000, window, *buffer);
 }
 } // namespace
 
@@ -2661,6 +2640,71 @@ TEST_F(USDProject3DTest, AMapOnlyLensAuthorsItsOwnMapWhereAModelBakesOne)
     getKnob<KnobFile>(lens, kUSDLensDistortionParamUndistortMapFile)->setValue(dir.filePath(QString::fromUtf8("missing.exr")).toStdString());
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluate(projector, &payload, &error));
     EXPECT_TRUE(projector->hasPersistentMessage());
+}
+
+// The shader filters the map linearly, so a texel without a position beside one that has one must
+// still lead on to where its neighbours do.
+TEST_F(USDProject3DTest, ALensWithOnlyARedistortMapServesAnInverseFilterableToItsEdge)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string mapPath = dir.filePath(QString::fromUtf8("redistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 200, 100, 0.5)) << mapPath;
+    NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+    ASSERT_TRUE(bool(lens));
+    getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue(getNodePath(camera).GetString());
+    getKnob<KnobChoice>(lens, kUSDLensDistortionParamAddToLenses)->setValueFromID("append", 0);
+    getKnob<KnobChoice>(lens, "model")->setValueFromID(kSceneLensModelNone, 0);
+    getKnob<KnobFile>(lens, kUSDLensDistortionParamRedistortMapFile)->setValue(mapPath);
+    ASSERT_TRUE(lens->connectInput(camera, 0));
+    ASSERT_NE(-1, projector->disconnectInput(kUSDProject3DInputCamera));
+    ASSERT_TRUE(projector->connectInput(lens, kUSDProject3DInputCamera));
+
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.clear();
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(projector, &payload, &error)) << error;
+    const LiveTextureSourceList lensMaps = getLensMapSources(SceneOps::getLiveTextures(payload));
+    ASSERT_EQ((std::size_t)1, lensMaps.size());
+    const std::string uri = lensMaps[0].getUri(1.);
+    int numFailed = -1;
+    std::thread prepareWorker([&]() { numFailed = store.prepare(lensMaps, 1.); });
+    prepareWorker.join();
+    ASSERT_EQ(0, numFailed) << store.getFailure(uri);
+    const LiveTextureBufferConstPtr served = store.find(uri);
+    ASSERT_TRUE(bool(served));
+
+    const LiveTextureWindow window = lensMaps[0].getWindow(1.);
+    ASSERT_EQ(200, window.format.width());
+    ASSERT_EQ(100, window.format.height());
+    ASSERT_EQ(window.window.width(), served->getWidth());
+    ASSERT_EQ(window.window.height(), served->getHeight());
+    const auto hasPosition = [&](int i, int j) {
+        return (i >= 0) && (j >= 0) && (i < served->getWidth()) && (j < served->getHeight()) && (served->getRow(j)[4 * i + 3] > 0.f);
+    };
+    int positions = 0;
+    int beside = 0;
+    double worst = 0.;
+    for (int j = 0; j < served->getHeight(); ++j) {
+        for (int i = 0; i < served->getWidth(); ++i) {
+            const bool position = hasPosition(i, j);
+            if (!position && !hasPosition(i - 1, j) && !hasPosition(i + 1, j) && !hasPosition(i, j - 1) && !hasPosition(i, j + 1)) {
+                continue;
+            }
+            (position ? positions : beside) += 1;
+            const float* texel = served->getRow(j) + 4 * i;
+            worst = std::max(worst, std::fabs(texel[0] - LensMapTest::scaled((window.window.x1 + i + 0.5) / 200., 2.)));
+            worst = std::max(worst, std::fabs(texel[1] - LensMapTest::scaled((window.window.y1 + j + 0.5) / 100., 2.)));
+        }
+    }
+    EXPECT_GE(positions, 98 * 48);
+    EXPECT_LE(positions, 102 * 52);
+    EXPECT_GE(beside, 2 * (98 + 48));
+    EXPECT_LE(worst, 1e-4);
+    store.clear();
 }
 
 // A stage synced before the map is loaded leaves the projection unresolved and asks for the map;

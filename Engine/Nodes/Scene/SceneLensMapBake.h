@@ -49,9 +49,10 @@ NATRON_NAMESPACE_ENTER
  * The map is LensDistortion's Undistort STMap: the texel whose centre is the undistorted plate
  * position (x, y), in full-resolution pixels of the plate's format, holds in red and green where
  * the lens puts that point on the plate, normalised over the format, and in alpha 1 where that
- * lies inside the format; a texel the lens has no distorted position for is 0 throughout.
- * Texture coordinates 0 to 1 span the format, and the texture holds the format grown to the
- * lens's undistorted bounds (LiveTextureWindow), so a shader reaches the plate's whole edge.
+ * lies inside the format; a texel the lens has no distorted position for has alpha 0 and the
+ * position the texels around it lead to. Texture coordinates 0 to 1 span the format, and the
+ * texture holds the format grown to the lens's undistorted bounds and a texel around them
+ * (LiveTextureWindow), so a shader reaches the plate's whole edge.
  *
  * A lens-map LiveTextureSource carries the requests, and LiveTextureStore::prepare() bakes them as
  * it renders other live textures.
@@ -67,8 +68,8 @@ struct Request {
     LensModels::Frame frame = LensModels::Frame();
     LiveTextureWindow window;
     // Set for a lens that has maps and no model: the texels are its undistort map, as
-    // SceneLensMaps loads it, and window is that map's, whose format is the lens's. A texel of
-    // alpha 0 keeps its red and green.
+    // SceneLensMaps loads it, and window is that map's, whose format is the lens's, with a texel
+    // around it when it has positions at its edge. A texel of alpha 0 keeps its red and green.
     bool fromMaps = false;
     SceneLensMaps::Request maps;
     // With fromMaps, what the loaded texels depend on (the files' stamps included), and the
@@ -97,7 +98,7 @@ bool makeRequest(const LensModels::Model& model,
 
 /**
  * @brief The request for the undistort map of @p maps, loaded on the calling thread, which must
- * not be the main thread. The window is the loaded map's. @p aperture is the region the
+ * not be the main thread. @p aperture is the region the
  * camera's full aperture spans, in pixels like @p plate; the map's format is fitted to it by
  * SceneLensMaps::getFormatFrame(). Fails with *error set when the map cannot be loaded;
  * eStatusAborted when @p aborted returned true.
@@ -136,6 +137,16 @@ MapLookup findMapRequest(const SceneLensMaps::Request& maps,
 bool loadMaps(const std::vector<SceneLensMaps::Request>& maps,
               const std::function<bool()>& aborted) WARN_UNUSED_RETURN;
 
+/**
+ * @brief loadMaps(), the maps of the frames nearest @p frame first. Also false when
+ * @p interrupted, asked between two maps, returned true: at least one map is loaded by then, so a
+ * caller interrupted over and over still gets through them all.
+ **/
+bool loadMapsNearestFirst(std::vector<SceneLensMaps::Request> maps,
+                          double frame,
+                          const std::function<bool()>& aborted,
+                          const std::function<bool()>& interrupted);
+
 // A digest of everything the map's texels depend on.
 U64 getHash(const Request& request);
 
@@ -154,8 +165,9 @@ LiveTextureBufferConstPtr bake(const Request& request,
 
 /**
  * @brief Where the undistort map @p map puts the point (*u, *v) of the lens's undistorted frame on
- * its distorted one, both 0 to 1 over the map's format: bilinear over the texels that have a
- * position, as a shader reads it. False, leaving both, where none has, the outside of the lens.
+ * its distorted one, both 0 to 1 over the map's format, read as the projection shaders read a
+ * baked map: bilinear, the outside of the lens being where the filtered alpha is 0.5 or less.
+ * False, leaving both, outside.
  **/
 bool sampleMap(const SceneLensMaps::Map& map,
                double* u,

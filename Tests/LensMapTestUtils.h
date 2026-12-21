@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -44,6 +45,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
@@ -65,6 +67,69 @@ scaled(double position,
 }
 
 /*
+ * Writes a float RGBA EXR whose display window is width x height and whose data window is window,
+ * bottom-up from the display window's bottom left. rowAt gives the texels of row j of window, from
+ * its bottom.
+ */
+inline bool
+writeExr(const std::string& path,
+         int width,
+         int height,
+         const RectI& window,
+         const std::function<const float*(int j)>& rowAt,
+         double par = 1.)
+{
+    const std::size_t rowFloats = (std::size_t)window.width() * 4;
+    std::vector<float> pixels;
+    pixels.reserve(rowFloats * window.height());
+    for (int j = window.height() - 1; j >= 0; --j) {
+        const float* row = rowAt(j);
+        pixels.insert(pixels.end(), row, row + rowFloats);
+    }
+    OIIO::ImageSpec spec(window.width(), window.height(), 4, OIIO::TypeDesc::FLOAT);
+    spec.x = window.x1;
+    spec.y = height - window.y2;
+    spec.full_x = 0;
+    spec.full_y = 0;
+    spec.full_width = width;
+    spec.full_height = height;
+    spec.attribute("PixelAspectRatio", (float)par);
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+
+    return out && out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) && out->close();
+}
+
+// writeExr() of texels, the rows of window from its bottom.
+inline bool
+writeExr(const std::string& path,
+         int width,
+         int height,
+         const RectI& window,
+         const std::vector<float>& texels,
+         double par = 1.)
+{
+    if (texels.size() != (std::size_t)window.width() * window.height() * 4) {
+        return false;
+    }
+
+    return writeExr(path, width, height, window, [&](int j) { return texels.data() + (std::size_t)j * window.width() * 4; }, par);
+}
+
+inline bool
+writeExr(const std::string& path,
+         int width,
+         int height,
+         const RectI& window,
+         const LiveTextureBuffer& texels)
+{
+    if ((texels.getWidth() != window.width()) || (texels.getHeight() != window.height())) {
+        return false;
+    }
+
+    return writeExr(path, width, height, window, [&](int j) { return texels.getRow(j); });
+}
+
+/*
  * Writes the STMap of a lens that scales the plate by scale about its centre, as a float EXR whose
  * display window is width x height and whose data window is window, bottom-up from the display
  * window's bottom left. Being linear, it is read exactly between its texel centres.
@@ -76,26 +141,18 @@ writeScalingMap(const std::string& path,
                 const RectI& window,
                 double scale)
 {
-    std::vector<float> pixels;
-    pixels.reserve((std::size_t)window.width() * window.height() * 4);
-    for (int y = window.y2 - 1; y >= window.y1; --y) {
+    std::vector<float> texels;
+    texels.reserve((std::size_t)window.width() * window.height() * 4);
+    for (int y = window.y1; y < window.y2; ++y) {
         for (int x = window.x1; x < window.x2; ++x) {
-            pixels.push_back((float)scaled((x + 0.5) / width, scale));
-            pixels.push_back((float)scaled((y + 0.5) / height, scale));
-            pixels.push_back(0.f);
-            pixels.push_back(1.f);
+            texels.push_back((float)scaled((x + 0.5) / width, scale));
+            texels.push_back((float)scaled((y + 0.5) / height, scale));
+            texels.push_back(0.f);
+            texels.push_back(1.f);
         }
     }
-    OIIO::ImageSpec spec(window.width(), window.height(), 4, OIIO::TypeDesc::FLOAT);
-    spec.x = window.x1;
-    spec.y = height - window.y2;
-    spec.full_x = 0;
-    spec.full_y = 0;
-    spec.full_width = width;
-    spec.full_height = height;
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
 
-    return out && out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) && out->close();
+    return writeExr(path, width, height, window, texels);
 }
 
 inline bool
@@ -132,25 +189,22 @@ writeRadialMap(const std::string& path,
                double k1)
 {
     const LensModels::Model model = radialModel(width, height, par, k1);
-    std::vector<float> pixels;
-    pixels.reserve((std::size_t)width * height * 4);
-    for (int y = height - 1; y >= 0; --y) {
+    std::vector<float> texels;
+    texels.reserve((std::size_t)width * height * 4);
+    for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             LensModels::Sample s;
             if (!model.map(LensModels::eDirectionDistort, x + 0.5, y + 0.5, &s)) {
                 return false;
             }
-            pixels.push_back((float)(s.x / width));
-            pixels.push_back((float)(s.y / height));
-            pixels.push_back(0.f);
-            pixels.push_back(1.f);
+            texels.push_back((float)(s.x / width));
+            texels.push_back((float)(s.y / height));
+            texels.push_back(0.f);
+            texels.push_back(1.f);
         }
     }
-    OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
-    spec.attribute("PixelAspectRatio", (float)par);
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
 
-    return out && out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) && out->close();
+    return writeExr(path, width, height, RectI(0, 0, width, height), texels, par);
 }
 
 /*

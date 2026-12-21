@@ -2168,6 +2168,33 @@ stageGpuInputView(EffectInstance& effect,
     return true;
 }
 
+gpu::GpuBuffer*
+uploadGpuScratch(const GpuRenderArgs& args,
+                 std::span<const std::byte> bytes)
+{
+#ifdef NATRON_HAVE_GPU
+    gpu::GpuRecordContext& ctx = args.context;
+    gpu::GpuBuffer* buffer = nullptr;
+    if (bytes.empty() || (bytes.size() > ctx.maxScratchBytes()) || !ctx.scratch(bytes.size(), buffer) || !buffer) {
+        return nullptr;
+    }
+    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
+    const std::size_t chunk = 65536;
+    for (std::size_t offset = 0; offset < bytes.size(); offset += chunk) {
+        if (!ctx.updateBuffer(*buffer, offset, bytes.subspan(offset, std::min(chunk, bytes.size() - offset)))) {
+            return nullptr;
+        }
+    }
+
+    return buffer;
+#else
+    Q_UNUSED(args);
+    Q_UNUSED(bytes);
+
+    return nullptr;
+#endif
+}
+
 bool
 stageGpuChainView(const GpuRenderArgs& args,
                   int inputNb,
@@ -2183,22 +2210,12 @@ stageGpuChainView(const GpuRenderArgs& args,
     if (!chain->appendGpuWords(&words)) {
         return false;
     }
-    gpu::GpuRecordContext& ctx = args.context;
-    const std::size_t bytes = words.size() * sizeof(uint32_t);
-    if ((words.size() > (std::size_t)INT32_MAX) || (bytes > ctx.maxScratchBytes())) {
+    if (words.size() > (std::size_t)INT32_MAX) {
         return false;
     }
-    gpu::GpuBuffer* buffer = nullptr;
-    if (!ctx.scratch(bytes, buffer) || !buffer) {
+    gpu::GpuBuffer* const buffer = uploadGpuScratch(args, std::as_bytes(std::span<const uint32_t>(words)));
+    if (!buffer) {
         return false;
-    }
-    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
-    const std::size_t chunk = 65536;
-    const std::span<const std::byte> all = std::as_bytes(std::span<const uint32_t>(words));
-    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
-        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
-            return false;
-        }
     }
     view->buffer = buffer;
     view->bounds = RectI(0, 0, (int)words.size(), 1);

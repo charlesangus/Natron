@@ -40,8 +40,6 @@
 
 #include <gtest/gtest.h>
 
-#include <OpenImageIO/imageio.h>
-
 #include <QString>
 #include <QTemporaryDir>
 
@@ -54,6 +52,7 @@
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
+#include "LensMapTestUtils.h"
 
 NATRON_NAMESPACE_USING
 
@@ -482,20 +481,7 @@ TEST_F(SceneLensTest, ADownstreamProjectionThroughAMappedLensResolvesOnceItsMapI
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     const std::string path = dir.filePath(QString::fromUtf8("undistort.exr")).toStdString();
-    std::vector<float> pixels;
-    for (int row = 0; row < height; ++row) {
-        for (int x = 0; x < width; ++x) {
-            pixels.push_back((float)((x + 0.5) / width));
-            pixels.push_back((float)((height - row - 0.5) / height));
-            pixels.push_back(0.f);
-            pixels.push_back(1.f);
-        }
-    }
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
-    ASSERT_TRUE(bool(out)) << path;
-    ASSERT_TRUE(out->open(path, OIIO::ImageSpec(width, height, 4, OIIO::TypeDesc::FLOAT))) << out->geterror();
-    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
-    ASSERT_TRUE(out->close()) << out->geterror();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(path, width, height, 1.)) << path;
 
     const PXR_NS::UsdStageRefPtr stage = openStage(mappedProjectionScene(path));
     ASSERT_TRUE(stage != nullptr);

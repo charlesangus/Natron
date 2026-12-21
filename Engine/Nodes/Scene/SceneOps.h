@@ -570,11 +570,13 @@ std::set<std::string> getAuthoredPayloadAssets(const PXR_NS::SdfLayerRefPtr& lay
  * is given, each once. Opens the layers not yet open, and the returned references keep them open.
  * Payload arcs are never opened, so a stage's unloaded payloads stay unread: their anchored asset
  * paths are appended to *payloadPaths when it is given, each once, and what they bring in is not
- * followed.
+ * followed. The lens map files those layers name, at any time and in any variant, are appended to
+ * *lensMapPaths when it is given, each once, as the resolver finds them; none is opened.
  **/
 std::vector<PXR_NS::SdfLayerRefPtr> getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
                                                         std::vector<std::string>* missingPaths = nullptr,
-                                                        std::vector<std::string>* payloadPaths = nullptr);
+                                                        std::vector<std::string>* payloadPaths = nullptr,
+                                                        std::vector<std::string>* lensMapPaths = nullptr);
 
 /**
  * @brief The file layers already open that layer brings in through sublayers, references and

@@ -23,8 +23,6 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include <OpenImageIO/imageio.h>
-
 #include "Global/Macros.h"
 
 #include <algorithm>
@@ -67,6 +65,7 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Transform/CardProject25D.h"
 #include "Engine/Nodes/Transform/CardProjectMath.h"
@@ -291,19 +290,8 @@ writeMap(const std::string& path,
 {
     const int width = plane.window.width();
     const int height = plane.window.height();
-    if (plane.pixels.size() != (std::size_t)width * height * 4) {
-        return false;
-    }
-    std::vector<float> rows;
-    rows.reserve(plane.pixels.size());
-    for (int y = height - 1; y >= 0; --y) {
-        const std::vector<float>::const_iterator row = plane.pixels.begin() + (std::ptrdiff_t)y * width * 4;
-        rows.insert(rows.end(), row, row + (std::ptrdiff_t)width * 4);
-    }
-    const OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
 
-    return out && out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, rows.data()) && out->close();
+    return LensMapTest::writeExr(path, width, height, RectI(0, 0, width, height), plane.pixels);
 }
 } // namespace
 
@@ -1107,6 +1095,101 @@ TEST_F(CardProject25DTest, AnOverscanLensMapIsUsedOutsideItsFormat)
             EXPECT_GT(maxInteriorDifference(plain, both, 2), 0.01);
         }
     }
+}
+
+// The redistort map halves the plate, so its inverse has positions over the middle half alone: that
+// half must render to its edge as with the undistort map that has positions everywhere.
+TEST_F(CardProject25DTest, ALensWithOnlyARedistortMapRendersToTheEdgeOfItsInverse)
+{
+    const int width = (int)kFrameWidth;
+    const int height = (int)kFrameHeight;
+    const std::string undistort = mapPath();
+    const std::string redistort = mapPath();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(undistort, 4 * width, 4 * height, 2.)) << undistort;
+    ASSERT_TRUE(LensMapTest::writeScalingMap(redistort, 4 * width, 4 * height, 0.5)) << redistort;
+    const std::string lenses[2] = { "            asset undistortMap = @" + undistort + "@\n", "            asset redistortMap = @" + redistort + "@\n" };
+    RenderedPlane planes[2];
+    for (int i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        NodePtr source;
+        NodePtr reader;
+        NodePtr card;
+        makeLensSetup(lensScene(lenses[i]), &source, &reader, &card);
+        if (HasFatalFailure()) {
+            return;
+        }
+        ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+        std::string error;
+        ASSERT_TRUE(renderRGBA(card, 1., &planes[i], &error)) << error;
+        ASSERT_EQ((std::size_t)width * height * 4, planes[i].pixels.size());
+    }
+    double worst = 0.;
+    double brightest = 0.;
+    for (int y = height / 4; y < 3 * height / 4; ++y) {
+        for (int x = width / 4; x < 3 * width / 4; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                const std::size_t i = ((std::size_t)y * width + x) * 4 + c;
+                worst = std::max(worst, (double)std::abs(planes[0].pixels[i] - planes[1].pixels[i]));
+                brightest = std::max(brightest, (double)planes[1].pixels[i]);
+            }
+        }
+    }
+    EXPECT_GT(brightest, 0.1);
+    EXPECT_LE(worst, 5e-3);
+}
+
+TEST_F(CardProject25DTest, ALiveLensMapRendersAsItsFileDoes)
+{
+    NodePtr mapSource = make(kTestPluginIDParitySource);
+    NodePtr modelReader = makeReader(lensScene(kRadialLens));
+    ASSERT_TRUE(mapSource && modelReader);
+    NodePtr map = makeLensMap(mapSource, modelReader, kLensDistortionDirectionUndistort);
+    ASSERT_TRUE(bool(map));
+    std::string error;
+    RenderedPlane positions;
+    ASSERT_TRUE(renderRGBA(map, 1., &positions, &error)) << error;
+    const std::string path = mapPath();
+    ASSERT_TRUE(writeMap(path, positions)) << path;
+
+    const std::string first = SceneLensSource::defaultLensId();
+    NodePtr source;
+    NodePtr reader;
+    NodePtr card;
+    makeLensSetup(lensScene("            asset undistortMap = @" + path + "@\n"), &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    RenderedPlane plain;
+    ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, first));
+    RenderedPlane fromFile;
+    ASSERT_TRUE(renderRGBA(card, 1., &fromFile, &error)) << error;
+    EXPECT_GT(maxInteriorDifference(plain, fromFile, 2), 0.01);
+
+    const std::string bareCamera = "#usda 1.0\n"
+                                   "def Xform \"World\"\n{\n"
+                                   "    def Camera \"Cam\"\n    {\n"
+                                   "        float focalLength = 50\n"
+                                   "        float horizontalAperture = 36\n"
+                                   "        float verticalAperture = 27\n"
+                                   "    }\n}\n";
+    makeLensSetup(bareCamera, &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodePtr sceneLens = make(PLUGINID_NATRON_USDLENSDISTORTION);
+    ASSERT_TRUE(bool(sceneLens));
+    disconnectNodes(reader, card, true);
+    connectNodes(reader, sceneLens, kUSDLensDistortionInputScene, true);
+    connectNodes(map, sceneLens, kUSDLensDistortionInputUndistortMap, true);
+    ASSERT_TRUE(setKnobValue(sceneLens, kUSDLensDistortionParamPrimPattern, std::string("/World/Cam")));
+    ASSERT_TRUE(setKnobValue(sceneLens, kUSDLensDistortionParamAddToLenses, std::string("append")));
+    ASSERT_TRUE(setKnobValue(sceneLens, "model", std::string("none")));
+    connectNodes(sceneLens, card, kCardProject25DInputRender, true);
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, first));
+    RenderedPlane live;
+    ASSERT_TRUE(renderRGBA(card, 1., &live, &error)) << error;
+    EXPECT_LE(maxInteriorDifference(fromFile, live, 2), 1e-4) << describeInteriorDifference(fromFile, live, 2, 1e-4);
 }
 
 TEST_F(CardProject25DTest, ALensWithAModelAndMapsUsesTheModel)

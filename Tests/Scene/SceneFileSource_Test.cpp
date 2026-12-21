@@ -38,6 +38,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/SceneFileSource.h"
 
 NATRON_NAMESPACE_USING
@@ -184,4 +185,25 @@ TEST(SceneFileSourceTest, AWalkTakesTheDigestOfItsClosure)
     EXPECT_EQ(source.getDigest(), walkedDigest(a));
     // Nothing was reloaded: the second walk has nothing to do.
     EXPECT_EQ(source.walk(a), SceneFileSource::eWalkUnchanged);
+}
+
+TEST(SceneFileSourceTest, ALensMapFileChangedOnDiskMovesTheDigestOnceItsStampIsDropped)
+{
+    const TwoFiles files;
+    const std::string a = files.path("a");
+    for (const char* attribute : { "undistortMap = @./map.exr@", "redistortMap.timeSamples = { 1: @./map.exr@ }" }) {
+        const std::string map = std::filesystem::path(a).parent_path().string() + "/map.exr";
+        std::ofstream(map, std::ios::trunc) << "one";
+        const std::string scene = files.path(std::string("lens_") + std::string(attribute).substr(0, 9));
+        std::ofstream(scene) << "#usda 1.0\ndef Camera \"Cam\"\n{\n    def \"lens\"\n    {\n        asset " << attribute << "\n    }\n}\n";
+
+        const U64 before = walkedDigest(scene);
+        EXPECT_EQ(before, walkedDigest(scene)) << attribute;
+        std::ofstream(map, std::ios::trunc) << "another map";
+        // Nothing watches the file: only a Reload or a relaunch looks at it again.
+        EXPECT_EQ(before, walkedDigest(scene)) << attribute;
+        FileStampRegistry::instance().invalidate(map);
+        EXPECT_NE(before, walkedDigest(scene)) << attribute;
+        FileStampRegistry::instance().invalidate(map);
+    }
 }

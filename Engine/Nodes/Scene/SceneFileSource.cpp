@@ -153,15 +153,17 @@ SceneFileSource::computeClosure(const PXR_NS::SdfLayerRefPtr& layer)
     closure.reloadCount = SceneOps::getFileLayerReloadCount();
     std::vector<std::string> missing;
     std::vector<std::string> payloads;
+    std::vector<std::string> lensMaps;
     if (layer) {
-        closure.layers = SceneOps::getFileLayerClosure(layer, &missing, &payloads);
+        closure.layers = SceneOps::getFileLayerClosure(layer, &missing, &payloads, &lensMaps);
     }
-    closure.paths.reserve(closure.layers.size() + missing.size() + payloads.size());
+    closure.paths.reserve(closure.layers.size() + missing.size() + payloads.size() + lensMaps.size());
     for (const PXR_NS::SdfLayerRefPtr& l : closure.layers) {
         closure.paths.push_back(l->GetRealPath());
     }
     closure.paths.insert(closure.paths.end(), missing.begin(), missing.end());
     closure.paths.insert(closure.paths.end(), payloads.begin(), payloads.end());
+    closure.paths.insert(closure.paths.end(), lensMaps.begin(), lensMaps.end());
     closure.links = SceneOps::findLayerStackLinks(layer);
 
     return closure;

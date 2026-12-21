@@ -14503,8 +14503,15 @@ SceneViewport::SceneViewport(QWidget* parent)
                     readLensMaps();
                 }
                 // Loaded here, where nothing of the stage is held and paints go on, then the same
-                // scene is synced again for its projections to find them.
-                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMaps(pendingLensMaps, quitting)) {
+                // scene is synced again for its projections to find them. A newer scene cancels the
+                // load at once; the same scene at another frame only between two maps, or playback
+                // would cancel a load longer than a frame for ever.
+                const std::function<bool()> superseded = [imp, &payload]() {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+                    return imp->quit || (imp->hasPending && !imp->pending.isSameStack(payload));
+                };
+                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMapsNearestFirst(pendingLensMaps, frame, superseded, newerRequest)) {
                     imp->renderer.setSyncEvaluatedFor(loadSet, reach);
                     ok = hasLiveTextures ? imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial) : imp->renderer.syncScene(payload, &error, serial);
                     if (ok) {

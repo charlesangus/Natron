@@ -371,20 +371,31 @@ struct LensMapPlane {
 };
 
 // The point under a lens's maps, forward as Distort (or else Undistort) moves the Source; pending
-// until a render has loaded one of them.
+// while one of them is loaded for owner.
 OverlayPointMap::PreparedLegConstPtr
-mappedOverlayLeg(const SceneLensMaps::Request& maps,
+mappedOverlayLeg(const EffectInstancePtr& owner,
+                 const SceneLensMaps::Request& maps,
                  const LensModels::Frame& aperture,
                  bool distort,
                  double formatPar)
 {
     // Distorts, then undistorts.
-    const SceneLensMaps::MapConstPtr loaded[2] = {
-        SceneLensMaps::findLoaded(maps, SceneLensMaps::eDirectionUndistort),
-        SceneLensMaps::findLoaded(maps, SceneLensMaps::eDirectionRedistort),
+    const SceneLensMaps::Direction directions[2] = { SceneLensMaps::eDirectionUndistort, SceneLensMaps::eDirectionRedistort };
+    SceneLensMaps::MapConstPtr loaded[2];
+    const auto findMaps = [&]() {
+        for (int k = 0; k < 2; ++k) {
+            loaded[k] = SceneLensMaps::findLoaded(maps, directions[k]);
+        }
+
+        return loaded[0] || loaded[1];
     };
-    if (!loaded[0] && !loaded[1]) {
-        return OverlayPointMap::resultLeg(OverlayPointMap::ePending, false);
+    if (!findMaps()) {
+        const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(owner, { { maps, directions[distort ? 0 : 1] } });
+        if ((result != OverlayPointMap::eMapped) || !findMaps()) {
+            const bool pending = result == OverlayPointMap::ePending;
+
+            return OverlayPointMap::resultLeg(pending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable, !pending);
+        }
     }
     const SceneLensMaps::MapConstPtr distorts = loaded[0];
     const SceneLensMaps::MapConstPtr undistorts = loaded[1];
@@ -426,27 +437,6 @@ mappedOverlayLeg(const SceneLensMaps::Request& maps,
     });
 }
 
-#ifdef NATRON_HAVE_GPU
-gpu::GpuBuffer*
-uploadGpuScratch(const GpuRenderArgs& args,
-                 std::span<const std::byte> all)
-{
-    gpu::GpuRecordContext& ctx = args.context;
-    gpu::GpuBuffer* buffer = nullptr;
-    if (all.empty() || (all.size() > ctx.maxScratchBytes()) || !ctx.scratch(all.size(), buffer) || !buffer) {
-        return nullptr;
-    }
-    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
-    const std::size_t chunk = 65536;
-    for (std::size_t offset = 0; offset < all.size(); offset += chunk) {
-        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, all.size() - offset)))) {
-            return nullptr;
-        }
-    }
-
-    return buffer;
-}
-#endif
 } // namespace
 
 LensDistortion::LensDistortion(NodePtr node)
@@ -1119,7 +1109,7 @@ LensDistortion::prepareOverlayMap(double time,
             model = resolved.model;
         }
         if (resolved.status == SceneLensSource::Resolved::eStatusMaps) {
-            return mappedOverlayLeg(resolved.maps, resolved.frame, settings.direction == LensModels::eDirectionDistort, geometry.par);
+            return mappedOverlayLeg(shared_from_this(), resolved.maps, resolved.frame, settings.direction == LensModels::eDirectionDistort, geometry.par);
         }
     } else {
         model = buildModel(time, view, geometry);

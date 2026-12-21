@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <list>
 #include <map>
@@ -61,6 +62,7 @@
 #include "LensMapTestUtils.h"
 #include "SceneTestEffect.h"
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
@@ -867,6 +869,46 @@ TEST_F(USDWriteLiveTextureTest, AnAnimatedLiveTextureIsExportedOneFilePerFrame)
         // Half floats: 0.1, 0.2 and 0.3 to within their precision.
         EXPECT_NEAR(0.1 * (i + 1), centreRedOf(exported), 1e-3) << exported.toStdString();
     }
+}
+
+TEST_F(USDWriteLiveTextureTest, AWriteAbortedBetweenTwoTexturesLeavesTheEarlierExportWhole)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(true);
+    ASSERT_TRUE(bool(material));
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString texturesDir = outDir + QString::fromUtf8("/scene_textures");
+    NodePtr writer = createWriter(material, outDir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeLayered, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    const std::map<QString, QByteArray> scene = fileContents(outDir);
+    const std::map<QString, QByteArray> textures = fileContents(texturesDir);
+    ASSERT_EQ((std::size_t)3, textures.size());
+
+    KnobColor* color = getKnob<KnobColor>(material->getEffectInstance()->getInput(0)->getNode(), kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    for (int frame = 1; frame <= 3; ++frame) {
+        color->setValueAtTime(frame, 0.2 * frame, ViewSpec::all(), 1);
+    }
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    int reached = 0;
+    AbortPollHook::setForTesting([&reached, abortInfo](const char* loop) {
+        if ((std::strcmp(loop, "USDWriteTextures") == 0) && (++reached == 2)) {
+            abortInfo->setAborted();
+        }
+    });
+    const StatusEnum status = writeOffMainThread(writer, 1, 3, abortInfo);
+    AbortPollHook::setForTesting(AbortPollHook::Callback());
+    EXPECT_EQ(eStatusFailed, status);
+    EXPECT_EQ(2, reached);
+    EXPECT_EQ(scene, fileContents(outDir));
+    EXPECT_EQ(textures, fileContents(texturesDir));
+    EXPECT_TRUE(QDir(texturesDir).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_EQ(textures.size(), fileContents(texturesDir).size());
+    EXPECT_NE(textures, fileContents(texturesDir));
 }
 
 TEST_F(USDWriteLiveTextureTest, AStaticLiveTextureIsExportedOnce)

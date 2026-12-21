@@ -1427,15 +1427,9 @@ CardProject25D::sameLensMap(const LensMap& a,
     if (!a.active) {
         return true;
     }
-    // Only a live image depends on the frame.
-    const std::string live("natron://");
-    const bool liveMap = (a.request.undistortMap.compare(0, live.size(), live) == 0) || (a.request.redistortMap.compare(0, live.size(), live) == 0);
 
-    return (a.request.undistortMap == b.request.undistortMap) && (a.request.redistortMap == b.request.redistortMap)
-        && (a.request.mapType == b.request.mapType) && (a.request.idistortScale == b.request.idistortScale)
-        && (a.request.pixelAspectRatio == b.request.pixelAspectRatio)
-        && (a.span.x1 == b.span.x1) && (a.span.y1 == b.span.y1) && (a.span.x2 == b.span.x2) && (a.span.y2 == b.span.y2) && (a.span.par == b.span.par)
-        && (!liveMap || (a.request.frame == b.request.frame));
+    return SceneLensMaps::isSameLens(a.request, b.request)
+        && (a.span.x1 == b.span.x1) && (a.span.y1 == b.span.y1) && (a.span.x2 == b.span.x2) && (a.span.y2 == b.span.y2) && (a.span.par == b.span.par);
 }
 
 bool
@@ -2382,13 +2376,26 @@ CardProject25D::prepareOverlayMap(double time,
         return OverlayPointMap::makePreparedLeg(plain, true, "cardproject");
     }
 
+    const EffectInstancePtr self = shared_from_this();
     // The maps of the projection and the render lens.
     CardOverlayMapConstPtr lensMaps[2];
     {
         std::vector<SampleLenses> loaded(1, lenses);
         if (!loadLensMaps(false, &loaded, &error)) {
-            // The render loads them; the overlay asks again until it has.
-            return OverlayPointMap::resultLeg(OverlayPointMap::ePending, false);
+            std::vector<std::pair<SceneLensMaps::Request, SceneLensMaps::Direction>> wanted;
+            if (lenses.projectionMap.active) {
+                wanted.push_back(std::make_pair(lenses.projectionMap.request, SceneLensMaps::eDirectionUndistort));
+            }
+            if (lenses.renderMap.active) {
+                wanted.push_back(std::make_pair(lenses.renderMap.request, SceneLensMaps::eDirectionRedistort));
+            }
+            const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(self, wanted);
+            loaded.assign(1, lenses);
+            if ((result != OverlayPointMap::eMapped) || !loadLensMaps(false, &loaded, &error)) {
+                const bool pending = result == OverlayPointMap::ePending;
+
+                return OverlayPointMap::resultLeg(pending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable, !pending);
+            }
         }
         lenses = loaded.front();
         const LensMap* const sides[2] = { &lenses.projectionMap, &lenses.renderMap };
@@ -2401,7 +2408,6 @@ CardProject25D::prepareOverlayMap(double time,
         }
     }
 
-    const EffectInstancePtr self = shared_from_this();
     const int inputs[2] = { kCardProject25DInputUndistort, kCardProject25DInputRedistort };
     CardOverlayMapConstPtr maps[2];
     for (int k = 0; k < 2; ++k) {
@@ -3145,30 +3151,6 @@ putGpuProjection(const CardProjectMath::Projection& p,
     for (int k = 0; k < 3; ++k) {
         putGpuDouble(p.cardToOutput.m[6 + k], &words[23 + 2 * k]);
     }
-}
-
-gpu::GpuBuffer*
-uploadGpuScratch(const GpuRenderArgs& args,
-                 std::span<const std::byte> all)
-{
-    gpu::GpuRecordContext& ctx = args.context;
-    const std::size_t bytes = all.size();
-    if (all.empty() || (bytes > ctx.maxScratchBytes())) {
-        return nullptr;
-    }
-    gpu::GpuBuffer* buffer = nullptr;
-    if (!ctx.scratch(bytes, buffer) || !buffer) {
-        return nullptr;
-    }
-    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
-    const std::size_t chunk = 65536;
-    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
-        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
-            return nullptr;
-        }
-    }
-
-    return buffer;
 }
 
 // A field, an inverse or a scene lens's map, uploaded by one member is read by the others recorded

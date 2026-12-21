@@ -23,8 +23,6 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include <OpenImageIO/imageio.h>
-
 #include "Global/Macros.h"
 
 #include <algorithm>
@@ -60,6 +58,7 @@
 #include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/STMap.h"
@@ -96,6 +95,14 @@ const char* const kAnimatedLens = "#usda 1.0\n"
                                   "        }\n"
                                   "    }\n}\n";
 
+const char* const kBareCamera = "#usda 1.0\n"
+                                "def Xform \"World\"\n{\n"
+                                "    def Camera \"Cam\"\n    {\n"
+                                "        float focalLength = 50\n"
+                                "        float horizontalAperture = 36\n"
+                                "        float verticalAperture = 27\n"
+                                "    }\n}\n";
+
 const char* const kDanglingLens = "#usda 1.0\n"
                                   "def Xform \"World\"\n{\n"
                                   "    def Camera \"Cam\"\n    {\n"
@@ -129,19 +136,8 @@ writeMap(const std::string& path,
 {
     const int width = plane.window.width();
     const int height = plane.window.height();
-    if (plane.pixels.size() != (std::size_t)width * height * 4) {
-        return false;
-    }
-    std::vector<float> rows;
-    rows.reserve(plane.pixels.size());
-    for (int y = height - 1; y >= 0; --y) {
-        const std::vector<float>::const_iterator row = plane.pixels.begin() + (std::ptrdiff_t)y * width * 4;
-        rows.insert(rows.end(), row, row + (std::ptrdiff_t)width * 4);
-    }
-    const OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
 
-    return out && out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, rows.data()) && out->close();
+    return LensMapTest::writeExr(path, width, height, RectI(0, 0, width, height), plane.pixels);
 }
 
 // The pixels of plane at least border pixels from its edges.
@@ -710,6 +706,82 @@ TEST_F(NativeLensDistortionSceneMapTest, AnOverscanMapIsUsedOutsideItsFormat)
     ASSERT_TRUE(renderRGBA(lens, kTime, RectI(-8, -6, kParitySourceWidth + 8, kParitySourceHeight + 6), &positions));
     EXPECT_FALSE(hasWarning(lens));
     EXPECT_LE(worstPositionError(positions, 0, scale), 1e-5);
+}
+
+// The redistort map halves the plate, so its inverse has positions over the middle half alone, and
+// the pixels at the edge of that half read it beside texels without one.
+TEST_F(NativeLensDistortionSceneMapTest, ALensWithOnlyARedistortMapIsExactToTheEdgeOfItsInverse)
+{
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    const RectI window = paritySourceWindow(source, kTime, 0);
+    for (int factor = 2; factor <= 4; factor += 2) {
+        SCOPED_TRACE(factor);
+        const std::string path = mapPath();
+        ASSERT_TRUE(LensMapTest::writeScalingMap(path, factor * kParitySourceWidth, factor * kParitySourceHeight, 0.5)) << path;
+        NodePtr lens = makeSceneNode(source, mapScene("            asset redistortMap = @" + path + "@\n").c_str());
+        ASSERT_TRUE(bool(lens));
+        ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamDirection, std::string(kLensDistortionDirectionUndistort)));
+        ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamOutputMode, std::string(kLensDistortionOutputSTMap)));
+        RenderedPlane positions;
+        ASSERT_TRUE(renderRGBA(lens, kTime, window, &positions));
+        EXPECT_FALSE(hasWarning(lens));
+
+        int wrongAlpha = 0;
+        double worst = 0.;
+        for (int y = 0; y < kParitySourceHeight; ++y) {
+            for (int x = 0; x < kParitySourceWidth; ++x) {
+                const bool inside = (x >= kParitySourceWidth / 4) && (x < 3 * kParitySourceWidth / 4) && (y >= kParitySourceHeight / 4) && (y < 3 * kParitySourceHeight / 4);
+                const float* pixel = &positions.pixels[((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 4];
+                wrongAlpha += (pixel[3] != (inside ? 1.f : 0.f)) ? 1 : 0;
+                if (inside) {
+                    worst = std::max(worst, std::abs(pixel[0] - LensMapTest::scaled((x + 0.5) / kParitySourceWidth, 2.)));
+                    worst = std::max(worst, std::abs(pixel[1] - LensMapTest::scaled((y + 0.5) / kParitySourceHeight, 2.)));
+                }
+            }
+        }
+        EXPECT_EQ(0, wrongAlpha);
+        EXPECT_LE(worst, 1e-4);
+    }
+}
+
+TEST_F(NativeLensDistortionSceneMapTest, ALiveMapWarpsAsItsFileDoes)
+{
+    NodePtr source;
+    NodePtr map;
+    NodePtr fromFile;
+    makeMapped(kLensDistortionDirectionUndistort, &source, &map, &fromFile);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodePtr reader = makeReader(kBareCamera);
+    NodePtr sceneLens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+    NodePtr live = makeLensDistortion(source);
+    ASSERT_TRUE(reader && sceneLens && live);
+    connectNodes(reader, sceneLens, kUSDLensDistortionInputScene, true);
+    connectNodes(map, sceneLens, kUSDLensDistortionInputUndistortMap, true);
+    ASSERT_TRUE(setKnobValue(sceneLens, kUSDLensDistortionParamPrimPattern, std::string("/World/Cam")));
+    ASSERT_TRUE(setKnobValue(sceneLens, kUSDLensDistortionParamAddToLenses, std::string("append")));
+    ASSERT_TRUE(setKnobValue(sceneLens, "model", std::string("none")));
+    connectNodes(sceneLens, live, kLensDistortionInputScene, true);
+    ASSERT_TRUE(setKnobValue(live, kLensDistortionParamModelSource, std::string(kLensDistortionModelSourceScene)));
+    ASSERT_TRUE(setKnobValue(live, kLensDistortionParamCameraPath, std::string("/World/Cam")));
+    ASSERT_TRUE(setKnobValue(live, kLensDistortionParamDirection, std::string(kLensDistortionDirectionUndistort)));
+    ASSERT_TRUE(setKnobValues(live, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+
+    const RectI window = paritySourceWindow(source, kTime, 0);
+    RenderedPlane plain;
+    RenderedPlane expected;
+    RenderedPlane actual;
+    ASSERT_TRUE(renderRGBA(source, kTime, window, &plain));
+    ASSERT_TRUE(renderRGBA(fromFile, kTime, window, &expected));
+    ASSERT_TRUE(renderRGBA(live, kTime, window, &actual));
+    EXPECT_FALSE(hasWarning(live));
+    EXPECT_FALSE(plain.pixels == actual.pixels);
+    // The file stops at the plate's border, past which the live map may go on.
+    const ImageDiff diff = compareImages(interiorPixels(expected), interiorPixels(actual), ParityTolerance::resampling());
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "worst " << diff.worstAbsolute << ", first at float " << diff.firstMismatchIndex;
 }
 
 TEST_F(NativeLensDistortionSceneMapTest, ALensWithAModelAndMapsUsesTheModel)

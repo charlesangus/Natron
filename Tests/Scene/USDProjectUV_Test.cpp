@@ -36,8 +36,6 @@
 
 #include <gtest/gtest.h>
 
-#include <OpenImageIO/imageio.h>
-
 #include <QString>
 #include <QTemporaryDir>
 
@@ -68,6 +66,7 @@
 #include "Engine/RectI.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
+#include "LensMapTestUtils.h"
 
 NATRON_NAMESPACE_USING
 
@@ -199,28 +198,7 @@ writeBakedMap(const LensModels::Model& model,
     worker.join();
     ASSERT_TRUE(buffer != nullptr) << error;
 
-    const RectI& window = request.window.window;
-    const int width = buffer->getWidth();
-    const int height = buffer->getHeight();
-    ASSERT_EQ(window.width(), width);
-    ASSERT_EQ(window.height(), height);
-    std::vector<float> pixels((std::size_t)width * height * 4);
-    for (int fileRow = 0; fileRow < height; ++fileRow) {
-        const float* row = buffer->getRow(height - 1 - fileRow);
-        std::copy(row, row + 4 * (std::size_t)width, pixels.begin() + (std::size_t)fileRow * width * 4);
-    }
-    OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
-    spec.x = window.x1;
-    spec.y = 1000 - window.y2;
-    spec.full_x = 0;
-    spec.full_y = 0;
-    spec.full_width = 2000;
-    spec.full_height = 1000;
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
-    ASSERT_TRUE(bool(out)) << path;
-    ASSERT_TRUE(out->open(path, spec)) << out->geterror();
-    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
-    ASSERT_TRUE(out->close()) << out->geterror();
+    ASSERT_TRUE(LensMapTest::writeExr(path, 2000, 1000, request.window.window, *buffer)) << path;
 }
 } // anonymous namespace
 
@@ -708,6 +686,38 @@ TEST_F(USDProjectUVTest, AMapOnlyLensPutsEveryGridVertexUVWhereTheModelDoes)
     }
     EXPECT_GE(compared, (std::size_t)16);
     EXPECT_GT(largest, 1e-3);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+}
+
+// The redistort map grows the plate past its format, so its inverse reaches the frame's edges, where
+// the grid's outermost vertices are.
+TEST_F(USDProjectUVTest, ALensWithOnlyARedistortMapMovesTheVerticesAtTheFramesEdge)
+{
+    ASSERT_TRUE(dir.isValid());
+    const std::string mapPath = (dir.path() + QString::fromUtf8("/redistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 200, 100, 1.25)) << mapPath;
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensValues values;
+    values.hasModel = false;
+    values.referenceWidth = 2000;
+    values.referenceHeight = 1000;
+    values.redistortMap.paths = std::vector<std::string>(1, mapPath);
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "mapped", values, SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(stage);
+    ASSERT_TRUE(bool(projector));
+
+    setLens(SceneLensSource::noneLensId());
+    const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ((std::size_t)32, undistorted.size());
+    setLens(SceneLensSource::defaultLensId());
+    const PXR_NS::VtVec2fArray mapped = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ(undistorted.size(), mapped.size());
+    for (std::size_t i = 0; i < undistorted.size(); ++i) {
+        EXPECT_NEAR(LensMapTest::scaled(undistorted[i][0], 0.8), (double)mapped[i][0], 1e-4) << "face vertex " << i;
+        EXPECT_NEAR(LensMapTest::scaled(undistorted[i][1], 0.8), (double)mapped[i][1], 1e-4) << "face vertex " << i;
+    }
     EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
 }
 

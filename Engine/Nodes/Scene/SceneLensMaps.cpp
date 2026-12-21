@@ -26,6 +26,7 @@
 #include "SceneLensMaps.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -33,10 +34,12 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -49,6 +52,8 @@
 #include "Engine/AbortPollHook.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/OverlayPointMap.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -74,6 +79,7 @@ namespace {
         std::list<std::string> order;
         std::size_t bytes = 0;
         std::set<std::string> loading;
+        std::atomic<std::uint64_t> generation { 0 };
 
         MapConstPtr findLocked(const std::string& key)
         {
@@ -156,6 +162,8 @@ namespace {
            std::string* error)
     {
         Cache& cache = getCache();
+        // The thread loading the map may render a live one, which reads a scene.
+        std::optional<SceneWriteBarrier::WaitScope> waiting;
 
         for (;;) {
             {
@@ -169,12 +177,18 @@ namespace {
                 if (cache.loading.insert(key).second) {
                     break;
                 }
-                cache.loaded.wait_for(lock, std::chrono::milliseconds(10));
+                if (waiting) {
+                    cache.loaded.wait_for(lock, std::chrono::milliseconds(10));
+                }
+            }
+            if (!waiting) {
+                waiting.emplace();
             }
             if (aborted && aborted()) {
                 return eStatusAborted;
             }
         }
+        waiting.reset();
         LoadingGuard guard(&cache, key);
         MapConstPtr produced;
         Status status = eStatusFailed;
@@ -197,14 +211,6 @@ namespace {
 
         return eStatusLoaded;
     } // obtain
-
-    bool
-    isLiveUri(const std::string& path)
-    {
-        static const std::string scheme(kLiveTextureScheme "://");
-
-        return path.compare(0, scheme.size(), scheme) == 0;
-    }
 
     std::string
     bitsOf(double value)
@@ -239,18 +245,6 @@ namespace {
     }
 
     bool
-    toPixel(double value,
-            int* pixel)
-    {
-        if (!std::isfinite(value) || (value <= (double)std::numeric_limits<int>::min()) || (value >= (double)std::numeric_limits<int>::max())) {
-            return false;
-        }
-        *pixel = (int)value;
-
-        return true;
-    }
-
-    bool
     toRect(std::int64_t x1,
            std::int64_t y1,
            std::int64_t x2,
@@ -267,6 +261,13 @@ namespace {
         return true;
     }
 
+    void
+    setBlank(float* texel)
+    {
+        texel[0] = texel[1] = std::numeric_limits<float>::quiet_NaN();
+        texel[2] = texel[3] = 0.f;
+    }
+
     struct Channels {
         int count = 0;
         int red = 0;
@@ -278,7 +279,8 @@ namespace {
     /*
      * Writes row j, from the bottom, of a map from the pixels of its source, as SceneLensMapBake
      * writes its texels: an STMap's red and green are kept as they are, so a baked map loads
-     * unchanged. Returns how many texels have a position.
+     * unchanged. A texel without any is left NaN for extendPositions(). Returns how many texels
+     * have a position.
      */
     std::size_t
     storeRow(const Request& request,
@@ -302,15 +304,17 @@ namespace {
             float* texel = row + 4 * (std::size_t)i;
             float u = pixel[channels.red];
             float v = pixel[channels.green];
+            const bool hasPosition = (channels.alpha < 0) || (pixel[channels.alpha] > 0.f);
+            // Black with alpha 0 is how most writers leave the outside of a lens.
+            const bool isBlank = !hasPosition && (u == 0.f) && (v == 0.f);
             if (request.mapType == eMapTypeIDistort) {
                 u = (float)((texels.x1 + i + 0.5 + (double)u * request.idistortScale - format.x1) / width);
                 v = (float)((y + (double)v * request.idistortScale - format.y1) / height);
             }
-            if (!std::isfinite(u) || !std::isfinite(v)) {
-                std::fill(texel, texel + 4, 0.f);
+            if (isBlank || !std::isfinite(u) || !std::isfinite(v)) {
+                setBlank(texel);
                 continue;
             }
-            const bool hasPosition = (channels.alpha < 0) || (pixel[channels.alpha] > 0.f);
             texel[0] = u;
             texel[1] = v;
             texel[2] = 0.f;
@@ -328,6 +332,7 @@ namespace {
            const LiveTextureWindow& window,
            std::size_t positions,
            const std::string& path,
+           const std::function<bool()>& aborted,
            MapConstPtr* map,
            std::string* error)
     {
@@ -335,6 +340,9 @@ namespace {
             *error = "The lens map " + path + " holds no position: its alpha is 0 throughout.";
 
             return eStatusFailed;
+        }
+        if (!extendPositions(aborted, buffer.get())) {
+            return eStatusAborted;
         }
         std::shared_ptr<Map> loaded = std::make_shared<Map>();
         loaded->buffer = buffer;
@@ -419,7 +427,7 @@ namespace {
             positions += storeRow(request, window, j, image->getRow(j), channels, buffer.get());
         }
 
-        return finish(buffer, window, positions, uri, map, error);
+        return finish(buffer, window, positions, uri, aborted, map, error);
     } // readLive
 
     int
@@ -451,7 +459,10 @@ namespace {
 
             return eStatusFailed;
         }
-        std::unique_ptr<OIIO::ImageInput> input = OIIO::ImageInput::open(path);
+        // Red and green are positions, which must not come multiplied by alpha.
+        OIIO::ImageSpec config;
+        config.attribute("oiio:UnassociatedAlpha", 1);
+        std::unique_ptr<OIIO::ImageInput> input = OIIO::ImageInput::open(path, &config);
         if (!input) {
             *error = "The lens map " + path + " could not be read: " + OIIO::geterror();
 
@@ -533,7 +544,7 @@ namespace {
             return eStatusFailed;
         }
 
-        return finish(buffer, window, positions, path, map, error);
+        return finish(buffer, window, positions, path, aborted, map, error);
     } // readFile
 
     Status
@@ -544,6 +555,66 @@ namespace {
                  std::string* error)
     {
         return isLiveUri(path) ? readLive(request, path, aborted, map, error) : readFile(request, path, aborted, map, error);
+    }
+
+    // The distance in pixels between the positions of two texels; infinite when either has none.
+    double
+    positionStep(const Map& map,
+                 int i1,
+                 int j1,
+                 int i2,
+                 int j2)
+    {
+        const int columns = map.buffer->getWidth();
+        const int rows = map.buffer->getHeight();
+        for (int i : { i1, i2 }) {
+            if ((i < 0) || (i >= columns)) {
+                return std::numeric_limits<double>::infinity();
+            }
+        }
+        for (int j : { j1, j2 }) {
+            if ((j < 0) || (j >= rows)) {
+                return std::numeric_limits<double>::infinity();
+            }
+        }
+        const float* a = map.buffer->getRow(j1) + 4 * (std::size_t)i1;
+        const float* b = map.buffer->getRow(j2) + 4 * (std::size_t)i2;
+        if (!(a[3] > 0.f) || !(b[3] > 0.f)) {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        return std::hypot(((double)a[0] - b[0]) * map.window.format.width(), ((double)a[1] - b[1]) * map.window.format.height());
+    }
+
+    /*
+     * Whether the position of texel (i, j) goes on from a neighbour's: the step to it is of the
+     * order of the neighbour's own steps, however far the lens stretches.
+     */
+    bool
+    isContinuous(const Map& map,
+                 int i,
+                 int j)
+    {
+        const double maxGrowth = 16.;
+        const int offsets[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+        for (const int* offset : offsets) {
+            const int ni = i + offset[0];
+            const int nj = j + offset[1];
+            const double step = positionStep(map, i, j, ni, nj);
+            if (!std::isfinite(step)) {
+                continue;
+            }
+            // Along the same line, as a lens may stretch one axis far more than the other.
+            double neighbourStep = positionStep(map, ni, nj, ni + offset[0], nj + offset[1]);
+            if (!std::isfinite(neighbourStep)) {
+                neighbourStep = 0.;
+            }
+            if (step <= maxGrowth * std::max(neighbourStep, 1.)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /*
@@ -567,15 +638,26 @@ namespace {
         const int columns = texels.width();
         const int rows = texels.height();
 
-        double minX = std::numeric_limits<double>::infinity(), minY = minX;
-        double maxX = -minX, maxY = -minX;
+        const int bandRows = std::max(1, (int)(kTexelsPerBand / (std::size_t)columns));
+        double minX = format.x1, minY = format.y1, maxX = format.x2, maxY = format.y2;
         for (int j = 0; j < rows; ++j) {
+            if (j % bandRows == 0) {
+                AbortPollHook::reached("LensMapInverseBounds");
+                if (aborted && aborted()) {
+                    return eStatusAborted;
+                }
+            }
             const float* row = from.getRow(j);
             for (int i = 0; i < columns; ++i) {
                 const float* texel = row + 4 * (std::size_t)i;
-                if (texel[3] > 0.f) {
-                    const double x = format.x1 + texel[0] * width;
-                    const double y = format.y1 + texel[1] * height;
+                if (!(texel[3] > 0.f)) {
+                    continue;
+                }
+                const double x = format.x1 + texel[0] * width;
+                const double y = format.y1 + texel[1] * height;
+                const bool grows = (x < minX) || (x > maxX) || (y < minY) || (y > maxY);
+                // A stray texel would otherwise size the whole inverse, though nothing leads to it.
+                if (grows && isContinuous(source, i, j)) {
                     minX = std::min(minX, x);
                     maxX = std::max(maxX, x);
                     minY = std::min(minY, y);
@@ -586,8 +668,8 @@ namespace {
         LiveTextureWindow window;
         window.format = format;
         window.pixelAspectRatio = source.window.pixelAspectRatio;
-        if (!toPixel(std::floor(std::min(minX, (double)format.x1)), &window.window.x1) || !toPixel(std::floor(std::min(minY, (double)format.y1)), &window.window.y1)
-            || !toPixel(std::ceil(std::max(maxX, (double)format.x2)), &window.window.x2) || !toPixel(std::ceil(std::max(maxY, (double)format.y2)), &window.window.y2)) {
+        if (!toPixel(std::floor(minX), &window.window.x1) || !toPixel(std::floor(minY), &window.window.y1)
+            || !toPixel(std::ceil(maxX), &window.window.x2) || !toPixel(std::ceil(maxY), &window.window.y2)) {
             *error = "The lens map " + path + " holds positions out of range, so it cannot be inverted.";
 
             return eStatusFailed;
@@ -599,7 +681,6 @@ namespace {
         }
 
         OverlayPointMap::SeedGrid seeds(RectD(out.x1, out.y1, out.x2, out.y2), out.width(), out.height());
-        const int bandRows = std::max(1, (int)(kTexelsPerBand / (std::size_t)columns));
         for (int j = 0; j < rows; ++j) {
             if ((j % bandRows == 0) && aborted && aborted()) {
                 return eStatusAborted;
@@ -617,7 +698,9 @@ namespace {
                 }
             }
         }
-        seeds.fillHoles();
+        if (!seeds.fillHoles(aborted)) {
+            return eStatusAborted;
+        }
 
         const OverlayPointMap::PointFn forward = [&](const Point& in, Point* result) -> OverlayPointMap::Result {
             const double fx = in.x - texels.x1 - 0.5;
@@ -687,7 +770,7 @@ namespace {
                         Point solution;
                         if ((OverlayPointMap::invertNumerically(forward, target, seed, &solution, options) != OverlayPointMap::eMapped)
                             || !std::isfinite(solution.x) || !std::isfinite(solution.y)) {
-                            std::fill(texel, texel + 4, 0.f);
+                            setBlank(texel);
                             continue;
                         }
                         texel[0] = (float)((solution.x - format.x1) / width);
@@ -705,6 +788,9 @@ namespace {
             *error = "The lens map " + path + " could not be inverted anywhere.";
 
             return eStatusFailed;
+        }
+        if (!extendPositions(aborted, buffer.get())) {
+            return eStatusAborted;
         }
         std::shared_ptr<Map> inverted = std::make_shared<Map>();
         inverted->buffer = buffer;
@@ -805,6 +891,28 @@ findLoaded(const Request& request,
     return cache.findLocked(key);
 }
 
+OverlayPointMap::Result
+loadForOverlay(const EffectInstancePtr& owner,
+               const std::vector<std::pair<Request, Direction>>& maps)
+{
+    std::string key;
+    for (const std::pair<Request, Direction>& map : maps) {
+        key += getLoadKey(map.first) + ((map.second == eDirectionUndistort) ? "|undistort;" : "|redistort;");
+    }
+
+    return OverlayMapFetch::load(owner, 0, key, [maps](const std::function<bool()>& aborted) {
+        for (const std::pair<Request, Direction>& map : maps) {
+            MapConstPtr loaded;
+            std::string error;
+            if (load(map.first, map.second, aborted, &loaded, &error) != eStatusLoaded) {
+                return false;
+            }
+        }
+
+        return true;
+    });
+}
+
 LensModels::Frame
 getFormatFrame(const Request& request,
                const LiveTextureWindow& window,
@@ -846,6 +954,153 @@ getLoadKey(const Request& request)
     return live ? (key + "|" + bitsOf(request.frame)) : key;
 }
 
+bool
+isLiveUri(const std::string& path)
+{
+    static const std::string scheme(kLiveTextureScheme "://");
+
+    return path.compare(0, scheme.size(), scheme) == 0;
+}
+
+bool
+toPixel(double value,
+        int* pixel)
+{
+    if (!std::isfinite(value) || (value <= (double)std::numeric_limits<int>::min()) || (value >= (double)std::numeric_limits<int>::max())) {
+        return false;
+    }
+    *pixel = (int)value;
+
+    return true;
+}
+
+bool
+isSameLens(const Request& a,
+           const Request& b)
+{
+    return (a.undistortMap == b.undistortMap) && (a.redistortMap == b.redistortMap) && (a.mapType == b.mapType)
+        && (a.idistortScale == b.idistortScale) && (a.pixelAspectRatio == b.pixelAspectRatio);
+}
+
+bool
+extendPositions(const std::function<bool()>& aborted,
+                LiveTextureBuffer* buffer)
+{
+    const int columns = buffer->getWidth();
+    const int rows = buffer->getHeight();
+    const auto texelAt = [&](std::size_t index) {
+        return buffer->getRow((int)(index / (std::size_t)columns)) + 4 * (index % (std::size_t)columns);
+    };
+    const auto isKnown = [&](int i, int j) {
+        if ((i < 0) || (j < 0) || (i >= columns) || (j >= rows)) {
+            return false;
+        }
+        const float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
+
+        return std::isfinite(texel[0]) && std::isfinite(texel[1]);
+    };
+    const int offsets[8][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
+    const std::size_t count = (std::size_t)columns * (std::size_t)rows;
+
+    std::vector<std::size_t> ring;
+    bool hasBlanks = false;
+    for (std::size_t index = 0; index < count; ++index) {
+        if ((index % kTexelsPerBand == 0) && aborted && aborted()) {
+            return false;
+        }
+        const int i = (int)(index % (std::size_t)columns);
+        const int j = (int)(index / (std::size_t)columns);
+        if (isKnown(i, j)) {
+            continue;
+        }
+        hasBlanks = true;
+        if (std::any_of(std::begin(offsets), std::end(offsets), [&](const int* offset) { return isKnown(i + offset[0], j + offset[1]); })) {
+            ring.push_back(index);
+        }
+    }
+    if (hasBlanks && ring.empty()) {
+        for (std::size_t index = 0; index < count; ++index) {
+            std::fill_n(texelAt(index), 4, 0.f);
+        }
+
+        return true;
+    }
+
+    std::size_t visited = 0;
+    while (!ring.empty()) {
+        // Computed for the whole ring before any is stored, so the order of the texels is of no
+        // consequence.
+        std::vector<float> values;
+        values.reserve(2 * ring.size());
+        for (std::size_t index : ring) {
+            if ((visited++ % kTexelsPerBand == 0) && aborted && aborted()) {
+                return false;
+            }
+            const int i = (int)(index % (std::size_t)columns);
+            const int j = (int)(index / (std::size_t)columns);
+            double led[2] = { 0., 0. };
+            double nearest[2] = { 0., 0. };
+            int numLed = 0;
+            int numNearest = 0;
+            for (const int* offset : offsets) {
+                if (!isKnown(i + offset[0], j + offset[1])) {
+                    continue;
+                }
+                const float* near = buffer->getRow(j + offset[1]) + 4 * (std::size_t)(i + offset[0]);
+                nearest[0] += near[0];
+                nearest[1] += near[1];
+                ++numNearest;
+                if (isKnown(i + 2 * offset[0], j + 2 * offset[1])) {
+                    const float* far = buffer->getRow(j + 2 * offset[1]) + 4 * (std::size_t)(i + 2 * offset[0]);
+                    led[0] += 2. * near[0] - far[0];
+                    led[1] += 2. * near[1] - far[1];
+                    ++numLed;
+                }
+            }
+            for (int k = 0; k < 2; ++k) {
+                float value = (float)((numLed > 0) ? led[k] / numLed : nearest[k] / numNearest);
+                if (!std::isfinite(value)) {
+                    value = (float)(nearest[k] / numNearest);
+                }
+                values.push_back(std::isfinite(value) ? value : 0.f);
+            }
+        }
+        for (std::size_t k = 0; k < ring.size(); ++k) {
+            float* texel = texelAt(ring[k]);
+            texel[0] = values[2 * k];
+            texel[1] = values[2 * k + 1];
+            texel[2] = texel[3] = 0.f;
+        }
+        std::vector<std::size_t> next;
+        for (std::size_t index : ring) {
+            const int i = (int)(index % (std::size_t)columns);
+            const int j = (int)(index / (std::size_t)columns);
+            for (const int* offset : offsets) {
+                const int ni = i + offset[0];
+                const int nj = j + offset[1];
+                if ((ni < 0) || (nj < 0) || (ni >= columns) || (nj >= rows) || isKnown(ni, nj)) {
+                    continue;
+                }
+                float* texel = buffer->getRow(nj) + 4 * (std::size_t)ni;
+                // Blue marks a blank texel that is in the next ring already.
+                if (texel[2] == 0.f) {
+                    texel[2] = 1.f;
+                    next.push_back((std::size_t)nj * columns + ni);
+                }
+            }
+        }
+        ring.swap(next);
+    }
+
+    return true;
+} // extendPositions
+
+std::uint64_t
+getCacheGeneration()
+{
+    return getCache().generation.load();
+}
+
 void
 clearCache()
 {
@@ -855,6 +1110,7 @@ clearCache()
     cache.maps.clear();
     cache.order.clear();
     cache.bytes = 0;
+    ++cache.generation;
 }
 } // namespace SceneLensMaps
 

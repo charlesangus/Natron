@@ -28,12 +28,17 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Transform/LensModels.h"
+#include "Engine/OverlayPointMap.h"
 #include "Global/GlobalDefines.h"
 
 // Free of USD, so that image nodes can load the maps of a scene lens.
@@ -49,7 +54,8 @@ struct LensSample;
  * the convention of SceneLensMapBake: the texel whose centre is (x, y), in full-resolution pixels
  * of the map's format, holds in red and green the position it reads normalised over the format,
  * (0, 0) being the format's bottom left, and in blue 0. Alpha is 1 where the texel has a position
- * and 0 where it has none, the outside of the lens. The format is the map's display window, the
+ * and 0 where it has none, the outside of the lens, where red and green still hold the position the
+ * texels around lead to. The format is the map's display window, the
  * lens's reference format, and the texels cover its data window, overscan included.
  *
  * The undistort map lives in undistorted space and holds distorted plate positions; the
@@ -134,6 +140,14 @@ MapConstPtr findLoaded(const Request& request,
                        Direction direction);
 
 /**
+ * @brief Has every one of @p maps loaded in the background for the overlay of @p owner, whose node
+ * emits overlayMapChanged when done: OverlayMapFetch::load(), to be called when findLoaded() lacks
+ * one of them.
+ **/
+OverlayPointMap::Result loadForOverlay(const EffectInstancePtr& owner,
+                                       const std::vector<std::pair<Request, Direction>>& maps) WARN_UNUSED_RETURN;
+
+/**
  * @brief The region the format of a map of @p request spans, @p window being that map's, for a
  * lens over @p aperture. Like a lens's reference size, the format spans the aperture's width; its
  * height keeps the format's own aspect ratio, centred, so a map never stretches the lens. It is
@@ -146,6 +160,27 @@ LensModels::Frame getFormatFrame(const Request& request,
 /// Names what loading @p request reads: equal for two requests that one load serves. A file's names
 /// its stamp but no frame; only a natron:// map's names the frame it is rendered at.
 std::string getLoadKey(const Request& request);
+
+/// Whether @p path names a live image rather than a file.
+bool isLiveUri(const std::string& path);
+
+/// @p value as a pixel coordinate; false when it is not finite or no int holds it.
+bool toPixel(double value,
+             int* pixel) WARN_UNUSED_RETURN;
+
+/// Whether two requests read the same maps the same way. Their frames may differ: a live image's
+/// URI names it by its content.
+bool isSameLens(const Request& a,
+                const Request& b);
+
+/// Gives every texel of @p buffer whose red or green is NaN, which must have alpha 0, the position
+/// its neighbours lead to, so that linear filtering and differences between texels read a smooth
+/// map up to the last texel with a position. False when @p aborted ended it early.
+bool extendPositions(const std::function<bool()>& aborted,
+                     LiveTextureBuffer* buffer) WARN_UNUSED_RETURN;
+
+/// Counts the clearCache() calls, for what was learned from a map to go with it.
+std::uint64_t getCacheGeneration();
 
 /// Forgets every loaded map; maps held elsewhere stay valid.
 void clearCache();

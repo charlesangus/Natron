@@ -27,10 +27,13 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <functional>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,11 +43,13 @@
 #include <gtest/gtest.h>
 
 #include "BaseTest.h"
+#include "Engine/AbortPollHook.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/RectI.h"
+#include "LensMapTestUtils.h"
 
 NATRON_NAMESPACE_USING
 
@@ -73,32 +78,6 @@ loadOnWorker(const SceneLensMaps::Request& request,
     return status;
 }
 
-// Rows of RGBA texels from the top, as files hold them; dataX and dataY place the data window in
-// file coordinates, y running down from the display window's top.
-void
-writeExr(const std::string& path,
-         int fullWidth,
-         int fullHeight,
-         int dataX,
-         int dataY,
-         int width,
-         int height,
-         const std::vector<float>& pixels)
-{
-    OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
-    spec.x = dataX;
-    spec.y = dataY;
-    spec.full_x = 0;
-    spec.full_y = 0;
-    spec.full_width = fullWidth;
-    spec.full_height = fullHeight;
-    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
-    ASSERT_TRUE(bool(out)) << path;
-    ASSERT_TRUE(out->open(path, spec)) << out->geterror();
-    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
-    ASSERT_TRUE(out->close()) << out->geterror();
-}
-
 SceneLensMaps::Request
 bakedMapRequest(const RectI& format,
                 double k1,
@@ -119,6 +98,31 @@ bakedMapRequest(const RectI& format,
 
     return request;
 }
+
+SceneLensMaps::MapConstPtr
+loadUndistort(const SceneLensMaps::Request& request)
+{
+    SceneLensMaps::MapConstPtr map;
+    std::string error;
+    EXPECT_EQ(SceneLensMaps::eStatusLoaded, loadOnWorker(request, SceneLensMaps::eDirectionUndistort, std::function<bool()>(), &map, &error)) << error;
+
+    return map;
+}
+
+// The texels of an STMap that moves nothing, bottom-up over a width x height format.
+std::vector<float>
+identityTexels(int width,
+               int height)
+{
+    std::vector<float> texels;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            texels.insert(texels.end(), { (float)((x + 0.5) / width), (float)((y + 0.5) / height), 0.f, 1.f });
+        }
+    }
+
+    return texels;
+}
 } // namespace
 
 TEST_F(SceneLensMapsTest, AnIDistortMapLoadsAsTheSTMapOfTheSamePositions)
@@ -130,27 +134,25 @@ TEST_F(SceneLensMapsTest, AnIDistortMapLoadsAsTheSTMapOfTheSamePositions)
     const int fullHeight = 24;
     // Overscan of 4 pixels left and right and 3 above and below.
     const int dataX = -4;
-    const int dataY = -3;
     const int width = 40;
     const int height = 30;
     const double scale = 2.;
 
     std::vector<float> displacements((std::size_t)width * height * 4);
     std::vector<float> positions((std::size_t)width * height * 4);
-    for (int fileRow = 0; fileRow < height; ++fileRow) {
-        const int j = height - 1 - fileRow;
+    for (int j = 0; j < height; ++j) {
         const double y = -3 + j + 0.5;
         for (int i = 0; i < width; ++i) {
             const double x = dataX + i + 0.5;
             const float dx = (float)(1.25 + 0.3 * std::sin(0.2 * x));
             const float dy = (float)(-0.5 + 0.05 * y);
             const float alpha = (i == 0) ? 0.f : 1.f;
-            float* d = &displacements[((std::size_t)fileRow * width + i) * 4];
+            float* d = &displacements[((std::size_t)j * width + i) * 4];
             d[0] = dx;
             d[1] = dy;
             d[2] = 0.f;
             d[3] = alpha;
-            float* p = &positions[((std::size_t)fileRow * width + i) * 4];
+            float* p = &positions[((std::size_t)j * width + i) * 4];
             p[0] = (float)((x + (double)dx * scale) / fullWidth);
             p[1] = (float)((y + (double)dy * scale) / fullHeight);
             p[2] = 0.f;
@@ -159,8 +161,8 @@ TEST_F(SceneLensMapsTest, AnIDistortMapLoadsAsTheSTMapOfTheSamePositions)
     }
     const std::string idistortPath = directory + "/idistort.exr";
     const std::string stmapPath = directory + "/stmap.exr";
-    writeExr(idistortPath, fullWidth, fullHeight, dataX, dataY, width, height, displacements);
-    writeExr(stmapPath, fullWidth, fullHeight, dataX, dataY, width, height, positions);
+    ASSERT_TRUE(LensMapTest::writeExr(idistortPath, fullWidth, fullHeight, RectI(-4, -3, 36, 27), displacements));
+    ASSERT_TRUE(LensMapTest::writeExr(stmapPath, fullWidth, fullHeight, RectI(-4, -3, 36, 27), positions));
 
     SceneLensMaps::Request idistort;
     idistort.undistortMap = idistortPath;
@@ -305,10 +307,7 @@ TEST_F(SceneLensMapsTest, ABakeOfASquareMapSpansTheAperturesWidthAtItsOwnAspect)
     ASSERT_TRUE(dir.isValid());
     SceneLensMaps::Request maps;
     maps.undistortMap = dir.path().toStdString() + "/square.exr";
-    writeExr(maps.undistortMap, 8, 8, 0, 0, 8, 8, std::vector<float>(8 * 8 * 4, 0.5f));
-    if (HasFatalFailure()) {
-        return;
-    }
+    ASSERT_TRUE(LensMapTest::writeExr(maps.undistortMap, 8, 8, RectI(0, 0, 8, 8), std::vector<float>(8 * 8 * 4, 0.5f)));
     const LensModels::Frame plate = { 0., 0., 200., 100., 1. };
     // Wider than the plate, as Fill leaves an aperture cropped by it.
     const LensModels::Frame aperture = { -50., 0., 250., 100., 1. };
@@ -338,4 +337,206 @@ TEST_F(SceneLensMapsTest, AMissingMapIsAnError)
     std::string error;
     EXPECT_EQ(SceneLensMaps::eStatusFailed, loadOnWorker(SceneLensMaps::Request(), SceneLensMaps::eDirectionUndistort, std::function<bool()>(), &map, &error));
     EXPECT_FALSE(error.empty());
+}
+
+// The redistort map halves the plate about its centre, so the undistort map it is solved to has
+// positions over the middle half of the format alone.
+TEST_F(SceneLensMapsTest, TheTexelsAroundAnInvertedMapsPositionsCarryThemOn)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request request;
+    request.redistortMap = dir.path().toStdString() + "/redistort.exr";
+    ASSERT_TRUE(LensMapTest::writeScalingMap(request.redistortMap, 32, 32, 0.5));
+
+    const SceneLensMaps::MapConstPtr map = loadUndistort(request);
+    ASSERT_TRUE(map != nullptr);
+    ASSERT_TRUE(map->window.window == RectI(0, 0, 32, 32));
+    const float* row = map->buffer->getRow(16);
+    for (int i : { 0, 4, 7, 8, 16, 23, 24, 31 }) {
+        const bool inside = (i >= 8) && (i < 24);
+        EXPECT_EQ(inside ? 1.f : 0.f, row[4 * i + 3]) << "texel " << i;
+        EXPECT_NEAR(LensMapTest::scaled((i + 0.5) / 32., 2.), row[4 * i], 2e-3) << "texel " << i;
+    }
+
+    // A quarter of a texel out from the last centre with a position.
+    double u = 8.25 / 32.;
+    double v = 16.5 / 32.;
+    ASSERT_TRUE(SceneLensMapBake::sampleMap(*map, &u, &v));
+    EXPECT_NEAR(LensMapTest::scaled(8.25 / 32., 2.), u, 1e-3);
+    // Three quarters out, the filtered alpha is a quarter.
+    u = 7.75 / 32.;
+    v = 16.5 / 32.;
+    EXPECT_FALSE(SceneLensMapBake::sampleMap(*map, &u, &v));
+}
+
+TEST_F(SceneLensMapsTest, ATexelThatIsNotFiniteTakesThePositionItsNeighboursLeadTo)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request request;
+    request.undistortMap = dir.path().toStdString() + "/undistort.exr";
+    std::vector<float> texels = identityTexels(8, 8);
+    float* broken = &texels[(3 * 8 + 0) * 4];
+    broken[0] = std::numeric_limits<float>::quiet_NaN();
+    ASSERT_TRUE(LensMapTest::writeExr(request.undistortMap, 8, 8, RectI(0, 0, 8, 8), texels));
+
+    const SceneLensMaps::MapConstPtr map = loadUndistort(request);
+    ASSERT_TRUE(map != nullptr);
+    const float* texel = map->buffer->getRow(3);
+    EXPECT_EQ(0.f, texel[3]);
+    EXPECT_NEAR(0.5 / 8., texel[0], 1e-5);
+    EXPECT_NEAR(3.5 / 8., texel[1], 1e-5);
+}
+
+TEST_F(SceneLensMapsTest, AStrayTexelDoesNotSizeTheInverse)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request request;
+    request.redistortMap = dir.path().toStdString() + "/redistort.exr";
+    std::vector<float> texels = identityTexels(32, 32);
+    texels[(5 * 32 + 7) * 4] = 20.f;
+    ASSERT_TRUE(LensMapTest::writeExr(request.redistortMap, 32, 32, RectI(0, 0, 32, 32), texels));
+
+    const SceneLensMaps::MapConstPtr map = loadUndistort(request);
+    ASSERT_TRUE(map != nullptr);
+    EXPECT_TRUE(map->window.window == RectI(0, 0, 32, 32));
+}
+
+TEST_F(SceneLensMapsTest, AnAbortEndsTheScanOfAnInversesBounds)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request request;
+    request.redistortMap = dir.path().toStdString() + "/redistort.exr";
+    // Several bands of rows.
+    ASSERT_TRUE(LensMapTest::writeScalingMap(request.redistortMap, 1024, 512, 0.5));
+    SceneLensMaps::MapConstPtr redistort;
+    std::string error;
+    ASSERT_EQ(SceneLensMaps::eStatusLoaded, loadOnWorker(request, SceneLensMaps::eDirectionRedistort, std::function<bool()>(), &redistort, &error)) << error;
+
+    std::atomic<int> bands(0);
+    AbortPollHook::setForTesting([&bands](const char* loop) {
+        if (std::strcmp(loop, "LensMapInverseBounds") == 0) {
+            ++bands;
+        }
+    });
+    SceneLensMaps::MapConstPtr undistort;
+    const SceneLensMaps::Status status = loadOnWorker(request, SceneLensMaps::eDirectionUndistort, [&bands]() { return bands >= 2; }, &undistort, &error);
+    AbortPollHook::setForTesting(AbortPollHook::Callback());
+    EXPECT_EQ(SceneLensMaps::eStatusAborted, status);
+    EXPECT_TRUE(undistort == nullptr);
+    EXPECT_EQ(2, bands.load());
+}
+
+TEST_F(SceneLensMapsTest, PartialAlphaDoesNotScaleThePositionsOfAnIntegerFile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request request;
+    request.undistortMap = dir.path().toStdString() + "/undistort.png";
+    std::vector<float> texels;
+    for (int i = 0; i < 4 * 4; ++i) {
+        texels.insert(texels.end(), { 0.5f, 0.25f, 0.f, 0.5f });
+    }
+    OIIO::ImageSpec spec(4, 4, 4, OIIO::TypeDesc::UINT16);
+    spec.attribute("oiio:UnassociatedAlpha", 1);
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(request.undistortMap);
+    ASSERT_TRUE(out != nullptr) << OIIO::geterror();
+    ASSERT_TRUE(out->open(request.undistortMap, spec)) << out->geterror();
+    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, texels.data())) << out->geterror();
+    ASSERT_TRUE(out->close()) << out->geterror();
+
+    const SceneLensMaps::MapConstPtr map = loadUndistort(request);
+    ASSERT_TRUE(map != nullptr);
+    const float* texel = map->buffer->getRow(1) + 4;
+    EXPECT_NEAR(0.5, texel[0], 1e-4);
+    EXPECT_NEAR(0.25, texel[1], 1e-4);
+    EXPECT_EQ(1.f, texel[3]);
+}
+
+TEST_F(SceneLensMapsTest, OneLiveImageAtTwoFramesIsOneLens)
+{
+    SceneLensMaps::Request a;
+    a.undistortMap = kLiveTextureScheme "://STMap1/rgba?v=1";
+    a.frame = 1.;
+    SceneLensMaps::Request b = a;
+    b.frame = 2.;
+    EXPECT_TRUE(SceneLensMaps::isSameLens(a, b));
+    b.undistortMap = kLiveTextureScheme "://STMap1/rgba?v=2";
+    EXPECT_FALSE(SceneLensMaps::isSameLens(a, b));
+}
+
+TEST_F(SceneLensMapsTest, TheNearestFramesMapLoadsFirstAndAnInterruptionEndsAfterIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::vector<SceneLensMaps::Request> maps;
+    for (int frame : { 1, 5, 9 }) {
+        SceneLensMaps::Request request;
+        request.undistortMap = dir.path().toStdString() + "/undistort." + std::to_string(frame) + ".exr";
+        request.frame = frame;
+        ASSERT_TRUE(LensMapTest::writeScalingMap(request.undistortMap, 8, 8, 1.));
+        maps.push_back(request);
+    }
+    const auto isLoaded = [&maps](int index) { return SceneLensMaps::findLoaded(maps[index], SceneLensMaps::eDirectionUndistort) != nullptr; };
+    const auto always = []() { return true; };
+
+    EXPECT_FALSE(SceneLensMapBake::loadMapsNearestFirst(maps, 6., always, std::function<bool()>()));
+    EXPECT_FALSE(isLoaded(0) || isLoaded(1) || isLoaded(2));
+
+    EXPECT_FALSE(SceneLensMapBake::loadMapsNearestFirst(maps, 6., std::function<bool()>(), always));
+    EXPECT_FALSE(isLoaded(0));
+    EXPECT_TRUE(isLoaded(1));
+    EXPECT_FALSE(isLoaded(2));
+
+    EXPECT_TRUE(SceneLensMapBake::loadMapsNearestFirst(maps, 6., std::function<bool()>(), std::function<bool()>()));
+    EXPECT_TRUE(isLoaded(0) && isLoaded(1) && isLoaded(2));
+}
+
+TEST_F(SceneLensMapsTest, AFailedLoadIsForgottenWithTheLoadedMaps)
+{
+    SceneLensMaps::Request maps;
+    maps.undistortMap = "/no/such/dir/undistort.exr";
+    const LensModels::Frame plate = { 0., 0., 8., 8., 1. };
+    SceneLensMapBake::Request request;
+    std::string error;
+    ASSERT_EQ(SceneLensMaps::eStatusFailed, SceneLensMapBake::makeMapRequest(maps, plate, plate, std::function<bool()>(), &request, &error));
+    EXPECT_EQ(SceneLensMapBake::eMapLookupFailed, SceneLensMapBake::findMapRequest(maps, plate, plate, &request, &error));
+    EXPECT_FALSE(error.empty());
+
+    SceneLensMaps::clearCache();
+    EXPECT_EQ(SceneLensMapBake::eMapLookupNotLoaded, SceneLensMapBake::findMapRequest(maps, plate, plate, &request, &error));
+}
+
+// A renderer reads a baked map as black past its texels, which must not reach the plate's edge.
+TEST_F(SceneLensMapsTest, TheBakeOfAMapWithPositionsAtItsEdgeCarriesThemOnAroundIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request maps;
+    maps.undistortMap = dir.path().toStdString() + "/undistort.exr";
+    ASSERT_TRUE(LensMapTest::writeScalingMap(maps.undistortMap, 8, 8, 0.5));
+    const LensModels::Frame plate = { 0., 0., 8., 8., 1. };
+    SceneLensMapBake::Request request;
+    std::string error;
+    ASSERT_EQ(SceneLensMaps::eStatusLoaded, SceneLensMapBake::makeMapRequest(maps, plate, plate, std::function<bool()>(), &request, &error)) << error;
+    ASSERT_TRUE(request.window.window == RectI(-1, -1, 9, 9));
+
+    LiveTextureBufferConstPtr baked;
+    std::thread worker([&]() { baked = SceneLensMapBake::bake(request, std::function<bool()>(), &error); });
+    worker.join();
+    ASSERT_TRUE(baked != nullptr) << error;
+    ASSERT_EQ(10, baked->getWidth());
+    ASSERT_EQ(10, baked->getHeight());
+    for (int j = 0; j < 10; ++j) {
+        const float* row = baked->getRow(j);
+        for (int i = 0; i < 10; ++i) {
+            const bool inside = (i > 0) && (i < 9) && (j > 0) && (j < 9);
+            EXPECT_NEAR(LensMapTest::scaled((i - 0.5) / 8., 0.5), row[4 * i], 1e-5) << i << ", " << j;
+            EXPECT_NEAR(LensMapTest::scaled((j - 0.5) / 8., 0.5), row[4 * i + 1], 1e-5) << i << ", " << j;
+            EXPECT_EQ(inside ? 1.f : 0.f, row[4 * i + 3]) << i << ", " << j;
+        }
+    }
 }

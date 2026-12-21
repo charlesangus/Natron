@@ -57,24 +57,6 @@ namespace {
         }
     }
 
-    bool
-    toPixel(double value,
-            int* pixel)
-    {
-        if (!std::isfinite(value) || (value <= (double)std::numeric_limits<int>::min()) || (value >= (double)std::numeric_limits<int>::max())) {
-            return false;
-        }
-        *pixel = (int)value;
-
-        return true;
-    }
-
-    bool
-    isLiveUri(const std::string& path)
-    {
-        return path.rfind(std::string(kLiveTextureScheme) + "://", 0) == 0;
-    }
-
     // A live URI names its image by content, so neither the frame nor the sources are needed.
     U64
     hashMaps(const SceneLensMaps::Request& maps)
@@ -84,12 +66,20 @@ namespace {
         hasher.appendString("lensMaps");
         for (const std::string* path : { &maps.undistortMap, &maps.redistortMap }) {
             hasher.appendString(*path);
-            hasher.appendU64((path->empty() || isLiveUri(*path)) ? 0 : FileStampRegistry::instance().stamp(*path));
+            hasher.appendU64((path->empty() || SceneLensMaps::isLiveUri(*path)) ? 0 : FileStampRegistry::instance().stamp(*path));
         }
         hasher.appendI64((std::int64_t)maps.mapType);
         hasher.appendDouble(maps.idistortScale);
 
         return hasher.finalize();
+    }
+
+    // A texel for SceneLensMaps::extendPositions() to fill.
+    void
+    setBlank(float* texel)
+    {
+        texel[0] = texel[1] = std::numeric_limits<float>::quiet_NaN();
+        texel[2] = texel[3] = 0.f;
     }
 
     struct LoadOutcome {
@@ -111,8 +101,9 @@ namespace {
         ContentHasher hasher;
 
         hasher.appendU64(mapsHash);
+        hasher.appendU64(SceneLensMaps::getCacheGeneration());
         for (const std::string* path : { &maps.undistortMap, &maps.redistortMap }) {
-            hasher.appendBool(isLiveUri(*path) && std::any_of(maps.liveTextures.begin(), maps.liveTextures.end(), [&](const LiveTextureSource& source) { return source.getUri(maps.frame) == *path; }));
+            hasher.appendBool(SceneLensMaps::isLiveUri(*path) && std::any_of(maps.liveTextures.begin(), maps.liveTextures.end(), [&](const LiveTextureSource& source) { return source.getUri(maps.frame) == *path; }));
         }
 
         return hasher.finalize();
@@ -125,6 +116,43 @@ namespace {
         std::lock_guard<std::mutex> lock(gOutcomesMutex);
 
         gOutcomes[key] = outcome;
+    }
+
+    // window and a texel around it, or window where pixel coordinates end.
+    RectI
+    grownByATexel(const RectI& window)
+    {
+        const int low = std::numeric_limits<int>::min();
+        const int high = std::numeric_limits<int>::max();
+        const bool fits = (window.x1 > low) && (window.y1 > low) && (window.x2 < high) && (window.y2 < high)
+            && ((std::int64_t)window.x2 - window.x1 <= (std::int64_t)high - 2) && ((std::int64_t)window.y2 - window.y1 <= (std::int64_t)high - 2);
+
+        return fits ? RectI(window.x1 - 1, window.y1 - 1, window.x2 + 1, window.y2 + 1) : window;
+    }
+
+    /*
+     * The window map is baked over. Renderers read a baked map as black past its texels, so one with
+     * positions at its very edge gets a texel around it, which carries them on with alpha 0.
+     */
+    LiveTextureWindow
+    getBakedWindow(const SceneLensMaps::Map& map)
+    {
+        const int columns = map.buffer->getWidth();
+        const int rows = map.buffer->getHeight();
+        LiveTextureWindow window = map.window;
+        const auto hasPosition = [&](int i, int j) { return map.buffer->getRow(j)[4 * (std::size_t)i + 3] > 0.f; };
+        bool atEdge = false;
+        for (int i = 0; (i < columns) && !atEdge; ++i) {
+            atEdge = hasPosition(i, 0) || hasPosition(i, rows - 1);
+        }
+        for (int j = 0; (j < rows) && !atEdge; ++j) {
+            atEdge = hasPosition(0, j) || hasPosition(columns - 1, j);
+        }
+        if (atEdge) {
+            window.window = grownByATexel(window.window);
+        }
+
+        return window;
     }
 
     bool
@@ -172,7 +200,7 @@ namespace {
             return LiveTextureBufferConstPtr();
         }
         // The request may be older than a reload of the file.
-        if ((hashMaps(request.maps) != request.mapsHash) || !(map->window.window == request.window.window) || !(map->window.format == request.window.format)) {
+        if ((hashMaps(request.maps) != request.mapsHash) || !(getBakedWindow(*map).window == request.window.window) || !(map->window.format == request.window.format)) {
             *error = "The lens's map changed while it was being used.";
 
             return LiveTextureBufferConstPtr();
@@ -184,6 +212,10 @@ namespace {
 
             return LiveTextureBufferConstPtr();
         }
+        const int mapColumns = map->buffer->getWidth();
+        const int mapRows = map->buffer->getHeight();
+        const int offsetX = window.x1 - map->window.window.x1;
+        const int offsetY = window.y1 - map->window.window.y1;
         const std::size_t columns = (std::size_t)window.width();
         const std::size_t texels = columns * (std::size_t)window.height();
         for (std::size_t band = 0; band < texels; band += kTexelsPerBand) {
@@ -194,12 +226,18 @@ namespace {
                 for (std::size_t index = range.begin(); index < range.end(); ++index) {
                     const int j = (int)(index / columns);
                     const int i = (int)(index % columns);
-                    const float* in = map->buffer->getRow(j) + 4 * (std::size_t)i;
+                    const int mapI = i + offsetX;
+                    const int mapJ = j + offsetY;
                     float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
+                    if ((mapI < 0) || (mapJ < 0) || (mapI >= mapColumns) || (mapJ >= mapRows)) {
+                        setBlank(texel);
+                        continue;
+                    }
+                    const float* in = map->buffer->getRow(mapJ) + 4 * (std::size_t)mapI;
                     const double u = request.regionX + in[0] * request.regionWidth;
                     const double v = request.regionY + in[1] * request.regionHeight;
                     if (!std::isfinite(u) || !std::isfinite(v)) {
-                        std::fill(texel, texel + 4, 0.f);
+                        setBlank(texel);
                         continue;
                     }
                     // Maps written as bake() writes a model's have alpha 0 off the plate with the
@@ -211,6 +249,9 @@ namespace {
                     texel[3] = ((in[3] > 0.f) && (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
                 }
             });
+        }
+        if (!SceneLensMaps::extendPositions(aborted, buffer.get())) {
+            return LiveTextureBufferConstPtr();
         }
 
         return buffer;
@@ -246,8 +287,8 @@ makeRequest(const LensModels::Model& model,
         return false;
     }
     RectI window;
-    if (!toPixel(std::floor(std::min(bounds.x1, frame.x1)), &window.x1) || !toPixel(std::floor(std::min(bounds.y1, frame.y1)), &window.y1)
-        || !toPixel(std::ceil(std::max(bounds.x2, frame.x2)), &window.x2) || !toPixel(std::ceil(std::max(bounds.y2, frame.y2)), &window.y2)) {
+    if (!SceneLensMaps::toPixel(std::floor(std::min(bounds.x1, frame.x1)), &window.x1) || !SceneLensMaps::toPixel(std::floor(std::min(bounds.y1, frame.y1)), &window.y1)
+        || !SceneLensMaps::toPixel(std::ceil(std::max(bounds.x2, frame.x2)), &window.x2) || !SceneLensMaps::toPixel(std::ceil(std::max(bounds.y2, frame.y2)), &window.y2)) {
         *error = "The lens's undistorted bounds lie beyond the pixel coordinates a map can hold.";
 
         return false;
@@ -261,7 +302,8 @@ makeRequest(const LensModels::Model& model,
     request->frame = frame;
     request->window.format = format;
     request->window.pixelAspectRatio = pixelAspectRatio;
-    request->window.window = window;
+    // Renderers read a baked map as black past its texels, which must not reach the plate's edge.
+    request->window.window = grownByATexel(window);
 
     return true;
 }
@@ -283,12 +325,12 @@ makeMapRequest(const SceneLensMaps::Request& maps,
     LoadOutcome outcome;
     outcome.loaded = status == SceneLensMaps::eStatusLoaded;
     if (outcome.loaded) {
-        outcome.window = map->window;
+        outcome.window = getBakedWindow(*map);
     } else {
         outcome.error = *error;
     }
     setOutcome(outcomeKey(maps, mapsHash), outcome);
-    if (outcome.loaded && !fillMapRequest(maps, mapsHash, map->window, aperture, plate, request, error)) {
+    if (outcome.loaded && !fillMapRequest(maps, mapsHash, outcome.window, aperture, plate, request, error)) {
         return SceneLensMaps::eStatusFailed;
     }
 
@@ -313,6 +355,14 @@ findMapRequest(const SceneLensMaps::Request& maps,
         outcome = found->second;
     }
     if (!outcome.loaded) {
+        // A load may fail for want of memory and a later one, by another node, succeed.
+        const SceneLensMaps::MapConstPtr map = SceneLensMaps::findLoaded(maps, SceneLensMaps::eDirectionUndistort);
+        if (map) {
+            outcome.loaded = true;
+            outcome.window = getBakedWindow(*map);
+        }
+    }
+    if (!outcome.loaded) {
         *error = outcome.error;
 
         return eMapLookupFailed;
@@ -330,6 +380,27 @@ loadMaps(const std::vector<SceneLensMaps::Request>& maps,
         Request request;
         std::string error;
         if (makeMapRequest(each, unit, unit, aborted, &request, &error) == SceneLensMaps::eStatusAborted) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+loadMapsNearestFirst(std::vector<SceneLensMaps::Request> maps,
+                     double frame,
+                     const std::function<bool()>& aborted,
+                     const std::function<bool()>& interrupted)
+{
+    std::stable_sort(maps.begin(), maps.end(), [frame](const SceneLensMaps::Request& a, const SceneLensMaps::Request& b) {
+        return std::abs(a.frame - frame) < std::abs(b.frame - frame);
+    });
+    for (std::size_t i = 0; i < maps.size(); ++i) {
+        if ((i > 0) && interrupted && interrupted()) {
+            return false;
+        }
+        if (!loadMaps(std::vector<SceneLensMaps::Request>(1, maps[i]), aborted)) {
             return false;
         }
     }
@@ -416,7 +487,7 @@ bake(const Request& request,
                 float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
                 LensModels::Sample s;
                 if (!model.map(LensModels::eDirectionDistort, window.x1 + i + 0.5, window.y1 + j + 0.5, &s) || !std::isfinite(s.x) || !std::isfinite(s.y)) {
-                    std::fill(texel, texel + 4, 0.f);
+                    setBlank(texel);
                     continue;
                 }
                 const double u = (s.x - format.x1) / width;
@@ -427,6 +498,9 @@ bake(const Request& request,
                 texel[3] = ((u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
             }
         });
+    }
+    if (!SceneLensMaps::extendPositions(aborted, buffer.get())) {
+        return LiveTextureBufferConstPtr();
     }
 
     return buffer;
@@ -454,29 +528,24 @@ sampleMap(const SceneLensMaps::Map& map,
     const int y0 = (int)std::floor(ty);
     const double fx = tx - x0;
     const double fy = ty - y0;
-    double sumU = 0.;
-    double sumV = 0.;
-    double sumWeight = 0.;
+    double sampled[2] = { 0., 0. };
+    double alpha = 0.;
     for (int dy = 0; dy < 2; ++dy) {
         const float* row = map.buffer->getRow(std::min(std::max(y0 + dy, 0), height - 1));
         for (int dx = 0; dx < 2; ++dx) {
             const float* texel = row + 4 * (std::size_t)std::min(std::max(x0 + dx, 0), width - 1);
-            if (!(texel[3] > 0.f)) {
-                continue;
-            }
             const double weight = (dx ? fx : 1. - fx) * (dy ? fy : 1. - fy);
-            sumU += weight * texel[0];
-            sumV += weight * texel[1];
-            sumWeight += weight;
+            sampled[0] += weight * texel[0];
+            sampled[1] += weight * texel[1];
+            alpha += weight * texel[3];
         }
     }
-    const double sampledU = sumU / sumWeight;
-    const double sampledV = sumV / sumWeight;
-    if (!(sumWeight > 1e-6) || !std::isfinite(sampledU) || !std::isfinite(sampledV)) {
+    // The threshold the projection shaders test the filtered alpha against.
+    if (!(alpha > 0.5) || !std::isfinite(sampled[0]) || !std::isfinite(sampled[1])) {
         return false;
     }
-    *u = sampledU;
-    *v = sampledV;
+    *u = sampled[0];
+    *v = sampled[1];
 
     return true;
 }

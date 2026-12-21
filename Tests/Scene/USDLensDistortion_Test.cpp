@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -43,12 +44,15 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -58,6 +62,7 @@
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
+#include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -511,6 +516,73 @@ TEST_F(USDLensDistortionMapTest, AConnectedSTMapInputAuthorsAResolvableUriThatUs
     const QString exported = out.filePath(QString::fromUtf8("scene_textures/Constant1_rgba.exr"));
     EXPECT_TRUE(QFileInfo::exists(exported)) << exported.toStdString();
     EXPECT_EQ(std::string("./scene_textures/Constant1_rgba.exr"), writtenMapPath(path, kCamB, kSceneLensAttrUndistortMap));
+}
+
+TEST_F(USDLensDistortionMapTest, AnExportedMapReadsBackAsTheLiveImageItWas)
+{
+    getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, 64, 48, "lensMapExport64x48", 2.));
+    NodePtr reader = createReader();
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = createMapLens(reader);
+    ASSERT_TRUE(bool(node));
+    NodePtr constant = createConstant("Constant1", false);
+    ASSERT_TRUE(bool(constant));
+    // No half float holds it.
+    getKnob<KnobColor>(constant, kConstantParamColor)->setValue(0.1, ViewSpec::all(), 0);
+    KnobChoicePtr extent = getKnob<KnobChoice>(constant, kNativeGeneratorParamExtent);
+    KnobDoublePtr bottomLeft = getKnob<KnobDouble>(constant, kNativeGeneratorParamBottomLeft);
+    KnobDoublePtr size = getKnob<KnobDouble>(constant, kNativeGeneratorParamSize);
+    ASSERT_TRUE(extent && bottomLeft && size);
+    extent->setValueFromID(kNativeGeneratorExtentSize, 0);
+    bottomLeft->setValue(-16., ViewSpec::all(), 0);
+    bottomLeft->setValue(-6., ViewSpec::all(), 1);
+    size->setValue(100., ViewSpec::all(), 0);
+    size->setValue(70., ViewSpec::all(), 1);
+    ASSERT_TRUE(node->connectInput(constant, kUSDLensDistortionInputUndistortMap));
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const SceneLensMaps::Request live = SceneLensMaps::makeRequest(resolveLens(stage, kCamB, 1.), 1., SceneOps::getLiveTextures(payload));
+
+    QTemporaryDir out;
+    ASSERT_TRUE(out.isValid());
+    NodePtr writer = createWriter(node, out.filePath(QString::fromUtf8("scene.usda")));
+    ASSERT_TRUE(bool(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer));
+    SceneLensMaps::Request exported;
+    exported.undistortMap = out.filePath(QString::fromUtf8("scene_textures/Constant1_rgba.exr")).toStdString();
+
+    SceneLensMaps::MapConstPtr before, after;
+    std::string error;
+    SceneLensMaps::Status status = SceneLensMaps::eStatusFailed;
+    std::thread loader([&]() {
+        status = SceneLensMaps::load(live, SceneLensMaps::eDirectionUndistort, std::function<bool()>(), &before, &error);
+        if (status == SceneLensMaps::eStatusLoaded) {
+            status = SceneLensMaps::load(exported, SceneLensMaps::eDirectionUndistort, std::function<bool()>(), &after, &error);
+        }
+    });
+    loader.join();
+    ASSERT_EQ(SceneLensMaps::eStatusLoaded, status) << error;
+    ASSERT_FALSE(before->window.window == before->window.format);
+    EXPECT_TRUE(before->window.format == after->window.format);
+    EXPECT_TRUE(before->window.window == after->window.window);
+    EXPECT_EQ(before->window.pixelAspectRatio, after->window.pixelAspectRatio);
+    ASSERT_EQ(before->buffer->getWidth(), after->buffer->getWidth());
+    ASSERT_EQ(before->buffer->getHeight(), after->buffer->getHeight());
+    int mismatches = 0;
+    int positions = 0;
+    for (int j = 0; j < before->buffer->getHeight(); ++j) {
+        const float* a = before->buffer->getRow(j);
+        const float* b = after->buffer->getRow(j);
+        for (int i = 0; i < 4 * before->buffer->getWidth(); ++i) {
+            mismatches += (a[i] != b[i]) ? 1 : 0;
+            positions += ((i % 4 == 0) && (a[i] == 0.1f)) ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(0, mismatches);
+    EXPECT_GT(positions, 0);
 }
 
 TEST_F(USDLensDistortionMapTest, AnAnimatedInputAuthorsAMapPerFrameAndAStillOneOnce)

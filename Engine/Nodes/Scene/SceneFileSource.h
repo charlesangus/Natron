@@ -227,9 +227,9 @@ private:
     // The closure of the file named before _path, until a walk releases it off the main thread.
     std::vector<PXR_NS::SdfLayerRefPtr> _retired;
     // Their files on disk, in the same order, then the files the closure names that could not be
-    // opened, then its payloads' files, which stay closed. The last two are stamped from what
-    // stat() says, so a missing file appearing or a payload changing re-keys the node at the next
-    // Reload or session.
+    // opened, then its payloads' files, which stay closed, then the lens map files its layers name.
+    // The last three are stamped from what stat() says, so a missing file appearing, or a payload
+    // or map changing, re-keys the node at the next Reload or session.
     std::vector<std::string> _closurePaths;
     SceneLinkIndex _links;
     // SceneOps::getFileLayerReloadCount() when _closure was walked: hold() skips the walk, which

@@ -766,6 +766,7 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
     LiveTextureBufferConstPtr replaced;
     bool warned = false;
     {
+        const SceneWriteBarrier::WaitScope waiting;
         std::unique_lock<std::mutex> lock(_mutex);
         const auto idle = [&]() { return (_rendering.find(uri) == _rendering.end()) && (_exporting.find(uri) == _exporting.end()); };
         while (!idle()) {
@@ -994,6 +995,8 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     }
     // The renderers are waited for, so they read under this thread's scope if it holds one.
     const bool reading = SceneWriteBarrier::isReadingOnThisThread();
+    // Another caller's renders, and the workers of these ones, may need a scope of their own.
+    const SceneWriteBarrier::WaitScope waiting;
     while (!(pending.empty() && dependent.empty()) && !gaveUp) {
         if (pending.empty()) {
             pending.swap(dependent);

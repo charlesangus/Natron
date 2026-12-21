@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -223,14 +224,12 @@ sampleUndistortMap(const SceneLensMaps::Map& map,
     return true;
 }
 
-// Whether both name the same maps, over the same region: a live map's URI names its content.
+// Whether both name the same maps, over the same region.
 bool
 isSameMap(const SceneLensSource::Resolved& a,
           const SceneLensSource::Resolved& b)
 {
-    return (a.maps.undistortMap == b.maps.undistortMap) && (a.maps.redistortMap == b.maps.redistortMap)
-        && (a.maps.mapType == b.maps.mapType) && (a.maps.idistortScale == b.maps.idistortScale)
-        && (a.maps.pixelAspectRatio == b.maps.pixelAspectRatio)
+    return SceneLensMaps::isSameLens(a.maps, b.maps)
         && (a.frame.x1 == b.frame.x1) && (a.frame.y1 == b.frame.y1) && (a.frame.x2 == b.frame.x2) && (a.frame.y2 == b.frame.y2);
 }
 } // anonymous namespace
@@ -1129,12 +1128,12 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         // The lens at the frames the camera is read at, Frame Hold when held. A lens's model and
         // whether the camera has one never animate, so a lens that passes through is read once.
         std::vector<SceneLensSource::Resolved> lensSamples;
-        // The undistort map of each of lensSamples, null for a model.
-        std::vector<SceneLensMaps::MapConstPtr> lensMaps;
+        // What a live lens map is rendered under.
+        std::optional<SceneEvaluationContext> lensContext;
         if (lensWanted && computed->missingCamera.empty()) {
             const bool cameraApart = cameraInput && !SceneNodeAuthoring::getCameraInputContext(SceneEvaluationContext(), settings.cameraPath).includesEverything();
-            const SceneEvaluationContext lensContext(args.context.id, cameraApart ? args.getInputContext(1).loadSet : args.context.loadSet, std::shared_ptr<SceneLoadReach>());
-            const SceneEvaluationContext::Scope scope(lensContext);
+            lensContext.emplace(args.context.id, cameraApart ? args.getInputContext(1).loadSet : args.context.loadSet, std::shared_ptr<SceneLoadReach>());
+            const SceneEvaluationContext::Scope scope(*lensContext);
             const LensModels::Frame format = { 0., 0., settings.formatWidth, settings.formatHeight, settings.formatPar };
             const std::vector<double> lensFrames = settings.useFrameHold ? std::vector<double>(1, settings.frameHold) : frames;
             const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(cameraScene);
@@ -1165,33 +1164,17 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                     lensVaries = lensVaries || (resolved.type != lensSamples.front().type) || (resolved.params != lensSamples.front().params)
                         || (mapped && !isSameMap(resolved, lensSamples.front()));
                 }
-                SceneLensMaps::MapConstPtr lensMap;
-                if (mapped && !lensSamples.empty() && isSameMap(resolved, lensSamples.back())) {
-                    lensMap = lensMaps.back();
-                } else if (mapped) {
+                if (mapped) {
                     resolved.maps.frame = frame;
                     resolved.maps.liveTextures = liveTextures;
-                    std::string mapError;
-                    const SceneLensMaps::Status loaded = SceneLensMaps::load(resolved.maps, SceneLensMaps::eDirectionUndistort, [this]() { return aborted(); }, &lensMap, &mapError);
-                    if (loaded == SceneLensMaps::eStatusAborted) {
-                        return eStatusFailed;
-                    }
-                    if (loaded != SceneLensMaps::eStatusLoaded) {
-                        *errorMessage = lensMessage(mapError).toStdString();
-                        setPersistentMessage(eMessageTypeError, *errorMessage);
-
-                        return eStatusFailed;
-                    }
                 }
                 lensSamples.push_back(std::move(resolved));
-                lensMaps.push_back(lensMap);
                 if (!modelled && !mapped) {
                     break;
                 }
             }
             if (!lensVaries) {
                 lensSamples.resize(1);
-                lensMaps.resize(1);
             }
             cameraVaries = cameraVaries || lensVaries;
         }
@@ -1225,6 +1208,15 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         const PXR_NS::TfToken primvarName(settings.primvarName);
         const bool filterFaces = (settings.projectOn != eProjectOnBoth) || (settings.frustumCulling && (settings.projection == eProjectionPerspective));
 
+        struct ProjectedMesh {
+            PXR_NS::UsdPrim prim;
+            PXR_NS::UsdGeomMesh mesh;
+            MeshUVs uvs;
+            bool animated = false;
+            std::vector<bool> behind;
+            bool malformed = false;
+        };
+        std::vector<ProjectedMesh> projected;
         for (const PXR_NS::SdfPath& path : found) {
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
             // A path under a payload this evaluation leaves unloaded matches without a prim to read.
@@ -1251,18 +1243,56 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 meshVaries = original && (attributeMightVary(original.GetAttr()) || attributeMightVary(original.GetIndicesAttr()));
             }
 
-            MeshUVs uvs;
-            uvs.path = path;
-            const bool animated = meshVaries || cameraVaries;
-            const std::vector<double> meshFrames = animated ? frames : std::vector<double>(1, frames.front());
-            std::vector<bool> behind;
-            bool malformed = false;
-            for (std::size_t f = 0; f < meshFrames.size(); ++f) {
-                const double frame = meshFrames[f];
+            ProjectedMesh work;
+            work.prim = prim;
+            work.mesh = mesh;
+            work.uvs.path = path;
+            work.animated = meshVaries || cameraVaries;
+            projected.push_back(std::move(work));
+        }
+
+        // Every mesh at one frame before the next frame, so that only one frame's lens map is held
+        // and none is loaded twice.
+        SceneLensMaps::MapConstPtr loadedMap;
+        const SceneLensSource::Resolved* loadedLens = nullptr;
+        for (std::size_t f = 0; f < frames.size(); ++f) {
+            const double frame = frames[f];
+            if (std::none_of(projected.begin(), projected.end(), [f](const ProjectedMesh& work) { return !work.malformed && (work.animated || (f == 0)); })) {
+                break;
+            }
+            if (aborted()) {
+                return eStatusFailed;
+            }
+            const SceneLensSource::Resolved* lens = lensSamples.empty() ? nullptr : &lensSamples[std::min(f, lensSamples.size() - 1)];
+            if (lens && (lens->status == SceneLensSource::Resolved::eStatusMaps) && (!loadedMap || !isSameMap(*lens, *loadedLens))) {
+                const SceneEvaluationContext::Scope scope(*lensContext);
+                std::string mapError;
+                loadedMap.reset();
+                const SceneLensMaps::Status loaded = SceneLensMaps::load(lens->maps, SceneLensMaps::eDirectionUndistort, [this]() { return aborted(); }, &loadedMap, &mapError);
+                if (loaded == SceneLensMaps::eStatusAborted) {
+                    return eStatusFailed;
+                }
+                if (loaded != SceneLensMaps::eStatusLoaded) {
+                    *errorMessage = lensMessage(mapError).toStdString();
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
+                }
+                loadedLens = lens;
+            }
+            const SceneLensMaps::Map* const lensMap = loadedMap.get();
+            for (ProjectedMesh& work : projected) {
+                if (work.malformed || (!work.animated && (f > 0))) {
+                    continue;
+                }
+                const PXR_NS::UsdPrim& prim = work.prim;
+                const PXR_NS::UsdGeomMesh& mesh = work.mesh;
+                MeshUVs& uvs = work.uvs;
+                const bool animated = work.animated;
+                std::vector<bool>& behind = work.behind;
+                bool& malformed = work.malformed;
                 const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(upstream, frame, fps));
                 const CameraSample& camera = cameraSamples[(cameraSamples.size() == 1) ? 0 : std::min(f, cameraSamples.size() - 1)];
-                const SceneLensSource::Resolved* lens = lensSamples.empty() ? nullptr : &lensSamples[std::min(f, lensSamples.size() - 1)];
-                const SceneLensMaps::Map* const lensMap = lensMaps.empty() ? nullptr : lensMaps[std::min(f, lensMaps.size() - 1)].get();
                 const LensModels::Frame lensMapFrame = lensMap ? SceneLensMaps::getFormatFrame(lens->maps, lensMap->window, lens->frame) : LensModels::Frame();
                 const bool lensActive = lens && (lens->status == SceneLensSource::Resolved::eStatusModel);
                 PXR_NS::VtVec3fArray points;
@@ -1281,7 +1311,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                     malformed = malformed || (index < 0) || ((std::size_t)index >= points.size());
                 }
                 if (malformed) {
-                    break;
+                    continue;
                 }
 
                 const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomImageable(prim).ComputeLocalToWorldTransform(time);
@@ -1381,14 +1411,17 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 uvs.values.push_back(values);
                 uvs.indices.push_back(indices);
             }
-            if (malformed) {
-                computed->malformedMeshes.push_back(path.GetString());
+        }
+        for (ProjectedMesh& work : projected) {
+            if (work.malformed) {
+                computed->malformedMeshes.push_back(work.uvs.path.GetString());
                 continue;
             }
-            computed->pointsBehind += (std::size_t)std::count(behind.begin(), behind.end(), true);
-            computed->animated = computed->animated || animated;
-            computed->meshes.push_back(std::move(uvs));
+            computed->pointsBehind += (std::size_t)std::count(work.behind.begin(), work.behind.end(), true);
+            computed->animated = computed->animated || work.animated;
+            computed->meshes.push_back(std::move(work.uvs));
         }
+        projected.clear();
         lease.release();
 
         ContentHasher digest;

@@ -59,6 +59,7 @@
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -271,6 +272,41 @@ protected:
         ASSERT_TRUE(knob != NULL);
         knob->setValue(metersPerUnit);
         ASSERT_EQ(metersPerUnit, getApp()->getProject()->getProjectMetersPerUnit());
+    }
+
+    static EffectInstance::RenderRoIRetCode evaluateOn(const NodePtr& node,
+                                                       const SceneEvaluationContext& context,
+                                                       ScenePayload* payload,
+                                                       std::string* error)
+    {
+        return node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), context), payload, error);
+    }
+
+    static QString messageOf(const NodePtr& node,
+                             int* type = NULL)
+    {
+        QString text;
+        int kind = 0;
+
+        node->getPersistentMessage(&text, &kind, false);
+        if (type) {
+            *type = kind;
+        }
+
+        return text;
+    }
+
+    NodePtr readPayloadScene()
+    {
+        NodePtr node = after(PLUGINID_NATRON_USDREAD, NodePtr());
+        KnobFile* file = node ? dynamic_cast<KnobFile*>(node->getKnobByName(kUSDReadParamFile).get()) : NULL;
+
+        EXPECT_TRUE(file != NULL);
+        if (file) {
+            file->setValue(std::string(NATRON_TESTS_FIXTURES_DIR "/sceneKindPayloads/world.usda"));
+        }
+
+        return node;
     }
 
     // Later inputs are stronger.
@@ -742,4 +778,155 @@ TEST_F(ConfigureLayerLiveTest, AMergeOfTwoConfiguredBranchesTakesTheStrongerFiel
 
     setChoice(merged, kUSDMergeParamOpinionOrder, "lower");
     expectMetadata(evaluate(merged), SceneMetadata::eUpAxisZ, 0.5, 48.);
+}
+
+TEST_F(ConfigureLayerLiveTest, AnAxisDifferingFromTheProjectsWarns)
+{
+    ASSERT_FALSE(getApp()->getProject()->isProjectUpAxisZ());
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    authorUpAxis(node, SceneMetadata::eUpAxisZ);
+
+    evaluate(node);
+    int type = -1;
+    EXPECT_EQ(QString::fromUtf8("Layer says Z-up; the project is Y-up; nothing is converted."), messageOf(node, &type));
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+}
+
+TEST_F(ConfigureLayerLiveTest, UnitsDifferingFromTheProjectsWarn)
+{
+    ASSERT_EQ(1., getApp()->getProject()->getProjectMetersPerUnit());
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    author(node, kUSDConfigureLayerParamMetersPerUnit, 0.5);
+
+    evaluate(node);
+    int type = -1;
+    EXPECT_EQ(QString::fromUtf8("Layer says 0.5 meters per unit; the project is 1; nothing is converted."), messageOf(node, &type));
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+}
+
+TEST_F(ConfigureLayerLiveTest, ATimeRangeRunningBackwardsWarnsAndIsAuthoredAsGiven)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    author(node, kUSDConfigureLayerParamStartTime, 10.);
+    author(node, kUSDConfigureLayerParamEndTime, 5.);
+
+    const ScenePayload output = evaluate(node);
+    EXPECT_EQ(QString::fromUtf8("Start Time 10 is after End Time 5; both are authored as given."), messageOf(node));
+    ASSERT_TRUE(SceneOps::getExplicitMetadata(output).startTime.has_value());
+    ASSERT_TRUE(SceneOps::getExplicitMetadata(output).endTime.has_value());
+    EXPECT_EQ(10., *SceneOps::getExplicitMetadata(output).startTime);
+    EXPECT_EQ(5., *SceneOps::getExplicitMetadata(output).endTime);
+}
+
+TEST_F(ConfigureLayerLiveTest, ADefaultPrimMissingFromTheSceneWarnsAndIsAuthoredAnyway)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    author(node, kUSDConfigureLayerParamDefaultPrim, std::string("Missing"));
+
+    const ScenePayload output = evaluate(node);
+    EXPECT_EQ(QString::fromUtf8("Default Prim Missing is not found in the loaded scene; it is authored anyway."), messageOf(node));
+    EXPECT_EQ(std::string("Missing"), output.getMetadata().defaultPrim);
+}
+
+TEST_F(ConfigureLayerLiveTest, CasesThatApplyShareOneMessageOnePerLine)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    authorUpAxis(node, SceneMetadata::eUpAxisZ);
+    author(node, kUSDConfigureLayerParamStartTime, 10.);
+    author(node, kUSDConfigureLayerParamEndTime, 5.);
+
+    evaluate(node);
+    int type = -1;
+    EXPECT_EQ(QString::fromUtf8("Layer says Z-up; the project is Y-up; nothing is converted.\n"
+                                "Start Time 10 is after End Time 5; both are authored as given."),
+              messageOf(node, &type));
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+}
+
+TEST_F(ConfigureLayerLiveTest, TheMessageClearsOnceTheConfigurationIsClean)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    authorUpAxis(node, SceneMetadata::eUpAxisZ);
+    author(node, kUSDConfigureLayerParamDefaultPrim, std::string("Missing"));
+    evaluate(node);
+    EXPECT_FALSE(messageOf(node).isEmpty());
+
+    setAuthored(node, kUSDConfigureLayerParamUpAxis, false);
+    evaluate(node);
+    EXPECT_EQ(QString::fromUtf8("Default Prim Missing is not found in the loaded scene; it is authored anyway."), messageOf(node));
+
+    // An empty Default Prim names nothing to find.
+    author(node, kUSDConfigureLayerParamDefaultPrim, std::string());
+    evaluate(node);
+    EXPECT_TRUE(messageOf(node).isEmpty()) << messageOf(node).toStdString();
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(ConfigureLayerLiveTest, ChangingTheProjectReEvaluatesTheWarning)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    setProjectUpAxisZ(true);
+    authorUpAxis(node, SceneMetadata::eUpAxisZ);
+    evaluate(node);
+    EXPECT_TRUE(messageOf(node).isEmpty()) << messageOf(node).toStdString();
+
+    setProjectUpAxisZ(false);
+    evaluate(node);
+    EXPECT_EQ(QString::fromUtf8("Layer says Z-up; the project is Y-up; nothing is converted."), messageOf(node));
+}
+
+TEST_F(ConfigureLayerLiveTest, MetersPerUnitOfZeroFails)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    author(node, kUSDConfigureLayerParamMetersPerUnit, 0.);
+
+    ScenePayload output;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, evaluateOn(node, SceneEvaluationContext(), &output, &error));
+    int type = -1;
+    EXPECT_EQ(QString::fromUtf8("Meters Per Unit must be greater than zero."), messageOf(node, &type));
+    EXPECT_EQ((int)eMessageTypeError, type);
+
+    author(node, kUSDConfigureLayerParamMetersPerUnit, -1.);
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, evaluateOn(node, SceneEvaluationContext(), &output, &error));
+}
+
+TEST_F(ConfigureLayerLiveTest, ADefaultPrimInAnUnloadedPayloadWarnsWithoutLoadingIt)
+{
+    NodePtr world = readPayloadScene();
+    NodePtr node = configure(world, "preceding");
+    ASSERT_TRUE(world && node);
+    author(node, kUSDConfigureLayerParamDefaultPrim, std::string("World/Island/Grove"));
+
+    const SceneEvaluationContext viewer(SceneEvaluationContext::makeId(), std::make_shared<const SceneLoadSet>(SceneLoadSet::none()));
+    ScenePayload output;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluateOn(node, viewer, &output, &error)) << error;
+    EXPECT_EQ(QString::fromUtf8("Default Prim World/Island/Grove is not found in the loaded scene; it is authored anyway."), messageOf(node));
+    EXPECT_EQ(std::string("World/Island/Grove"), output.getMetadata().defaultPrim);
+
+    // The same prim is found once the payload is loaded.
+    NodePtr loadedWorld = readPayloadScene();
+    NodePtr loadedNode = configure(loadedWorld, "preceding");
+    ASSERT_TRUE(loadedWorld && loadedNode);
+    author(loadedNode, kUSDConfigureLayerParamDefaultPrim, std::string("World/Island/Grove"));
+    const SceneEvaluationContext everything(SceneEvaluationContext::makeId(), SceneLoadSet::everything());
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluateOn(loadedNode, everything, &output, &error)) << error;
+    EXPECT_TRUE(messageOf(loadedNode).isEmpty()) << messageOf(loadedNode).toStdString();
 }

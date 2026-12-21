@@ -25,11 +25,15 @@
 
 #include "USDConfigureLayer.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
 #include <QString>
+#include <QStringList>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
@@ -40,6 +44,9 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -260,12 +267,76 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
         }
     });
 
+    if (settings.metersPerUnit && (*settings.metersPerUnit <= 0.)) {
+        *errorMessage = tr("Meters Per Unit must be greater than zero.").toStdString();
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
     if (!CustomDataRows::parseRows(_knobs->customData.lock(), tr("Custom Data").toStdString(), &settings.customData, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+
+    // Set once the layer is emitted, which can set an error of its own.
+    QStringList warnings;
+    {
+        AppInstancePtr app = getApp();
+        ProjectPtr project = app ? app->getProject() : ProjectPtr();
+        if (project && settings.upAxis) {
+            const SceneMetadata::UpAxisEnum projectAxis = project->isProjectUpAxisZ() ? SceneMetadata::eUpAxisZ : SceneMetadata::eUpAxisY;
+            if (*settings.upAxis != projectAxis) {
+                warnings << tr("Layer says %1-up; the project is %2-up; nothing is converted.")
+                                .arg(QLatin1Char((*settings.upAxis == SceneMetadata::eUpAxisZ) ? 'Z' : 'Y'))
+                                .arg(QLatin1Char((projectAxis == SceneMetadata::eUpAxisZ) ? 'Z' : 'Y'));
+            }
+        }
+        if (project && settings.metersPerUnit) {
+            const double projectUnits = project->getProjectMetersPerUnit();
+            if (std::abs(*settings.metersPerUnit - projectUnits) > 1e-9 * std::max(std::abs(*settings.metersPerUnit), std::abs(projectUnits))) {
+                warnings << tr("Layer says %1 meters per unit; the project is %2; nothing is converted.")
+                                .arg(*settings.metersPerUnit, 0, 'g', 9)
+                                .arg(projectUnits, 0, 'g', 9);
+            }
+        }
+    }
+    if (settings.startTime && settings.endTime && (*settings.startTime > *settings.endTime)) {
+        warnings << tr("Start Time %1 is after End Time %2; both are authored as given.")
+                        .arg(*settings.startTime, 0, 'g', 9)
+                        .arg(*settings.endTime, 0, 'g', 9);
+    }
+    if (settings.defaultPrim && !settings.defaultPrim->empty()) {
+        // Looked up on the evaluation's own load set, so that no payload is loaded for it.
+        std::string name = *settings.defaultPrim;
+        if (name.front() == '/') {
+            name.erase(0, 1);
+        }
+        bool found = false;
+        bool checked = false;
+        if (!input.isEmpty()) {
+            std::string lookupError;
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(input, args.getInputContext(0).loadSet, &lookupError);
+            const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+            if (stage) {
+                checked = true;
+                found = bool(stage->GetPrimAtPath(PXR_NS::SdfPath("/" + name)));
+            }
+        } else {
+            checked = true;
+        }
+        if (checked && !found) {
+            warnings << tr("Default Prim %1 is not found in the loaded scene; it is authored anyway.").arg(QString::fromStdString(*settings.defaultPrim));
+        }
+    }
+    const auto publishWarnings = [this, &warnings]() {
+        if (warnings.isEmpty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+        }
+    };
 
     KnobChoicePtr appliesTo = _knobs->appliesTo.lock();
     const bool following = appliesTo && (appliesTo->getValue() == (int)eAppliesToFollowing);
@@ -314,7 +385,12 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
                                                                        : SceneOps::openRegion(input, node, settings);
 
         // Emitted once the region is open, so that the layer belongs to it.
-        return emitMetadataLayer(opened, outputScene) ? eStatusOK : eStatusFailed;
+        if (!emitMetadataLayer(opened, outputScene)) {
+            return eStatusFailed;
+        }
+        publishWarnings();
+
+        return eStatusOK;
     }
 
     const bool configuresOpen = openIsBare && (openEntries == SceneOps::getPrecedingRun(input).size());
@@ -324,6 +400,7 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     *outputScene = configuresOpen ? SceneOps::setOpenRegionSettings(gathered, settings) : SceneOps::claimPreceding(gathered, node, settings);
+    publishWarnings();
 
     return eStatusOK;
 } // USDConfigureLayer::renderScene

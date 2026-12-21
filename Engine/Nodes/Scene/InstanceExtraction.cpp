@@ -183,7 +183,8 @@ namespace {
 
     /**
      * Finds the point instancers of the stage whose prototype is, or holds, one of instancers: an
-     * instancer drawn through another one is in no single place.
+     * instancer drawn through another one is in no single place, and one drawn through itself
+     * has no end.
      **/
     bool
     checkNotPrototypes(const PXR_NS::UsdStageRefPtr& stage,
@@ -200,8 +201,14 @@ namespace {
         errorMessage->clear();
         const bool completed = visitPrototypes(stage, aborted, [&](const PXR_NS::SdfPath& instancer, const PXR_NS::SdfPath& target) {
             const auto found = insideOf.find(target);
-            if ((found == insideOf.end()) || (found->second == instancer)) {
+            if (found == insideOf.end()) {
                 return true;
+            }
+            if (found->second == instancer) {
+                return fail(EffectInstance::tr("The point instancer %1 has %2 as a prototype, which is or holds the instancer itself, so "
+                                               "each of its instances would hold it again without end.")
+                                .arg(toQString(instancer), toQString(target)),
+                            errorMessage);
             }
 
             return fail(EffectInstance::tr("%1 is drawn as a prototype of the point instancer %2, so its instances are in no single "
@@ -812,15 +819,41 @@ namespace {
         return bindings;
     }
 
-    // Whether prim's own visibility leaves it visible at each of times, or a single value when it does
-    // not vary.
+    // Whether the visibility of prim, with that of its ancestors when inherited, might vary.
+    bool
+    visibilityVaries(const PXR_NS::UsdPrim& prim,
+                     bool inherited)
+    {
+        for (PXR_NS::UsdPrim p = prim; p && !p.IsPseudoRoot(); p = p.GetParent()) {
+            const PXR_NS::UsdAttribute attribute = p.GetAttribute(PXR_NS::UsdGeomTokens->visibility);
+            if (attribute && attribute.ValueMightBeTimeVarying()) {
+                return true;
+            }
+            if (!inherited) {
+                break;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether prim is visible at each of times, or a single value when that does not vary. Inherited
+     * counts what its ancestors hide, which a copy of prim placed elsewhere no longer inherits. A
+     * point instancer draws its prototypes with their own visibility, whatever their ancestors'.
+     **/
     std::vector<bool>
     readShown(const PXR_NS::UsdPrim& prim,
-              const std::vector<PXR_NS::UsdTimeCode>& times)
+              const std::vector<PXR_NS::UsdTimeCode>& times,
+              bool inherited)
     {
         const PXR_NS::UsdAttribute attribute = prim.GetAttribute(PXR_NS::UsdGeomTokens->visibility);
         std::vector<bool> shown;
-        for (std::size_t f = 0; f < ((attribute && attribute.ValueMightBeTimeVarying()) ? times.size() : 1); ++f) {
+        for (std::size_t f = 0; f < (visibilityVaries(prim, inherited) ? times.size() : 1); ++f) {
+            if (inherited) {
+                shown.push_back(PXR_NS::UsdGeomImageable(prim).ComputeVisibility(times[f]) != PXR_NS::UsdGeomTokens->invisible);
+                continue;
+            }
             PXR_NS::TfToken visibility;
             shown.push_back(!attribute || !attribute.Get(&visibility, times[f]) || (visibility != PXR_NS::UsdGeomTokens->invisible));
         }
@@ -836,23 +869,28 @@ namespace {
     }
 
     // Turns the frames a prim's instance is drawn at into what to author over the prototype's own
-    // visibility, which the authored one replaces.
+    // visibility, which the authored one replaces. Inherited as for readShown.
     void
     applyPrototypeVisibility(const PXR_NS::UsdPrim& prototype,
                              const std::vector<PXR_NS::UsdTimeCode>& times,
+                             bool inherited,
                              const std::vector<ExtractedPrim*>& prims)
     {
-        const PXR_NS::UsdAttribute attribute = prototype.GetAttribute(PXR_NS::UsdGeomTokens->visibility);
-        const bool varies = attribute && attribute.ValueMightBeTimeVarying();
-        const std::vector<bool> shown = readShown(prototype, times);
+        const bool varies = visibilityVaries(prototype, inherited);
+        const std::vector<bool> shown = readShown(prototype, times, inherited);
         for (ExtractedPrim* prim : prims) {
             std::vector<bool>& visible = prim->visible;
             if (visible.empty()) {
-                // A single frame is all that is wanted of the prototype's animation too.
-                if (varies && (times.size() == 1)) {
-                    visible = shown;
+                // What the prototype inherits does not come with the reference.
+                if (inherited) {
+                    visible.assign(shown.size(), true);
+                } else {
+                    // A single frame is all that is wanted of the prototype's animation too.
+                    if (varies && (times.size() == 1)) {
+                        visible = shown;
+                    }
+                    continue;
                 }
-                continue;
             }
             for (std::size_t f = 0; f < visible.size(); ++f) {
                 visible[f] = visible[f] && shown[varies ? f : 0];
@@ -991,7 +1029,7 @@ namespace {
             }
             Prototype& prototype = extraction->prototypes[p];
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(prototype.path);
-            applyPrototypeVisibility(prim, times, copies[p - firstPrototype]);
+            applyPrototypeVisibility(prim, times, prototype.path == settings.prototypePrim, copies[p - firstPrototype]);
             carryPurposeAndMaterials(prim, purpose, materials, &prototype);
             carryPrimvars(prim, *primvars, begins, &prototype);
         }
@@ -1323,7 +1361,7 @@ namespace {
         if (!prim.IsLoaded()) {
             return fail(EffectInstance::tr("The payload of the Prototype Prim %1 is not loaded.").arg(toQString(path)), errorMessage);
         }
-        const std::vector<bool> shown = readShown(prim, times);
+        const std::vector<bool> shown = readShown(prim, times, true);
         if (std::find(shown.begin(), shown.end(), true) == shown.end()) {
             extraction->warnings.push_back(EffectInstance::tr("The Prototype Prim %1 is invisible, and so are its copies.").arg(toQString(path)).toStdString());
         }
@@ -1364,7 +1402,7 @@ namespace {
             prototype.staysActive = std::binary_search(extraction->deactivated.begin(), extraction->deactivated.end(), prototype.path);
             shown.push_back(std::vector<bool>());
             if (std::binary_search(extraction->hidden.begin(), extraction->hidden.end(), prototype.path)) {
-                shown.back() = readShown(stage->GetPrimAtPath(prototype.path), times);
+                shown.back() = readShown(stage->GetPrimAtPath(prototype.path), times, true);
                 if (areEqual(shown.back())) {
                     shown.back().resize(1);
                 }
@@ -1457,10 +1495,13 @@ namespace {
                     outermost = outermost.GetParent();
                 }
                 if (!selected.count(outermost.GetPath())) {
-                    return fail(EffectInstance::tr("%1 is inside the instance %2, where nothing can be hidden or deactivated. Extract %2 first, then "
-                                                   "the instance inside its copy.")
-                                    .arg(toQString(path), toQString(outermost.GetPath())),
-                                errorMessage);
+                    const QString text = prim.IsInstance()
+                        ? EffectInstance::tr("%1 is inside the instance %2, where nothing can be hidden or deactivated. Extract %2 first, then "
+                                             "the instance inside its copy.")
+                        : EffectInstance::tr("%1 is inside the instance %2, where nothing can be hidden or deactivated. Extract %2, then edit "
+                                             "the prim in its copy.");
+
+                    return fail(text.arg(toQString(path), toQString(outermost.GetPath())), errorMessage);
                 }
                 nested.add(path);
             } else {
@@ -1975,7 +2016,7 @@ readNativeInstances(const PXR_NS::UsdStageRefPtr& stage,
         if (areEqual(prim.transforms)) {
             prim.transforms.clear();
         }
-        applyPrototypeVisibility(copied, times, { &prim });
+        applyPrototypeVisibility(copied, times, true, { &prim });
 
         std::vector<MaterialBinding> materials;
         if (settings.bindMaterials) {

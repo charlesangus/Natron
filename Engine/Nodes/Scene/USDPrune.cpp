@@ -271,6 +271,7 @@ followPrototypes(const PXR_NS::UsdStageRefPtr& stage,
                  std::vector<PXR_NS::SdfPath>* kept,
                  std::vector<std::string>* reach)
 {
+    AbortPoll poll(aborted);
     std::set<PXR_NS::SdfPath> walked;
     while (!work.empty()) {
         const PXR_NS::SdfPath root = work.back();
@@ -293,6 +294,9 @@ followPrototypes(const PXR_NS::UsdStageRefPtr& stage,
         reach->push_back(root.GetString());
         PXR_NS::UsdPrimRange range(rootPrim, PXR_NS::UsdTraverseInstanceProxies());
         for (auto it = range.begin(); it != range.end(); ++it) {
+            if (poll()) {
+                return false;
+            }
             const PXR_NS::SdfPath path = it->GetPath();
             if ((path != root) && walked.count(path)) {
                 it.PruneChildren();

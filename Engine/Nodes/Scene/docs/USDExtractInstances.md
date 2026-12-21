@@ -92,7 +92,8 @@ prototype of the extracted instancer.
   instance. Use it to swap in a more detailed model. The prim keeps its own geometry
   and takes the position of the instance. Its own transform is replaced.
 - Prototype Prim has to be a loaded, active prim. Anything else is an error.
-  An invisible one gives invisible copies, and the node warns.
+  An invisible one, or one under an invisible parent, gives invisible copies, and
+  the node warns.
 - Modify Source sets what happens to the prim at Prototype Prim. Hide
   Source Primitive makes it invisible and leaves the copies visible. Hiding it also
   hides instances left in the scene that draw it, and an already invisible prim

@@ -6,23 +6,6 @@ own displayColor: 0 red, 1 green, 2 blue, 3 yellow, 4 magenta, 5 cyan) into USDE
 (Instances /World/inst[0 2]) into USDPrune (/World/inst[4], Hide) into Viewer1. Guides and the grid
 are hidden and the view draws unshaded, so a cube's colour on screen says whether it is drawn.
 
-The view is first read with the USDRead alone, which gives every cube's place and size. Then, with
-the two nodes in, it must draw cubes 0, 1, 2, 3 and 5 where they were, in their colours, and nothing
-magenta. Pruning /extracted as well must leave only cubes 1, 3 and 5, which shows that the
-instancer's mask hides 0, 2 and 4 and that the red and blue cubes come from the extracted prims.
-The script then checks:
-  - the Scene Graph panel lists /extracted/inst/instance_0 and instance_2, and nothing else there;
-  - editing Prim Path moves them, to /moved, leaving no /extracted in the panel, with the
-    view unchanged;
-  - Type Native Instances disables Flatten Hierarchy, Deactivate Extracted Instancers and
-    Scalar Primvars; Prototype From Existing Primitives enables
-    Prototype Prim and Modify Source; Freeze Extraction enables Frame;
-  - an Instances entry on a prim that is not a point instancer shows the node's error, and
-    restoring the entry clears it and draws the cubes again.
-
-Screenshots for sign-off: usd-extract-instances-viewer.png (the viewer) and
-usd-extract-instances-panel.png (the USDExtractInstances settings panel).
-
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
 """
@@ -43,7 +26,7 @@ MIN_PIXELS = 40
 # How far a cube's centre may sit from where the USDRead alone drew it, in view pixels.
 CENTRE_TOLERANCE = 10
 SIZE_RATIO = (0.7, 1.3)
-NUKE_PRESET = 0
+VIEWER_NAVIGATION_PRESET = 0
 MODE_HIDE = 1
 TYPE_NATIVE = 1
 TYPE_POINT = 0
@@ -83,7 +66,7 @@ try:
     navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
     original_navigation = navigation.getValue()
-    navigation.setValue(NUKE_PRESET)
+    navigation.setValue(VIEWER_NAVIGATION_PRESET)
 
     fixture = os.path.join(FIXTURES, "point-instancer-six.usda")
     require(os.path.isfile(fixture), "fixture exists: " + fixture)

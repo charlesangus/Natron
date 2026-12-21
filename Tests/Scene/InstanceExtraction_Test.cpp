@@ -392,6 +392,20 @@ TEST(InstanceExtraction, AnInstancerUsedAsAPrototypeIsAnError)
     EXPECT_TRUE(f.prim("/extracted/outer/instance_0").IsA<PXR_NS::UsdGeomPointInstancer>());
 }
 
+TEST(InstanceExtraction, AnInstancerThatIsOrIsInsideItsOwnPrototypeIsAnError)
+{
+    for (const char* target : { "/World/inst", "/World" }) {
+        Fixture f("def Xform \"World\"\n{\n    def PointInstancer \"inst\"\n    {\n        rel prototypes = <" + std::string(target)
+                  + ">\n        int[] protoIndices = [0, 0]\n        point3f[] positions = [(0, 0, 0), (5, 0, 0)]\n    }\n}\n");
+        const std::string reason = " as a prototype, which is or holds the instancer itself, so each of its instances would hold it again without end.";
+        EXPECT_EQ("The point instancer /World/inst has " + std::string(target) + reason, f.errorOf({ entryOf("/World/inst") }));
+        EXPECT_TRUE(f.extraction.prims.empty()) << target;
+        f.settings.prototypePrim = PXR_NS::SdfPath("/World");
+        f.settings.primPath = PXR_NS::SdfPath("/elsewhere");
+        EXPECT_TRUE(contains(f.errorOf({ entryOf("/World/inst") }), "which is or holds the instancer itself")) << target;
+    }
+}
+
 TEST(InstanceExtraction, PrimitivePathCannotBeInsideAnInstancerInstanceOrPrototype)
 {
     Fixture f(sceneOf(std::string(), "def Xform \"Asset\"\n{\n    def Xform \"In\"\n    {\n    }\n}\ndef \"Copy\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n"
@@ -1031,6 +1045,44 @@ TEST(InstanceExtraction, CopiesOfAHiddenExistingPrimitiveKeepItsOwnVisibility)
     EXPECT_EQ("The Prototype Prim /Hero is invisible, and so are its copies.\n", warningsOf(g));
 }
 
+TEST(InstanceExtraction, CopiesOfAnExistingPrimitiveKeepWhatItsAncestorsHide)
+{
+    const std::string hero = "    def Sphere \"Hero\"\n    {\n    }\n}\n";
+    Fixture f(sceneOf(std::string(), "def Xform \"Hidden\"\n{\n    token visibility = \"invisible\"\n" + hero));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hidden/Hero");
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_FALSE(isDrawn(f, "/extracted/inst/instance_1", 1.));
+    EXPECT_EQ("The Prototype Prim /Hidden/Hero is invisible, and so are its copies.\n", warningsOf(f));
+
+    Fixture g(sceneOf(std::string(), "def Xform \"Hidden\"\n{\n    token visibility.timeSamples = {\n        1: \"inherited\",\n        3: \"invisible\"\n    }\n" + hero));
+    g.frames = kFourFrames;
+    g.settings.prototypePrim = PXR_NS::SdfPath("/Hidden/Hero");
+    g.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_EQ(kFourFrames, g.extraction.frames);
+    EXPECT_EQ(Mask({ true, true, false, false }), drawnAt(g, "/extracted/inst/instance_1"));
+    g.settings.hidesPrototypePrim = true;
+    g.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_EQ(Mask({ true, true, false, false }), drawnAt(g, "/extracted/inst/instance_1"));
+    EXPECT_EQ(Mask({ false, false, false, false }), drawnAt(g, "/Hidden/Hero"));
+
+    Fixture native(nativeOf() + "def Xform \"Hidden\"\n{\n    token visibility = \"invisible\"\n" + hero);
+    native.settings.prototypePrim = PXR_NS::SdfPath("/Hidden/Hero");
+    native.extractNative({ "/World/a" });
+    EXPECT_FALSE(isDrawn(native, "/extracted/a", 1.));
+}
+
+TEST(InstanceExtraction, PrototypesUnderAHiddenAncestorStillGiveDrawnCopies)
+{
+    std::string scene = sceneOf();
+    const std::string protos = "    def Scope \"Protos\"\n    {\n";
+    scene.replace(scene.find(protos), protos.size(), protos + "        token visibility = \"invisible\"\n");
+    Fixture f(scene);
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_TRUE(isDrawn(f, "/extracted/inst/instance_1", 1.));
+    EXPECT_TRUE(isDrawn(f, "/extracted/inst/instance_2", 1.));
+    EXPECT_FALSE(isDrawn(f, "/World/Protos/Ball", 1.));
+}
+
 TEST(InstanceExtraction, ExistingPrimitivesThatCannotBeUsedAreAnError)
 {
     Fixture f(sceneOf(std::string(), std::string(kHero) + "def Sphere \"Off\" (\n    active = false\n)\n{\n}\n"));
@@ -1280,7 +1332,7 @@ TEST(InstanceExtraction, OrdinaryPrimsInsideNativeInstancesNameTheInstanceToExtr
                               "def \"a\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n"
                               "def Xform \"plain\"\n{\n}\n";
     Fixture f(scene);
-    const std::string error = "/a/Geo is inside the instance /a, where nothing can be hidden or deactivated. Extract /a first, then the instance inside its copy.";
+    const std::string error = "/a/Geo is inside the instance /a, where nothing can be hidden or deactivated. Extract /a, then edit the prim in its copy.";
     EXPECT_EQ(error, f.nativeErrorOf({ "/a/Geo" }));
     EXPECT_EQ(error, f.nativeErrorOf({ "/plain", "/a/Geo" }));
     f.extractNative({ "/a", "/a/Geo" });

@@ -648,6 +648,21 @@ TEST_F(USDPruneInstancesTest, IsolatingEndsOnAPrototypeCycle)
     EXPECT_EQ(Texts({ "/World/Box", "/World/Far" }), inactivePrims(stage));
 }
 
+TEST_F(USDPruneInstancesTest, IsolatingEndsOnAnInstancerDrawingItselfOrItsParent)
+{
+    const std::string rest = "    def Scope \"Far\"\n    {\n    }\n    def Mesh \"Box\"\n    {\n    }\n}\n";
+    const std::string self = "def Xform \"World\"\n{\n    def Xform \"Sub\"\n    {\n" + instancerBody("up", "</World/Sub/up>", "        ") + "    }\n" + rest;
+    const std::string parent = "def Xform \"World\"\n{\n    def Xform \"Sub\"\n    {\n" + instancerBody("up", "</World/Sub>", "        ") + "    }\n" + rest;
+    for (const std::string& scene : { self, parent }) {
+        NodePtr node = prune(readUsda(scene), "/World/Sub/up[0]", kDeactivate, true);
+        const PXR_NS::UsdStageRefPtr stage = composed(node);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(Texts({ "/World/Box", "/World/Far" }), inactivePrims(stage));
+        EXPECT_EQ(Mask({ true, false, false }), maskAt(stage, "/World/Sub/up"));
+        EXPECT_EQ(kNoMessage, messageOf(node));
+    }
+}
+
 TEST_F(USDPruneInstancesTest, IsolatingNoticesAChangedNestedPrototypesRelationship)
 {
     NodePtr toLeaf = readUsda(nestedScene("</World/Far/Leaf>"));

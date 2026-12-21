@@ -652,7 +652,6 @@ GeoForEachEnd::getOverriddenContextVariables(int inputNb) const
         return overridden;
     }
     const std::string loopName = getLoopName();
-    const IterationNames names = iterationNames(loopName);
     for (const std::string& name : loopVariables()) {
         overridden.add(RenderContextName::loop(name));
         overridden.add(RenderContextName::loops(loopName, name));
@@ -914,6 +913,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     const LoopEndCooks::Scope running(&_cooks);
     const Settings s = readSettings();
     const std::string loopName = getLoopName();
+    const IterationNames names = iterationNames(loopName);
     const bool pieces = (s.iteration == eGeoForEachIteratePieces);
     const RenderContextPtr base = getCurrentRenderContext();
     EffectInstancePtr body = getInput(0);

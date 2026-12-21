@@ -40,6 +40,9 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
 
+#define kLiveTextureConsumerKey "natronLiveTextureConsumer"
+#define kLiveTextureInputKey "natronLiveTextureInput"
+
 NATRON_NAMESPACE_ENTER
 
 class ContentHasher;
@@ -143,6 +146,12 @@ double getMetersPerUnit(const SceneLayerEdit& edit);
 std::string getAnchoredFilePath(const KnobFilePtr& knob);
 
 /**
+ * @brief path, already expanded, anchored as getAnchoredFilePath() anchors a knob's: a URI or an
+ * absolute path is kept, a relative path made absolute against the working directory.
+ **/
+std::string anchorAssetPath(const std::string& path);
+
+/**
  * @brief The live texture of layer of the image the node connected to consumer's input inputNb
  * renders: the node, its content hash and whether it varies over time, without rendering it, over
  * the project's frame range. False when nothing is connected. A node keys its layer on these (appendLiveTextureSource) and
@@ -186,6 +195,19 @@ void forgetDeletedTextureSourceIfConnected(const EffectInstance& consumer,
 // What a layer authoring source reads of it.
 void appendLiveTextureSource(const LiveTextureSource& source,
                              ContentHasher* h);
+
+/**
+ * @brief Names on the texture prim the consumer and input source comes through: one image fed to
+ * several nodes gives their textures the same URI, and layers composed into one stage are copies,
+ * so nothing else tells which node's texture a prim is.
+ **/
+bool markLiveTexture(const PXR_NS::UsdPrim& texture,
+                     const LiveTextureSource& source);
+
+// What markLiveTexture() named on texture; false when it named nothing.
+bool readLiveTextureMark(const PXR_NS::UsdPrim& texture,
+                         std::string* consumerName,
+                         int* inputNb);
 
 /**
  * @brief Records source as authored in edit's layer, over edit's frames, and returns it as

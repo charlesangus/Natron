@@ -69,7 +69,7 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Keys objects out of Cryptomatte ID layers. The matte of a pixel is the sum of the
- * coverages of its ranks whose ID is in the Matte List, written to the Output To channel of the
+ * coverages of its ranks whose ID is in the Matte List, written to the Output Channel of the
  * colour plane.
  **/
 class Cryptomatte

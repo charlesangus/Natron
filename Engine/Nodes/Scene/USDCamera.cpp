@@ -492,7 +492,7 @@ USDCamera::initializeKnobs()
                                                  tr("Shifts the film back horizontally, in millimetres."), 0., unbounded);
     _verticalApertureOffset = createLengthKnob(this, page, tr("Vertical Aperture Offset"), kUSDCameraParamVerticalApertureOffset,
                                                tr("Shifts the film back vertically, in millimetres."), 0., unbounded);
-    _fStop = createLengthKnob(this, page, tr("F-Stop"), kUSDCameraParamFStop,
+    _fStop = createLengthKnob(this, page, tr("F Stop"), kUSDCameraParamFStop,
                               tr("The lens aperture for depth of field. 0 turns depth of field off."), 0., 0.);
     _focusDistance = createLengthKnob(this, page, tr("Focus Distance"), kUSDCameraParamFocusDistance,
                                       tr("The distance in focus, in scene units."), 0., 0.);

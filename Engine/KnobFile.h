@@ -100,11 +100,12 @@ public:
 
     /**
      * @brief Makes the file dialog the one Read uses, which lists a numbered sequence as one entry
-     * and, when one is picked, limits the node's time domain knobs to its frames.
+     * and, when one is picked, limits the node's time domain knobs to its frames; with opens
+     * false, the plain one, which picks single files.
      **/
-    void setOpensSequences()
+    void setOpensSequences(bool opens = true)
     {
-        _opensSequences = true;
+        _opensSequences = opens;
     }
 
     bool opensSequences() const

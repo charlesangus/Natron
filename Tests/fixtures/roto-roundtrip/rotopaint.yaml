@@ -22,8 +22,8 @@ nodes:
       rotate: 0
       scale: [1, 1]
       uniform: true
-      skewx: 0
-      skewy: 0
+      skewX: 0
+      skewY: 0
       skewOrder: "XY"
       center: [100, 60]
       resetTransformCenter: ~
@@ -56,8 +56,8 @@ nodes:
                 rotate: 0
                 scale: [1, 1]
                 uniform: true
-                skewx: 0
-                skewy: 0
+                skewX: 0
+                skewY: 0
                 skewOrder: "XY"
                 center: [30, 70]
                 extraMatrix: [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -74,8 +74,8 @@ nodes:
                 cloneRotate: 0
                 cloneScale: [1, 1]
                 cloneUniform: true
-                cloneSkewx: 0
-                cloneSkewy: 0
+                cloneSkewX: 0
+                cloneSkewY: 0
                 cloneSkewOrder: "XY"
                 cloneCenter: [0, 0]
                 cloneFilter: "cubic"
@@ -108,8 +108,8 @@ nodes:
                       rotate: 0
                       scale: [1, 1]
                       uniform: true
-                      skewx: 0
-                      skewy: 0
+                      skewX: 0
+                      skewY: 0
                       skewOrder: "XY"
                       center: [100, 60]
                       extraMatrix: [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -126,8 +126,8 @@ nodes:
                       cloneRotate: 0
                       cloneScale: [1, 1]
                       cloneUniform: true
-                      cloneSkewx: 0
-                      cloneSkewy: 0
+                      cloneSkewX: 0
+                      cloneSkewY: 0
                       cloneSkewOrder: "XY"
                       cloneCenter: [0, 0]
                       cloneFilter: "cubic"

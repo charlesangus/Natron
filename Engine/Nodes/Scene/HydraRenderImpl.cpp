@@ -57,6 +57,9 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
+#include <QFileInfo>
+#include <QStringList>
 #include <QThread>
 
 #ifdef emit
@@ -127,6 +130,7 @@
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
 #include "Engine/Nodes/Scene/StormIdPass.h"
+#include "Engine/Nodes/Scene/StormLightUnitsFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -800,6 +804,25 @@ annotationOf(const VtDictionary& stats)
     return std::string();
 }
 
+// The stats that move only as a render gets on: clocks and memory are left out, as they can keep
+// moving while a stuck render shows nothing new.
+VtDictionary
+progressStatsOf(const VtDictionary& stats)
+{
+    static const char* const kProgressKeys[] = {
+        "percentDone", "fractionDone", "renderProgressAnnotation", "resetsRequested", "resetsWritten", "resetsConverged", "deepBytes", kUtilityStatFrame, kUtilityStatSamples
+    };
+    VtDictionary progress;
+    for (const char* key : kProgressKeys) {
+        const VtDictionary::const_iterator found = stats.find(key);
+        if (found != stats.end()) {
+            progress[key] = found->second;
+        }
+    }
+
+    return progress;
+}
+
 void
 recordTimeline(HydraRender::RenderTrace* trace,
                std::chrono::steady_clock::time_point began,
@@ -1108,6 +1131,204 @@ private:
     bool _stopped = false;
 };
 
+// How long a render may show no progress before it is stopped and failed, when nothing set it:
+// NATRON_RENDER_NO_PROGRESS_S overrides it, in seconds. Progress is anything new the delegate
+// reports, so a slow render that moves on never meets it.
+const std::chrono::seconds kNoProgressLimit(120);
+
+// The limit in force in milliseconds, 0 for none; -1 until first read.
+std::atomic<long long> gNoProgressLimitMs(-1);
+
+std::chrono::milliseconds
+noProgressLimit()
+{
+    long long limit = gNoProgressLimitMs.load();
+    if (limit < 0) {
+        limit = (long long)stallBoundOf("NATRON_RENDER_NO_PROGRESS_S", kNoProgressLimit).count();
+        long long unset = -1;
+        if (!gNoProgressLimitMs.compare_exchange_strong(unset, limit)) {
+            limit = unset;
+        }
+    }
+
+    return std::chrono::milliseconds(limit);
+}
+
+// Where a delegate writes the logs a stalled render's diagnosis needs, those that exist, newest first.
+std::vector<std::string>
+delegateLogPaths(const std::string& renderer)
+{
+    std::vector<std::string> paths;
+    if (!MoonRayAovs::isMoonRay(renderer)) {
+        return paths;
+    }
+    // Arras appends a line per local session to $HOME/.arras/localsessions, and writes each
+    // computation's execComp config, and its IPC socket beside it, to /tmp/exec-<name>-<id>.
+    const char* home = std::getenv("HOME");
+    if (home && *home) {
+        const QFileInfo sessions(QString::fromUtf8(home) + QString::fromUtf8("/.arras/localsessions"));
+        if (sessions.exists()) {
+            paths.push_back(sessions.absoluteFilePath().toStdString());
+        }
+    }
+    const QFileInfoList execs = QDir(QString::fromUtf8("/tmp")).entryInfoList(QStringList() << QString::fromUtf8("exec-*"), QDir::Files | QDir::System | QDir::Hidden, QDir::Time);
+    const int kMaxExecs = 8;
+    for (int i = 0; (i < execs.size()) && (i < kMaxExecs); ++i) {
+        paths.push_back(execs[i].absoluteFilePath().toStdString());
+    }
+
+    return paths;
+}
+
+// Written by the render thread and read by the waiter: every decision to fire is taken under the
+// same lock as progress and disarming, so a render that progressed or ended is never failed.
+class ProgressWatch {
+public:
+    typedef std::chrono::steady_clock Clock;
+
+    class Armed {
+    public:
+        Armed(ProgressWatch* watch,
+              const std::string& renderer,
+              const std::string& rendererName,
+              RenderCancel* cancel)
+            : _watch(watch)
+        {
+            if (_watch) {
+                const std::lock_guard<std::mutex> l(_watch->_mutex);
+                _watch->_renderer = renderer;
+                _watch->_rendererName = rendererName;
+                _watch->_cancel = cancel;
+                _watch->_last = Clock::now();
+                ++_watch->_armed;
+            }
+        }
+
+        ~Armed()
+        {
+            if (_watch) {
+                const std::lock_guard<std::mutex> l(_watch->_mutex);
+                --_watch->_armed;
+                _watch->_cancel = nullptr;
+            }
+        }
+
+        Armed(const Armed&) = delete;
+        Armed& operator=(const Armed&) = delete;
+
+    private:
+        ProgressWatch* _watch;
+    };
+
+    // A barrier write can hold the render thread longer than the limit while its delegate is fine.
+    class Suspended {
+    public:
+        explicit Suspended(ProgressWatch* watch)
+            : _watch(watch)
+        {
+            if (_watch) {
+                const std::lock_guard<std::mutex> l(_watch->_mutex);
+                ++_watch->_suspended;
+            }
+        }
+
+        ~Suspended()
+        {
+            if (_watch) {
+                const std::lock_guard<std::mutex> l(_watch->_mutex);
+                _watch->_last = Clock::now();
+                --_watch->_suspended;
+            }
+        }
+
+        Suspended(const Suspended&) = delete;
+        Suspended& operator=(const Suspended&) = delete;
+
+    private:
+        ProgressWatch* _watch;
+    };
+
+    void progressed()
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+        _last = Clock::now();
+    }
+
+    void setStatus(const std::string& status)
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+        _status = status;
+    }
+
+    // Empty unless the armed, unsuspended watch has gone limit without progress, in which case the
+    // render is stopped and the failure returned.
+    std::string fireIfStalled(std::chrono::milliseconds limit)
+    {
+        RenderCancel* cancel = nullptr;
+        std::string renderer;
+        std::string name;
+        std::string status;
+        std::chrono::milliseconds stalled(0);
+        {
+            const std::lock_guard<std::mutex> l(_mutex);
+            if (_fired || (limit.count() <= 0) || (_armed <= 0) || (_suspended > 0)) {
+                return std::string();
+            }
+            const Clock::time_point now = Clock::now();
+            if (now > _last) {
+                stalled = std::chrono::duration_cast<std::chrono::milliseconds>(now - _last);
+            }
+            if (stalled < limit) {
+                return std::string();
+            }
+            _fired = true;
+            cancel = _cancel;
+            renderer = _renderer;
+            name = _rendererName.empty() ? _renderer : _rendererName;
+            status = _status;
+        }
+        char seconds[32];
+        std::snprintf(seconds, sizeof(seconds), "%g", std::chrono::duration<double>(stalled).count());
+        std::string failure = "The " + name + " render made no progress for " + seconds + " s and was stopped.";
+        if (!status.empty()) {
+            failure += " It last reported: " + status;
+        }
+        std::string report = failure;
+        const std::vector<std::string> logs = delegateLogPaths(renderer);
+        for (const std::string& path : logs) {
+            report += "\n  " + name + " log: " + path;
+        }
+        if (MoonRayAovs::isMoonRay(renderer)) {
+            report += "\n  MoonRay's own messages go to the natron.render.moonray logging category; its render process prints to this process's console.";
+        }
+        qWarning("%s", report.c_str());
+        // Off the watch's lock: a stop can block until the delegate's pass returns.
+        if (cancel) {
+            cancel->request();
+        }
+
+        return failure;
+    }
+
+    bool fired() const
+    {
+        const std::lock_guard<std::mutex> l(_mutex);
+
+        return _fired;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::string _renderer;
+    std::string _rendererName;
+    std::string _status;
+    RenderCancel* _cancel = nullptr;
+    bool _fired = false;
+    int _armed = 0;
+    int _suspended = 0;
+    Clock::time_point _last;
+};
+
 #ifdef NATRON_HAVE_GPU
 struct DeviceFallback {
     std::uint64_t generation = 0;
@@ -1219,6 +1440,8 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingRefractionDepth,
         kUtilitySettingMaxCutouts,
         kUtilitySettingMotionVectorMode,
+        kUtilitySettingPointShape,
+        kUtilitySettingPointBlend,
         kUtilitySettingCryptomatteDepth,
         kUtilitySettingDeepMergeDistance,
         kUtilitySettingDeepMaxSamples,
@@ -1249,6 +1472,18 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
     return onlyFrameSettingsMissing(a, b) && onlyFrameSettingsMissing(b, a);
 }
 
+// Storm takes no light-level setting of its own; its light units filter does.
+void
+setRendererSetting(UsdImagingGLEngine* engine,
+                   const TfToken& key,
+                   const VtValue& value)
+{
+    engine->SetRendererSetting(key, value);
+    if (key == StormLightUnitsFilter::matchLightLevelsKey()) {
+        StormLightUnitsFilter::setMatchLightLevels(engine, !value.IsHolding<bool>() || value.UncheckedGet<bool>());
+    }
+}
+
 // Sets on engine each setting whose value differs from from to to, but those overrides holds, which the
 // engine already has in their place.
 void
@@ -1261,13 +1496,16 @@ applyChangedSettings(UsdImagingGLEngine* engine,
         const RendererSettings::const_iterator old = from.find(setting.first);
 
         if ((old == from.end() || old->second != setting.second) && !overrides.count(setting.first)) {
-            engine->SetRendererSetting(TfToken(setting.first), setting.second);
+            setRendererSetting(engine, TfToken(setting.first), setting.second);
         }
     }
     // A setting dropped from the map is back at the delegate's default, which the engine holds only once told.
     for (const std::pair<const std::string, VtValue>& setting : from) {
         if (to.count(setting.first) || overrides.count(setting.first)) {
             continue;
+        }
+        if (setting.first == StormLightUnitsFilter::matchLightLevelsKey().GetString()) {
+            StormLightUnitsFilter::setMatchLightLevels(engine, true);
         }
         for (const HdRenderSettingDescriptor& descriptor : UtilityRenderDelegate::settingDescriptors()) {
             if (descriptor.key.GetString() == setting.first) {
@@ -1450,7 +1688,7 @@ typedef std::unique_ptr<UsdImagingGLEngine, EngineDeleter> EnginePtr;
  * engine made with subdivides subdivides the meshes that author subdivision. A StormIdEngine
  * (stormIds) is made for Storm on the GPU. Only an engine made with wantFilter gets a
  * SceneDrawFilter, whose renderInstanceId goes to *filterId if given; the viewer's draw states
- * mean nothing to the others.
+ * mean nothing to the others. A Storm engine's light units filter starts with matchLightLevels.
  **/
 EnginePtr
 newEngine(const UsdImagingGLEngine::Parameters& parameters,
@@ -1458,10 +1696,12 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
           int threads,
           bool subdivides,
           bool stormIds,
+          bool matchLightLevels,
           bool wantFilter,
           std::string* filterId = nullptr)
 {
     EnginePtr engine(nullptr, EngineDeleter { cycles, stormIds });
+    StormLightUnitsFilter::EngineScope lightUnits(matchLightLevels);
     std::unique_ptr<SceneDrawFilter::EngineScope> scope;
     if (wantFilter) {
         scope.reset(new SceneDrawFilter::EngineScope);
@@ -1478,6 +1718,7 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
         if (scope && filterId) {
             *filterId = scope->getInstanceId();
         }
+        lightUnits.bind(engine.get());
     };
 
     if (!cycles) {
@@ -1992,6 +2233,8 @@ public:
     /**
      * @brief Runs job on the thread and waits for it. False, with *error set if error is not
      * null, if job threw: the exception stops at the thread, which goes on to its next job.
+     * Also false if a render the job runs went noProgressLimit() without progress: the render is
+     * stopped through its cancel and the wait goes on until the job returns.
      **/
     template <typename Fn>
     bool runAndWait(Fn job,
@@ -2000,7 +2243,10 @@ public:
     {
         std::promise<std::string> done;
         std::future<std::string> finished = done.get_future();
-        post([&job, &done]() {
+        ProgressWatch watch;
+        post([this, &job, &done, &watch]() {
+            ProgressWatch* const outer = _watch;
+            _watch = &watch;
             std::string failure;
             try {
                 job();
@@ -2009,15 +2255,21 @@ public:
             } catch (...) {
                 failure = "USDRender's render thread failed.";
             }
+            _watch = outer;
             done.set_value(failure);
         },
              true);
-        if (whileWaiting) {
-            while (finished.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) {
+        std::string stall;
+        const std::chrono::milliseconds poll(whileWaiting ? 20 : 100);
+        while (finished.wait_for(poll) != std::future_status::ready) {
+            if (whileWaiting) {
                 whileWaiting();
             }
+            if (stall.empty()) {
+                stall = watch.fireIfStalled(noProgressLimit());
+            }
         }
-        const std::string failure = finished.get();
+        const std::string failure = stall.empty() ? finished.get() : stall;
         if (failure.empty()) {
             return true;
         }
@@ -2026,6 +2278,21 @@ public:
         }
 
         return false;
+    }
+
+    // Runs task under this job's progress watch, armed as a render of renderer arms it.
+    bool watchedForTests(const std::string& renderer,
+                         RenderCancel* cancel,
+                         const std::function<bool(const std::function<void()>& progressed, const std::function<bool()>& stopped)>& task)
+    {
+        const ProgressWatch::Armed watched(_watch, renderer, renderer, cancel);
+        ProgressWatch* const watch = _watch;
+
+        return task([watch]() {
+            if (watch) {
+                watch->progressed();
+            } },
+                    [cancel]() { return cancel && cancel->requested(); });
     }
 
     // The members below are the thread's alone.
@@ -2282,7 +2549,7 @@ public:
         if ((found == _engines.end()) || !found->second.engine) {
             return false;
         }
-        found->second.engine->SetRendererSetting(key, value);
+        setRendererSetting(found->second.engine.get(), key, value);
         // The limit set replaces the one the pauses raised, and a restart must not put that back.
         if (key == cyclesTimeLimitKey()) {
             found->second.timeLimitRaise = 0.;
@@ -2596,7 +2863,10 @@ private:
             }
         }
         _idle.notify_all();
-        _wake.wait(l, [this]() { return !_paused && (!_parkAsked || _runningMainJob); });
+        {
+            const ProgressWatch::Suspended suspended(_watch);
+            _wake.wait(l, [this]() { return !_paused && (!_parkAsked || _runningMainJob); });
+        }
         _busy = true;
 
         return true;
@@ -2744,6 +3014,8 @@ private:
     bool _parkAsked = false;
     std::function<void()> _parked;
 
+    // The progress watch of the job running now, if its waiter keeps one.
+    ProgressWatch* _watch = nullptr;
     std::unique_ptr<HydraGLContext> _context;
     bool _contextTried = false;
     std::string _contextError;
@@ -3210,7 +3482,7 @@ RenderThread::makeEngine(EngineEntry& entry,
     {
         TfErrorMark mark;
         const std::chrono::steady_clock::time_point engineStart = std::chrono::steady_clock::now();
-        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), false);
+        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), StormLightUnitsFilter::matchLightLevels(settings), false);
         gStartupEngineSeconds.store(secondsSince(engineStart), std::memory_order_relaxed);
         if (cancel && cancel->requested()) {
             gStartupCancelBits.fetch_or(2, std::memory_order_relaxed);
@@ -3575,6 +3847,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
+    entry.trace.freshEngine = freshEngine;
     entry.samples = -1;
     entry.targetSamples = -1;
     entry.engineLost = false;
@@ -3590,6 +3863,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             return nullptr;
         }
         const std::size_t subSampleCount = std::max<std::size_t>(subSamples.size(), 1);
+        std::optional<ProgressWatch::Armed> watched;
+        watched.emplace(_watch, renderer, entry.rendererName, cancel);
         for (std::size_t s = 0; s < subSampleCount; ++s) {
             if (cancel && cancel->requested()) {
                 break;
@@ -3617,6 +3892,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure)) {
                     break;
                 }
+                // Storm draws each pass whole before it returns: a pass is progress.
+                if (_watch) {
+                    _watch->progressed();
+                }
                 if (engine->IsConverged()) {
                     break;
                 }
@@ -3638,6 +3917,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
             }
         }
+        watched.reset();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         if (renderFailure.empty() && !accumulateFailure.empty()) {
             *error = accumulateFailure;
@@ -3676,7 +3956,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         } else {
             restartWatch.restart(!watchRestart);
         }
-        entry.trace.freshEngine = freshEngine;
         entry.trace.watched = watchFresh || watchRestart;
         if (watchRestart) {
             VtDictionary stats = engine->GetRenderStats();
@@ -3729,6 +4008,25 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         bool passRan = false;
         {
             std::unique_ptr<RenderCancel::Attachment> attachment(new RenderCancel::Attachment(cancel, engine));
+            const ProgressWatch::Armed watched(_watch, renderer, entry.rendererName, cancel);
+            VtDictionary reportedProgress;
+            bool reportedConverged = false;
+            bool reported = false;
+            const auto noteReport = [&](const VtDictionary& stats,
+                                        bool converged) {
+                if (!_watch) {
+                    return;
+                }
+                VtDictionary progress = progressStatsOf(stats);
+                if (reported && (converged == reportedConverged) && (progress == reportedProgress)) {
+                    return;
+                }
+                reported = true;
+                reportedProgress = std::move(progress);
+                reportedConverged = converged;
+                _watch->progressed();
+                _watch->setStatus(annotationOf(stats));
+            };
             // The old engine goes, so it is no longer stoppable. A new engine has no pixels from
             // before to mistake for this render's.
             const auto remakeEngine = [&]() -> bool {
@@ -3740,6 +4038,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 remade = true;
                 publishedSamples = 0;
                 samples = -1;
+                reported = false;
+                if (_watch) {
+                    _watch->progressed();
+                }
                 HydraRender::setEngineCamera(engine, engineCamera, &entry.throughCamera);
                 HydraRender::setPurposes(engine, renderer, request.showRender, request.showProxy, request.showGuides, &params);
                 attachment.reset(new RenderCancel::Attachment(cancel, engine));
@@ -3781,6 +4083,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 VtDictionary stats = engine->GetRenderStats();
                 bool converged = engine->IsConverged();
                 readAsStuckForTests(renderer, &stats, &converged);
+                noteReport(stats, converged);
                 const bool restartSeen = restartWatch.after(stats, samplesOf(stats, 0));
                 entry.trace.samples = samplesOf(stats, 0);
                 entry.trace.resetsRequested = countOf(stats, "resetsRequested");
@@ -3910,7 +4213,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     const utilityProfile::Scope waitTimed(utilityProfile::Stage::ConvergedWait);
                     while (!yieldToBarrier()) {
                         UtilityRenderBuffer::waitForConverged(seen, kConvergencePoll);
-                        seen = UtilityRenderBuffer::convergedCount();
+                        const std::uint64_t convergedNow = UtilityRenderBuffer::convergedCount();
+                        if ((convergedNow != seen) && _watch) {
+                            _watch->progressed();
+                        }
+                        seen = convergedNow;
                         if (cancel && cancel->requested()) {
                             cancelled = true;
                             done = true;
@@ -3924,6 +4231,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                         }
                         const VtDictionary waited = engine->GetRenderStats();
                         statsTimed.reset();
+                        noteReport(waited, reportedConverged);
                         if (refines) {
                             const UtilityShownPasses progress = utilityShownPasses(waited);
                             if (progress.progressive && (progress.passes > 0) && (progress.passes < progress.wanted) && ((progress.frame != base.frame) || (progress.passes > base.passes))) {
@@ -3948,6 +4256,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             }
         }
         entry.stopped = cancel && cancel->stopped();
+        // A session that went without progress is not one to go on with: it goes as a broken one.
+        if (sessionFailure.empty() && cancelled && _watch && _watch->fired()) {
+            sessionFailure = "The " + entry.rendererName + " render made no progress and was stopped.";
+        }
         if (!sessionFailure.empty()) {
             *error = sessionFailure;
             discardEngine(entry);
@@ -4029,21 +4341,21 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         if (renderer == kRenderDelegateUtilityId) {
             const VtDictionary utilityStats = engine->GetRenderStats();
             const VtDictionary::const_iterator device = utilityStats.find(kUtilityStatDevice);
-            const VtDictionary::const_iterator fallback = utilityStats.find(kUtilityStatWarning);
+            const VtDictionary::const_iterator warning = utilityStats.find(kUtilityStatWarning);
             if ((device != utilityStats.end()) && device->second.IsHolding<std::string>()) {
                 entry.device = device->second.UncheckedGet<std::string>();
             }
 #ifdef NATRON_HAVE_GPU
             if (entry.device.rfind("GPU", 0) == 0) {
                 forgetDeviceFallback(request.owner);
-            } else if ((fallback != utilityStats.end()) && fallback->second.IsHolding<std::string>() && !fallback->second.UncheckedGet<std::string>().empty()) {
+            } else if (!VtDictionaryGet<std::string>(utilityStats, kUtilityStatFrameWarning, VtDefault = std::string()).empty()) {
                 // A frame the scheduler took off the GPU before the delegate saw it, for want of room for the
                 // output, renders here, so the delegate's own fallback is only ever reported on this path.
                 rememberDeviceFallback(request.owner, request.settings);
             }
 #endif
-            if ((fallback != utilityStats.end()) && fallback->second.IsHolding<std::string>() && !fallback->second.UncheckedGet<std::string>().empty()) {
-                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + fallback->second.UncheckedGet<std::string>();
+            if ((warning != utilityStats.end()) && warning->second.IsHolding<std::string>() && !warning->second.UncheckedGet<std::string>().empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + warning->second.UncheckedGet<std::string>();
             }
 
             const VtDictionary::const_iterator scene = utilityStats.find(kUtilityStatSceneWarning);
@@ -5916,6 +6228,45 @@ setMoonRaySceneLoadingForTests(bool loading)
     gMoonRayStuckStatus = loading ? kMoonRayLoadingScene : nullptr;
 }
 
+void
+setNoProgressLimit(std::chrono::milliseconds limit)
+{
+    gNoProgressLimitMs.store(std::max<long long>(0, (long long)limit.count()));
+}
+
+std::chrono::milliseconds
+getNoProgressLimit()
+{
+    return noProgressLimit();
+}
+
+bool
+runWatchedForTests(const std::string& renderer,
+                   const std::function<bool(const std::function<void()>& progressed, const std::function<bool()>& stopped)>& task,
+                   const std::function<bool()>& aborted,
+                   std::string* error)
+{
+    RenderThread& thread = RenderThread::cpu();
+    Request request;
+    request.aborted = aborted;
+    RenderCancel cancel;
+    const std::function<void()> whileWaiting = pollAborted(request, &cancel);
+    bool ok = false;
+    std::string failure;
+    const bool ran = thread.runAndWait([&]() {
+        ok = thread.watchedForTests(renderer, &cancel, task);
+        if (!ok) {
+            failure = cancel.requested() ? "The " + renderer + " render was cancelled." : "The " + renderer + " render failed.";
+        }
+    },
+                                       &failure, whileWaiting);
+    if (error && !(ran && ok)) {
+        *error = failure;
+    }
+
+    return ran && ok;
+}
+
 bool
 engineAovSettings(const void* owner,
                   const std::string& aov,
@@ -6114,7 +6465,7 @@ buildCpuEngineForTests(const std::string& renderer,
     parameters.rendererPluginId = TfToken(renderer);
     parameters.gpuEnabled = false;
     TfErrorMark mark;
-    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, false);
+    EnginePtr engine = newEngine(parameters, cycles, threads, false, false, true, false);
     ++gEngineBuilds;
     if (engine->GetCurrentRendererId() != TfToken(renderer)) {
         *error = "the renderer " + renderer + " could not be started";
@@ -6590,7 +6941,7 @@ struct ProgressiveRender::Implementation {
         std::string filterId;
         {
             TfErrorMark mark;
-            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, true, &filterId);
+            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, StormLightUnitsFilter::matchLightLevels(settings), true, &filterId);
             ++gEngineBuilds;
             if (made->GetCurrentRendererId() != TfToken(id)) {
                 std::string reasons;

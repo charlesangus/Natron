@@ -19,7 +19,7 @@ pairs (`id0`, `cov0`, `id1`, `cov1`).
   Patterns are never removed by a pick.
 - The matte is the sum of the coverages of the pixel's ranks whose ID is
   listed. It is not clamped, so overlapping coverage can exceed 1.
-- Output To chooses the channel the matte is written to (alpha by default).
+- Output Channel chooses the channel the matte is written to (alpha by default).
   The other channels are the Source's. Matte Only writes the matte to red,
   green and blue as well.
 - Preview Mode colours every rank by its ID's standard colour (from the

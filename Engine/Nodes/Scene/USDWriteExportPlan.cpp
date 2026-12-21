@@ -49,6 +49,9 @@
 #include <SequenceParsing.h>
 
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/resolveInfo.h>
+#include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdUtils/stitch.h>
 
 NATRON_NAMESPACE_ENTER
@@ -287,6 +290,41 @@ collectUsedFiles(const PXR_NS::UsdStageRefPtr& stage,
 }
 
 /**
+ * @brief Erases from flattened, the layer stack of stage flattened into one layer, the time
+ * samples the stage resolves from value clips instead. Clips anchored in a layer outrank every
+ * weaker layer's time samples, but are weaker than samples in the layer they are anchored in:
+ * once the template file a sequence sublayers is merged with the layer holding the clips, its
+ * samples would hide every clip but the first.
+ **/
+void
+eraseSamplesUnderClips(const PXR_NS::UsdStageRefPtr& stage,
+                       const PXR_NS::SdfLayerRefPtr& flattened)
+{
+    std::vector<PXR_NS::SdfPath> clipPrims;
+
+    flattened->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+        if (path.IsPrimPath() && flattened->HasField(path, PXR_NS::UsdTokens->clips)) {
+            clipPrims.push_back(path);
+        }
+    });
+    std::set<PXR_NS::SdfPath> hidden;
+    for (const PXR_NS::SdfPath& clipPrim : clipPrims) {
+        flattened->Traverse(clipPrim, [&](const PXR_NS::SdfPath& path) {
+            if (!path.IsPropertyPath() || (flattened->GetNumTimeSamplesForPath(path) == 0)) {
+                return;
+            }
+            const PXR_NS::UsdAttribute attribute = stage->GetAttributeAtPath(path);
+            if (attribute && (attribute.GetResolveInfo().GetSource() == PXR_NS::UsdResolveInfoSourceValueClips)) {
+                hidden.insert(path);
+            }
+        });
+    }
+    for (const PXR_NS::SdfPath& path : hidden) {
+        flattened->EraseField(path, PXR_NS::SdfFieldKeys->TimeSamples);
+    }
+}
+
+/**
  * @brief The layers run, strongest first, flattened into one layer of time codes per second
  * rootTcps, their times mapped to the root's: the anonymous ones, and with them, in flattened
  * mode, the files the scene reads. Adds the files it composes to *usedFiles when given. Null when
@@ -324,12 +362,17 @@ flattenRun(const std::vector<StackItem>& run,
 
     // The scene nodes' layers author anchored asset paths, kept as they are; a file's are resolved
     // against the file. The written layers make them relative afterwards when asked.
-    return PXR_NS::UsdUtilsFlattenLayerStack(stage, [](const PXR_NS::SdfLayerHandle& sourceLayer, const std::string& assetPath) {
+    const PXR_NS::SdfLayerRefPtr flattened = PXR_NS::UsdUtilsFlattenLayerStack(stage, [](const PXR_NS::SdfLayerHandle& sourceLayer, const std::string& assetPath) {
         if ( sourceLayer && !sourceLayer->IsAnonymous() ) {
             return PXR_NS::UsdUtilsFlattenLayerStackResolveAssetPath(sourceLayer, assetPath);
         }
 
         return assetPath; }, "natron-usdwrite");
+    if (flattened) {
+        eraseSamplesUnderClips(stage, flattened);
+    }
+
+    return flattened;
 }
 
 /**

@@ -94,7 +94,7 @@
 #define kLoopEndParamBake "bake"
 #define kLoopEndParamLoadFromCache "loadFromCache"
 #define kLoopEndParamClearCache "clearCache"
-#define kLoopEndParamPassThroughBegins "passThroughBegins"
+#define kLoopEndParamPassThroughBegins "feedbackLoopBegins"
 
 #define kLoopEndDefaultMaxIterations 1024
 #define kLoopEndMinFrameStep 0.001
@@ -190,7 +190,7 @@ public:
     static void refreshLoopsOf(const NodePtr& node);
 
     /**
-     * @brief Keeps begin's choice on its LoopEnd's Feedback LoopBegins across a rename from
+     * @brief Keeps begin's choice on its LoopEnd's Feedback Loop Begins across a rename from
      * oldName to its current script name.
      **/
     static void onLoopBeginRenamed(const NodePtr& begin,
@@ -450,24 +450,24 @@ public:
     bool feedsBack(const NodePtr& begin) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Sets whether begin feeds back, through the Feedback LoopBegins knob.
+     * @brief Sets whether begin feeds back, through the Feedback Loop Begins knob.
      **/
     void setFeedsBack(const NodePtr& begin,
                       bool feedsBack);
 
     /**
-     * @brief The script names the Feedback LoopBegins knob lists as passing their input through.
+     * @brief The script names the Feedback Loop Begins knob lists as passing their input through.
      **/
     std::vector<std::string> getPassThroughBeginNames() const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Sets the script names the Feedback LoopBegins knob lists as passing their input
+     * @brief Sets the script names the Feedback Loop Begins knob lists as passing their input
      * through, which may name LoopBegins not wired into the loop now.
      **/
     void setPassThroughBeginNames(const std::vector<std::string>& names);
 
     /**
-     * @brief The Feedback LoopBegins knob's value listing names: sorted, one per line.
+     * @brief The Feedback Loop Begins knob's value listing names: sorted, one per line.
      **/
     static std::string encodePassThroughBeginNames(std::vector<std::string> names) WARN_UNUSED_RETURN;
 
@@ -592,7 +592,7 @@ private:
                        "before it (Over), or under them (Under); Reverse Order folds from the last "
                        "iteration to the first. Feedback feeds each iteration's output to the LoopBegins "
                        "of the next, which start from their input, and outputs the last; with several "
-                       "LoopBegins, Feedback LoopBegins chooses which do, the others passing their input "
+                       "LoopBegins, Feedback Loop Begins chooses which do, the others passing their input "
                        "through at every iteration. "
                        "Map Blend outputs, at each pixel, the iterations its Map value falls between, "
                        "blended by Interpolation: the iterations sit evenly from Map 0, the first, to Map 1, "

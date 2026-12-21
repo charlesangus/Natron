@@ -347,7 +347,7 @@ GeoBend::initializeKnobs()
     _captureLength = geoOpsAddDoubleKnob(this, captureRegionGroup, tr("Capture Length"), kGeoBendParamCaptureLength,
                                          tr("The length of the capture region along the direction. Bend, twist and taper grow along it."),
                                          1, 1., 0., 10.);
-    _limitToRegion = geoOpsAddBoolKnob(this, captureRegionGroup, tr("Limit Deformation to Capture Region"), kGeoBendParamLimitToRegion,
+    _limitToRegion = geoOpsAddBoolKnob(this, captureRegionGroup, tr("Limit Deformation To Capture Region"), kGeoBendParamLimitToRegion,
                                        tr("Points beyond either end of the region follow the end frame rigidly. Off, the deformation continues "
                                           "past the ends."),
                                        true);

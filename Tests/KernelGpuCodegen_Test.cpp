@@ -57,10 +57,10 @@ testParameters()
     offset.components = 3;
     offset.values = { 0.5, -1., 2. };
     parameters["offset"] = offset;
-    GeoKernelParameter label;
-    label.kind = GeoKernelParameterKind::eString;
-    label.string = "x";
-    parameters["label"] = label;
+    GeoKernelParameter tagText;
+    tagText.kind = GeoKernelParameterKind::eString;
+    tagText.string = "x";
+    parameters["tag_text"] = tagText;
     return parameters;
 }
 
@@ -102,7 +102,7 @@ const CpuOnlyCase kCpuOnly[] = {
     { "i@near = nearpoint(0, @P);", "nearpoint" },
     { "@P = v@opinput1_P;", "@opinput1_P" },
     { "s@name = \"a\";", "@name" },
-    { "i@x = strlen(chs(\"label\"));", "chs" },
+    { "i@x = strlen(chs(\"tag_text\"));", "chs" },
     { "float vals[] = {1, 2, 3}; float sum = 0; foreach (float v; vals) sum += v; @sum = sum;", "array" },
     { "vector p = point(0, \"P\", 0); f@y = p.y;", "point" },
 };
@@ -126,6 +126,27 @@ TEST(KernelGpuCodegenTest, ReferenceSnippetsLowerToGlsl)
 #endif
     }
 }
+
+#ifdef NATRON_HAVE_GPU
+TEST(KernelGpuCodegenTest, FullNoiseLowersToGlsl)
+{
+    const char* const sources[] = {
+        "f@n = fullnoise(@P);",
+        "v@Cd = fullnoise(@P, 3, 7, 2, 5, 2.5, 0.4, 0.2, 1, 5, 0.8, 0.3, 2, 0.5, 1.5);",
+        "int t = @ptnum % 5; f@a = fullnoise(@P, t, @ptnum, 1.0, 3.9) + fullnoise(@P.x);",
+        "vector v = @P; v = fullnoise(v, 1); @P = v;",
+    };
+    for (const char* source : sources) {
+        const KernelGpuPlan plan = planFor(source);
+        ASSERT_TRUE(plan.runsOnGpu()) << source << ": " << plan.cpuOnlyReason;
+        EXPECT_NE(std::string::npos, plan.source.find("kFullNoise(")) << source;
+        const std::shared_ptr<const gpu::ShaderCompileResult> compiled = gpu::compileGlsl(plan.source, gpu::ShaderStage::Compute, "main");
+        ASSERT_NE(nullptr, compiled.get());
+        EXPECT_TRUE(compiled->ok) << source << "\n"
+                                  << compiled->log;
+    }
+}
+#endif
 
 TEST(KernelGpuCodegenTest, UnsupportedBuiltinsNameThemselves)
 {

@@ -724,8 +724,7 @@ DockablePanel::onKnobsRecreated()
         Gui* gui = getGui();
         if (gui) {
             NodeGuiPtr node = isNodePanel->getNode();
-            gui->getCurveEditor()->removeNode( node.get() );
-            gui->getCurveEditor()->addNode(node);
+            gui->getCurveEditor()->refreshNode(node);
 
             gui->removeNodeGuiFromDopeSheetEditor(node);
             gui->addNodeGuiToDopeSheetEditor(node);

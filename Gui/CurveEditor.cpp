@@ -27,6 +27,7 @@
 
 #include <deque>
 #include <list>
+#include <memory>
 #include <sstream> // stringstream
 #include <stdexcept>
 #include <unordered_map>
@@ -59,6 +60,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/ViewIdx.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/ChannelCurveEditorContext.h"
 #include "Gui/CurveGui.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/Gui.h"
@@ -124,6 +126,7 @@ struct CurveEditorPrivate
     // Where each node's contexts sit in the lists above, oldest first: a node added twice has two.
     std::unordered_map<const NodeGui*, std::deque<std::list<NodeCurveEditorContext*>::iterator>> nodesByGui;
     std::unordered_map<const NodeGui*, std::deque<std::list<RotoCurveEditorContext*>::iterator>> rotosByGui;
+    std::unordered_map<const NodeGui*, std::deque<std::unique_ptr<ChannelCurveEditorContext>>> channelsByGui;
     int removalBatchDepth;
     bool recenterAfterRemovalBatch;
     QVBoxLayout* mainLayout;
@@ -178,6 +181,7 @@ struct CurveEditorPrivate
         , rotos()
         , nodesByGui()
         , rotosByGui()
+        , channelsByGui()
         , removalBatchDepth(0)
         , recenterAfterRemovalBatch(false)
         , mainLayout(0)
@@ -292,6 +296,7 @@ CurveEditor::~CurveEditor()
     }
     _imp->rotos.clear();
     _imp->rotosByGui.clear();
+    _imp->channelsByGui.clear();
 
     for (std::list<NodeCurveEditorContext*>::iterator it = _imp->nodes.begin();
          it != _imp->nodes.end(); ++it) {
@@ -332,6 +337,13 @@ CurveEditor::onFilterTextChanged(const QString& filter)
             (*it)->setVisible(false);
         }
     }
+
+    for (const auto& channelsOfNode : _imp->channelsByGui) {
+        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
+            const NodeGuiPtr node = channels->getNodeGui();
+            channels->setVisible(filter.isEmpty() || (node && QString::fromUtf8(node->getNode()->getLabel().c_str()).contains(filter, Qt::CaseInsensitive)));
+        }
+    }
 }
 
 void
@@ -344,6 +356,9 @@ CurveEditor::recursiveSelect(QTreeWidgetItem* cur,
     }
     if ( !cur->isSelected() ) {
         cur->setSelected(true);
+    }
+    if (ChannelCurveEditorContext::recursiveSelect(cur, curves)) {
+        return;
     }
     for (std::list<NodeCurveEditorContext*>::const_iterator it = _imp->nodes.begin();
          it != _imp->nodes.end(); ++it) {
@@ -373,6 +388,13 @@ CurveEditor::recursiveSelect(QTreeWidgetItem* cur,
 void
 CurveEditor::addNode(NodeGuiPtr node)
 {
+    addNodeRows(node, nullptr);
+}
+
+void
+CurveEditor::addNodeRows(const NodeGuiPtr& node,
+                         std::unique_ptr<ChannelCurveEditorContext> channels)
+{
     const KnobsVec & knobs = node->getNode()->getKnobs();
 
     //Don't add to the curveeditor nodes that are used by Natron internally (such as rotopaint nodes or file dialog preview nodes)
@@ -386,7 +408,8 @@ CurveEditor::addNode(NodeGuiPtr node)
             break;
         }
     }
-    if (!hasKnobsAnimating) {
+    const bool hasChannels = ChannelCurveEditorContext::isChannelHost(node->getNode());
+    if (!hasKnobsAnimating && !hasChannels) {
         return;
     }
 
@@ -400,17 +423,63 @@ CurveEditor::addNode(NodeGuiPtr node)
         _imp->rotos.push_back(rotoEditorCtx);
         _imp->rotosByGui[rotoEditorCtx->getNode().get()].push_back(std::prev(_imp->rotos.end()));
     }
+    if (hasChannels) {
+        if (!channels) {
+            channels = std::make_unique<ChannelCurveEditorContext>(_imp->curveWidget, _imp->tree, node, node->getNode(), isVisible());
+        }
+        channels->attach(nodeContext->getItem());
+        _imp->channelsByGui[node.get()].push_back(std::move(channels));
+    }
 }
 
 void
 CurveEditor::removeNode(NodeGui* node)
+{
+    removeNodeRows(node);
+    if (_imp->removalBatchDepth > 0) {
+        _imp->recenterAfterRemovalBatch = true;
+    } else {
+        _imp->curveWidget->centerOn(-10, 500, -10, 10);
+    }
+}
+
+void
+CurveEditor::refreshNode(const NodeGuiPtr& node)
+{
+    const auto found = _imp->channelsByGui.find(node.get());
+    if (found == _imp->channelsByGui.end()) {
+        removeNode(node.get());
+        addNode(node);
+
+        return;
+    }
+    std::unique_ptr<ChannelCurveEditorContext> channels = std::move(found->second.front());
+    found->second.pop_front();
+    if (found->second.empty()) {
+        _imp->channelsByGui.erase(found);
+    }
+    // The view is not recentred, as the plots stay.
+    channels->detach();
+    removeNodeRows(node.get());
+    addNodeRows(node, std::move(channels));
+}
+
+void
+CurveEditor::removeNodeRows(NodeGui* node)
 {
     // Deleting a selected row emits itemSelectionChanged from inside the context destructors,
     // and the handler would walk contexts that are half destroyed, so selection is recomputed
     // once after they are gone.
     const int selectedBefore = _imp->tree->selectedItems().size();
     const bool wasBlocked = _imp->tree->blockSignals(true);
-    // The item rows hang under the node's row, so they go first.
+    // The item and channel rows hang under the node's row, so they go first.
+    const auto channels = _imp->channelsByGui.find(node);
+    if (channels != _imp->channelsByGui.end()) {
+        channels->second.pop_front();
+        if (channels->second.empty()) {
+            _imp->channelsByGui.erase(channels);
+        }
+    }
     std::unordered_map<const NodeGui*, std::deque<std::list<RotoCurveEditorContext*>::iterator>>::iterator roto = _imp->rotosByGui.find(node);
     if (roto != _imp->rotosByGui.end()) {
         std::list<RotoCurveEditorContext*>::iterator it = roto->second.front();
@@ -443,11 +512,6 @@ CurveEditor::removeNode(NodeGui* node)
     _imp->tree->blockSignals(wasBlocked);
     if (!wasBlocked && (_imp->tree->selectedItems().size() != selectedBefore)) {
         onItemSelectionChanged();
-    }
-    if (_imp->removalBatchDepth > 0) {
-        _imp->recenterAfterRemovalBatch = true;
-    } else {
-        _imp->curveWidget->centerOn(-10, 500, -10, 10);
     }
 }
 
@@ -1079,6 +1143,11 @@ CurveEditor::centerOn(const std::vector<CurvePtr> & curves)
             }
         }
     }
+    for (const auto& channelsOfNode : _imp->channelsByGui) {
+        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
+            channels->clearSelection();
+        }
+    }
     _imp->curveWidget->centerOn(curvesGuis, true);
     _imp->curveWidget->showCurvesAndHideOthers(curvesGuis);
 }
@@ -1159,6 +1228,14 @@ CurveEditor::onItemDoubleClicked(QTreeWidgetItem* item,
         }
         if (node) {
             break;
+        }
+    }
+
+    for (const auto& channelsOfNode : _imp->channelsByGui) {
+        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
+            if (channels->ownsItem(item)) {
+                node = channels->getNodeGui();
+            }
         }
     }
 
@@ -2011,6 +2088,31 @@ CurveEditor::leaveEvent(QEvent* e)
 {
     leaveEventBase();
     QWidget::leaveEvent(e);
+}
+
+void
+CurveEditor::showEvent(QShowEvent* e)
+{
+    QWidget::showEvent(e);
+    setChannelsShown(true);
+}
+
+void
+CurveEditor::hideEvent(QHideEvent* e)
+{
+    QWidget::hideEvent(e);
+    // A minimized window hides its widgets this way too, though isVisible() stays true.
+    setChannelsShown(false);
+}
+
+void
+CurveEditor::setChannelsShown(bool shown)
+{
+    for (const auto& channelsOfNode : _imp->channelsByGui) {
+        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
+            channels->setEditorShown(shown);
+        }
+    }
 }
 
 void

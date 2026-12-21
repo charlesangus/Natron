@@ -1,10 +1,6 @@
 # M486 - Channel Network Core
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
-
 The engine and container for F32 - Channel Networks (`PLAN/DECISIONS/2026-11-17-channel-networks.md`). A channel set is a new port type: named channels, each a sample array over a frame range at a sample rate, with its own interpolation. `ChannelNetwork` is a `NetworkBuilder` (M351 - Shader Graph Presentation) placed in the comp graph. Its nodes are generic network nodes with a cook entry, `targets: [channel]`. A network cooks its whole range, the project range unless a node overrides it, into a cache keyed by the hash of its inputs and knobs. Readers sample the cache and interpolate sub-frames; render threads never cook. This milestone lands the core plus generators: Constant, Wave, Noise, and Fetch Knob/Curve, which reads any knob's animation as channels. It also adds a channel view in the curve editor, so a node's output can be inspected.
-
-Blocked on: M349 - Shader Node Spike's design note and F2 - Native Shader Networks landing the generic core (M350 - Shader Manifest And Nodes, M351 - Shader Graph Presentation).
 
 Acceptance sketch:
 - A Wave → Noise network shows its channels in the curve editor, and editing a knob recooks within one UI frame for 10 channels × 1000 frames.
@@ -28,3 +24,172 @@ Acceptance sketch:
 
 **Assumptions:**
 - Unconfirmed: the default sample rate is the project frame rate, one sample per frame, overridable per node as Houdini's is.
+
+## Phase 486.1: Channel Data And Cook Contract
+
+- [ ] M486.P1.T1 — Add the immutable `ChannelSampleSet` type
+  - files: new `CH/ChannelSampleSet.{h,cpp}`, `Tests/Network/ChannelSampleSet_Test.cpp` (both globbed; no CMake edit)
+  - approach: Named channels, each with a start frame (double), sample rate, project fps used for conversion, `std::vector<double>` samples, interpolation (Hold, Linear, Cubic), left/right extend (Hold, Default Value, Cycle, Mirror, Slope) and default value. Share as `std::shared_ptr<const ChannelSampleSet>`. Provide `find(name)`, `sample(channel, frame)` at any sub-frame, `byteSize()` and min/max over an index range. Rates differ from fps later (audio), so index = (frame - start) * rate / fps. No size cap. Reject duplicate names. Do not use the name ChannelSet: `KnobChannelSet` means image channels.
+  - verify: `ChannelSampleSet.IntegerFramesAreExact` (bitwise equal), `.SubFrameInterpolation` for each mode, `.ExtendModes`, `.RateDiffersFromFps` (48000 at 24 fps), `.DuplicateNameRefused`, `.EmptyAndSingleSample`.
+  - size: M
+
+- [ ] M486.P1.T2 — Add channel-name pattern expansion and matching
+  - files: new `CH/ChannelNamePattern.{h,cpp}`, `Tests/Network/ChannelNamePattern_Test.cpp`
+  - approach: Pure functions. `expandChannelNames("tx ty t[xyz] chan[1-4] c[1-9:2]")` returns ordered names; `matchChannelNames(pattern, names)` supports `*` and `?`. Malformed brackets return an error string, never a partial list. Names are valid script identifiers, because later members address `net/node/chan`.
+  - verify: `ChannelNamePattern.ExpandsListsRangesAndSteps`, `.NestedBracketsKeepOrder`, `.MalformedReportsError`, `.WildcardMatch`.
+  - size: M
+
+- [ ] M486.P1.T3 — Register the `channel` network target and port type
+  - files: new `CH/ChannelPortTypes.{h,cpp}`, `Engine/AppManager.cpp` ~2328, new `Tests/Network/ChannelPortTypes_Test.cpp`
+  - approach: Mirror `registerKernelPortTypes` (`Kernel/KernelPortTypes.cpp:25-65`): define `kChannelTarget "channel"`, one port type `channels` of `PortTypeClass::Channel`, and call `registerPortTypeTable`, `registerNetworkTargetColor` and `registerNetworkTargetLabel`. Register no conversions to shader or kernel types.
+  - verify: `ChannelPortTypes.TableAndColourRegistered`, `.ConnectsToChannelsOnly` (kernel float and shader color refused both ways).
+  - size: M
+
+- [ ] M486.P1.T4 — Add the `ChannelNode` base, cook contract and common Channel page
+  - files: new `CH/ChannelNode.{h,cpp}`, `CH/ChannelCookContext.h`, `Tests/Network/ChannelNode_Test.cpp`
+  - approach: Needs T1, T3. `ChannelNode : NetworkNode` with pure virtual `bool cook(const ChannelCookContext&, ChannelSampleSet* out, std::string* error)`. The context carries resolved range, rate, fps, input sets, `isCancelled()` and `setProgress()`; cooks poll cancel at least every 1024 samples. A shared layout helper adds page Channel: `channelRange` (Project Range, Custom), `start`, `end`, `overrideSampleRate`, `sampleRate`, `interpolation`, `extendLeft`, `extendRight`, `defaultValue`. Labels are the readable names ("Extend Left"). Override `dependsOnProjectFrameRange()` to true when the range is Project Range. Default rate is `Project::getProjectFrameRate()`. Disable animation on structural knobs (range, rate, type, seed). Value knobs stay animatable and are read per sample when animated or expression-driven, once otherwise. `cook` runs on a worker: it never sets knobs or posts messages. end < start or rate <= 0 is an error.
+  - verify: with a test-only node: `ChannelNode.ProjectRangeResolves`, `.CustomRangeAndRate`, `.ProjectRangeChangeChangesHash`, `.CustomRangeIgnoresProjectRange`, `.FrameRateChangeChangesHash`, `.AnimatedValueReadPerSample`, `.CancelStopsCook`, `.BadRangeReportsError`.
+  - size: L
+
+## Phase 486.2: Cache And Scheduler
+
+- [ ] M486.P2.T1 — Add the byte-budget channel cache
+  - files: new `CH/ChannelCache.{h,cpp}`, `Tests/Network/ChannelCache_Test.cpp`
+  - approach: Needs P1.T1. LRU from node content hash (U64) to `shared_ptr<const ChannelSampleSet>`, with the budget modelled on `LoopFrameBudget` (a share of `Settings::getRamMaximumPercent()`). The budget only evicts: the newest entry is always kept, however large. Sets held by readers survive eviction. `lookup()` is thread-safe and never cooks. In memory only.
+  - verify: `ChannelCache.HitReturnsSamePointer`, `.EvictsOldestOverBudget`, `.OversizeEntryKept`, `.HeldSetSurvivesEviction`, `.ConcurrentLookupInsert`.
+  - size: M
+
+- [ ] M486.P2.T2 — Add a production hash-mark observer to `Node`
+  - files: `Engine/Node.h`, `Engine/Node.cpp:2209-2255`, `Tests/Native/LazyHash_Test.cpp`
+  - approach: Marks arrive under knob, curve and roto locks, so the observer may only set an atomic flag and post one coalesced queued main-thread event. It must not lock, hash or call back synchronously. Raise it from `markHashDirtyInternal` before its `alreadyQueued` early return, and from `invalidateAllHashes`. With no observer the cost is one relaxed atomic load. Do not reuse the test-only `setHashMarkTraceForTesting`, which takes a mutex.
+  - verify: `LazyHash.ObserverCoalescesMarks` (1000 marks, one event), `.ObserverSeesEpochMove`, `.ObserverSeesRepeatEditOfQueuedNode`, `.ObserverRemovedDuringMarks`; `tools/bench/hash_bench.py` against main shows no regression.
+  - size: L
+
+- [ ] M486.P2.T3 — Add the cancellable `ChannelCookScheduler`
+  - files: new `CH/ChannelCookScheduler.{h,cpp}`, `Engine/AppInstance.{h,cpp}` (ownership), `Engine/Project.cpp` ~3772-3921 (teardown), new `Tests/Network/ChannelCookScheduler_Test.cpp`
+  - approach: Needs P1.T4, T1, T2. Main-thread `subscribe(node, callback)` returns an RAII handle; `published(node)` returns the last good set plus cooking, error and progress state.
+    - **Trigger:** on the observer event, compare each subscribed node's `getContentHash()` with its cooked key. If it changed, set the old job's `shared_ptr<atomic<bool>>` cancel flag and submit the newest state.
+    - **Cooking:** use `startOnGlobalPool`. Cook upstream first, joining jobs already running for the same key; run independent branches with `parallelForOnGlobalPool`, whose caller also works, so one core cannot deadlock.
+    - **Consistency:** the worker reads live knobs, so compare `Node::getHashMarkCount()` before and after and discard the result if it moved. Comparing hashes alone misses A→B→A.
+    - **Publish:** cache insert, callbacks and persistent node errors go through a queued main-thread call. Return node references to the main thread so no node dies on a worker. A cancelled or failed cook keeps the previous set.
+    - **Teardown:** node deletion, project reset and quit cancel, wait, then drop. The wait must not hold the GIL, because expressions take it.
+  - verify: with gated test nodes: `ChannelCookScheduler.MainThreadNotBlocked` (event loop runs while the cook is held), `.EditCancelsAndLatestWins`, `.PreviousSetKeptWhileCookingAndOnError`, `.DiamondCooksUpstreamOnce`, `.EditDuringCookDiscarded` (A→B→A), `.UnchangedHashDoesNotRecook`, `.LookupFromRenderThreadNeverCooks`, `.DeleteNodeAndResetMidCook`, `.SingleThreadPoolCompletes`.
+  - size: L
+
+## Phase 486.3: Container
+
+- [ ] M486.P3.T1 — Add the `ChannelNetwork` builder and its Output node
+  - files: new `CH/ChannelNetwork.{h,cpp}`, `CH/ChannelOutput.{h,cpp}`, `Engine/AppManager.cpp:2328-2334`, `Engine/Nodes/Network/NetworkBuilder.cpp` ~267-305 (only if nesting needs it), new `Tests/Network/ChannelNetwork_Test.cpp`
+  - approach: Needs P1.T4. `NetworkBuilder(node, {kChannelTarget})` with no image input and output kind `eDataKindNetwork`. `populateNewGraph()` creates one `builderResult` Output, using the `CreateNodeArgs` settings in `GeoKernelGraph.cpp` ~428-487. Output's `cook` passes its input through; unconnected gives an empty set, not an error. Register through `registerBuilderPlugin`. Inner cook errors show on the inner node and are summarised on the container. A disabled inner node passes its first input through, or gives an empty set.
+  - verify: `ChannelNetwork.CreatesOneOutput`, `.OutputCannotBeDeletedOrDuplicated`, `.RefusesShaderAndKernelNodes`, `.InnerEditChangesContainerHash`, `.DisabledNodePassesThrough`, `.InnerErrorShownOnContainer`.
+  - size: L
+
+- [ ] M486.P3.T2 — Prove save, load, copy and undo keep the network and its key
+  - files: `Tests/Network/ChannelNetwork_Test.cpp`; fixes in `CH/` as found
+  - approach: Needs T1. Follow `Tests/Native/GeoKernelGraph_Test.cpp:514` (save `.ntpz`, `reset(false,true)`, `loadProject`) with test-only source nodes. The cache is never serialized; the key matches because it is the content hash. Fold no pointer, session salt or creation order into it. Add the plugins to the hash sweep, not to `Tests/hash_exempt_allowlist.txt`.
+  - verify: `ChannelNetwork.SaveLoadRestoresGraphAndKey`, `.CacheNotSaved` (cache empty after load, then recooks equal samples), `.RangeChangeRekeysAfterLoad`, `.CopyPasteCooksEqual`, `.UndoRestoresKey`; `HashPluginSweep_Test` passes.
+  - size: M
+
+## Phase 486.4: Generators And Fetch
+
+- [ ] M486.P4.T1 — Add the Constant generator
+  - files: new `CH/ChannelConstant.{h,cpp}`, `Engine/AppManager.cpp`, new `Tests/Network/ChannelConstant_Test.cpp`
+  - approach: Needs P1.T2, P1.T4. Repeated `name`/`value` rows using `Engine/Nodes/NativeKnobRepeat.h`. Its load forwarding needs `onKnobsAboutToBeLoaded`, which is private FINAL in `NetworkNode`; use `restoreExtraAttributes` or add a protected virtual called from it. A name may be a pattern. Values are animatable. Duplicate names are a node error naming the channel.
+  - verify: `ChannelConstant.RowsBecomeChannels`, `.PatternSharesValue`, `.AnimatedValueSampledPerFrame`, `.DuplicateNameError`, `.RowsSurviveSaveLoadAndUndo`.
+  - size: M
+
+- [ ] M486.P4.T2 — Add the Wave generator
+  - files: new `CH/ChannelWave.{h,cpp}`, `Engine/AppManager.cpp`, new `Tests/Network/ChannelWave_Test.cpp`
+  - approach: Needs P1.T2, P1.T4. Knobs: `channelName` (pattern), `waveType` (Constant, Sine, Gaussian, Triangle, Square, Pulse), `period` in seconds, `phase` 0-1, `bias`, `offset`, `amplitude`, `decayRate`, `rampSlope`. Apply in the order offset, amplitude, decay, ramp. An optional input adds the wave to its channels, matched by name. period <= 0 is an error. Kernels are pure functions of time, parallel over channels.
+  - verify: `ChannelWave.<Type>MatchesFormula` for each type (1e-12), `.PeriodInSecondsFollowsFrameRate`, `.PhaseBiasDecayRamp`, `.HigherSampleRateAgreesAtIntegerFrames`, `.ZeroPeriodError`.
+  - size: M
+
+- [ ] M486.P4.T3 — Add the Noise generator
+  - files: new `CH/ChannelNoise.{h,cpp}`, `Engine/AppManager.cpp`, new `Tests/Network/ChannelNoise_Test.cpp`
+  - approach: Needs P1.T2, P1.T4. Build on `Engine/Noise.h` (`PNoise`, `FBM`). Knobs: `channelName`, `noiseType` (Sparse, Hermite, Harmonic Summation, Brownian, Random), `seed`, `period` (seconds), `harmonics`, `harmonicSpread`, `roughness`, `exponent`, `integrals`, `amplitude`, `normalize`, `constraint` with `startValue`, `endValue`, `meanValue`. An optional input adds noise to its channels, which gives Wave → Noise. Seed per channel from seed plus channel name, so adding a channel leaves the others unchanged. Results must not depend on thread count. Brownian and Random accumulate serially per channel and poll cancel.
+  - verify: `ChannelNoise.DeterministicAcrossThreadCounts`, `.SeedAndNameDecorrelate`, `.AddsToInput`, `.NormalizedRange`, `.ConstraintsMet`, `.AddingChannelKeepsOthers`.
+  - size: M
+
+- [ ] M486.P4.T4 — Add structured read dependencies to `KnobHelper`
+  - files: `Engine/Knob.h` ~2424-2445 and ~2809, `Engine/Knob.cpp:5135-5215`, `Engine/NodeName.cpp` ~455-490, `Tests/Native/KnobContentHash_Test.cpp`
+  - approach: Add `setReadDependencies(int dimension, std::vector<std::pair<KnobIPtr,int>>)` beside `setReadDependencyExpression`, sharing its `registerReadDependencies` path, so target edits move the listener's hash and call its slave refresh. No Python text. The two forms are exclusive per dimension. After load the owner re-registers through `refreshReadDependencies()`. On a node or enclosing-group rename, extend the rename pass in `NodeName.cpp` to notify the listener's holder, so it can rewrite a stored path; today's pass only rewrites expression code. A deleted target drops out and notifies.
+  - verify: `KnobContentHash.StructuredReadMovesListenerHash`, `.StructuredReadNotifiesOnKeyEdit`, `.StructuredReadClearedOnTargetDelete`, `.StructuredReadSurvivesReload`, `.RenameNotifiesReader`; existing LoopEnd and GeoForEachEnd tests pass.
+  - size: L
+
+- [ ] M486.P4.T5 — Add Fetch Knob/Curve
+  - files: new `CH/ChannelFetch.{h,cpp}`, `Engine/AppManager.cpp`, new `Tests/Network/ChannelFetch_Test.cpp`
+  - approach: Needs T4, P1.T2. Label "Fetch Knob". Knobs: `knobs` (space-separated `Node.knob` or `Group.Node.knob.x`, wildcards in the knob part), `channelNames` (Knob Name, Node And Knob, Custom), `customNames`. Resolve on the main thread and register with `setReadDependencies` on `knobs`. In `cook`, sample an unexpressed curve through `Curve::makeLockedCopy()`, and expressions or links through `getValueAtWithExpression`, polling cancel per sample. Convert bool, int and choice to double. A missing or non-numeric target is an error naming it. Follow renames by rewriting `knobs`.
+  - verify: `ChannelFetch.TransformCurvesExactAtIntegerFrames` (translate, rotate, scale with mixed interpolations and an expression; `EXPECT_EQ` on doubles for frames 1-250), `.KeyEditRekeys`, `.Wildcard`, `.MissingKnobErrorNamesIt`, `.FollowsRename`, `.SaveLoadKeepsKey`.
+  - size: L
+
+- [ ] M486.P4.T6 — Refuse a Fetch that closes a dependency cycle
+  - files: `CH/ChannelFetch.cpp`, new `CH/ChannelKnobDrivers.{h,cpp}`, `Tests/Network/ChannelFetch_Test.cpp`
+  - approach: Needs T5. Before registering, walk the target with `getAllExpressionDependenciesRecursive` (`Knob.cpp` ~9672) and `Node::hashDependsOn` (`Node.cpp:2035`); refuse if it reaches this Fetch, its downstream channel nodes or its network. Add a main-thread registry `ChannelKnobDrivers` mapping a knob dimension to the channel node driving it. Export (M487) will fill it; here only tests do. Re-check on registry, expression and link changes. A refused read registers no dependency. Persistent error: "Fetching <Node.knob> forms a cycle: this network drives it", cleared on retarget. Precedent: `expressionReadClosesMetadataCycle` (`Knob.cpp` ~4990).
+  - verify: `ChannelFetch.DrivenKnobRefusedNamingKnob` (through the registry), `.ExpressionCycleRefused`, `.CycleAddedLaterDetected`, `.RetargetClearsError`, `.OtherNetworksKnobAllowed`, `.RefusalDoesNotHangHash`.
+  - size: L
+
+## Phase 486.5: Curve Editor Channel View
+
+- [ ] M486.P5.T1 — Let `CurveGui` represent a read-only, curveless plot
+  - files: `Gui/CurveGui.{h,cpp}` (`drawCurve` 317, `getCurveYRange` 265, 594-732), `Gui/CurveWidget.cpp` (centerOn 248, export 2254), `Gui/CurveWidgetPrivate.cpp` 440-1076, `Gui/CurveEditor.cpp` ~591-1423, `Gui/CurveEditorUndoRedo.cpp`, `Gui/CurveWidgetDialogs.cpp:103`, new `Tests/Native/ReadOnlyCurveGui_Test.cpp`
+  - approach: Add virtual `isEditable()` (default true) and `getPlotBounds()`, and make `drawCurve` virtual. Audit all 63 `getInternalCurve()` uses: every edit, key selection, paste, interpolation, undo and dialog path skips non-editable curves. Framing uses `getPlotBounds()` when there are no keys. ASCII export works through `evaluate()`. Knob, driver and bezier curves behave as before.
+  - verify: with a test read-only curve: `ReadOnlyCurveGui.EditPathsIgnoreIt`, `.CenterOnUsesPlotBounds`, `.MixedSelectionMovesOnlyEditableKeys`; existing `Curve*_Test` pass and `Tests/gui/m146_curve_editor_roto.py` still passes.
+  - size: L
+
+- [ ] M486.P5.T2 — Show a channel node's channels in the curve editor
+  - files: new `Gui/ChannelCurveGui.{h,cpp}`, `Gui/ChannelCurveEditorContext.{h,cpp}`, `Gui/CurveEditor.{h,cpp}` (addNode 374, removeNode 406), `Gui/CMakeLists.txt` if sources are listed, new `Tests/gui/channel_curve_view.py`
+  - approach: Needs T1, P2.T3, P3.T1, P4.T2, P4.T3. Model rows on `RotoCurveEditorContext` (1769-1930): a "Channels" item under the node row, one row per channel. `addNode` must accept a channel node, or a `ChannelNetwork` (showing its Output), with no animatable knob. Hold a scheduler subscription only while the rows exist and the editor is visible. On publish, swap the set pointer and repaint; rebuild rows only when names change, keeping selection. Keep the old plot, dimmed, while cooking; show errors on the row. Draw what the set holds: straight or held segments as its interpolation says, extends in a lighter line, dots at samples when zoomed in. Above one sample per pixel draw min/max per column, so millions of samples stay cheap.
+  - verify: the script, through real knob edits: rows for Wave → Noise appear; plotted values match the published set at 10 frames; a knob edit updates the plot with no viewer connected; a spike of one sample stays visible zoomed out; closing the panel ends the subscription; dragging the plot edits nothing.
+  - size: L
+
+## Phase 486.6: Presentation And Proof
+
+- [ ] M486.P6.T1 — Add icons, menu entries and node docs
+  - files: `Gui/Resources/Icons/natron/` (new icons), `Gui/GuiResources.qrc:284`, `Gui/Resources/Icons/SOURCES.txt:206`, `Gui/GuiPrivate.cpp:996-1023`, `Gui/GuiApplicationManager.cpp` ~1381 and ~2002-2106, `Gui/TabMenuBridge.cpp` ~532, new `CH/docs/{ChannelNetwork,ChannelConstant,ChannelWave,ChannelNoise,ChannelFetch}.md`, `Engine/Nodes/README.md`, `Tests/gui/node_icons_present.py`
+  - approach: Needs P3 and P4. One icon each for the network, Output, the four sources and the Generators and Fetch categories. Inside a network, the toolbar and Tab menu offer channel nodes only. Docs cover every knob with units, extends, range and rate rules, wave formulas, the cycle error, and that render threads read the last cooked result. Layout-registered IDs go in `NOT_NODESPEC`, not `KNOWN_MISSING`. Name no other application.
+  - verify: `node_icons_present.py` and `toolbar_group_icons.py` pass; new `Tests/gui/channel_network_toolbar.py` asserts the menu contents and non-null icons; a new ctest `ChannelNetwork.EveryKnobHasHintAndDocEntry` passes.
+  - size: M
+
+- [ ] M486.P6.T2 — Add the end-to-end GUI workflow check at 1920x1080
+  - files: new `Tests/gui/channel_network_workflow.py`
+  - approach: Needs all above. Use the `guitest` helpers as `m146_curve_editor_roto.py` does. Build Wave → Noise, edit a knob, Fetch an animated Transform, make an expression cycle, change the project range, save, reload. Save one PNG per state (no contact sheets): network graph, curves, Fetch against Transform, cycle error, properties panel.
+  - verify: the script asserts curve rows, changed samples after each edit, Fetch equality at integer frames, error text naming the knob, a new range after the range change, the same content hash after reload, and all panels within 1920x1080 at scale 1.
+  - size: M
+
+- [ ] M486.P6.T3 — Measure recook latency and cancel time
+  - files: new `Tests/Network/ChannelCookBench_Test.cpp`, new `tools/bench/channel_cook_bench.py`
+  - approach: Needs P4.T3, P5.T2. Measure knob set to publish, and to repaint, for Wave → Noise at 10 channels × 1000 frames; also 10 × 1,000,000 samples for main-thread stall and edit-to-cancel. Run with one pool thread and with all. ctest asserts behaviour only (cancel seen within 1024 samples, no main-thread cook); wall-clock numbers come from the script on a release build. Keep the run under a few minutes.
+  - verify: median edit-to-repaint at or below 16.7 ms for 10 × 1000 with one thread and with all; no main-thread stall above 16.7 ms in the large case; results recorded in `## Decisions`.
+  - size: M
+
+**Verification gate:** one build per phase, with full ctest. At the end: green PR CI including debug asserts (local builds define NDEBUG); `HashPluginSweep`, `HashInvariants` and `LazyHash` pass; the GUI scripts above run with explicit `--gui`; `tools/bench/hash_bench.py` and `tools/bench/gui/run.sh --xvfb` compared A/B with a fresh main AppImage (required because `Engine/Knob*` changes; the stored baseline is stale); P6.T3 meets its target; screenshots go one file each into F32's collected UAT, with an AppImage and steps `.md`.
+
+## Decisions
+
+- 2026-12-21 — Elaborated after the claim (M349, M350 and M351 done). `CH/` in the briefs means `Engine/Nodes/Network/Channel/`. Design:
+  - **Name `ChannelSampleSet`, directory `Network/Channel/`:** "channel set" already means image channels (`KnobChannelSet`, `Macros.h:269`).
+  - **Double samples:** Fetch must match curves exactly.
+  - **C++ layouts, not JSON manifests:** the manifests describe generated code, and cooks are C++.
+  - **Cache per inner node, keyed by content hash:** any `net/node` can be read later, and range and rate are already covered.
+  - **One lock-free hash-mark observer as the trigger:** it covers knobs, links, expressions, inputs, undo, range and rate without per-knob signals.
+  - **Workers read live knobs and discard if marks moved:** evaluating expressions on the UI thread could block it.
+  - **Previous set stays until replaced:** no flicker now, and M490's long cooks need it.
+  - **The budget evicts but never limits a set's size:** project rule on size caps.
+  - **Structured read dependencies extend the existing knob mechanism:** no generated Python and no second dependency system.
+  - **Driver registry lands now, filled by M487:** the cycle refusal is testable without export.
+  - **Periods in seconds; default rate is one sample per frame, overridable per node:** the reference settles both, including the stub's unconfirmed assumption.
+  - **No "current frame" range mode:** it would make a whole-range cook depend on time.
+- 2026-12-21 — Scouting that shapes the tasks:
+  - **Networks:** there is no evaluate or cook entry. A `NetworkNode` "is never rendered: what reads the network walks it" (`Engine/Nodes/Network/NetworkNode.h` ~195). Layouts pick their node class with `buildEffect`. Builders register at `Engine/AppManager.cpp:2328-2334`. `PortTypeClass::Channel` already exists (`PortDescriptor.h:30-115`, colour in `PortTypes.cpp` ~57).
+  - **Newer networks:** this tree has `GeoKernelGraph`, `KernelGroup` and `USDMaterialBuilder`, but no particle kernel network. JSON manifests (`Kernel/KernelNodeLibrary.cpp:284`) carry generated code, so C++ cooks use C++ layouts like `Kernel/KernelContextNodes.cpp:195-260`.
+  - **Recook trigger:** an edit only marks hashes dirty (`Node::markHashDirtyInternal`, `Engine/Node.cpp:2209`). `EffectInstance::evaluate` re-renders viewers only, so networks need their own trigger.
+  - **Range and rate:** the project range enters a hash only through `dependsOnProjectFrameRange()` or an expression (`Node.cpp:1399`; re-marked by `Project::rehashNodesUsingFrameRange`, `Project.cpp` ~5482). Frame rate is already in the project digest (`Project.cpp:4069`).
+  - **Dependencies:** `KnobHelper::setReadDependencyExpression` (`Engine/Knob.cpp:5163`) already gives hash and notification dependencies without driving a value, but takes Python text.
+  - **Background and cache precedents:** `Engine/KnobExportPreview.cpp:65-105` (cancel flag), `Engine/Nodes/Scene/USDVolume.cpp` ~535-575 (generation plus queued publish), `Engine/Nodes/Loop/LoopFrameCache.h:84-200` (byte budget).
+  - **Curve editor:** `CurveGui::getInternalCurve()` is dereferenced unguarded in many places (`Gui/CurveEditor.cpp` ~996 and ~1039, `CurveEditorUndoRedo.cpp`, `CurveWidget.cpp`). `CurveEditor::addNode` (374) skips nodes with no animatable knob.
+- 2026-12-21 — PM default, not confirmed by the user: Channel Network goes in the Time menu group. "Channel" already names the image-channel group, and moving it later is a one-line change.
+- 2026-12-21 — Risks:
+  - The 16.7 ms target is plausible for 10,000 samples but unmeasured. A Fetch of heavy Python expressions will not meet it; it stays off the UI thread instead.
+  - I did not find one teardown hook covering reset, close and quit; P2.T3 must check all three `Project.cpp` paths.
+  - I did not trace how a dimension link (master) reports to the read-dependency path; P4.T5 should test a linked Transform knob early.
+  - P4.T4 and P5.T1 carry the widest regression risk, so they should start early; neither depends on other tasks here.

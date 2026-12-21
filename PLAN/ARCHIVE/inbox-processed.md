@@ -3244,3 +3244,19 @@ The two GUI failures are being fixed on the M308 branch.
 
 Gate g2 (run 50683213507, release, 15bd968d97): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed and failed again on rerun. M628 touches only the Storm texture budget, not MoonRay. Same family as M958 - MoonRay Deep Fog Test Flakes; add to its evidence.
   - applied 2026-12-21 by natron-executor-5: added to the evidence of M958 - MoonRay Deep Fog Test Flakes
+
+### 2026-12-21 — Wrangle and KernelGraph onto the shared group component
+- type: change-request
+- refs: M633
+- from: natron-executor-2
+
+New milestone, after M483 - Particle Kernel Graph Node merges (it changes these files): move `GeoWrangle` and `GeoKernelGraph` onto `GeoGroupKnobs` from M633 - Shared Geometry Group Selection (`Engine/Nodes/Geometry/GeoGroupKnobs.{h,cpp}`, `Engine/Geo/GeoGroupSelection.{h,cpp}`). User decision (2026-12-21, recorded in M633's Decisions): their Group becomes a pattern and an unknown name selects nothing, like every other geometry node. Update their tests for that; add both to `Tests/Native/GeoGroupNodes_Test.cpp`'s parametrised cases, and extend those cases to every node moved in M633 (PR #743 review finding: the parametrised test covers only Transform, AttribCreate, Peak and Delete). Deps: M633, M483.
+  - applied 2026-12-21 by natron-executor-2: follow-up row M974 - Wrangle Shared Group Selection
+
+### 2026-12-20 — USDRenderSettings camera choice does not re-render
+- type: change-request
+- refs: M628
+- from: natron-executor-2
+
+Found while writing M628 - Texture Budget For Small Devices' GUI check (`Tests/gui/m628_textured_viewer.py`). Build USDCard + USDCamera + USDLight → USDMerge → USDRenderSettings → USDRender → Viewer. The first render runs before the stage offers a camera and shows "The render settings prim at /Render/rendersettings names no camera to render through." Once the Camera menu fills, the node auto-selects /Cam (and setting it explicitly by option string does the same), but no new render is triggered, so the viewer keeps the stale error until something upstream changes. The test nudges the camera's translate to force a render. New milestone: a camera choice, explicit or automatic, on USDRenderSettings invalidates the downstream render; then drop the nudge from the M628 script.
+  - applied 2026-12-21 by natron-executor-2: follow-up row M975 - Render Settings Camera Re-Render

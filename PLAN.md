@@ -1033,6 +1033,8 @@ future core work has solid ground to build on.
 | M955 | Kernel Autocompletion | todo | M954 |  | E32 | F54 |  | [M955-kernel-autocompletion.md](PLAN/MILESTONES/M955-kernel-autocompletion.md) |
 | M956 | Kernel Signature Help And Hover Docs | todo | M955 |  | E32 | F54 |  | [M956-kernel-signature-help-and-hover-docs.md](PLAN/MILESTONES/M956-kernel-signature-help-and-hover-docs.md) |
 | M957 | Sub-Graphs Open Framed | todo | - |  | E32 |  |  | [M957-sub-graphs-open-framed.md](PLAN/MILESTONES/M957-sub-graphs-open-framed.md) |
+| M974 | Wrangle Shared Group Selection | todo |  |  |  |  |  | [M974-wrangle-shared-group-selection.md](PLAN/MILESTONES/M974-wrangle-shared-group-selection.md) |
+| M975 | Render Settings Camera Re-Render | todo |  |  |  |  |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
 
 # Epics
 

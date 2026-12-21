@@ -1,12 +1,5 @@
 ## Pending
 
-### 2026-12-21 — Wrangle and KernelGraph onto the shared group component
-- type: change-request
-- refs: M633
-- from: natron-executor-2
-
-New milestone, after M483 - Particle Kernel Graph Node merges (it changes these files): move `GeoWrangle` and `GeoKernelGraph` onto `GeoGroupKnobs` from M633 - Shared Geometry Group Selection (`Engine/Nodes/Geometry/GeoGroupKnobs.{h,cpp}`, `Engine/Geo/GeoGroupSelection.{h,cpp}`). User decision (2026-12-21, recorded in M633's Decisions): their Group becomes a pattern and an unknown name selects nothing, like every other geometry node. Update their tests for that; add both to `Tests/Native/GeoGroupNodes_Test.cpp`'s parametrised cases, and extend those cases to every node moved in M633 (PR #743 review finding: the parametrised test covers only Transform, AttribCreate, Peak and Delete). Deps: M633, M483.
-
 ### 2026-12-21 — m600_nodes_selection Scene Graph failure is on main too
 - type: change-request
 - refs: M907
@@ -16,21 +9,14 @@ New milestone, after M483 - Particle Kernel Graph Node merges (it changes these 
 
 ### 2026-12-21 — retry flakes in M633 - Shared Geometry Group Selection gate g1
 - type: change-request
-- refs: M633
+- refs: M906
 - from: natron-executor-2
 
 Gate g1 (release, 097be2fced): `NatronUtilityGoldenTest` (shard 1) and `NatronUtilityRasterPart4` (shard 2) failed and passed on retry. M633 adds only new geometry-group files. Route to the current flakes milestone.
 
-### 2026-12-20 — USDRenderSettings camera choice does not re-render
-- type: change-request
-- refs: M628
-- from: natron-executor-2
-
-Found while writing M628 - Texture Budget For Small Devices' GUI check (`Tests/gui/m628_textured_viewer.py`). Build USDCard + USDCamera + USDLight → USDMerge → USDRenderSettings → USDRender → Viewer. The first render runs before the stage offers a camera and shows "The render settings prim at /Render/rendersettings names no camera to render through." Once the Camera menu fills, the node auto-selects /Cam (and setting it explicitly by option string does the same), but no new render is triggered, so the viewer keeps the stale error until something upstream changes. The test nudges the camera's translate to force a render. New milestone: a camera choice, explicit or automatic, on USDRenderSettings invalidates the downstream render; then drop the nudge from the M628 script.
-
 ### 2026-12-20 — retry flakes in M628 - Texture Budget For Small Devices gate g1
 - type: change-request
-- refs: M628
+- refs: M906
 - from: natron-executor-2
 
 Gate g1 (run 50676211369, release, 1edb599a2b) ctest shard 1: `NatronUtilityRasterPart4` and `NatronUtilitySamplingDelegate` failed and passed on retry. M628 changes only the Storm texture budget (GpuTextureBudget/StormTextureBudget), not the Natron utility renderer. Route to the current flakes milestone.

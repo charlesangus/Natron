@@ -2377,7 +2377,9 @@ PyroSolver::outputKeptFrame(int frame) const
         if (!_hasOutput) {
             return false;
         }
-        if (_outputFrame == frame) {
+        if (_outputFrame != frame) {
+            _outputShownAway = true;
+        } else if (_outputKept || !_outputShownAway) {
             return _outputKept;
         }
         series = _outputSeries;
@@ -2420,6 +2422,7 @@ PyroSolver::commitOutput(const GeoSimSeries& series,
     _outputSeries = series;
     _outputFrame = frame;
     _outputKept = kept;
+    _outputShownAway = false;
     _hasOutput = true;
 
     return true;
@@ -2981,6 +2984,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         {
             std::lock_guard<std::mutex> lock(_outputMutex);
             _outputKept = false;
+            _outputShownAway = false;
             _outputFrame = frame;
         }
 

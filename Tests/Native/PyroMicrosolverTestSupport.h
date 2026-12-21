@@ -277,8 +277,6 @@ public:
         return { kPushSideInput };
     }
 
-    virtual bool getMakeSettingsPanel() const OVERRIDE FINAL { return false; }
-
 private:
     static constexpr NodeSpec kNodeSpec = pushMicrosolverSpec();
 

@@ -674,6 +674,9 @@ private:
     int _outputFrame = 0;
     bool _outputKept = false;
     bool _hasOutput = false;
+    // Set once another frame is shown after _outputFrame was output: the engine's geometry cache
+    // can show _outputFrame again without asking this node, and it is then a kept frame.
+    mutable bool _outputShownAway = false;
 
     // The notes of the frames solved, which showing a kept frame posts again. Kept apart from the
     // solved frames because a walk holds the resident state, and the cache only details.

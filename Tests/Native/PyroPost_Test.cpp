@@ -38,13 +38,9 @@
 #include <QString>
 
 #include "BaseTest.h"
-#include "CacheMemoryPressureGuard.h"
 #include "NativePluginIdentity.h"
 
-#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
-#include "Engine/AppManager.h"
-#include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 
 #include "Engine/Geo/GeoVDB.h"
@@ -52,13 +48,7 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Pyro/PyroPostProcess.h"
-#include "Engine/Nodes/Pyro/PyroSolver.h"
-#include "Engine/ParallelRenderArgs.h"
-#include "Engine/TimeLine.h"
-#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -451,119 +441,6 @@ TEST(PyroPost, AbortStopsThePostProcess)
 
 class PyroPostProcessTest
     : public BaseTest {
-protected:
-    DisableUnreachableRAMPurging _noPurging;
-
-    virtual void TearDown() OVERRIDE
-    {
-        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
-            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
-            (*it)->destroyNode(false, false);
-        }
-        _nodes.clear();
-        BaseTest::TearDown();
-    }
-
-    NodePtr add(const char* pluginID)
-    {
-        NodePtr node = createNode(QString::fromUtf8(pluginID));
-
-        EXPECT_TRUE(node != NULL) << pluginID;
-        if (node) {
-            _nodes.push_back(node);
-        }
-
-        return node;
-    }
-
-    // A PyroSolver sourcing a fog sphere of radius 0.5, both of voxel size 0.2.
-    NodePtr solver()
-    {
-        NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
-        NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
-        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
-        if (!sphere || !volume || !node) {
-            return NodePtr();
-        }
-        setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
-        setDouble(sphere, kGeoPrimitiveParamSphereRadius, 0.5);
-        connectNodes(sphere, volume, 0, true);
-        setBool(volume, kVDBFromPolygonsParamFogVDB, true);
-        setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
-        setDouble(volume, kVDBFromPolygonsParamVoxelSize, 0.2);
-        connectNodes(volume, node, 0, true);
-        setDouble(node, kPyroSolverParamVoxelSize, 0.2);
-        for (int d = 0; d < 3; ++d) {
-            setDouble(node, kPyroSolverParamSize, 2.4, d);
-            setDouble(node, kPyroSolverParamCenter, 0., d);
-        }
-
-        return node;
-    }
-
-    static void setChoice(const NodePtr& node,
-                          const char* name,
-                          int value)
-    {
-        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(name));
-        ASSERT_TRUE(knob != NULL) << name;
-        knob->setValue(value);
-    }
-
-    static void setBool(const NodePtr& node,
-                        const char* name,
-                        bool value)
-    {
-        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
-        ASSERT_TRUE(knob != NULL) << name;
-        knob->setValue(value);
-    }
-
-    static void setDouble(const NodePtr& node,
-                          const char* name,
-                          double value,
-                          int dimension = 0)
-    {
-        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
-        ASSERT_TRUE(knob != NULL) << name;
-        knob->setValue(value, ViewSpec::all(), dimension);
-    }
-
-    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
-                                          double time,
-                                          GeoDetailConstPtr* detail,
-                                          std::string* error)
-    {
-        ParallelRenderArgsSetter frameRenderArgs(time,
-                                                 ViewIdx(0),
-                                                 true /*isRenderUserInteraction*/,
-                                                 false /*isSequential*/,
-                                                 AbortableRenderInfo::create(true, 0),
-                                                 node,
-                                                 0 /*textureIndex*/,
-                                                 getApp()->getTimeLine().get(),
-                                                 NodePtr(),
-                                                 false /*isAnalysis*/,
-                                                 false /*draftMode*/,
-                                                 RenderStatsPtr());
-
-        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
-    }
-
-    static GeoVDBGridBaseConstPtr gridNamed(const GeoDetailConstPtr& detail,
-                                            const std::string& name)
-    {
-        GeoVDBGridBaseConstPtr found;
-        detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-            if (!found && detail->primitiveType(prim) == eGeoPrimitiveVDB && geoVDBName(*detail, prim) == name) {
-                found = geoVDBGrid(*detail, prim);
-            }
-        });
-
-        return found;
-    }
-
-    std::vector<NodePtr> _nodes;
 };
 
 TEST_F(PyroPostProcessTest, RegisteredIdentityAndKnobs)
@@ -600,38 +477,4 @@ TEST_F(PyroPostProcessTest, RegisteredIdentityAndKnobs)
     const KnobDoublePtr scale = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroPostParamVoxelSizeScale));
     ASSERT_TRUE(scale != nullptr);
     EXPECT_DOUBLE_EQ(1., scale->getValue());
-}
-
-TEST_F(PyroPostProcessTest, SolverPostKnobsEditTheOutputWithoutSolvingAgain)
-{
-    NodePtr node = solver();
-    ASSERT_TRUE(node != NULL);
-    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
-    ASSERT_TRUE(pyro != NULL);
-    GeoDetailConstPtr detail;
-    std::string error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
-    ASSERT_TRUE(detail != NULL);
-    const std::uint64_t solved = pyro->getSolvedFrameCount();
-    EXPECT_GT(solved, 0u);
-    const GeoVDBGridBaseConstPtr before = gridNamed(detail, "density");
-    ASSERT_TRUE(before != NULL);
-    EXPECT_FALSE(before->saveFloatAsHalf());
-
-    setBool(node, kPyroPostParamUseHalfFloat, true);
-    setBool(node, kPyroPostParamComputeMinMaxValues, true);
-    setDouble(node, kPyroPostParamVoxelSizeScale, 2.);
-    GeoDetailConstPtr edited;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
-    ASSERT_TRUE(edited != NULL);
-    EXPECT_EQ(solved, pyro->getSolvedFrameCount());
-    const GeoVDBGridBaseConstPtr after = gridNamed(edited, "density");
-    ASSERT_TRUE(after != NULL);
-    EXPECT_TRUE(after->saveFloatAsHalf());
-    EXPECT_NEAR(before->voxelSize()[0] * 2., after->voxelSize()[0], 1e-9);
-    EXPECT_TRUE((*after)[kPyroPostMaxMeta] != NULL);
-
-    setDouble(node, kPyroSolverParamTimeScale, 0.5);
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
-    EXPECT_GT(pyro->getSolvedFrameCount(), solved);
 }

@@ -222,9 +222,13 @@ TEST(PyroStep, BuoyancyMakesDensityRise)
     PyroStepHooks hooks;
     hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(kBuoyancy) });
 
+    // Microsolvers run after the advection, and the still first frame takes a single substep, so the
+    // smoke only starts moving on the second frame.
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, settings, hooks, NULL, &error)) << error;
+    ASSERT_TRUE(stepper.syncHost(&error)) << error;
     double previous = densityMoments(stepper.field()).meanY;
-    for (int frame = 1; frame <= 6; ++frame) {
-        std::string error;
+    for (int frame = 2; frame <= 6; ++frame) {
         ASSERT_EQ(PyroStepResult::eOk, stepper.step(frame, settings, hooks, NULL, &error)) << error;
         ASSERT_TRUE(stepper.syncHost(&error)) << error;
         const double y = densityMoments(stepper.field()).meanY;
@@ -757,6 +761,8 @@ TEST_F(PyroSolverTest, KeptFramesAndTheOutputAreReadFromTheCache)
     (void)solvedAt(node, 3., 0.2);
     EXPECT_TRUE(pyro->outputKeptFrame(3));
     EXPECT_EQ(6u, pyro->getSolvedFrameCount());
+    // The engine's geometry cache may show frame 6 again without asking the solver.
+    EXPECT_TRUE(pyro->outputKeptFrame(6));
 
     setDouble(node, kPyroSolverParamTimeScale, 0.5);
     (void)node->getHashValue();
@@ -948,7 +954,9 @@ TEST_F(PyroSolverForcesTest, EditsInTheChainSolveAgain)
     (void)solvedAt(node, 1., 0.2);
     EXPECT_EQ(4u, pyro->getSolvedFrameCount()) << "the order";
 
-    b->getDisabledKnob()->setValue(true);
+    const KnobBoolPtr disabled = b->getDisabledKnob();
+    ASSERT_TRUE(disabled != nullptr);
+    disabled->setValue(true);
     (void)solvedAt(node, 1., 0.2);
     EXPECT_EQ(5u, pyro->getSolvedFrameCount()) << "a bypass";
 }

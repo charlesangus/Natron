@@ -103,9 +103,14 @@ public:
 
     /**
      * @brief Outputs are picked up from their ports. A classic node drawn with ports still has an
-     * output edge for the main graph's pipe drags to carry, shown only while one is dragged.
+     * output edge for the main graph's pipe drags to carry, shown only during one.
      **/
     virtual bool hasOutputEdge() const OVERRIDE;
+
+    virtual bool drawsDanglingEdges() const OVERRIDE
+    {
+        return false;
+    }
 
     virtual ConnectorHit hitTest(const QPointF& scenePos,
                                  double grabRadius,

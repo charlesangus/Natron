@@ -52,13 +52,41 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const int kSpareSlot = -2;
 
-// Centres of count connectors spread evenly along a side of length length.
+// The length a side needs for count connectors.
+double
+sideLength(int count,
+           const VerticalGeometryParams& params)
+{
+    return (count > 0) ? (2. * params.inset + (count - 1) * params.spacing) : 0.;
+}
+
+// Where connector index of count sits along a side: in the middle of its even share of the side,
+// or, when that puts the outer ones too near the corners, spread between the two insets.
 double
 evenlySpaced(int index,
              int count,
-             double length)
+             double length,
+             double inset)
 {
-    return length * (index + 0.5) / count;
+    if (count < 2) {
+        return length / 2.;
+    }
+    const double first = std::max(inset, length / (2. * count));
+
+    return first + index * (length - 2. * first) / (count - 1);
+}
+
+VerticalGeometryParams
+defaultGeometryParams()
+{
+    VerticalGeometryParams params;
+
+    params.bodyWidth = VerticalLayout::defaultBodyWidth();
+    params.bodyHeight = VerticalLayout::defaultBodyHeight();
+    params.spacing = VerticalLayout::connectorSpacing();
+    params.inset = VerticalLayout::cornerRadius() + VerticalLayout::connectorRadius();
+
+    return params;
 }
 } // namespace
 
@@ -80,8 +108,8 @@ computeVerticalGeometry(const VerticalGeometryParams& params)
     const int outputCount = std::max<int>(1, (int)params.outputNames.size());
     const int widestSide = std::max(topSlots, outputCount);
 
-    g.bodyWidth = std::max(params.bodyWidth, widestSide * params.spacing);
-    g.bodyHeight = std::max(params.bodyHeight, maskCount * params.spacing);
+    g.bodyWidth = std::max(params.bodyWidth, sideLength(widestSide, params));
+    g.bodyHeight = std::max(params.bodyHeight, sideLength(maskCount, params));
 
     int top = 0;
     int side = 0;
@@ -89,20 +117,20 @@ computeVerticalGeometry(const VerticalGeometryParams& params)
     g.inputTangents.reserve(params.masks.size());
     for (bool mask : params.masks) {
         if (mask) {
-            g.inputPoints.push_back(QPointF(g.bodyWidth, evenlySpaced(side++, maskCount, g.bodyHeight)));
+            g.inputPoints.push_back(QPointF(g.bodyWidth, evenlySpaced(side++, maskCount, g.bodyHeight, params.inset)));
             g.inputTangents.push_back(QPointF(1., 0.));
         } else {
-            g.inputPoints.push_back(QPointF(evenlySpaced(top++, topSlots, g.bodyWidth), 0.));
+            g.inputPoints.push_back(QPointF(evenlySpaced(top++, topSlots, g.bodyWidth, params.inset), 0.));
             g.inputTangents.push_back(QPointF(0., -1.));
         }
     }
     if (params.variadic) {
         g.hasSpare = true;
-        g.sparePoint = QPointF(evenlySpaced(top, topSlots, g.bodyWidth), 0.);
+        g.sparePoint = QPointF(evenlySpaced(top, topSlots, g.bodyWidth, params.inset), 0.);
         g.spareTangent = QPointF(0., -1.);
     }
     for (int i = 0; i < outputCount; ++i) {
-        g.outputPoints.push_back(QPointF(evenlySpaced(i, outputCount, g.bodyWidth), g.bodyHeight));
+        g.outputPoints.push_back(QPointF(evenlySpaced(i, outputCount, g.bodyWidth, params.inset), g.bodyHeight));
         g.outputTangents.push_back(QPointF(0., 1.));
     }
 
@@ -138,7 +166,7 @@ VerticalLayout::VerticalLayout(NodeGui* node)
     : ConnectorLayout(node)
     , _inputCount(0)
 {
-    _geometry = computeVerticalGeometry(VerticalGeometryParams { defaultBodyWidth(), defaultBodyHeight(), connectorSpacing(), {}, false, {} });
+    _geometry = computeVerticalGeometry(defaultGeometryParams());
 }
 
 VerticalLayout::~VerticalLayout()
@@ -154,19 +182,31 @@ VerticalLayout::defaultBodyWidth()
 double
 VerticalLayout::defaultBodyHeight()
 {
-    return TO_DPIY(24);
+    return TO_DPIY(34);
 }
 
 double
 VerticalLayout::connectorSpacing()
 {
-    return TO_DPIX(16);
+    return TO_DPIX(18);
 }
 
 double
 VerticalLayout::connectorRadius()
 {
-    return TO_DPIX(4);
+    return TO_DPIX(5);
+}
+
+double
+VerticalLayout::hoveredConnectorRadius()
+{
+    return 1.2 * connectorRadius();
+}
+
+double
+VerticalLayout::cornerRadius()
+{
+    return TO_DPIX(6);
 }
 
 double
@@ -197,12 +237,6 @@ bool
 VerticalLayout::isSpareInput(int inputNb) const
 {
     return (inputNb >= 0) && (inputNb < (int)_slots.size()) && (_slots[inputNb] == kSpareSlot);
-}
-
-bool
-VerticalLayout::isMaskInput(int inputNb) const
-{
-    return (inputNb >= 0) && (inputNb < (int)_masks.size()) && _masks[inputNb];
 }
 
 bool
@@ -241,21 +275,17 @@ void
 VerticalLayout::computeGeometry()
 {
     _slots.assign(_inputCount, -1);
-    _masks.assign(_inputCount, false);
 
     NodePtr node = _node->getNode();
     EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
     if (!effect) {
-        _geometry = computeVerticalGeometry(VerticalGeometryParams { defaultBodyWidth(), defaultBodyHeight(), connectorSpacing(), {}, false, {} });
+        _geometry = computeVerticalGeometry(defaultGeometryParams());
 
         return;
     }
     const VariadicRun run = variadicRun(node);
 
-    VerticalGeometryParams params;
-    params.bodyWidth = defaultBodyWidth();
-    params.bodyHeight = defaultBodyHeight();
-    params.spacing = connectorSpacing();
+    VerticalGeometryParams params = defaultGeometryParams();
     for (int i = 0; i < (int)_inputCount; ++i) {
         if (!node->isInputVisible(i) || effect->isInputRotoBrush(i)) {
             continue;
@@ -268,9 +298,8 @@ VerticalLayout::computeGeometry()
         if (run.hides(i)) {
             continue;
         }
-        _masks[i] = effect->isInputMask(i);
         _slots[i] = (int)params.masks.size();
-        params.masks.push_back(_masks[i]);
+        params.masks.push_back(effect->isInputMask(i));
     }
     _geometry = computeVerticalGeometry(params);
 } // VerticalLayout::computeGeometry
@@ -280,7 +309,6 @@ VerticalLayout::resetInputs(std::size_t inputCount)
 {
     _inputCount = inputCount;
     _slots.assign(_inputCount, -1);
-    _masks.assign(_inputCount, false);
 }
 
 void

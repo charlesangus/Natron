@@ -28,6 +28,12 @@
 
 #include "Global/Macros.h"
 
+CLANG_DIAG_OFF(deprecated)
+CLANG_DIAG_OFF(uninitialized)
+#include <QColor>
+CLANG_DIAG_ON(deprecated)
+CLANG_DIAG_ON(uninitialized)
+
 #include "Engine/EngineFwd.h"
 
 #include "Gui/ConnectorLayout.h"
@@ -56,7 +62,14 @@ public:
     void showConnectorName(const ConnectorHit& hit);
     void hideConnectorName();
 
-    // The connector dots at their hovered size, then the name, in scene coordinates; for GUI tests.
+    // The colour the port of input inputNb, or of the output for -1, is filled with at rest: that of
+    // the pipe it takes.
+    QColor connectorColor(int inputNb) const;
+
+    virtual void onEdgeKindColorChanged() OVERRIDE FINAL;
+
+    // The connector dots at their hovered size, the name, then the name shown for a hovered
+    // connector, in scene coordinates; for GUI tests.
     std::vector<DecorationRect> getConnectorSceneRects() const;
 
 private:

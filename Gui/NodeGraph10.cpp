@@ -762,6 +762,16 @@ NodeGraph::portNearbyMouse(const QPoint& viewportPos,
     return true;
 }
 
+double
+NodeGraph::connectorPressReach() const
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+
+    // No wider than the hovered port, so a press on the body still moves the node.
+    return std::max(VerticalLayout::hoveredConnectorRadius(), TO_DPIX(3) / zoomFactor);
+}
+
 void
 NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
 {
@@ -782,8 +792,12 @@ NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
     _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
     const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
     assert(zoomFactor != 0);
-    const double grabRadius = Edge::grabRadiusPixels(false) / zoomFactor;
-    const double danglingGrabRadius = Edge::grabRadiusPixels(true) / zoomFactor;
+    // A carried pipe is dropped from farther than a press on the port itself reaches, so its port is
+    // named from as far.
+    const bool carrying = (_imp->_evtState == eEventStateDraggingArrow) || getPickedUpArrow();
+    const double pressReach = connectorPressReach();
+    const double grabRadius = carrying ? std::max(Edge::grabRadiusPixels(false) / zoomFactor, pressReach) : pressReach;
+    const double danglingGrabRadius = carrying ? std::max(Edge::grabRadiusPixels(true) / zoomFactor, pressReach) : pressReach;
     const QPointF scenePos = mapToScene(viewportPos);
 
     std::set<NodeGui*> seen;
@@ -869,13 +883,9 @@ NodeGraph::bodyConnectorAt(const QPoint& viewportPos,
 bool
 NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
 {
-    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
-    assert(zoomFactor != 0);
-    // No wider than the drawn dot and its hover ring, so a press on the body still moves the node.
-    const double reach = std::max(1.5 * VerticalLayout::connectorRadius(), TO_DPIX(3) / zoomFactor);
     NodeGuiPtr node;
     ConnectorHit hit;
-    if (!bodyConnectorAt(viewportPos, reach, true, &node, &hit)) {
+    if (!bodyConnectorAt(viewportPos, connectorPressReach(), true, &node, &hit)) {
         return false;
     }
     // Only a classic node drawn with ports has edges to drag; a network node's typed ports are
@@ -888,15 +898,14 @@ NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
     if (!arrow) {
         return false;
     }
-    _imp->_arrowRevealed = false;
+    hideCarriedEdge();
     if (!arrow->isVisible()) {
-        // A port node hides its unconnected inputs' edges: their ports stand for them.
-        if (!arrow->isOutputEdge() && !ports) {
+        // An unconnected input's edge is hidden because its port stands for it; a connected one's
+        // only when the node hides its inputs, which leaves nothing to drag.
+        if (!arrow->isOutputEdge() && !ports && arrow->hasSource()) {
             return false;
         }
-        arrow->setActive(true);
-        arrow->show();
-        _imp->_arrowRevealed = true;
+        showCarriedEdge(arrow);
         if (!arrow->isOutputEdge()) {
             arrow->dragSource(arrow->mapFromScene(mapToScene(viewportPos)));
         }

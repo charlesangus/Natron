@@ -602,7 +602,7 @@ NodeGui::initialize(NodeGraph* dag,
     Backdrop* isBd = dynamic_cast<Backdrop*>( iseffect.get() );
     if (!isBd && !internalNode->isOutputNode() && _connectorLayout->hasOutputEdge()) {
         _outputEdge = new Edge(thisAsShared, edgeParent());
-        if (dynamic_cast<PortNodeGui*>(this)) {
+        if (!_connectorLayout->drawsDanglingEdges()) {
             _outputEdge->setActive(false);
             _outputEdge->hide();
         }
@@ -4054,12 +4054,12 @@ NodeGui::refreshOutputEdgeVisibility()
     if (_outputEdge) {
         NodePtr node = getNode();
         // A classic node's nub stays on a connected output too, as the handle for pulling another
-        // pipe from it. Other nodes pull new pipes from their output connector instead, and a
-        // node with ports draws no stub at all: its output port is the handle.
+        // pipe from it. A layout without dangling edges draws no stub at all: its output
+        // connector is the handle.
         const bool classic = dynamic_cast<RadialLayout*>(_connectorLayout.get()) != 0;
-        const bool ports = dynamic_cast<PortNodeGui*>(this) != 0;
         const bool nubStyle = appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub;
-        const bool showStub = node && !ports && (node->getGuiOutputs().empty() || (classic && nubStyle));
+        const bool restingStub = node && _connectorLayout->drawsDanglingEdges() && (node->getGuiOutputs().empty() || (classic && nubStyle));
+        const bool showStub = restingStub || (node && isConnectorCarried(-1));
         if (showStub && isVisibleTo(parentItem())) {
             if ( !_outputEdge->isVisible() ) {
                 _outputEdge->setActive(true);
@@ -4070,6 +4070,29 @@ NodeGui::refreshOutputEdgeVisibility()
                 _outputEdge->setActive(false);
                 _outputEdge->hide();
             }
+        }
+    }
+}
+
+void
+NodeGui::setCarriedConnector(const std::optional<int>& inputNb)
+{
+    const std::optional<int> previous = _carriedConnector;
+    if (previous == inputNb) {
+        return;
+    }
+    _carriedConnector = inputNb;
+    if (!getNode()) {
+        return;
+    }
+    for (const std::optional<int>& changed : { previous, _carriedConnector }) {
+        if (!changed) {
+            continue;
+        }
+        if (*changed < 0) {
+            refreshOutputEdgeVisibility();
+        } else if (Edge* edge = getInputArrow(*changed)) {
+            edge->refreshState();
         }
     }
 }

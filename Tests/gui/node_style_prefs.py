@@ -26,6 +26,8 @@ STYLES = ("classic", "ports", "vertical")
 PREFS = ("imageNodeStyle", "usdNodeStyle", "geometryNodeStyle")
 DEFAULTS = {"imageNodeStyle": 0, "usdNodeStyle": 0, "geometryNodeStyle": 2}
 SHADER = "cycles_math"
+LABEL = "first line\nsecond line"
+INK_CONTRAST = 60
 
 try:
     import NatronEngine
@@ -110,6 +112,24 @@ try:
         eps = 0.01
         return (a[0] + eps < b[0] + b[2] and b[0] + eps < a[0] + a[2]
                 and a[1] + eps < b[1] + b[3] and b[1] + eps < a[1] + a[3])
+
+    def bands_with_ink(rect, count):
+        """Whether each of count equal bands of the scene rect shows text on its background."""
+        QApplication.processEvents()
+        view = root()
+        image = view.viewport().grab().toImage()
+        ratio = image.devicePixelRatio()
+        tl = view.mapFromScene(QPointF(rect[0], rect[1])) * ratio
+        br = view.mapFromScene(QPointF(rect[0] + rect[2], rect[1] + rect[3])) * ratio
+        if tl.x() < 0 or tl.y() < 0 or br.x() >= image.width() or br.y() >= image.height():
+            return []
+        found = []
+        for band in range(count):
+            y0 = tl.y() + (br.y() - tl.y()) * band // count
+            y1 = tl.y() + (br.y() - tl.y()) * (band + 1) // count
+            levels = [image.pixelColor(px, py).lightness() for py in range(int(y0), int(y1)) for px in range(int(tl.x()), int(br.x()))]
+            found.append(bool(levels) and max(levels) - min(levels) >= INK_CONTRAST)
+        return found
 
     def save_crop(node, name):
         QApplication.processEvents()
@@ -274,7 +294,36 @@ try:
         merge.disconnectInput(1)
         ok = yield ("until", lambda: not (edge_state(root(), merge, 1) or ("", False, False))[2], POLL_TIMEOUT_S)
         check(ok and merge.getInput(1) is None, "disconnecting Merge's A removes its pipe (got %r)" % (edge_state(root(), merge, 1),))
+        lone = make("Grade", 0, 900)
+        yield ("sleep", SETTLE_MS)
+        drawn = [i for i in range(lone.getMaxInputCount()) if (edge_state(root(), lone, i) or ("", False, False))[2]]
+        check(not drawn, "an unconnected Ports node draws no dangling input pipe (visible %r)" % drawn)
 
+        section("custom label on a Ports node")
+        lone.getParam("label").setValue(LABEL.split("\n")[0])
+        yield ("sleep", SETTLE_MS)
+        shown = dict((n, r) for n, on, r in decoration_rects(root(), lone) if on)
+        require("label" in shown, "a one-line label is shown on the Ports node", repr(shown))
+        one_line = shown["label"]
+        lone.getParam("label").setValue(LABEL)
+        app.clearSelection()
+        x, y = lone.getPosition()[0:2]
+        w, h = lone.getSize()[0:2]
+        root().centerOn(x + w / 2.0, y + h / 2.0)
+        yield ("sleep", SETTLE_MS)
+        shown = dict((n, r) for n, on, r in decoration_rects(root(), lone) if on)
+        require("label" in shown, "a two-line label is shown on the Ports node", repr(shown))
+        text = shown["label"]
+        check(text[3] >= 1.4 * one_line[3], "the second line makes the label taller (%.1f -> %.1f)" % (one_line[3], text[3]))
+        x, y = lone.getPosition()[0:2]
+        w, h = lone.getSize()[0:2]
+        check(text[0] >= x - 0.5 and text[1] >= y - 0.5 and text[0] + text[2] <= x + w + 0.5 and text[1] + text[3] <= y + h + 0.5,
+              "the label lies inside the body (%r in %r)" % (text, (x, y, w, h)))
+        hits = [n for n, r in shown.items() if (n == "title" or n.startswith("row:")) and overlap(r, text)]
+        check(not hits, "the label is clear of the title and the rows (got %r)" % hits)
+        ink = bands_with_ink(text, 2)
+        check(ink == [True, True], "both lines of the label are drawn (got %r)" % ink)
+        save_crop(lone, "node_style_ports_custom_label.png")
 
     run(steps())
 except Exception:

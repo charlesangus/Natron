@@ -51,6 +51,9 @@ struct VerticalGeometryParams {
     double bodyHeight = 0.;
     // The least distance between the centres of two connectors on the same side.
     double spacing = 0.;
+    // The least distance from a connector's centre to either end of its side, which keeps it off
+    // the body's rounded corners.
+    double inset = 0.;
     // One entry per drawn input, in input order: true for a mask, which enters from the right.
     std::vector<bool> masks;
     // Whether a spare connector, the next input of a variadic run, follows the inputs on top.
@@ -80,7 +83,7 @@ struct VerticalGeometry {
 /**
  * @brief Inputs spread evenly across the top, masks down the right side, outputs across the
  * bottom. The body widens, or for masks grows taller, so that no two connectors on a side are
- * closer than params.spacing.
+ * closer than params.spacing and none is closer than params.inset to a corner.
  **/
 VerticalGeometry computeVerticalGeometry(const VerticalGeometryParams& params);
 
@@ -109,6 +112,9 @@ public:
     static double defaultBodyHeight();
     static double connectorSpacing();
     static double connectorRadius();
+    // The radius a connector is drawn with while hovered, which is also what a press grabs.
+    static double hoveredConnectorRadius();
+    static double cornerRadius();
 
     // The body's size for the inputs as last laid out.
     double bodyWidth() const;
@@ -125,8 +131,6 @@ public:
     // Whether input inputNb is the spare that follows a variadic run's connected inputs.
     bool isSpareInput(int inputNb) const;
 
-    bool isMaskInput(int inputNb) const;
-
     // The name shown for a connector on hover.
     std::string connectorName(const ConnectorHit& hit) const;
 
@@ -142,6 +146,10 @@ public:
     {
         return true;
     }
+    virtual bool drawsDanglingEdges() const OVERRIDE FINAL
+    {
+        return false;
+    }
 
     // Recomputes which inputs are drawn and where, from the node's current inputs.
     void computeGeometry();
@@ -155,7 +163,6 @@ private:
     // Per input: its index into _geometry.inputPoints, kSpareSlot for the spare, or -1 when the
     // input is not drawn.
     std::vector<int> _slots;
-    std::vector<bool> _masks;
     VerticalGeometry _geometry;
 };
 

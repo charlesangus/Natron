@@ -170,6 +170,11 @@ public:
     // such node.
     Q_INVOKABLE QVariantList connectorAnchor(const QString& scriptName, int inputNb) const;
 
+    // Test hook for GUI scripts: ["#rrggbb", "#rrggbb"], the colour a Vertical node's port for
+    // input inputNb (-1 for its output) is filled with at rest and the colour its edge is drawn
+    // in. Empty for another style or a missing edge.
+    Q_INVOKABLE QVariantList connectorColors(const QString& scriptName, int inputNb) const;
+
     // Test hook for GUI scripts: [style, x, y, selected] of the named node's item, style being
     // "classic", "ports", "vertical", "dot" or "backdrop" and x, y its position. Empty when no
     // active node has that script name.
@@ -183,8 +188,9 @@ public:
     // Test hook for GUI scripts: one [name, shown, x, y, width, height] scene rect per decoration
     // of the named node, its badges as "badge:<kind>" and icons as "icon:<kind>", shown or not,
     // then per item it must not cover: a Vertical item's connector dots, at their hovered size, as
-    // "input:<n>" and "output" and its name as "name"; a Ports item's title area, label and rows
-    // as "title", "label" and "row:<n>". Empty when no active node has that script name.
+    // "input:<n>" and "output", its name as "name" and the name shown for a hovered connector as
+    // "hover:name"; a Ports item's title area, label and rows as "title", "label" and "row:<n>".
+    // Empty when no active node has that script name.
     Q_INVOKABLE QVariantList nodeDecorationRects(const QString& scriptName) const;
 
     // Test hook for GUI scripts: [source, current, visible] of the named node's input edge
@@ -394,6 +400,9 @@ public:
 
     // Returns false when no batch is open, in which case the caller refreshes at once.
     bool deferNodeRefresh(NodeGui* node, int refreshes);
+
+    // Lays the free end of a pipe picked up by a click at the cursor; without one, does nothing.
+    void dragPickedUpArrowToCursor();
 
     // True while a project load restores nodes: stacking, edges and the navigator wait for
     // onProjectNodesRestored().
@@ -659,7 +668,13 @@ private:
 
     void forgetPickedUpArrow();
 
-    void dragPickedUpArrowToCursor();
+    /**
+     * @brief Keeps arrow drawn while a gesture carries it, when its node draws no dangling edges,
+     * until hideCarriedEdge() or the next call. Any other node's edges are left alone.
+     **/
+    void showCarriedEdge(Edge* arrow);
+
+    void hideCarriedEdge();
 
     void setHoverEdge(Edge* edge);
 
@@ -689,9 +704,12 @@ private:
     /**
      * @brief Makes the pipe held by the connector under viewportPos of a vertical node, or of a
      * classic node drawn with ports, the dragged arrow: an input's pipe, or the output's stub,
-     * shown for the drag when it is hidden.
+     * shown for the gesture when it is hidden.
      **/
     bool beginConnectorDrag(const QPoint& viewportPos);
+
+    // The scene distance from which a press takes hold of a port, which hovering names.
+    double connectorPressReach() const;
 
     /**
      * @brief Connects arrow through the connector it is dropped on at viewportPos, or for an
@@ -699,6 +717,11 @@ private:
      * no connector takes the drop; *connected then tells whether a connection was made.
      **/
     bool dropArrowOnConnector(Edge* arrow, const QPoint& viewportPos, bool* connected);
+
+    // The two steps of dropArrowOnConnector(): the connector that takes the drop, if any, and the
+    // connection to it, which returns whether it was made.
+    bool connectorTakingDrop(Edge* arrow, const QPoint& viewportPos, NodeGuiPtr* target, ConnectorHit* hit);
+    bool connectArrowToConnector(Edge* arrow, const NodeGuiPtr& target, const ConnectorHit& hit);
 
     /**
      * @brief The port a press at viewportPos picks a pipe up from, as portNearbyMouse() finds it,

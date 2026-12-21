@@ -5,12 +5,13 @@ the dragged output that can take it, an input kiss from a vertical node's dangli
 disconnecting a vertical node, dropping a node on a curved pipe where the curve, not its chord,
 passes, Ctrl+click on a pipe's bend point inserting a Dot, Ctrl-dragging a bend point out into a
 Dot, pulling pipes from a vertical node's output connector and from an unconnected input connector,
-the output stub hiding once the output is connected, and copy/paste of vertical and mixed graphs
+the output stub hiding once the output is connected, a click on a port picking its pipe up to follow
+the cursor until the next click connects it or Escape puts it away, and copy/paste of vertical and mixed graphs
 keeping their connections. Then, with a GeoPrimitive selected, creates GeoTransform and GeoNormals
 from the Tab menu and checks each lands centred below the one before without overlap, and that a
 Blur created under a Constant still lands where classic nodes always have. Last, with Image Node
 Style set to Ports: pipes pulled from a Ports Merge's output port (a second one too) and from an
-unconnected input row's port, an output kiss onto a Ports Merge taking the free input row nearest
+unconnected input row's port, a click carrying a pipe from either, an output kiss onto a Ports Merge taking the free input row nearest
 the dragged output, and a Blur created from the Tab menu landing to the right of the selected
 Constant, top-aligned. The preferences it changes are restored at the end.
 
@@ -40,11 +41,15 @@ PIPE_SHAPE_BEZIER = 1
 MOVE_TO = 0
 # Above a top connector, inside the kiss reach (18 viewport px) of the target's body.
 KISS_GAP = 5.0
+# How far, in scene units, a carried pipe may end from the cursor.
+CARRY_TOLERANCE = 3.0
 # A press this far above a vertical body's output connector lands on the body, clear of the dot.
 BODY_ABOVE_OUTPUT = 10.0
 # Each swing of a shake, in scene units: three times the detector's minimum amplitude.
 SWING = 120.0
 DOT_DRAG = (40.0, 20.0)
+# Past a port's grab area, within the length its unconnected pipe would have.
+BESIDE_PORT = 14.0
 PLACE_TOLERANCE = 1.5
 CLASSIC_GAP = 30.0
 STYLE_PORTS = 1
@@ -138,6 +143,10 @@ try:
         elements = [(int(got[i]), (got[i + 1], got[i + 2])) for i in range(4, len(got), 3)]
         return bool(got[1]), (got[2], got[3]), elements
 
+    def shown_connector_name(node):
+        items = [i for i in root_graph().items() if str(i.data(0)) == "verticalConnectorName" and str(i.data(1)) == name(node)]
+        return next((str(i.text()) for i in items if i.isVisible()), "")
+
     def output_stub_shown(node):
         return edge(node, -1)[0]
 
@@ -187,6 +196,28 @@ try:
         press(graph, start)
         move(graph, start, end)
         release(graph, end)
+
+    def click(graph, pos):
+        press(graph, pos)
+        release(graph, pos)
+
+    def hover(graph, start, end):
+        """Moves the cursor with no button down, as while a click-carried pipe follows it."""
+        for i in range(1, DRAG_STEPS + 1):
+            f = i / float(DRAG_STEPS)
+            pos = (start[0] + (end[0] - start[0]) * f, start[1] + (end[1] - start[1]) * f)
+            send_mouse(graph, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
+        return end
+
+    def check_carried(node, input_nb, cursor, message):
+        """The pipe of node's connector input_nb (-1 for its output) is drawn from it to the cursor."""
+        visible, _bend, elements = edge(node, input_nb)
+        port = anchor(node, input_nb)
+        ends = (elements[0][1], elements[-1][1]) if elements else (port, port)
+        free, held = ends if input_nb >= 0 else (ends[1], ends[0])
+        off = math.hypot(free[0] - cursor[0], free[1] - cursor[1])
+        check(visible and off <= CARRY_TOLERANCE, "%s (visible %s, port %r, held end %r, free end %r, cursor %r)"
+              % (message, visible, port, held, free, cursor))
 
     def key(graph, etype, k, modifiers):
         QApplication.sendEvent(graph, QKeyEvent(etype, k, modifiers))
@@ -360,15 +391,14 @@ try:
               "(input 1 %s)" % name(displace.getInput(1)))
         check(same(displace.getInput(0), prim), "output-kiss: the Source connector keeps GeoPrimitive")
 
-        # ---- an input kiss: a vertical node's dangling input tip dropped on a vertical body.
+        # ---- an input kiss: a vertical node's free input port dropped on a vertical body.
         gt.section("input-kiss")
         upstream = create("GeoPrimitive", 1200, 0)
         mover = create("GeoTransform", 1500, 300)
         fresh(graph, [upstream, mover])
         yield ("sleep", SETTLE_MS)
-        visible, _bend, elements = edge(mover, 0)
-        require(visible and elements, "input-kiss: GeoTransform's unconnected input is drawn")
-        tip = elements[0][1]
+        check(not edge(mover, 0)[0], "input-kiss: GeoTransform's unconnected input draws no pipe")
+        tip = anchor(mover, 0)
         target = body_point(upstream)
         start = press(graph, body_point(mover))
         end = (start[0] + target[0] - tip[0], start[1] + target[1] - tip[1])
@@ -417,7 +447,7 @@ try:
                % (on_curve, distance_to_line(on_curve, curve[0], curve[3])))
         grip = body_point(mover)
         mx, my = anchor(mover, -1)
-        body_centre = (mx, my - 12.0)
+        body_centre = (mx, my - box(mover)[3] / 2.0)
         end = (grip[0] + on_curve[0] - body_centre[0], grip[1] + on_curve[1] - body_centre[1])
         press(graph, grip)
         move(graph, grip, end)
@@ -472,7 +502,7 @@ try:
             check(abs(dx - bend[0]) > 1.0 or abs(dy - bend[1]) > 1.0,
                   "bend-point: the drag moved the new Dot off the bend point (Dot at %r, bend %r)" % ((dx, dy), bend))
 
-        # ---- pipes pulled from connectors, and the output stub hidden once connected.
+        # ---- pipes pulled from connectors, which draw no stub while unconnected.
         gt.section("connector-drag")
         src = create("GeoPrimitive", 7000, 0)
         first = create("GeoTransform", 6800, 300)
@@ -480,7 +510,71 @@ try:
         third = create("GeoTransform", 7600, 300)
         fresh(graph, [src, first, second, third])
         yield ("sleep", SETTLE_MS)
-        check(output_stub_shown(src), "connector-drag: an unconnected vertical output shows its stub")
+        check(not output_stub_shown(src), "connector-drag: an unconnected vertical output draws no stub")
+        for what, node, input_nb, side in (("input", first, 0, -1.0), ("output", src, -1, 1.0)):
+            at = anchor(node, input_nb)
+            press(graph, at)
+            move(graph, at, (at[0] + 60.0, at[1] + side * 60.0))
+            check(edge(node, input_nb)[0], "connector-drag: dragging from a free %s port draws the pipe" % what)
+            release(graph, (at[0] + 60.0, at[1] + side * 60.0))
+            yield ("sleep", SETTLE_MS)
+            check(not edge(node, input_nb)[0], "connector-drag: a %s pipe dropped on empty space leaves only the port" % what)
+            beside = (at[0], at[1] + side * BESIDE_PORT)
+            press(graph, beside)
+            move(graph, beside, (at[0], at[1] + side * 60.0))
+            check(not edge(node, input_nb)[0], "connector-drag: a press beside a free %s port starts no pipe" % what)
+            release(graph, (at[0], at[1] + side * 60.0))
+            app.clearSelection()
+            click(graph, at)
+            cursor = hover(graph, at, (at[0] + 60.0, at[1] + side * 60.0))
+            yield ("sleep", SETTLE_MS)
+            shot(graph, "09-carried-%s" % what)
+            check_carried(node, input_nb, cursor, "connector-click: a click on a free %s port picks its pipe up" % what)
+            x, y = node.getPosition()
+            node.setPosition(x + 10.0, y)
+            yield ("sleep", SETTLE_MS)
+            check_carried(node, input_nb, cursor, "connector-click: the %s pipe stays at the cursor as its node moves" % what)
+            node.setPosition(x, y)
+            escape(graph)
+            yield ("sleep", SETTLE_MS)
+            check(not edge(node, input_nb)[0], "connector-click: Escape leaves only the %s port" % what)
+            click(graph, at)
+            empty = hover(graph, at, (at[0] + 60.0, at[1] + side * 60.0))
+            click(graph, empty)
+            yield ("sleep", SETTLE_MS)
+            check(not edge(node, input_nb)[0], "connector-click: a click on empty space leaves only the %s port" % what)
+        check(first.getInput(0) is None, "connector-drag: none of these gestures connects anything")
+        for what, start, end in (("input", anchor(first, 0), anchor(src, -1)), ("output", anchor(src, -1), anchor(first, 0))):
+            click(graph, start)
+            hover(graph, start, end)
+            click(graph, end)
+            yield ("sleep", SETTLE_MS)
+            check(same(first.getInput(0), src), "connector-click: a pipe carried from the %s port connects to the port clicked "
+                  "(GeoTransform <- %s)" % (what, name(first.getInput(0))))
+            check(not output_stub_shown(src), "connector-click: connecting from the %s port leaves no stub" % what)
+            first.disconnectInput(0)
+            yield ("sleep", SETTLE_MS)
+            check(not edge(first, 0)[0] and not output_stub_shown(src),
+                  "connector-click: disconnected again, both ports from the %s click draw no pipe" % what)
+        start = anchor(src, -1)
+        click(graph, start)
+        cursor = hover(graph, start, (start[0] + 60.0, start[1] + 60.0))
+        check(second.connectInput(0, src), "connector-click: connect the carried output elsewhere")
+        yield ("sleep", SETTLE_MS)
+        check_carried(src, -1, cursor, "connector-click: the output pipe stays carried when its node gains an output")
+        escape(graph)
+        second.disconnectInput(0)
+        yield ("sleep", SETTLE_MS)
+        check(not output_stub_shown(src), "connector-click: Escape puts the output pipe away")
+        press(graph, anchor(src, -1))
+        move(graph, anchor(src, -1), anchor(first, 0))
+        got = shown_connector_name(first)
+        check(got == "Source", "connector-drag: a pipe held over GeoTransform's input port names it (got %r)" % got)
+        away = (anchor(src, -1)[0] + 60.0, anchor(src, -1)[1] + 60.0)
+        move(graph, anchor(first, 0), away)
+        release(graph, away)
+        yield ("sleep", SETTLE_MS)
+        check(first.getInput(0) is None, "connector-drag: the held pipe let go on empty space connects nothing")
         drag(graph, anchor(src, -1), anchor(first, 0))
         yield ("sleep", SETTLE_MS)
         check(same(first.getInput(0), src), "connector-drag: output connector onto an input connector connects "
@@ -499,10 +593,13 @@ try:
         check(same(third.getInput(0), src), "connector-drag: an input connector dragged onto an output connector connects "
               "(got %s)" % name(third.getInput(0)))
         start = anchor(src, -1)
-        press(graph, start)
-        release(graph, start)
+        click(graph, start)
+        cursor = hover(graph, start, (start[0] + 60.0, start[1] + 60.0))
         yield ("sleep", SETTLE_MS)
-        check(not output_stub_shown(src), "connector-drag: a click on a connected output connector leaves the stub hidden")
+        check_carried(src, -1, cursor, "connector-click: a click on a connected output connector picks up a new pipe")
+        escape(graph)
+        yield ("sleep", SETTLE_MS)
+        check(not output_stub_shown(src), "connector-click: Escape hides the connected output's pipe again")
         check(same(first.getInput(0), src) and same(second.getInput(0), src) and same(third.getInput(0), src),
               "connector-drag: the click changes no connection")
 
@@ -587,11 +684,21 @@ try:
               % (name(grade2.getInput(0)), name(grade.getInput(0))))
         check(not output_stub_shown(merge), "ports: the output draws no stub after the drags")
         start = anchor(merge, 0)
-        press(graph, start)
-        release(graph, start)
+        click(graph, start)
+        cursor = hover(graph, start, (start[0] - 60.0, start[1] + 60.0))
         yield ("sleep", SETTLE_MS)
-        check(merge.getInput(0) is None and not edge(merge, 0)[0],
-              "ports: a click on an unconnected input port connects nothing and leaves its edge hidden")
+        check_carried(merge, 0, cursor, "ports: a click on an unconnected input port picks its pipe up")
+        escape(graph)
+        yield ("sleep", SETTLE_MS)
+        check(merge.getInput(0) is None and not edge(merge, 0)[0], "ports: Escape connects nothing and hides the pipe again")
+        start = anchor(source, -1)
+        click(graph, start)
+        click(graph, hover(graph, start, anchor(merge, 1)))
+        yield ("sleep", SETTLE_MS)
+        check(same(merge.getInput(1), source) and not output_stub_shown(source),
+              "ports: a pipe carried from the Constant's output connects to the A row clicked (A <- %s)" % name(merge.getInput(1)))
+        merge.disconnectInput(1)
+        yield ("sleep", SETTLE_MS)
         drag(graph, anchor(merge, 1), anchor(source, -1))
         yield ("sleep", SETTLE_MS)
         shot(graph, "14-ports-input-drag")

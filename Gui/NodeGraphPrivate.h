@@ -304,9 +304,8 @@ public:
     QPointF _lastSelectionStartPointScene;
     EventStateEnum _evtState;
     Edge* _arrowSelected;
-    // The dragged arrow, an output stub or an input edge, was hidden and is shown only for the
-    // drag, to be hidden again on release.
-    bool _arrowRevealed = false;
+    // The node showCarriedEdge() keeps an edge drawn for, null when there is none.
+    NodeGuiWPtr _carriedEdgeNode;
     mutable QMutex _nodesMutex;
     IndexedNodeGuiList _nodes;
     IndexedNodeGuiList _nodesTrash;

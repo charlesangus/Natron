@@ -134,6 +134,15 @@ public:
     }
 
     /**
+     * @brief Whether an unconnected input or output is drawn as a dangling edge. When not, its
+     * connector stands for it, and its edge is only drawn while a gesture carries it.
+     **/
+    virtual bool drawsDanglingEdges() const
+    {
+        return true;
+    }
+
+    /**
      * @brief Whether the layout draws input inputNb at all; the edge of one it does not draw is
      * hidden.
      **/

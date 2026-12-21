@@ -236,6 +236,10 @@ public:
 
     void refreshDataKindPenNow(bool force = false);
 
+    // The cached colour of the data kind the edge carries or, for an unconnected input, accepts;
+    // black for a kind without a colour of its own.
+    QColor getKindColor() const;
+
     // The pen the line is stroked with in the current state, dashes included.
     QPen getDrawnPen() const;
 

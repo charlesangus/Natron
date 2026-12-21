@@ -816,6 +816,12 @@ NodeGraph::restyleNodes()
         const bool panelClosed = panel && panel->isClosed();
         const bool panelFloating = panel && panel->isFloating();
         const bool panelMinimized = old->isSettingsPanelMinimized();
+        const bool holdsPickedUpArrow = hasPickedUpArrow() && (_imp->_pickedUpArrowNode.lock() == old);
+        const int pickedUpInput = _imp->_pickedUpArrowInput;
+        const PickUpEndEnum pickedUpArrowEnd = _imp->_pickedUpArrowEnd;
+        if (holdsPickedUpArrow) {
+            forgetPickedUpArrow();
+        }
 
         old->destroyGuiForRestyle();
 
@@ -835,6 +841,10 @@ NodeGraph::restyleNodes()
             if (output) {
                 output->doRefreshEdgesGUI();
             }
+        }
+        Edge* pickedUp = holdsPickedUpArrow ? fresh->getInputArrow(pickedUpInput) : 0;
+        if (pickedUp) {
+            pickUpArrow(pickedUp, pickedUpArrowEnd);
         }
         if (selected && _imp->_selection.push_back(fresh)) {
             fresh->setUserSelected(true);

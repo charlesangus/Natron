@@ -33,6 +33,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -711,6 +712,22 @@ public:
     // style) into this node's input and output edges.
     void refreshEdgesPipeStyle();
 
+    // Called when Edge::getKindColor() may have changed for one of this node's input edges or its
+    // output edge.
+    virtual void onEdgeKindColorChanged() { }
+
+    /**
+     * @brief Sets the connector, an input number or -1 for the output, whose pipe a gesture
+     * carries. Its edge stays drawn, even unconnected in a layout without dangling edges, until
+     * another connector or none is set, when it goes back to its usual visibility.
+     **/
+    void setCarriedConnector(const std::optional<int>& inputNb);
+
+    bool isConnectorCarried(int inputNb) const
+    {
+        return _carriedConnector == inputNb;
+    }
+
     // Runs the refreshes, NodeGraph::DeferredRefreshEnum flags, this node left to a node refresh
     // batch.
     void runDeferredRefreshes(int refreshes);
@@ -1198,6 +1215,8 @@ private:
     /*the graphical input arrows*/
     std::vector<Edge*> _inputEdges;
     Edge* _outputEdge;
+    // By number rather than as an Edge*, since the input edges can be rebuilt meanwhile.
+    std::optional<int> _carriedConnector;
     std::unique_ptr<ConnectorLayout> _connectorLayout;
     NodeSettingsPanel* _settingsPanel;
 

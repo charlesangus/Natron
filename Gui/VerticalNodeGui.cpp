@@ -32,7 +32,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
-#include <QBrush>
+#include <QColor>
 #include <QFont>
 #include <QGraphicsItem>
 #include <QGraphicsPixmapItem>
@@ -47,6 +47,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 
+#include "Gui/Edge.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/VerticalLayout.h"
@@ -54,9 +55,24 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 namespace {
-const int kCornerRadius = 6;
 const double kConnectorNameGap = 3.;
 const double kSideDecorationGap = 3.;
+
+// A thin edge that keeps a port apart from a body or background of its own colour: darker than the
+// fill, or a grey just above it when the fill is too dark for that to show.
+QColor
+portOutlineColor(const QColor& fill)
+{
+    return (fill.lightnessF() < 0.25) ? QColor(110, 110, 110) : fill.darker(260);
+}
+
+QColor
+hoveredPortColor(const QColor& fill)
+{
+    const double lift = 0.35;
+
+    return QColor::fromRgbF(fill.redF() + (1. - fill.redF()) * lift, fill.greenF() + (1. - fill.greenF()) * lift, fill.blueF() + (1. - fill.blueF()) * lift);
+}
 } // namespace
 
 /**
@@ -87,7 +103,7 @@ public:
 
     virtual QRectF boundingRect() const OVERRIDE FINAL
     {
-        const double margin = 2. * VerticalLayout::connectorRadius() + 1.;
+        const double margin = VerticalLayout::hoveredConnectorRadius() + 1.;
 
         return _node->bodyRect().adjusted(-margin, -margin, margin, margin);
     }
@@ -100,7 +116,7 @@ public:
         if (!layout) {
             return path;
         }
-        const double radius = 1.5 * VerticalLayout::connectorRadius();
+        const double radius = VerticalLayout::hoveredConnectorRadius();
         const std::vector<Edge*>& inputs = _node->getInputsArrows();
         for (int i = 0; i < (int)inputs.size(); ++i) {
             QPointF point;
@@ -122,7 +138,6 @@ public:
         if (!layout) {
             return;
         }
-        const double radius = VerticalLayout::connectorRadius();
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing, true);
         const std::vector<Edge*>& inputs = _node->getInputsArrows();
@@ -133,23 +148,23 @@ public:
                 continue;
             }
             const bool hovered = (_hovered.kind == eConnectorKindInput) && (_hovered.inputNb == i);
-            drawDot(painter, point, hovered ? radius * 1.5 : radius, hovered, layout->isMaskInput(i));
+            drawDot(painter, point, _node->connectorColor(i), hovered);
         }
         const bool outputHovered = (_hovered.kind == eConnectorKindOutput);
-        drawDot(painter, layout->outputConnectorPosition(), outputHovered ? radius * 1.5 : radius, outputHovered, false);
+        drawDot(painter, layout->outputConnectorPosition(), _node->connectorColor(-1), outputHovered);
         painter->restore();
     }
 
 private:
     static void drawDot(QPainter* painter,
                         const QPointF& centre,
-                        double radius,
-                        bool hovered,
-                        bool mask)
+                        const QColor& fill,
+                        bool hovered)
     {
-        const QColor outline = mask ? QColor(150, 190, 230) : QColor(210, 210, 210);
-        painter->setPen(QPen(outline, 1.5));
-        painter->setBrush(hovered ? QBrush(outline) : QBrush(QColor(40, 40, 40)));
+        // The outline is stroked inside the radius, so that it takes nothing from the icon's room.
+        const double radius = (hovered ? VerticalLayout::hoveredConnectorRadius() : VerticalLayout::connectorRadius()) - 0.5;
+        painter->setPen(QPen(portOutlineColor(fill), 1.));
+        painter->setBrush(hovered ? hoveredPortColor(fill) : fill);
         painter->drawEllipse(centre, radius, radius);
     }
 
@@ -179,7 +194,7 @@ VerticalNodeGui::getVerticalLayout() const
 int
 VerticalNodeGui::bodyCornerRadius() const
 {
-    return TO_DPIX(kCornerRadius);
+    return (int)VerticalLayout::cornerRadius();
 }
 
 void
@@ -295,6 +310,22 @@ VerticalNodeGui::badgeCenter(NodeBadgeEnum badge,
     return NodeGui::badgeCenter(badge, bbox);
 }
 
+QColor
+VerticalNodeGui::connectorColor(int inputNb) const
+{
+    const Edge* edge = getInputArrow(inputNb);
+
+    return edge ? edge->getKindColor() : QColor(Qt::black);
+}
+
+void
+VerticalNodeGui::onEdgeKindColorChanged()
+{
+    if (_dots) {
+        _dots->update();
+    }
+}
+
 std::vector<NodeGui::DecorationRect>
 VerticalNodeGui::getConnectorSceneRects() const
 {
@@ -303,7 +334,7 @@ VerticalNodeGui::getConnectorSceneRects() const
     if (!layout) {
         return rects;
     }
-    const double radius = 1.5 * VerticalLayout::connectorRadius();
+    const double radius = VerticalLayout::hoveredConnectorRadius();
     const QSizeF size(2. * radius, 2. * radius);
     const std::vector<Edge*>& inputs = getInputsArrows();
     for (int i = 0; i < (int)inputs.size(); ++i) {
@@ -318,6 +349,9 @@ VerticalNodeGui::getConnectorSceneRects() const
     NodeGraphTextItem* name = getNameItem();
     if (name) {
         rects.push_back(DecorationRect { QString::fromUtf8("name"), name->isVisible(), name->mapRectToScene(name->boundingRect()) });
+    }
+    if (_connectorName) {
+        rects.push_back(DecorationRect { QString::fromUtf8("hover:name"), _connectorName->isVisible(), _connectorName->mapRectToScene(_connectorName->boundingRect()) });
     }
 
     return rects;
@@ -362,7 +396,7 @@ VerticalNodeGui::placeConnectorName()
         return;
     }
     const QRectF text = _connectorName->boundingRect();
-    const double reach = 1.5 * VerticalLayout::connectorRadius() + kConnectorNameGap;
+    const double reach = VerticalLayout::hoveredConnectorRadius() + kConnectorNameGap;
     QPointF point;
     QPointF tangent;
     if (_shownConnector.kind == eConnectorKindOutput) {
@@ -374,8 +408,17 @@ VerticalNodeGui::placeConnectorName()
         return;
     }
     // Off the body, to the right of the pipe, so neither the pipe nor the body covers it.
-    const bool below = tangent.y() > 0.5;
-    _connectorName->setPos(point.x() + reach, below ? point.y() + reach : point.y() - text.height() - reach);
+    bool below = tangent.y() > 0.5;
+    double y = below ? point.y() + reach : point.y() - text.height() - reach;
+    NodeGraphTextItem* name = getNameItem();
+    if ((tangent.x() > 0.5) && name && name->isVisible()) {
+        // The node's name sits right of the masks, so a mask's goes over or under it, whichever is
+        // nearer.
+        const QRectF nameRect = name->mapRectToParent(name->boundingRect());
+        below = (point.y() - nameRect.top()) > (nameRect.bottom() - point.y());
+        y = below ? std::max(point.y() + reach, nameRect.bottom()) : std::min(y, nameRect.top() - text.height());
+    }
+    _connectorName->setPos(point.x() + reach, y);
 }
 
 NATRON_NAMESPACE_EXIT

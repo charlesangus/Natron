@@ -652,23 +652,25 @@ NodeGraph::updateKissPreview()
         nodesById[id] = gui;
         EffectInstancePtr effect = node->getEffectInstance();
 
+        const ConnectorLayout* layout = gui->getConnectorLayout();
         const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui.get());
-        // A port node hides its free inputs' edges; their ports are where they are reached.
-        const bool portInputs = ports && gui->getConnectorLayout()->hasOutputEdge();
+        // A node without dangling edges hides its free inputs' edges; their ports are where they
+        // are reached.
+        const bool portInputs = !layout->drawsDanglingEdges() && layout->hasOutputEdge();
         const std::vector<Edge*>& arrows = gui->getInputsArrows();
         for (std::size_t i = 0; i < arrows.size(); ++i) {
             Edge* arrow = arrows[i];
             if (!arrow || arrow->hasSource()) {
                 continue;
             }
-            const bool atPort = portInputs && ports->isInputDrawn(arrow->getInputNumber());
+            const bool atPort = portInputs && layout->showsInput(arrow->getInputNumber()) && (!ports || ports->isInputDrawn(arrow->getInputNumber()));
             if (!arrow->isVisible() && !atPort) {
                 continue;
             }
             if (effect && effect->isInputRotoBrush(arrow->getInputNumber())) {
                 continue;
             }
-            const QPointF tip = atPort ? gui->mapToScene(gui->getConnectorLayout()->inputAnchor(arrow->getInputNumber(), gui.get()).point) : arrow->mapToScene(arrow->line().p2());
+            const QPointF tip = atPort ? gui->mapToScene(layout->inputAnchor(arrow->getInputNumber(), gui.get()).point) : arrow->mapToScene(arrow->line().p2());
             inputs.push_back(KissInputTip(id, arrow->getInputNumber(), tip.x(), tip.y()));
             inputNear.push_back(targetsNear(tip));
         }

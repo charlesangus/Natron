@@ -67,6 +67,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PortNodeGui.h"
 #include "Gui/SequenceFileDialog.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -173,6 +174,27 @@ NodeGraph::connectorAnchor(const QString& scriptName,
         const QPointF point = gui->mapToScene(anchor.point);
 
         return QVariantList() << point.x() << point.y() << anchor.tangent.x() << anchor.tangent.y();
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::connectorColors(const QString& scriptName,
+                           int inputNb) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        const VerticalNodeGui* vertical = dynamic_cast<const VerticalNodeGui*>(gui.get());
+        const Edge* edge = gui->getInputArrow(inputNb);
+        if (!vertical || !edge) {
+            return QVariantList();
+        }
+
+        return QVariantList() << vertical->connectorColor(inputNb).name() << edge->getDrawnPen().color().name();
     }
 
     return QVariantList();

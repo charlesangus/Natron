@@ -4,8 +4,9 @@ Builds Constant -> GeoDisplace's Image input (Classic -> Vertical), GeoPrimitive
 (Vertical -> Vertical) and GeoPrimitive -> Dot -> GeoTransform (a bend point between two vertical
 nodes), and checks, for both Pipe Shape choices, that each pipe starts and ends on its connectors,
 that a Bezier pipe leaves and enters along the connectors' directions and runs through the Dot
-without a kink, and that a Straight pipe is a single line. Also checks the unconnected input and
-output stubs of a vertical node, and that a pipe between two classic nodes stays a plain line.
+without a kink, and that a Straight pipe is a single line. Also checks that a
+vertical node draws no pipe for an unconnected input or output while a classic one still does, and
+that a pipe between two classic nodes stays a plain line.
 Shots the graph with Bezier and with Straight pipes, one file each.
 """
 
@@ -20,7 +21,6 @@ STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 600
 TOLERANCE = 1.5
 PARALLEL_TOLERANCE = 0.02
-STUB_SLACK = 30.0
 LONGER_ARROW = 60
 PIPE_SHAPE_STRAIGHT = 0
 PIPE_SHAPE_BEZIER = 1
@@ -197,33 +197,10 @@ try:
                 found.append(i)
         return found
 
-    def stub(node, input_nb):
-        """(visible, node end, far end) of a dangling edge."""
-        _, visible, _, elements = edge(node, input_nb)
-        if input_nb < 0:
-            return visible, elements[0][1], elements[-1][1]
-        return visible, elements[-1][1], elements[0][1]
-
-    def check_stubs(lone, label):
-        arrow = settings.getParam("disconnectedArrowLength").getValue()
-        stub_length = settings.getParam("outputStubLength").getValue()
-        visible, near_end, far_end = stub(lone, 0)
-        where, _ = anchor(lone, 0)
-        length = dist(near_end, far_end)
-        check(visible, "%s: the unconnected input stub is visible" % label)
-        check(dist(near_end, where) <= TOLERANCE, "%s: the input stub starts on its connector (got %s)" % (label, fmt(near_end)))
-        check(along(far_end - near_end, QPointF(0, -1)), "%s: the input stub points up (%s)" % (label, fmt(far_end - near_end)))
-        check(arrow <= length <= arrow + STUB_SLACK, "%s: the input stub is %g long past its connector (got %.1f)"
-              % (label, arrow, length))
-        visible, near_end, far_end = stub(lone, -1)
-        where, _ = anchor(lone, -1)
-        length = dist(near_end, far_end)
-        check(visible, "%s: the unconnected output stub is visible" % label)
-        check(dist(near_end, where) <= TOLERANCE, "%s: the output stub starts on its connector (got %s)" % (label, fmt(near_end)))
-        check(along(far_end - near_end, QPointF(0, 1)), "%s: the output stub points down (%s)" % (label, fmt(far_end - near_end)))
-        check(stub_length <= length <= stub_length + STUB_SLACK, "%s: the output stub is %g long past its connector (got %.1f)"
-              % (label, stub_length, length))
-        return length
+    def check_no_stubs(label, node):
+        """No unconnected input, mask or output of node has a visible pipe."""
+        drawn = [i for i in [-1] + list(range(node.getMaxInputCount())) if edge(node, i)[1]]
+        check(not drawn, "%s: unconnected %s draws no dangling pipe (visible edges %r)" % (label, node.getScriptName(), drawn))
 
     def frame():
         view = graph_view()
@@ -315,10 +292,24 @@ try:
 
         section("stubs")
         default_arrow = settings.getParam("disconnectedArrowLength").getValue()
-        check_stubs(lone, "default lengths")
+        loose = make("Grade", 1300, 200)
+        app.clearSelection()
+        yield ("sleep", SETTLE_MS)
+        check_no_stubs("default lengths", lone)
+        check(edge(loose, 0)[1] and edge(loose, -1)[1], "a classic node keeps its unconnected input and output stubs")
         set_pref("disconnectedArrowLength", default_arrow + LONGER_ARROW)
         yield ("sleep", SETTLE_MS)
-        check_stubs(lone, "a longer disconnected arrow")
+        check_no_stubs("a longer disconnected arrow", lone)
+        app.selectNode(lone, True)
+        yield ("sleep", SETTLE_MS)
+        check_no_stubs("selected", lone)
+        app.clearSelection()
+        require(lone.connectInput(0, prim), "connect the lone GeoTransform")
+        yield ("sleep", SETTLE_MS)
+        check(edge(lone, 0)[1], "a connected input draws its pipe")
+        lone.disconnectInput(0)
+        yield ("sleep", SETTLE_MS)
+        check_no_stubs("disconnected again", lone)
         set_pref("disconnectedArrowLength", default_arrow)
         set_pref("pipeShape", PIPE_SHAPE_BEZIER)
         yield ("sleep", SETTLE_MS)

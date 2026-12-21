@@ -496,7 +496,10 @@ Edge::computeVisibility() const
         return false;
     }
 
-    if (!_imp->isOutputEdge && !_imp->source.lock() && dynamic_cast<PortListLayout*>(dst->getConnectorLayout())) {
+    if (!_imp->isOutputEdge && dst->isConnectorCarried(_imp->inputNb) && dst->getNode()->isInputVisible(_imp->inputNb)) {
+        return true;
+    }
+    if (!_imp->isOutputEdge && !_imp->source.lock() && !dst->getConnectorLayout()->drawsDanglingEdges()) {
         return false;
     }
     if (!_imp->isOutputEdge && !dst->getConnectorLayout()->showsInput(_imp->inputNb)) {
@@ -992,6 +995,18 @@ Edge::initLine()
     initLineNow();
 }
 
+// A node refresh lays the carried pipe out as if it were at rest; its free end goes back to the
+// cursor at once rather than at the next mouse move.
+static void
+keepCarriedPipeAtCursor(const NodeGuiPtr& owner,
+                        int inputNb)
+{
+    NodeGraph* graph = (owner && owner->isConnectorCarried(inputNb)) ? owner->getDagGui() : NULL;
+    if (graph) {
+        graph->dragPickedUpArrowToCursor();
+    }
+}
+
 void
 Edge::initLineNow()
 {
@@ -1012,6 +1027,7 @@ Edge::initLineNow()
             }
         }
         relayDotNeighbourPipes();
+        keepCarriedPipeAtCursor(dest, _imp->inputNb);
 
         return;
     }
@@ -1275,6 +1291,7 @@ Edge::initLineNow()
         }
     }
     relayDotNeighbourPipes();
+    keepCarriedPipeAtCursor(_imp->isOutputEdge ? source : dest, _imp->inputNb);
 } // initLine
 
 // How much wider than its pen a haloed edge is drawn, in scene units.
@@ -1827,6 +1844,15 @@ Edge::refreshDataKindPenNow(bool force)
     // Cached rather than read in paint() so the colour only follows saved Preferences.
     _imp->hasKindTint = kindTintColor(kind, sourceCategory, &_imp->kindTint);
     appearanceChanged();
+    if (NodeGuiPtr owner = _imp->isOutputEdge ? src : _imp->dest.lock()) {
+        owner->onEdgeKindColorChanged();
+    }
+}
+
+QColor
+Edge::getKindColor() const
+{
+    return _imp->hasKindTint ? _imp->kindTint : _imp->defaultColor;
 }
 
 // The opacity of an edge a gesture passes over, beside the ones it offers.
@@ -1857,7 +1883,7 @@ Edge::getDrawnPen() const
     } else if (_imp->pipeTyped) {
         color = _imp->pipeSourceColor;
     } else {
-        color = _imp->hasKindTint ? _imp->kindTint : _imp->defaultColor;
+        color = getKindColor();
     }
     if (_imp->connectorHighlight == eEdgeConnectorHighlightDimmed) {
         color.setAlphaF(color.alphaF() * kConnectorDimmedOpacity);

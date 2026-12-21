@@ -47,3 +47,10 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 ### 2026-12-21T05:00:00Z — flake
 - from: nightly investigation (PR #740)
 - In Nightly dispatch run 50700500288 (release ctest, with `ci.yml`'s ctest environment), `USDRenderMoonRayTest` and `USDRenderMoonRayDeepTest` failed in the parallel run and passed on the serial retry. Together with the 2026-12-20 `OpacityOnlyDrawsNoLight…` entry, this suggests the MoonRay noise bounds are too tight under `ctest -j4` load.
+
+### 2026-12-21T07:00:00Z — flake
+- from: nightly investigation (PR #740)
+- In Nightly dispatch run 50731069658, these failed in the parallel ctest run and passed on the serial retry:
+  - release job: `NatronUtilityGoldenTest`, `USDRenderMoonRayTest`, `USDRenderMoonRayDeepTest`;
+  - GPU-off job (first run of the GPU-off tests): `USDRenderMoonRayTest`, `USDShaderTweakCyclesTest`.
+- Same run, GPU-off job: `NativeColorWarpGpuTest.OnlyColourPixelsGoToTheDevice` failed deterministically (it expects `canRenderOnGpu` true without a GPU backend). Fixed on #740 by compiling it only with `NATRON_HAVE_GPU`.

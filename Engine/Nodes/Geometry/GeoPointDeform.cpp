@@ -1057,7 +1057,7 @@ geoPointDeform(GeoDetailBuilder& builder,
         std::string error;
         const GeoDetail& geometry = builder.detail();
         GeoElementMask mask;
-        if (!geoSelectElements(geometry, eGeoAttribClassPoint, params.group, &mask, &error)) {
+        if (!geoSelectGroupAs(geometry, params.group, eGeoSelectionClassPoints, &mask, &error)) {
             return fail(error);
         }
 
@@ -1351,10 +1351,8 @@ GeoPointDeform::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoPointDeformParamGroup,
-                                 tr("The points to capture and deform: a group pattern read over the points (group names, globs, point "
-                                    "numbers, @attr comparisons, ! and ^). Empty is every point."),
-                                 std::string());
+    _group.declare(this, page, kGeoPointDeformParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to capture and deform."));
 
     const KnobGroupPtr captureGroup = geoOpsAddGroup(this, page, tr("Capture"), "capture", true);
     std::vector<ChoiceOption> modes;
@@ -1502,7 +1500,7 @@ GeoPointDeform::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoPointDeformParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.radius = valueAt<KnobDouble, double>(_radius, p.radius, time, view);
     p.minPoints = valueAt<KnobInt, int>(_minPoints, p.minPoints, time, view);
     p.maxPoints = valueAt<KnobInt, int>(_maxPoints, p.maxPoints, time, view);

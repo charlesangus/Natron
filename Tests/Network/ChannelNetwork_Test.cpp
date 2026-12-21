@@ -41,8 +41,6 @@
 #include <QString>
 #include <QTemporaryDir>
 #include <QThread>
-#include <QUndoCommand>
-#include <QUndoStack>
 
 #include <gtest/gtest.h>
 
@@ -64,10 +62,6 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
-
-#include "Gui/KnobGuiContainerI.h"
-#include "Gui/KnobGuiValue.h"
-#include "Gui/KnobUndoCommand.h"
 
 #include "Serialization/ProjectBundleTestHelpers.h"
 
@@ -166,38 +160,6 @@ networkTestLayout()
 
     return layout;
 }
-
-// A settings panel's undo stack without the panel, so KnobUndoCommand runs as it does from the GUI.
-class UndoStackContainer
-    : public KnobGuiContainerI {
-public:
-    virtual Gui* getGui() const OVERRIDE FINAL
-    {
-        return nullptr;
-    }
-
-    virtual const QUndoCommand* getLastUndoCommand() const OVERRIDE FINAL
-    {
-        return undoStack.index() > 0 ? undoStack.command(undoStack.index() - 1) : nullptr;
-    }
-
-    virtual void pushUndoCommand(QUndoCommand* cmd) OVERRIDE FINAL
-    {
-        undoStack.push(cmd);
-    }
-
-    virtual KnobGuiPtr getKnobGui(const KnobIPtr& /*knob*/) const OVERRIDE FINAL
-    {
-        return KnobGuiPtr();
-    }
-
-    virtual int getItemsSpacingOnSameLine() const OVERRIDE FINAL
-    {
-        return 0;
-    }
-
-    mutable QUndoStack undoStack;
-};
 
 void
 registerNetworkTestPluginOnce()
@@ -811,39 +773,6 @@ TEST_F(ChannelNetworkTest, CopyPasteCooksEqual)
     EXPECT_EQ(outputHash, _output->getContentHash());
     EXPECT_EQ(5., cookedValue());
     pasted->destroyNode(false, false);
-}
-
-TEST_F(ChannelNetworkTest, UndoRestoresKey)
-{
-    buildChain(2., 3.);
-    ASSERT_EQ(5., cookedValue());
-    const U64 containerHash = _container->getContentHash();
-    const U64 outputHash = _output->getContentHash();
-    const ChannelSampleSetConstPtr original = scheduler().published(_output).set;
-
-    KnobIPtr knob = effectOf(_first)->getAttributeKnob("gain");
-    ASSERT_TRUE(bool(knob));
-    UndoStackContainer container;
-    const KnobGuiPtr gui = std::make_shared<KnobGuiDouble>(knob, &container);
-    gui->pushUndoCommand(new KnobUndoCommand<double>(gui, 2., 7., 0, false));
-    ASSERT_EQ(1, container.undoStack.count());
-    EXPECT_NE(containerHash, _container->getContentHash());
-    EXPECT_NE(outputHash, _output->getContentHash());
-    EXPECT_EQ(10., cookedValue());
-
-    container.undoStack.undo();
-    EXPECT_EQ(containerHash, _container->getContentHash());
-    EXPECT_EQ(outputHash, _output->getContentHash());
-    EXPECT_EQ(5., cookedValue());
-    EXPECT_EQ(original, scheduler().published(_output).set);
-
-    container.undoStack.redo();
-    EXPECT_NE(containerHash, _container->getContentHash());
-    EXPECT_EQ(10., cookedValue());
-
-    container.undoStack.undo();
-    EXPECT_EQ(containerHash, _container->getContentHash());
-    EXPECT_EQ(5., cookedValue());
 }
 
 TEST_F(ChannelNetworkTest, OtherBuildersRefuseChannelNodes)

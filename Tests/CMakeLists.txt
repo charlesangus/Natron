@@ -508,6 +508,7 @@ set(GuiTests_SOURCES
     AssetGalleryScanner_Test.cpp
     AssetGalleryThumbnails_Test.cpp
     ChannelCurveGui_Test.cpp
+    ChannelNetworkUndo_Test.cpp
     ColorAdjustPanel_Test.cpp
     ColorEditSlider_Test.cpp
     ColorKnobUndoMerge_Test.cpp

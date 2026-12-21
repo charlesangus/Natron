@@ -289,3 +289,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T05:40:00Z — change-request
 - refs: none
 - From natron-executor-5: flakes in gate run 50901602946 (M576 - Point Instance Extract And Prune, no Natron Utility changes): `NatronUtilityRasterPart4` timed out at 300 s and `NatronUtilityGoldenTest` failed at 140 s; both passed on retry. RasterPart4 also flaked in M486's gate today. For the current gate-flakes milestone.
+
+### 2026-12-22T07:30:00Z — change-request
+- refs: none
+- From natron-executor-5: `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed twice (also on the rerun) in gate run 50920211741 of M486 - Channel Network Core, which changes no MoonRay code; `NatronUtilityRasterPart4` timed out once and passed on retry in the same run. M958 - MoonRay Deep Fog Test Flakes fixes a different test in that suite; this one belongs with the current gate-flakes milestone.

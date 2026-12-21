@@ -623,7 +623,7 @@ future core work has solid ground to build on.
 | M521 | Easier Pipe Grabbing | done | - |  | E10 | F36 | | [M521-easier-pipe-grabbing.md](PLAN/MILESTONES/M521-easier-pipe-grabbing.md) |
 | M522 | Geometry Toolbar Category | done | - | | E10 | F15 | | [M522-geometry-toolbar-category.md](PLAN/MILESTONES/M522-geometry-toolbar-category.md) |
 | M523 | USDSetAttribute Type From Stage | done | - | | E9 |  | | [M523-usdsetattribute-type-from-stage.md](PLAN/MILESTONES/M523-usdsetattribute-type-from-stage.md) |
-| M524 | Vertical Node Style | doing | M351, M522 | natron-executor-4 | E10 |  |  | [M524-vertical-node-style.md](PLAN/MILESTONES/M524-vertical-node-style.md) |
+| M524 | Vertical Node Style | doing | M351, M522 | natron-executor-4 | E10 |  | response | [M524-vertical-node-style.md](PLAN/MILESTONES/M524-vertical-node-style.md) |
 | M540 | Sparse Tile Field Core | done | M417 | natron-executor-7 | E22 | F35 | | [M540-sparse-tile-field-core.md](PLAN/MILESTONES/M540-sparse-tile-field-core.md) |
 | M541 | Pyro Advection And Pressure | done | M540 | natron-executor-7 | E22 | F35 | | [M541-pyro-advection-and-pressure.md](PLAN/MILESTONES/M541-pyro-advection-and-pressure.md) |
 | M542 | PyroSolver Node And Sourcing | done | M541, M404 | natron-executor-7 | E22 | F35 | | [M542-pyrosolver-node-and-sourcing.md](PLAN/MILESTONES/M542-pyrosolver-node-and-sourcing.md) |
@@ -1137,6 +1137,7 @@ future core work has solid ground to build on.
 # Open questions
 
 
+- **M524 - Vertical Node Style, Merge badge (PM, 2026-12-21):** three shots from 80abb91949 were sent in chat: the preset icon is inside the node and the badge sits on its left edge. OK? The rest of round 2 is accepted.
 - **M936 - 3D View Shows Only Current-Camera Frames (2026-12-18):** while a frame is pending, should the grey stand-in boxes also appear when Scene Stand-In Mode is Off, so Off no longer means "the last frame stays up"? Recommended: no. With Off, a pending frame shows the background colour with the grid, guides and handles at the current camera. Off users then see a bare view during a slow frame, where today they see a wrong one.
 
 

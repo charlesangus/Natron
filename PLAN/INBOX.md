@@ -173,3 +173,9 @@ Gate run 50867385007 (fast, 8561b71714):
 ### 2026-12-21T20:00:01Z — change-request
 - refs: none
 - From natron-executor-5 (seen while measuring the Lobby for M367 - USD Camera Exposure): a 320x180 Storm render of the Lobby through USDRender holds 410 non-finite pixels, with or without the dome light. Not traced. Find out whether Storm's shading or Natron's readback makes them, and whether they reach the output.
+
+### 2026-12-21T21:10:00Z — change-request
+- refs: none
+- From natron-executor-5 (found in M484 - Image Kernel Binding And Wrangle, gate run 50867171585; read from code, not tested):
+  - `Node::clearPersistentMessageInternal()` empties a persistent message's text but keeps its old type, so code that checks only the type sees an error that is gone. Reset the type too, and check the callers.
+  - `EffectInstance::getComponentsNeededDefault()` adds every layer a node writes to every input's plan. A node that writes a layer its input lacks then pulls that input a second time each frame, outside the plan. ImageWrangle is fixed in M484. SplineWarp declares its mask layer the same way and has no override, so it may do it too. Consider fixing the default instead of each node.

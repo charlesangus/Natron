@@ -32,13 +32,13 @@ Apply USD camera exposure — `exposure`, and the fStop, shutter and ISO terms a
 
 ## Phase 367.2: Apply it
 
-- [ ] M367.P2.T1 — Move the camera exposure calculation into one tested Engine helper
+- [x] M367.P2.T1 — Move the camera exposure calculation into one tested Engine helper
   - files: new `Engine/Nodes/Scene/CameraExposure.h/.cpp`, `Gui/SceneViewport.cpp` (`readCameraExposure` :2554), `Gui/SceneViewport.h` (`CameraExposure` :937), new `Tests/Scene/CameraExposure_Test.cpp`
   - approach: move the struct (authored, scale, stops) and the calculation to Engine, using `ComputeLinearExposureScale`. Return scale 1 when nothing is authored or the result is not finite and positive. The viewer calls the helper; its behaviour does not change.
   - verify: `CameraExposure_Test`: exposure -10 gives 2^-10; all five terms combine as the formula says; depth-of-field fStop and shutter change nothing; no attributes give 1 and authored false; `exposure:fStop` 0 gives 1; an animated value differs per frame. `m365_delegate_display_transform.py` still passes.
   - size: M
 
-- [ ] M367.P2.T2 — Apply camera exposure once to USDRender's light output
+- [x] M367.P2.T2 — Apply camera exposure once to USDRender's light output
   - files: `Engine/Nodes/Scene/HydraRenderImpl.h` (`Request` :224), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`kPackShader` :1989, `readAovs` :3313, `renderEngine` :3595, `cpuFrame` :4470, `pack` :5086), `Engine/Nodes/Scene/USDRender.cpp` (`readSetupCamera` :2827, settings :3077, `renderDeep` copy after :3550), `Engine/Nodes/Scene/AovLayers.h/.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/RenderDelegates_Test.cpp`, `Tests/Scene/USDRenderHandoff_Test.cpp`
   - approach: add `exposureScale` (default 1) to `Request`, set from T1's helper in `readSetupCamera`; leave it 1 for Natron Utility. For Storm, set `enableExposureCompensation` false after all other settings are read. Store the scale on the engine entry before the `sameRender` return (:3721); a changed scale invalidates `cpuResult`. Multiply RGB, never alpha, in both `cpuFrame` colour branches and in `pack` (new uniform), clamping Storm infinities to 65504 first. Add an `AovLayers` name test for light AOVs: `color`, `lpe:*`, light groups, and named light passes (emission, background, diffuse, glossy, specular, reflection, refraction, transmission, volume, with their direct/indirect forms). Scale only those in `readAovs`. In `renderDeep`, scale R, G, B and light layers during the copy; the samples are shared, so never edit them in place. Everything else stays raw: depth, ids, normals, Cryptomatte, primvars, albedo, `*_color`, ao, shadow, unknown names.
   - verify: `RenderDelegates_Test`, with exposure authored in USDA: an emissive card at -1 is half as bright as at 0 in Storm, Cycles and MoonRay; alpha, depth and primId are identical; a visible dome halves in Storm; Cycles `diffuse_color` is unchanged and `emission` halves; Cycles and MoonRay deep colour halves with alpha and Z unchanged; changing only the scale on one owner changes the result; animated exposure follows the frame. `USDRenderHandoff_Test`: Storm's GPU and CPU frames match at -1. Keep the existing GL and MoonRay skip gates.
@@ -46,7 +46,7 @@ Apply USD camera exposure — `exposure`, and the fStop, shutter and ISO terms a
 
 - [x] M367.P2.T3 — ~~Apply exposure in the viewer~~ Dropped: delivered by M365 - Delegate Display Transform (244ea505aa).
 
-- [ ] M367.P2.T4 — Carry and author camera exposure in USDCamera
+- [x] M367.P2.T4 — Carry and author camera exposure in USDCamera
   - files: `Engine/Nodes/Scene/USDCamera.h` (:44-66, :183, :225), `Engine/Nodes/Scene/USDCamera.cpp` (`FileCameraValues` :350, knobs :465-497, `getLensKnobs` :562, enabling :686, file read :840, shown values :873, authoring :1222-1280), `Engine/Nodes/Scene/docs/USDCamera.md` (:33), `Tests/Scene/USDCamera_Test.cpp`
   - approach: add knobs `exposure` "Exposure", `exposureTime` "Exposure Time", `exposureIso` "Exposure Iso", `exposureFStop` "Exposure F Stop" and `exposureResponsivity` "Exposure Responsivity", with the schema defaults. Put them in their own `editExposure` "Edit Exposure" group, following the Edit Lens pattern (question 3). Tooltips say F Stop is depth of field and Exposure F Stop is brightness. Copy the file's values and samples while a knob is unedited. Author an attribute only if the file authors it, or its knob is animated or off its default; otherwise the viewer's Cam Exp control (`Gui/ViewerTab.cpp:1892`) enables for every USDCamera.
   - verify: `USDCamera_Test`: a file camera's five values and animated samples survive unchanged; setting one knob with Edit Exposure on overrides only that attribute; without a file, setting or animating a knob authors it; an untouched USDCamera authors no exposure attribute; editing the lens leaves exposure alone. `SceneProvenance_Test` still passes.

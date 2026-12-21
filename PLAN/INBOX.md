@@ -96,3 +96,7 @@ Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate
 ### 2026-12-21T15:45:00-05:00 — change-request
 - refs: none
 - From natron-executor-5 (review of M958 - MoonRay Deep Fog Test Flakes, PR #745): when three or more deep samples merge, the kept object ID can belong to a sample that isn't the largest contributor. The rule in `Engine/DeepCompaction.h` compares the next sample's visible share with all the coverage merged so far, so visible shares 0.1, 0.18, 0.216 keep the second ID. Changing it means tracking the winner's own share in `DeepCompaction`, `HydraDeepHost` and the Utility bins (`Utility/Kernels/DeepBins.slang`) together. Low priority; decide whether it is worth doing.
+
+### 2026-12-21T15:50:00-05:00 — change-request
+- refs: M906
+- Flakes, from natron-executor-5: in M367 - USD Camera Exposure gate 2 (run 50856212910, fast, 4cb0cbe43d, shard 1), `RenderIsolation.LoweringParallelRendersMidRenderFinishes` failed after 76 ms and passed on retry, and `NatronUtilityRasterPart4` needed a retry again. M367 changes only camera exposure.

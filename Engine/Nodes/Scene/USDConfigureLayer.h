@@ -53,6 +53,7 @@
 #define kUSDConfigureLayerParamColorManagementSystem "colorManagementSystem"
 #define kUSDConfigureLayerParamRenderSettingsPrimPath "renderSettingsPrimPath"
 #define kUSDConfigureLayerParamCustomData "customData"
+#define kUSDConfigureLayerParamStageVariables "stageVariables"
 
 NATRON_NAMESPACE_ENTER
 

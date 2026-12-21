@@ -28,6 +28,8 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <fstream>
 #include <list>
 #include <string>
 #include <vector>
@@ -35,6 +37,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -47,6 +50,7 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDConfigureLayer.h"
 #include "Engine/Nodes/Scene/USDLayerBegin.h"
@@ -296,6 +300,16 @@ protected:
         return text;
     }
 
+    // Rows of a name, a type and a value.
+    static void setStageVariables(const NodePtr& node,
+                                  const std::list<std::vector<std::string>>& rows)
+    {
+        KnobLayerCustomData* table = dynamic_cast<KnobLayerCustomData*>(node->getKnobByName(kUSDConfigureLayerParamStageVariables).get());
+
+        ASSERT_TRUE(table != NULL);
+        table->setTable(rows);
+    }
+
     NodePtr readPayloadScene()
     {
         NodePtr node = after(PLUGINID_NATRON_USDREAD, NodePtr());
@@ -472,6 +486,154 @@ TEST_F(ConfigureLayerLiveTest, TimeRangeCommentAndCustomDataLandOnTheLayer)
     EXPECT_EQ(std::string("lighting"), PXR_NS::VtDictionaryGet<std::string>(customData, "department"));
     ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<int>(customData, "version"));
     EXPECT_EQ(12, PXR_NS::VtDictionaryGet<int>(customData, "version"));
+}
+
+TEST_F(ConfigureLayerLiveTest, StageVariablesLandOnTheLayerAsTheTypesExpressionsRead)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    setStageVariables(node, { { "LOOK", "String", "red" }, { "TAKE", "Integer", "3" }, { "FINAL", "Boolean", "true" }, { "PURPOSE", "Token", "render" }, { "PASSES", "Token Array", "beauty shadow" }, { "ARTISTS", "String Array", "ann bob" } });
+
+    const std::vector<PXR_NS::SdfLayerRefPtr> layers = layersOf(evaluate(node));
+    ASSERT_EQ((std::size_t)2, layers.size());
+    const PXR_NS::VtDictionary variables = layers[1]->GetExpressionVariables();
+    ASSERT_EQ((std::size_t)6, variables.size());
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<std::string>(variables, "LOOK"));
+    EXPECT_EQ(std::string("red"), PXR_NS::VtDictionaryGet<std::string>(variables, "LOOK"));
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<std::int64_t>(variables, "TAKE"));
+    EXPECT_EQ((std::int64_t)3, PXR_NS::VtDictionaryGet<std::int64_t>(variables, "TAKE"));
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<bool>(variables, "FINAL"));
+    EXPECT_TRUE(PXR_NS::VtDictionaryGet<bool>(variables, "FINAL"));
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<std::string>(variables, "PURPOSE"));
+    EXPECT_EQ(std::string("render"), PXR_NS::VtDictionaryGet<std::string>(variables, "PURPOSE"));
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<PXR_NS::VtStringArray>(variables, "PASSES"));
+    EXPECT_TRUE(PXR_NS::VtStringArray({ "beauty", "shadow" }) == PXR_NS::VtDictionaryGet<PXR_NS::VtStringArray>(variables, "PASSES"));
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<PXR_NS::VtStringArray>(variables, "ARTISTS"));
+    EXPECT_TRUE(PXR_NS::VtStringArray({ "ann", "bob" }) == PXR_NS::VtDictionaryGet<PXR_NS::VtStringArray>(variables, "ARTISTS"));
+}
+
+TEST_F(ConfigureLayerLiveTest, TheComposedRootKeepsTheStageVariablesDownstream)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    NodePtr pruned = pruneSphere(node, ball);
+    ASSERT_TRUE(ball && node && pruned);
+    setStageVariables(node, { { "LOOK", "String", "red" }, { "TAKE", "Integer", "3" } });
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(pruned));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const PXR_NS::VtDictionary variables = stage->GetRootLayer()->GetExpressionVariables();
+    EXPECT_EQ((std::size_t)2, variables.size());
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<std::string>(variables, "LOOK"));
+    EXPECT_EQ(std::string("red"), PXR_NS::VtDictionaryGet<std::string>(variables, "LOOK"));
+    ASSERT_TRUE(PXR_NS::VtDictionaryIsHolding<std::int64_t>(variables, "TAKE"));
+    EXPECT_EQ((std::int64_t)3, PXR_NS::VtDictionaryGet<std::int64_t>(variables, "TAKE"));
+}
+
+TEST_F(ConfigureLayerLiveTest, StageVariablesMergeByNameAndTheLaterNodeWins)
+{
+    NodePtr ball = sphere();
+    NodePtr first = configure(ball, "preceding");
+    NodePtr second = configure(first, "preceding");
+    ASSERT_TRUE(ball && first && second);
+    setStageVariables(first, { { "LOOK", "String", "red" }, { "TAKE", "Integer", "3" } });
+    setStageVariables(second, { { "LOOK", "String", "blue" }, { "SHOT", "String", "a10" } });
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(second));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    PXR_NS::VtDictionary expected;
+    expected["LOOK"] = PXR_NS::VtValue(std::string("blue"));
+    expected["TAKE"] = PXR_NS::VtValue((std::int64_t)3);
+    expected["SHOT"] = PXR_NS::VtValue(std::string("a10"));
+    EXPECT_TRUE(expected == stage->GetRootLayer()->GetExpressionVariables());
+}
+
+TEST_F(ConfigureLayerLiveTest, ALiveStageFollowsTheStageVariables)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = tmp.path().toStdString() + "/asset.usda";
+    {
+        std::ofstream file(path);
+        file << "#usda 1.0\n"
+                "def Xform \"Asset\" (\n"
+                "    variants = {\n"
+                "        string look = \"`${LOOK}`\"\n"
+                "    }\n"
+                "    prepend variantSets = \"look\"\n"
+                ")\n"
+                "{\n"
+                "    variantSet \"look\" = {\n"
+                "        \"blue\" {\n"
+                "            def Scope \"Blue\"\n"
+                "            {\n"
+                "            }\n"
+                "        }\n"
+                "        \"red\" {\n"
+                "            def Scope \"Red\"\n"
+                "            {\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "}\n";
+        ASSERT_TRUE(file.good());
+    }
+    NodePtr reader = read();
+    NodePtr node = configure(reader, "preceding");
+    ASSERT_TRUE(reader && node);
+    dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get())->setValue(path);
+    const PXR_NS::SdfPath red("/Asset/Red");
+    const PXR_NS::SdfPath blue("/Asset/Blue");
+
+    SceneStage stage;
+    setStageVariables(node, { { "LOOK", "String", "red" } });
+    ASSERT_TRUE(stage.sync(evaluate(node)));
+    EXPECT_TRUE(static_cast<bool>(stage.getStage()->GetPrimAtPath(red)));
+    EXPECT_FALSE(static_cast<bool>(stage.getStage()->GetPrimAtPath(blue)));
+
+    setStageVariables(node, { { "LOOK", "String", "blue" } });
+    const ScenePayload changed = evaluate(node);
+    EXPECT_FALSE(stage.isSyncedTo(changed));
+    ASSERT_TRUE(stage.sync(changed));
+    EXPECT_TRUE(stage.isSyncedTo(changed));
+    EXPECT_FALSE(static_cast<bool>(stage.getStage()->GetPrimAtPath(red)));
+    EXPECT_TRUE(static_cast<bool>(stage.getStage()->GetPrimAtPath(blue)));
+
+    setStageVariables(node, {});
+    ASSERT_TRUE(stage.sync(evaluate(node)));
+    EXPECT_FALSE(stage.getStage()->GetRootLayer()->HasExpressionVariables());
+    EXPECT_FALSE(static_cast<bool>(stage.getStage()->GetPrimAtPath(blue)));
+}
+
+TEST_F(ConfigureLayerLiveTest, AStageVariableRowThatCannotBeWrittenFailsNamingIt)
+{
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    const std::vector<std::string> good = { "LOOK", "String", "red" };
+    const std::vector<std::vector<std::string>> bad = {
+        { "LOOK", "String", "blue" },
+        { "", "String", "blue" },
+        { "TAKE", "Integer", "three" },
+        { "SCALE", "Float", "0.5" },
+    };
+
+    for (const std::vector<std::string>& row : bad) {
+        SCOPED_TRACE(row[0] + " " + row[1]);
+        setStageVariables(node, { good, row });
+        ScenePayload output;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, evaluateOn(node, SceneEvaluationContext(), &output, &error));
+        int type = -1;
+        const QString message = messageOf(node, &type);
+        EXPECT_TRUE(message.startsWith(QString::fromUtf8("Stage Variables row 2: "))) << message.toStdString();
+        EXPECT_EQ((int)eMessageTypeError, type);
+    }
+
+    setStageVariables(node, { good });
+    EXPECT_EQ((std::size_t)2, evaluate(node).getNumLayers());
+    EXPECT_TRUE(messageOf(node).isEmpty()) << messageOf(node).toStdString();
 }
 
 TEST_F(ConfigureLayerLiveTest, ChangingAValueChangesTheLayer)

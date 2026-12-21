@@ -509,11 +509,17 @@ SceneMetadata readLayerMetadata(const PXR_NS::SdfLayerRefPtr& layer,
 
 /**
  * @brief The layer metadata USDConfigureLayer nodes set explicitly in payload's stack, the stronger
- * node winning field by field and custom data by name; empty when none did. The save path, the node
- * and the colour fields are never set. Its up axis, metres per unit and time codes per second are
- * payload's own (ScenePayload::getMetadata()), whatever the layers above author.
+ * node winning field by field, and custom data and expression variables by name; empty when none
+ * did. The save path, the node and the colour fields are never set. Its up axis, metres per unit
+ * and time codes per second are payload's own (ScenePayload::getMetadata()), whatever the layers
+ * above author.
  **/
 const SceneLayerRegionSettings& getExplicitMetadata(const ScenePayload& payload);
+
+/**
+ * @brief The expression variables of settings as the dictionary a layer holds them in.
+ **/
+PXR_NS::VtDictionary getExpressionVariables(const SceneLayerRegionSettings& settings);
 
 /**
  * @brief The identifiers of payload's layers in the order a root layer sublayers them, strongest
@@ -529,6 +535,14 @@ std::vector<std::string> getSubLayerPaths(const ScenePayload& payload);
 void writeRootMetadata(const PXR_NS::SdfLayerRefPtr& root,
                        const SceneMetadata& metadata,
                        const SceneMetadata* applied);
+
+/**
+ * @brief Makes variables the expression variables of root, clearing them when there are none. USD
+ * reads a stage's from its root layer alone, so a payload's explicit ones (getExplicitMetadata())
+ * take effect only once written there.
+ **/
+void writeRootExpressionVariables(const PXR_NS::SdfLayerRefPtr& root,
+                                  const PXR_NS::VtDictionary& variables);
 
 /**
  * @brief Opens a stage on root with no session layer, its payloads loaded as load says. Every stage

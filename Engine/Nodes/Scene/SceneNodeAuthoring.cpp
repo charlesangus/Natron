@@ -1742,6 +1742,9 @@ authorExplicitLayerMetadata(const SceneLayerEdit& edit,
         }
         layer->SetCustomLayerData(customData);
     }
+    if (!settings.expressionVariables.empty()) {
+        layer->SetExpressionVariables(SceneOps::getExpressionVariables(settings));
+    }
     if (edit.explicitMetadata) {
         std::shared_ptr<SceneLayerRegionSettings> recorded = std::make_shared<SceneLayerRegionSettings>(settings);
         recorded->savePath.clear();

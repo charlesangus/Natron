@@ -984,7 +984,8 @@ stripProjectionSpecs(const PXR_NS::SdfLayerRefPtr& layer,
 
 /**
  * @brief Authors on layer the fields of settings a payload's own metadata (SceneMetadata) lacks:
- * the comment, the time range, the frames per second and, by name, the custom data.
+ * the comment, the time range, the frames per second and, by name, the custom data and the
+ * expression variables.
  **/
 void
 authorDescriptiveMetadata(const PXR_NS::SdfLayerRefPtr& layer,
@@ -1008,6 +1009,13 @@ authorDescriptiveMetadata(const PXR_NS::SdfLayerRefPtr& layer,
             customData[datum.name] = datum.value;
         }
         layer->SetCustomLayerData(customData);
+    }
+    if (!settings.expressionVariables.empty()) {
+        PXR_NS::VtDictionary variables = layer->GetExpressionVariables();
+        for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+            variables[datum.name] = datum.value;
+        }
+        layer->SetExpressionVariables(variables);
     }
 }
 
@@ -1510,9 +1518,10 @@ writeScene(const ScenePayload& scene,
                 authorRegionMetadata(output, stack.settings, dir, pathMode);
             } else {
                 // Only a stage's root layer's metadata takes effect, but a sidecar opened on its
-                // own reads as the layer it stands for.
+                // own reads as the layer it stands for. Its expression variables do take effect, in
+                // what a reference to it brings in.
                 const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
-                for (const PXR_NS::TfToken& field : { PXR_NS::UsdGeomTokens->upAxis, PXR_NS::UsdGeomTokens->metersPerUnit }) {
+                for (const PXR_NS::TfToken& field : { PXR_NS::UsdGeomTokens->upAxis, PXR_NS::UsdGeomTokens->metersPerUnit, PXR_NS::SdfFieldKeys->ExpressionVariables }) {
                     PXR_NS::VtValue value;
                     if (stack.source->HasField(rootPath, field, &value)) {
                         output->SetField(rootPath, field, value);

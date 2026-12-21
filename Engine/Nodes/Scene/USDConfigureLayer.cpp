@@ -65,6 +65,7 @@ struct USDConfigureLayer::Knobs {
     KnobStringWPtr colorManagementSystem;
     KnobStringWPtr renderSettingsPrimPath;
     KnobLayerCustomDataWPtr customData;
+    KnobLayerCustomDataWPtr stageVariables;
     AuthoredKnobSet authored;
 };
 
@@ -208,6 +209,16 @@ USDConfigureLayer::initializeKnobs()
                                   "String Array item holding spaces is quoted."));
     page->addKnob(customData);
     _knobs->customData = customData;
+
+    KnobLayerCustomDataPtr stageVariables = createKnob<KnobLayerCustomData>(tr("Stage Variables"));
+    stageVariables->setName(kUSDConfigureLayerParamStageVariables);
+    stageVariables->setHintToolTip(tr("Variables that expressions in the scene's asset paths and variant selections read as ${NAME}, "
+                                      "one per row. Type is one of String, String Array, Token, Token Array, Integer and Boolean; "
+                                      "tokens are stored as strings. Array values are separated by spaces; a String Array item "
+                                      "holding spaces is quoted. They hold for the whole scene from this node on, and a later "
+                                      "node's value replaces an earlier one's of the same name."));
+    page->addKnob(stageVariables);
+    _knobs->stageVariables = stageVariables;
 } // USDConfigureLayer::initializeKnobs
 
 bool
@@ -275,6 +286,13 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
     }
 
     if (!CustomDataRows::parseRows(_knobs->customData.lock(), tr("Custom Data").toStdString(), &settings.customData, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    const std::string variablesLabel = tr("Stage Variables").toStdString();
+    if (!CustomDataRows::parseRows(_knobs->stageVariables.lock(), variablesLabel, &settings.expressionVariables, errorMessage)
+        || !CustomDataRows::toExpressionVariables(variablesLabel, &settings.expressionVariables, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;

@@ -1380,6 +1380,13 @@ getStructureDigest(const ScenePayload& payload)
     hasher.appendString(metadata.defaultPrim);
     hasher.appendDouble(metadata.timeCodesPerSecond);
     hasher.appendString(metadata.renderSettingsPrimPath);
+    const std::vector<SceneLayerCustomDatum>& variables = getExplicitMetadata(payload).expressionVariables;
+    hasher.appendU64(variables.size());
+    for (const SceneLayerCustomDatum& variable : variables) {
+        hasher.appendString(variable.name);
+        hasher.appendString(variable.type);
+        hasher.appendString(variable.text);
+    }
     hasher.appendU64(payload.getNumLayers());
     for (const ScenePayloadImpl* link = payload.getImpl().get(); link; link = link->base.get()) {
         hasher.appendU64(getLayerStructureDigest(link->top));
@@ -1499,6 +1506,18 @@ getExplicitMetadata(const ScenePayload& payload)
     return settings ? *settings : none;
 }
 
+PXR_NS::VtDictionary
+getExpressionVariables(const SceneLayerRegionSettings& settings)
+{
+    PXR_NS::VtDictionary variables;
+
+    for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+        variables[datum.name] = datum.value;
+    }
+
+    return variables;
+}
+
 std::vector<std::string>
 getSubLayerPaths(const ScenePayload& payload)
 {
@@ -1553,6 +1572,20 @@ writeRootMetadata(const PXR_NS::SdfLayerRefPtr& root,
     }
 }
 
+void
+writeRootExpressionVariables(const PXR_NS::SdfLayerRefPtr& root,
+                             const PXR_NS::VtDictionary& variables)
+{
+    if (!root) {
+        return;
+    }
+    if (variables.empty()) {
+        root->ClearExpressionVariables();
+    } else {
+        root->SetExpressionVariables(variables);
+    }
+}
+
 namespace {
     std::atomic<U64> stageOpenCount(0);
 }
@@ -1592,6 +1625,7 @@ compose(const ScenePayload& payload)
     }
     root->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(root, payload.getMetadata(), nullptr);
+    writeRootExpressionVariables(root, getExpressionVariables(getExplicitMetadata(payload)));
     PXR_NS::UsdStageRefPtr stage = openStage(root);
     if (!stage || !hasDeferredProjections(payload)) {
         return stage;
@@ -1604,6 +1638,7 @@ compose(const ScenePayload& payload)
     }
     resolved->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(resolved, payload.getMetadata(), nullptr);
+    writeRootExpressionVariables(resolved, getExpressionVariables(getExplicitMetadata(payload)));
     SceneProjectionCameras::resolve(stage, resolved, nullptr);
     stage = PXR_NS::UsdStageRefPtr();
 
@@ -5059,6 +5094,7 @@ namespace {
         }
         wrapper->SetSubLayerPaths(getSubLayerPaths(input));
         carryAuthoredMetadata(input, wrapper);
+        writeRootExpressionVariables(wrapper, getExpressionVariables(getExplicitMetadata(input)));
         wrapper->SetPermissionToEdit(false);
 
         return wrapper;

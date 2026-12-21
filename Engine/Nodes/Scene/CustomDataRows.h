@@ -57,6 +57,15 @@ bool toDictionary(const std::vector<SceneLayerCustomDatum>& data,
                   const std::string& tableLabel,
                   PXR_NS::VtDictionary* dictionary,
                   std::string* error);
+
+/**
+ * @brief Converts the values of data, as parseRows() left them, to the types USD evaluates in an
+ * expression: an integer to an int64, tokens to strings. False, with *error naming the row as
+ * parseRows() does, when one has no such type, as a float has none.
+ **/
+bool toExpressionVariables(const std::string& tableLabel,
+                           std::vector<SceneLayerCustomDatum>* data,
+                           std::string* error);
 } // namespace CustomDataRows
 
 NATRON_NAMESPACE_EXIT

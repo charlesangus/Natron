@@ -61,8 +61,9 @@ struct SceneLayerDependencies {
 typedef std::vector<PXR_NS::SdfPath> SceneLinkIndex;
 
 /**
- * @brief One custom-data entry of a layer region: what USDWrite authors in the customLayerData of
- * the region's file. text is the value as the user typed it, type its type's name.
+ * @brief One custom-data entry or expression variable of a layer region: what USDWrite authors in
+ * the customLayerData or expressionVariables of the region's file. text is the value as the user
+ * typed it, type its type's name.
  **/
 struct SceneLayerCustomDatum {
     std::string name;
@@ -92,10 +93,13 @@ struct SceneLayerRegionSettings {
     std::optional<std::string> colorManagementSystem;
     std::optional<std::string> renderSettingsPrimPath;
     std::vector<SceneLayerCustomDatum> customData;
+    // Their values are of the types USD evaluates in an expression: strings, booleans, int64s and
+    // arrays of them.
+    std::vector<SceneLayerCustomDatum> expressionVariables;
 
     bool isEmpty() const;
 
-    // Takes every field stronger sets, custom data by name.
+    // Takes every field stronger sets, custom data and expression variables by name.
     void mergeFrom(const SceneLayerRegionSettings& stronger);
 
     U64 hash() const;

@@ -544,7 +544,9 @@ SceneStage::getPayload() const
 bool
 SceneStage::isSyncedTo(const ScenePayload& payload) const
 {
-    return _stage && (payload.getMetadata() == _metadata) && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths);
+    return _stage && (payload.getMetadata() == _metadata)
+        && (SceneOps::getExpressionVariables(SceneOps::getExplicitMetadata(payload)) == _expressionVariables)
+        && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths);
 }
 
 bool
@@ -559,8 +561,10 @@ SceneStage::sync(const ScenePayload& payload)
     const bool stackChanged = (subLayerPaths != _subLayerPaths);
     const SceneMetadata& metadata = payload.getMetadata();
     const bool metadataChanged = (metadata != _metadata);
+    const PXR_NS::VtDictionary expressionVariables = SceneOps::getExpressionVariables(SceneOps::getExplicitMetadata(payload));
+    const bool variablesChanged = (expressionVariables != _expressionVariables);
 
-    if (!stackChanged && !metadataChanged) {
+    if (!stackChanged && !metadataChanged && !variablesChanged) {
         // Same layers, possibly through another payload object: keep the new one, which holds
         // the same layers.
         _payload = payload;
@@ -629,6 +633,9 @@ SceneStage::sync(const ScenePayload& payload)
         if (metadataChanged) {
             SceneOps::writeRootMetadata(_root, metadata, &_metadata);
         }
+        if (variablesChanged) {
+            SceneOps::writeRootExpressionVariables(_root, expressionVariables);
+        }
     }
     if (stackChanged) {
         _composedSubLayerPaths.swap(composedSubLayerPaths);
@@ -639,6 +646,7 @@ SceneStage::sync(const ScenePayload& payload)
     _payload = payload;
     _subLayerPaths.swap(subLayerPaths);
     _metadata = metadata;
+    _expressionVariables = expressionVariables;
     syncProjections();
     ++_editCount;
     {

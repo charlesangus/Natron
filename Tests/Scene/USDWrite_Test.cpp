@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
@@ -3077,6 +3078,26 @@ protected:
         knob->setTable(rows);
     }
 
+    // The string LOOK and the integer TAKE.
+    static void setStageVariables(const NodePtr& node,
+                                  const char* look,
+                                  const char* take)
+    {
+        KnobLayerCustomData* knob = getKnob<KnobLayerCustomData>(node, kUSDConfigureLayerParamStageVariables);
+        ASSERT_TRUE(knob != NULL);
+        knob->setTable({ { "LOOK", "String", look }, { "TAKE", "Integer", take } });
+    }
+
+    static void expectStageVariables(const PXR_NS::SdfLayerRefPtr& layer,
+                                     const std::string& look,
+                                     std::int64_t take)
+    {
+        PXR_NS::VtDictionary expected;
+        expected["LOOK"] = PXR_NS::VtValue(look);
+        expected["TAKE"] = PXR_NS::VtValue(take);
+        EXPECT_TRUE(expected == layer->GetExpressionVariables()) << PXR_NS::TfStringify(layer->GetExpressionVariables());
+    }
+
     // The fixture's float userProperties:<name>, animated from frame 1 to frame 2.
     NodePtr animate(const NodePtr& input,
                     const char* name)
@@ -3189,6 +3210,11 @@ protected:
         for (const SceneLayerCustomDatum& datum : settings.customData) {
             const PXR_NS::VtDictionary::const_iterator found = customData.find(datum.name);
             EXPECT_TRUE((found != customData.end()) && (found->second == datum.value)) << datum.name;
+        }
+        const PXR_NS::VtDictionary variables = layer->GetExpressionVariables();
+        for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+            const PXR_NS::VtDictionary::const_iterator found = variables.find(datum.name);
+            EXPECT_TRUE((found != variables.end()) && (found->second == datum.value)) << datum.name;
         }
     }
 
@@ -3324,6 +3350,45 @@ TEST_F(USDWriteExplicitMetadataTest, ASavedRegionsMetadataIsOnItsFileAndOnTheRoo
     ASSERT_TRUE(static_cast<bool>(file));
     EXPECT_TRUE(hasEdit(file, "a"));
     expectConfigured(file);
+}
+
+TEST_F(USDWriteExplicitMetadataTest, StageVariablesLandOnTheRoot)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr variables = configure(a, "preceding", "");
+    NodePtr b = edit(variables, "b", 2.);
+    ASSERT_TRUE(reader && a && variables && b);
+    setStageVariables(variables, "red", "3");
+
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(b, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectStageVariables(root, "red", 3);
+        expectAgrees(evaluate(b), root);
+    }
+}
+
+TEST_F(USDWriteExplicitMetadataTest, ASavedRegionsStageVariablesAreOnItsFileAndOnTheRoot)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr region = configure(a, "preceding", "region.usda");
+    NodePtr b = edit(region, "b", 2.);
+    ASSERT_TRUE(reader && a && region && b);
+    setStageVariables(region, "red", "3");
+
+    PXR_NS::SdfLayerRefPtr root = writeShot(b, tmp, USDWrite::eExportModeLayered);
+    PXR_NS::SdfLayerRefPtr file = openRegion(tmp, "region.usda");
+    ASSERT_TRUE(root && file);
+    EXPECT_TRUE(hasEdit(file, "a"));
+    expectStageVariables(root, "red", 3);
+    expectStageVariables(file, "red", 3);
 }
 
 TEST_F(USDWriteExplicitMetadataTest, ALayerBreakKeepsTheMetadataOnTheRoot)

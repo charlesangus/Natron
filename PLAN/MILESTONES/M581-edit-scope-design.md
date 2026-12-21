@@ -35,7 +35,7 @@ Designs an Edit Scope: a group node marked as the edit target. Interactive edits
 
 ## Phase 581.1: Survey
 
-- [ ] M581.P1.T1 — Audit today's edit paths
+- [x] M581.P1.T1 — Audit today's edit paths
   - files: `docs/edit-scope.md` (new)
   - approach: write the "Edit paths today" section. It covers each path that turns an interactive action into graph state, naming file and function: the three transform-target policies in `SceneTransformPolicyTarget::commit` and `findSceneTransformOwner`, create-node-from-selection in `SceneSelectionActions`, knob prim tools (M334 - Knob Prim Tools), the Scene Graph panel row menu and bulk commands (state that is viewer-only), and the read-only inspector. Record for each what it creates or edits and how it undoes.
   - verify: the section lists every caller of `applySceneKnobEdits` and every node-creating action in `Gui/SceneSelectionActions.cpp` (checked by grep in the PR description).

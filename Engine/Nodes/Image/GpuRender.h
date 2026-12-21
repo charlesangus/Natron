@@ -422,6 +422,8 @@ struct GpuResultCheck {
     const gpu::GpuBuffer* status;
     unsigned int words;
     std::string reason;
+    // Null when the member wants no word of the rejection; see GpuRenderArgs::rejectResultIfSet().
+    std::function<void()> onReject;
 };
 
 struct GpuRenderArgs {
@@ -492,15 +494,25 @@ struct GpuRenderArgs {
      * status must last as long as the context, as its scratch() buffers do. An aborted frame and a lost device take
      * precedence. False when nobody would read them back: the caller must then fail rather than show an unchecked
      * result.
+     *
+     * onReject, when given, is called once when this member's own check rejects the result, and not when another
+     * member's check does, nor when the frame is aborted or the device is lost. It is called on the thread that runs
+     * the region, after every submission of the run has been waited for and before the region's CPU fallback starts,
+     * so it must return at once: it must not block, take a lock another render holds while it waits, or render. It is
+     * copied into the run and may be called after renderGpu() has returned, so what it captures must be owned by the
+     * callback itself (a shared_ptr, a value), never a reference to the args, the effect or the stack. If a member's
+     * several strips or segments all reject, it is called for the first of them only; it is never called twice for
+     * one member of one run. A member that passes none pays nothing for it.
      **/
     bool rejectResultIfSet(const gpu::GpuBuffer& status,
                            unsigned int words,
-                           const std::string& reason) const WARN_UNUSED_RETURN
+                           const std::string& reason,
+                           std::function<void()> onReject = std::function<void()>()) const WARN_UNUSED_RETURN
     {
         if (!resultChecks) {
             return false;
         }
-        resultChecks->push_back(GpuResultCheck { &status, words, reason });
+        resultChecks->push_back(GpuResultCheck { &status, words, reason, std::move(onReject) });
 
         return true;
     }

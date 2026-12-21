@@ -236,13 +236,23 @@ private:
     // Fills the outputs with the snippet's result over args.roi.
     StatusEnum runKernel(const RenderActionArgs& args, const KernelSetup& setup, RenderImages* images) WARN_UNUSED_RETURN;
 
-    // Why the snippet cannot run on the GPU, empty when it can or when no GPU is in use: it
-    // depends on the snippet and its inputs only, never on the tile or the plane being rendered.
-    std::string cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled) const WARN_UNUSED_RETURN;
+    // Why the snippet cannot run on the GPU for the frame at time and view, empty when it can or when no GPU is in
+    // use. It depends on the snippet, its inputs and the frame only, never on the tile or the plane being rendered, so
+    // that the message does not change between the tiles, planes and strips of one frame.
+    //
+    // A loop that ran past the GPU's iteration budget (ImageKernelCook::Compiled::noteLoopOverrun()) sends that frame,
+    // as its node state hashes now, to the CPU for as long as it is rendered unchanged; any other frame still tries
+    // the GPU, since its iteration counts may differ. An edit to the snippet, a knob or an input changes the hash, so
+    // the next render tries the GPU afresh and the message goes.
+    std::string cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
+                          double time,
+                          ViewIdx view) const WARN_UNUSED_RETURN;
 
     // Shows "Ran on the CPU: " and cpuReason() on the node, or clears the node's message when
     // there is none.
-    void showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled);
+    void showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
+                       double time,
+                       ViewIdx view);
 
     KnobStringWPtr _snippet;
     KnobButtonWPtr _createParameters;

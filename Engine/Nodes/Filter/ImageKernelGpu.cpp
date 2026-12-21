@@ -701,7 +701,8 @@ recordImageKernelGpu(const ImageKernelGpuPlan& plan,
                      const GpuRenderArgs& args,
                      const ImageKernelRunOptions& options,
                      const ImageKernelGpuInputs& inputs,
-                     const GpuImageView& destination)
+                     const GpuImageView& destination,
+                     std::function<void()> onOverrun)
 {
 #ifdef NATRON_HAVE_GPU
     const RectI& window = options.window;
@@ -799,7 +800,7 @@ recordImageKernelGpu(const ImageKernelGpuPlan& plan,
         }
     }
 
-    if (plan.loops && !args.rejectResultIfSet(*status, 1, "a loop of the snippet ran past the GPU iteration budget")) {
+    if (plan.loops && !args.rejectResultIfSet(*status, 1, "a loop of the snippet ran past the GPU iteration budget", std::move(onOverrun))) {
         return eStatusFailed;
     }
 
@@ -810,6 +811,7 @@ recordImageKernelGpu(const ImageKernelGpuPlan& plan,
     (void)options;
     (void)inputs;
     (void)destination;
+    (void)onOverrun;
 
     return eStatusFailed;
 #endif

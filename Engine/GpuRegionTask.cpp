@@ -801,24 +801,33 @@ private:
 
                 return false;
             }
-            _resultChecks.push_back(PendingResultCheck { memberTask, readback, firstWord, check.words, check.reason });
+            _resultChecks.push_back(PendingResultCheck { memberTask, readback, firstWord, check.words, check.reason, check.onReject });
             firstWord += check.words;
         }
 
         return true;
     }
 
-    // Only once every submission of the run has been waited for.
+    // Only once every submission of the run has been waited for. A member whose check rejects is told, once, before
+    // the caller starts the CPU fallback; the first rejection is the run's failure.
     bool resultsAccepted()
     {
+        bool accepted = true;
+        std::vector<int> told;
         for (const PendingResultCheck& check : _resultChecks) {
             const std::uint32_t* words = static_cast<const std::uint32_t*>(check.readback->mapped()) + check.firstWord;
-            if (std::any_of(words, words + check.words, [](std::uint32_t word) { return word != 0; })) {
-                return fail(check.task, check.reason.empty() ? std::string(kFallbackRejected) : check.reason, FailureKind::Rejected);
+            if (std::none_of(words, words + check.words, [](std::uint32_t word) { return word != 0; })) {
+                continue;
+            }
+            accepted = false;
+            fail(check.task, check.reason.empty() ? std::string(kFallbackRejected) : check.reason, FailureKind::Rejected);
+            if (check.onReject && (std::find(told.begin(), told.end(), check.task) == told.end())) {
+                told.push_back(check.task);
+                check.onReject();
             }
         }
 
-        return true;
+        return accepted;
     }
 
     EffectInstance::RenderRoIRetCode failed()
@@ -4523,6 +4532,7 @@ private:
         std::size_t firstWord;
         unsigned int words;
         std::string reason;
+        std::function<void()> onReject;
     };
     std::vector<PendingResultCheck> _resultChecks;
     NodePtr _failedNode;

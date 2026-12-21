@@ -152,6 +152,8 @@ public:
         , _verdict(Verdict::Accept)
         , _gpuRecordings(0)
         , _rejections(0)
+        , _notices(std::make_shared<std::atomic<int>>(0))
+        , _noticesAtFirstCpuRender(-1)
         , _recordedHook()
     {
     }
@@ -177,6 +179,18 @@ public:
     int rejections() const
     {
         return _rejections.load();
+    }
+
+    // How many times the region has told the node that its result was rejected, and how many it had told it when the
+    // node first rendered on the CPU, -1 while it has not.
+    int notices() const
+    {
+        return _notices->load();
+    }
+
+    int noticesAtFirstCpuRender() const
+    {
+        return _noticesAtFirstCpuRender.load();
     }
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
@@ -212,6 +226,8 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& /*plan*/) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
+        int unset = -1;
+        _noticesAtFirstCpuRender.compare_exchange_strong(unset, _notices->load());
         for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
             const ImagePtr& dst = output.second;
             const ImagePtr src = fetchInputAt(0, args.time, args, &output.first);
@@ -270,7 +286,9 @@ private:
         }
         // Registered through a copy of the args, as the nodes that change an argument for a helper would.
         const GpuRenderArgs copied(args);
-        if (!copied.rejectResultIfSet(*status, 2, kReason)) {
+        // The callback owns the counter, as the region may call it once this effect has gone.
+        const std::shared_ptr<std::atomic<int>> notices = _notices;
+        if (!copied.rejectResultIfSet(*status, 2, kReason, [notices]() { ++*notices; })) {
             return eStatusFailed;
         }
         const bool rejects = (_verdict == Verdict::Reject) || ((_verdict == Verdict::RejectTopRow) && (rect.y2 >= kHeight));
@@ -322,6 +340,8 @@ private:
     Verdict _verdict;
     std::atomic<int> _gpuRecordings;
     std::atomic<int> _rejections;
+    std::shared_ptr<std::atomic<int>> _notices;
+    std::atomic<int> _noticesAtFirstCpuRender;
     std::function<void()> _recordedHook;
 };
 
@@ -754,6 +774,8 @@ TEST_F(GpuRegionVerdictTest, ARejectedMemberRendersOnTheCpu)
     EXPECT_EQ(0, collected->reports[0].publishedToDevice) << "a rejected output reached the device tier";
     EXPECT_EQ(1, chain.effect->gpuRecordings());
     EXPECT_EQ(1, chain.effect->rejections());
+    EXPECT_EQ(1, chain.effect->notices());
+    EXPECT_EQ(1, chain.effect->noticesAtFirstCpuRender()) << "the node was told after the CPU fallback started";
     expectRejected(chain, run);
 }
 
@@ -774,6 +796,7 @@ TEST_F(GpuRegionVerdictTest, AStripRunIsRejectedToo)
         setGpuStripPipeliningForTests(mode);
         const int recordingsBefore = chain.effect->gpuRecordings();
         const int rejectionsBefore = chain.effect->rejections();
+        const int noticesBefore = chain.effect->notices();
         FrameRun run;
         ASSERT_NO_FATAL_FAILURE(planChain(chain, &run));
         const std::shared_ptr<RegionReports> collected = collectRegionReports();
@@ -782,8 +805,59 @@ TEST_F(GpuRegionVerdictTest, AStripRunIsRejectedToo)
         EXPECT_GT(collected->reports[0].strips, 1);
         EXPECT_EQ(collected->reports[0].strips, chain.effect->gpuRecordings() - recordingsBefore);
         EXPECT_EQ(1, chain.effect->rejections() - rejectionsBefore) << "one strip alone must reject the region";
+        EXPECT_EQ(1, chain.effect->notices() - noticesBefore);
         ASSERT_NO_FATAL_FAILURE(expectRejected(chain, run));
     }
+}
+
+// Every strip of a member rejects, and the member is told once.
+TEST_F(GpuRegionVerdictTest, AMemberWhoseStripsAllRejectIsToldOnce)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    Chain chain;
+    ASSERT_NO_FATAL_FAILURE(makeChain(&chain));
+    chain.effect->setVerdict(Verdict::Reject);
+    setGpuStripOverridesForTests(gpu::kMinSizeClass, 0);
+    FrameRun run;
+    ASSERT_NO_FATAL_FAILURE(planChain(chain, &run));
+    const std::shared_ptr<RegionReports> collected = collectRegionReports();
+    ASSERT_TRUE(render(&run));
+    ASSERT_EQ(1u, collected->reports.size());
+    EXPECT_GT(collected->reports[0].strips, 1);
+    EXPECT_GT(chain.effect->rejections(), 1);
+    EXPECT_EQ(1, chain.effect->notices());
+}
+
+// A member whose own result is fine is not told that another member's was rejected.
+TEST_F(GpuRegionVerdictTest, OnlyTheRejectingMemberIsTold)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    Chain chain;
+    ASSERT_NO_FATAL_FAILURE(makeChain(&chain));
+    const NodePtr second = createNode(QString::fromUtf8(kTestPluginIDRegionVerdict));
+    ASSERT_TRUE(second != nullptr);
+    connectNodes(chain.node, second, 0, true);
+    VerdictTestEffect* const secondEffect = dynamic_cast<VerdictTestEffect*>(second->getEffectInstance().get());
+    ASSERT_TRUE(secondEffect != nullptr);
+    chain.effect->setVerdict(Verdict::Accept);
+    secondEffect->setVerdict(Verdict::Reject);
+
+    clearCaches();
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(second, &run, &error)) << error;
+    placeOnGpu(&run, { chain.checker, chain.node, second });
+    ASSERT_EQ(1u, run.graph.regions.size());
+    ASSERT_EQ(3u, run.graph.regions[0].members.size());
+    ASSERT_TRUE(render(&run));
+    EXPECT_EQ(1, secondEffect->rejections());
+    EXPECT_EQ(0, chain.effect->rejections());
+    EXPECT_EQ(1, secondEffect->notices());
+    EXPECT_EQ(0, chain.effect->notices());
 }
 
 TEST_F(GpuRegionVerdictTest, AnAcceptedMemberStaysOnTheGpu)
@@ -807,6 +881,7 @@ TEST_F(GpuRegionVerdictTest, AnAcceptedMemberStaysOnTheGpu)
         EXPECT_TRUE(collected->reports[0].cpuFallback.empty()) << collected->reports[0].cpuFallback;
         EXPECT_GE(chain.effect->gpuRecordings() - recordingsBefore, 1);
         EXPECT_EQ(0, chain.effect->rejections());
+        EXPECT_EQ(0, chain.effect->notices());
         EXPECT_TRUE(run.stats->getCpuFallbackReasons().empty());
         EXPECT_TRUE(run.future->getRegionFallbacks().empty());
         EXPECT_EQ(0, renderRoICallsOf(run, chain.node)) << "the node rendered on the CPU";
@@ -834,6 +909,7 @@ TEST_F(GpuRegionVerdictTest, AnAbortedFrameReportsNoFallback)
         EXPECT_FALSE(render(&run));
         chain.effect->setRecordedHook(std::function<void()>());
         EXPECT_EQ(1, chain.effect->rejections());
+        EXPECT_EQ(0, chain.effect->notices()) << "an aborted frame told the node of a rejection";
         expectAborted(chain, run);
     }
     if (!runtime()->device().info().pushDescriptor) {
@@ -855,6 +931,7 @@ TEST_F(GpuRegionVerdictTest, AnAbortedFrameReportsNoFallback)
         });
         EXPECT_FALSE(render(&run));
         EXPECT_EQ(1, submitted->load());
+        EXPECT_EQ(0, chain.effect->notices());
         expectAborted(chain, run);
     }
 }
@@ -882,6 +959,7 @@ TEST_F(GpuRegionVerdictTest, ALostDeviceIsNotReportedAsARejection)
         const std::vector<RegionFallback> fallbacks = run.future->getRegionFallbacks();
         ASSERT_EQ(1u, fallbacks.size());
         EXPECT_TRUE(fallbacks[0].deviceLost);
+        EXPECT_EQ(0, chain.effect->notices()) << "a lost device told the node of a rejection";
         clearCaches();
         expectMatchesCpu(chain.node, run);
     }

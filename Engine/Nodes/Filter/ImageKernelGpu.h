@@ -128,13 +128,15 @@ struct ImageKernelGpuInputs {
 /**
  * @brief Records plan over options.window of destination, which holds plan's target there and
  * nothing the run reads, followed by a compute barrier. When the program loops, args rejects the
- * result of a pixel that ran past the jump budget.
+ * result of a pixel that ran past the jump budget, and calls onOverrun, when given, as
+ * GpuRenderArgs::rejectResultIfSet() describes its callback.
  **/
 StatusEnum recordImageKernelGpu(const ImageKernelGpuPlan& plan,
                                 const GpuRenderArgs& args,
                                 const ImageKernelRunOptions& options,
                                 const ImageKernelGpuInputs& inputs,
-                                const GpuImageView& destination) WARN_UNUSED_RETURN;
+                                const GpuImageView& destination,
+                                std::function<void()> onOverrun = std::function<void()>()) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT
 

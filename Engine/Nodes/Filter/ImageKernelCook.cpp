@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 #include <QThread>
@@ -185,6 +186,37 @@ ImageKernelCook::compile(const KnobHolder* holder,
     _compiled = compiled;
 
     return compiled;
+}
+
+void
+ImageKernelCook::Compiled::noteLoopOverrun(std::uint64_t hash,
+                                           double time,
+                                           ViewIdx view) const
+{
+    std::lock_guard<std::mutex> lock(gpuRejectionLock);
+    const int viewIndex = (int)view;
+    for (const LoopOverrun& known : loopOverruns) {
+        if ((known.hash == hash) && (known.time == time) && (known.view == viewIndex)) {
+            return;
+        }
+    }
+    if (loopOverruns.size() >= kMaxLoopOverruns) {
+        loopOverruns.erase(loopOverruns.begin());
+    }
+    loopOverruns.push_back(LoopOverrun { hash, time, viewIndex });
+}
+
+bool
+ImageKernelCook::Compiled::loopOverran(std::uint64_t hash,
+                                       double time,
+                                       ViewIdx view) const
+{
+    std::lock_guard<std::mutex> lock(gpuRejectionLock);
+    const int viewIndex = (int)view;
+
+    return std::any_of(loopOverruns.begin(), loopOverruns.end(), [&](const LoopOverrun& known) {
+        return (known.hash == hash) && (known.time == time) && (known.view == viewIndex);
+    });
 }
 
 double

@@ -561,6 +561,59 @@ TEST_F(NativeImageWrangleGpuTest, ARunawayLoopIsRejected)
     EXPECT_EQ(0u, compareImages(result.cpu, result.gpu, ParityTolerance::exact()).mismatches);
 }
 
+// A loop past the GPU's budget shows why the frame ran on the CPU, and the same frame rendered again as it was goes
+// straight to the CPU; fixing the snippet returns it to the GPU with no message.
+TEST_F(NativeImageWrangleGpuTest, ARunawayLoopSaysWhyAndFixingItReturnsToTheGpu)
+{
+    GpuPoolPoisonScope poison;
+    // The smallest budget, 4096 iterations.
+    BatchWorkOverride smallBatches(1024);
+    NodePtr node = makeWrangle(makeSource(),
+                               "float total = 0;\n"
+                               "for (int i = 0; i < 5000; ++i) {\n"
+                               "    total += 0.001;\n"
+                               "}\n"
+                               "@rgba += total;\n");
+    ASSERT_TRUE(bool(node));
+    std::string message;
+    int type = -1;
+    const EndToEndResult first = renderNoted(node, &message, &type);
+    if (first.skipped) {
+        return;
+    }
+    ASSERT_TRUE(first.ok) << first.error;
+    ASSERT_EQ(first.cpu.size(), first.gpu.size());
+    EXPECT_EQ(0u, compareImages(first.cpu, first.gpu, ParityTolerance::exact()).mismatches);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_EQ(0u, message.find("Ran on the CPU: ")) << message;
+    EXPECT_NE(std::string::npos, message.find("too many times per pixel")) << message;
+    const std::string shown = message;
+
+    // The frame is not tried on the GPU again, and the message does not change.
+    const EndToEndResult again = renderNoted(node, &message, &type);
+    ASSERT_TRUE(again.ok) << again.error;
+    EXPECT_FALSE(again.ranInRegion(node));
+    for (const auto& reason : again.cpuFallbackReasons) {
+        EXPECT_EQ(std::string::npos, reason.first.find("iteration budget")) << "the frame went to the GPU and back again";
+    }
+    EXPECT_EQ(shown, message);
+    ASSERT_EQ(again.cpu.size(), again.gpu.size());
+    EXPECT_EQ(0u, compareImages(again.cpu, again.gpu, ParityTolerance::exact()).mismatches);
+
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("float total = 0;\n"
+                                                                          "for (int i = 0; i < 10; ++i) {\n"
+                                                                          "    total += 0.001;\n"
+                                                                          "}\n"
+                                                                          "@rgba += total;\n")));
+    const EndToEndResult fixed = renderNoted(node, &message, &type);
+    ASSERT_TRUE(fixed.ok) << fixed.error;
+    EXPECT_TRUE(fixed.ranInRegion(node));
+    EXPECT_TRUE(fixed.cpuFallbackReasons.empty());
+    EXPECT_EQ(std::string(), message);
+    ASSERT_EQ(fixed.cpu.size(), fixed.gpu.size());
+    EXPECT_EQ(0u, compareImages(fixed.cpu, fixed.gpu, ParityTolerance::resampling()).mismatches);
+}
+
 // A snippet with no GPU form runs on the CPU with the CPU's pixels, and the node says which part
 // kept it there.
 TEST_F(NativeImageWrangleGpuTest, ChrampRunsOnTheCpuAndSaysWhy)

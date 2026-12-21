@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <bitset>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <memory>
@@ -82,6 +84,35 @@ public:
         // it: later renders go straight to the CPU with it. Empty until then.
         mutable std::mutex gpuRejectionLock;
         mutable std::string gpuRejection;
+
+        /**
+         * @brief Notes that a loop of the program ran past the GPU's iteration budget in a render of the
+         * frame at time and view, whose node state hashes to hash. How many iterations a pixel takes
+         * depends on the pixel, the knob values and the frame, so this never rules the GPU out for the
+         * program: loopOverran() answers true for that frame and state only, and a frame rendered
+         * again as it was then goes straight to the CPU rather than to the GPU and back. Any edit
+         * changes the hash and so starts afresh. The last kMaxLoopOverruns frames are remembered.
+         * Thread-safe.
+         **/
+        void noteLoopOverrun(std::uint64_t hash,
+                             double time,
+                             ViewIdx view) const;
+
+        /** @brief Whether noteLoopOverrun() was called for this frame and state, and not forgotten since. */
+        bool loopOverran(std::uint64_t hash,
+                         double time,
+                         ViewIdx view) const WARN_UNUSED_RETURN;
+
+        static const std::size_t kMaxLoopOverruns = 32;
+
+        struct LoopOverrun {
+            std::uint64_t hash;
+            double time;
+            int view;
+        };
+
+        // Oldest first; guarded by gpuRejectionLock.
+        mutable std::vector<LoopOverrun> loopOverruns;
 
         /** @brief Whether the program writes any channel of plane, an output plane of the node. */
         bool writes(const ImageLayerDesc& plane) const;

@@ -635,7 +635,7 @@ ImageWrangle::renderOp(const RenderActionArgs& args,
     if ((computed != eStatusOK) || aborted()) {
         return computed;
     }
-    showCpuReason(setup.compiled);
+    showCpuReason(setup.compiled, args.time, args.view);
 
     for (const RenderImages::Output& output : images.outputs) {
         const int layerNComps = output.layer.getNumComponents();
@@ -722,6 +722,9 @@ ImageWrangle::canRenderOpOnGpu(const GpuQuery& query) const
         if (!setup.compiled->gpuRejection.empty()) {
             return false;
         }
+    }
+    if (setup.compiled->loopOverran(getRenderHash(), query.time, query.view)) {
+        return false;
     }
     const ImageLayerDesc target = gpuTargetLayer(query);
     if ((target.getNumComponents() != query.nComps) || !_gpuPlans.plan(setup.compiled, target)->runsOnGpu()) {
@@ -811,7 +814,9 @@ ImageWrangle::getOpGpuInputRoI(int inputNb,
 }
 
 std::string
-ImageWrangle::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled) const
+ImageWrangle::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
+                        double time,
+                        ViewIdx view) const
 {
 #ifdef NATRON_HAVE_GPU
     GpuContext* const gpu = appPTR ? appPTR->getGpuContext() : nullptr;
@@ -823,6 +828,10 @@ ImageWrangle::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& 
         if (!compiled->gpuRejection.empty()) {
             return compiled->gpuRejection;
         }
+    }
+    // The frame decides it, never the tile or the plane: one overrun makes every tile and plane of the frame say so.
+    if (compiled->loopOverran(getRenderHash(), time, view)) {
+        return "the snippet loops too many times per pixel for the GPU";
     }
     // The colour plane in four channels stands for every colour render: the plane being rendered
     // must not decide the message.
@@ -840,15 +849,19 @@ ImageWrangle::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& 
     }
 #else
     Q_UNUSED(compiled);
+    Q_UNUSED(time);
+    Q_UNUSED(view);
 #endif
 
     return std::string();
 }
 
 void
-ImageWrangle::showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled)
+ImageWrangle::showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
+                            double time,
+                            ViewIdx view)
 {
-    const std::string reason = cpuReason(compiled);
+    const std::string reason = cpuReason(compiled, time, view);
     if (reason.empty()) {
         clearPersistentMessage(false);
     } else {
@@ -886,7 +899,7 @@ ImageWrangle::prepareOpGpu(const GpuPrepareArgs& args,
             std::lock_guard<std::mutex> lock(setup.compiled->gpuRejectionLock);
             setup.compiled->gpuRejection = "the GPU compiler rejected the snippet";
         }
-        showCpuReason(setup.compiled);
+        showCpuReason(setup.compiled, args.query.time, args.query.view);
     }
 
     return ((status.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) || (status.result == VK_ERROR_OUT_OF_HOST_MEMORY)) ? eStatusOutOfMemory : eStatusFailed;
@@ -947,11 +960,15 @@ ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
         inputs.views.push_back(view);
     }
 
+    // The region calls it when the result is rejected; it owns the compiled program it notes the frame in.
+    const std::function<void()> onOverrun = [compiled = setup.compiled, hash = getRenderHash(), time = query.time, view = query.view]() {
+        compiled->noteLoopOverrun(hash, time, view);
+    };
     const StagePlan stages = resolveGpuPlan(query);
     if (stageFinishIsCopy(stages.applyMask, (float)stages.mix, false, query.nComps, stages.processChannels)) {
-        const StatusEnum status = recordImageKernelGpu(*plan, args, options, inputs, args.output);
+        const StatusEnum status = recordImageKernelGpu(*plan, args, options, inputs, args.output, onOverrun);
         if (status == eStatusOK) {
-            showCpuReason(setup.compiled);
+            showCpuReason(setup.compiled, query.time, query.view);
         }
 
         return status;
@@ -964,10 +981,10 @@ ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
     if (!args.context.scratch((std::uint64_t)computed.rowStrideFloats * args.outputRect.height() * sizeof(float), computed.buffer) || !computed.buffer) {
         return eStatusFailed;
     }
-    if (recordImageKernelGpu(*plan, args, options, inputs, computed) != eStatusOK) {
+    if (recordImageKernelGpu(*plan, args, options, inputs, computed, onOverrun) != eStatusOK) {
         return eStatusFailed;
     }
-    showCpuReason(setup.compiled);
+    showCpuReason(setup.compiled, query.time, query.view);
 
     return recordStagesGpuFinish(stages, finishArgs, computed);
 #else

@@ -91,4 +91,4 @@ The node registers under `PLUGIN_GROUP_USD_Edit` (or the submenu `PLUGIN_GROUP_U
 - 2026-12-19 — `UsdUtilsModifyAssetPaths` hands its callback the evaluated path of a variable expression and writes the result over the expression, so it cannot leave expressions alone; anchoring now walks the layer itself (sublayers, asset-valued fields, references, payloads, time samples, dictionaries) and leaves backticked paths as written (PM).
 - 2026-12-19 — Release gate on 57bd8ed124 green: ctest 1465/1465, GUI usd_inline (40), usd_toolbar_menu (58). P2.T2 waits on the user's OK of the error screenshot (PM).
 - 2026-12-20 — User approved the GUI screenshots (user).
-- 2026-12-21 — PR CI run 50607691988 failed KnobLabelsTest (new on F38 with M308): the text knob is renamed from `usdSource` to `USDSource`, the form the label rule reads as "USD Source" (PM, code 21b10c1429).
+- 2026-12-21 — PR CI run 50607691988 failed KnobLabelsTest (new on F38 with M308): the text knob is renamed from `usdSource` to `USDSource`, the form the label rule reads as "USD Source" (PM, code 1991e1547b).

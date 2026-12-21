@@ -229,14 +229,14 @@ TEST(RenderDelegates, AnUnknownRendererIsNotFoundAndItsMessageNamesIt)
     EXPECT_NE(std::string::npos, message.find("NoSuchRendererPlugin")) << message;
 }
 
-TEST(RenderDelegates, OnlyMoonRayAndNatronUtilityHonourLinks)
+TEST(RenderDelegates, EveryBundledDelegateButStormHonoursLinks)
 {
-    const char* const honouring[] = { kRenderDelegateUtilityId, kMoonRayRendererId };
+    const char* const honouring[] = { kRenderDelegateUtilityId, kRenderDelegateCyclesId, kMoonRayRendererId };
     for (const char* id : honouring) {
         EXPECT_TRUE(RenderDelegates::honoursLightLinks(id)) << id;
         EXPECT_TRUE(RenderDelegates::honoursShadowLinks(id)) << id;
     }
-    const char* const ignoring[] = { kRenderDelegateStormId, kRenderDelegateCyclesId, "NoSuchRendererPlugin", "" };
+    const char* const ignoring[] = { kRenderDelegateStormId, "NoSuchRendererPlugin", "" };
     for (const char* id : ignoring) {
         EXPECT_FALSE(RenderDelegates::honoursLightLinks(id)) << id;
         EXPECT_FALSE(RenderDelegates::honoursShadowLinks(id)) << id;

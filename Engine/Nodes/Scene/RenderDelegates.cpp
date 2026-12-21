@@ -210,7 +210,7 @@ honoursLightLinks(const std::string& id)
 {
     const std::string delegate = resolveSceneDefault(id);
 
-    return (delegate == kRenderDelegateUtilityId) || (delegate == kMoonRayRendererId);
+    return (delegate == kRenderDelegateUtilityId) || (delegate == kRenderDelegateCyclesId) || (delegate == kMoonRayRendererId);
 }
 
 bool
@@ -218,7 +218,7 @@ honoursShadowLinks(const std::string& id)
 {
     const std::string delegate = resolveSceneDefault(id);
 
-    return (delegate == kRenderDelegateUtilityId) || (delegate == kMoonRayRendererId);
+    return (delegate == kRenderDelegateUtilityId) || (delegate == kRenderDelegateCyclesId) || (delegate == kMoonRayRendererId);
 }
 
 std::string

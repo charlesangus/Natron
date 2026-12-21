@@ -75,7 +75,7 @@ Designs an Edit Scope: a group node marked as the edit target. Interactive edits
 
 ## Phase 581.4: Close
 
-- [ ] M581.P4.T1 — Findings, follow-up list, spike removed
+- [x] M581.P4.T1 — Findings, follow-up list, spike removed
   - files: `docs/edit-scope.md`, `Tests/Scene/EditScopeSpike_Test.cpp` (deleted), `Tests/CMakeLists.txt`
   - approach: write the spike's findings into the doc and add "Follow-up milestones": for each, name, intent, dependencies and the forks it waits on. They cover the scope node, gizmo drags into the scope, Scene Graph visibility and active toggles through it, inspector value edits through it, the chooser UI, and the overridden-downstream warning. Delete the spike file and its CMake entry in the same change.
   - verify: the doc's follow-up list names dependencies for every entry; the spike file and its CMake line are gone; the release gate builds without it.

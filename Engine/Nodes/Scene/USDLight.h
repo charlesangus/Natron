@@ -28,10 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/AuthoredKnobSet.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -44,22 +47,52 @@
 #define kUSDLightParamIntensity "intensity"
 #define kUSDLightParamExposure "exposure"
 #define kUSDLightParamNormalize "normalize"
+#define kUSDLightParamDiffuse "diffuse"
+#define kUSDLightParamSpecular "specular"
+#define kUSDLightParamEnableColorTemperature "enableColorTemperature"
+#define kUSDLightParamColorTemperature "colorTemperature"
 #define kUSDLightParamVisibleInRender "visibleInRender"
 #define kUSDLightParamAngle "angle"
 #define kUSDLightParamRadius "radius"
+#define kUSDLightParamLength "length"
+#define kUSDLightParamTreatAsPoint "treatAsPoint"
+#define kUSDLightParamTreatAsLine "treatAsLine"
 #define kUSDLightParamWidth "width"
 #define kUSDLightParamHeight "height"
 #define kUSDLightParamTextureFile "textureFile"
+#define kUSDLightParamTextureFormat "textureFormat"
+#define kUSDLightParamGuideRadius "guideRadius"
+#define kUSDLightParamPoleAxis "poleAxis"
+#define kUSDLightParamPortals "portals"
+
+#define kUSDLightParamShapingGroup "shaping"
+#define kUSDLightParamEnableShaping "enableShaping"
+#define kUSDLightParamShapingConeAngle "shapingConeAngle"
+#define kUSDLightParamShapingConeSoftness "shapingConeSoftness"
+#define kUSDLightParamShapingFocus "shapingFocus"
+#define kUSDLightParamShapingFocusTint "shapingFocusTint"
+#define kUSDLightParamShapingIESFile "shapingIESFile"
+#define kUSDLightParamShapingIESAngleScale "shapingIESAngleScale"
+#define kUSDLightParamShapingIESNormalize "shapingIESNormalize"
+
+#define kUSDLightParamShadowGroup "shadow"
+#define kUSDLightParamShadowEnable "shadowEnable"
+#define kUSDLightParamShadowColor "shadowColor"
+#define kUSDLightParamShadowDistance "shadowDistance"
+#define kUSDLightParamShadowFalloff "shadowFalloff"
+#define kUSDLightParamShadowFalloffGamma "shadowFalloffGamma"
 
 NATRON_NAMESPACE_ENTER
 
 struct SceneLayerEdit;
 
 /**
- * @brief Authors a UsdLux light prim -- distant, sphere, rect or dome -- as a scene source. Colour, intensity, exposure and normalize are the light's
- * UsdLux inputs, written unchanged: the colour is in the project working space, with no
- * transform. A dome's texture path is authored whether or not it resolves (it may on the farm or
- * through a pipeline resolver); one that does not resolve here sets a node warning naming it.
+ * @brief Authors a UsdLux light prim -- distant, sphere, rect, disk, cylinder, dome or portal -- as
+ * a scene source, with every input of its schema. The light's inputs are written unchanged: the
+ * colour is in the project working space, with no transform. Boundable lights other than portals
+ * can apply ShapingAPI; ShadowAPI is applied once any shadow input is set. Texture and IES paths
+ * are authored whether or not they resolve (they may on the farm or through a pipeline resolver);
+ * one that does not resolve here sets a node warning naming it.
  **/
 class USDLight
     : public NativeEffectBase {
@@ -68,7 +101,16 @@ public:
         eLightTypeDistant = 0,
         eLightTypeSphere,
         eLightTypeRect,
-        eLightTypeDome
+        eLightTypeDisk,
+        eLightTypeCylinder,
+        eLightTypeDome,
+        eLightTypePortal
+    };
+
+    enum PoleAxisEnum {
+        ePoleAxisScene = 0,
+        ePoleAxisY,
+        ePoleAxisZ
     };
 
     enum VisibleInRenderEnum {
@@ -80,9 +122,10 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDLIGHT,
         .label = "USDLight",
-        .description = "Create a scene holding one UsdLux light (distant, sphere, rect or dome). "
-                       "Colour, intensity and exposure are written to the light's inputs unchanged; the colour is in the project "
-                       "working space. A dome takes a texture file, authored even when it does not resolve, with a warning. "
+        .description = "Create a scene holding one UsdLux light (distant, sphere, rect, disk, cylinder, dome or portal). "
+                       "Every input of the light's schema is written unchanged; the colour is in the project working space. "
+                       "Area lights can be shaped into spotlights or IES profiles, and any light can carry shadow settings. "
+                       "Texture and IES files are authored even when they do not resolve, with a warning. "
                        "Animated knobs are written as time samples.",
         .grouping = PLUGIN_GROUP_USD_LIGHTS,
         .majorVersion = 1,
@@ -124,8 +167,14 @@ private:
 
     LightTypeEnum getLightType() const;
 
-    // The dome texture the knob names, anchored (SceneNodeAuthoring::getAnchoredFilePath), empty for none.
+    // The rect or dome texture the knob names, anchored (SceneNodeAuthoring::getAnchoredFilePath), empty for none.
     std::string getTexturePath() const;
+
+    // The IES profile the knob names, anchored, empty for none.
+    std::string getIESPath() const;
+
+    // Whether the light type takes ShapingAPI.
+    static bool isShapeable(LightTypeEnum type);
 
     bool authorLayer(const SceneLayerEdit& edit,
                      std::string* errorMessage) const;
@@ -137,12 +186,45 @@ private:
     KnobDoubleWPtr _exposure;
     KnobBoolWPtr _normalize;
     KnobChoiceWPtr _visibleInRender;
+    KnobDoubleWPtr _diffuse;
+    KnobDoubleWPtr _specular;
+    KnobBoolWPtr _enableColorTemperature;
+    KnobDoubleWPtr _colorTemperature;
     KnobDoubleWPtr _angle;
     KnobDoubleWPtr _radius;
+    KnobDoubleWPtr _length;
+    KnobBoolWPtr _treatAsPoint;
+    KnobBoolWPtr _treatAsLine;
     KnobDoubleWPtr _width;
     KnobDoubleWPtr _height;
     KnobFileWPtr _textureFile;
+    KnobChoiceWPtr _textureFormat;
+    KnobDoubleWPtr _guideRadius;
+    KnobChoiceWPtr _poleAxis;
+    PrimSelector _portals;
     SceneTransformKnobs _transform;
+
+    KnobGroupWPtr _shapingGroup;
+    KnobBoolWPtr _enableShaping;
+    KnobDoubleWPtr _shapingConeAngle;
+    KnobDoubleWPtr _shapingConeSoftness;
+    KnobDoubleWPtr _shapingFocus;
+    KnobColorWPtr _shapingFocusTint;
+    KnobFileWPtr _shapingIESFile;
+    KnobDoubleWPtr _shapingIESAngleScale;
+    KnobBoolWPtr _shapingIESNormalize;
+
+    KnobBoolWPtr _shadowEnable;
+    KnobColorWPtr _shadowColor;
+    KnobDoubleWPtr _shadowDistance;
+    KnobDoubleWPtr _shadowFalloff;
+    KnobDoubleWPtr _shadowFalloffGamma;
+    AuthoredKnobSet _shadowKnobs;
+
+    // What the last authored layer's portal resolution skipped: the layer is re-emitted unchanged
+    // until a knob changes, so the warning holds as long as that layer does.
+    mutable std::mutex _portalWarningLock;
+    mutable std::string _portalWarning;
 };
 
 NATRON_NAMESPACE_EXIT

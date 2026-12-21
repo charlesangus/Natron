@@ -34,6 +34,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 #include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/Nodes/Loop/GeoForEachPieces.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
@@ -165,14 +166,18 @@ GeoForEachBegin::pairedEnd() const
 {
     const U64 generation = LoopEnd::getGraphGeneration();
     {
+        GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPairing);
         QMutexLocker k(&_pairingMutex);
+        wait.stop();
         if (_pairingValid && (_pairingGeneration == generation)) {
             return _pairedEnd.lock();
         }
     }
     const std::shared_ptr<GeoForEachEnd> end = GeoForEachEnd::pairedEndOf(getNode());
 
+    GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPairing);
     QMutexLocker k(&_pairingMutex);
+    wait.stop();
     _pairedEnd = end;
     _pairingGeneration = generation;
     _pairingValid = true;
@@ -283,7 +288,9 @@ void
 GeoForEachBegin::postMessage(MessageTypeEnum type,
                              const std::string& message)
 {
+    GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitMessage);
     QMutexLocker k(&_messageMutex);
+    wait.stop();
 
     refreshLoopMessage(getNode(), type, message, &_posted);
 }
@@ -372,7 +379,9 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusOK;
     }
     std::string partitionError;
+    GeoForEachBench::ScopedTimer lookupTimer(GeoForEachBench::eCounterPieceLookup);
     const GeoPiecePartitionConstPtr partition = GeoForEachPieces::partition(*input, s.pieces, &partitionError);
+    lookupTimer.stop();
     if (!partition) {
         *errorMessage = getScriptName_mt_safe() + ": " + partitionError;
         postMessage(eMessageTypeError, *errorMessage);
@@ -398,6 +407,7 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
 
         return eStatusOK;
     }
+    const GeoForEachBench::ScopedTimer extractTimer(GeoForEachBench::eCounterExtract);
     *outputDetail = std::make_shared<const GeoDetail>(GeoForEachPieces::extract(*input, *partition, (std::size_t)piece));
 
     return eStatusOK;

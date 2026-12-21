@@ -50,6 +50,7 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Loop/GeoForEachBegin.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
@@ -892,6 +893,12 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     const bool pieces = (s.iteration == eGeoForEachIteratePieces);
     const RenderContextPtr base = getCurrentRenderContext();
     EffectInstancePtr body = getInput(0);
+    const int benchThreads = GeoForEachBench::enabled() ? appPTR->getNCPUsAvailableForEffect() : 0;
+    GeoForEachBench::Stopwatch benchTotal;
+    GeoForEachBench::Stopwatch benchStage;
+    if (benchThreads > 0) {
+        GeoForEachBench::reset();
+    }
 
     if (!body || !body->producesGeometryData()) {
         return fail(tr("connect the loop body to Source.").toStdString(), errorMessage);
@@ -919,6 +926,9 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
                 break;
             }
         }
+        if (benchThreads > 0) {
+            GeoForEachBench::print("source", benchThreads, benchStage.lap());
+        }
         if (!pieceSource) {
             return fail(tr("there is no geometry to split into pieces: connect the Piece input, or set a GeoForEachBegin "
                            "of this loop to Extract Piece or Point.")
@@ -927,6 +937,9 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
         std::string partitionError;
         const GeoPiecePartitionConstPtr partition = GeoForEachPieces::partition(*pieceSource, s.pieces, &partitionError);
+        if (benchThreads > 0) {
+            GeoForEachBench::print("partition", benchThreads, benchStage.lap());
+        }
         if (!partition) {
             return fail(partitionError, errorMessage);
         }
@@ -993,6 +1006,10 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
     }
 
+    if (benchThreads > 0) {
+        GeoForEachBench::print("setup", benchThreads, benchStage.lap());
+    }
+
     if (run.empty()) {
         postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + (pieces ? tr("there are no pieces to iterate over.") : tr("there are no iterations.")).toStdString());
         *outputDetail = std::make_shared<const GeoDetail>();
@@ -1041,13 +1058,19 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     // Each iteration builds its own context as it starts, so an abort is not held up behind a
     // context for every iteration: at the largest counts that alone takes seconds.
     const auto cook = [&](std::size_t j) {
+        GeoForEachBench::ScopedTimer contextTimer(GeoForEachBench::eCounterContext);
         const RenderContextPtr context = iterationContext(base, loopName, iterations[run[j]], numIterations, args.time, pieces, GeoDetailConstPtr());
+        contextTimer.stop();
+        const GeoForEachBench::ScopedTimer evaluateTimer(GeoForEachBench::eCounterEvaluate);
         codes[j] = body->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache, context), &results[j], &errors[j]);
     };
 
     // The first iteration cooks alone, so what every iteration shares upstream of the
     // GeoForEachBegins is cooked once before the others start.
     cook(0);
+    if (benchThreads > 0) {
+        GeoForEachBench::print("first", benchThreads, benchStage.lap());
+    }
     if ((codes[0] == eRenderRoIRetCodeOk) && (run.size() > 1)) {
         QThread* const callingThread = QThread::currentThread();
         const FrameRenderContext* const frameContext = AppTLS::currentFrameContext();
@@ -1062,6 +1085,7 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
         parallelForCancellable((int)run.size() - 1, appPTR->getNCPUsAvailableForEffect(), cancel, [&](int i) {
             std::optional<HelperIterationScope> helperScope;
             if (QThread::currentThread() != callingThread) {
+                const GeoForEachBench::ScopedTimer helperTimer(GeoForEachBench::eCounterHelperScope);
                 helperScope.emplace(frameContext, job, runnablePriority, scheduledTask, abort);
             }
             const std::size_t j = (std::size_t)i + 1;
@@ -1074,6 +1098,9 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
             }
             cook(j);
         });
+    }
+    if (benchThreads > 0) {
+        GeoForEachBench::print("body", benchThreads, benchStage.lap());
     }
     if (aborted()) {
         return eStatusFailed;
@@ -1092,12 +1119,19 @@ GeoForEachEnd::renderGeometry(const GeoRenderActionArgs& args,
     if (!merged) {
         return eStatusFailed;
     }
+    if (benchThreads > 0) {
+        GeoForEachBench::print("merge", benchThreads, benchStage.lap());
+    }
     if (warnings.empty()) {
         postMessage(eMessageTypeInfo, std::string());
     } else {
         postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + warnings.front());
     }
     *outputDetail = std::make_shared<const GeoDetail>(std::move(*merged));
+    if (benchThreads > 0) {
+        GeoForEachBench::print("total", benchThreads, benchTotal.lap());
+        GeoForEachBench::printCounters(benchThreads);
+    }
 
     return eStatusOK;
 } // GeoForEachEnd::renderGeometry

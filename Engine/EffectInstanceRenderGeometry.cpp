@@ -40,6 +40,7 @@
 #include "Engine/GeoDetailCacheEntry.h"
 #include "Engine/GeoDetailKey.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -179,6 +180,7 @@ fetchGeometryThroughCache(const GeometryCacheRequest& request,
         const GeoDetailKey key(request.holder, request.nodeHash,
                                GeoDetailKey::canonicalTime(request.time, request.timeVaries), request.view);
 
+        GeoForEachBench::ScopedTimer lookupTimer(GeoForEachBench::eCounterCache);
         std::list<GeoDetailCacheEntryPtr> cached;
         if (appPTR->getGeoDetail(key, &cached)) {
             for (std::list<GeoDetailCacheEntryPtr>::const_iterator it = cached.begin(); it != cached.end(); ++it) {
@@ -200,6 +202,7 @@ fetchGeometryThroughCache(const GeometryCacheRequest& request,
         if (appPTR->getGeoDetailOrCreate(key, std::make_shared<GeoDetailParams>(), &cacheEntry)) {
             cacheEntry.reset();
         }
+        lookupTimer.stop();
     }
 
     GeoDetailConstPtr rendered;
@@ -221,6 +224,7 @@ fetchGeometryThroughCache(const GeometryCacheRequest& request,
         return code == EffectInstance::eRenderRoIRetCodeOk ? EffectInstance::eRenderRoIRetCodeFailed : code;
     }
 
+    const GeoForEachBench::ScopedTimer storeTimer(GeoForEachBench::eCounterCache);
     if (cacheEntry) {
         if (request.clean && !request.clean->allowsStoreUnder(request.nodeHash)) {
             // An edit or a mark came during the render: the geometry may be another state's.
@@ -484,6 +488,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         GeoDetailConstPtr detail;
         std::string renderError;
         StatusEnum st;
+        GeoForEachBench::ScopedTimer renderTimer(GeoForEachBench::eCounterRender);
         try {
             st = renderGeometry(actionArgs, &detail, &renderError);
         } catch (const std::exception& e) {
@@ -492,6 +497,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         } catch (...) {
             st = eStatusFailed;
         }
+        renderTimer.stop();
 
         if (aborted()) {
             return eRenderRoIRetCodeAborted;

@@ -1017,7 +1017,12 @@ TEST_F(GeoForEachTest, PiecesBench)
 
     const int pieces = side * side;
     const int allThreads = std::max(1, (int)std::thread::hardware_concurrency());
-    const int threadCounts[] = { 1, allThreads };
+    std::vector<int> threadCounts;
+    for (int threads : { 1, 2, 4, allThreads }) {
+        if ((threads <= allThreads) && (std::find(threadCounts.begin(), threadCounts.end(), threads) == threadCounts.end())) {
+            threadCounts.push_back(threads);
+        }
+    }
     for (int threads : threadCounts) {
         // A fresh loop per run, so only the field upstream is served from the cache.
         NodePtr piece = begin(field, eGeoForEachBeginExtractPiece);

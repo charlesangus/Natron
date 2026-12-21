@@ -39,6 +39,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoTopology.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -276,6 +277,7 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
         return *details.front();
     }
 
+    GeoForEachBench::ScopedTimer unionTimer(GeoForEachBench::eCounterMergeUnion);
     bool precision64 = false;
     ClassUnion unions[kGeoAttribClassCount];
     for (std::size_t k = 0; k < details.size(); ++k) {
@@ -330,6 +332,9 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
         }
     }
 
+    unionTimer.stop();
+
+    GeoForEachBench::ScopedTimer appendTimer(GeoForEachBench::eCounterMergeAppend);
     for (std::size_t k = 1; k < details.size(); ++k) {
         if (cancelled && cancelled()) {
             return std::nullopt;
@@ -359,6 +364,9 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
         remapSharedTables(builder, in, appended);
         mergeGroups(builder, in, appended);
     }
+    appendTimer.stop();
+
+    const GeoForEachBench::ScopedTimer finishTimer(GeoForEachBench::eCounterMergeFinish);
 
     // Detail values come from one input, but the prims read are those every input read.
     GeoAttribute* readPrims = builder.attributeForWriting(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);

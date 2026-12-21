@@ -34,6 +34,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoTopology.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -200,7 +201,9 @@ GeoForEachPieces::partition(const GeoDetail& detail,
 {
     const U64 contentHash = detail.contentHash();
     {
+        GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPartition);
         std::lock_guard<std::mutex> lock(keptPartitionsMutex());
+        wait.stop();
         std::list<KeptPartition>& kept = keptPartitions();
         for (std::list<KeptPartition>::iterator it = kept.begin(); it != kept.end(); ++it) {
             if ((it->contentHash == contentHash) && (it->settings == settings)) {

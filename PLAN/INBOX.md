@@ -224,3 +224,7 @@ Two older node graph GUI scripts fail, and no gate runs them. New small mileston
   - `GpuTracer.cpp` 1793, 1796; `UtilityRenderBuffer.cpp` 650, 855, 998; `WavefrontGpu.cpp` 2121, 4294, 4304, 4324-4337, 4979.
   - `GpuTransfer.cpp` 1281 invalidates but ignores the result.
   - llvmpipe cannot show the fault; check on a hardware GPU.
+
+### 2026-12-22T01:50:00Z — change-request
+- refs: none
+- From natron-executor-5 (run 50887179447, M576 - Point Instance Extract And Prune, which changes no MoonRay code): `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed in the parallel run (belongs with M908 - MoonRay First Pass Blocks Cancel), and `.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed on the rerun (fixed by M958 - MoonRay Deep Fog Test Flakes, PR #745, not merged yet).

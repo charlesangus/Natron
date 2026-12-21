@@ -361,6 +361,11 @@ struct FileCameraValues {
     float focusDistance = 0.f;
     double shutterOpen = 0.;
     double shutterClose = 0.;
+    float exposure = 0.f;
+    float exposureTime = 1.f;
+    float exposureIso = 100.f;
+    float exposureFStop = 1.f;
+    float exposureResponsivity = 1.f;
 };
 } // anonymous namespace
 
@@ -384,6 +389,7 @@ struct USDCamera::FileSettings {
     bool editLens = false;
     bool editShutter = false;
     bool editClipping = false;
+    bool editExposure = false;
 };
 
 USDCamera::USDCamera(NodePtr node)
@@ -493,7 +499,9 @@ USDCamera::initializeKnobs()
     _verticalApertureOffset = createLengthKnob(this, page, tr("Vertical Aperture Offset"), kUSDCameraParamVerticalApertureOffset,
                                                tr("Shifts the film back vertically, in millimetres."), 0., unbounded);
     _fStop = createLengthKnob(this, page, tr("F Stop"), kUSDCameraParamFStop,
-                              tr("The lens aperture for depth of field. 0 turns depth of field off."), 0., 0.);
+                              tr("The lens aperture for depth of field. 0 turns depth of field off. It does not change "
+                                 "brightness: Exposure F Stop does."),
+                              0., 0.);
     _focusDistance = createLengthKnob(this, page, tr("Focus Distance"), kUSDCameraParamFocusDistance,
                                       tr("The distance in focus, in scene units."), 0., 0.);
     _editShutter = createEditKnob(this, page, tr("Edit Shutter"), kUSDCameraParamEditShutter,
@@ -548,6 +556,28 @@ USDCamera::initializeKnobs()
                              tr("The near clipping distance, in scene units."), 0.1, 0.);
     _far = createLengthKnob(this, page, tr("Far"), kUSDCameraParamFar,
                             tr("The far clipping distance, in scene units."), 10000., 0.);
+
+    _editExposure = createEditKnob(this, page, tr("Edit Exposure"), kUSDCameraParamEditExposure,
+                                   tr("Enables the exposure knobs, whose values then replace the file's. They start at the "
+                                      "file's values at the current frame. Off shows the file's values again."));
+    _exposure = createLengthKnob(this, page, tr("Exposure"), kUSDCameraParamExposure,
+                                 tr("The exposure in stops: each stop doubles the brightness of the light a render or the "
+                                    "viewer shows. Left at its default and not animated, the camera authors no exposure."),
+                                 0., unbounded);
+    _exposureTime = createLengthKnob(this, page, tr("Exposure Time"), kUSDCameraParamExposureTime,
+                                     tr("The exposure time multiplier on brightness. 1 changes nothing. It does not set the "
+                                        "shutter or motion blur: Shutter does."),
+                                     1., 0.);
+    _exposureIso = createLengthKnob(this, page, tr("Exposure Iso"), kUSDCameraParamExposureIso,
+                                    tr("The sensor sensitivity: brightness scales with Exposure Iso / 100, so 100 changes nothing."),
+                                    100., 0.);
+    _exposureFStop = createLengthKnob(this, page, tr("Exposure F Stop"), kUSDCameraParamExposureFStop,
+                                      tr("The aperture that sets brightness: brightness scales with 1 / Exposure F Stop squared, "
+                                         "so 1 changes nothing. It does not change depth of field: F Stop does."),
+                                      1., 0.);
+    _exposureResponsivity = createLengthKnob(this, page, tr("Exposure Responsivity"), kUSDCameraParamExposureResponsivity,
+                                             tr("A multiplier on brightness for the sensor's response. 1 changes nothing."),
+                                             1., 0.);
 
     refreshKnobStates();
 } // USDCamera::initializeKnobs
@@ -648,6 +678,12 @@ USDCamera::getClippingKnobs() const
     return { _near.lock(), _far.lock() };
 }
 
+std::vector<KnobIPtr>
+USDCamera::getExposureKnobs() const
+{
+    return { _exposure.lock(), _exposureTime.lock(), _exposureIso.lock(), _exposureFStop.lock(), _exposureResponsivity.lock() };
+}
+
 void
 USDCamera::refreshKnobStates()
 {
@@ -656,13 +692,14 @@ USDCamera::refreshKnobStates()
     KnobBoolPtr editLens = _editLens.lock();
     KnobBoolPtr editShutter = _editShutter.lock();
     KnobBoolPtr editClipping = _editClipping.lock();
+    KnobBoolPtr editExposure = _editExposure.lock();
     KnobChoicePtr shutterPosition = _shutterPosition.lock();
 
-    if (!readFromFile || !editTransform || !editLens || !editShutter || !editClipping || !shutterPosition) {
+    if (!readFromFile || !editTransform || !editLens || !editShutter || !editClipping || !editExposure || !shutterPosition) {
         return;
     }
     const bool fromFile = readFromFile->getValue();
-    const std::vector<KnobIPtr> fileKnobs = { _file.lock(), _reload.lock(), _cameraPrim.lock(), _frameOffset.lock(), editTransform, editLens, editShutter, editClipping };
+    const std::vector<KnobIPtr> fileKnobs = { _file.lock(), _reload.lock(), _cameraPrim.lock(), _frameOffset.lock(), editTransform, editLens, editShutter, editClipping, editExposure };
     for (const KnobIPtr& knob : fileKnobs) {
         if (knob) {
             knob->setSecret(!fromFile);
@@ -690,6 +727,7 @@ USDCamera::refreshKnobStates()
     drive({ _shutter.lock() }, fileShutter || custom);
     drive({ _shutterOpen.lock(), _shutterClose.lock() }, fileShutter || !custom);
     drive(getClippingKnobs(), fromFile && !editClipping->getValue());
+    drive(getExposureKnobs(), fromFile && !editExposure->getValue());
 } // USDCamera::refreshKnobStates
 
 void
@@ -782,11 +820,12 @@ USDCamera::showFileValues(double time)
     KnobBoolPtr editLens = _editLens.lock();
     KnobBoolPtr editShutter = _editShutter.lock();
     KnobBoolPtr editClipping = _editClipping.lock();
+    KnobBoolPtr editExposure = _editExposure.lock();
 
-    if (!editTransform || !editLens || !editShutter || !editClipping) {
+    if (!editTransform || !editLens || !editShutter || !editClipping || !editExposure) {
         return;
     }
-    showFileValues(time, !editTransform->getValue(), !editLens->getValue(), !editShutter->getValue(), !editClipping->getValue());
+    showFileValues(time, !editTransform->getValue(), !editLens->getValue(), !editShutter->getValue(), !editClipping->getValue(), !editExposure->getValue());
 }
 
 void
@@ -794,14 +833,15 @@ USDCamera::showFileValues(double time,
                           bool transform,
                           bool lens,
                           bool shutter,
-                          bool clipping)
+                          bool clipping,
+                          bool exposure)
 {
     KnobBoolPtr readFromFile = _readFromFile.lock();
     KnobFilePtr file = _file.lock();
     KnobChoicePtr cameraPrim = _cameraPrim.lock();
     KnobDoublePtr frameOffset = _frameOffset.lock();
 
-    if (!readFromFile || !file || !cameraPrim || !frameOffset || !readFromFile->getValue() || (!transform && !lens && !shutter && !clipping)) {
+    if (!readFromFile || !file || !cameraPrim || !frameOffset || !readFromFile->getValue() || (!transform && !lens && !shutter && !clipping && !exposure)) {
         return;
     }
     const std::string path = file->getSingleFilePath();
@@ -841,6 +881,11 @@ USDCamera::showFileValues(double time,
         camera.GetFocusDistanceAttr().Get(&values.focusDistance, fileTime);
         camera.GetShutterOpenAttr().Get(&values.shutterOpen, fileTime);
         camera.GetShutterCloseAttr().Get(&values.shutterClose, fileTime);
+        camera.GetExposureAttr().Get(&values.exposure, fileTime);
+        camera.GetExposureTimeAttr().Get(&values.exposureTime, fileTime);
+        camera.GetExposureIsoAttr().Get(&values.exposureIso, fileTime);
+        camera.GetExposureFStopAttr().Get(&values.exposureFStop, fileTime);
+        camera.GetExposureResponsivityAttr().Get(&values.exposureResponsivity, fileTime);
         values.shutterOpen *= shutterToFrames(fileTimeMap);
         values.shutterClose *= shutterToFrames(fileTimeMap);
     }
@@ -905,6 +950,21 @@ USDCamera::showFileValues(double time,
         if (nearKnob && farKnob) {
             setFileValue(nearKnob, 0, values.clippingRange[0]);
             setFileValue(farKnob, 0, values.clippingRange[1]);
+        }
+    }
+    if (exposure) {
+        const std::pair<KnobDoubleWPtr, double> exposureValues[] = {
+            { _exposure, values.exposure },
+            { _exposureTime, values.exposureTime },
+            { _exposureIso, values.exposureIso },
+            { _exposureFStop, values.exposureFStop },
+            { _exposureResponsivity, values.exposureResponsivity },
+        };
+        for (const std::pair<KnobDoubleWPtr, double>& exposureValue : exposureValues) {
+            KnobDoublePtr knob = exposureValue.first.lock();
+            if (knob) {
+                setFileValue(knob, 0, exposureValue.second);
+            }
         }
     }
     endChanges();
@@ -975,11 +1035,12 @@ USDCamera::knobChanged(KnobI* k,
     KnobBoolPtr editLens = _editLens.lock();
     KnobBoolPtr editShutter = _editShutter.lock();
     KnobBoolPtr editClipping = _editClipping.lock();
+    KnobBoolPtr editExposure = _editExposure.lock();
     KnobDoublePtr shutter = _shutter.lock();
     KnobChoicePtr shutterPosition = _shutterPosition.lock();
     KnobDoublePtr shutterOpen = _shutterOpen.lock();
     KnobDoublePtr shutterClose = _shutterClose.lock();
-    if (!readFromFile || !file || !reload || !cameraPrim || !frameOffset || !editTransform || !editLens || !editShutter || !editClipping || !shutter || !shutterPosition
+    if (!readFromFile || !file || !reload || !cameraPrim || !frameOffset || !editTransform || !editLens || !editShutter || !editClipping || !editExposure || !shutter || !shutterPosition
         || !shutterOpen || !shutterClose) {
         return false;
     }
@@ -1046,7 +1107,7 @@ USDCamera::knobChanged(KnobI* k,
                 }
             }
         } else {
-            showFileValues(time, true, false, false, false);
+            showFileValues(time, true, false, false, false, false);
         }
         refreshKnobStates();
 
@@ -1054,7 +1115,7 @@ USDCamera::knobChanged(KnobI* k,
     }
     // Edit on starts from the file's values, off restores them.
     if (k == editLens.get()) {
-        showFileValues(time, false, true, false, false);
+        showFileValues(time, false, true, false, false, false);
         refreshKnobStates();
 
         return true;
@@ -1062,7 +1123,7 @@ USDCamera::knobChanged(KnobI* k,
     if (k == editShutter.get()) {
         // The file's shutter need not be one Shutter Position places, so editing starts from it
         // under Custom.
-        showFileValues(time, false, false, true, false);
+        showFileValues(time, false, false, true, false, false);
         // A keyed or expression-driven Shutter Position is the user's: setting it would key it.
         if (editShutter->getValue() && readFromFile->getValue() && !SceneNodeAuthoring::isAnimated(shutterPosition)) {
             shutterPosition->setValue((int)eUSDCameraShutterPositionCustom);
@@ -1084,7 +1145,13 @@ USDCamera::knobChanged(KnobI* k,
         return true;
     }
     if (k == editClipping.get()) {
-        showFileValues(time, false, false, false, true);
+        showFileValues(time, false, false, false, true, false);
+        refreshKnobStates();
+
+        return true;
+    }
+    if (k == editExposure.get()) {
+        showFileValues(time, false, false, false, false, true);
         refreshKnobStates();
 
         return true;
@@ -1203,6 +1270,12 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
     KnobDoublePtr farKnob = _far.lock();
     KnobDoublePtr fStop = _fStop.lock();
     KnobDoublePtr focusDistance = _focusDistance.lock();
+    const std::vector<KnobIPtr> exposureKnobs = getExposureKnobs();
+    if (std::find(exposureKnobs.begin(), exposureKnobs.end(), KnobIPtr()) != exposureKnobs.end()) {
+        *errorMessage = tr("The node is being destroyed").toStdString();
+
+        return false;
+    }
     if (!projection || !focalLength || !horizontalAperture || !verticalAperture || !horizontalApertureOffset || !verticalApertureOffset || !nearKnob || !farKnob || !fStop || !focusDistance
         || !_shutter.lock() || !_shutterPosition.lock() || !_shutterOpen.lock() || !_shutterClose.lock()) {
         *errorMessage = tr("The node is being destroyed").toStdString();
@@ -1261,6 +1334,34 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
 
         return authorValue(to, edit, shutterAnimated, shutterAt);
     };
+    // An exposure attribute exists only when the file authors it or the knob is animated or off
+    // its default: any authored one turns exposure on for the camera in every renderer and the
+    // viewer.
+    using ExposureGetter = PXR_NS::UsdAttribute (PXR_NS::UsdGeomCamera::*)() const;
+    using ExposureCreator = PXR_NS::UsdAttribute (PXR_NS::UsdGeomCamera::*)(const PXR_NS::VtValue&, bool) const;
+    const auto authorExposure = [&](ExposureGetter getter,
+                                    ExposureCreator creator,
+                                    const KnobDoublePtr& knob) {
+        const PXR_NS::UsdAttribute from = fileAttr(getter);
+        const bool fileAuthors = from && from.HasAuthoredValue();
+        const auto toFile = [&](const PXR_NS::UsdAttribute& to) {
+            return copyAttribute<float>(from, to, edit, fileTime);
+        };
+        const auto toKnob = [&](const PXR_NS::UsdAttribute& to) {
+            return authorValue(to, edit, isAnimated(knob), [&knob](double frame) {
+                return knobValueAsFloat(knob->getValueAtTime(frame, 0));
+            });
+        };
+        if (fileAuthors && (!file.editExposure || (!isAnimated(knob) && fileHolds<float>(from, edit, fileTime, [&](float v) { return nearlyEqual(knob->getValue(), v); })))) {
+            return toFile((camera.*creator)(PXR_NS::VtValue(), false));
+        }
+        const bool knobAuthors = (!file.enabled || file.editExposure) && (isAnimated(knob) || (knob->getValue() != knob->getDefaultValue(0)));
+        if (!knobAuthors) {
+            return true;
+        }
+
+        return toKnob((camera.*creator)(PXR_NS::VtValue(), false));
+    };
     {
         const PXR_NS::TfToken knobProjection = (projection->getValue() == (int)eProjectionOrthographic) ? PXR_NS::UsdGeomTokens->orthographic : PXR_NS::UsdGeomTokens->perspective;
         if (file.enabled && (!file.editLens || fileHolds<PXR_NS::TfToken>(fileAttr(&PXR_NS::UsdGeomCamera::GetProjectionAttr), edit, fileTime, [&](const PXR_NS::TfToken& v) { return v == knobProjection; }))) {
@@ -1295,6 +1396,12 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
             });
         }
     }
+    authored = authored
+        && authorExposure(&PXR_NS::UsdGeomCamera::GetExposureAttr, &PXR_NS::UsdGeomCamera::CreateExposureAttr, _exposure.lock())
+        && authorExposure(&PXR_NS::UsdGeomCamera::GetExposureTimeAttr, &PXR_NS::UsdGeomCamera::CreateExposureTimeAttr, _exposureTime.lock())
+        && authorExposure(&PXR_NS::UsdGeomCamera::GetExposureIsoAttr, &PXR_NS::UsdGeomCamera::CreateExposureIsoAttr, _exposureIso.lock())
+        && authorExposure(&PXR_NS::UsdGeomCamera::GetExposureFStopAttr, &PXR_NS::UsdGeomCamera::CreateExposureFStopAttr, _exposureFStop.lock())
+        && authorExposure(&PXR_NS::UsdGeomCamera::GetExposureResponsivityAttr, &PXR_NS::UsdGeomCamera::CreateExposureResponsivityAttr, _exposureResponsivity.lock());
     if (!authored) {
         *errorMessage = tr("USD could not author the camera at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
 
@@ -1322,6 +1429,7 @@ USDCamera::renderScene(const SceneRenderActionArgs& args,
         KnobBoolPtr editLens = _editLens.lock();
         KnobBoolPtr editShutter = _editShutter.lock();
         KnobBoolPtr editClipping = _editClipping.lock();
+        KnobBoolPtr editExposure = _editExposure.lock();
         file.path = fileKnob ? fileKnob->getSingleFilePath() : std::string();
         if (file.path.empty()) {
             if (fileKnob && !fileKnob->getValue().empty()) {
@@ -1339,6 +1447,7 @@ USDCamera::renderScene(const SceneRenderActionArgs& args,
         file.editLens = editLens && editLens->getValue();
         file.editShutter = editShutter && editShutter->getValue();
         file.editClipping = editClipping && editClipping->getValue();
+        file.editExposure = editExposure && editExposure->getValue();
     }
 
     const SceneFileSource::WalkResultEnum walked = file.enabled ? _fileCamera->source.walk(file.path) : SceneFileSource::eWalkUnchanged;

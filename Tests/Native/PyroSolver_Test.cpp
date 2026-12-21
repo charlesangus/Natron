@@ -34,6 +34,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -42,7 +43,9 @@
 #include <gtest/gtest.h>
 #include <openvdb/openvdb.h>
 
+#include <QCoreApplication>
 #include <QString>
+#include <QThreadPool>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
@@ -155,25 +158,19 @@ ballField(int radius)
     return field;
 }
 
-// Every velocity y face gains kBuoyancy * density * dt.
-void
-buoyancy(SparseTileField& field,
-         const PyroSubstep& sub)
+// Adds strength * density * dt to every velocity y face, the density clamped to [0, 1].
+PyroMicrosolverStepConstPtr
+lift(double strength)
 {
-    const int density = field.scalarFieldIndex(kPyroDensityField);
-    float* vy = field.velocityData(1);
-    field.forEachVelocityTile([&](std::int32_t slot) {
-        const SparseTileCoord c = field.velocityTopology().coordOf(slot);
-        for (int z = 0; z < kSparseTileDim; ++z) {
-            for (int y = 0; y < kSparseTileDim; ++y) {
-                for (int x = 0; x < kSparseTileDim; ++x) {
-                    const SparseTileVec3d world = field.velocityFaceToWorld(1, c.x * kSparseTileDim + x, c.y * kSparseTileDim + y, c.z * kSparseTileDim + z);
-                    const float d = field.sampleScalar(density, world);
-                    vy[static_cast<std::size_t>(slot) * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)] += static_cast<float>(kBuoyancy * d * sub.dt);
-                }
-            }
-        }
-    });
+    PyroBuoyancySettings s;
+    s.buoyancyScale = 0.;
+    s.gravityAcceleration = 1.;
+    s.gravityDirection = { 0., 1., 0. };
+    s.densityInfluencesGravity = true;
+    s.gravityScale = strength;
+    s.densityRamp = { 0.f, 1.f };
+
+    return std::make_shared<PyroBuoyancyStep>(s);
 }
 
 // The largest difference between the densities of two fields of the same tiles.
@@ -220,7 +217,7 @@ TEST(PyroStep, BuoyancyMakesDensityRise)
     PyroStepper stepper(ballField(5));
     const PyroStepSettings settings = denseSettings();
     PyroStepHooks hooks;
-    hooks.forces = buoyancy;
+    hooks.microsolvers = { lift(kBuoyancy) };
 
     double previous = densityMoments(stepper.field()).meanY;
     for (int frame = 1; frame <= 6; ++frame) {
@@ -310,7 +307,7 @@ TEST(PyroStep, CpuAndGpuAgreeAtFrameTen)
     }
     const PyroStepSettings settings = denseSettings();
     PyroStepHooks hooks;
-    hooks.forces = buoyancy;
+    hooks.microsolvers = { lift(kBuoyancy) };
 
     PyroStepper cpu(ballField(5));
     PyroStepper gpu(ballField(5));
@@ -408,7 +405,7 @@ TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
     settings.maxSubsteps = 4;
     settings.fixedSubsteps = true;
     PyroStepHooks hooks;
-    hooks.forces = buoyancy;
+    hooks.microsolvers = { lift(kBuoyancy) };
 
     PyroStepper whole(ballField(5));
     PyroStepper stopped(ballField(5));
@@ -421,14 +418,15 @@ TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
     const GeoDetailConstPtr frameOne = std::make_shared<const GeoDetail>(builder.finish());
     const DensityMoments one = densityMoments(stopped.field());
 
-    // The abort lands inside the second substep, after its forces; counting polls would tie the
-    // stop to how often the step polls.
+    // The abort lands inside the second substep; counting polls would tie the stop to how often
+    // the step polls.
     PyroStepHooks stopping = hooks;
     bool stop = false;
-    stopping.forces = [&stop](SparseTileField& field,
-                              const PyroSubstep& sub) {
-        buoyancy(field, sub);
+    stopping.makeMicrosolvers = [&stop, &hooks](const SparseTileField&,
+                                                const PyroSubstep& sub) {
         stop = stop || (sub.index == 1);
+
+        return hooks.microsolvers;
     };
     stopping.aborted = [&stop]() {
         return stop;
@@ -635,6 +633,16 @@ protected:
         return densityMoments(field);
     }
 
+    NodePtr push(double velocity)
+    {
+        NodePtr node = add(kPyroTestPushMicrosolverID);
+        if (node) {
+            setDouble(node, kPyroTestPushParamVelocity, velocity);
+        }
+
+        return node;
+    }
+
     std::vector<NodePtr> _nodes;
 };
 
@@ -790,30 +798,6 @@ TEST_F(PyroSolverTest, ModeKnobsAreDisabledNotHidden)
     }
 }
 
-TEST_F(PyroSolverTest, HotSmokeRises)
-{
-    NodePtr source = sphereVolume(0.5, 0.2);
-    ASSERT_TRUE(source != NULL);
-    NodePtr hot = solverOn(source, 0.2);
-    NodePtr still = solverOn(source, 0.2);
-    ASSERT_TRUE(hot != NULL);
-    ASSERT_TRUE(still != NULL);
-    for (const NodePtr& node : { hot, still }) {
-        setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
-    }
-    setDouble(still, kPyroSolverParamBuoyancyScale, 0.);
-
-    double previous = solvedAt(hot, 1., 0.2).meanY;
-    for (int frame = 2; frame <= 12; ++frame) {
-        const double y = solvedAt(hot, frame, 0.2).meanY;
-        EXPECT_GT(y, previous) << "frame " << frame;
-        previous = y;
-    }
-    const DensityMoments rest = solvedAt(still, 12., 0.2);
-    EXPECT_GT(rest.mass, 0.);
-    EXPECT_GT(previous, rest.meanY + 0.1);
-}
-
 class PyroSolverForcesTest
     : public PyroSolverTest {
 protected:
@@ -821,16 +805,6 @@ protected:
     {
         pyrotest::registerPushMicrosolverOnce();
         PyroSolverTest::SetUp();
-    }
-
-    NodePtr push(double velocity)
-    {
-        NodePtr node = add(kPyroTestPushMicrosolverID);
-        if (node) {
-            setDouble(node, kPyroTestPushParamVelocity, velocity);
-        }
-
-        return node;
     }
 
     // The test microsolver's kernel is not in the application's GPU runtime.
@@ -1036,26 +1010,6 @@ TEST_F(PyroSolverTest, ExportFieldsEditsKeepTheSolvedFrames)
 
 namespace {
 
-// The background of the velocity grid in `detail`, false without one.
-bool
-velocityBackgroundAt(const GeoDetailConstPtr& detail,
-                     openvdb::Vec3f* background)
-{
-    bool found = false;
-    detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-        if (found || (detail->primitiveType(prim) != eGeoPrimitiveVDB) || (geoVDBName(*detail, prim) != kSparseTileVelocityGridName)) {
-            return;
-        }
-        const openvdb::Vec3fGrid::ConstPtr grid = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(geoVDBGrid(*detail, prim));
-        if (grid) {
-            *background = grid->background();
-            found = true;
-        }
-    });
-
-    return found;
-}
-
 struct TriangleInputScope {
     ~TriangleInputScope()
     {
@@ -1065,58 +1019,6 @@ struct TriangleInputScope {
 };
 
 } // namespace
-
-TEST_F(PyroSolverTest, ThePostProcessUsesTheSolversWindKnobs)
-{
-    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
-    ASSERT_TRUE(node != NULL);
-    int speedCount = 0;
-    int directionCount = 0;
-    int duplicateCount = 0;
-    const std::vector<KnobIPtr> knobs = node->getEffectInstance()->getKnobs_mt_safe();
-    for (std::size_t i = 0; i < knobs.size(); ++i) {
-        const std::string name = knobs[i]->getName();
-        speedCount += (name == kPyroSolverParamWindSpeed) ? 1 : 0;
-        directionCount += (name == kPyroSolverParamWindDirection) ? 1 : 0;
-        duplicateCount += (name == "windSpeed2" || name == "windDirection2") ? 1 : 0;
-    }
-    EXPECT_EQ(1, speedCount);
-    EXPECT_EQ(1, directionCount);
-    EXPECT_EQ(0, duplicateCount);
-
-    setDouble(node, kPyroSolverParamWindSpeed, 2.5);
-    setDouble(node, kPyroSolverParamWindDirection, 4., 1);
-
-    const PyroPostParams post = solver(node)->postParams(0., ViewSpec(0));
-    EXPECT_DOUBLE_EQ(2.5, post.windSpeed);
-    EXPECT_DOUBLE_EQ(4., post.windDirection[1]);
-}
-
-TEST_F(PyroSolverTest, AWindDroppingToZeroClearsTheVelocityBackground)
-{
-    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
-    ASSERT_TRUE(node != NULL);
-    setDouble(node, kPyroSolverParamBuoyancyScale, 0.);
-    KnobDoublePtr windSpeed = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamWindSpeed));
-    ASSERT_TRUE(windSpeed != NULL);
-    windSpeed->setValueAtTime(3., 2., ViewSpec::all(), 0);
-    windSpeed->setValueAtTime(4., 0., ViewSpec::all(), 0);
-
-    GeoDetailConstPtr detail;
-    std::string error;
-    openvdb::Vec3f background(0.f);
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 3., &detail, &error)) << error;
-    ASSERT_TRUE(detail != NULL);
-    ASSERT_TRUE(velocityBackgroundAt(detail, &background));
-    EXPECT_FLOAT_EQ(2.f, background[0]);
-
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 5., &detail, &error)) << error;
-    ASSERT_TRUE(detail != NULL);
-    ASSERT_TRUE(velocityBackgroundAt(detail, &background));
-    EXPECT_FLOAT_EQ(0.f, background[0]);
-    EXPECT_FLOAT_EQ(0.f, background[1]);
-    EXPECT_FLOAT_EQ(0.f, background[2]);
-}
 
 TEST_F(PyroSolverTest, AnInputThatAbortsOrFailsKeepsTheSolvedState)
 {
@@ -1291,120 +1193,24 @@ densitySignature(const SparseTileField& field)
 
 } // namespace
 
-class PyroSolverShapeTest
-    : public PyroSolverTest {
-protected:
-    // A hot, rising sphere, so the shaping forces have a flow to act on.
-    NodePtr risingSmoke(const NodePtr& source)
-    {
-        NodePtr node = solverOn(source, 0.2);
-        if (node) {
-            setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
-        }
-
-        return node;
-    }
-
-    std::vector<double> signatureAt(const NodePtr& node,
-                                    double time)
-    {
-        GeoDetailConstPtr detail;
-        std::string error;
-        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
-        EXPECT_TRUE(detail != NULL);
-        if (!detail) {
-            return std::vector<double>(5, 0.);
-        }
-        SparseTileField field = pyroMakeField(0.2, 1.);
-        EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
-
-        return densitySignature(field);
-    }
-};
-
-TEST_F(PyroSolverShapeTest, ZeroAmountsMatchTheDefaultScene)
-{
-    NodePtr source = sphereVolume(0.5, 0.2);
-    ASSERT_TRUE(source != NULL);
-    NodePtr plain = risingSmoke(source);
-    NodePtr zeroed = risingSmoke(source);
-    ASSERT_TRUE(plain != NULL);
-    ASSERT_TRUE(zeroed != NULL);
-    // Every amount 0, with the other shape knobs away from their defaults, which then change nothing.
-    for (const char* amount : { kPyroSolverParamDisturbance, kPyroSolverParamTurbulence, kPyroSolverParamShredding }) {
-        setDouble(zeroed, amount, 0.);
-    }
-    setChoice(zeroed, kPyroSolverParamDisturbanceMode, 1);
-    setChoice(zeroed, kPyroSolverParamShreddingMode, 1);
-    setDouble(zeroed, kPyroSolverParamDisturbanceBlockSize, 0.01);
-    setDouble(zeroed, kPyroSolverParamTurbulenceSwirlSize, 1.5);
-    setInt(zeroed, kPyroSolverParamTurbulenceMaxOctaves, 6);
-    setBool(zeroed, kPyroSolverParamTurbulenceUseAsRange, true);
-    setBool(zeroed, kPyroSolverParamShreddingUseControlField, true);
-
-    const std::vector<double> a = signatureAt(plain, 6.);
-    const std::vector<double> b = signatureAt(zeroed, 6.);
-    ASSERT_EQ(a.size(), b.size());
-    EXPECT_GT(a[0], 0.);
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        EXPECT_NEAR(a[i], b[i], 1e-6 * (std::abs(a[i]) + 1.)) << "moment " << i;
-    }
-}
-
-TEST_F(PyroSolverShapeTest, TurbulenceChangesTheResult)
-{
-    NodePtr source = sphereVolume(0.5, 0.2);
-    ASSERT_TRUE(source != NULL);
-    NodePtr plain = risingSmoke(source);
-    NodePtr swirled = risingSmoke(source);
-    ASSERT_TRUE(plain != NULL);
-    ASSERT_TRUE(swirled != NULL);
-    setDouble(swirled, kPyroSolverParamTurbulence, 20.);
-
-    const std::vector<double> a = signatureAt(plain, 6.);
-    const std::vector<double> b = signatureAt(swirled, 6.);
-    ASSERT_EQ(a.size(), b.size());
-    EXPECT_GT(b[0], 0.);
-    double largest = 0.;
-    for (std::size_t i = 1; i < a.size(); ++i) {
-        largest = std::max(largest, std::abs(a[i] - b[i]) / (std::abs(a[i]) + 1.));
-    }
-    EXPECT_GT(largest, 1e-3);
-}
-
-TEST_F(PyroSolverShapeTest, ShapeLabelsAreTheirScriptNames)
-{
-    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
-    ASSERT_TRUE(node != NULL);
-    const struct {
-        const char* name;
-        const char* label;
-    } expected[] = {
-        { kPyroSolverParamDisturbance, "Disturbance" },
-        { kPyroSolverParamDisturbanceThresholdRange, "Disturbance Threshold Range" },
-        { kPyroSolverParamTurbulence, "Turbulence" },
-        { kPyroSolverParamTurbulenceSwirlSize, "Turbulence Swirl Size" },
-        { kPyroSolverParamTurbulenceControlField, "Turbulence Control Field" },
-        { kPyroSolverParamTurbulenceComputeControlRange, "Turbulence Compute Control Range" },
-        { kPyroSolverParamShredding, "Shredding" },
-        { kPyroSolverParamShreddingMaxOctaves, "Shredding Max Octaves" },
-    };
-    for (const auto& e : expected) {
-        const KnobIPtr knob = node->getKnobByName(e.name);
-        ASSERT_TRUE(knob != NULL) << e.name;
-        EXPECT_EQ(std::string(e.label), knob->getLabel()) << e.name;
-    }
-}
-
 class PyroSolverCollisionTest
     : public PyroSolverTest {
 protected:
-    // Hot smoke rising from a sphere of radius 0.4 at the origin, in the Dense box.
+    virtual void SetUp() OVERRIDE
+    {
+        pyrotest::registerPushMicrosolverOnce();
+        PyroSolverTest::SetUp();
+    }
+
+    // Smoke pushed up from a sphere of radius 0.4 at the origin, in the Dense box. The test
+    // microsolver's kernel is not in the application's GPU runtime.
     NodePtr risingSmoke(const NodePtr& source)
     {
         NodePtr node = solverOn(source, 0.2, ePyroSimulationDense);
-        if (node) {
-            setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
+        NodePtr up = push(0.4);
+        if (node && up) {
+            setChoice(node, kPyroSolverParamUseGpu, (int)ePyroUseGpuOff);
+            connectNodes(up, node, 2, true);
         }
 
         return node;
@@ -1599,40 +1405,6 @@ TEST_F(PyroSolverCollisionTest, AClosedGroundPlaneKeepsTheSmokeAbove)
     EXPECT_LT(largestDensityWhere(field, below, &count), 1e-6f);
 }
 
-TEST_F(PyroSolverCollisionTest, TheCollisionGuideDrawsTheCollider)
-{
-    NodePtr node = risingSmoke(sphereVolume(0.4, 0.2));
-    NodePtr collider = sphereCollider();
-    ASSERT_TRUE(node != NULL);
-    ASSERT_TRUE(collider != NULL);
-    connectNodes(collider, node, 1, true);
-    const std::shared_ptr<PyroSolver> pyro = solver(node);
-    ASSERT_TRUE(pyro != NULL);
-    setChoice(node, kPyroSolverParamFieldGuide, (int)PyroFieldGuide::eCollision);
-    setChoice(node, kPyroSolverParamVisualizeAs, (int)PyroGuideVisualization::ePlane);
-    // The distance is negative inside, below the default range's low end of 0.
-    setDouble(node, kPyroSolverParamGuideRange, -1., 0);
-    setDouble(node, kPyroSolverParamGuideRange, 1., 1);
-
-    GeoDetailConstPtr detail;
-    std::string error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
-
-    GeoDetailConstPtr guide;
-    std::string note;
-    ASSERT_TRUE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note)) << note;
-    ASSERT_TRUE(guide != NULL);
-    const GeoAttribute* value = guide->findAttribute(eGeoAttribClassPoint, kPyroGuideValueAttrib);
-    ASSERT_TRUE(value != nullptr);
-    int insideCollider = 0;
-    guide->pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset pt) {
-        if (value->get<float>((std::size_t)pt) < 0.f) {
-            ++insideCollider;
-        }
-    });
-    EXPECT_GT(insideCollider, 0);
-}
-
 namespace {
 void
 expectSameScheme(const PyroAdvectSchemeSettings& a,
@@ -1751,4 +1523,339 @@ TEST_F(PyroSolverTest, VelocityAdvectionKnobsFollowTheSharedToggle)
     EXPECT_FALSE(velocityScheme->isEnabled(0));
     setBool(node, kPyroSolverParamUseFieldAdvectionSettingsForVelocity, false);
     EXPECT_TRUE(velocityScheme->isEnabled(0));
+}
+
+TEST_F(PyroSolverTest, EveryKnobIsOnItsPageUnderItsReadableName)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+    ASSERT_TRUE(node != NULL);
+    const struct {
+        const char* page;
+        const char* name;
+        const char* label;
+    } expected[] = {
+        { "Setup", "resetSimulation", "Reset Simulation" },
+        { "Setup", "simulationEpoch", "Simulation Epoch" },
+        { "Setup", "startFrame", "Start Frame" },
+        { "Setup", "voxelSize", "Voxel Size" },
+        { "Setup", "velocityVoxelScale", "Velocity Voxel Scale" },
+        { "Setup", "simulationType", "Simulation Type" },
+        { "Setup", "useGpu", "Use Gpu" },
+        { "Setup", "globalSubsteps", "Global Substeps" },
+        { "Setup", "maxSubsteps", "Max Substeps" },
+        { "Setup", "cflCondition", "Cfl Condition" },
+        { "Setup", "advectionReflection", "Advection Reflection" },
+        { "Setup", "reflectionAmount", "Reflection Amount" },
+        { "Setup", "cacheSimulation", "Cache Simulation" },
+        { "Setup", "cacheMemory", "Cache Memory" },
+        { "Setup", "saveCheckpoints", "Save Checkpoints" },
+        { "Setup", "checkpointBaseName", "Checkpoint Base Name" },
+        { "Setup", "checkpointFolder", "Checkpoint Folder" },
+        { "Setup", "checkpointVersion", "Checkpoint Version" },
+        { "Setup", "checkpointTrailLength", "Checkpoint Trail Length" },
+        { "Setup", "checkpointInterval", "Checkpoint Interval" },
+        { "Bounds", "limitMaximumSize", "Limit Maximum Size" },
+        { "Bounds", "size", "Size" },
+        { "Bounds", "center", "Center" },
+        { "Bounds", "padding", "Padding" },
+        { "Bounds", "referenceFields", "Reference Fields" },
+        { "Bounds", "referenceThreshold", "Reference Threshold" },
+        { "Bounds", "extraFields", "Extra Fields" },
+        { "Bounds", "resizeInFullTiles", "Resize In Full Tiles" },
+        { "Bounds", "extrapolateVelocityIntoNewTiles", "Extrapolate Velocity Into New Tiles" },
+        { "Bounds", "falloff", "Falloff" },
+        { "Bounds", "blendWidth", "Blend Width" },
+        { "Bounds", "expandByVelocity", "Expand By Velocity" },
+        { "Bounds", "minPadding", "Min Padding" },
+        { "Bounds", "maxPadding", "Max Padding" },
+        { "Bounds", "expansionRate", "Expansion Rate" },
+        { "Bounds", "tangentialRate", "Tangential Rate" },
+        { "Sourcing", "numberOfSources", "Number Of Sources" },
+        { "Sourcing", "limitSourceRange", "Limit Source Range" },
+        { "Sourcing", "rangeType", "Range Type" },
+        { "Sourcing", "frame", "Frame" },
+        { "Sourcing", "sourceFrameRange", "Source Frame Range" },
+        { "Sourcing", "cycleLength", "Cycle Length" },
+        { "Sourcing", "sourceInstances", "Source Instances" },
+        { "Collision", "limitCollisionRange", "Limit Collision Range" },
+        { "Collision", "collisionRangeType", "Collision Range Type" },
+        { "Collision", "collisionFrame", "Collision Frame" },
+        { "Collision", "collisionFrameRange", "Collision Frame Range" },
+        { "Collision", "collisionCycleLength", "Collision Cycle Length" },
+        { "Collision", "collisionType", "Collision Type" },
+        { "Collision", "collisionVoxelSize", "Collision Voxel Size" },
+        { "Collision", "collisionOffset", "Collision Offset" },
+        { "Collision", "collisionVelocityScale", "Collision Velocity Scale" },
+        { "Collision", "collisionSdf", "Collision Sdf" },
+        { "Collision", "collisionVelocityVolume", "Collision Velocity Volume" },
+        { "Collision", "collisionDeformingGeometry", "Collision Deforming Geometry" },
+        { "Collision", "collisionXGroundPlane", "Collision X Ground Plane" },
+        { "Collision", "collisionXGroundPlanePosition", "Collision X Ground Plane Position" },
+        { "Collision", "collisionYGroundPlane", "Collision Y Ground Plane" },
+        { "Collision", "collisionYGroundPlanePosition", "Collision Y Ground Plane Position" },
+        { "Collision", "collisionZGroundPlane", "Collision Z Ground Plane" },
+        { "Collision", "collisionZGroundPlanePosition", "Collision Z Ground Plane Position" },
+        { "Collision", "buildCollisionMask", "Build Collision Mask" },
+        { "Collision", "limitCollisionBandwidth", "Limit Collision Bandwidth" },
+        { "Collision", "collisionBandwidth", "Collision Bandwidth" },
+        { "Collision", "usePointVelocityForCollisions", "Use Point Velocity For Collisions" },
+        { "Collision", "useVolumeVelocityForCollisions", "Use Volume Velocity For Collisions" },
+        { "Collision", "collideWithNonSdf", "Collide With Non Sdf" },
+        { "Collision", "correctCollisions", "Correct Collisions" },
+        { "Collision", "fieldsToCorrect", "Fields To Correct" },
+        { "Combustion", "createFlameField", "Create Flame Field" },
+        { "Combustion", "flameLifespan", "Flame Lifespan" },
+        { "Combustion", "emitDensityFromFlame", "Emit Density From Flame" },
+        { "Combustion", "densityOperation", "Density Operation" },
+        { "Combustion", "densityEmissionScale", "Density Emission Scale" },
+        { "Combustion", "densityFlameRange", "Density Flame Range" },
+        { "Combustion", "computeDensityFlameRange", "Compute Density Flame Range" },
+        { "Combustion", "remapDensityFlameRange", "Remap Density Flame Range" },
+        { "Combustion", "densityFlameRamp", "Density Flame Ramp" },
+        { "Combustion", "emitTemperatureFromFlame", "Emit Temperature From Flame" },
+        { "Combustion", "temperatureOperation", "Temperature Operation" },
+        { "Combustion", "temperatureStrength", "Temperature Strength" },
+        { "Combustion", "temperatureEmissionScale", "Temperature Emission Scale" },
+        { "Combustion", "temperatureFlameRange", "Temperature Flame Range" },
+        { "Combustion", "computeTemperatureFlameRange", "Compute Temperature Flame Range" },
+        { "Combustion", "remapTemperatureFlameRange", "Remap Temperature Flame Range" },
+        { "Combustion", "temperatureFlameRamp", "Temperature Flame Ramp" },
+        { "Combustion", "addExpansion", "Add Expansion" },
+        { "Combustion", "flameExpansionRate", "Flame Expansion Rate" },
+        { "Combustion", "expansionFlameRange", "Expansion Flame Range" },
+        { "Combustion", "remapExpansionFlameRange", "Remap Expansion Flame Range" },
+        { "Combustion", "expansionFlameRamp", "Expansion Flame Ramp" },
+        { "Simulation", "timeScale", "Time Scale" },
+        { "Simulation", "calculateSpeedField", "Calculate Speed Field" },
+        { "Simulation", "viscosity", "Viscosity" },
+        { "Simulation", "hourglassAmount", "Hourglass Amount" },
+        { "Simulation", "hourglassScaleByDivergence", "Hourglass Scale By Divergence" },
+        { "Simulation", "hourglassUseRelativeDivergence", "Hourglass Use Relative Divergence" },
+        { "Simulation", "hourglassDivergenceScale", "Hourglass Divergence Scale" },
+        { "Advanced", "minimalGpuSolve", "Minimal Gpu Solve" },
+        { "Advanced", "enableSparseSolving", "Enable Sparse Solving" },
+        { "Advanced", "quantizeToMaxSubsteps", "Quantize To Max Substeps" },
+        { "Advanced", "framesBeforeSolve", "Frames Before Solve" },
+        { "Advanced", "singleVCycleForPressureProjection", "Single V Cycle For Pressure Projection" },
+        { "Advanced", "resetRule", "Reset Rule" },
+        { "Advanced", "fieldsToReset", "Fields To Reset" },
+        { "Advanced", "advectionScheme", "Advection Scheme" },
+        { "Advanced", "advectionClampValues", "Advection Clamp Values" },
+        { "Advanced", "advectionBlend", "Advection Blend" },
+        { "Advanced", "advectionTraceMethod", "Advection Trace Method" },
+        { "Advanced", "advectionCflCondition", "Advection Cfl Condition" },
+        { "Advanced", "advectionLimitSteps", "Advection Limit Steps" },
+        { "Advanced", "advectionMaxSteps", "Advection Max Steps" },
+        { "Advanced", "advectionLimitBatchSize", "Advection Limit Batch Size" },
+        { "Advanced", "advectionMaxBatchSize", "Advection Max Batch Size" },
+        { "Advanced", "advectionExtraFields", "Advection Extra Fields" },
+        { "Advanced", "useFieldAdvectionSettingsForVelocity", "Use Field Advection Settings For Velocity" },
+        { "Advanced", "velocityAdvectionScheme", "Velocity Advection Scheme" },
+        { "Advanced", "velocityAdvectionClampValues", "Velocity Advection Clamp Values" },
+        { "Advanced", "velocityAdvectionBlend", "Velocity Advection Blend" },
+        { "Advanced", "velocityAdvectionTraceMethod", "Velocity Advection Trace Method" },
+        { "Advanced", "velocityAdvectionCflCondition", "Velocity Advection Cfl Condition" },
+        { "Output", "fieldsToExport", "Fields To Export" },
+    };
+    std::set<std::string> names;
+    for (const auto& e : expected) {
+        names.insert(e.name);
+        const KnobIPtr knob = node->getKnobByName(e.name);
+        ASSERT_TRUE(knob != NULL) << e.name;
+        EXPECT_EQ(std::string(e.label), knob->getLabel()) << e.name;
+        const KnobPagePtr page = knob->getTopLevelPage();
+        ASSERT_TRUE(page != NULL) << e.name;
+        EXPECT_EQ(std::string(e.page), page->getLabel()) << e.name;
+    }
+    const struct {
+        const char* group;
+        const char* name;
+        const char* label;
+    } repeated[] = {
+        { kPyroSolverSourceGroup, kPyroSolverSourceActivation, "Activation" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceOperation, "Operation" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceRank, "Source Rank" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceVolume, "Source Volume" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceTargetField, "Target Field" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceWeight, "Source Weight" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceTargetWeight, "Target Weight" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceScale, "Source Scale" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceUseTimestep, "Use Timestep" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceAccelerationStrength, "Acceleration Strength" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceDecelerationStrength, "Deceleration Strength" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceDirectionStrength, "Direction Strength" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceUseVectorLength, "Use Vector Length" },
+        { kPyroSolverSourceGroup, kPyroSolverSourceAvoidNegatives, "Avoid Negatives" },
+        { kPyroSolverExportGroup, kPyroSolverExportEnabled, "Export" },
+        { kPyroSolverExportGroup, kPyroSolverExportField, "Field" },
+        { kPyroSolverExportGroup, kPyroSolverExportVisualization, "Visualization" },
+    };
+    for (const auto& e : repeated) {
+        const std::string name = NativeKnobRepeat::groupKnobName(e.group, 1, e.name);
+        const KnobIPtr knob = node->getKnobByName(name);
+        ASSERT_TRUE(knob != NULL) << name;
+        EXPECT_EQ(std::string(e.label), knob->getLabel()) << name;
+    }
+
+    // Combustion and Simulation hold nothing else, groups aside.
+    std::set<std::string> pages;
+    for (const KnobIPtr& knob : node->getEffectInstance()->getKnobs_mt_safe()) {
+        const KnobPagePtr page = knob->getTopLevelPage();
+        if (!page || (std::dynamic_pointer_cast<KnobGroup>(knob) != NULL) || (std::dynamic_pointer_cast<KnobPage>(knob) != NULL)) {
+            continue;
+        }
+        const std::string label = page->getLabel();
+        pages.insert(label);
+        if ((label == "Combustion") || (label == "Simulation")) {
+            EXPECT_EQ(1u, names.count(knob->getName())) << knob->getName();
+        }
+    }
+    // Forces and shading are nodes of their own, before and after this one.
+    for (const char* page : { "Buoyancy", "Wind", "External Forces", "Density", "Temperature", "Color", "Shape", "Field Guides", "Look", "Post-Process" }) {
+        EXPECT_EQ(0u, pages.count(page)) << page;
+    }
+}
+
+TEST_F(PyroSolverTest, CombustionMakesSmokeFromFlameByDefault)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+    ASSERT_TRUE(node != NULL);
+    const PyroCombustionPassSettings read = solver(node)->readStepSettings(1.).combustion;
+    EXPECT_TRUE(read.flame.createFlame);
+    EXPECT_TRUE(read.emitDensity);
+    EXPECT_EQ((int)PyroDensityEmission::eMax, (int)read.densityOperation);
+    EXPECT_EQ(0.5, read.densityScale);
+    EXPECT_FALSE(read.emitTemperature);
+    EXPECT_FALSE(read.flame.addExpansion);
+}
+
+TEST_F(PyroSolverTest, HourglassKnobsReachTheStepSettings)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    const PyroHourglassSettings defaults = pyro->readStepSettings(1.).project.hourglass;
+    EXPECT_EQ(0., defaults.amount);
+    EXPECT_FALSE(defaults.scaleByDivergence);
+    EXPECT_FALSE(defaults.relativeDivergence);
+    EXPECT_EQ(1., defaults.divergenceScale);
+
+    setDouble(node, kPyroSolverParamHourglassAmount, 0.75);
+    setBool(node, kPyroSolverParamHourglassScaleByDivergence, true);
+    setBool(node, kPyroSolverParamHourglassUseRelativeDivergence, true);
+    setDouble(node, kPyroSolverParamHourglassDivergenceScale, 2.5);
+    const PyroHourglassSettings set = pyro->readStepSettings(1.).project.hourglass;
+    EXPECT_EQ(0.75, set.amount);
+    EXPECT_TRUE(set.scaleByDivergence);
+    EXPECT_TRUE(set.relativeDivergence);
+    EXPECT_EQ(2.5, set.divergenceScale);
+}
+
+class PyroSolverRangeTest
+    : public PyroSolverTest {
+protected:
+    // A solver filling flame from a fog sphere, its Density Flame Range set to @p low and @p high.
+    NodePtr burning(double low,
+                    double high)
+    {
+        NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+        if (!node) {
+            return node;
+        }
+        setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 1, kPyroSolverSourceTargetField), kPyroFlameField);
+        setDouble(node, kPyroSolverParamDensityFlameRange, low, 0);
+        setDouble(node, kPyroSolverParamDensityFlameRange, high, 1);
+        _compute = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kPyroSolverParamComputeDensityFlameRange));
+        _range = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamDensityFlameRange));
+        EXPECT_TRUE(_compute != NULL);
+        EXPECT_TRUE(_range != NULL);
+
+        return (_compute && _range) ? node : NodePtr();
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        _compute.reset();
+        _range.reset();
+        PyroSolverTest::TearDown();
+    }
+
+    KnobButtonPtr _compute;
+    KnobDoublePtr _range;
+};
+
+TEST_F(PyroSolverRangeTest, WithNoSolvedFrameTheRangeIsKept)
+{
+    NodePtr node = burning(0.25, 0.75);
+    ASSERT_TRUE(node != NULL);
+    _compute->trigger();
+    QCoreApplication::processEvents();
+    EXPECT_DOUBLE_EQ(0.25, _range->getValue(0));
+    EXPECT_DOUBLE_EQ(0.75, _range->getValue(1));
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_FALSE(message.isEmpty());
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+}
+
+TEST_F(PyroSolverRangeTest, TheRangeIsSetOnceTheWorkerIsDone)
+{
+    NodePtr node = burning(-5., -4.);
+    ASSERT_TRUE(node != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+
+    _compute->trigger();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while ((_range->getValue(1) == -4.) && (std::chrono::steady_clock::now() < deadline)) {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_GE(_range->getValue(0), 0.);
+    EXPECT_GT(_range->getValue(1), _range->getValue(0));
+}
+
+// A job superseded by the next press never sets the range, even once its worker has finished.
+TEST_F(PyroSolverRangeTest, ASupersededJobDoesNotSetTheRange)
+{
+    NodePtr node = burning(-5., -4.);
+    ASSERT_TRUE(node != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+
+    _compute->trigger();
+    _compute->trigger();
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+    EXPECT_GT(_range->getValue(1), _range->getValue(0));
+    EXPECT_GE(_range->getValue(0), 0.);
+
+    // Both workers are done, so a delivery from the first job would land on the next drain.
+    setDouble(node, kPyroSolverParamDensityFlameRange, -5., 0);
+    setDouble(node, kPyroSolverParamDensityFlameRange, -4., 1);
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+    EXPECT_DOUBLE_EQ(-5., _range->getValue(0));
+    EXPECT_DOUBLE_EQ(-4., _range->getValue(1));
+}
+
+// Deleting a node leaves it on the undo stack, so a job still running must not set its range.
+TEST_F(PyroSolverRangeTest, AJobOfADeactivatedNodeDoesNotSetTheRange)
+{
+    NodePtr node = burning(-5., -4.);
+    ASSERT_TRUE(node != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+
+    _compute->trigger();
+    node->deactivate(NodesList(), true, false, true, false, true);
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+    EXPECT_DOUBLE_EQ(-5., _range->getValue(0));
+    EXPECT_DOUBLE_EQ(-4., _range->getValue(1));
 }

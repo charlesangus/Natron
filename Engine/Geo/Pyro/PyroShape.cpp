@@ -235,8 +235,7 @@ shapeTerms(const SparseTileField& field,
     return t;
 }
 
-// The CPU twin of pyro_shape.slang's shapeRemap, as pyro_fields.slang's fieldsRemap mirrors
-// pyroRemapLinear and pyroRampAt.
+// The CPU twin of pyro_shape.slang's shapeRemap, equal to pyroRemapLinear and pyroRampAt.
 float
 controlWeight(const std::vector<float>& ramps,
               float value,
@@ -438,35 +437,12 @@ public:
     {
     }
 
-    float operator()(int axis,
+    float operator()(PyroShapeForceKind force,
+                     int axis,
                      int i,
                      int j,
                      int k,
                      float v) const
-    {
-        const Face f = face(axis, i, j, k);
-        float accel = 0.f;
-        float shred = 0.f;
-        if (_p.disturbance.active != 0u) {
-            accel = accel + disturbance(axis, f);
-        }
-        if (_p.turbulence.active != 0u) {
-            accel = accel + turbulence(axis, f);
-        }
-        if (_p.shredding.active != 0u) {
-            shred = shredding(axis, f);
-        }
-
-        return finish(v, accel, shred);
-    }
-
-    // Must stay bit for bit what operator() gives when @p force is the only active one.
-    float pass(PyroShapeForceKind force,
-               int axis,
-               int i,
-               int j,
-               int k,
-               float v) const
     {
         const Face f = face(axis, i, j, k);
         float accel = 0.f;
@@ -634,7 +610,7 @@ shapeVelocity(SparseTileField& field,
     }
 }
 
-// pyro_shape.slang's shapeGuideMask must match.
+// pyro_shape_guide in pyro_shape.slang must match.
 float
 guideMask(const SparseTileField& field,
           const ShapeTerms& t,
@@ -818,7 +794,7 @@ applyPass(SparseTileField& field,
     if (t.any && (field.velocityTileCount() > 0)) {
         const FaceShaper shape(field, t);
         shapeVelocity(field, force == PyroShapeForceKind::eShredding, [&](int axis, int i, int j, int k, float v) {
-            return shape.pass(force, axis, i, j, k, v);
+            return shape(force, axis, i, j, k, v);
         });
     }
     if (guide >= 0) {
@@ -827,12 +803,6 @@ applyPass(SparseTileField& field,
 }
 
 } // anonymous namespace
-
-bool
-pyroShapeActive(const PyroShapeSettings& settings)
-{
-    return (static_cast<float>(settings.disturbance.amount) != 0.f) || (static_cast<float>(settings.turbulence.amount) != 0.f) || (static_cast<float>(settings.shredding.amount) != 0.f);
-}
 
 bool
 pyroShapeBlockSizeClamped(const PyroShapeSettings& settings,
@@ -847,20 +817,6 @@ pyroShapeBlockSizeClamped(const PyroShapeSettings& settings,
 
     return clamped(settings.disturbance.amount, settings.disturbance.noise) || clamped(settings.shredding.amount, settings.shredding.noise);
 }
-
-void
-pyroApplyShape(SparseTileField& field,
-               double dt,
-               double time,
-               const PyroShapeSettings& settings)
-{
-    const ShapeTerms t = shapeTerms(field, dt, time, settings);
-    if (!t.any || (field.velocityTileCount() == 0)) {
-        return;
-    }
-    const FaceShaper shape(field, t);
-    shapeVelocity(field, t.params.shredding.active != 0u, shape);
-} // pyroApplyShape
 
 void
 pyroApplyDisturbance(SparseTileField& field,
@@ -1011,67 +967,6 @@ PyroShreddingStep::PyroShreddingStep(const PyroShreddingSettings& settings,
 {
 }
 
-struct PyroShapeProbe::Terms {
-    ShapeTerms t;
-};
-
-PyroShapeProbe::PyroShapeProbe(const SparseTileField& field,
-                               double time,
-                               const PyroShapeSettings& settings)
-    : _field(field)
-    , _terms(new Terms { shapeTerms(field, 0., time, settings) })
-{
-}
-
-PyroShapeProbe::~PyroShapeProbe() = default;
-
-float
-PyroShapeProbe::strength(PyroShapeForceKind force,
-                         const SparseTileVec3d& world) const
-{
-    const ShapeTerms& t = _terms->t;
-    const PyroShapeParams& p = t.params;
-    const SparseTileVec3d index = _field.worldToIndex(world);
-    const float x = static_cast<float>(world[0]);
-    const float y = static_cast<float>(world[1]);
-    const float z = static_cast<float>(world[2]);
-    const auto length = [](const PyroNoiseVec3& v) {
-        return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-    };
-    switch (force) {
-    case PyroShapeForceKind::eDisturbance: {
-        if (p.disturbance.active == 0u) {
-            return 0.f;
-        }
-        const float w = forceWeight(_field, t, p.disturbance, 0, index);
-
-        return (w == 0.f) ? 0.f : std::fabs(p.disturbance.amount * w) * length(disturbanceNoise(p.disturbance, x, y, z, p.time));
-    }
-    case PyroShapeForceKind::eTurbulence: {
-        if (p.turbulence.active == 0u) {
-            return 0.f;
-        }
-        const float w = forceWeight(_field, t, p.turbulence, 1, index);
-
-        return (w == 0.f) ? 0.f : std::fabs(p.turbulence.amount * w) * length(pyroNoiseCurl(p.turbulence.noise, x, y, z, p.time));
-    }
-    case PyroShapeForceKind::eShredding: {
-        if (p.shredding.active == 0u) {
-            return 0.f;
-        }
-        const float rate = shreddingRate(_field, t, index, x, y, z, p.time);
-        float n[3];
-        if ((rate == 0.f) || ((p.shredding.useThreshold != 0u) && !thresholdNormal(_field, t.threshold[2], index, n))) {
-            return 0.f;
-        }
-
-        return std::fabs(rate);
-    }
-    }
-
-    return 0.f;
-}
-
 #ifdef NATRON_HAVE_GPU
 
 namespace {
@@ -1213,17 +1108,6 @@ passKernel(PyroShapeForceKind force)
 }
 
 } // anonymous namespace
-
-gpu::GpuStatus
-pyroApplyShapeGpu(gpu::GpuRecordContext& ctx,
-                  const SparseTileField& field,
-                  SparseTileFieldGpu& device,
-                  double dt,
-                  double time,
-                  const PyroShapeSettings& settings)
-{
-    return recordShape(ctx, device, shapeTerms(field, dt, time, settings), gpu::GpuKernelId::pyro_shape_apply, -1);
-}
 
 gpu::GpuStatus
 pyroApplyShapePassGpu(gpu::GpuRecordContext& ctx,

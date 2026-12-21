@@ -117,6 +117,12 @@ public:
     virtual bool writesVelocity() const;
 
     /**
+     * @brief Whether the step sets the velocity background, the air's velocity outside the active
+     * tiles. The stepper puts it back to 0 in substeps where no step does. False by default.
+     **/
+    virtual bool setsVelocityBackground() const;
+
+    /**
      * @brief Whether recordGpu() can run the step; false, with the reason in @p why, makes the
      * frame solve on the CPU. False by default.
      **/

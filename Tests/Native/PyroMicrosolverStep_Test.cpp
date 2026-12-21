@@ -41,6 +41,7 @@
 #include "Native/NativeGpuParity.h"
 #include "Native/PyroMicrosolverTestSupport.h"
 
+#include "Engine/Geo/Pyro/PyroForces.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -546,6 +547,32 @@ TEST(PyroMicrosolverStep, ANewFieldExistsAtItsDefaultBeforeTheStepRuns)
         ASSERT_EQ(-2.f, out.vectorData(guide)[i * 3 + 1]) << i;
         ASSERT_EQ(3.f, out.vectorData(guide)[i * 3 + 2]) << i;
     }
+}
+
+TEST(PyroMicrosolverStep, TheVelocityBackgroundIsZeroOnceNoStepSetsIt)
+{
+    PyroWindSettings wind;
+    wind.windSpeed = 2.;
+    PyroStepHooks windy;
+    windy.microsolvers = { std::make_shared<PyroWindStep>(wind) };
+    const PyroStepSettings settings = boxSettings();
+    PyroStepper stepper(patternedField());
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, settings, windy, NULL, &error)) << error;
+    EXPECT_FLOAT_EQ(2.f, stepper.field().velocityBackground()[0]);
+
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(2, settings, PyroStepHooks(), NULL, &error)) << error;
+    const SparseTileVec3f calm = stepper.field().velocityBackground();
+    EXPECT_EQ(0.f, calm[0]);
+    EXPECT_EQ(0.f, calm[1]);
+    EXPECT_EQ(0.f, calm[2]);
+
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(3, settings, windy, NULL, &error)) << error;
+    ASSERT_FLOAT_EQ(2.f, stepper.field().velocityBackground()[0]);
+    wind.windSpeed = 0.;
+    windy.microsolvers = { std::make_shared<PyroWindStep>(wind) };
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(4, settings, windy, NULL, &error)) << error;
+    EXPECT_EQ(0.f, stepper.field().velocityBackground()[0]);
 }
 
 TEST(PyroMicrosolverStep, AFieldAskedForAsBothKindsFailsTheFrame)

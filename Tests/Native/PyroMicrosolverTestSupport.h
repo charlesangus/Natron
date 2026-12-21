@@ -258,7 +258,7 @@ private:
 
     virtual void initializeKnobs() OVERRIDE FINAL
     {
-        const KnobPagePtr page = AppManager::createKnob<KnobPage>(this, "Controls");
+        const KnobPagePtr page = AppManager::createKnob<KnobPage>(this, std::string("Controls"));
 
         _velocity = geoAddDoubleKnob(this, page, "Velocity", kPyroTestPushParamVelocity, "", 0.5, -10., 10.);
     }

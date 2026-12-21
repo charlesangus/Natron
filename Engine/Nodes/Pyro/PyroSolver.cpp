@@ -32,7 +32,6 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
-#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -40,6 +39,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -55,6 +55,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
@@ -63,13 +64,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
-#include "Engine/Nodes/Generator/NoiseCore.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
-#include "Engine/Nodes/Pyro/PyroBakeVolume.h"
-#include "Engine/Nodes/Pyro/PyroGuides.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverChain.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
 #include "Engine/Project.h"
@@ -149,16 +147,6 @@ labelOf(const char* name)
     }
 
     return label;
-}
-
-// The first of the names in @p names, or @p fallback when there is none.
-std::string
-firstName(const std::string& names,
-          const std::string& fallback)
-{
-    const std::vector<std::string> split = pyroSplitNames(names);
-
-    return split.empty() ? fallback : split.front();
 }
 
 ChoiceOption
@@ -285,6 +273,58 @@ anyTemperature(const SparseTileField& field)
     return std::any_of(data, data + field.tileCount() * (std::size_t)kSparseTileVoxels, [](float t) { return t != 0.f; });
 }
 
+// The scalar field @p name of a solved frame, on the active tiles of every grid the frame carries,
+// as the solver holds them. Null when it cannot be read or once @p cancelled turns true.
+std::unique_ptr<SparseTileField>
+solvedScalarField(const GeoDetail& solved,
+                  double voxelSize,
+                  double velocityVoxelScale,
+                  const std::string& name,
+                  const std::atomic<bool>* cancelled)
+{
+    std::unique_ptr<SparseTileField> field;
+    try {
+        field.reset(new SparseTileField(voxelSize, { 0., 0., 0. }, velocityVoxelScale));
+    } catch (const std::invalid_argument&) {
+        return field;
+    }
+    std::vector<GeoVDBGridBaseConstPtr> grids;
+    GeoVDBGridBaseConstPtr values;
+    solved.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (solved.primitiveType(prim) != eGeoPrimitiveVDB) {
+            return;
+        }
+        const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(solved, prim);
+        const std::string_view gridName = geoVDBName(solved, prim);
+        if (!values && (gridName == name)) {
+            values = grid;
+        } else if (gridName != kSparseTileVelocityGridName) {
+            grids.push_back(grid);
+        }
+    });
+    const openvdb::FloatGrid::ConstPtr scalar = values ? openvdb::gridConstPtrCast<openvdb::FloatGrid>(values) : openvdb::FloatGrid::ConstPtr();
+    if (!scalar) {
+        return std::unique_ptr<SparseTileField>();
+    }
+    std::string error;
+    if (!sparseTileImportScalar(*field, field->addScalarField(name, scalar->background()), values, &error)) {
+        return std::unique_ptr<SparseTileField>();
+    }
+    for (const GeoVDBGridBaseConstPtr& grid : grids) {
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+            return std::unique_ptr<SparseTileField>();
+        }
+        if (!openvdb::gridConstPtrCast<openvdb::FloatGrid>(grid) && !openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(grid)) {
+            continue;
+        }
+        if (!sparseTileImportTiles(*field, grid, &error)) {
+            return std::unique_ptr<SparseTileField>();
+        }
+    }
+
+    return field;
+}
+
 } // anonymous namespace
 
 struct PyroSolver::Resident {
@@ -302,7 +342,6 @@ struct PyroSolver::Resident {
     GeoDetailConstPtr output;
     // Minimal GPU's sources, prepared once per source frame: the cycle repeats them.
     std::map<int, std::shared_ptr<const std::vector<PyroPreparedSource>>> sources;
-    std::map<int, std::shared_ptr<const PyroForceVolumes>> forceVolumes;
     std::map<int, std::vector<std::string>> missing;
     // The collider of the last collision frame, kept while the frame and its build settings hold.
     PyroColliderCache colliderCache;
@@ -399,76 +438,15 @@ PyroSolver::initializeKnobs()
     KnobPagePtr collision = createKnob<KnobPage>(tr("Collision").toStdString());
     initializeCollisionKnobs(collision);
 
-    KnobPagePtr buoyancy = createKnob<KnobPage>(tr("Buoyancy").toStdString());
-    KnobPagePtr wind = createKnob<KnobPage>(tr("Wind").toStdString());
-    KnobPagePtr external = createKnob<KnobPage>(tr("External Forces").toStdString());
-    initializeForceKnobs(buoyancy, wind, external);
-
-    initializeDensityKnobs(createKnob<KnobPage>(tr("Density").toStdString()));
-    initializeTemperatureKnobs(createKnob<KnobPage>(tr("Temperature").toStdString()));
-    initializeFlameKnobs(createKnob<KnobPage>(tr("Flame").toStdString()));
-    initializeColorKnobs(createKnob<KnobPage>(tr("Color").toStdString()));
-    initializeSpeedAndViscosityKnobs(createKnob<KnobPage>(tr("Speed And Viscosity").toStdString()));
-    initializeShapeKnobs(createKnob<KnobPage>(tr("Shape").toStdString()));
-    initializeGuideKnobs(createKnob<KnobPage>(tr("Field Guides").toStdString()));
+    initializeCombustionKnobs(createKnob<KnobPage>(tr("Combustion").toStdString()));
+    initializeSimulationKnobs(createKnob<KnobPage>(tr("Simulation").toStdString()));
 
     KnobPagePtr advanced = createKnob<KnobPage>(tr("Advanced").toStdString());
     initializeAdvancedKnobs(advanced);
 
-    initializeLookKnobs(createKnob<KnobPage>(tr("Look").toStdString()));
-    initializePostProcessKnobs(createKnob<KnobPage>(tr("Post-Process").toStdString()));
-
     KnobPagePtr output = createKnob<KnobPage>(tr("Output").toStdString());
     (void)_exports.create(this, output);
 } // PyroSolver::initializeKnobs
-
-void
-PyroSolver::initializeLookKnobs(const KnobPagePtr& page)
-{
-    _look.addOwned(page);
-    KnobBoolPtr enableLook = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Enable Look"), kPyroSolverParamEnableLook,
-                                                             tr("Bakes the controls of this page into the output: the smoke, "
-                                                                "fire and emission volumes a renderer reads, made from every "
-                                                                "solved field and put over the exported ones. Editing them "
-                                                                "bakes the solved frames again without solving them."),
-                                                             false);
-    _enableLook = enableLook;
-    _look.addOwned(enableLook);
-    _look.createMaxVisResolution(this, page);
-    const struct {
-        QString label;
-        const char* name;
-        bool open;
-        void (PyroBakeLookKnobs::*create)(KnobHolder*, const GeoAttribOps::GeoOpsKnobParent&);
-    } groups[] = {
-        { tr("Smoke"), "smoke", true, &PyroBakeLookKnobs::createSmoke },
-        { tr("Fire"), "fire", true, &PyroBakeLookKnobs::createFire },
-        { tr("Material Assignment"), "materialAssignment", false, &PyroBakeLookKnobs::createAssignMaterial },
-        { tr("Bindings"), "bindings", false, &PyroBakeLookKnobs::createBindings },
-    };
-    for (const auto& g : groups) {
-        const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, g.label, g.name, g.open);
-        _look.addOwned(group);
-        (_look.*g.create)(this, group);
-    }
-}
-
-PyroPostParams
-PyroSolver::postParams(double time,
-                       ViewSpec view) const
-{
-    return _post.readParams(time, view);
-}
-
-void
-PyroSolver::initializePostProcessKnobs(const KnobPagePtr& page)
-{
-    _post.addOwned(page);
-    const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Post Process"), "outputPostProcess", true);
-    _post.addOwned(group);
-    _post.create(this, group, false);
-    _post.setWindSource(_windSpeed.lock(), _windDirection.lock());
-}
 
 void
 PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
@@ -488,12 +466,6 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
                                                         1., 1e-3, 4.);
     velocityVoxelScale->setAnimationEnabled(false);
     _velocityVoxelScale = velocityVoxelScale;
-
-    _timeScale = geoAddDoubleKnob(this, page, tr("Time Scale").toStdString(), kPyroSolverParamTimeScale,
-                                  tr("The simulated time a frame lasts, as a multiple of the project's frame duration: "
-                                     "below 1 the smoke moves in slow motion.")
-                                      .toStdString(),
-                                  1., 0., 4.);
 
     std::vector<ChoiceOption> types;
     types.push_back(ChoiceOption("sparse", tr("Sparse").toStdString(),
@@ -872,7 +844,7 @@ void
 PyroSolver::initializeSourcingKnobs(const KnobPagePtr& page)
 {
     _limitSourceRange = geoAddBoolKnob(this, page, tr("Limit Source Range").toStdString(), kPyroSolverParamLimitSourceRange,
-                                       tr("Sources only some frames of the input, as Range Type says, for the force volumes as well. "
+                                       tr("Sources only some frames of the input, as Range Type says. "
                                           "Minimal GPU always does, cycling the range so its sources are prepared only once.")
                                            .toStdString(),
                                        false);
@@ -1146,113 +1118,6 @@ PyroSolver::initializeCollisionKnobs(const KnobPagePtr& page)
 } // PyroSolver::initializeCollisionKnobs
 
 void
-PyroSolver::initializeForceKnobs(const KnobPagePtr& buoyancy,
-                                 const KnobPagePtr& wind,
-                                 const KnobPagePtr& external)
-{
-    const PyroForceSettings defaults;
-    _buoyancyScale = geoAddDoubleKnob(this, buoyancy, tr("Buoyancy Scale").toStdString(), kPyroSolverParamBuoyancyScale,
-                                      tr("Scales the lift of hot smoke. A temperature field value T stands for Ambient Temp + "
-                                         "T * (Reference Temp - Ambient Temp), and lifts against gravity by Buoyancy Scale * "
-                                         "Gravity Acceleration * T * (Reference Temp - Ambient Temp) / Ambient Temp.")
-                                          .toStdString(),
-                                      defaults.buoyancyScale, 0., 10.);
-    _ambientTemp = geoAddDoubleKnob(this, buoyancy, tr("Ambient Temp").toStdString(), kPyroSolverParamAmbientTemp,
-                                    tr("The temperature of the surrounding air, in kelvin: a temperature field value of 0.").toStdString(),
-                                    defaults.ambientTemperature, 1e-3, 1000.);
-    _referenceTemp = geoAddDoubleKnob(this, buoyancy, tr("Reference Temp").toStdString(), kPyroSolverParamReferenceTemp,
-                                      tr("The temperature, in kelvin, a temperature field value of 1 stands for.").toStdString(),
-                                      defaults.referenceTemperature, 0., 2000.);
-    _gravityAcceleration = geoAddDoubleKnob(this, buoyancy, tr("Gravity Acceleration").toStdString(), kPyroSolverParamGravityAcceleration,
-                                            tr("The strength of gravity, in world units per second squared.").toStdString(),
-                                            defaults.gravityAcceleration, 0., 20.);
-
-    KnobDoublePtr direction = AppManager::createKnob<KnobDouble>(this, tr("Gravity Direction").toStdString(), 3);
-    direction->setName(kPyroSolverParamGravityDirection);
-    direction->setHintToolTip(tr("The direction gravity pulls in; buoyancy lifts the other way. Its length does not matter.").toStdString());
-    for (int d = 0; d < 3; ++d) {
-        direction->setDefaultValue(defaults.gravityDirection[static_cast<std::size_t>(d)], d);
-    }
-    buoyancy->addKnob(direction);
-    _gravityDirection = direction;
-
-    _enableDensityInfluencesGravity = geoAddBoolKnob(this, buoyancy, tr("Enable Density Influences Gravity").toStdString(),
-                                                     kPyroSolverParamEnableDensityInfluencesGravity,
-                                                     tr("Makes dense smoke fall: gravity pulls each voxel by Gravity Scale * "
-                                                        "Gravity Acceleration * Density Ramp of its density remapped from Density Range.")
-                                                         .toStdString(),
-                                                     defaults.densityInfluencesGravity);
-    _gravityScale = geoAddDoubleKnob(this, buoyancy, tr("Gravity Scale").toStdString(), kPyroSolverParamGravityScale,
-                                     tr("Scales the pull of gravity on dense smoke.").toStdString(), defaults.gravityScale, 0., 10.);
-    _densityField = geoAddStringKnob(this, buoyancy, tr("Density Field").toStdString(), kPyroSolverParamDensityField,
-                                     tr("The field whose value gravity weighs, and Scaled Forces scale by.").toStdString(),
-                                     defaults.densityField);
-
-    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Density Range").toStdString(), 2);
-    range->setName(kPyroSolverParamDensityRange);
-    range->setHintToolTip(tr("The densities remapped to 0 and 1 before Density Ramp reads them.").toStdString());
-    range->setDefaultValue(defaults.densityRange[0], 0);
-    range->setDefaultValue(defaults.densityRange[1], 1);
-    buoyancy->addKnob(range);
-    _densityRange = range;
-
-    KnobButtonPtr compute = createKnob<KnobButton>(tr("Compute Range").toStdString());
-    compute->setName(kPyroSolverParamComputeRange);
-    compute->setHashExempt(true);
-    compute->setHintToolTip(tr("Sets Density Range to the smallest and largest density of the last solved frame held in memory.").toStdString());
-    buoyancy->addKnob(compute);
-    _computeRange = compute;
-
-    KnobParametricPtr ramp = createKnob<KnobParametric>(tr("Density Ramp").toStdString(), 1);
-    ramp->setName(kPyroSolverParamDensityRamp);
-    ramp->setHintToolTip(tr("The share of gravity a voxel feels, by its density remapped from Density Range.").toStdString());
-    ramp->setParametricRange(0., 1.);
-    ramp->setDisplayMinimumsAndMaximums(std::vector<double>(1, 0.), std::vector<double>(1, 1.));
-    for (const double key : { 0., 1. }) {
-        StatusEnum stat = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, key, key, eKeyframeTypeLinear);
-        Q_UNUSED(stat);
-    }
-    ramp->setDefaultCurvesFromCurves();
-    buoyancy->addKnob(ramp);
-    _densityRamp = ramp;
-
-    _terminalVelocity = geoAddDoubleKnob(this, buoyancy, tr("Terminal Velocity").toStdString(), kPyroSolverParamTerminalVelocity,
-                                         tr("The speed along gravity, in world units per second, past which gravity stops pulling "
-                                            "dense smoke; 0 has no limit.")
-                                             .toStdString(),
-                                         defaults.terminalVelocity, 0., 20.);
-
-    _windSpeed = geoAddDoubleKnob(this, wind, tr("Wind Speed").toStdString(), kPyroSolverParamWindSpeed,
-                                  tr("The wind's speed, in world units per second. The velocity is pulled toward the wind, closing "
-                                     "1 - 1/e of the gap per second, and the air outside the simulated tiles moves with it.")
-                                      .toStdString(),
-                                  defaults.windSpeed, 0., 10.);
-    KnobDoublePtr windDirection = AppManager::createKnob<KnobDouble>(this, tr("Wind Direction").toStdString(), 3);
-    windDirection->setName(kPyroSolverParamWindDirection);
-    windDirection->setHintToolTip(tr("The direction the wind blows in. Its length does not matter.").toStdString());
-    for (int d = 0; d < 3; ++d) {
-        windDirection->setDefaultValue(defaults.windDirection[static_cast<std::size_t>(d)], d);
-    }
-    wind->addKnob(windDirection);
-    _windDirection = windDirection;
-
-    _scaledForces = geoAddStringKnob(this, external, tr("Scaled Forces").toStdString(), kPyroSolverParamScaledForces,
-                                     tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in world "
-                                        "units per second squared that act in proportion to Density Field. They are read at the frame "
-                                        "Limit Source Range sources; in the unsourced part of a Frame Range cycle, at the last "
-                                        "sourced frame, so they keep acting.")
-                                         .toStdString(),
-                                     std::string());
-    _absoluteForces = geoAddStringKnob(this, external, tr("Absolute Forces").toStdString(), kPyroSolverParamAbsoluteForces,
-                                       tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in "
-                                          "world units per second squared that act wherever they are, whatever the density. They are "
-                                          "read at the frame Limit Source Range sources; in the unsourced part of a Frame Range "
-                                          "cycle, at the last sourced frame, so they keep acting.")
-                                           .toStdString(),
-                                       std::string());
-} // PyroSolver::initializeForceKnobs
-
-void
 PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
 {
     const auto mirror = [&](const QString& label, const char* name, const QString& hint, bool defaultValue) {
@@ -1277,8 +1142,8 @@ PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
                                             false);
 
     KnobIntPtr frames = geoAddKnob<KnobInt>(this, page, tr("Frames Before Solve").toStdString(), kPyroSolverParamFramesBeforeSolve,
-                                            tr("The frames from Start Frame that only source and resize, without forces, "
-                                               "advection or projection, so the sources fill the field before it moves.")
+                                            tr("The frames from Start Frame that only source and resize, without combustion, "
+                                               "microsolvers, advection or projection, so the sources fill the field before it moves.")
                                                 .toStdString());
     frames->setDefaultValue(0);
     frames->setMinimum(0);
@@ -1500,94 +1365,9 @@ PyroSolver::addRemapKnobs(const KnobPagePtr& page,
 } // PyroSolver::addRemapKnobs
 
 void
-PyroSolver::initializeDensityKnobs(const KnobPagePtr& page)
+PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
 {
-    const PyroDensitySettings defaults;
-    KnobBoolPtr dissipation = geoAddBoolKnob(this, page, tr("Dissipation").toStdString(), kPyroSolverParamDissipation,
-                                             tr("Makes density fade over time at Dissipation Rate.").toStdString(), defaults.dissipate);
-    dissipation->setAddNewLine(false);
-    _dissipation = dissipation;
-    _dissipationRate = geoAddDoubleKnob(this, page, tr("Dissipation Rate").toStdString(), kPyroSolverParamDissipationRate,
-                                        tr("The share of density lost per second: 0.1 leaves 90% after one second. Use Control "
-                                           "Field scales it voxel by voxel.")
-                                            .toStdString(),
-                                        defaults.dissipation, 0., 1.);
-    KnobBoolPtr clamp = geoAddBoolKnob(this, page, tr("Clamp Below").toStdString(), kPyroSolverParamClampBelow,
-                                       tr("Sets density below Clamp Threshold to 0 after dissipation, so faded smoke ends "
-                                          "rather than lingering at tiny values.")
-                                           .toStdString(),
-                                       defaults.clampBelow);
-    clamp->setAddNewLine(false);
-    _clampBelow = clamp;
-    _clampThreshold = geoAddDoubleKnob(this, page, tr("Clamp Threshold").toStdString(), kPyroSolverParamClampThreshold,
-                                       tr("The density Clamp Below sets to 0 under.").toStdString(), defaults.clampThreshold, 0., 0.1);
-
-    _useControlField = geoAddBoolKnob(this, page, tr("Use Control Field").toStdString(), kPyroSolverParamUseControlField,
-                                      tr("Scales Dissipation Rate by Control Field mapped through Control Range, so smoke "
-                                         "fades only where the control is high. Off dissipates everywhere at the full rate.")
-                                          .toStdString(),
-                                      defaults.control.use);
-    _controlField = geoAddStringKnob(this, page, tr("Control Field").toStdString(), kPyroSolverParamControlField,
-                                     tr("The scalar field that scales the dissipation.").toStdString(), defaults.control.field);
-    addRemapKnobs(page, _control, kPyroSolverParamControlRange, kPyroSolverParamComputeControlRange,
-                  kPyroSolverParamRemapControlField, kPyroSolverParamControlRamp, tr("Control Field").toStdString());
-
-    _emitDensityFromFlame = geoAddBoolKnob(this, page, tr("Emit Density From Flame").toStdString(), kPyroSolverParamEmitDensityFromFlame,
-                                           tr("Makes burning flame leave smoke: flame mapped through Density Flame Range, times "
-                                              "Density Emission Scale, is combined into density by Density Operation.")
-                                               .toStdString(),
-                                           defaults.emitFromFlame);
-    std::vector<ChoiceOption> operations;
-    operations.push_back(option("maximum", tr("Maximum"), tr("Density becomes the larger of itself and the emission.")));
-    operations.push_back(option("add", tr("Add"), tr("The emission is added at its value per second.")));
-    _densityOperation = geoAddChoiceKnob(this, page, tr("Density Operation").toStdString(), kPyroSolverParamDensityOperation,
-                                         tr("How the emission from flame combines into density.").toStdString(), operations,
-                                         (int)defaults.operation);
-    _densityEmissionScale = geoAddDoubleKnob(this, page, tr("Density Emission Scale").toStdString(), kPyroSolverParamDensityEmissionScale,
-                                             tr("Scales the density emitted from flame.").toStdString(), defaults.emissionScale, 0., 10.);
-    addRemapKnobs(page, _densityFlame, kPyroSolverParamDensityFlameRange, kPyroSolverParamComputeDensityFlameRange,
-                  kPyroSolverParamRemapDensityFlameRange, kPyroSolverParamDensityFlameRamp, tr("flame").toStdString());
-} // PyroSolver::initializeDensityKnobs
-
-void
-PyroSolver::initializeTemperatureKnobs(const KnobPagePtr& page)
-{
-    const PyroTemperatureSettings defaults;
-    _temperatureDiffusion = geoAddDoubleKnob(this, page, tr("Temperature Diffusion").toStdString(), kPyroSolverParamTemperatureDiffusion,
-                                             tr("How fast heat spreads to neighbouring voxels, in world units squared per "
-                                                "second. 0 keeps the heat where the smoke carries it.")
-                                                 .toStdString(),
-                                             defaults.diffusion, 0., 1.);
-    _coolingRate = geoAddDoubleKnob(this, page, tr("Cooling Rate").toStdString(), kPyroSolverParamCoolingRate,
-                                    tr("The share of temperature lost per second, toward the ambient temperature of 0.").toStdString(),
-                                    defaults.coolingRate, 0., 1.);
-    _emitTemperatureFromFlame = geoAddBoolKnob(this, page, tr("Emit Temperature From Flame").toStdString(), kPyroSolverParamEmitTemperatureFromFlame,
-                                               tr("Makes burning flame heat the air: flame mapped through Temperature Flame Range, "
-                                                  "times Temperature Emission Scale, is combined into temperature by Temperature "
-                                                  "Operation.")
-                                                   .toStdString(),
-                                               defaults.emitFromFlame);
-    std::vector<ChoiceOption> operations;
-    operations.push_back(option("pull", tr("Pull"), tr("Temperature below the emission is pulled up toward it at Temperature Strength.")));
-    operations.push_back(option("add", tr("Add"), tr("The emission is added at its value per second.")));
-    _temperatureOperation = geoAddChoiceKnob(this, page, tr("Temperature Operation").toStdString(), kPyroSolverParamTemperatureOperation,
-                                             tr("How the emission from flame combines into temperature.").toStdString(), operations,
-                                             (int)defaults.operation);
-    _temperatureStrength = geoAddDoubleKnob(this, page, tr("Temperature Strength").toStdString(), kPyroSolverParamTemperatureStrength,
-                                            tr("Pull only: how fast temperature closes on the emission, closing 1 - 1/e of the gap "
-                                               "per second at 1.")
-                                                .toStdString(),
-                                            defaults.strength, 0., 10.);
-    _temperatureEmissionScale = geoAddDoubleKnob(this, page, tr("Temperature Emission Scale").toStdString(), kPyroSolverParamTemperatureEmissionScale,
-                                                 tr("Scales the temperature emitted from flame.").toStdString(), defaults.emissionScale, 0., 10.);
-    addRemapKnobs(page, _temperatureFlame, kPyroSolverParamTemperatureFlameRange, kPyroSolverParamComputeTemperatureFlameRange,
-                  kPyroSolverParamRemapTemperatureFlameRange, kPyroSolverParamTemperatureFlameRamp, tr("flame").toStdString());
-} // PyroSolver::initializeTemperatureKnobs
-
-void
-PyroSolver::initializeFlameKnobs(const KnobPagePtr& page)
-{
-    const PyroCombustionSettings defaults;
+    const PyroCombustionPassSettings defaults;
     _createFlameField = geoAddBoolKnob(this, page, tr("Create Flame Field").toStdString(), kPyroSolverParamCreateFlameField,
                                        tr("Adds a flame field, which sources fill and which burns away over Flame Lifespan. "
                                           "Density, temperature and expansion can be emitted from it.")
@@ -1595,78 +1375,67 @@ PyroSolver::initializeFlameKnobs(const KnobPagePtr& page)
                                        true);
     _flameLifespan = geoAddDoubleKnob(this, page, tr("Flame Lifespan").toStdString(), kPyroSolverParamFlameLifespan,
                                       tr("The seconds a flame of 1 takes to burn away to 0 once no longer sourced.").toStdString(),
-                                      defaults.flameLifespan, 1e-3, 2.);
+                                      defaults.flame.flameLifespan, 1e-3, 2.);
+    _emitDensityFromFlame = geoAddBoolKnob(this, page, tr("Emit Density From Flame").toStdString(), kPyroSolverParamEmitDensityFromFlame,
+                                           tr("Makes burning flame leave smoke: flame mapped through Density Flame Range, times "
+                                              "Density Emission Scale, is combined into density by Density Operation.")
+                                               .toStdString(),
+                                           defaults.emitDensity);
+    std::vector<ChoiceOption> densityOperations;
+    densityOperations.push_back(option("maximum", tr("Maximum"), tr("Density becomes the larger of itself and the emission.")));
+    densityOperations.push_back(option("add", tr("Add"), tr("The emission is added at its value per second.")));
+    _densityOperation = geoAddChoiceKnob(this, page, tr("Density Operation").toStdString(), kPyroSolverParamDensityOperation,
+                                         tr("How the emission from flame combines into density.").toStdString(), densityOperations,
+                                         (int)defaults.densityOperation);
+    _densityEmissionScale = geoAddDoubleKnob(this, page, tr("Density Emission Scale").toStdString(), kPyroSolverParamDensityEmissionScale,
+                                             tr("Scales the density emitted from flame.").toStdString(), defaults.densityScale, 0., 10.);
+    addRemapKnobs(page, _densityFlame, kPyroSolverParamDensityFlameRange, kPyroSolverParamComputeDensityFlameRange,
+                  kPyroSolverParamRemapDensityFlameRange, kPyroSolverParamDensityFlameRamp, tr("flame").toStdString());
+
+    _emitTemperatureFromFlame = geoAddBoolKnob(this, page, tr("Emit Temperature From Flame").toStdString(), kPyroSolverParamEmitTemperatureFromFlame,
+                                               tr("Makes burning flame heat the air: flame mapped through Temperature Flame Range, "
+                                                  "times Temperature Emission Scale, is combined into temperature by Temperature "
+                                                  "Operation.")
+                                                   .toStdString(),
+                                               defaults.emitTemperature);
+    std::vector<ChoiceOption> temperatureOperations;
+    temperatureOperations.push_back(option("pull", tr("Pull"), tr("Temperature below the emission is pulled up toward it at Temperature Strength.")));
+    temperatureOperations.push_back(option("add", tr("Add"), tr("The emission is added at its value per second.")));
+    _temperatureOperation = geoAddChoiceKnob(this, page, tr("Temperature Operation").toStdString(), kPyroSolverParamTemperatureOperation,
+                                             tr("How the emission from flame combines into temperature.").toStdString(), temperatureOperations,
+                                             (int)defaults.temperatureOperation);
+    _temperatureStrength = geoAddDoubleKnob(this, page, tr("Temperature Strength").toStdString(), kPyroSolverParamTemperatureStrength,
+                                            tr("Pull only: how fast temperature closes on the emission, closing 1 - 1/e of the gap "
+                                               "per second at 1.")
+                                                .toStdString(),
+                                            defaults.temperatureStrength, 0., 10.);
+    _temperatureEmissionScale = geoAddDoubleKnob(this, page, tr("Temperature Emission Scale").toStdString(), kPyroSolverParamTemperatureEmissionScale,
+                                                 tr("Scales the temperature emitted from flame.").toStdString(), defaults.temperatureScale, 0., 10.);
+    addRemapKnobs(page, _temperatureFlame, kPyroSolverParamTemperatureFlameRange, kPyroSolverParamComputeTemperatureFlameRange,
+                  kPyroSolverParamRemapTemperatureFlameRange, kPyroSolverParamTemperatureFlameRamp, tr("flame").toStdString());
+
     _addExpansion = geoAddBoolKnob(this, page, tr("Add Expansion").toStdString(), kPyroSolverParamAddExpansion,
                                    tr("Makes burning gas push outward: flame mapped through Expansion Flame Range, times "
                                       "Flame Expansion Rate, becomes the divergence the pressure solve aims for. The expanding "
                                       "gas needs an open side of the domain to leave through.")
                                        .toStdString(),
-                                   defaults.addExpansion);
+                                   defaults.flame.addExpansion);
     _flameExpansionRate = geoAddDoubleKnob(this, page, tr("Flame Expansion Rate").toStdString(), kPyroSolverParamFlameExpansionRate,
                                            tr("The volume growth per second of a voxel of full flame, as a share of its volume.").toStdString(),
-                                           defaults.expansionRate, 0., 5.);
+                                           defaults.flame.expansionRate, 0., 5.);
     addRemapKnobs(page, _expansionFlame, kPyroSolverParamExpansionFlameRange, nullptr,
                   kPyroSolverParamRemapExpansionFlameRange, kPyroSolverParamExpansionFlameRamp, tr("flame").toStdString());
-} // PyroSolver::initializeFlameKnobs
+} // PyroSolver::initializeCombustionKnobs
 
 void
-PyroSolver::initializeColorKnobs(const KnobPagePtr& page)
+PyroSolver::initializeSimulationKnobs(const KnobPagePtr& page)
 {
-    const PyroColorSettings defaults;
-    _createCdAndAlphaFields = geoAddBoolKnob(this, page, tr("Create Cd And Alpha Fields").toStdString(), kPyroSolverParamCreateCdAndAlphaFields,
-                                             tr("Adds a colour field Cd and an alpha field, which sources fill and the smoke carries.").toStdString(),
-                                             defaults.create);
-    KnobColorPtr color = AppManager::createKnob<KnobColor>(this, tr("Default Color").toStdString(), 3);
-    color->setName(kPyroSolverParamDefaultColor);
-    color->setHintToolTip(tr("The colour of Cd outside the smoke, and the colour it fades toward.").toStdString());
-    for (int d = 0; d < 3; ++d) {
-        color->setDefaultValue(defaults.defaultColor[static_cast<std::size_t>(d)], d);
-    }
-    page->addKnob(color);
-    _defaultColor = color;
-    _defaultAlpha = geoAddDoubleKnob(this, page, tr("Default Alpha").toStdString(), kPyroSolverParamDefaultAlpha,
-                                     tr("The alpha outside the smoke, and the value it fades toward.").toStdString(),
-                                     defaults.defaultAlpha, 0., 1.);
-    _colorDissipation = geoAddDoubleKnob(this, page, tr("Color Dissipation").toStdString(), kPyroSolverParamColorDissipation,
-                                         tr("The share of the gap to Default Color and Default Alpha closed per second.").toStdString(),
-                                         defaults.dissipation, 0., 1.);
-    _onlyDissipateAlpha = geoAddBoolKnob(this, page, tr("Only Dissipate Alpha").toStdString(), kPyroSolverParamOnlyDissipateAlpha,
-                                         tr("Fades alpha only, leaving Cd as it is.").toStdString(), defaults.onlyDissipateAlpha);
-    _colorControlField = geoAddStringKnob(this, page, tr("Color Control Field").toStdString(), kPyroSolverParamColorControlField,
-                                          tr("The scalar field that scales Color Dissipation when Remap Color Control Field is on.").toStdString(),
-                                          defaults.control.field);
-    addRemapKnobs(page, _colorControl, kPyroSolverParamColorControlRange, nullptr,
-                  kPyroSolverParamRemapColorControlField, kPyroSolverParamColorControlFieldRamp, tr("Color Control Field").toStdString());
-    if (const KnobBoolPtr remap = _colorControl.remap.lock()) {
-        remap->setHintToolTip(tr("Scales Color Dissipation by Color Control Field mapped through Color Control Range and "
-                                 "Color Control Field Ramp. Off fades everywhere at the full rate.")
-                                  .toStdString());
-    }
-    KnobBoolPtr blur = geoAddBoolKnob(this, page, tr("Blur").toStdString(), kPyroSolverParamBlur,
-                                      tr("Spreads Cd by diffusing it over Blur Radius each second.").toStdString(), defaults.blur);
-    blur->setAddNewLine(false);
-    _blur = blur;
-    _blurRadius = geoAddDoubleKnob(this, page, tr("Blur Radius").toStdString(), kPyroSolverParamBlurRadius,
-                                   tr("The distance, in world units, Cd spreads over in one second.").toStdString(),
-                                   defaults.blurRadius, 0., 1.);
-    _sharpening = geoAddDoubleKnob(this, page, tr("Sharpening").toStdString(), kPyroSolverParamSharpening,
-                                   tr("Raises the contrast of Cd each second by this much of its difference from Cd blurred "
-                                      "over Sharpen Radius. 0 does not sharpen.")
-                                       .toStdString(),
-                                   defaults.sharpening, 0., 5.);
-    _sharpenRadius = geoAddDoubleKnob(this, page, tr("Sharpen Radius").toStdString(), kPyroSolverParamSharpenRadius,
-                                      tr("The blur, in world units, Sharpening measures detail against.").toStdString(),
-                                      defaults.sharpenRadius, 0., 1.);
-    _sharpenThreshold = geoAddDoubleKnob(this, page, tr("Sharpen Threshold").toStdString(), kPyroSolverParamSharpenThreshold,
-                                         tr("Only voxels whose colour differs from the blurred colour by more than this are "
-                                            "sharpened, so flat areas and noise stay as they are.")
-                                             .toStdString(),
-                                         defaults.sharpenThreshold, 0., 1.);
-} // PyroSolver::initializeColorKnobs
+    _timeScale = geoAddDoubleKnob(this, page, tr("Time Scale").toStdString(), kPyroSolverParamTimeScale,
+                                  tr("The simulated time a frame lasts, as a multiple of the project's frame duration: "
+                                     "below 1 the smoke moves in slow motion.")
+                                      .toStdString(),
+                                  1., 0., 4.);
 
-void
-PyroSolver::initializeSpeedAndViscosityKnobs(const KnobPagePtr& page)
-{
     _calculateSpeedField = geoAddBoolKnob(this, page, tr("Calculate Speed Field").toStdString(), kPyroSolverParamCalculateSpeedField,
                                           tr("Adds a speed field holding the length of the velocity at each voxel, for shading "
                                              "or as a control field.")
@@ -1678,293 +1447,16 @@ PyroSolver::initializeSpeedAndViscosityKnobs(const KnobPagePtr& page)
                                      "voxels evens out at this rate. 0 is an inviscid gas.")
                                       .toStdString(),
                                   defaults.viscosity, 0., 1.);
-}
 
-// The script names and help of one force's knobs; a null name leaves that knob out.
-struct PyroSolver::ShapeForceSpec {
-    const char* group = nullptr;
-    QString label;
-    const char* amount = nullptr;
-    QString amountHint;
-    double amountDisplayMaximum = 10.;
-    const char* mode = nullptr;
-    const char* scale = nullptr;
-    QString scaleHint;
-    double scaleDefault = 1.;
-    const char* blockSize = nullptr;
-    const char* roughness = nullptr;
-    const char* pulseLength = nullptr;
-    const char* maxOctaves = nullptr;
-    const char* lacunarity = nullptr;
-    const char* seed = nullptr;
-    int seedDefault = 0;
-    const char* thresholdField = nullptr;
-    QString thresholdFieldHint;
-    std::string thresholdFieldDefault;
-    const char* thresholdRange = nullptr;
-    QString thresholdRangeHint;
-    std::array<double, 2> thresholdRangeDefault = { 0., 1. };
-    const char* useAsRange = nullptr;
-    const char* useControlField = nullptr;
-    const char* controlField = nullptr;
-    const char* controlRange = nullptr;
-    const char* computeControlRange = nullptr;
-    const char* remapControlField = nullptr;
-    const char* controlRamp = nullptr;
-};
-
-void
-PyroSolver::addShapeForceKnobs(const KnobPagePtr& page,
-                               ShapeForceKnobs& knobs,
-                               const ShapeForceSpec& spec)
-{
-    const std::string name = labelOf(spec.amount);
-    const QString force = QString::fromUtf8(name.c_str());
-    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, spec.label);
-    group->setName(spec.group);
-    group->setDefaultValue(true);
-    page->addKnob(group);
-    // The geoAdd helpers put a knob on the page; adding it to the group moves it there.
-    const auto place = [&group](const KnobIPtr& knob) {
-        if (knob) {
-            (void)group->addKnob(knob);
-        }
-    };
-
-    KnobDoublePtr amount = geoAddDoubleKnob(this, page, name, spec.amount, spec.amountHint.toStdString(), 0., 0., spec.amountDisplayMaximum);
-    place(amount);
-    knobs.amount = amount;
-
-    if (spec.mode) {
-        std::vector<ChoiceOption> modes;
-        modes.push_back(option("continuous", tr("Continuous"), tr("Smooth fractal noise that drifts over time.")));
-        modes.push_back(option("blockBased", tr("Block-Based"),
-                               tr("Noise constant over cubes, in layers from the base block size down to finer blocks, "
-                                  "each block drawing a new value once per pulse length.")));
-        KnobChoicePtr mode = geoAddChoiceKnob(this, page, labelOf(spec.mode), spec.mode,
-                                              tr("The kind of noise %1 follows.").arg(force).toStdString(), modes,
-                                              (int)kPyroNoiseContinuous);
-        place(mode);
-        knobs.mode = mode;
-    }
-    if (spec.scale) {
-        KnobDoublePtr scale = geoAddDoubleKnob(this, page, labelOf(spec.scale), spec.scale, spec.scaleHint.toStdString(),
-                                               spec.scaleDefault, 1e-3, 5.);
-        place(scale);
-        knobs.scale = scale;
-    }
-    if (spec.blockSize) {
-        KnobDoublePtr blockSize = geoAddDoubleKnob(this, page, labelOf(spec.blockSize), spec.blockSize,
-                                                   tr("Block-Based only: the edge of the largest blocks, in world units. "
-                                                      "Below one voxel, one voxel is used.")
-                                                       .toStdString(),
-                                                   0.25, 1e-6, 2.);
-        place(blockSize);
-        knobs.blockSize = blockSize;
-    }
-    KnobDoublePtr roughness = geoAddDoubleKnob(this, page, labelOf(spec.roughness), spec.roughness,
-                                               tr("How strong each finer octave or block layer is next to the one "
-                                                  "before: 0 keeps only the first, 1 weighs them all the same.")
-                                                   .toStdString(),
-                                               0.5, 0., 1.);
-    place(roughness);
-    knobs.roughness = roughness;
-    KnobDoublePtr pulseLength = geoAddDoubleKnob(this, page, labelOf(spec.pulseLength), spec.pulseLength,
-                                                 tr("The seconds the noise takes to change: continuous noise drifts by "
-                                                    "one noise cell, and block noise draws new values.")
-                                                     .toStdString(),
-                                                 1., 1e-3, 5.);
-    place(pulseLength);
-    knobs.pulseLength = pulseLength;
-    KnobIntPtr maxOctaves = geoAddKnob<KnobInt>(this, page, labelOf(spec.maxOctaves), spec.maxOctaves,
-                                                tr("The octaves, or block layers, from coarse to fine. Block layers "
-                                                   "smaller than a voxel are left out.")
-                                                    .toStdString());
-    maxOctaves->setMinimum(1);
-    maxOctaves->setMaximum(NoiseCore::kNoiseMaxOctaves);
-    maxOctaves->setDisplayMinimum(1);
-    maxOctaves->setDisplayMaximum(8);
-    maxOctaves->setDefaultValue(3);
-    place(maxOctaves);
-    knobs.maxOctaves = maxOctaves;
-    if (spec.lacunarity) {
-        KnobDoublePtr lacunarity = geoAddDoubleKnob(this, page, labelOf(spec.lacunarity), spec.lacunarity,
-                                                    tr("How much finer each octave or block layer is than the one before.").toStdString(),
-                                                    2., 1., 4.);
-        place(lacunarity);
-        knobs.lacunarity = lacunarity;
-    }
-    if (spec.seed) {
-        KnobIntPtr seed = geoAddKnob<KnobInt>(this, page, labelOf(spec.seed), spec.seed,
-                                              tr("Picks another noise pattern of the same look.").toStdString());
-        seed->setMinimum(0);
-        seed->setDisplayMinimum(0);
-        seed->setDisplayMaximum(100);
-        seed->setDefaultValue(spec.seedDefault);
-        place(seed);
-        knobs.seed = seed;
-    }
-
-    KnobStringPtr thresholdField = geoAddStringKnob(this, page, labelOf(spec.thresholdField), spec.thresholdField,
-                                                    spec.thresholdFieldHint.toStdString(), spec.thresholdFieldDefault);
-    place(thresholdField);
-    knobs.thresholdField = thresholdField;
-    KnobDoublePtr thresholdRange = AppManager::createKnob<KnobDouble>(this, labelOf(spec.thresholdRange), 2);
-    thresholdRange->setName(spec.thresholdRange);
-    thresholdRange->setHintToolTip(spec.thresholdRangeHint.toStdString());
-    thresholdRange->setDefaultValue(spec.thresholdRangeDefault[0], 0);
-    thresholdRange->setDefaultValue(spec.thresholdRangeDefault[1], 1);
-    page->addKnob(thresholdRange);
-    place(thresholdRange);
-    knobs.thresholdRange = thresholdRange;
-    if (spec.useAsRange) {
-        KnobBoolPtr useAsRange = geoAddBoolKnob(this, page, labelOf(spec.useAsRange), spec.useAsRange,
-                                                tr("Ramps %1 across its range. Off, it is full wherever the threshold "
-                                                   "field is above the range's first value and none elsewhere.")
-                                                    .arg(force)
-                                                    .toStdString(),
-                                                false);
-        place(useAsRange);
-        knobs.useAsRange = useAsRange;
-    }
-
-    const PyroControlSettings control;
-    KnobBoolPtr useControlField = geoAddBoolKnob(this, page, labelOf(spec.useControlField), spec.useControlField,
-                                                 tr("Scales %1 by its control field mapped through its control range. "
-                                                    "Off leaves the threshold field alone to weigh it.")
-                                                     .arg(force)
-                                                     .toStdString(),
-                                                 control.use);
-    place(useControlField);
-    knobs.useControlField = useControlField;
-    KnobStringPtr controlField = geoAddStringKnob(this, page, labelOf(spec.controlField), spec.controlField,
-                                                  tr("The scalar field that scales %1. A field the simulation lacks "
-                                                     "leaves it at full strength.")
-                                                      .arg(force)
-                                                      .toStdString(),
-                                                  control.field);
-    place(controlField);
-    knobs.controlField = controlField;
-    const std::string controlLabel = labelOf(spec.controlField);
-    addRemapKnobs(page, knobs.control, spec.controlRange, spec.computeControlRange, spec.remapControlField, spec.controlRamp, controlLabel);
-    place(knobs.control.range.lock());
-    place(knobs.control.compute.lock());
-    place(knobs.control.remap.lock());
-    place(knobs.control.ramp.lock());
-} // PyroSolver::addShapeForceKnobs
-
-void
-PyroSolver::initializeShapeKnobs(const KnobPagePtr& page)
-{
-    const QString thresholdField = tr("The scalar field that weighs %1 voxel by voxel through %2. A field the "
-                                      "simulation lacks leaves it at full strength.");
-    const QString thresholdRange = tr("The values of %1 mapped to no and to full %2, clamped between; a first value "
-                                      "above the second weighs low values. With both equal, values from the first "
-                                      "one up give full %2.");
-    {
-        ShapeForceSpec d;
-        d.group = "disturbanceForce";
-        d.label = tr("Disturbance Force");
-        d.amount = kPyroSolverParamDisturbance;
-        d.amountHint = tr("Pushes the smoke about by noise, in world units per second squared, breaking smooth "
-                          "regions into small irregular detail. 0 turns it off.");
-        d.mode = kPyroSolverParamDisturbanceMode;
-        d.scale = kPyroSolverParamDisturbanceReferenceScale;
-        d.scaleHint = tr("Continuous only: the size, in world units, of the largest noise features.");
-        d.scaleDefault = 1.;
-        d.blockSize = kPyroSolverParamDisturbanceBlockSize;
-        d.roughness = kPyroSolverParamDisturbanceRoughness;
-        d.pulseLength = kPyroSolverParamDisturbancePulseLength;
-        d.maxOctaves = kPyroSolverParamDisturbanceMaxOctaves;
-        d.lacunarity = kPyroSolverParamDisturbanceLacunarity;
-        d.thresholdField = kPyroSolverParamDisturbanceThresholdField;
-        d.thresholdFieldHint = thresholdField.arg(tr("Disturbance")).arg(tr("Disturbance Threshold Range"));
-        d.thresholdFieldDefault = kPyroDensityField;
-        d.thresholdRange = kPyroSolverParamDisturbanceThresholdRange;
-        d.thresholdRangeHint = thresholdRange.arg(tr("Disturbance Threshold Field")).arg(tr("disturbance")) + QLatin1Char(' ')
-            + tr("The default, from 0.05 down to 0, disturbs thin smoke at the edges and leaves dense smoke alone.");
-        d.thresholdRangeDefault = { 0.05, 0. };
-        d.useControlField = kPyroSolverParamDisturbanceUseControlField;
-        d.controlField = kPyroSolverParamDisturbanceControlField;
-        d.controlRange = kPyroSolverParamDisturbanceControlRange;
-        d.computeControlRange = kPyroSolverParamDisturbanceComputeControlRange;
-        d.remapControlField = kPyroSolverParamDisturbanceRemapControlField;
-        d.controlRamp = kPyroSolverParamDisturbanceControlRamp;
-        addShapeForceKnobs(page, _disturbance, d);
-    }
-    {
-        ShapeForceSpec t;
-        t.group = "turbulenceForce";
-        t.label = tr("Turbulence Force");
-        t.amount = kPyroSolverParamTurbulence;
-        t.amountHint = tr("Swirls the smoke with divergence-free curl noise, in world units per second squared. 0 "
-                          "turns it off.");
-        t.scale = kPyroSolverParamTurbulenceSwirlSize;
-        t.scaleHint = tr("The size, in world units, of the largest swirls.");
-        t.scaleDefault = 0.4;
-        t.roughness = kPyroSolverParamTurbulenceRoughness;
-        t.pulseLength = kPyroSolverParamTurbulencePulseLength;
-        t.maxOctaves = kPyroSolverParamTurbulenceMaxOctaves;
-        t.seed = kPyroSolverParamTurbulenceSeed;
-        t.seedDefault = (int)PyroTurbulenceSettings().noise.seed;
-        t.thresholdField = kPyroSolverParamTurbulenceThresholdField;
-        t.thresholdFieldHint = thresholdField.arg(tr("Turbulence")).arg(tr("Turbulence Influence Range"));
-        t.thresholdFieldDefault = kPyroDensityField;
-        t.thresholdRange = kPyroSolverParamTurbulenceInfluenceRange;
-        t.thresholdRangeHint = tr("With Turbulence Use As Range on, the values of Turbulence Threshold Field mapped to "
-                                  "no and to full turbulence, clamped between. Off, turbulence is full wherever the "
-                                  "field is above the first value and none elsewhere.");
-        t.thresholdRangeDefault = { 0., 1. };
-        t.useAsRange = kPyroSolverParamTurbulenceUseAsRange;
-        t.useControlField = kPyroSolverParamTurbulenceUseControlField;
-        t.controlField = kPyroSolverParamTurbulenceControlField;
-        t.controlRange = kPyroSolverParamTurbulenceControlRange;
-        t.computeControlRange = kPyroSolverParamTurbulenceComputeControlRange;
-        t.remapControlField = kPyroSolverParamTurbulenceRemapControlField;
-        t.controlRamp = kPyroSolverParamTurbulenceControlRamp;
-        addShapeForceKnobs(page, _turbulence, t);
-    }
-    {
-        ShapeForceSpec r;
-        r.group = "shreddingForce";
-        r.label = tr("Shredding Force");
-        r.amount = kPyroSolverParamShredding;
-        r.amountHint = tr("Tears the smoke into wisps across Shredding Threshold Field: the velocity along the field's "
-                          "gradient is stretched below Shredding Threshold Range and squashed above it, by this "
-                          "fraction per second, modulated by noise. 0 turns it off.");
-        r.amountDisplayMaximum = 5.;
-        r.mode = kPyroSolverParamShreddingMode;
-        r.blockSize = kPyroSolverParamShreddingBlockSize;
-        r.roughness = kPyroSolverParamShreddingRoughness;
-        r.pulseLength = kPyroSolverParamShreddingPulseLength;
-        r.maxOctaves = kPyroSolverParamShreddingMaxOctaves;
-        r.lacunarity = kPyroSolverParamShreddingLacunarity;
-        r.thresholdField = kPyroSolverParamShreddingThresholdField;
-        r.thresholdFieldHint = thresholdField.arg(tr("Shredding")).arg(tr("Shredding Threshold Range"));
-        r.thresholdFieldDefault = kPyroTemperatureField;
-        r.thresholdRange = kPyroSolverParamShreddingThresholdRange;
-        r.thresholdRangeHint = tr("The values of Shredding Threshold Field where shredding turns from stretching to "
-                                  "squashing: at or below the first value it stretches, at or above the second it "
-                                  "squashes, blending linearly between. A first value above the second reverses them.");
-        r.thresholdRangeDefault = { 0., 1. };
-        r.useControlField = kPyroSolverParamShreddingUseControlField;
-        r.controlField = kPyroSolverParamShreddingControlField;
-        r.controlRange = kPyroSolverParamShreddingControlRange;
-        r.computeControlRange = kPyroSolverParamShreddingComputeControlRange;
-        r.remapControlField = kPyroSolverParamShreddingRemapControlField;
-        r.controlRamp = kPyroSolverParamShreddingControlRamp;
-        addShapeForceKnobs(page, _shredding, r);
-    }
     initializeHourglassKnobs(page);
-    initializeShapeGuideKnobs(page);
-} // PyroSolver::initializeShapeKnobs
+}
 
 void
 PyroSolver::initializeHourglassKnobs(const KnobPagePtr& page)
 {
     const PyroHourglassSettings defaults;
-    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Shape Advanced").toStdString());
-    group->setName("shapeAdvanced");
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Hourglass Filtering").toStdString());
+    group->setName("hourglassFiltering");
     page->addKnob(group);
 
     KnobDoublePtr amount = geoAddDoubleKnob(this, page, labelOf(kPyroSolverParamHourglassAmount), kPyroSolverParamHourglassAmount,
@@ -2002,204 +1494,6 @@ PyroSolver::initializeHourglassKnobs(const KnobPagePtr& page)
     (void)group->addKnob(divergenceScale);
     _hourglassDivergenceScale = divergenceScale;
 } // PyroSolver::initializeHourglassKnobs
-
-void
-PyroSolver::initializeShapeGuideKnobs(const KnobPagePtr& page)
-{
-    const PyroShapeGuideSettings defaults;
-    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Shape Guides").toStdString());
-    group->setName("shapeGuides");
-    group->setDefaultValue(true);
-    page->addKnob(group);
-
-    std::vector<ChoiceOption> guides;
-    guides.push_back(option("none", tr("No Guide"), tr("Draws no shape guide.")));
-    guides.push_back(option("disturbance", tr("Disturbance"), tr("How strongly disturbance pushes, after its threshold and control fields.")));
-    guides.push_back(option("turbulence", tr("Turbulence"), tr("How strongly turbulence swirls, after its threshold and control fields.")));
-    guides.push_back(option("shredding", tr("Shredding"), tr("How fast shredding stretches or squashes the flow, after its threshold and control fields.")));
-    guides.push_back(option("hourglass", tr("Hourglass Filtering"), tr("How strongly hourglass filtering smooths the velocity.")));
-    KnobChoicePtr guide = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamShapeGuide), kPyroSolverParamShapeGuide,
-                                           tr("Draws the strength of a shaping force in the 3D view, over the output and beside "
-                                              "the Field Guide, from the solved frame held in memory, coloured from blue at the "
-                                              "low end of Shape Guide Range to red at the high end. Like the Field Guide, it is "
-                                              "never part of the output and editing it solves nothing again. A threshold or "
-                                              "control field the simulation lacks is left out, and the view says so.")
-                                               .toStdString(),
-                                           guides, (int)defaults.guide);
-    (void)group->addKnob(guide);
-    _shapeGuide = guide;
-
-    std::vector<ChoiceOption> visualizations;
-    visualizations.push_back(option("3d", tr("3D"), tr("A point at each cell of Shape Guide Divisions inside the active tiles.")));
-    visualizations.push_back(option("plane", tr("Plane"), tr("A slice through the simulation: a coloured quad per cell.")));
-    KnobChoicePtr visualizeAs = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamShapeGuideVisualizeAs), kPyroSolverParamShapeGuideVisualizeAs,
-                                                 tr("How the shape guide draws the force.").toStdString(), visualizations, (int)defaults.visualizeAs);
-    (void)group->addKnob(visualizeAs);
-    _shapeGuideVisualizeAs = visualizeAs;
-
-    std::vector<ChoiceOption> planes;
-    planes.push_back(option("xy", tr("XY"), tr("The plane spans x and y, at the z of Shape Guide Plane Position.")));
-    planes.push_back(option("yz", tr("YZ"), tr("The plane spans y and z, at the x of Shape Guide Plane Position.")));
-    planes.push_back(option("zx", tr("ZX"), tr("The plane spans z and x, at the y of Shape Guide Plane Position.")));
-    KnobChoicePtr orientation = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamShapeGuidePlaneOrientation), kPyroSolverParamShapeGuidePlaneOrientation,
-                                                 tr("The axes the shape guide plane spans.").toStdString(), planes, (int)defaults.plane);
-    (void)group->addKnob(orientation);
-    _shapeGuidePlaneOrientation = orientation;
-
-    KnobDoublePtr position = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamShapeGuidePlanePosition), 3);
-    position->setName(kPyroSolverParamShapeGuidePlanePosition);
-    position->setHintToolTip(tr("A point on the shape guide plane. Only its coordinate along the plane's normal counts: "
-                                "the plane spans the active tiles' bounds in the other two. A plane outside those bounds "
-                                "draws nothing.")
-                                 .toStdString());
-    for (int d = 0; d < 3; ++d) {
-        position->setDefaultValue(defaults.planePosition[d], d);
-    }
-    page->addKnob(position);
-    (void)group->addKnob(position);
-    _shapeGuidePlanePosition = position;
-
-    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamShapeGuideRange), 2);
-    range->setName(kPyroSolverParamShapeGuideRange);
-    range->setHintToolTip(tr("The strengths the shape guide colours blue and red. Strengths below the first are not "
-                             "drawn; in 3D, strengths equal to it neither, so regions the force leaves alone stay clear.")
-                              .toStdString());
-    range->setDefaultValue(defaults.range[0], 0);
-    range->setDefaultValue(defaults.range[1], 1);
-    page->addKnob(range);
-    (void)group->addKnob(range);
-    _shapeGuideRange = range;
-
-    KnobButtonPtr compute = createKnob<KnobButton>(labelOf(kPyroSolverParamShapeGuideComputeRange));
-    compute->setName(kPyroSolverParamShapeGuideComputeRange);
-    compute->setHashExempt(true);
-    compute->setHintToolTip(tr("Sets Shape Guide Range to the smallest and largest strength the shape guide reads at the "
-                               "voxels of the active tiles of the last solved frame held in memory. With no such frame, "
-                               "or no active tiles, the range is kept.")
-                                .toStdString());
-    page->addKnob(compute);
-    (void)group->addKnob(compute);
-    _shapeGuideComputeRange = compute;
-
-    KnobIntPtr divisions = AppManager::createKnob<KnobInt>(this, labelOf(kPyroSolverParamShapeGuideDivisions), 3);
-    divisions->setName(kPyroSolverParamShapeGuideDivisions);
-    divisions->setHintToolTip(tr("How many cells the shape guide samples along x, y and z across the active tiles' "
-                                 "bounds. A plane uses the two along its axes.")
-                                  .toStdString());
-    divisions->setAnimationEnabled(false);
-    for (int d = 0; d < 3; ++d) {
-        divisions->setDefaultValue(defaults.divisions[d], d);
-        divisions->setMinimum(1, d);
-        divisions->setDisplayMinimum(1, d);
-        divisions->setDisplayMaximum(200, d);
-    }
-    page->addKnob(divisions);
-    (void)group->addKnob(divisions);
-    _shapeGuideDivisions = divisions;
-
-    const KnobIPtr drawn[] = { guide, visualizeAs, orientation, position, range, divisions };
-    for (const KnobIPtr& knob : drawn) {
-        knob->setHashExempt(true);
-    }
-} // PyroSolver::initializeShapeGuideKnobs
-
-void
-PyroSolver::initializeGuideKnobs(const KnobPagePtr& page)
-{
-    const PyroGuideSettings defaults;
-    std::vector<ChoiceOption> guides;
-    guides.push_back(option("none", tr("No Guide"), tr("Draws no guide.")));
-    guides.push_back(option("density", tr("Density"), tr("The density field.")));
-    guides.push_back(option("temperature", tr("Temperature"), tr("The temperature field.")));
-    guides.push_back(option("flame", tr("Flame"), tr("The flame field; draws nothing while Create Flame Field is off.")));
-    guides.push_back(option("velocity", tr("Velocity"), tr("The velocity, as lines as long as it travels in one frame, coloured by speed.")));
-    guides.push_back(option("speed", tr("Speed"), tr("The speed field when Calculate Speed Field is on, the length of the velocity otherwise.")));
-    guides.push_back(option("divergence", tr("Divergence"), tr("The goal divergence of the flame expansion; draws nothing while Add Expansion is off.")));
-    guides.push_back(option("pressure", tr("Pressure"), tr("A field named pressure. Solved frames do not keep the pressure solve's result, so without such a source this draws nothing.")));
-    guides.push_back(option("collision", tr("Collision"), tr("The distance to the nearest collider or closed ground plane, negative inside. Needs something on "
-                                                             "Volumes Or Geometry For Collision with Build Collision Mask on, or a closed ground plane.")));
-    guides.push_back(option("voxelSize", tr("Voxel Size"), tr("A box the size of one voxel, at the low corner of the active tiles.")));
-    guides.push_back(option("boundingBox", tr("Bounding Box"), tr("A box around every active tile.")));
-    guides.push_back(option("activeRegion", tr("Active Region"), tr("A box around each active tile.")));
-    _fieldGuide = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamFieldGuide), kPyroSolverParamFieldGuide,
-                                   tr("Draws guide geometry in the 3D view, over the output, to show what the solved frame "
-                                      "held in memory contains, while this node is viewed or its settings panel is open. The "
-                                      "guide is never part of the output, and editing it only redraws: nothing solves again. "
-                                      "A frame not solved yet draws no guide until it is. A field guide colours values from "
-                                      "blue at the low end of Guide Range to red at the high end. A guide for a field the "
-                                      "simulation does not have draws nothing and the view says why: Flame needs Create Flame "
-                                      "Field, Divergence needs Add Expansion, Collision needs a collider or a closed ground "
-                                      "plane, and Pressure needs a field of that name.")
-                                       .toStdString(),
-                                   guides, (int)PyroFieldGuide::eNone);
-
-    std::vector<ChoiceOption> visualizations;
-    visualizations.push_back(option("3d", tr("3D"), tr("A point at each cell of Guide Divisions inside the active tiles, or a velocity line from it.")));
-    visualizations.push_back(option("plane", tr("Plane"), tr("A slice through the field: a coloured quad per cell, or a velocity line from its centre.")));
-    _visualizeAs = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamVisualizeAs), kPyroSolverParamVisualizeAs,
-                                    tr("How a field guide draws the field.").toStdString(), visualizations, (int)defaults.visualizeAs);
-
-    std::vector<ChoiceOption> planes;
-    planes.push_back(option("xy", tr("XY"), tr("The plane spans x and y, at the z of Plane Position.")));
-    planes.push_back(option("yz", tr("YZ"), tr("The plane spans y and z, at the x of Plane Position.")));
-    planes.push_back(option("zx", tr("ZX"), tr("The plane spans z and x, at the y of Plane Position.")));
-    _planeOrientation = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamPlaneOrientation), kPyroSolverParamPlaneOrientation,
-                                         tr("The axes the guide plane spans.").toStdString(), planes, (int)defaults.plane);
-
-    KnobDoublePtr position = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamPlanePosition), 3);
-    position->setName(kPyroSolverParamPlanePosition);
-    position->setHintToolTip(tr("A point on the guide plane. Only its coordinate along the plane's normal counts: the "
-                                "plane spans the active tiles' bounds in the other two. A plane outside those bounds draws "
-                                "nothing.")
-                                 .toStdString());
-    for (int d = 0; d < 3; ++d) {
-        position->setDefaultValue(defaults.planePosition[d], d);
-    }
-    page->addKnob(position);
-    _planePosition = position;
-
-    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamGuideRange), 2);
-    range->setName(kPyroSolverParamGuideRange);
-    range->setHintToolTip(tr("The values a field guide colours blue and red, speed for Velocity. Values below the first "
-                             "are not drawn; in 3D, values equal to it neither, so empty air stays clear.")
-                              .toStdString());
-    range->setDefaultValue(defaults.range[0], 0);
-    range->setDefaultValue(defaults.range[1], 1);
-    page->addKnob(range);
-    _guideRange = range;
-
-    KnobButtonPtr compute = createKnob<KnobButton>(labelOf(kPyroSolverParamComputeGuideRange));
-    compute->setName(kPyroSolverParamComputeGuideRange);
-    compute->setHashExempt(true);
-    compute->setHintToolTip(tr("Sets Guide Range to the smallest and largest value the field guide reads over the active "
-                               "tiles of the last solved frame held in memory. With no such frame, or no active tiles, the "
-                               "range is kept.")
-                                .toStdString());
-    page->addKnob(compute);
-    _computeGuideRange = compute;
-
-    KnobIntPtr divisions = AppManager::createKnob<KnobInt>(this, labelOf(kPyroSolverParamGuideDivisions), 3);
-    divisions->setName(kPyroSolverParamGuideDivisions);
-    divisions->setHintToolTip(tr("How many cells the guide samples along x, y and z across the active tiles' bounds. A "
-                                 "plane uses the two along its axes.")
-                                  .toStdString());
-    divisions->setAnimationEnabled(false);
-    for (int d = 0; d < 3; ++d) {
-        divisions->setDefaultValue(defaults.divisions[d], d);
-        divisions->setMinimum(1, d);
-        divisions->setDisplayMinimum(1, d);
-        divisions->setDisplayMaximum(200, d);
-    }
-    page->addKnob(divisions);
-    _guideDivisions = divisions;
-
-    const KnobIPtr drawn[] = { _fieldGuide.lock(), _visualizeAs.lock(), _planeOrientation.lock(), position, range, divisions };
-    for (const KnobIPtr& knob : drawn) {
-        if (knob) {
-            knob->setHashExempt(true);
-        }
-    }
-} // PyroSolver::initializeGuideKnobs
 
 namespace {
 
@@ -2245,8 +1539,7 @@ PyroSolver::exportSpec()
 
     RepeatedKnobSpec field = repeatedString(kPyroSolverExportField, tr("Field"),
                                             tr("The scalar or vector field output, or vel for the velocity. Besides density and temperature "
-                                               "the simulation holds flame with Create Flame Field, Cd and alpha with Create Cd And Alpha "
-                                               "Fields, speed with Calculate Speed Field, divergence with Add Expansion, collision and collisionvel with a "
+                                               "the simulation holds flame with Create Flame Field, speed with Calculate Speed Field, divergence with Add Expansion, collision and collisionvel with a "
                                                "collider or a closed ground plane, and any field a source creates."),
                                             std::string());
     field.animates = false;
@@ -2340,27 +1633,11 @@ PyroSolver::refreshEnabledKnobs()
         refreshSourceKnobs(block);
     }
 
-    const KnobBoolPtr densityGravity = _enableDensityInfluencesGravity.lock();
-    const bool weighs = densityGravity && densityGravity->getValue();
-    setKnobEnabled(_gravityScale, weighs);
-    setKnobEnabled(_densityRange, weighs);
-    setKnobEnabled(_computeRange, weighs);
-    setKnobEnabled(_densityRamp, weighs);
-    setKnobEnabled(_terminalVelocity, weighs);
-
     const auto on = [](const KnobBoolWPtr& knob) {
         const KnobBoolPtr k = knob.lock();
 
         return k && k->getValue();
     };
-    const bool dissipates = on(_dissipation);
-    const bool controlled = dissipates && on(_useControlField);
-    setKnobEnabled(_dissipationRate, dissipates);
-    setKnobEnabled(_useControlField, dissipates);
-    setKnobEnabled(_controlField, controlled);
-    enableRemapKnobs(_control, controlled);
-    setKnobEnabled(_clampThreshold, on(_clampBelow));
-
     const bool flame = on(_createFlameField);
     const bool densityEmits = flame && on(_emitDensityFromFlame);
     setKnobEnabled(_emitDensityFromFlame, flame);
@@ -2383,52 +1660,9 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_flameExpansionRate, expands);
     enableRemapKnobs(_expansionFlame, expands);
 
-    const bool color = on(_createCdAndAlphaFields);
-    const bool colorControlled = color && on(_colorControl.remap);
-    setKnobEnabled(_defaultColor, color);
-    setKnobEnabled(_defaultAlpha, color);
-    setKnobEnabled(_colorDissipation, color);
-    setKnobEnabled(_onlyDissipateAlpha, color);
-    setKnobEnabled(_colorControlField, colorControlled);
-    setKnobEnabled(_colorControl.range, colorControlled);
-    setKnobEnabled(_colorControl.remap, color);
-    setKnobEnabled(_colorControl.ramp, colorControlled);
-    setKnobEnabled(_blur, color);
-    setKnobEnabled(_blurRadius, color && on(_blur));
-    setKnobEnabled(_sharpening, color);
-    setKnobEnabled(_sharpenRadius, color);
-    setKnobEnabled(_sharpenThreshold, color);
-
-    for (const ShapeForceKnobs* force : { &_disturbance, &_turbulence, &_shredding }) {
-        enableShapeForceKnobs(*force);
-    }
-
-    const KnobChoicePtr guideKnob = _fieldGuide.lock();
-    const PyroFieldGuide guide = guideKnob ? (PyroFieldGuide)guideKnob->getValue() : PyroFieldGuide::eNone;
-    const bool fieldGuide = pyroGuideIsField(guide);
-    const KnobChoicePtr visualizeAs = _visualizeAs.lock();
-    const bool plane = fieldGuide && visualizeAs && (visualizeAs->getValue() == (int)PyroGuideVisualization::ePlane);
-    setKnobEnabled(_visualizeAs, fieldGuide);
-    setKnobEnabled(_planeOrientation, plane);
-    setKnobEnabled(_planePosition, plane);
-    setKnobEnabled(_guideRange, fieldGuide);
-    setKnobEnabled(_computeGuideRange, fieldGuide);
-    setKnobEnabled(_guideDivisions, fieldGuide);
-
     const bool divergenceScaled = on(_hourglassScaleByDivergence);
     setKnobEnabled(_hourglassUseRelativeDivergence, divergenceScaled);
     setKnobEnabled(_hourglassDivergenceScale, divergenceScaled);
-
-    const KnobChoicePtr shapeGuideKnob = _shapeGuide.lock();
-    const bool shapeGuide = shapeGuideKnob && (shapeGuideKnob->getValue() != (int)PyroShapeGuide::eNone);
-    const KnobChoicePtr shapeVisualizeAs = _shapeGuideVisualizeAs.lock();
-    const bool shapePlane = shapeGuide && shapeVisualizeAs && (shapeVisualizeAs->getValue() == (int)PyroGuideVisualization::ePlane);
-    setKnobEnabled(_shapeGuideVisualizeAs, shapeGuide);
-    setKnobEnabled(_shapeGuidePlaneOrientation, shapePlane);
-    setKnobEnabled(_shapeGuidePlanePosition, shapePlane);
-    setKnobEnabled(_shapeGuideRange, shapeGuide);
-    setKnobEnabled(_shapeGuideComputeRange, shapeGuide);
-    setKnobEnabled(_shapeGuideDivisions, shapeGuide);
 
     const bool colliders = on(_buildCollisionMask);
     const bool collisionLimited = colliders && on(_limitCollisionRange);
@@ -2481,19 +1715,6 @@ PyroSolver::enableRemapKnobs(const RemapKnobs& group,
 }
 
 void
-PyroSolver::enableShapeForceKnobs(const ShapeForceKnobs& knobs)
-{
-    const KnobChoicePtr mode = knobs.mode.lock();
-    const bool blocks = mode && (mode->getValue() == (int)kPyroNoiseBlockBased);
-    const KnobBoolPtr useControl = knobs.useControlField.lock();
-    const bool controlled = useControl && useControl->getValue();
-    setKnobEnabled(knobs.scale, !blocks);
-    setKnobEnabled(knobs.blockSize, blocks);
-    setKnobEnabled(knobs.controlField, controlled);
-    enableRemapKnobs(knobs.control, controlled);
-}
-
-void
 PyroSolver::refreshSourceKnobs(int block)
 {
     const KnobChoicePtr operationKnob = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceOperation);
@@ -2541,7 +1762,7 @@ PyroSolver::onEffectCreated(bool /*mayCreateFileDialog*/,
 
 bool
 PyroSolver::knobChanged(KnobI* k,
-                        ValueChangedReasonEnum reason,
+                        ValueChangedReasonEnum /*reason*/,
                         ViewSpec /*view*/,
                         double /*time*/,
                         bool /*originatedFromMainThread*/)
@@ -2560,70 +1781,15 @@ PyroSolver::knobChanged(KnobI* k,
     if (_exports.onKnobChanged(k)) {
         return true;
     }
-    if (_look.knobChanged(k, reason, getNode())) {
-        return true;
-    }
     if (const int block = _sources.blockOfKnob(k)) {
         refreshSourceKnobs(block);
 
         return false;
     }
-    const KnobButtonPtr computeRange = _computeRange.lock();
-    if (computeRange && (k == computeRange.get())) {
-        computeDensityRange();
-
-        return true;
-    }
-    const KnobButtonPtr computeGuide = _computeGuideRange.lock();
-    if (computeGuide && (k == computeGuide.get())) {
-        computeGuideRange();
-
-        return true;
-    }
-    const KnobButtonPtr computeShapeGuide = _shapeGuideComputeRange.lock();
-    if (computeShapeGuide && (k == computeShapeGuide.get())) {
-        computeShapeGuideRange();
-
-        return true;
-    }
-    const KnobIPtr guideKnobs[] = {
-        _fieldGuide.lock(),
-        _visualizeAs.lock(),
-        _planeOrientation.lock(),
-        _planePosition.lock(),
-        _guideRange.lock(),
-        _guideDivisions.lock(),
-        _shapeGuide.lock(),
-        _shapeGuideVisualizeAs.lock(),
-        _shapeGuidePlaneOrientation.lock(),
-        _shapeGuidePlanePosition.lock(),
-        _shapeGuideRange.lock(),
-        _shapeGuideDivisions.lock(),
-    };
-    for (const KnobIPtr& knob : guideKnobs) {
-        if (knob && (k == knob.get())) {
-            refreshEnabledKnobs();
-            // The guide knobs are outside the hash, so no render follows to repaint the 3D view.
-            redrawOverlayInteract();
-
-            return true;
-        }
-    }
-    const struct {
-        RemapKnobs group;
-        std::function<std::string()> field;
-    } computes[] = {
-        { _control, [this]() { return readFieldSettings(getCurrentTime()).density.control.field; } },
-        { _densityFlame, []() { return std::string(kPyroFlameField); } },
-        { _temperatureFlame, []() { return std::string(kPyroFlameField); } },
-        { _disturbance.control, [this]() { return readShapeSettings(getCurrentTime()).disturbance.control.field; } },
-        { _turbulence.control, [this]() { return readShapeSettings(getCurrentTime()).turbulence.control.field; } },
-        { _shredding.control, [this]() { return readShapeSettings(getCurrentTime()).shredding.control.field; } },
-    };
-    for (const auto& c : computes) {
-        const KnobButtonPtr button = c.group.compute.lock();
+    for (const RemapKnobs* group : { &_densityFlame, &_temperatureFlame }) {
+        const KnobButtonPtr button = group->compute.lock();
         if (button && (k == button.get())) {
-            computeFieldRange(c.field(), c.group.range, button);
+            computeFieldRange(kPyroFlameField, group->range, button);
 
             return true;
         }
@@ -2632,11 +1798,6 @@ PyroSolver::knobChanged(KnobI* k,
         _simulationType.lock(),
         _limitSourceRange.lock(),
         _rangeType.lock(),
-        _enableDensityInfluencesGravity.lock(),
-        _dissipation.lock(),
-        _useControlField.lock(),
-        _control.remap.lock(),
-        _clampBelow.lock(),
         _createFlameField.lock(),
         _emitDensityFromFlame.lock(),
         _densityFlame.remap.lock(),
@@ -2645,17 +1806,6 @@ PyroSolver::knobChanged(KnobI* k,
         _temperatureFlame.remap.lock(),
         _addExpansion.lock(),
         _expansionFlame.remap.lock(),
-        _createCdAndAlphaFields.lock(),
-        _colorControl.remap.lock(),
-        _blur.lock(),
-        _disturbance.mode.lock(),
-        _disturbance.useControlField.lock(),
-        _disturbance.control.remap.lock(),
-        _turbulence.useControlField.lock(),
-        _turbulence.control.remap.lock(),
-        _shredding.mode.lock(),
-        _shredding.useControlField.lock(),
-        _shredding.control.remap.lock(),
         _hourglassScaleByDivergence.lock(),
         _limitCollisionRange.lock(),
         _collisionRangeType.lock(),
@@ -2793,39 +1943,6 @@ PyroSolver::readSourceEntries(double time) const
     return entries;
 } // PyroSolver::readSourceEntries
 
-PyroForceSettings
-PyroSolver::readForceSettings(double time) const
-{
-    const ViewSpec view = ViewSpec::current();
-    PyroForceSettings f;
-    f.buoyancyScale = geoKnobValueAt<double>(_buoyancyScale, f.buoyancyScale, time, view);
-    f.ambientTemperature = geoKnobValueAt<double>(_ambientTemp, f.ambientTemperature, time, view);
-    f.referenceTemperature = geoKnobValueAt<double>(_referenceTemp, f.referenceTemperature, time, view);
-    f.gravityAcceleration = geoKnobValueAt<double>(_gravityAcceleration, f.gravityAcceleration, time, view);
-    for (int d = 0; d < 3; ++d) {
-        const std::size_t i = static_cast<std::size_t>(d);
-        f.gravityDirection[i] = geoKnobValueAt<double>(_gravityDirection, f.gravityDirection[i], time, view, d);
-        f.windDirection[i] = geoKnobValueAt<double>(_windDirection, f.windDirection[i], time, view, d);
-    }
-    f.densityInfluencesGravity = geoKnobValueAt<bool>(_enableDensityInfluencesGravity, f.densityInfluencesGravity, time, view);
-    f.gravityScale = geoKnobValueAt<double>(_gravityScale, f.gravityScale, time, view);
-    const std::vector<std::string> density = pyroSplitNames(geoKnobValueAt<std::string>(_densityField, f.densityField, time, view));
-    f.densityField = density.empty() ? std::string() : density.front();
-    f.densityRange[0] = geoKnobValueAt<double>(_densityRange, f.densityRange[0], time, view, 0);
-    f.densityRange[1] = geoKnobValueAt<double>(_densityRange, f.densityRange[1], time, view, 1);
-    if (const KnobParametricPtr ramp = _densityRamp.lock()) {
-        const CurveSnapshot curve(ramp->getParametricCurve(0));
-        f.densityRamp.resize(kPyroDensityRampSamples);
-        for (int i = 0; i < kPyroDensityRampSamples; ++i) {
-            f.densityRamp[static_cast<std::size_t>(i)] = (float)curve.valueAt((double)i / (double)(kPyroDensityRampSamples - 1));
-        }
-    }
-    f.terminalVelocity = geoKnobValueAt<double>(_terminalVelocity, f.terminalVelocity, time, view);
-    f.windSpeed = geoKnobValueAt<double>(_windSpeed, f.windSpeed, time, view);
-
-    return f;
-} // PyroSolver::readForceSettings
-
 PyroRemapSettings
 PyroSolver::readRemap(const RemapKnobs& group,
                       double time) const
@@ -2846,178 +1963,34 @@ PyroSolver::readRemap(const RemapKnobs& group,
     return r;
 }
 
-void
-PyroSolver::readShapeForce(const ShapeForceKnobs& knobs,
-                           double time,
-                           PyroNoiseSettings& noise,
-                           std::string& thresholdField,
-                           std::array<double, 2>& range,
-                           PyroControlSettings& control) const
-{
-    const ViewSpec view = ViewSpec::current();
-    const auto real = [&](const KnobDoubleWPtr& knob, float fallback) {
-        return (float)geoKnobValueAt<double>(knob, (double)fallback, time, view);
-    };
-
-    if (knobs.mode.lock()) {
-        const int mode = geoKnobValueAt<int>(knobs.mode, (int)noise.mode, time, view);
-        noise.mode = (mode == (int)kPyroNoiseBlockBased) ? kPyroNoiseBlockBased : kPyroNoiseContinuous;
-    }
-    noise.seed = (std::uint32_t)std::max(0, geoKnobValueAt<int>(knobs.seed, (int)noise.seed, time, view));
-    noise.octaves = std::clamp(geoKnobValueAt<int>(knobs.maxOctaves, noise.octaves, time, view), 1, NoiseCore::kNoiseMaxOctaves);
-    noise.roughness = std::max(0.f, real(knobs.roughness, noise.roughness));
-    noise.lacunarity = std::max(1.f, real(knobs.lacunarity, noise.lacunarity));
-    noise.pulseLength = std::max(1e-3f, real(knobs.pulseLength, noise.pulseLength));
-    noise.scale = std::max(1e-3f, real(knobs.scale, noise.scale));
-    noise.blockSize = std::max(1e-6f, real(knobs.blockSize, noise.blockSize));
-
-    thresholdField = firstName(geoKnobValueAt<std::string>(knobs.thresholdField, thresholdField, time, view), thresholdField);
-    range[0] = geoKnobValueAt<double>(knobs.thresholdRange, range[0], time, view, 0);
-    range[1] = geoKnobValueAt<double>(knobs.thresholdRange, range[1], time, view, 1);
-
-    control.use = geoKnobValueAt<bool>(knobs.useControlField, control.use, time, view);
-    control.field = firstName(geoKnobValueAt<std::string>(knobs.controlField, control.field, time, view), control.field);
-    control.remap = readRemap(knobs.control, time);
-}
-
-PyroShapeSettings
-PyroSolver::readShapeSettings(double time) const
-{
-    const ViewSpec view = ViewSpec::current();
-    PyroShapeSettings s;
-
-    PyroDisturbanceSettings& d = s.disturbance;
-    d.amount = geoKnobValueAt<double>(_disturbance.amount, d.amount, time, view);
-    readShapeForce(_disturbance, time, d.noise, d.thresholdField, d.thresholdRange, d.control);
-
-    PyroTurbulenceSettings& t = s.turbulence;
-    t.amount = geoKnobValueAt<double>(_turbulence.amount, t.amount, time, view);
-    readShapeForce(_turbulence, time, t.noise, t.thresholdField, t.influenceRange, t.control);
-    t.useAsRange = geoKnobValueAt<bool>(_turbulence.useAsRange, t.useAsRange, time, view);
-
-    PyroShreddingSettings& r = s.shredding;
-    r.amount = geoKnobValueAt<double>(_shredding.amount, r.amount, time, view);
-    readShapeForce(_shredding, time, r.noise, r.thresholdField, r.thresholdRange, r.control);
-
-    return s;
-}
-
-PyroFieldSettings
-PyroSolver::readFieldSettings(double time) const
-{
-    const ViewSpec view = ViewSpec::current();
-    PyroFieldSettings f;
-
-    PyroDensitySettings& d = f.density;
-    d.dissipate = geoKnobValueAt<bool>(_dissipation, d.dissipate, time, view);
-    d.dissipation = geoKnobValueAt<double>(_dissipationRate, d.dissipation, time, view);
-    d.clampBelow = geoKnobValueAt<bool>(_clampBelow, d.clampBelow, time, view);
-    d.clampThreshold = geoKnobValueAt<double>(_clampThreshold, d.clampThreshold, time, view);
-    d.control.use = geoKnobValueAt<bool>(_useControlField, d.control.use, time, view);
-    d.control.field = firstName(geoKnobValueAt<std::string>(_controlField, d.control.field, time, view), d.control.field);
-    d.control.remap = readRemap(_control, time);
-    d.emitFromFlame = geoKnobValueAt<bool>(_emitDensityFromFlame, d.emitFromFlame, time, view);
-    const int densityOperation = geoKnobValueAt<int>(_densityOperation, (int)d.operation, time, view);
-    d.operation = (PyroDensityEmission)std::clamp(densityOperation, 0, (int)PyroDensityEmission::eAdd);
-    d.emissionScale = geoKnobValueAt<double>(_densityEmissionScale, d.emissionScale, time, view);
-    d.flame = readRemap(_densityFlame, time);
-
-    PyroTemperatureSettings& t = f.temperature;
-    t.diffusion = geoKnobValueAt<double>(_temperatureDiffusion, t.diffusion, time, view);
-    t.coolingRate = geoKnobValueAt<double>(_coolingRate, t.coolingRate, time, view);
-    t.emitFromFlame = geoKnobValueAt<bool>(_emitTemperatureFromFlame, t.emitFromFlame, time, view);
-    const int temperatureOperation = geoKnobValueAt<int>(_temperatureOperation, (int)t.operation, time, view);
-    t.operation = (PyroTemperatureEmission)std::clamp(temperatureOperation, 0, (int)PyroTemperatureEmission::eAdd);
-    t.strength = geoKnobValueAt<double>(_temperatureStrength, t.strength, time, view);
-    t.emissionScale = geoKnobValueAt<double>(_temperatureEmissionScale, t.emissionScale, time, view);
-    t.flame = readRemap(_temperatureFlame, time);
-
-    PyroColorSettings& c = f.color;
-    c.create = geoKnobValueAt<bool>(_createCdAndAlphaFields, c.create, time, view);
-    for (int i = 0; i < 3; ++i) {
-        const std::size_t k = static_cast<std::size_t>(i);
-        c.defaultColor[k] = (float)geoKnobValueAt<double>(_defaultColor, c.defaultColor[k], time, view, i);
-    }
-    c.defaultAlpha = (float)geoKnobValueAt<double>(_defaultAlpha, c.defaultAlpha, time, view);
-    c.dissipation = geoKnobValueAt<double>(_colorDissipation, c.dissipation, time, view);
-    c.onlyDissipateAlpha = geoKnobValueAt<bool>(_onlyDissipateAlpha, c.onlyDissipateAlpha, time, view);
-    c.control.field = firstName(geoKnobValueAt<std::string>(_colorControlField, c.control.field, time, view), c.control.field);
-    c.control.remap = readRemap(_colorControl, time);
-    c.control.use = c.control.remap.remap;
-    c.blur = geoKnobValueAt<bool>(_blur, c.blur, time, view);
-    c.blurRadius = geoKnobValueAt<double>(_blurRadius, c.blurRadius, time, view);
-    c.sharpening = geoKnobValueAt<double>(_sharpening, c.sharpening, time, view);
-    c.sharpenRadius = geoKnobValueAt<double>(_sharpenRadius, c.sharpenRadius, time, view);
-    c.sharpenThreshold = geoKnobValueAt<double>(_sharpenThreshold, c.sharpenThreshold, time, view);
-
-    f.calculateSpeed = geoKnobValueAt<bool>(_calculateSpeedField, f.calculateSpeed, time, view);
-
-    return f;
-} // PyroSolver::readFieldSettings
-
-PyroCombustionSettings
+PyroCombustionPassSettings
 PyroSolver::readCombustionSettings(double time) const
 {
     const ViewSpec view = ViewSpec::current();
-    PyroCombustionSettings c;
-    c.createFlame = geoKnobValueAt<bool>(_createFlameField, c.createFlame, time, view);
-    c.flameLifespan = geoKnobValueAt<double>(_flameLifespan, c.flameLifespan, time, view);
-    // Expansion comes from the flame alone: without it there is nothing to expand, only a host
-    // round trip per substep.
-    c.addExpansion = c.createFlame && geoKnobValueAt<bool>(_addExpansion, c.addExpansion, time, view);
-    c.expansionRate = geoKnobValueAt<double>(_flameExpansionRate, c.expansionRate, time, view);
-    c.expansionFlame = readRemap(_expansionFlame, time);
+    PyroCombustionPassSettings c;
+    // Emission and expansion come from the flame alone: without it there is nothing to burn, only
+    // a host round trip per substep.
+    const bool flame = geoKnobValueAt<bool>(_createFlameField, c.flame.createFlame, time, view);
+    c.flame.createFlame = flame;
+    c.flame.flameLifespan = geoKnobValueAt<double>(_flameLifespan, c.flame.flameLifespan, time, view);
+    c.flame.addExpansion = flame && geoKnobValueAt<bool>(_addExpansion, c.flame.addExpansion, time, view);
+    c.flame.expansionRate = geoKnobValueAt<double>(_flameExpansionRate, c.flame.expansionRate, time, view);
+    c.flame.expansionFlame = readRemap(_expansionFlame, time);
+
+    c.emitDensity = flame && geoKnobValueAt<bool>(_emitDensityFromFlame, c.emitDensity, time, view);
+    const int densityOperation = geoKnobValueAt<int>(_densityOperation, (int)c.densityOperation, time, view);
+    c.densityOperation = (PyroDensityEmission)std::clamp(densityOperation, 0, (int)PyroDensityEmission::eAdd);
+    c.densityScale = geoKnobValueAt<double>(_densityEmissionScale, c.densityScale, time, view);
+    c.densityFlame = readRemap(_densityFlame, time);
+
+    c.emitTemperature = flame && geoKnobValueAt<bool>(_emitTemperatureFromFlame, c.emitTemperature, time, view);
+    const int temperatureOperation = geoKnobValueAt<int>(_temperatureOperation, (int)c.temperatureOperation, time, view);
+    c.temperatureOperation = (PyroTemperatureEmission)std::clamp(temperatureOperation, 0, (int)PyroTemperatureEmission::eAdd);
+    c.temperatureStrength = geoKnobValueAt<double>(_temperatureStrength, c.temperatureStrength, time, view);
+    c.temperatureScale = geoKnobValueAt<double>(_temperatureEmissionScale, c.temperatureScale, time, view);
+    c.temperatureFlame = readRemap(_temperatureFlame, time);
 
     return c;
-}
-
-PyroGuideSettings
-PyroSolver::readGuideSettings(double time) const
-{
-    const ViewSpec view = ViewSpec::current();
-    PyroGuideSettings g;
-    const int guide = geoKnobValueAt<int>(_fieldGuide, (int)g.guide, time, view);
-    g.guide = ((guide >= (int)PyroFieldGuide::eNone) && (guide <= (int)PyroFieldGuide::eActiveRegion)) ? (PyroFieldGuide)guide : PyroFieldGuide::eNone;
-    const int visualizeAs = geoKnobValueAt<int>(_visualizeAs, (int)g.visualizeAs, time, view);
-    g.visualizeAs = (visualizeAs == (int)PyroGuideVisualization::e3D) ? PyroGuideVisualization::e3D : PyroGuideVisualization::ePlane;
-    const int plane = geoKnobValueAt<int>(_planeOrientation, (int)g.plane, time, view);
-    g.plane = ((plane >= (int)PyroGuidePlane::eXY) && (plane <= (int)PyroGuidePlane::eZX)) ? (PyroGuidePlane)plane : PyroGuidePlane::eXY;
-    for (int d = 0; d < 3; ++d) {
-        g.planePosition[d] = geoKnobValueAt<double>(_planePosition, g.planePosition[d], time, view, d);
-        g.divisions[d] = std::max(1, geoKnobValueAt<int>(_guideDivisions, g.divisions[d], time, view, d));
-    }
-    for (int d = 0; d < 2; ++d) {
-        g.range[d] = geoKnobValueAt<double>(_guideRange, g.range[d], time, view, d);
-    }
-    const AppInstancePtr app = getApp();
-    const double framesPerSecond = app ? app->getProjectFrameRate() : 24.;
-    if (framesPerSecond > 0.) {
-        g.lineSeconds = geoKnobValueAt<double>(_timeScale, PyroStepSettings().timeScale, time, view) / framesPerSecond;
-    }
-
-    return g;
-}
-
-PyroShapeGuideSettings
-PyroSolver::readShapeGuideSettings(double time) const
-{
-    const ViewSpec view = ViewSpec::current();
-    PyroShapeGuideSettings g;
-    const int guide = geoKnobValueAt<int>(_shapeGuide, (int)g.guide, time, view);
-    g.guide = ((guide >= (int)PyroShapeGuide::eNone) && (guide <= (int)PyroShapeGuide::eHourglass)) ? (PyroShapeGuide)guide : PyroShapeGuide::eNone;
-    const int visualizeAs = geoKnobValueAt<int>(_shapeGuideVisualizeAs, (int)g.visualizeAs, time, view);
-    g.visualizeAs = (visualizeAs == (int)PyroGuideVisualization::e3D) ? PyroGuideVisualization::e3D : PyroGuideVisualization::ePlane;
-    const int plane = geoKnobValueAt<int>(_shapeGuidePlaneOrientation, (int)g.plane, time, view);
-    g.plane = ((plane >= (int)PyroGuidePlane::eXY) && (plane <= (int)PyroGuidePlane::eZX)) ? (PyroGuidePlane)plane : PyroGuidePlane::eXY;
-    for (int d = 0; d < 3; ++d) {
-        g.planePosition[d] = geoKnobValueAt<double>(_shapeGuidePlanePosition, g.planePosition[d], time, view, d);
-        g.divisions[d] = std::max(1, geoKnobValueAt<int>(_shapeGuideDivisions, g.divisions[d], time, view, d));
-    }
-    for (int d = 0; d < 2; ++d) {
-        g.range[d] = geoKnobValueAt<double>(_shapeGuideRange, g.range[d], time, view, d);
-    }
-
-    return g;
 }
 
 PyroHourglassSettings
@@ -3131,7 +2104,7 @@ PyroSolver::readStepSettings(double time) const
     }
     p.project.viscosity.viscosity = geoKnobValueAt<double>(_viscosity, p.project.viscosity.viscosity, time, view);
     p.project.hourglass = readHourglassSettings(time);
-    p.fields = readFieldSettings(time);
+    p.calculateSpeed = geoKnobValueAt<bool>(_calculateSpeedField, p.calculateSpeed, time, view);
     p.combustion = readCombustionSettings(time);
     const CollisionSettings collision = readCollisionSettings(time);
     p.collision = collision.collider;
@@ -3147,7 +2120,7 @@ PyroSolver::readStepSettings(double time) const
     }
     b.padding = geoKnobValueAt<double>(_padding, b.padding, time, view);
     b.referenceFields = pyroSplitNames(geoKnobValueAt<std::string>(_referenceFields, std::string(), time, view));
-    if (!p.combustion.createFlame) {
+    if (!p.combustion.flame.createFlame) {
         // The simulation then holds no flame field, and the resize rejects a field it lacks.
         b.referenceFields.erase(std::remove(b.referenceFields.begin(), b.referenceFields.end(), std::string(kPyroFlameField)), b.referenceFields.end());
     }
@@ -3209,17 +2182,9 @@ PyroSolver::readExportFields(double time) const
 GeoDetailConstPtr
 PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
                          int frame,
-                         const GeoVDBConvertResult* look,
-                         const PyroPostParams& post,
-                         const GeoVDBAbortFunc& stop,
-                         const std::string& materialPath,
-                         int maxVisResolution,
-                         std::string* note,
-                         std::vector<std::string>* postNotes,
-                         std::string* postError) const
+                         std::string* note) const
 {
     note->clear();
-    postError->clear();
     if (!solved) {
         return solved;
     }
@@ -3255,24 +2220,6 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
         builder.setPointPosition(point, position[0], position[1], position[2]);
         (void)geoAppendVDB(builder, point, exported, f.field);
     }
-    if (look) {
-        pyroBakeApply(builder, *look);
-    }
-    try {
-        if (!pyroPostProcessDetail(builder, post, postNotes, postError, stop)) {
-            return GeoDetailConstPtr();
-        }
-    } catch (const std::exception& e) {
-        *postError = e.what();
-
-        return GeoDetailConstPtr();
-    }
-    if (maxVisResolution > 0) {
-        (void)pyroBakeAddProxy(builder, maxVisResolution);
-    }
-    if (!materialPath.empty()) {
-        PyroBakeLookKnobs::stampMaterialPath(builder, materialPath);
-    }
     if (!missing.empty()) {
         *note = getScriptName_mt_safe() + ": " + tr("the simulation has no field named %1 to export at frame %2.").arg(QString::fromUtf8(missing.c_str())).arg(frame).toStdString();
     }
@@ -3283,75 +2230,16 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
 StatusEnum
 PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
                         int frame,
-                        ViewIdx view,
                         bool clearMessage,
-                        GeoDetailConstPtr* outputDetail,
-                        std::string* errorMessage)
+                        GeoDetailConstPtr* outputDetail)
 {
-    const double time = (double)frame;
-    std::vector<std::string> messages;
-    MessageTypeEnum type = eMessageTypeInfo;
-    GeoVDBConvertResult look;
-    const bool baking = solved && geoKnobValueAt<bool>(_enableLook, false, time, view);
-    std::string materialPath;
-    if (baking) {
-        _look.setLastInput(solved);
-        const PyroBakeParams params = _look.readParams(time, view);
-        const GeoVDBAbortFunc stop = [this]() {
-            return aborted();
-        };
-        std::string error;
-        bool baked = false;
-        try {
-            baked = pyroBake(*solved, params, &look, &error, stop);
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        if (!baked) {
-            if (aborted()) {
-                return eStatusFailed;
-            }
-
-            return fail(tr("the look could not be baked at frame %1: %2").arg(frame).arg(QString::fromStdString(error)).toStdString(), errorMessage);
-        }
-        if (!look.notes.empty()) {
-            messages.push_back(getScriptName_mt_safe() + ": " + geoJoinNotes(look.notes));
-        }
-        if (_look.readAssignMaterial(time, view)) {
-            materialPath = _look.readMaterialPath(time, view);
-            if (materialPath.empty()) {
-                messages.push_back(getScriptName_mt_safe() + ": " + PyroBakeLookKnobs::assignMaterialWarning());
-                type = eMessageTypeWarning;
-            }
-        }
-    }
-    std::string exportNote;
-    std::string postError;
-    std::vector<std::string> postNotes;
-    const GeoVDBAbortFunc postStop = [this]() {
-        return aborted();
-    };
-    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, postParams(time, view), postStop, materialPath,
-                                 _look.readMaxVisResolution(time, view), &exportNote, &postNotes, &postError);
-    if (!*outputDetail && !postError.empty()) {
-        if (aborted()) {
-            return eStatusFailed;
-        }
-
-        return fail(tr("the output could not be post-processed at frame %1: %2").arg(frame).arg(QString::fromStdString(postError)).toStdString(), errorMessage);
-    }
-    if (!postNotes.empty()) {
-        messages.push_back(getScriptName_mt_safe() + ": " + geoJoinNotes(postNotes));
-    }
+    std::string message;
+    *outputDetail = exportOutput(solved, frame, &message);
     if (!*outputDetail) {
         *outputDetail = std::make_shared<const GeoDetail>();
     }
-    if (!exportNote.empty()) {
-        messages.insert(messages.begin(), exportNote);
-    }
-    const std::string message = geoJoinNotes(messages);
     if (clearMessage || !message.empty()) {
-        postMessage(type, message);
+        postMessage(eMessageTypeInfo, message);
     }
 
     return eStatusOK;
@@ -3561,7 +2449,7 @@ PyroSolver::solveHash() const
     bool anyExpression = false;
     const KnobsVec knobs = getKnobs_mt_safe();
     for (const KnobIPtr& knob : knobs) {
-        if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty() || _look.owns(knob.get()) || _post.owns(knob.get())) {
+        if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty()) {
             continue;
         }
         // Export Fields only picks which solved fields reach the output, after the solve. Matched by
@@ -3575,7 +2463,7 @@ PyroSolver::solveHash() const
         knob->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
         anyExpression = anyExpression || hasExpression;
         // Computed live, it folds in the hashes of whatever the knob's expression, link or read
-        // source depends on, so a simulation knob driven by a Look knob still re-solves.
+        // source depends on, so a simulation knob driven by an Export Fields knob still re-solves.
         entries.push_back(std::make_pair(knob->getName(), knob->getContentHash()));
     }
     std::sort(entries.begin(), entries.end());
@@ -3639,7 +2527,7 @@ PyroSolver::onNodeHashChanged(U64 hash)
         _simCache->retainHash(solve);
     }
     stale.reset();
-    // A Look or post-process edit re-bakes the output but keeps every solved frame.
+    // An Export Fields edit changes the output but keeps every solved frame.
     if (solveChanged) {
         GeoSolverWalks::notifyKeptFramesChanged(0);
     }
@@ -3785,46 +2673,6 @@ PyroSolver::readCollisionInput(const GeoRenderActionArgs& args,
 } // PyroSolver::readCollisionInput
 
 void
-PyroSolver::computeDensityRange()
-{
-    GeoDetailConstPtr output;
-    {
-        std::lock_guard<std::mutex> lock(_residentMutex);
-        if (_resident) {
-            output = _resident->output;
-        }
-    }
-    const KnobDoublePtr range = _densityRange.lock();
-    if (!range) {
-        return;
-    }
-    const std::string densityName = readForceSettings(getCurrentTime()).densityField;
-    openvdb::FloatGrid::ConstPtr density;
-    if (output) {
-        output->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-            if (density || (output->primitiveType(prim) != eGeoPrimitiveVDB) || (geoVDBName(*output, prim) != densityName)) {
-                return;
-            }
-            density = openvdb::gridConstPtrCast<openvdb::FloatGrid>(geoVDBGrid(*output, prim));
-        });
-    }
-    if (!density) {
-        postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("Compute Range found no solved %1 field in memory: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(densityName.c_str())).toStdString());
-
-        return;
-    }
-    // Every voxel outside the active ones holds the background, the outside air's density.
-    float low = density->background();
-    float high = low;
-    for (openvdb::FloatGrid::ValueOnCIter it = density->cbeginValueOn(); it; ++it) {
-        low = std::min(low, *it);
-        high = std::max(high, *it);
-    }
-    range->setValue((double)low, ViewSpec::all(), 0);
-    range->setValue((double)high, ViewSpec::all(), 1);
-}
-
-void
 PyroSolver::computeFieldRange(const std::string& fieldName,
                               const KnobDoubleWPtr& rangeKnob,
                               const KnobButtonPtr& button)
@@ -3835,68 +2683,9 @@ PyroSolver::computeFieldRange(const std::string& fieldName,
     const std::string missing = getScriptName_mt_safe() + ": " + tr("%1 found no solved %2 field with active tiles in memory, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).arg(QString::fromUtf8(fieldName.c_str())).toStdString();
 
     startRangeJob(button, rangeKnob, [fieldName](const GeoDetail& solved, const Settings& s, const std::atomic<bool>* cancelled, std::array<double, 2>& range) -> bool {
-        std::string error;
-        const std::unique_ptr<SparseTileField> field = pyroFieldFromSolved(solved, s.voxelSize, s.velocityVoxelScale, fieldName, PyroSolvedVelocity::eSkip, cancelled, &error);
+        const std::unique_ptr<SparseTileField> field = solvedScalarField(solved, s.voxelSize, s.velocityVoxelScale, fieldName, cancelled);
 
         return field && pyroComputeRange(*field, fieldName, range, cancelled); }, missing);
-}
-
-void
-PyroSolver::computeGuideRange()
-{
-    const KnobButtonPtr button = _computeGuideRange.lock();
-    if (!button) {
-        return;
-    }
-    const PyroFieldGuide guide = readGuideSettings(getCurrentTime()).guide;
-    const std::string missing = getScriptName_mt_safe() + ": " + tr("%1 found no solved field for the guide with active tiles in memory, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
-
-    startRangeJob(button, _guideRange, [guide](const GeoDetail& solved, const Settings& s, const std::atomic<bool>* cancelled, std::array<double, 2>& range) -> bool {
-        std::string error;
-        const std::unique_ptr<SparseTileField> field = pyroGuideFieldFromSolved(solved, s.voxelSize, s.velocityVoxelScale, guide, cancelled, &error);
-
-        return field && pyroGuideComputeRange(*field, guide, range, cancelled); }, missing);
-}
-
-void
-PyroSolver::computeShapeGuideRange()
-{
-    const KnobButtonPtr button = _shapeGuideComputeRange.lock();
-    if (!button) {
-        return;
-    }
-    const double now = getCurrentTime();
-    const PyroShapeGuide guide = readShapeGuideSettings(now).guide;
-    const PyroShapeSettings shape = readShapeSettings(now);
-    const PyroHourglassSettings hourglass = readHourglassSettings(now);
-    int frame = 0;
-    {
-        std::lock_guard<std::mutex> lock(_residentMutex);
-        if (_resident) {
-            frame = _resident->frame;
-        }
-    }
-    const double time = shapeGuideTime(frame, now);
-    const std::string missing = getScriptName_mt_safe() + ": " + tr("%1 found no solved frame with active tiles in memory for the shape guide, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
-
-    startRangeJob(button, _shapeGuideRange, [guide, shape, hourglass, time](const GeoDetail& solved, const Settings& s, const std::atomic<bool>* cancelled, std::array<double, 2>& range) -> bool {
-        std::string error;
-        const std::unique_ptr<SparseTileField> field = pyroShapeGuideFieldFromSolved(solved, s.voxelSize, s.velocityVoxelScale, guide, shape, cancelled, &error);
-
-        return field && pyroShapeGuideComputeRange(*field, guide, shape, hourglass, time, range, cancelled); }, missing);
-}
-
-double
-PyroSolver::shapeGuideTime(int frame,
-                           double time) const
-{
-    const AppInstancePtr app = getApp();
-    const double framesPerSecond = app ? app->getProjectFrameRate() : 24.;
-    if (!(framesPerSecond > 0.)) {
-        return 0.;
-    }
-
-    return (double)frame * geoKnobValueAt<double>(_timeScale, PyroStepSettings().timeScale, time, ViewSpec::current()) / framesPerSecond;
 }
 
 void
@@ -3995,111 +2784,6 @@ PyroSolver::finishRangeJob(const KnobI* button,
     knob->setValue(range[1], ViewSpec::all(), 1);
 }
 
-bool
-PyroSolver::getGeoNodeGuides(double time,
-                             const std::atomic<bool>* cancelled,
-                             GeoDetailConstPtr* guide,
-                             std::string* note) const
-{
-    guide->reset();
-    note->clear();
-    const auto superseded = [cancelled]() {
-        return cancelled && cancelled->load(std::memory_order_relaxed);
-    };
-    const NodePtr node = getNode();
-    if (!node || node->isBeingDestroyed() || superseded()) {
-        return false;
-    }
-    const PyroGuideSettings settings = readGuideSettings(time);
-    const PyroShapeGuideSettings shapeSettings = readShapeGuideSettings(time);
-    const bool fieldGuide = settings.guide != PyroFieldGuide::eNone;
-    const bool shapeGuide = shapeSettings.guide != PyroShapeGuide::eNone;
-    if ((!fieldGuide && !shapeGuide) || superseded()) {
-        return false;
-    }
-    // Read at time rather than through readSettings(), whose untimed reads off the main thread
-    // would give the timeline's frame instead of the one asked about.
-    const ViewSpec view = ViewSpec::current();
-    Settings s;
-    s.startFrame = geoKnobValueAt<int>(_startFrame, s.startFrame, time, view);
-    s.simulationType = (PyroSimulationTypeEnum)std::clamp(geoKnobValueAt<int>(_simulationType, (int)s.simulationType, time, view), 0, (int)ePyroSimulationMinimalGpu);
-    s.voxelSize = geoKnobValueAt<double>(_voxelSize, s.voxelSize, time, view);
-    s.velocityVoxelScale = geoKnobValueAt<double>(_velocityVoxelScale, s.velocityVoxelScale, time, view);
-    const int frame = (int)std::floor(time);
-    if (frame < s.startFrame) {
-        *note = tr("No guide before Start Frame, frame %1.").arg(s.startFrame).toStdString();
-
-        return false;
-    }
-    // A view's request carries no render context, so the series is matched on the hash alone, as
-    // the resident state is, whichever context and view the solver ran it in.
-    GeoSimSeries series;
-    series.hash = solveHash();
-    GeoDetailConstPtr solved;
-    {
-        std::lock_guard<std::mutex> lock(_residentMutex);
-        if (_resident && (_resident->series.hash == series.hash) && (_resident->frame == frame)) {
-            solved = _resident->output;
-        }
-    }
-    // A peek, so drawing a guide never reads a spilled frame back nor reorders what the solver
-    // keeps in RAM.
-    if (!solved && (s.simulationType != ePyroSimulationMinimalGpu)) {
-        solved = _simCache->peek(series, frame, true);
-    }
-    if (!solved) {
-        *note = tr("No guide: the frame is not solved, or no longer held in memory.").toStdString();
-
-        return false;
-    }
-    if (superseded()) {
-        return false;
-    }
-    GeoDetailBuilder builder;
-    bool drawn = false;
-    std::vector<std::string> notes;
-    const auto readBack = [&](const std::unique_ptr<SparseTileField>& field, const std::string& error) {
-        if (!field && !superseded()) {
-            notes.push_back(tr("No guide: the solved frame could not be read back: %1").arg(QString::fromUtf8(error.c_str())).toStdString());
-        }
-
-        return field && !superseded();
-    };
-    if (fieldGuide) {
-        std::string error;
-        const std::unique_ptr<SparseTileField> field = pyroGuideFieldFromSolved(*solved, s.voxelSize, s.velocityVoxelScale, settings.guide, cancelled, &error);
-        if (readBack(field, error)) {
-            std::string fieldNote;
-            drawn = pyroAppendGuide(builder, *field, settings, &fieldNote, cancelled) || drawn;
-            if (!fieldNote.empty()) {
-                notes.push_back(fieldNote);
-            }
-        }
-    }
-    if (shapeGuide && !superseded()) {
-        const PyroShapeSettings shape = readShapeSettings(time);
-        std::string error;
-        const std::unique_ptr<SparseTileField> field = pyroShapeGuideFieldFromSolved(*solved, s.voxelSize, s.velocityVoxelScale, shapeSettings.guide, shape, cancelled, &error);
-        if (readBack(field, error)) {
-            std::string shapeNote;
-            drawn = pyroAppendShapeGuide(builder, *field, shapeSettings, shape, readHourglassSettings(time), shapeGuideTime(frame, time), &shapeNote, cancelled) || drawn;
-            if (!shapeNote.empty()) {
-                notes.push_back(shapeNote);
-            }
-        }
-    }
-    if (superseded()) {
-        return false;
-    }
-    *note = geoJoinNotes(notes);
-    if (!drawn) {
-        return false;
-    }
-    *guide = std::make_shared<const GeoDetail>(builder.finish());
-
-    return true;
-} // PyroSolver::getGeoNodeGuides
-
 PyroSolver::GpuChoice
 PyroSolver::chooseGpu(const Settings& s,
                       std::size_t activeVoxels)
@@ -4166,7 +2850,7 @@ PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
     }
     if (solved) {
         // The import reads only fields the field already has, so the optional ones a solved frame
-        // carries (flame, Cd, alpha, speed, sourced extras) are added first, with their backgrounds.
+        // carries (flame, speed, sourced extras) are added first, with their backgrounds.
         solved->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
             if (solved->primitiveType(prim) != eGeoPrimitiveVDB) {
                 return;
@@ -4294,7 +2978,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         return kept;
     };
     const auto showKept = [&](const GeoDetailConstPtr& kept) {
-        const StatusEnum status = outputFrame(kept, frame, args.view, true, outputDetail, errorMessage);
+        const StatusEnum status = outputFrame(kept, frame, true, outputDetail);
         if (status == eStatusOK) {
             (void)commitOutput(series, resetGeneration, frame, true);
         }
@@ -4435,37 +3119,20 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         stepper.setGpu(gpu.runtime);
         state->gpuHold = gpu.runtime ? gpu.hold : std::shared_ptr<void>();
 
-        // The force volumes come from the same input as the sources, so Limit Source Range picks
-        // their frame too, and Minimal GPU prepares them once per source frame like the sources.
-        // Forces are not sources: past the sourced frames of a Frame Range cycle they hold at the
-        // cycle's last sourced frame rather than stopping with the sources.
         std::vector<std::string> missing;
         std::shared_ptr<const std::vector<PyroPreparedSource>> prepared;
-        std::shared_ptr<const PyroForceVolumes> forceVolumes;
-        const PyroSourceRange range = readSourceRange((double)h);
         int sourceFrame = h;
-        const bool sourced = pyroSourceFrame(range, h, &sourceFrame);
-        const int forceFrame = sourced ? sourceFrame : range.last;
-        const auto cachedSources = state->sources.find(sourceFrame);
-        const auto cachedForces = state->forceVolumes.find(forceFrame);
-        const bool readSources = sourced && (cachedSources == state->sources.end());
-        if (sourced && !readSources) {
-            prepared = cachedSources->second;
-        }
-        if (cachedForces != state->forceVolumes.end()) {
-            forceVolumes = cachedForces->second;
-            missing = state->missing[forceFrame];
-        }
-        const std::string scaledForces = geoKnobValueAt<std::string>(_scaledForces, std::string(), (double)h, ViewSpec::current());
-        const std::string absoluteForces = geoKnobValueAt<std::string>(_absoluteForces, std::string(), (double)h, ViewSpec::current());
-        const bool readForces = (cachedForces == state->forceVolumes.end()) && (!pyroSplitNames(scaledForces).empty() || !pyroSplitNames(absoluteForces).empty());
-        if (readSources || readForces) {
-            const bool instances = readSources && geoKnobValueAt<bool>(_sourceInstances, false, (double)h, ViewSpec::current());
-            std::vector<PyroSourceVolume> volumes;
-            if (readVolumes(args, forceFrame, instances, &volumes, errorMessage) != eStatusOK) {
-                return stop(eStatusFailed);
-            }
-            if (readSources) {
+        if (pyroSourceFrame(readSourceRange((double)h), h, &sourceFrame)) {
+            const auto cachedSources = state->sources.find(sourceFrame);
+            if (cachedSources != state->sources.end()) {
+                prepared = cachedSources->second;
+                missing = state->missing[sourceFrame];
+            } else {
+                const bool instances = geoKnobValueAt<bool>(_sourceInstances, false, (double)h, ViewSpec::current());
+                std::vector<PyroSourceVolume> volumes;
+                if (readVolumes(args, sourceFrame, instances, &volumes, errorMessage) != eStatusOK) {
+                    return stop(eStatusFailed);
+                }
                 std::shared_ptr<std::vector<PyroPreparedSource>> made = std::make_shared<std::vector<PyroPreparedSource>>();
                 for (const PyroSourceEntry& entry : readSourceEntries((double)h)) {
                     PyroPreparedSource one;
@@ -4479,27 +3146,10 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                     }
                 }
                 prepared = made;
-            }
-            if (readForces) {
-                // Force volumes are never copied to instance points.
-                std::vector<PyroSourceVolume> uninstanced;
-                if (instances && (readVolumes(args, forceFrame, false, &uninstanced, errorMessage) != eStatusOK)) {
-                    return stop(eStatusFailed);
-                }
-                std::shared_ptr<PyroForceVolumes> madeForces = std::make_shared<PyroForceVolumes>();
-                std::string prepareError;
-                if (!pyroPrepareForceVolumes(stepper.field(), scaledForces, absoluteForces, instances ? uninstanced : volumes, madeForces.get(), &missing, &prepareError)) {
-                    return stop(fail(tr("a force volume at frame %1 could not be read: %2").arg(forceFrame).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
-                                     errorMessage));
-                }
-                forceVolumes = madeForces;
-            }
-            if (step.staticBounds) {
-                if (readSources) {
+                if (step.staticBounds) {
                     state->sources[sourceFrame] = prepared;
+                    state->missing[sourceFrame] = missing;
                 }
-                state->forceVolumes[forceFrame] = forceVolumes;
-                state->missing[forceFrame] = missing;
             }
         }
         const bool activate = !step.staticBounds;
@@ -4520,7 +3170,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         std::vector<std::string> stepNotes;
         bool chainRan = false;
         bool chainMoves = false;
-        bool chainWind = false;
         bool sideInputAborted = false;
         hooks.makeMicrosolvers = nullptr;
         if (!chain.empty()) {
@@ -4528,7 +3177,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                                             const PyroSubstep& sub) {
                 std::vector<PyroMicrosolverStepConstPtr> steps;
                 chainRan = true;
-                chainWind = false;
                 for (const PyroMicrosolverNode* microsolver : chain) {
                     const std::string name = microsolver->getScriptName_mt_safe();
                     PyroMicrosolverInputs inputs;
@@ -4561,7 +3209,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                     }
                     if (made) {
                         chainMoves = chainMoves || made->writesVelocity();
-                        chainWind = chainWind || dynamic_cast<const PyroWindStep*>(made.get());
                         const std::string note = made->note(field);
                         const std::string named = name + ": " + note;
                         if (!note.empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {
@@ -4575,61 +3222,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             };
         }
 
-        const std::shared_ptr<const PyroForceSettings> forces = std::make_shared<const PyroForceSettings>(readForceSettings((double)h));
-        const bool onGpu = stepper.usesGpu();
-        const bool fieldForces = pyroForcesActive(*forces);
-        const bool volumeForces = forceVolumes && (!forceVolumes->scaled.empty() || !forceVolumes->absolute.empty());
-        const SparseTileVec3f wind = pyroWindVelocity(*forces);
-        const bool windy = (wind[0] != 0.f) || (wind[1] != 0.f) || (wind[2] != 0.f);
-        // The background is the air outside the active tiles; once the wind drops it must too.
-        const bool backgroundStale = stepper.field().velocityBackground() != wind;
-        const std::shared_ptr<const PyroShapeSettings> shape = std::make_shared<const PyroShapeSettings>(readShapeSettings((double)h));
-        const bool shaped = pyroShapeActive(*shape);
-        const bool blockClamped = shaped && pyroShapeBlockSizeClamped(*shape, stepper.field().voxelSize());
-        // The noise runs on absolute time, so a frame's substeps and a resumed solve see the same noise.
         const double secondsPerFrame = (step.framesPerSecond > 0.) ? step.timeScale / step.framesPerSecond : 0.;
-        const auto shapeTime = [secondsPerFrame](const PyroSubstep& sub) {
-            return ((double)(sub.frame - 1) + sub.fraction) * secondsPerFrame;
-        };
-        hooks.forces = nullptr;
-        // A microsolver can turn the frame over to the CPU, whose forces are these.
-        if (volumeForces || ((fieldForces || shaped) && (!onGpu || !chain.empty())) || windy || backgroundStale) {
-            hooks.forces = [forces, forceVolumes, onGpu, fieldForces, wind, shape, shaped, shapeTime, &stats, &chainWind](SparseTileField& field,
-                                                                                                                          const PyroSubstep& sub) {
-                const bool onHost = !onGpu || !stats.cpuReason.empty();
-                const SparseTileVec3f background = chainWind ? field.velocityBackground() : wind;
-                if (forceVolumes) {
-                    pyroApplyForceVolumes(field, sub.dt, *forceVolumes, forces->densityField);
-                }
-                if (onHost && fieldForces) {
-                    pyroApplyForces(field, sub.dt, *forces);
-                }
-                field.setVelocityBackground(background);
-                if (onHost && shaped) {
-                    pyroApplyShape(field, sub.dt, shapeTime(sub), *shape);
-                }
-            };
-        }
-#ifdef NATRON_HAVE_GPU
-        hooks.forcesGpu = nullptr;
-        if (onGpu && (fieldForces || shaped)) {
-            hooks.forcesGpu = [forces, fieldForces, shape, shaped, shapeTime](gpu::GpuRecordContext& ctx,
-                                                                              const SparseTileField& field,
-                                                                              SparseTileFieldGpu& device,
-                                                                              const PyroSubstep& sub) {
-                gpu::GpuStatus status;
-                if (fieldForces) {
-                    status = pyroApplyForcesGpu(ctx, field, device, sub.dt, *forces);
-                }
-                if (status && shaped) {
-                    status = pyroApplyShapeGpu(ctx, field, device, sub.dt, shapeTime(sub), *shape);
-                }
-
-                return status;
-            };
-        }
-#endif
-
         const CollisionSettings collision = readCollisionSettings((double)h);
         std::vector<std::string> colliderNotes;
         hooks.collision = nullptr;
@@ -4697,10 +3290,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             for (const std::string& name : missing) {
                 names += (names.empty() ? "" : ", ") + name;
             }
-            notes.push_back(getScriptName_mt_safe() + ": " + tr("Volumes For Sourcing has no volume named %1 at frame %2; the sources and force volumes reading it are skipped.").arg(QString::fromUtf8(names.c_str())).arg(forceFrame).toStdString());
-        }
-        if (blockClamped) {
-            notes.push_back(getScriptName_mt_safe() + ": " + tr("Block size below one voxel; using one voxel.").toStdString());
+            notes.push_back(getScriptName_mt_safe() + ": " + tr("Volumes For Sourcing has no volume named %1 at frame %2; the sources reading it are skipped.").arg(QString::fromUtf8(names.c_str())).arg(sourceFrame).toStdString());
         }
         for (const std::string& note : colliderNotes) {
             notes.push_back(getScriptName_mt_safe() + ": " + note);
@@ -4720,7 +3310,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         std::string stepError;
         const PyroStepResult result = stepper.step(h, step, hooks, &stats, &stepError);
         state->sideInputs.trim();
-        const bool expansionLost = (result == PyroStepResult::eOk) && step.combustion.addExpansion && stats.removedNetDivergence;
+        const bool expansionLost = (result == PyroStepResult::eOk) && step.combustion.flame.addExpansion && stats.removedNetDivergence;
         if (expansionLost) {
             stepNotes.push_back(getScriptName_mt_safe() + ": " + tr("Add Expansion at frame %1: the expanding gas has no open side of the domain to leave through, so the pressure solve removed its mean and the expansion is lost. Open a side of the domain.").arg(h).toStdString());
         }
@@ -4787,7 +3377,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetailConstPtr solved = state->output;
     keepResident(std::move(state));
 
-    return outputFrame(solved, frame, args.view, false, outputDetail, errorMessage);
+    return outputFrame(solved, frame, false, outputDetail);
 } // PyroSolver::renderGeometry
 
 NATRON_NAMESPACE_EXIT

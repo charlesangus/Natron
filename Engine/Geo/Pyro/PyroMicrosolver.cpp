@@ -92,6 +92,12 @@ PyroMicrosolverStep::writesVelocity() const
 }
 
 bool
+PyroMicrosolverStep::setsVelocityBackground() const
+{
+    return false;
+}
+
+bool
 PyroMicrosolverStep::gpuRuns(std::string* why) const
 {
     if (why) {

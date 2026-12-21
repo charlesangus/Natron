@@ -42,10 +42,6 @@
 #include "Engine/Geo/Pyro/PyroCheckpoint.h"
 #include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
-#include "Engine/Geo/Pyro/PyroControlField.h"
-#include "Engine/Geo/Pyro/PyroFields.h"
-#include "Engine/Geo/Pyro/PyroForces.h"
-#include "Engine/Geo/Pyro/PyroShape.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/GeoDetail.h"
@@ -55,15 +51,11 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
-#include "Engine/Nodes/Pyro/PyroBakeVolume.h"
-#include "Engine/Nodes/Pyro/PyroGuides.h"
-#include "Engine/Nodes/Pyro/PyroPostProcess.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
 #define kPyroSolverParamResetSimulation "resetSimulation"
 #define kPyroSolverParamSimulationEpoch "simulationEpoch"
-#define kPyroSolverParamEnableLook "enableLook"
 #define kPyroSolverParamStartFrame "startFrame"
 
 #define kPyroSolverParamVoxelSize "voxelSize"
@@ -167,22 +159,6 @@
 #define kPyroSolverParamCollideWithNonSdf "collideWithNonSdf"
 #define kPyroSolverParamCorrectCollisions "correctCollisions"
 #define kPyroSolverParamFieldsToCorrect "fieldsToCorrect"
-#define kPyroSolverParamBuoyancyScale "buoyancyScale"
-#define kPyroSolverParamAmbientTemp "ambientTemp"
-#define kPyroSolverParamReferenceTemp "referenceTemp"
-#define kPyroSolverParamGravityAcceleration "gravityAcceleration"
-#define kPyroSolverParamGravityDirection "gravityDirection"
-#define kPyroSolverParamEnableDensityInfluencesGravity "enableDensityInfluencesGravity"
-#define kPyroSolverParamGravityScale "gravityScale"
-#define kPyroSolverParamDensityField "densityField"
-#define kPyroSolverParamDensityRange "densityRange"
-#define kPyroSolverParamComputeRange "computeRange"
-#define kPyroSolverParamDensityRamp "densityRamp"
-#define kPyroSolverParamTerminalVelocity "terminalVelocity"
-#define kPyroSolverParamWindSpeed "windSpeed"
-#define kPyroSolverParamWindDirection "windDirection"
-#define kPyroSolverParamScaledForces "scaledForces"
-#define kPyroSolverParamAbsoluteForces "absoluteForces"
 #define kPyroSolverParamMinimalGpuSolve "minimalGpuSolve"
 #define kPyroSolverParamEnableSparseSolving "enableSparseSolving"
 #define kPyroSolverParamQuantizeToMaxSubsteps "quantizeToMaxSubsteps"
@@ -190,16 +166,6 @@
 #define kPyroSolverParamSingleVCycleForPressureProjection "singleVCycleForPressureProjection"
 #define kPyroSolverParamResetRule "resetRule"
 #define kPyroSolverParamFieldsToReset "fieldsToReset"
-#define kPyroSolverParamDissipation "dissipation"
-#define kPyroSolverParamDissipationRate "dissipationRate"
-#define kPyroSolverParamClampBelow "clampBelow"
-#define kPyroSolverParamClampThreshold "clampThreshold"
-#define kPyroSolverParamUseControlField "useControlField"
-#define kPyroSolverParamControlField "controlField"
-#define kPyroSolverParamControlRange "controlRange"
-#define kPyroSolverParamComputeControlRange "computeControlRange"
-#define kPyroSolverParamRemapControlField "remapControlField"
-#define kPyroSolverParamControlRamp "controlRamp"
 #define kPyroSolverParamEmitDensityFromFlame "emitDensityFromFlame"
 #define kPyroSolverParamDensityOperation "densityOperation"
 #define kPyroSolverParamDensityEmissionScale "densityEmissionScale"
@@ -207,8 +173,6 @@
 #define kPyroSolverParamComputeDensityFlameRange "computeDensityFlameRange"
 #define kPyroSolverParamRemapDensityFlameRange "remapDensityFlameRange"
 #define kPyroSolverParamDensityFlameRamp "densityFlameRamp"
-#define kPyroSolverParamTemperatureDiffusion "temperatureDiffusion"
-#define kPyroSolverParamCoolingRate "coolingRate"
 #define kPyroSolverParamEmitTemperatureFromFlame "emitTemperatureFromFlame"
 #define kPyroSolverParamTemperatureOperation "temperatureOperation"
 #define kPyroSolverParamTemperatureStrength "temperatureStrength"
@@ -224,87 +188,13 @@
 #define kPyroSolverParamExpansionFlameRange "expansionFlameRange"
 #define kPyroSolverParamRemapExpansionFlameRange "remapExpansionFlameRange"
 #define kPyroSolverParamExpansionFlameRamp "expansionFlameRamp"
-#define kPyroSolverParamCreateCdAndAlphaFields "createCdAndAlphaFields"
-#define kPyroSolverParamDefaultColor "defaultColor"
-#define kPyroSolverParamDefaultAlpha "defaultAlpha"
-#define kPyroSolverParamColorDissipation "colorDissipation"
-#define kPyroSolverParamOnlyDissipateAlpha "onlyDissipateAlpha"
-#define kPyroSolverParamColorControlField "colorControlField"
-#define kPyroSolverParamColorControlRange "colorControlRange"
-#define kPyroSolverParamRemapColorControlField "remapColorControlField"
-#define kPyroSolverParamColorControlFieldRamp "colorControlFieldRamp"
-#define kPyroSolverParamBlur "blur"
-#define kPyroSolverParamBlurRadius "blurRadius"
-#define kPyroSolverParamSharpening "sharpening"
-#define kPyroSolverParamSharpenRadius "sharpenRadius"
-#define kPyroSolverParamSharpenThreshold "sharpenThreshold"
 #define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
 #define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
-#define kPyroSolverParamDisturbance "disturbance"
-#define kPyroSolverParamDisturbanceMode "disturbanceMode"
-#define kPyroSolverParamDisturbanceReferenceScale "disturbanceReferenceScale"
-#define kPyroSolverParamDisturbanceBlockSize "disturbanceBlockSize"
-#define kPyroSolverParamDisturbanceRoughness "disturbanceRoughness"
-#define kPyroSolverParamDisturbancePulseLength "disturbancePulseLength"
-#define kPyroSolverParamDisturbanceMaxOctaves "disturbanceMaxOctaves"
-#define kPyroSolverParamDisturbanceLacunarity "disturbanceLacunarity"
-#define kPyroSolverParamDisturbanceThresholdField "disturbanceThresholdField"
-#define kPyroSolverParamDisturbanceThresholdRange "disturbanceThresholdRange"
-#define kPyroSolverParamDisturbanceUseControlField "disturbanceUseControlField"
-#define kPyroSolverParamDisturbanceControlField "disturbanceControlField"
-#define kPyroSolverParamDisturbanceControlRange "disturbanceControlRange"
-#define kPyroSolverParamDisturbanceComputeControlRange "disturbanceComputeControlRange"
-#define kPyroSolverParamDisturbanceRemapControlField "disturbanceRemapControlField"
-#define kPyroSolverParamDisturbanceControlRamp "disturbanceControlRamp"
-#define kPyroSolverParamTurbulence "turbulence"
-#define kPyroSolverParamTurbulenceSwirlSize "turbulenceSwirlSize"
-#define kPyroSolverParamTurbulenceRoughness "turbulenceRoughness"
-#define kPyroSolverParamTurbulencePulseLength "turbulencePulseLength"
-#define kPyroSolverParamTurbulenceMaxOctaves "turbulenceMaxOctaves"
-#define kPyroSolverParamTurbulenceSeed "turbulenceSeed"
-#define kPyroSolverParamTurbulenceThresholdField "turbulenceThresholdField"
-#define kPyroSolverParamTurbulenceInfluenceRange "turbulenceInfluenceRange"
-#define kPyroSolverParamTurbulenceUseAsRange "turbulenceUseAsRange"
-#define kPyroSolverParamTurbulenceUseControlField "turbulenceUseControlField"
-#define kPyroSolverParamTurbulenceControlField "turbulenceControlField"
-#define kPyroSolverParamTurbulenceControlRange "turbulenceControlRange"
-#define kPyroSolverParamTurbulenceComputeControlRange "turbulenceComputeControlRange"
-#define kPyroSolverParamTurbulenceRemapControlField "turbulenceRemapControlField"
-#define kPyroSolverParamTurbulenceControlRamp "turbulenceControlRamp"
-#define kPyroSolverParamShredding "shredding"
-#define kPyroSolverParamShreddingMode "shreddingMode"
-#define kPyroSolverParamShreddingBlockSize "shreddingBlockSize"
-#define kPyroSolverParamShreddingRoughness "shreddingRoughness"
-#define kPyroSolverParamShreddingPulseLength "shreddingPulseLength"
-#define kPyroSolverParamShreddingMaxOctaves "shreddingMaxOctaves"
-#define kPyroSolverParamShreddingLacunarity "shreddingLacunarity"
-#define kPyroSolverParamShreddingThresholdField "shreddingThresholdField"
-#define kPyroSolverParamShreddingThresholdRange "shreddingThresholdRange"
-#define kPyroSolverParamShreddingUseControlField "shreddingUseControlField"
-#define kPyroSolverParamShreddingControlField "shreddingControlField"
-#define kPyroSolverParamShreddingControlRange "shreddingControlRange"
-#define kPyroSolverParamShreddingComputeControlRange "shreddingComputeControlRange"
-#define kPyroSolverParamShreddingRemapControlField "shreddingRemapControlField"
-#define kPyroSolverParamShreddingControlRamp "shreddingControlRamp"
 #define kPyroSolverParamHourglassAmount "hourglassAmount"
 #define kPyroSolverParamHourglassScaleByDivergence "hourglassScaleByDivergence"
 #define kPyroSolverParamHourglassUseRelativeDivergence "hourglassUseRelativeDivergence"
 #define kPyroSolverParamHourglassDivergenceScale "hourglassDivergenceScale"
-#define kPyroSolverParamShapeGuide "shapeGuide"
-#define kPyroSolverParamShapeGuideVisualizeAs "shapeGuideVisualizeAs"
-#define kPyroSolverParamShapeGuidePlaneOrientation "shapeGuidePlaneOrientation"
-#define kPyroSolverParamShapeGuidePlanePosition "shapeGuidePlanePosition"
-#define kPyroSolverParamShapeGuideRange "shapeGuideRange"
-#define kPyroSolverParamShapeGuideComputeRange "shapeGuideComputeRange"
-#define kPyroSolverParamShapeGuideDivisions "shapeGuideDivisions"
-#define kPyroSolverParamFieldGuide "fieldGuide"
-#define kPyroSolverParamVisualizeAs "visualizeAs"
-#define kPyroSolverParamPlaneOrientation "planeOrientation"
-#define kPyroSolverParamPlanePosition "planePosition"
-#define kPyroSolverParamGuideRange "guideRange"
-#define kPyroSolverParamComputeGuideRange "computeGuideRange"
-#define kPyroSolverParamGuideDivisions "guideDivisions"
 #define kPyroSolverExportGroup "exportField"
 #define kPyroSolverExportEnabled "export"
 #define kPyroSolverExportField "field"
@@ -340,10 +230,11 @@ struct PyroExportField {
 
 /**
  * @brief A smoke simulation on a sparse grid of 8^3 tiles. Each frame after Start Frame is solved
- * from the one before: the source volumes are taken in, the bounds follow the smoke, then the
- * fields are advected and the velocity is made divergence-free. Solved frames are kept as VDB
- * primitives in the node's simulation cache, and the last solved state stays in memory as a tile
- * field, on the GPU when it solved there, so playing forward solves only the next frame.
+ * from the one before: the source volumes are taken in, the bounds follow the smoke, flame burns,
+ * the fields are advected, the microsolvers on the Forces input push the velocity and it is made
+ * divergence-free. Solved frames are kept as VDB primitives in the node's simulation cache, and
+ * the last solved state stays in memory as a tile field, on the GPU when it solved there, so
+ * playing forward solves only the next frame.
  **/
 class PyroSolver
     : public NativeEffectBase,
@@ -361,12 +252,12 @@ public:
         .description = "Simulates smoke and fire from source volumes. Each frame after Start Frame is solved from the frame "
                        "before: the Source Volumes list merges VDB primitives of Volumes For Sourcing into the fields "
                        "(by default density and temperature take the larger of their value and the source's), the "
-                       "simulated region grows and shrinks with the smoke (Bounds), buoyancy, gravity, wind and force "
-                       "volumes push the velocity, colliders from Volumes Or Geometry For Collision and the "
-                       "ground planes keep the smoke out, the pyro microsolvers on Forces run every substep before the "
-                       "pressure projection, density dissipates, temperature diffuses and cools, flame burns "
-                       "away and can emit density, heat and expansion, and the fields are carried by a velocity kept "
-                       "divergence-free. "
+                       "simulated region grows and shrinks with the smoke (Bounds), colliders from Volumes Or Geometry "
+                       "For Collision and the ground planes keep the smoke out, flame burns away and emits smoke and "
+                       "expansion (Combustion), and the fields are carried by a velocity kept divergence-free. "
+                       "Everything else that pushes or shapes the smoke comes from the pyro microsolvers on Forces, "
+                       "which run every substep before the pressure projection: without a PyroBuoyancy there, hot "
+                       "smoke does not rise. "
                        "Before Start Frame the output is empty; from it, one VDB primitive per field the Export Fields "
                        "list names, density, temperature and vel by default. Solved frames are kept, "
                        "in RAM and then on disk, so playing back or scrubbing does not solve them again; an edit to a "
@@ -407,27 +298,13 @@ public:
     /** @brief The Source Volumes list at @p time, in list order. */
     std::vector<PyroSourceEntry> readSourceEntries(double time) const WARN_UNUSED_RETURN;
 
-    PyroForceSettings readForceSettings(double time) const WARN_UNUSED_RETURN;
-
-    /** @brief The Shape page at @p time. */
-    PyroShapeSettings readShapeSettings(double time) const WARN_UNUSED_RETURN;
-
     /** @brief The Export Fields entries turned on at @p time, in list order, each field once. */
     std::vector<PyroExportField> readExportFields(double time) const WARN_UNUSED_RETURN;
 
-    /** @brief The Density, Temperature, Color and Speed pages at @p time. */
-    PyroFieldSettings readFieldSettings(double time) const WARN_UNUSED_RETURN;
+    /** @brief The Combustion page at @p time. */
+    PyroCombustionPassSettings readCombustionSettings(double time) const WARN_UNUSED_RETURN;
 
-    /** @brief The Flame page at @p time. */
-    PyroCombustionSettings readCombustionSettings(double time) const WARN_UNUSED_RETURN;
-
-    /** @brief The Field Guides page at @p time. */
-    PyroGuideSettings readGuideSettings(double time) const WARN_UNUSED_RETURN;
-
-    /** @brief The Shape page's Shape Guides group at @p time. */
-    PyroShapeGuideSettings readShapeGuideSettings(double time) const WARN_UNUSED_RETURN;
-
-    /** @brief The Shape page's Advanced group at @p time. */
+    /** @brief The Simulation page's Hourglass Filtering group at @p time. */
     PyroHourglassSettings readHourglassSettings(double time) const WARN_UNUSED_RETURN;
 
     struct CollisionSettings {
@@ -484,19 +361,6 @@ public:
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The Field Guide and the Shape Guide of the solved frame at @p time held in memory,
-     * drawn from the solved state as it is; never solves. False, with @p note saying why, when that frame is not held.
-     **/
-    virtual bool getGeoNodeGuides(double time,
-                                  const std::atomic<bool>* cancelled,
-                                  GeoDetailConstPtr* guide,
-                                  std::string* note) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-
-    /** @brief The post-process parameters at @p time; its wind is the solver's own Wind Speed and Wind Direction. */
-    PyroPostParams postParams(double time,
-                              ViewSpec view) const WARN_UNUSED_RETURN;
-
-    /**
      * @brief A stepper going on from @p solved, the output of a solved frame, or from an empty
      * field when it is null. A non-empty @p tiles is the active set to read @p solved into, which
      * the grids then add to. Null, with @p error set, when @p solved cannot be read back.
@@ -518,26 +382,6 @@ private:
         KnobBoolWPtr remap;
         KnobParametricWPtr ramp;
     };
-
-    // The knobs of one shaping force; those the force does not have stay null.
-    struct ShapeForceKnobs {
-        KnobDoubleWPtr amount;
-        KnobChoiceWPtr mode;
-        KnobDoubleWPtr scale;
-        KnobDoubleWPtr blockSize;
-        KnobDoubleWPtr roughness;
-        KnobDoubleWPtr pulseLength;
-        KnobIntWPtr maxOctaves;
-        KnobDoubleWPtr lacunarity;
-        KnobIntWPtr seed;
-        KnobStringWPtr thresholdField;
-        KnobDoubleWPtr thresholdRange;
-        KnobBoolWPtr useAsRange;
-        KnobBoolWPtr useControlField;
-        KnobStringWPtr controlField;
-        RemapKnobs control;
-    };
-    struct ShapeForceSpec;
 
     // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
     // the next one; a walk taking the resident rebuilds a stepper from its output.
@@ -577,33 +421,11 @@ private:
     void initializeBoundsKnobs(const KnobPagePtr& page);
     void initializeSourcingKnobs(const KnobPagePtr& page);
     void initializeCollisionKnobs(const KnobPagePtr& page);
-    void initializeForceKnobs(const KnobPagePtr& buoyancy,
-                              const KnobPagePtr& wind,
-                              const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
     void initializeAdvectionKnobs(const KnobPagePtr& page);
-    void initializeLookKnobs(const KnobPagePtr& page);
-    void initializePostProcessKnobs(const KnobPagePtr& page);
-    void initializeDensityKnobs(const KnobPagePtr& page);
-    void initializeTemperatureKnobs(const KnobPagePtr& page);
-    void initializeFlameKnobs(const KnobPagePtr& page);
-    void initializeColorKnobs(const KnobPagePtr& page);
-    void initializeSpeedAndViscosityKnobs(const KnobPagePtr& page);
-    void initializeShapeKnobs(const KnobPagePtr& page);
-    void addShapeForceKnobs(const KnobPagePtr& page,
-                            ShapeForceKnobs& knobs,
-                            const ShapeForceSpec& spec);
-    // Reads @p knobs over @p noise, @p range and @p control, which hold the defaults.
-    void readShapeForce(const ShapeForceKnobs& knobs,
-                        double time,
-                        PyroNoiseSettings& noise,
-                        std::string& thresholdField,
-                        std::array<double, 2>& range,
-                        PyroControlSettings& control) const;
-    void enableShapeForceKnobs(const ShapeForceKnobs& knobs);
+    void initializeCombustionKnobs(const KnobPagePtr& page);
+    void initializeSimulationKnobs(const KnobPagePtr& page);
     void initializeHourglassKnobs(const KnobPagePtr& page);
-    void initializeShapeGuideKnobs(const KnobPagePtr& page);
-    void initializeGuideKnobs(const KnobPagePtr& page);
     // Adds the knobs of @p group that are named; a null name skips that knob.
     void addRemapKnobs(const KnobPagePtr& page,
                        RemapKnobs& group,
@@ -644,48 +466,26 @@ private:
     static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
     void refreshSourceKnobs(int block);
-    void computeDensityRange();
-    void computeGuideRange();
-    void computeShapeGuideRange();
-    // The noise time, in seconds, at the end of solved frame @p frame, with Time Scale read at @p time.
-    double shapeGuideTime(int frame,
-                          double time) const WARN_UNUSED_RETURN;
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The exported fields of the solved state @p solved, with @p look's grids put over them when
-    // given, and an info message naming the fields it lacks. @p post processes the exported and
-    // baked volumes, so it sees the look's grids, before the proxies are made from them; what it
-    // skipped is added to @p postNotes. A non-empty @p materialPath is written onto every VDB
-    // primitive of the output. A @p maxVisResolution above 0 adds the proxy-purpose copies of the
-    // volumes larger than it. Null with @p postError set when the post-process stops.
+    // The exported fields of the solved state @p solved, and an info message naming the fields it lacks.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
-                                   const GeoVDBConvertResult* look,
-                                   const PyroPostParams& post,
-                                   const GeoVDBAbortFunc& stop,
-                                   const std::string& materialPath,
-                                   int maxVisResolution,
-                                   std::string* note,
-                                   std::vector<std::string>* postNotes,
-                                   std::string* postError) const;
+                                   std::string* note) const;
 
-    // Outputs solved frame @p frame of @p solved, never null: its exported fields with the look
-    // baked over them while Enable Look is on, and posts the message about it. An empty message
-    // clears the one posted only when @p clearMessage is true.
+    // Outputs the exported fields of solved frame @p frame of @p solved, never null, and posts the
+    // message about it. An empty message clears the one posted only when @p clearMessage is true.
     StatusEnum outputFrame(const GeoDetailConstPtr& solved,
                            int frame,
-                           ViewIdx view,
                            bool clearMessage,
-                           GeoDetailConstPtr* outputDetail,
-                           std::string* errorMessage);
+                           GeoDetailConstPtr* outputDetail);
 
-    // The hash a solved series is kept under: the render hash's ingredients without the Look and
-    // Output Post Process controls, so editing them re-bakes or re-processes the cached frames
-    // instead of solving them again.
+    // The hash a solved series is kept under: the render hash's ingredients without the Output
+    // controls, so editing them exports the cached frames again instead of solving them.
     U64 solveHash() const WARN_UNUSED_RETURN;
 
     // The VDB primitives of Volumes For Sourcing at @p frame, copied to its instance points under
@@ -801,22 +601,6 @@ private:
     KnobBoolWPtr _correctCollisions;
     KnobStringWPtr _fieldsToCorrect;
     NativeKnobRepeat _sources;
-    KnobDoubleWPtr _buoyancyScale;
-    KnobDoubleWPtr _ambientTemp;
-    KnobDoubleWPtr _referenceTemp;
-    KnobDoubleWPtr _gravityAcceleration;
-    KnobDoubleWPtr _gravityDirection;
-    KnobBoolWPtr _enableDensityInfluencesGravity;
-    KnobDoubleWPtr _gravityScale;
-    KnobStringWPtr _densityField;
-    KnobDoubleWPtr _densityRange;
-    KnobButtonWPtr _computeRange;
-    KnobParametricWPtr _densityRamp;
-    KnobDoubleWPtr _terminalVelocity;
-    KnobDoubleWPtr _windSpeed;
-    KnobDoubleWPtr _windDirection;
-    KnobStringWPtr _scaledForces;
-    KnobStringWPtr _absoluteForces;
     KnobBoolWPtr _minimalGpuSolve;
     KnobBoolWPtr _enableSparseSolving;
     KnobBoolWPtr _quantizeToMaxSubsteps;
@@ -824,19 +608,10 @@ private:
     KnobBoolWPtr _singleVCycleForPressureProjection;
     KnobChoiceWPtr _resetRule;
     KnobStringWPtr _fieldsToReset;
-    KnobBoolWPtr _dissipation;
-    KnobDoubleWPtr _dissipationRate;
-    KnobBoolWPtr _clampBelow;
-    KnobDoubleWPtr _clampThreshold;
-    KnobBoolWPtr _useControlField;
-    KnobStringWPtr _controlField;
-    RemapKnobs _control;
     KnobBoolWPtr _emitDensityFromFlame;
     KnobChoiceWPtr _densityOperation;
     KnobDoubleWPtr _densityEmissionScale;
     RemapKnobs _densityFlame;
-    KnobDoubleWPtr _temperatureDiffusion;
-    KnobDoubleWPtr _coolingRate;
     KnobBoolWPtr _emitTemperatureFromFlame;
     KnobChoiceWPtr _temperatureOperation;
     KnobDoubleWPtr _temperatureStrength;
@@ -847,45 +622,13 @@ private:
     KnobBoolWPtr _addExpansion;
     KnobDoubleWPtr _flameExpansionRate;
     RemapKnobs _expansionFlame;
-    KnobBoolWPtr _createCdAndAlphaFields;
-    KnobColorWPtr _defaultColor;
-    KnobDoubleWPtr _defaultAlpha;
-    KnobDoubleWPtr _colorDissipation;
-    KnobBoolWPtr _onlyDissipateAlpha;
-    KnobStringWPtr _colorControlField;
-    RemapKnobs _colorControl;
-    KnobBoolWPtr _blur;
-    KnobDoubleWPtr _blurRadius;
-    KnobDoubleWPtr _sharpening;
-    KnobDoubleWPtr _sharpenRadius;
-    KnobDoubleWPtr _sharpenThreshold;
     KnobBoolWPtr _calculateSpeedField;
     KnobDoubleWPtr _viscosity;
-    ShapeForceKnobs _disturbance;
-    ShapeForceKnobs _turbulence;
-    ShapeForceKnobs _shredding;
     KnobDoubleWPtr _hourglassAmount;
     KnobBoolWPtr _hourglassScaleByDivergence;
     KnobBoolWPtr _hourglassUseRelativeDivergence;
     KnobDoubleWPtr _hourglassDivergenceScale;
-    KnobChoiceWPtr _shapeGuide;
-    KnobChoiceWPtr _shapeGuideVisualizeAs;
-    KnobChoiceWPtr _shapeGuidePlaneOrientation;
-    KnobDoubleWPtr _shapeGuidePlanePosition;
-    KnobDoubleWPtr _shapeGuideRange;
-    KnobButtonWPtr _shapeGuideComputeRange;
-    KnobIntWPtr _shapeGuideDivisions;
-    KnobChoiceWPtr _fieldGuide;
-    KnobChoiceWPtr _visualizeAs;
-    KnobChoiceWPtr _planeOrientation;
-    KnobDoubleWPtr _planePosition;
-    KnobDoubleWPtr _guideRange;
-    KnobButtonWPtr _computeGuideRange;
-    KnobIntWPtr _guideDivisions;
     NativeKnobRepeat _exports;
-    KnobBoolWPtr _enableLook;
-    PyroBakeLookKnobs _look;
-    PyroPostKnobs _post;
 
     LoopEndCooks _cooks { this };
 
@@ -934,7 +677,7 @@ private:
     mutable std::mutex _residentMutex;
     std::unique_ptr<Resident> _resident;
     // The simulation hash as of the node hash last reported, against which a walk's state is kept
-    // or dropped; Look and post-process knobs leave it unchanged.
+    // or dropped; the Output knobs leave it unchanged.
     U64 _nodeHash = 0;
     bool _nodeHashKnown = false;
 

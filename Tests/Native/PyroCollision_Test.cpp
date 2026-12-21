@@ -43,6 +43,7 @@
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroCollision.h"
+#include "Engine/Geo/Pyro/PyroForces.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/GeoDetail.h"
@@ -532,26 +533,19 @@ stepSettings()
     return s;
 }
 
-// Every velocity y face gains strength * density * dt.
-std::function<void(SparseTileField&, const PyroSubstep&)>
+// Adds strength * density * dt to every velocity y face, the density clamped to [0, 1].
+PyroMicrosolverStepConstPtr
 lift(double strength)
 {
-    return [strength](SparseTileField& field, const PyroSubstep& sub) {
-        const int density = field.scalarFieldIndex(kPyroDensityField);
-        float* vy = field.velocityData(1);
-        field.forEachVelocityTile([&](std::int32_t slot) {
-            const SparseTileCoord c = field.velocityTopology().coordOf(slot);
-            for (int x = 0; x < kSparseTileDim; ++x) {
-                for (int y = 0; y < kSparseTileDim; ++y) {
-                    for (int z = 0; z < kSparseTileDim; ++z) {
-                        const SparseTileVec3d world = field.velocityFaceToWorld(1, c.x * kSparseTileDim + x, c.y * kSparseTileDim + y, c.z * kSparseTileDim + z);
-                        const float d = field.sampleScalar(density, world);
-                        vy[(std::size_t)slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)] += (float)(strength * d * sub.dt);
-                    }
-                }
-            }
-        });
-    };
+    PyroBuoyancySettings s;
+    s.buoyancyScale = 0.;
+    s.gravityAcceleration = 1.;
+    s.gravityDirection = { 0., 1., 0. };
+    s.densityInfluencesGravity = true;
+    s.gravityScale = strength;
+    s.densityRamp = { 0.f, 1.f };
+
+    return std::make_shared<PyroBuoyancyStep>(s);
 }
 
 std::function<void(SparseTileField&, const PyroSubstep&)>
@@ -618,7 +612,7 @@ TEST(PyroCollisionTest, StaticSphereTurnsRisingSmokeAside)
     PyroStepper stepper(std::move(field));
     PyroStepHooks hooks;
     hooks.collision = rasterize(frame, settings.collision);
-    hooks.forces = lift(kBuoyancy);
+    hooks.microsolvers = { lift(kBuoyancy) };
     for (int f = 1; f <= 6; ++f) {
         std::string error;
         ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
@@ -703,7 +697,7 @@ TEST(PyroCollisionTest, GroundPlaneClosedBelowKeepsSmokeAbove)
     fillBall(field, { 0., -0.15, 0. }, 0.2);
     PyroStepper stepper(std::move(field));
     PyroStepHooks hooks;
-    hooks.forces = lift(-kBuoyancy);
+    hooks.microsolvers = { lift(-kBuoyancy) };
     for (int f = 1; f <= 6; ++f) {
         std::string error;
         ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
@@ -775,7 +769,7 @@ TEST(PyroCollisionTest, GroundPlaneOnTheActiveRegionEdgeStaysClosed)
     fillBall(field, { 0., -1.3, 0. }, 0.25);
     PyroStepper stepper(std::move(field));
     PyroStepHooks hooks;
-    hooks.forces = lift(-kBuoyancy);
+    hooks.microsolvers = { lift(-kBuoyancy) };
     for (int f = 1; f <= 4; ++f) {
         std::string error;
         ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
@@ -964,7 +958,7 @@ TEST(PyroCollisionTest, StepWithAColliderGpuMatchesCpu)
     ASSERT_TRUE(frame != nullptr);
     PyroStepHooks hooks;
     hooks.collision = rasterize(frame, settings.collision);
-    hooks.forces = lift(kBuoyancy);
+    hooks.microsolvers = { lift(kBuoyancy) };
 
     const auto make = []() {
         SparseTileField field = stepField();

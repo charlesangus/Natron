@@ -2,268 +2,237 @@
 
 Tolerance: none recorded.
 
-PyroSolver simulates smoke and fire. Its fields (density, temperature, flame and the velocity `vel`, with optional colour, alpha and speed) live on a grid of 8x8x8-voxel tiles. Each frame after **Start Frame** is solved from the frame before it: the sources merge into the fields, the forces act on the velocity, the fields move with the velocity, and a pressure solve makes the velocity divergence-free. A frame is split into substeps that each run all of these.
+PyroSolver simulates smoke and fire. You give it volumes to start from, such as a ball of smoke or a patch of burning fuel, and it works out frame by frame how they move, burn and flow around things.
 
-Before Start Frame the output is empty. From it, the output holds one VDB primitive per field the **Export Fields** list names: `density`, `temperature` and `vel` by default. Scalar fields are fog volumes and the velocity is a staggered vector grid. A **Field Guide** is never part of the output.
+The solver does four jobs: it takes in the sources, burns the flame, carries everything along with the moving air, and keeps the air from piling up or thinning out. What pushes the air, such as the lift of hot smoke or a wind, comes from pyro microsolvers connected to the **Forces** input. **With nothing connected to Forces, hot smoke does not rise**; it only moves with the velocity the sources and colliders give it, and with the push of an expanding flame.
 
-Solved frames are kept, in RAM and then on disk, so playing back or scrubbing does not solve them again. Any edit to a parameter or an input starts the simulation over from Start Frame.
+Shading is separate too: put [PyroBakeVolume](PyroBakeVolume.md) after the solver to turn its volumes into something a renderer draws, and [PyroPostProcess](PyroPostProcess.md) to cull, resample or shrink them.
 
 ## Inputs
 
-- **Volumes For Sourcing** holds the VDB primitives the **Source Volumes** list reads by name, and the force volumes of the External Forces page. A plain fog volume named `density` gives density; lift needs a volume for the temperature field too.
-- **Volumes Or Geometry For Collision** holds the colliders: polygons, distance VDBs, or both, which the smoke flows around as the Collision page says.
-- **Forces** takes a chain of pyro microsolvers, optional. They run in order, first the one furthest upstream, in every substep between the advection and the pressure solve. Inputs of theirs that hold geometry are read at the frame being solved. When one of them does not run on the GPU, the frame solves on the CPU and a note on the node says which. Other nodes are refused.
+- **Volumes For Sourcing** holds the volumes that feed the simulation. The Sourcing page picks them by name.
+- **Volumes Or Geometry For Collision** holds the solid things the smoke flows around: polygons, distance volumes, or both. Optional.
+- **Forces** takes a chain of pyro microsolvers. They run in every substep, the one furthest upstream first. Join two chains with [PyroMerge](PyroMerge.md). If one of them cannot run on the GPU, the frame solves on the CPU and the node says which one. Optional.
 
-## Parameters
+## What the simulation holds
 
-### Setup
+The simulation is a set of named fields on a grid of voxels:
 
-- **Reset Simulation** forgets every solved frame, so the simulation solves again from Start Frame.
-- **Start Frame** is the first frame solved, from an empty field. 1 by default.
-- **Voxel Size** is the edge of a scalar voxel, in world units. Halving it multiplies the voxels, and the cost, by eight. 0.1 by default.
-- **Velocity Voxel Scale** is the velocity's voxel size as a multiple of Voxel Size. Above 1 the velocity and its pressure solve are coarser and cheaper. 1 by default.
-- **Time Scale** is the simulated time a frame lasts, as a multiple of the project's frame duration: below 1 the smoke moves in slow motion. 1 by default.
-- **Simulation Type** chooses how much of space is simulated:
-  - **Sparse** simulates only the tiles near the smoke, and they follow it as the Bounds page says.
-  - **Dense** simulates every tile of the Size and Center box.
-  - **Minimal GPU** keeps the Dense box on the GPU from frame to frame with fixed substeps and static bounds. It plays back fastest, but nothing is cached, so going back solves again from Start Frame. Sources and force volumes are read once per frame of Limit Source Range and cycled. Controls it cannot honour are disabled.
-  Sparse by default.
-- **Use Gpu** chooses where the simulation is solved:
-  - **Auto** uses the GPU when one is available and the field has at least 65536 active voxels.
-  - **On** always uses the GPU. Without a usable GPU the CPU solves, with a warning.
-  - **Off** always uses the CPU.
-  Auto by default.
-- **Global Substeps** splits each frame into equal parts, each sourcing again. 1 by default.
-- **Max Substeps** is the most substeps a global substep is split into to stay within Cfl Condition. Minimal GPU always takes this many. 1 by default.
-- **Cfl Condition** is the most voxels the fastest smoke may move in one substep before the step is split further. 1 by default.
-- **Advection Reflection** trades pressure solves for less energy lost when the fields move:
-  - **Disabled** projects once per substep.
-  - **Single Project** reflects the velocity about a half-step projection, keeping more of the swirl for one extra pressure solve.
-  - **Double Project** does the same and projects the result again, so the velocity leaves divergence-free.
-  Single Project by default.
-- **Reflection Amount** is how much of the reflection is applied; 0 behaves as Disabled. 1 by default.
-- **Cache Simulation** keeps every solved frame. Off, only the last solved frame is kept. On by default.
-- **Cache Memory** is the RAM, in MB, the solved frames may hold before the least recently used go to the disk cache. 4096 by default.
-- **Checkpoints** writes the simulation state to files the solver can go on from; see [Checkpoints](#checkpoints).
-  - **Save Checkpoints** writes and reads checkpoints. Off by default.
-  - **Checkpoint Base Name** starts each file name. pyro by default.
-  - **Checkpoint Folder** is the folder the files go to, created when missing. Project path variables are expanded.
-  - **Checkpoint Version** is the version in the file names. 1 by default.
-  - **Checkpoint Trail Length** is how many of the newest checkpoints are kept; 0 keeps every one. 2 by default.
-  - **Checkpoint Interval** is how many solved frames go between checkpoints, counted from Start Frame. 5 by default.
+| Field | What it is |
+| --- | --- |
+| `density` | How thick the smoke is. |
+| `temperature` | How hot the air is. A buoyancy microsolver reads it. |
+| `flame` | How much is burning: 1 is a full flame, 0 is out. There while Create Flame Field is on. |
+| `vel` | The velocity of the air. |
+| `speed` | The length of the velocity. There while Calculate Speed Field is on. |
+| `divergence` | How fast burning gas expands. There while Add Expansion is on. |
+| `collision`, `collisionvel` | The distance to the nearest collider, negative inside, and that collider's velocity. There while something collides. |
 
-### Bounds
+A source or a microsolver can add more fields of any name.
 
-- **Limit Maximum Size** clips the simulated region to the **Size** and **Center** box. Dense and Minimal GPU always do. Off by default; the box is 4 x 6 x 4 around (0, 2, 0).
-- **Padding** is the room kept around the voxels of the reference fields, in world units. 0.2 by default.
-- **Reference Fields** are the fields whose voxels above **Reference Threshold** keep their surroundings simulated. `density flame` and 0.001 by default, so a source that only fills flame keeps its region simulated; `flame` is skipped while **Create Flame Field** is off.
-- **Extra Fields** are fields whose tiles holding anything stay simulated, without padding. Empty by default.
-- **Resize In Full Tiles** pads around whole tiles rather than around the voxels above the threshold. Off by default.
-- **Extrapolate Velocity Into New Tiles** fills the tiles the region grows into with the velocity next to them, fading by **Falloff** per world unit over a band of **Blend Width** times the padding. Off by default; Falloff and Blend Width are 0.
-- **Expand By Velocity** replaces Padding with **Min Padding**, grown ahead of the smoke by **Expansion Rate** and sideways by **Tangential Rate** times its speed, up to **Max Padding**. Off by default; 0.1, 1, 1 and 0.25.
+## What happens in a frame
 
-The Bounds controls other than the box are used by Sparse only.
+A frame is one or more substeps. Each substep, in this order:
 
-### Sourcing
+1. The sources merge into the fields.
+2. The simulated region grows or shrinks to follow the smoke.
+3. The colliders are placed.
+4. The flame gives off smoke and heat, and burns down.
+5. The fields move with the velocity.
+6. The fields are cleared inside the colliders.
+7. The microsolvers on Forces run.
+8. Viscosity and the pressure solve even out the velocity, keep it out of the colliders and make room for expanding gas.
 
-- **Limit Source Range** sources only some frames of the input, for the force volumes of the External Forces page as well:
-  - **Range Type** Static Frame takes every frame's sources from the input at **Frame**.
-  - **Range Type** Frame Range takes them from the same frame within **Source Frame Range**, and none for the rest of each cycle of **Cycle Length** frames. The force volumes keep acting there, read at the last frame of Source Frame Range.
-  Off by default; Frame Range, 1 to 24, cycle 24.
-- **Source Instances** copies every source volume to each point of the input that no VDB primitive uses, placed by its `P` and turned by its `orient` about its `pivot`. Off by default.
-- **Number Of Sources** is the length of the Source Volumes list. Entries apply in list order at every substep. Each has:
-  - **Activation** turns the entry off without deleting it.
-  - **Operation** merges the source value s into the field value f: Copy, Add, Subtract, Multiply, Divide, Maximum, Minimum, Average, Pull (f moves toward s), Blend (weighted by Source Weight and Target Weight) or None.
-  - **Source Rank** says whether the entry merges a scalar or a vector. A vector source is one vector volume or three scalar volumes for x, y and z.
-  - **Source Volume** names the input primitives to merge, and **Target Field** the field they merge into; `vel` is the velocity. A field the simulation lacks is created and output.
-  - **Source Scale** multiplies the source. **Use Timestep** also multiplies it by the substep's length in frames at 24 frames per second.
-  - **Acceleration Strength**, **Deceleration Strength** and **Direction Strength** set how fast Pull moves the field toward a larger source, a smaller source, and a vector source's direction.
-  - **Use Vector Length** makes Maximum and Minimum on vectors keep the longer or shorter vector. **Avoid Negatives** stops Subtract at 0.
-  2 entries by default: `density` and `temperature` with Maximum. A third entry defaults to `vel` with Pull.
+Every solved frame is kept, so playing back or scrubbing does not solve it again. Changing a control or an input that affects the result starts again from Start Frame. The output is empty before Start Frame.
 
-### Collision
+## Setup
 
-Colliders are solids the smoke flows around: the geometry or volumes on Volumes Or Geometry For Collision, and the ground planes. They are one-way: they push the smoke, and the smoke never pushes them. The pressure solve treats each voxel as part solid, part open, by how far it lies inside a collider, and makes the velocity follow the colliders' surface exactly, so no smoke flows into them however few substeps there are. That is why there is no strength or iteration control for collisions.
+- **Reset Simulation** throws away every solved frame and solves again from Start Frame.
+- **Start Frame** is the first frame solved. Default 1.
+- **Voxel Size** is the size of a voxel, in world units. This is the main quality control: halving it shows finer detail and takes eight times the voxels. Default 0.1.
+- **Velocity Voxel Scale** makes the velocity's voxels this many times larger. Above 1 is faster and softer. Default 1.
+- **Simulation Type** says how much of space is simulated. Default Sparse.
+  - **Sparse** simulates only the space near the smoke, and follows it.
+  - **Dense** simulates all of the Size and Center box.
+  - **Minimal GPU** keeps the box on the GPU all the time and takes the same number of substeps every frame. It plays fastest, but keeps no frames, so going back solves again from Start Frame.
+- **Use Gpu** says where to solve. **Auto** uses the GPU for fields of 65536 active voxels or more, **On** always uses it when there is one, **Off** never does. Default Auto.
+- **Global Substeps** splits every frame into this many equal parts. Raise it when fast sources leave gaps. Default 1.
+- **Max Substeps** lets fast frames split further, up to this many substeps per part. Default 1.
+- **Cfl Condition** is how many voxels the fastest smoke may cross in one substep before the solver splits it. Lower is more accurate and slower. Default 1.
+- **Advection Reflection** keeps more of the swirl in the smoke for some extra solving. Default Single Project.
+  - **Disabled** is the fastest and loses the most swirl.
+  - **Single Project** adds one pressure solve.
+  - **Double Project** adds another, so the velocity ends each substep cleaner.
+- **Reflection Amount** is how much of that effect to use. 0 is the same as Disabled. Default 1.
+- **Cache Simulation** keeps every solved frame. Off keeps only the last. Default on.
+- **Cache Memory** is how much RAM, in MB, the kept frames may use before older ones move to disk. Default 4096.
 
-The colliders become two fields the simulation holds while it collides: `collision`, the distance to the nearest collider, negative inside, and `collisionvel`, that collider's velocity. They are not output unless Export Fields names them.
+### Checkpoints
 
-- **Collision Range** collides only with some frames of the input:
-  - **Collision Range Type** Static Frame collides every frame with the input at **Collision Frame**.
-  - **Collision Range Type** Frame Range collides with the input at the same frame within **Collision Frame Range**, and with nothing for the rest of each cycle of **Collision Cycle Length** frames.
-  Off by default; Frame Range, 1, 1 to 24, cycle 24.
-- **Collision Type** says how the input becomes a solid:
-  - **Collision Geometry** turns polygons into a solid at **Collision Voxel Size**, and uses a distance VDB on the input as it is. An open mesh collides as a thin shell around its surface.
-  - **Collision Source** collides with the input's distance VDB, the one named `surface` first. Its velocity comes from a vector VDB named `v`, or else from the nearest point with a `v` attribute that no primitive uses.
-  - **SDF + Volume Velocity** collides with the VDB named **Collision Sdf** and takes the velocity from the vector VDB named **Collision Velocity Volume**.
-  Collision Geometry by default; `collision` and `v`.
-- **Collision Voxel Size** is the voxel size polygons are turned into a solid at, in world units. 0 takes Voxel Size. Smaller keeps the thin parts of a collider; larger builds faster. 0 by default.
-- **Collision Offset** grows the colliders by that many world units, or shrinks them when negative. 0 by default.
-- **Collision Velocity Scale** multiplies the colliders' velocity: 0 treats moving colliders as still. 1 by default.
-- **Collision Deforming Geometry** reads the colliders again every frame, so they can move and change shape. Off, they are built once, from the first frame collided with, which is faster for a collider that never moves. On by default.
-- **Collision X Ground Plane**, **Collision Y Ground Plane** and **Collision Z Ground Plane** each put a flat wall across the simulation at their **Position** on that axis: **Closed Below** makes everything below it solid, **Closed Above** everything above it, and **Open** leaves no wall. They work with nothing connected to Volumes Or Geometry For Collision. Open at 0 by default.
-- **Build Collision Mask** builds the collision fields from Volumes Or Geometry For Collision. Off, that input is ignored and only the ground planes collide. On by default.
-- **Limit Collision Bandwidth** works out the collision fields only within **Collision Bandwidth** voxels of the colliders' surface; further out, a voxel only knows it is outside or inside. Off, every voxel takes its true distance, which is slower. On by default; 3 voxels.
-- **Use Point Velocity For Collisions** moves the colliders' surface with their points: their `v` attribute, or how far they move to the next or previous frame. Not used by SDF + Volume Velocity. On by default.
-- **Use Volume Velocity For Collisions** works a velocity out from how the colliders' surface moves between frames when they carry none. It only sees motion across the surface, so a collider sliding along itself reads as still. Off by default.
-- **Collide With Non Sdf** collides with fog VDBs too, their surface being where they cross 0.5. Off, they are left out with a note. Off by default.
-- **Correct Collisions** clears the **Fields To Correct** inside the colliders and on the solid side of closed ground planes after each step, so nothing the sources or the advection put there stays inside. The velocity is left to the pressure solve. On by default; `density temperature flame`.
+Checkpoints are files holding the whole state of the simulation, so a long solve can go on where it stopped, for example after you reopen the project. The solver looks for the newest one at or before the frame it needs. A checkpoint made with other settings or inputs is ignored, and the node says so. Changing these controls never throws away solved frames.
 
-Notes about the colliders, such as a missing named VDB, an open mesh collided with as a shell, or a fog volume left out, join the frame's other notes.
+- **Save Checkpoints** writes and reads checkpoints. Default off.
+- **Checkpoint Base Name** starts each file name: `<Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo`. Default `pyro`.
+- **Checkpoint Folder** is where they go. It is created when missing, and may use project path variables such as `[Project]`.
+- **Checkpoint Version** is the version number in the file name. Raise it to keep an earlier set. Default 1.
+- **Checkpoint Trail Length** is how many of the newest checkpoints to keep. 0 keeps them all. Default 2.
+- **Checkpoint Interval** is how many frames go between checkpoints. Default 5.
 
-### Buoyancy
+## Bounds
 
-- **Buoyancy Scale** scales the lift of hot smoke. A temperature value T stands for Ambient Temp + T x (Reference Temp - Ambient Temp). 1 by default.
-- **Ambient Temp** and **Reference Temp** are the temperatures, in kelvin, of temperature values 0 and 1. 295 and 590 by default.
-- **Gravity Acceleration** and **Gravity Direction** set gravity; buoyancy lifts the other way. 9.81 along (0, -1, 0) by default.
-- **Enable Density Influences Gravity** makes dense smoke fall, each voxel pulled by **Gravity Scale** x Gravity Acceleration x **Density Ramp** of its **Density Field** value remapped from **Density Range**. **Compute Range** sets the range from the last solved frame in memory. **Terminal Velocity** caps that pull; 0 has no limit. Off by default.
+These controls say which part of space is simulated.
 
-### Wind
+- **Limit Maximum Size** keeps the simulation inside the box of **Size** and **Center**. Dense and Minimal GPU always use the box. Default off; the box is 4 x 6 x 4 around (0, 2, 0).
 
-- **Wind Speed** and **Wind Direction** pull the velocity toward the wind, closing 1 - 1/e of the gap per second; air outside the simulated tiles moves with it. 0 along (1, 0, 0) by default.
+The other controls are for Sparse only:
 
-### External Forces
+- **Padding** is the space kept around the smoke, in world units. Default 0.2.
+- **Reference Fields** lists the fields that count as smoke here, separated by spaces, and **Reference Threshold** the value above which they do. Defaults `density flame` and 0.001. `flame` is skipped while Create Flame Field is off.
+- **Extra Fields** lists fields that keep their own space simulated wherever they hold anything, without padding. Default empty.
+- **Resize In Full Tiles** pads whole blocks of 8 x 8 x 8 voxels, which is quicker and a little larger. Default off.
+- **Extrapolate Velocity Into New Tiles** starts newly added space with the velocity beside it instead of still air. **Falloff** is how quickly that fades with distance, and **Blend Width** how wide the fading band is, as a multiple of the padding. Default off, 0 and 0.
+- **Expand By Velocity** uses the smoke's speed instead of Padding: **Min Padding** everywhere, up to **Max Padding** for fast smoke, growing ahead of it by **Expansion Rate** and to its sides by **Tangential Rate**. Default off; 0.1, 1, 1 and 0.25.
 
-- **Scaled Forces** names vector volumes of the input holding accelerations that act in proportion to Density Field.
-- **Absolute Forces** names vector volumes holding accelerations that act whatever the density.
+## Sourcing
 
-Both are read at the frame Limit Source Range sources. In the part of a Frame Range cycle that takes no sources, they are read at the last frame of Source Frame Range and keep acting.
+The **Source** entries feed the input's volumes into the simulation. They run in order in every substep.
 
-### Density
+- **Limit Source Range** sources only on some frames. Default off. Minimal GPU always limits them.
+  - **Range Type** **Static Frame** takes the sources from the input at **Frame** all the time. **Frame Range** sources during **Source Frame Range** and then waits until **Cycle Length** frames have passed to start again. Default Frame Range, 1 to 24, cycle 24.
+- **Source Instances** copies every source volume to each loose point of the input, turned by the point's `orient`. Default off.
+- **Number Of Sources** is how many entries there are. Default 2: `density` and `temperature`, both with Maximum. A third starts as `vel` with Pull.
 
-- **Dissipation** fades density at **Dissipation Rate**, the share lost per second: 0.1 leaves 90% after one second. Off by default; 0.1.
-- **Clamp Below** sets density below **Clamp Threshold** to 0 after dissipation. Off by default; 0.001.
-- **Use Control Field** scales the dissipation voxel by voxel by **Control Field** mapped from **Control Range** to [0, 1], through **Control Ramp** when **Remap Control Field** is on. **Compute Control Range** sets the range to the smallest and largest value over the active tiles of the last solved frame in memory, and keeps it when there is none. Off by default; `density`, 0 to 1.
-- **Emit Density From Flame** turns flame into density: flame mapped from **Density Flame Range** (through **Density Flame Ramp** when **Remap Density Flame Range** is on), times **Density Emission Scale**, is combined by **Density Operation**, Maximum or Add (per second). **Compute Density Flame Range** sets the range from the solved flame. Off by default.
+Each entry has:
 
-### Temperature
+- **Activation** turns it off without losing its settings.
+- **Operation** says how the source and the field combine. Default Maximum for scalars.
+  - **Copy**, **Add**, **Subtract**, **Multiply**, **Divide**, **Maximum**, **Minimum** and **Average** do what they say.
+  - **Pull** moves the field toward the source a little at a time, which suits velocity.
+  - **Blend** weighs the two by Source Weight and Target Weight.
+  - **None** does nothing.
+- **Source Rank** is **Scalar** for a single value such as density, or **Vector** for a velocity.
+- **Source Volume** is the name of the volume to read. For a vector you may give three names, for x, y and z.
+- **Target Field** is the field to change. `vel` is the velocity, and `flame` makes the source burn. A new name adds a field.
+- **Source Weight** and **Target Weight** name the weights Blend uses: a volume of the input and a field.
+- **Source Scale** multiplies the source. Default 1.
+- **Use Timestep** makes Add put in the same amount per second however many substeps there are. Default off.
+- **Acceleration Strength** and **Deceleration Strength** are how fast Pull speeds the field up and slows it down. **Direction Strength**, above 0, turns a vector toward the source separately from its length. Defaults 1, 0 and 0.
+- **Use Vector Length** makes Maximum and Minimum keep the longer or shorter vector as a whole. Default off.
+- **Avoid Negatives** stops Subtract at 0. Default off.
 
-- **Temperature Diffusion** spreads heat to neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
-- **Cooling Rate** is the share of temperature lost per second. 0 by default.
-- **Emit Temperature From Flame** turns flame into heat, mapped as for density through the Temperature Flame controls and **Temperature Emission Scale**. **Temperature Operation** Pull raises temperature toward the emission, closing 1 - 1/e of the gap per second at a **Temperature Strength** of 1; Add adds the emission per second. Off by default.
+## Collision
 
-### Flame
+Colliders push the smoke, and the smoke never pushes them. The solver fits the flow to the colliders' surface exactly, so there is no strength to set.
 
-- **Create Flame Field** adds a `flame` field that sources fill. Each voxel burns down by 1 every **Flame Lifespan** seconds, which needs Create Flame Field on. On by default; 0.5 seconds.
-- **Add Expansion**, which needs Create Flame Field on, makes burning gas push outward: flame mapped from **Expansion Flame Range** (through **Expansion Flame Ramp** when **Remap Expansion Flame Range** is on), times **Flame Expansion Rate**, is written to a `divergence` field the pressure solve aims for. Expanding gas needs an open side to leave through; in a region with none, the pressure solve removes the mean and the node warns. Off by default; 1.
+**Collision Range**
 
-### Color
+- **Limit Collision Range** collides only on some frames. **Collision Range Type**, **Collision Frame**, **Collision Frame Range** and **Collision Cycle Length** work as they do for sources. Default off.
 
-- **Create Cd And Alpha Fields** adds a colour field `Cd` and an `alpha` field that the smoke carries. **Default Color** and **Default Alpha** are their values outside the smoke. Off by default; white and 0.
-- **Color Dissipation** closes this share of the gap to the defaults per second, alpha only while **Only Dissipate Alpha** is on. With **Remap Color Control Field** on, it is scaled by **Color Control Field** mapped from **Color Control Range** through **Color Control Field Ramp**. 0 by default.
-- **Blur** spreads Cd over **Blur Radius** world units per second.
-- **Sharpening** raises the contrast of Cd by this much per second of its difference from Cd blurred over **Sharpen Radius**, wherever that difference exceeds **Sharpen Threshold**. 0 by default.
+**Source Collision**
 
-### Speed And Viscosity
+- **Collision Type** says how to read the input. Default Collision Geometry.
+  - **Collision Geometry** turns polygons into a solid, and uses a distance volume as it is. A mesh with holes collides as a thin shell.
+  - **Collision Source** uses the input's distance volume, the one named `surface` first. Its velocity comes from a volume named `v`, or else from points with `v`.
+  - **SDF + Volume Velocity** uses the volumes named by **Collision Sdf** and **Collision Velocity Volume**. Defaults `collision` and `v`.
+- **Collision Voxel Size** is how finely polygons are turned into a solid. Lower it when thin parts let smoke through. 0 uses Voxel Size. Default 0.
+- **Collision Offset** makes the colliders larger, or smaller when negative, in world units. Default 0.
+- **Collision Velocity Scale** multiplies how hard moving colliders push. Default 1.
+- **Collision Deforming Geometry** reads the colliders again on every frame. Turn it off for a collider that never moves, to solve faster. Default on.
 
-- **Calculate Speed Field** adds a `speed` field holding the length of the velocity at each voxel centre as the microsolvers on Forces find it, before they and the pressure solve change it. Off by default.
-- **Viscosity** evens out the velocity of neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
+**Ground Planes**
 
-### Shape
+- **Collision X Ground Plane**, **Collision Y Ground Plane** and **Collision Z Ground Plane** each add an endless flat wall. **Closed Below** makes everything below it solid, **Closed Above** everything above it, and **Open** adds none. Default Open.
+- **Collision X Ground Plane Position**, **Collision Y Ground Plane Position** and **Collision Z Ground Plane Position** place the walls. Default 0.
 
-The shaping forces break up smooth smoke. Each has an amount that is 0, and off, by default, a noise that drives it, and a threshold field that says where it acts. The noise depends only on position, time and its settings, so a result does not change with the number of threads, the tiles in use or whether the solve runs on the GPU. A threshold or control field the simulation lacks is ignored: the force then acts everywhere at full strength, except Shredding, which does nothing without its threshold field.
+**Advanced Collision Mask**
 
-The noise controls are shared:
+- **Build Collision Mask** uses the collision input. Off ignores it; the ground planes still work. Default on.
+- **Limit Collision Bandwidth** measures distances only within **Collision Bandwidth** voxels of the surface, which is faster. Default on, 3.
+- **Use Point Velocity For Collisions** moves the colliders' surface with their points. Default on.
+- **Use Volume Velocity For Collisions** works out a velocity from how the surface moves between frames, for colliders that carry none. It cannot see a surface sliding along itself, such as a spinning ball. Default off.
+- **Collide With Non Sdf** also collides with fog volumes, where they reach 0.5. Default off.
 
-- **Mode** chooses **Continuous** noise, smooth and drifting over time, or **Block-Based** noise, constant over cubes, in layers from **Base Block Size** down to finer blocks. Blocks smaller than one voxel are left out; a Base Block Size below one voxel uses one voxel, and the node's message says so.
-- **Roughness** is how strong each finer layer is next to the one before, **Lacunarity** how much finer it is, and **Max Octaves** how many layers there are. **Pulse Length** is the seconds the noise takes to change.
-- **Use Control Field** scales the force by a **Control Field** mapped through its **Control Range**, and through its ramp with **Remap Control Field** on. **Compute Range** sets the Control Range from the last solved frame.
+**Collision Correction**
 
-The forces:
+- **Correct Collisions** clears the **Fields To Correct** inside the colliders, so no smoke shows there. Default on, `density temperature flame`.
 
-- **Disturbance** pushes the smoke about by noise, in world units per second squared, breaking up smooth surfaces. **Reference Scale** is the size of the largest Continuous noise features. Its **Threshold Range** maps **Threshold Field** (density by default) from no to full disturbance; the default, 0.05 down to 0, disturbs the thin smoke at the edges and leaves dense smoke alone.
-- **Turbulence** swirls the smoke with noise that neither adds nor removes volume, in world units per second squared. **Swirl Size** is the size of the largest swirls and **Seed** picks another pattern. It acts wherever **Threshold Field** (density by default) is above the first value of **Influence Range**; with **Use As Range** on it ramps up across the range instead.
-- **Shredding** tears the smoke into wisps across its **Threshold Field**, temperature by default. Where the field is at or below the first value of **Threshold Range**, the velocity along the field's gradient is stretched, pulling the smoke apart; at or above the second value it is squashed; in between it blends from one to the other. The amount is the fraction of that velocity added or removed per second, and the noise varies it from nothing to twice the amount. Where the field is flat there is nothing to shred along, so the velocity is left alone.
+## Combustion
 
-**Shape Advanced** holds the hourglass filtering:
+Source some `flame` and it burns: it leaves smoke behind, can heat the air and push outward, and goes out. With the defaults a flame leaves smoke of half its strength, so a source of flame alone is enough for a fire with smoke.
 
-- **Hourglass Amount** smooths away the checkerboard pattern the velocity can fall into between neighbouring voxels, which shows as blocky, jittering detail. 1 removes it at every step. 0, off, by default.
-- **Hourglass Scale By Divergence** filters only where the velocity expands or compresses: as much as **Hourglass Divergence Scale** times the divergence, up to Hourglass Amount, so calm regions keep their detail. **Hourglass Use Relative Divergence** measures the divergence against the local speed instead of per second, so fast and slow regions are filtered alike. Off, off and 1 by default.
+- **Create Flame Field** adds the flame. Off turns off everything on this page. Default on.
+- **Flame Lifespan** is how many seconds a full flame takes to go out once it is no longer sourced. Default 0.5.
 
-**Shape Guides** draw the strength of one shaping force over the output, beside the field guide, the way the Field Guides do: from the solved frame in memory, never part of the output, and redrawn without solving again.
+**Smoke from flame**
 
-- **Shape Guide** chooses the force: **Disturbance**, **Turbulence**, **Shredding** or **Hourglass Filtering**. Disturbance and Turbulence draw their acceleration after the threshold and control fields, Shredding its rate per second, and Hourglass Filtering how strongly the velocity is smoothed, from its divergence. A threshold or control field the solved frame lacks is left out, so the guide draws the force ungated, and the view says so. No Guide by default.
-- **Shape Guide Visualize As**, **Shape Guide Plane Orientation**, **Shape Guide Plane Position**, **Shape Guide Range**, **Shape Guide Compute Range** and **Shape Guide Divisions** work as their Field Guides counterparts do.
+- **Emit Density From Flame** makes the flame give off smoke. Default on.
+- **Density Operation** is **Maximum**, which raises the smoke to the emitted amount, or **Add**, which adds that amount every second. Default Maximum.
+- **Density Emission Scale** is how much smoke a full flame gives off. Default 0.5.
 
-### Field Guides
+**Heat from flame**
 
-A field guide is geometry the 3D view draws over the output, as a guide, while the solver is viewed or its settings panel is open, so you see what the solved frame holds. It is never part of the output: nothing downstream sees it and a render never includes it. It is drawn from the frame the solver already holds in memory, solved fields as they are. Changing a guide control only redraws the guide; nothing is solved again. A frame not solved yet, or no longer in memory, draws no guide until it is solved, and the view says so.
+- **Emit Temperature From Flame** makes the flame heat the air. Turn it on to make a sourced flame rise under a buoyancy microsolver. Default off.
+- **Temperature Operation** is **Pull**, which warms cooler air toward the emitted heat, or **Add**, which adds heat every second. Default Pull.
+- **Temperature Strength** is how fast Pull works. Default 1.
+- **Temperature Emission Scale** is how hot a full flame is. Default 1.
 
-- **Field Guide** chooses what is drawn. No Guide by default.
-  - **Density**, **Temperature** and **Flame** draw that field. Flame draws nothing while Create Flame Field is off.
-  - **Velocity** draws a line from each sample as far as the velocity carries it in one frame, coloured by speed.
-  - **Speed** draws the `speed` field when Calculate Speed Field is on, and the length of the velocity otherwise.
-  - **Divergence** draws the goal divergence of the flame expansion, and nothing while Add Expansion is off.
-  - **Pressure** draws a field named `pressure`. Solved frames do not keep the pressure, so without a source of that name it draws nothing.
-  - **Collision** draws the distance to the nearest collider or closed ground plane, negative inside. Without a collider on Volumes Or Geometry For Collision and Build Collision Mask on, or a closed ground plane, it draws nothing.
-  - **Voxel Size** draws a box one voxel across at the low corner of the active tiles.
-  - **Bounding Box** draws a box around every active tile.
-  - **Active Region** draws a box around each active tile.
-  A guide that cannot draw, for a field the simulation lacks or a frame with no active tiles, draws nothing and the view says why.
-- **Visualize As** chooses how a field guide draws the field:
-  - **3D** puts a point at the centre of each cell of Guide Divisions that lies in an active tile, sized to half a cell, or a velocity line from it.
-  - **Plane** draws a slice: a quad per cell with the colour of the field sampled at its centre, or a velocity line from that centre.
-  Plane by default.
-- **Plane Orientation** is the pair of axes the plane spans: XY, YZ or ZX. XY by default.
-- **Plane Position** is a point on the plane. Only its coordinate along the plane's normal counts; the plane spans the bounds of the active tiles in the other two axes. A plane outside those bounds draws nothing. (0, 0, 0) by default.
-- **Guide Range** maps field values onto the colour ramp, blue at the first value through cyan, green and yellow to red at the second; for Velocity the value is the speed. Values below the first are not drawn, and in 3D values equal to it neither, so empty air stays clear. 0 to 1 by default.
-- **Compute Guide Range** sets Guide Range to the smallest and largest value the guide reads over the active tiles of the last solved frame in memory. It reads the frame in the background and sets the range once done, the node's message saying it is computing until then; pressing it again starts over. With no such frame or no active tiles it keeps the range and says so in the node's message.
-- **Guide Divisions** is how many cells the guide samples along x, y and z across the bounds of the active tiles; a plane uses the two along its axes. 40, 40, 40 by default.
+**Expansion**
 
-### Advanced
+- **Add Expansion** makes burning gas swell and push the air outward, for fireballs and explosions. The gas needs an open side to leave through; in a closed box it has nowhere to go and the node warns you. Default off.
+- **Flame Expansion Rate** is how much a full flame grows per second, as a share of its volume. Default 1.
 
-- **Minimal Gpu Solve** and **Enable Sparse Solving** show whether Simulation Type is Minimal GPU or Sparse. They follow Simulation Type and cannot be changed here.
-- **Quantize To Max Substeps** makes every substep a whole number of 1 / Max Substeps of the global substep, so substeps land on the same times whatever the velocity. With Max Substeps 4 and 3 substeps needed, they last 1/4, 2/4 and 1/4. Off by default.
-- **Frames Before Solve** is the number of frames from Start Frame that only source and resize, with no forces, movement or pressure solve, so the sources fill the field before it moves. 0 by default.
-- **Single V Cycle For Pressure Projection** solves the pressure with one multigrid V-cycle instead of iterating to the tolerance: faster, but the velocity keeps some divergence. Off by default.
-- **Reset Rule** chooses, for Sparse, which tiles changed by the bounds have the **Fields To Reset** set back to their background value at each substep:
-  - **Disabled** resets nothing.
-  - **Newly Occupied** resets the tiles the bounds add, whatever Extrapolate Velocity Into New Tiles put there.
-  - **Newly Deoccupied** names the tiles the bounds remove. Those tiles drop their values, so they always come back at the background.
-  - **Newly Occupied Or Deoccupied** does both.
-  Disabled by default; Fields To Reset is `vel`.
+Each of the three reads the flame through its own range:
 
-#### Advection
+- **Density Flame Range**, **Temperature Flame Range** and **Expansion Flame Range** are the flame values that give none and all of the effect. Default 0 to 1.
+- **Compute Density Flame Range** and **Compute Temperature Flame Range** set the range from the flame of the last solved frame. With no such frame the range stays as it is.
+- **Remap Density Flame Range**, **Remap Temperature Flame Range** and **Remap Expansion Flame Range** shape what lies between with **Density Flame Ramp**, **Temperature Flame Ramp** and **Expansion Flame Ramp**. Default off.
 
-The Advection group sets how the fields and the velocity are carried along the velocity each substep. The defaults are the solver's own, so a simulation made before these controls existed solves the same.
+## Simulation
 
-- **Advection Scheme** is how values are moved: **Semi-Lagrangian** takes one back-trace per voxel, **Modified MacCormack** estimates its error with a forward trace and adds half of it back, and **BFECC** corrects the source by the estimated error and then advects it. Modified MacCormack by default.
-- **Advection Clamp Values** is what a corrected value outside the range semi-Lagrangian advection could produce becomes: **None** keeps it, **Clamp** limits it to the range of the source values the back-traced point interpolates, **Revert** takes the semi-Lagrangian value. Revert by default. Semi-Lagrangian ignores it.
-- **Advection Blend** is the width of the band below each clamping limit over which the corrected value blends into the limited one, as a fraction of the source range at the voxel. 0 limits sharply, as it does by default.
-- **Advection Trace Method** is the integrator of one trace step, from **Forward Euler** (first order) through **Average Of Two**, **Explicit Midpoint** and **Runge-Kutta 3** to **Runge-Kutta 4**, in increasing accuracy and cost. Explicit Midpoint by default.
-- **Advection Cfl Condition** splits a trace into steps of at most this many voxels, the count taken from the speed where the trace starts. 1 by default.
-- **Advection Limit Steps** and **Advection Max Steps** cap the steps one trace is split into, for the fields and velocity. On and 16 by default.
-- **Advection Limit Batch Size** and **Advection Max Batch Size** cap how many fields share one trace, a vector field counting as one. Off by default, so all of them share one; 4 when on. Velocity is always advected one component at a time.
-- **Advection Extra Fields** lists, separated by spaces, fields advected besides density, temperature and flame. It is separate from Extra Fields in Bounds, which keeps tiles simulated.
-- **Use Field Advection Settings For Velocity** advects velocity with the settings above. On by default. Off, **Velocity Advection Scheme**, **Velocity Advection Clamp Values**, **Velocity Advection Blend**, **Velocity Advection Trace Method** and **Velocity Advection Cfl Condition** apply to velocity instead, and are greyed out while it is on.
+- **Time Scale** speeds time up or slows it down: 0.5 is half speed. Default 1.
+- **Calculate Speed Field** adds the `speed` field, for shading or for a microsolver to read. Default off.
+- **Viscosity** makes the gas thicker, so it moves as one and swirls less. Default 0.
 
-Every advection control is part of the simulation: changing one solves the simulation again.
+**Hourglass Filtering** removes a checkerboard pattern the velocity can fall into, which shows as blocky, jittering detail.
 
-### Output
+- **Hourglass Amount** is how much of the pattern to remove in each substep. Default 0, off.
+- **Hourglass Scale By Divergence** filters only where the air expands or is squeezed, so calm parts keep their detail. Default off.
+- **Hourglass Use Relative Divergence** compares that with the local speed, so slow and fast parts are treated alike. Default off.
+- **Hourglass Divergence Scale** is how easily the filter reaches its full amount. Default 1.
 
-- **Fields To Export** is the length of the Export Fields list. Each entry has:
-  - **Export** outputs the field; off keeps the entry without outputting it.
-  - **Field** names a scalar or vector field, or `vel` for the velocity. A field named twice is output once; a field the simulation lacks is skipped and named in the node's message.
-  - **Visualization** chooses how the viewer shows the field. **Smoke** outputs a scalar field as the fog volume it is solved as, which the viewer draws. **Invisible** sets a scalar field's grid class to unknown, so the viewer does not draw it. The values are the same either way, and vector fields are never drawn.
-  3 entries by default: `density` as Smoke, `temperature` and `vel` as Invisible.
+## Advanced
 
-### Look
+- **Minimal Gpu Solve** and **Enable Sparse Solving** show what Simulation Type is set to. They cannot be changed here.
+- **Quantize To Max Substeps** makes substeps land on the same moments whatever the velocity. Default off.
+- **Frames Before Solve** is how many frames only take in the sources before anything moves. Default 0.
+- **Single V Cycle For Pressure Projection** solves the pressure roughly, which is faster and lets the smoke gain or lose a little volume. Default off.
+- **Reset Rule** sets the **Fields To Reset** back to empty in space that Sparse has just added (**Newly Occupied**), just removed (**Newly Deoccupied**) or both (**Newly Occupied Or Deoccupied**). Removed space always comes back empty. Default Disabled, `vel`.
 
-The Look page bakes the solved fields into the volumes a renderer reads, with the same controls as [PyroBakeVolume](PyroBakeVolume.md); see that page for what each one does. The bake runs after the simulation's cache, so editing a Look control bakes the solved frames again without solving them.
+### Advection
 
-- **Enable Look** bakes the controls of this page into the output: the smoke, fire and emission volumes, made from every solved field and put over the exported ones. Off by default, which leaves the output as the density, temperature and velocity fields.
-- **Enable Max Vis Resolution** and **Max Vis Resolution** add a coarser, proxy-purpose preview copy of each volume larger than that many voxels along its longest side, and tag the full-resolution volumes with the render purpose. The viewer's purpose display decides which is drawn, and renders use the render-purpose volume.
-- The **Smoke** and **Fire** groups hold the Smoke and Fire controls of PyroBakeVolume.
-- The **Material Assignment** group holds **Assign Material** and **Material Path**, which bind a USDVolumeMaterial to the output volumes through GeoToUSD. The Shadow Color, Shadow Density and Ambient Shadow Scale controls do not reach the material yet.
-- The **Bindings** group names the volumes the bake reads and writes.
+These controls say how the fields are carried along by the velocity. The defaults suit most work.
 
-### Post-Process
+- **Advection Scheme** trades sharpness for speed. **Semi-Lagrangian** is the fastest and softest. **Modified MacCormack** and **BFECC** correct its error and keep more detail. Default Modified MacCormack.
+- **Advection Clamp Values** says what to do when that correction overshoots: **None** keeps it, **Clamp** limits it, **Revert** goes back to the uncorrected value. Default Revert.
+- **Advection Blend** softens the switch to the limited value. Default 0.
+- **Advection Trace Method** is how the path of the smoke is followed, from **Forward Euler**, the fastest, through **Average Of Two**, **Explicit Midpoint** and **Runge-Kutta 3** to **Runge-Kutta 4**, the most accurate. Default Explicit Midpoint.
+- **Advection Cfl Condition** is the most voxels one step along that path covers. Default 1.
+- **Advection Limit Steps** and **Advection Max Steps** cap the number of those steps. Default on, 16.
+- **Advection Limit Batch Size** and **Advection Max Batch Size** cap how many fields move together. Default off, 4.
+- **Advection Extra Fields** lists more fields to move, besides density, temperature and flame. Default empty.
+- **Use Field Advection Settings For Velocity** moves the velocity the same way. Off, the velocity uses its own **Velocity Advection Scheme**, **Velocity Advection Clamp Values**, **Velocity Advection Blend**, **Velocity Advection Trace Method** and **Velocity Advection Cfl Condition**. Default on.
 
-The Output Post Process group holds the controls of [PyroPostProcess](PyroPostProcess.md): wind added to the velocity, combining volumes, culling, resampling, flame folded into density, 16-bit floats and min/max metadata. It runs on the output after the Look bake and before the proxy-purpose copy is made. Its wind is the solver's own **Wind Speed** and **Wind Direction** from the Wind page, so the group has no wind controls of its own; **Add Wind To Velocity Field** and **Velocity Volume** are there.
+## Output
 
-## Checkpoints
+- **Fields To Export** is how many **Export Field** entries there are. Each outputs one field as a volume. Default 3: `density`, `temperature` and `vel`.
+  - **Export** turns the entry off without losing it.
+  - **Field** is the field's name. A field the simulation does not have is skipped, and the node says so.
+  - **Visualization** says whether the viewer draws the volume: **Smoke** or **Invisible**. The values are the same either way. By default only density is drawn.
 
-With **Save Checkpoints** on, every **Checkpoint Interval** solved frames the solver writes its whole state to `<Checkpoint Folder>/<Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo`, the frame padded to four digits: every scalar and vector field, the staggered velocity, the active tiles, the frame, and a hash of everything the simulation depends on. After writing one it deletes the oldest checkpoints beyond **Checkpoint Trail Length**, among the frames up to the one just written.
+To bake the look of a fire you also need its flame: add an entry for `flame`.
 
-When a frame is asked for that is not in memory, as after reopening the project or once the cache has been purged, the solver goes on from the newest checkpoint at or before that frame whose hash matches the current simulation, rather than solving again from **Start Frame**. A checkpoint saved by a different simulation, with other parameters or inputs, is ignored, and the node's info says so. The checkpoint parameters do not change the simulation, so turning them on or changing them keeps every solved frame.
+## Tips
 
-The files are in the native geometry format and read back with GeoFile like any other geometry cache.
+- Nothing rises? Check that a buoyancy microsolver is connected to Forces, and that something sources `temperature` or Emit Temperature From Flame is on.
+- Set up the motion with a large Voxel Size, then lower it. Smaller voxels also change how the smoke breaks up, so check again at the final size.
+- When smoke leaks through a thin collider, lower Collision Voxel Size.

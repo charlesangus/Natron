@@ -123,8 +123,8 @@ maxScalar(const SparseTileField& field,
 TEST(PyroCombustion, FlameBurnsOutOverItsLifespan)
 {
     PyroStepSettings s = boxSettings(2);
-    s.combustion.createFlame = true;
-    s.combustion.flameLifespan = 0.5;
+    s.combustion.flame.createFlame = true;
+    s.combustion.flame.flameLifespan = 0.5;
     PyroStepper stepper(flameBall(2, 5, 1.f));
     std::string error;
     // At 24 frames per second, 0.5 seconds is 12 solved frames.
@@ -154,17 +154,79 @@ TEST(PyroCombustion, BurnIsZeroWithoutTheFlameField)
 TEST(PyroCombustion, ExpansionWritesTheRemappedFlame)
 {
     SparseTileField field = flameBall(2, 4, 0.5f);
-    PyroCombustionSettings c;
-    c.addExpansion = true;
-    c.expansionRate = 3.;
-    c.expansionFlame.range = { 0., 0.25 };
-    const int divergence = pyroApplyExpansion(field, c);
+    PyroCombustionPassSettings pass;
+    pass.flame.addExpansion = true;
+    pass.flame.expansionRate = 3.;
+    pass.flame.expansionFlame.range = { 0., 0.25 };
+    (void)pyroApplyCombustion(field, 0.1, pass);
+    const int divergence = field.scalarFieldIndex(kPyroDivergenceField);
     ASSERT_GE(divergence, 0);
     EXPECT_FLOAT_EQ(3.f, field.scalarValue(divergence, 8, 8, 8));
     EXPECT_FLOAT_EQ(0.f, field.scalarValue(divergence, 1, 1, 1));
 
-    c.addExpansion = false;
-    EXPECT_EQ(-1, pyroApplyExpansion(field, c));
+    pass.flame.addExpansion = false;
+    SparseTileField still = flameBall(2, 4, 0.5f);
+    (void)pyroApplyCombustion(still, 0.1, pass);
+    EXPECT_LT(still.scalarFieldIndex(kPyroDivergenceField), 0);
+}
+
+// A ball of fuel, sourced once into a field that has no flame, with only Create Flame and Add
+// Expansion turned on.
+TEST(PyroCombustion, AFuelBallBurnsIntoSmokeAndExpands)
+{
+    const int tiles = 3;
+    const int n = tiles * kSparseTileDim;
+    PyroStepSettings s = boxSettings(tiles);
+    s.combustion.flame.createFlame = true;
+    s.combustion.flame.addExpansion = true;
+    const SparseTileField fuel = flameBall(tiles, 5, 1.f);
+    PyroStepHooks hooks;
+    hooks.source = [&fuel, n](SparseTileField& field, const PyroSubstep& sub) {
+        if ((sub.frame != 1) || (sub.index != 0)) {
+            return;
+        }
+        const int from = fuel.scalarFieldIndex(kPyroFlameField);
+        int to = field.scalarFieldIndex(kPyroFlameField);
+        if (to < 0) {
+            to = field.addScalarField(kPyroFlameField, 0.f);
+        }
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                for (int k = 0; k < n; ++k) {
+                    (void)field.setScalarValue(to, i, j, k, fuel.scalarValue(from, i, j, k));
+                }
+            }
+        }
+    };
+    SparseTileField start = pyroMakeField(kVoxel, 1.);
+    start.setActiveTiles(tileBox(tiles));
+    PyroStepper stepper(std::move(start));
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, s, hooks, NULL, &error)) << error;
+    ASSERT_TRUE(stepper.syncHost(&error)) << error;
+    const float burning = maxScalar(stepper.field(), kPyroFlameField);
+    EXPECT_GT(burning, 0.f);
+    EXPECT_LT(burning, 1.f);
+    // Emission keeps the larger of the smoke and half the flame it reads, 1 before it burns.
+    const float smoke = maxScalar(stepper.field(), kPyroDensityField);
+    EXPECT_GT(smoke, 0.4f);
+    EXPECT_LE(smoke, 0.5f + 1e-5f);
+
+    const int divergence = stepper.field().scalarFieldIndex(kPyroDivergenceField);
+    ASSERT_GE(divergence, 0);
+    const float* goal = stepper.field().scalarData(divergence);
+    double integral = 0.;
+    for (std::size_t i = 0; i < stepper.field().tileCount() * kSparseTileVoxels; ++i) {
+        integral += goal[i] * kVoxel * kVoxel * kVoxel;
+    }
+    EXPECT_GT(integral, 0.);
+
+    for (int frame = 2; frame <= 14; ++frame) {
+        ASSERT_EQ(PyroStepResult::eOk, stepper.step(frame, s, hooks, NULL, &error)) << error;
+    }
+    ASSERT_TRUE(stepper.syncHost(&error)) << error;
+    EXPECT_LT(maxScalar(stepper.field(), kPyroFlameField), 1e-5f);
+    EXPECT_GT(maxScalar(stepper.field(), kPyroDensityField), 0.05f) << "the smoke outlives its flame";
 }
 
 // The pressure solve makes each cell's divergence its goal, so the flux out of the whole box
@@ -174,8 +236,8 @@ TEST(PyroCombustion, ExpansionPushesTheGoalDivergenceOutward)
     const int tiles = 3;
     const int n = tiles * kSparseTileDim;
     PyroStepSettings s = boxSettings(tiles);
-    s.combustion.addExpansion = true;
-    s.combustion.expansionRate = 2.;
+    s.combustion.flame.addExpansion = true;
+    s.combustion.flame.expansionRate = 2.;
     s.project.pressure.tolerance = 1e-6;
     s.project.pressure.maxIterations = 400;
     PyroStepper stepper(flameBall(tiles, 5, 1.f));
@@ -218,8 +280,8 @@ TEST(PyroCombustion, ExpansionInASealedDomainRemovesTheNetDivergence)
     const int tiles = 3;
     const int n = tiles * kSparseTileDim;
     PyroStepSettings s = boxSettings(tiles);
-    s.combustion.addExpansion = true;
-    s.combustion.expansionRate = 2.;
+    s.combustion.flame.addExpansion = true;
+    s.combustion.flame.expansionRate = 2.;
     s.project.pressure.tolerance = 1e-6;
     s.project.pressure.maxIterations = 400;
     s.project.pressure.walls.enabled = true;
@@ -236,8 +298,8 @@ TEST(PyroCombustion, ExpansionInASealedDomainRemovesTheNetDivergence)
 TEST(PyroCombustion, AnAbortInsideASubstepStopsTheFrame)
 {
     PyroStepSettings s = boxSettings(2);
-    s.combustion.createFlame = true;
-    s.combustion.flameLifespan = 0.5;
+    s.combustion.flame.createFlame = true;
+    s.combustion.flame.flameLifespan = 0.5;
     s.project.pressure.tolerance = 0.;
     s.project.pressure.maxIterations = 400;
     std::string error;

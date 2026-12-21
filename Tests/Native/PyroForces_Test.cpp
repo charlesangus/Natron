@@ -26,11 +26,13 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -38,10 +40,8 @@
 #include "Engine/Geo/Pyro/PyroForces.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroSideInputCache.h"
-#include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
-#include "Engine/Geo/Sparse/SparseTileVDB.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Native/NativeGpuParity.h"
@@ -96,30 +96,24 @@ box(float temperature,
     return field;
 }
 
-PyroForceSettings
-noForces()
+PyroBuoyancySettings
+noBuoyancy()
 {
-    PyroForceSettings s;
+    PyroBuoyancySettings s;
     s.buoyancyScale = 0.;
 
     return s;
 }
 
-PyroSourceVolume
-vectorVolume(const std::string& name,
-             const SparseTileVec3f& value)
+PyroWindSettings
+wind(double speed,
+     const std::array<double, 3>& direction)
 {
-    SparseTileField field(kVoxel, { 0., 0., 0. }, 1.);
-    const int index = field.addVectorField(name, { 0.f, 0.f, 0.f });
-    field.setActiveTiles(tileBox(2));
-    float* data = field.vectorData(index);
-    for (std::size_t i = 0; i < field.tileCount() * kSparseTileVoxels; ++i) {
-        for (std::size_t c = 0; c < 3; ++c) {
-            data[i * 3 + c] = value[c];
-        }
-    }
+    PyroWindSettings s;
+    s.windSpeed = speed;
+    s.windDirection = direction;
 
-    return { name, sparseTileExportVector(field, index) };
+    return s;
 }
 
 SparseTileField
@@ -144,10 +138,10 @@ varied()
     return field;
 }
 
-PyroForceSettings
-everyForce()
+PyroBuoyancySettings
+everyBuoyancy()
 {
-    PyroForceSettings s;
+    PyroBuoyancySettings s;
     s.buoyancyScale = 1.5;
     s.gravityDirection = { 0.3, -1., 0.2 };
     s.densityInfluencesGravity = true;
@@ -159,10 +153,46 @@ everyForce()
         s.densityRamp[static_cast<std::size_t>(i)] = (float)(x * x);
     }
     s.terminalVelocity = 0.05;
-    s.windSpeed = 0.8;
-    s.windDirection = { 1., 0., 1. };
 
     return s;
+}
+
+// The value of scalar @p index at the @p axis face of voxel (i, j, k): the mean of the two voxels sharing it.
+double
+atFace(const SparseTileField& field,
+       int index,
+       int axis,
+       int i,
+       int j,
+       int k)
+{
+    const int below[3] = { i - (axis == 0), j - (axis == 1), k - (axis == 2) };
+
+    return 0.5 * ((double)field.scalarValue(index, below[0], below[1], below[2]) + (double)field.scalarValue(index, i, j, k));
+}
+
+// The largest difference between @p field's velocity and @p expected(axis, i, j, k, velocity before)
+// over the faces of voxels [lo, hi) on each axis, @p before holding the velocity before.
+double
+worstAgainst(const SparseTileField& before,
+             const SparseTileField& field,
+             int lo,
+             int hi,
+             const std::function<double(int, int, int, int, double)>& expected)
+{
+    double worst = 0.;
+    for (int a = 0; a < 3; ++a) {
+        for (int i = lo; i < hi; ++i) {
+            for (int j = lo; j < hi; ++j) {
+                for (int k = lo; k < hi; ++k) {
+                    const double want = expected(a, i, j, k, before.velocityValue(a, i, j, k));
+                    worst = std::max(worst, std::abs(want - field.velocityValue(a, i, j, k)));
+                }
+            }
+        }
+    }
+
+    return worst;
 }
 
 PyroSubstep
@@ -271,40 +301,40 @@ sameVelocity(const SparseTileField& x,
 
 TEST(PyroForces, HotCellsAccelerateAgainstGravityAtTheBuoyancyScale)
 {
-    PyroForceSettings s;
+    PyroBuoyancySettings s;
     s.buoyancyScale = 2.;
     const double T = 0.5;
     const double expected = s.buoyancyScale * s.gravityAcceleration * T * (s.referenceTemperature - s.ambientTemperature) / s.ambientTemperature * kStep;
 
     SparseTileField hot = box((float)T, 0.f);
-    pyroApplyForces(hot, kStep, s);
+    pyroApplyBuoyancy(hot, kStep, s);
     EXPECT_NEAR(expected, hot.velocityValue(1, 6, 6, 6), 1e-5 * expected);
     EXPECT_NEAR(0., hot.velocityValue(0, 6, 6, 6), 1e-7);
     EXPECT_NEAR(0., hot.velocityValue(2, 6, 6, 6), 1e-7);
 
     SparseTileField cold = box(0.f, 0.f);
-    pyroApplyForces(cold, kStep, s);
+    pyroApplyBuoyancy(cold, kStep, s);
     EXPECT_NEAR(0., cold.velocityValue(1, 6, 6, 6), 1e-7);
 
     s.gravityDirection = { 2., 0., 0. };
     SparseTileField sideways = box((float)T, 0.f);
-    pyroApplyForces(sideways, kStep, s);
+    pyroApplyBuoyancy(sideways, kStep, s);
     EXPECT_NEAR(-expected, sideways.velocityValue(0, 6, 6, 6), 1e-5 * expected);
     EXPECT_NEAR(0., sideways.velocityValue(1, 6, 6, 6), 1e-7);
 }
 
 TEST(PyroForces, TerminalVelocityCapsTheSpeed)
 {
-    PyroForceSettings s = noForces();
+    PyroBuoyancySettings s = noBuoyancy();
     s.densityInfluencesGravity = true;
     s.terminalVelocity = 0.5;
     SparseTileField limited = box(0.f, 1.f);
     SparseTileField free = box(0.f, 1.f);
-    PyroForceSettings unlimited = s;
+    PyroBuoyancySettings unlimited = s;
     unlimited.terminalVelocity = 0.;
     for (int n = 0; n < 48; ++n) {
-        pyroApplyForces(limited, kStep, s);
-        pyroApplyForces(free, kStep, unlimited);
+        pyroApplyBuoyancy(limited, kStep, s);
+        pyroApplyBuoyancy(free, kStep, unlimited);
         EXPECT_GE(limited.velocityValue(1, 6, 6, 6), -s.terminalVelocity - 1e-6) << "substep " << n;
     }
     EXPECT_NEAR(-s.terminalVelocity, limited.velocityValue(1, 6, 6, 6), 1e-6);
@@ -314,7 +344,7 @@ TEST(PyroForces, TerminalVelocityCapsTheSpeed)
 
 TEST(PyroForces, DensityRampWeighsGravity)
 {
-    PyroForceSettings s = noForces();
+    PyroBuoyancySettings s = noBuoyancy();
     s.densityInfluencesGravity = true;
     s.densityRange = { 0., 2. };
     s.densityRamp.assign(kPyroDensityRampSamples, 0.f);
@@ -322,17 +352,15 @@ TEST(PyroForces, DensityRampWeighsGravity)
         s.densityRamp[static_cast<std::size_t>(i)] = (float)i / (float)(kPyroDensityRampSamples - 1);
     }
     SparseTileField field = box(0.f, 1.f);
-    pyroApplyForces(field, kStep, s);
+    pyroApplyBuoyancy(field, kStep, s);
     EXPECT_NEAR(-s.gravityAcceleration * 0.5 * kStep, field.velocityValue(1, 6, 6, 6), 1e-5);
 }
 
 TEST(PyroForces, WindPullsTheVelocityAndBecomesTheBackground)
 {
-    PyroForceSettings s = noForces();
-    s.windSpeed = 2.;
-    s.windDirection = { 0., 0., 3. };
+    const PyroWindSettings s = wind(2., { 0., 0., 3. });
     SparseTileField field = box(0.f, 0.f);
-    pyroApplyForces(field, kStep, s);
+    pyroApplyWind(field, kStep, s);
     EXPECT_NEAR(2. * (1. - std::exp(-kStep)), field.velocityValue(2, 6, 6, 6), 1e-6);
     const SparseTileVec3f background = field.velocityBackground();
     EXPECT_FLOAT_EQ(0.f, background[0]);
@@ -341,90 +369,69 @@ TEST(PyroForces, WindPullsTheVelocityAndBecomesTheBackground)
 
 TEST(PyroForces, AWindDroppingToZeroClearsTheBackground)
 {
-    PyroForceSettings s = noForces();
-    s.windSpeed = 2.;
+    PyroWindSettings s = wind(2., { 1., 0., 0. });
     SparseTileField field = box(0.f, 0.f);
-    pyroApplyForces(field, kStep, s);
+    pyroApplyWind(field, kStep, s);
     ASSERT_FLOAT_EQ(2.f, field.velocityBackground()[0]);
 
     s.windSpeed = 0.;
-    pyroApplyForces(field, kStep, s);
+    pyroApplyWind(field, kStep, s);
     const SparseTileVec3f background = field.velocityBackground();
     EXPECT_FLOAT_EQ(0.f, background[0]);
     EXPECT_FLOAT_EQ(0.f, background[1]);
     EXPECT_FLOAT_EQ(0.f, background[2]);
 }
 
-TEST(PyroForces, AnAbsoluteForceAddsItsAccelerationTimesTheStep)
+TEST(PyroForces, TheBuoyancyStepFollowsTheFieldsAtEachFace)
 {
-    const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", { 0.f, 3.f, -1.f }) };
-    for (const float density : { 0.f, 5.f }) {
-        SparseTileField field = box(0.f, density);
-        PyroForceVolumes forces;
-        std::vector<std::string> missing;
-        std::string error;
-        ASSERT_TRUE(pyroPrepareForceVolumes(field, std::string(), "push", volumes, &forces, &missing, &error)) << error;
-        ASSERT_TRUE(missing.empty());
-        pyroApplyForceVolumes(field, kStep, forces, kPyroDensityField);
-        EXPECT_NEAR(3. * kStep, field.velocityValue(1, 6, 6, 6), 1e-6) << "density " << density;
-        EXPECT_NEAR(-1. * kStep, field.velocityValue(2, 6, 6, 6), 1e-6) << "density " << density;
-        EXPECT_NEAR(0., field.velocityValue(0, 6, 6, 6), 1e-7) << "density " << density;
-    }
-}
-
-TEST(PyroForces, AScaledForceActsInProportionToTheDensity)
-{
-    const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", { 0.f, 3.f, 0.f }) };
-    SparseTileField field = box(0.f, 0.5f);
-    PyroForceVolumes forces;
-    std::vector<std::string> missing;
-    std::string error;
-    ASSERT_TRUE(pyroPrepareForceVolumes(field, "push gone", std::string(), volumes, &forces, &missing, &error)) << error;
-    ASSERT_EQ(1u, missing.size());
-    EXPECT_EQ("gone", missing.front());
-    pyroApplyForceVolumes(field, kStep, forces, kPyroDensityField);
-    EXPECT_NEAR(3. * 0.5 * kStep, field.velocityValue(1, 6, 6, 6), 1e-6);
-}
-
-TEST(PyroForces, TheBuoyancyStepIsTheForcesWithoutWind)
-{
-    PyroForceSettings oracle = everyForce();
-    oracle.windSpeed = 0.;
-    SparseTileField expected = varied();
-    pyroApplyForces(expected, kStep, oracle);
-
-    const PyroBuoyancyStep step(oracle);
+    const PyroBuoyancySettings s = everyBuoyancy();
+    const PyroBuoyancyStep step(s);
     EXPECT_TRUE(step.writesVelocity());
+    EXPECT_FALSE(step.setsVelocityBackground());
+    const SparseTileField before = varied();
     SparseTileField field = varied();
-    step.applyCpu(field, substep());
-    EXPECT_TRUE(sameVelocity(expected, field));
-    const SparseTileVec3f background = field.velocityBackground();
-    EXPECT_FLOAT_EQ(0.f, background[0]);
-    EXPECT_FLOAT_EQ(0.f, background[1]);
-    EXPECT_FLOAT_EQ(0.f, background[2]);
     EXPECT_TRUE(step.note(field).empty());
+    field.setVelocityBackground({ 0.f, 0.25f, 0.f });
+    step.applyCpu(field, substep());
+    EXPECT_FLOAT_EQ(0.25f, field.velocityBackground()[1]);
+
+    const int temperature = before.scalarFieldIndex(kPyroTemperatureField);
+    const int density = before.scalarFieldIndex(kPyroDensityField);
+    const double length = std::sqrt(0.3 * 0.3 + 1. + 0.2 * 0.2);
+    std::size_t held = 0;
+    const double worst = worstAgainst(before, field, 1, 24, [&](int a, int i, int j, int k, double v) {
+        const double g = s.gravityDirection[(std::size_t)a] / length;
+        const double T = atFace(before, temperature, a, i, j, k);
+        const double rise = 1.5 * 9.81 * T * (590. - 295.) / 295. * kStep;
+        const double remapped = std::clamp((atFace(before, density, a, i, j, k) - 0.1) / 0.8, 0., 1.);
+        const double fall = 0.7 * 9.81 * remapped * remapped * std::abs(g) * kStep;
+        const double alongGravity = (g > 0.) ? v : -v;
+        const double room = std::max(0., 0.05 * std::abs(g) - alongGravity);
+        held += (room < fall) ? 1 : 0;
+
+        return v - rise * g + std::copysign(std::min(fall, room), g);
+    });
+    EXPECT_LT(worst, 1e-5);
+    EXPECT_GT(held, 0u);
 }
 
-TEST(PyroForces, TheWindStepIsTheForcesWithoutBuoyancy)
+TEST(PyroForces, TheWindStepPullsEveryFaceTowardTheWind)
 {
-    PyroForceSettings oracle = everyForce();
-    oracle.buoyancyScale = 0.;
-    oracle.densityInfluencesGravity = false;
-    SparseTileField expected = varied();
-    pyroApplyForces(expected, kStep, oracle);
-
-    const PyroWindStep step(oracle);
+    const PyroWindStep step(wind(0.8, { 1., 0., 1. }));
     EXPECT_TRUE(step.writesVelocity());
+    EXPECT_TRUE(step.setsVelocityBackground());
     EXPECT_TRUE(step.residentFields().empty());
+    const SparseTileField before = varied();
     SparseTileField field = varied();
     step.applyCpu(field, substep());
-    EXPECT_LT(worstVelocityDifference(expected, field), 1e-6);
-    const SparseTileVec3f want = expected.velocityBackground();
-    const SparseTileVec3f got = field.velocityBackground();
+    const double along = 0.8 / std::sqrt(2.);
+    const double target[3] = { along, 0., along };
+    EXPECT_LT(worstAgainst(before, field, 0, 24, [&](int a, int /*i*/, int /*j*/, int /*k*/, double v) { return target[a] + (v - target[a]) * std::exp(-kStep); }), 1e-6);
+    const SparseTileVec3f background = field.velocityBackground();
     const SparseTileVec3f stepWind = step.velocityBackground();
     for (std::size_t c = 0; c < 3; ++c) {
-        EXPECT_FLOAT_EQ(want[c], got[c]) << "component " << c;
-        EXPECT_FLOAT_EQ(want[c], stepWind[c]) << "component " << c;
+        EXPECT_FLOAT_EQ((float)target[c], background[c]) << "component " << c;
+        EXPECT_FLOAT_EQ((float)target[c], stepWind[c]) << "component " << c;
     }
 }
 
@@ -455,45 +462,33 @@ TEST(PyroForces, BuoyancyWithoutATemperatureFieldAsksForItAndSaysSo)
     EXPECT_TRUE(PyroBuoyancyStep(none).residentFields().empty());
 }
 
-TEST(PyroForces, AnAbsoluteFieldForceStepIsTheForceVolumes)
+TEST(PyroForces, AFieldForceAddsItsAccelerationTimesTheStep)
 {
-    const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", constant(0, 0, 0)) };
-    SparseTileField expected = varied();
-    PyroForceVolumes forces;
-    std::vector<std::string> missing;
-    std::string error;
-    ASSERT_TRUE(pyroPrepareForceVolumes(expected, std::string(), "push", volumes, &forces, &missing, &error)) << error;
-    pyroApplyForceVolumes(expected, kStep, forces, kPyroDensityField);
+    const SparseTileField before = varied();
+    const int density = before.scalarFieldIndex(kPyroDensityField);
+    const SparseTileVec3f push = constant(0, 0, 0);
+    for (const PyroFieldForceMode mode : { PyroFieldForceMode::eAbsolute, PyroFieldForceMode::eScaled }) {
+        for (const bool asScalars : { false, true }) {
+            PyroFieldForceSettings s;
+            s.mode = mode;
+            s.volumes = { "push" };
+            const PyroFieldForceStep step(s, sideTiles("push", { 0., 0., 0. }, constant, asScalars));
+            EXPECT_TRUE(step.writesVelocity());
+            SparseTileField field = varied();
+            EXPECT_TRUE(step.note(field).empty()) << step.note(field);
+            step.applyCpu(field, substep());
+            // The volume fills voxels [0, 16) of the simulation's 24.
+            const bool scaled = mode == PyroFieldForceMode::eScaled;
+            const double inside = worstAgainst(before, field, 1, 15, [&](int a, int i, int j, int k, double v) {
+                const double weight = scaled ? atFace(before, density, a, i, j, k) : 1.;
 
-    for (const bool asScalars : { false, true }) {
-        PyroFieldForceSettings s;
-        s.mode = PyroFieldForceMode::eAbsolute;
-        s.volumes = { "push" };
-        const PyroFieldForceStep step(s, sideTiles("push", { 0., 0., 0. }, constant, asScalars));
-        EXPECT_TRUE(step.writesVelocity());
-        SparseTileField field = varied();
-        EXPECT_TRUE(step.note(field).empty()) << step.note(field);
-        step.applyCpu(field, substep());
-        EXPECT_LT(worstVelocityDifference(expected, field), 1e-5) << "scalars " << asScalars;
+                return v + push[(std::size_t)a] * weight * kStep;
+            });
+            EXPECT_LT(inside, 1e-6) << "scalars " << asScalars << " scaled " << scaled;
+            const double outside = worstAgainst(before, field, 18, 24, [](int, int, int, int, double v) { return v; });
+            EXPECT_EQ(outside, 0.) << "scalars " << asScalars << " scaled " << scaled;
+        }
     }
-}
-
-TEST(PyroForces, AScaledFieldForceStepIsTheScaledForceVolumes)
-{
-    const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", constant(0, 0, 0)) };
-    SparseTileField expected = varied();
-    PyroForceVolumes forces;
-    std::vector<std::string> missing;
-    std::string error;
-    ASSERT_TRUE(pyroPrepareForceVolumes(expected, "push", std::string(), volumes, &forces, &missing, &error)) << error;
-    pyroApplyForceVolumes(expected, kStep, forces, kPyroDensityField);
-
-    PyroFieldForceSettings s;
-    s.mode = PyroFieldForceMode::eScaled;
-    const PyroFieldForceStep step(s, sideTiles("push", { 0., 0., 0. }, constant, false));
-    SparseTileField field = varied();
-    step.applyCpu(field, substep());
-    EXPECT_LT(worstVelocityDifference(expected, field), 1e-5);
 }
 
 TEST(PyroForces, TheFieldForceScaleMultipliesTheAcceleration)
@@ -582,37 +577,6 @@ gpuDifference(GpuParityRuntime& rt,
 } // namespace
 #endif // NATRON_HAVE_GPU
 
-TEST(PyroForces, GpuMatchesCpu)
-{
-#ifdef NATRON_HAVE_GPU
-    std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
-        return;
-    }
-    const PyroForceSettings s = everyForce();
-    SparseTileField cpu = varied();
-    SparseTileField gpu = varied();
-    pyroApplyForces(cpu, kStep, s);
-
-    gpu.setVelocityBackground(pyroWindVelocity(s));
-    gpu::GpuRuntime& vk = rt->runtime();
-    SparseTileFieldGpu device;
-    const gpu::GpuStatus uploaded = device.upload(vk, gpu);
-    ASSERT_TRUE(bool(uploaded)) << uploaded.message;
-    std::unique_ptr<gpu::GpuRecordContext> context;
-    const gpu::GpuStatus created = vk.newRecordContext(context);
-    ASSERT_TRUE(bool(created)) << created.message;
-    const gpu::GpuStatus recorded = pyroApplyForcesGpu(*context, gpu, device, kStep, s);
-    ASSERT_TRUE(bool(recorded)) << recorded.message;
-    const gpu::GpuStatus submitted = context->submitAndWait();
-    ASSERT_TRUE(bool(submitted)) << submitted.message;
-    const gpu::GpuStatus downloaded = device.download(vk, gpu);
-    ASSERT_TRUE(bool(downloaded)) << downloaded.message;
-    device.release();
-    EXPECT_LT(worstVelocityDifference(cpu, gpu), 1e-4);
-#endif
-}
-
 TEST(PyroForces, TheBuoyancyStepRunsTheSameOnTheGpu)
 {
 #ifdef NATRON_HAVE_GPU
@@ -620,7 +584,7 @@ TEST(PyroForces, TheBuoyancyStepRunsTheSameOnTheGpu)
     if (!createRuntime(rt)) {
         return;
     }
-    const PyroBuoyancyStep step(everyForce());
+    const PyroBuoyancyStep step(everyBuoyancy());
     std::string why;
     EXPECT_TRUE(step.gpuRuns(&why)) << why;
     EXPECT_LT(gpuDifference(*rt, step, { 0.f, 0.f, 0.f }), 1e-4);
@@ -634,7 +598,7 @@ TEST(PyroForces, TheWindStepRunsTheSameOnTheGpu)
     if (!createRuntime(rt)) {
         return;
     }
-    const PyroWindStep step(everyForce());
+    const PyroWindStep step(wind(0.8, { 1., 0., 1. }));
     std::string why;
     EXPECT_TRUE(step.gpuRuns(&why)) << why;
     EXPECT_LT(gpuDifference(*rt, step, step.velocityBackground()), 1e-4);

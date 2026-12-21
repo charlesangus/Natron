@@ -443,7 +443,7 @@ TEST_F(PyroBakeVolumeTest, RegisteredIdentityAndKnobDefaults)
     EXPECT_EQ("", materialPath->getValue());
 }
 
-class PyroSolverLookTest
+class PyroBakeVolumeNodeTest
     : public BaseTest {
 protected:
     DisableUnreachableRAMPurging _noPurging;
@@ -470,9 +470,8 @@ protected:
         return node;
     }
 
-    // A PyroSolver sourcing a fog sphere of radius 0.5, both of voxel size 0.2, with Look on and
-    // the fire baked from the density field.
-    NodePtr solverWithLook()
+    // A PyroSolver sourcing a fog sphere of radius 0.5, both of voxel size 0.2.
+    NodePtr solverOnFog()
     {
         NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
         NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
@@ -492,11 +491,6 @@ protected:
             setDouble(node, kPyroSolverParamSize, 2.4, d);
             setDouble(node, kPyroSolverParamCenter, 0., d);
         }
-        setBool(node, kPyroSolverParamEnableLook, true);
-        setString(node, kPyroBakeParamFireIntensityVolume, "density");
-        setString(node, kPyroBakeParamFireColorVolume, "density");
-        setChoice(node, "fireIntensityMode", 0);
-        setChoice(node, "fireColorMode", 1);
 
         return node;
     }
@@ -644,28 +638,25 @@ protected:
     std::vector<NodePtr> _nodes;
 };
 
-TEST_F(PyroSolverLookTest, LookOnExportsTheBakedEmission)
+TEST_F(PyroBakeVolumeNodeTest, EditingTheBakeOfASolverDoesNotSolveAgain)
 {
-    NodePtr node = solverWithLook();
+    NodePtr solver = solverOnFog();
+    NodePtr node = add(PLUGINID_NATRON_PYROBAKEVOLUME);
+    ASSERT_TRUE(solver != NULL);
     ASSERT_TRUE(node != NULL);
-    GeoDetailConstPtr detail;
-    std::string error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
-    ASSERT_TRUE(detail != NULL);
-    const std::vector<std::string> names = vdbNames(detail);
-    EXPECT_TRUE(hasName(names, "emission"));
-    EXPECT_TRUE(hasName(names, kPyroDensityField));
-}
-
-TEST_F(PyroSolverLookTest, EditingTheLookDoesNotSolveAgain)
-{
-    NodePtr node = solverWithLook();
-    ASSERT_TRUE(node != NULL);
-    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
+    connectNodes(solver, node, 0, true);
+    setString(node, kPyroBakeParamFireIntensityVolume, "density");
+    setString(node, kPyroBakeParamFireColorVolume, "density");
+    setChoice(node, "fireIntensityMode", 0);
+    setChoice(node, "fireColorMode", 1);
+    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(solver->getEffectInstance());
     ASSERT_TRUE(pyro != NULL);
     GeoDetailConstPtr detail;
     std::string error;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    EXPECT_TRUE(hasName(vdbNames(detail), "emission"));
+    EXPECT_TRUE(hasName(vdbNames(detail), kPyroDensityField));
     const std::uint64_t solved = pyro->getSolvedFrameCount();
     EXPECT_GT(solved, 0u);
 
@@ -676,32 +667,11 @@ TEST_F(PyroSolverLookTest, EditingTheLookDoesNotSolveAgain)
     ASSERT_TRUE(edited != NULL);
     EXPECT_EQ(solved, pyro->getSolvedFrameCount());
     EXPECT_FALSE(hasName(vdbNames(edited), "emission"));
-
-    setDouble(node, kPyroSolverParamTimeScale, 0.5);
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
-    EXPECT_GT(pyro->getSolvedFrameCount(), solved);
 }
 
-TEST_F(PyroSolverLookTest, AssignMaterialStampsEveryVolumeWithThePath)
+TEST_F(PyroBakeVolumeNodeTest, AssignMaterialOffLeavesTheVolumesUnbound)
 {
-    NodePtr node = solverWithLook();
-    ASSERT_TRUE(node != NULL);
-    setBool(node, kPyroBakeParamAssignMaterial, true);
-    setString(node, kPyroBakeParamMaterialPath, "/materials/fire");
-    GeoDetailConstPtr detail;
-    std::string error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
-    ASSERT_TRUE(detail != NULL);
-    const std::vector<std::string> paths = materialPaths(detail);
-    ASSERT_GE(paths.size(), 2u);
-    for (const std::string& path : paths) {
-        EXPECT_EQ("/materials/fire", path);
-    }
-}
-
-TEST_F(PyroSolverLookTest, AssignMaterialOffLeavesTheVolumesUnbound)
-{
-    NodePtr node = solverWithLook();
+    NodePtr node = bakeOfFog();
     ASSERT_TRUE(node != NULL);
     setString(node, kPyroBakeParamMaterialPath, "/materials/fire");
     GeoDetailConstPtr detail;
@@ -713,29 +683,7 @@ TEST_F(PyroSolverLookTest, AssignMaterialOffLeavesTheVolumesUnbound)
     }
 }
 
-TEST_F(PyroSolverLookTest, EditingTheMaterialPathDoesNotSolveAgain)
-{
-    NodePtr node = solverWithLook();
-    ASSERT_TRUE(node != NULL);
-    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
-    ASSERT_TRUE(pyro != NULL);
-    GeoDetailConstPtr detail;
-    std::string error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
-    const std::uint64_t solved = pyro->getSolvedFrameCount();
-
-    setBool(node, kPyroBakeParamAssignMaterial, true);
-    setString(node, kPyroBakeParamMaterialPath, "/materials/smoke");
-    GeoDetailConstPtr edited;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
-    EXPECT_EQ(solved, pyro->getSolvedFrameCount());
-    ASSERT_TRUE(edited != NULL);
-    for (const std::string& path : materialPaths(edited)) {
-        EXPECT_EQ("/materials/smoke", path);
-    }
-}
-
-TEST_F(PyroSolverLookTest, BakeVolumeAssignMaterialStampsEveryVolume)
+TEST_F(PyroBakeVolumeNodeTest, AssignMaterialStampsEveryVolume)
 {
     NodePtr node = bakeOfFog();
     ASSERT_TRUE(node != NULL);
@@ -752,7 +700,7 @@ TEST_F(PyroSolverLookTest, BakeVolumeAssignMaterialStampsEveryVolume)
     }
 }
 
-TEST_F(PyroSolverLookTest, BakeVolumeAssignMaterialWithAnEmptyPathWarnsAndLeavesVolumesUnbound)
+TEST_F(PyroBakeVolumeNodeTest, AssignMaterialWithAnEmptyPathWarnsAndLeavesVolumesUnbound)
 {
     NodePtr node = bakeOfFog();
     ASSERT_TRUE(node != NULL);
@@ -771,7 +719,7 @@ TEST_F(PyroSolverLookTest, BakeVolumeAssignMaterialWithAnEmptyPathWarnsAndLeaves
     EXPECT_TRUE(message.contains(QString::fromUtf8("Material Path")));
 }
 
-TEST_F(PyroSolverLookTest, MaxVisResolutionAddsAProxyPurposeCopyOfEveryLargeVolume)
+TEST_F(PyroBakeVolumeNodeTest, MaxVisResolutionAddsAProxyPurposeCopyOfEveryLargeVolume)
 {
     NodePtr node = bakeOfFog(0.02);
     ASSERT_TRUE(node != NULL);
@@ -815,7 +763,7 @@ TEST_F(PyroSolverLookTest, MaxVisResolutionAddsAProxyPurposeCopyOfEveryLargeVolu
     EXPECT_EQ(renders, proxies);
 }
 
-TEST_F(PyroSolverLookTest, MaxVisResolutionOffOutputsTheOriginalsWithNoPurpose)
+TEST_F(PyroBakeVolumeNodeTest, MaxVisResolutionOffOutputsTheOriginalsWithNoPurpose)
 {
     NodePtr node = bakeOfFog(0.02);
     ASSERT_TRUE(node != NULL);
@@ -829,7 +777,7 @@ TEST_F(PyroSolverLookTest, MaxVisResolutionOffOutputsTheOriginalsWithNoPurpose)
     EXPECT_FALSE(vdbNames(detail).empty());
 }
 
-TEST_F(PyroSolverLookTest, MaxVisResolutionAboveTheVolumeSizeAddsNoProxy)
+TEST_F(PyroBakeVolumeNodeTest, MaxVisResolutionAboveTheVolumeSizeAddsNoProxy)
 {
     NodePtr node = bakeOfFog(0.02);
     ASSERT_TRUE(node != NULL);
@@ -840,24 +788,4 @@ TEST_F(PyroSolverLookTest, MaxVisResolutionAboveTheVolumeSizeAddsNoProxy)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &detail, &error)) << error;
     ASSERT_TRUE(detail != NULL);
     EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "usdpurpose") == NULL);
-}
-
-TEST_F(PyroSolverLookTest, EditingMaxVisResolutionDoesNotSolveAgain)
-{
-    NodePtr node = solverWithLook();
-    ASSERT_TRUE(node != NULL);
-    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
-    ASSERT_TRUE(pyro != NULL);
-    GeoDetailConstPtr detail;
-    std::string error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
-    const std::uint64_t solved = pyro->getSolvedFrameCount();
-    EXPECT_GT(solved, 0u);
-
-    setBool(node, kPyroBakeParamEnableMaxVisResolution, true);
-    setInt(node, kPyroBakeParamMaxVisResolution, 8);
-    GeoDetailConstPtr edited;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
-    ASSERT_TRUE(edited != NULL);
-    EXPECT_EQ(solved, pyro->getSolvedFrameCount());
 }

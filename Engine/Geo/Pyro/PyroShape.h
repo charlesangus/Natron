@@ -29,11 +29,10 @@
 #include "Global/Macros.h"
 
 #include <array>
-#include <memory>
 #include <string>
 #include <vector>
 
-#include "Engine/Geo/Pyro/PyroFields.h"
+#include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroNoise.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -127,25 +126,12 @@ struct PyroShapeSettings {
     PyroShreddingSettings shredding;
 };
 
-/** @brief Whether any of the forces has a non-zero amount. */
-bool pyroShapeActive(const PyroShapeSettings& settings);
-
 /**
- * @brief Whether an active block-based force has a Base Block Size below @p voxelSize, which is then
+ * @brief Whether an active block-based force of @p settings has a Base Block Size below @p voxelSize, which is then
  * used instead.
  **/
 bool pyroShapeBlockSizeClamped(const PyroShapeSettings& settings,
                                double voxelSize);
-
-/**
- * @brief Applies the shaping forces to @p field's velocity over a substep of @p dt seconds, at
- * @p time seconds, (frame - 1 + fraction) * timeScale / fps of the substep. Leaves the field alone
- * when no force is active.
- **/
-void pyroApplyShape(SparseTileField& field,
-                    double dt,
-                    double time,
-                    const PyroShapeSettings& settings);
 
 enum class PyroShapeForceKind {
     eDisturbance = 0,
@@ -153,50 +139,9 @@ enum class PyroShapeForceKind {
     eShredding,
 };
 
-/**
- * @brief Each shaping force's strength at world positions of a field, at @p time seconds, from the
- * same per-point terms pyroApplyShape() evaluates at a face: disturbance |amount * weight| * |n|
- * and turbulence |amount * weight| * |curl|, in world units per second squared, and shredding
- * |amount * f * (1 + m) * c|, per second, 0 where the threshold field has no gradient to act along.
- * A threshold or control field the field lacks leaves its weight at 1, except that shredding is 0
- * everywhere without its threshold field, as pyroApplyShape() does not shred then.
- **/
-class PyroShapeProbe {
-public:
-    PyroShapeProbe(const SparseTileField& field,
-                   double time,
-                   const PyroShapeSettings& settings);
-    ~PyroShapeProbe();
-
-    PyroShapeProbe(const PyroShapeProbe&) = delete;
-    PyroShapeProbe& operator=(const PyroShapeProbe&) = delete;
-
-    float strength(PyroShapeForceKind force,
-                   const SparseTileVec3d& world) const;
-
-private:
-    struct Terms;
-
-    const SparseTileField& _field;
-    std::unique_ptr<const Terms> _terms;
-};
-
-#ifdef NATRON_HAVE_GPU
-/**
- * @brief Records pyroApplyShape() on @p device, @p field being the host field it was uploaded from.
- * Ends with a compute barrier.
- **/
-gpu::GpuStatus pyroApplyShapeGpu(gpu::GpuRecordContext& ctx,
-                                 const SparseTileField& field,
-                                 SparseTileFieldGpu& device,
-                                 double dt,
-                                 double time,
-                                 const PyroShapeSettings& settings);
-#endif
-
 /*
- * Each pass gives, bit for bit, the velocity pyroApplyShape() gives with the other forces at a zero
- * amount. The guide field, added at 0 when missing, receives the force's mask at the voxel centres:
+ * Each pass applies its force to the field's velocity over a substep of dt seconds, at time seconds
+ * as pyroShapeNoiseTime() gives it, and leaves the velocity alone at a zero amount. The guide field, added at 0 when missing, receives the force's mask at the voxel centres:
  * the threshold weight times the control weight, or f * c (as above) for shredding, 0 where there is
  * no gradient to shred along. An inactive force writes 0.
  *

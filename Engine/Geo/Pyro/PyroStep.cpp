@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -156,6 +157,24 @@ resetEnteredTiles(SparseTileField& field,
     }
 }
 
+// The scalar fields the core stages of @p settings write that @p field lacks.
+std::vector<std::string>
+missingCoreFields(const SparseTileField& field,
+                  const PyroStepSettings& settings)
+{
+    std::vector<std::string> names;
+    for (const PyroResidentField& f : pyroCombustionWrites(settings.combustion)) {
+        if (field.scalarFieldIndex(f.name) < 0) {
+            names.push_back(f.name);
+        }
+    }
+    if (settings.calculateSpeed && (field.scalarFieldIndex(kPyroSpeedField) < 0)) {
+        names.push_back(kPyroSpeedField);
+    }
+
+    return names;
+}
+
 // The end of substep k of n, in units of 1/m of the global substep, rounded to the nearest unit.
 int
 quantizedBoundary(int k,
@@ -184,8 +203,7 @@ pyroValidateStepSettings(const PyroStepSettings& settings)
     }
     pyroValidateAdvectSettings(settings.advect);
     pyroValidateProjectSettings(settings.project);
-    pyroValidateFieldSettings(settings.fields);
-    pyroValidateCombustionSettings(settings.combustion);
+    pyroValidateCombustionPass(settings.combustion);
     pyroValidateGroundPlanes(settings.groundPlanes);
 }
 
@@ -240,7 +258,6 @@ PyroStepper::~PyroStepper()
 {
 #ifdef NATRON_HAVE_GPU
     _projectGpu.release();
-    _fields.releaseGpu();
     _device.release();
 #endif
 }
@@ -286,7 +303,6 @@ PyroStepper::releaseGpu()
 {
 #ifdef NATRON_HAVE_GPU
     _projectGpu.release();
-    _fields.releaseGpu();
     _device.release();
 #endif
     _deviceCurrent = false;
@@ -371,13 +387,12 @@ PyroStepper::substep(const PyroStepSettings& settings,
                      std::string* error)
 {
     const bool resize = !(settings.staticBounds && _bounded);
-    const bool expand = settings.combustion.addExpansion && !settings.sourceOnly;
+    const bool expand = settings.combustion.flame.addExpansion && !settings.sourceOnly;
     const bool planes = pyroAnyGroundPlane(settings.groundPlanes);
     const bool collide = hooks.collision || planes;
     if (!collide) {
         _planesCurrent = false;
     }
-    int expansion = -1;
     if (hooks.source || hooks.collision || resize || expand || (planes && !collisionIsCurrent(settings))) {
         if (!hostStage(error)) {
             return false;
@@ -411,7 +426,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
                 _planesTopology = _field.topology().identity();
             }
             if (expand) {
-                expansion = pyroApplyExpansion(_field, settings.combustion);
+                (void)pyroApplyCombustion(_field, sub.dt, settings.combustion);
             }
         } catch (const std::exception& e) {
             return fail(error, e.what());
@@ -430,29 +445,21 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
     }
     const std::vector<PyroMicrosolverStepConstPtr>& microsolvers = hooks.makeMicrosolvers ? made : hooks.microsolvers;
-    if (hooks.forces && !settings.sourceOnly) {
-        if (!hostStage(error)) {
-            return false;
-        }
-        try {
-            hooks.forces(_field, sub);
-        } catch (const std::exception& e) {
-            return fail(error, e.what());
-        }
-    }
     if (idle) {
         return true;
     }
-    std::vector<std::string> names = pyroAdvectFieldNames(settings.advect);
-    for (const std::string& name : pyroFieldAdvectNames(settings.fields)) {
-        if (std::find(names.begin(), names.end(), name) == names.end()) {
-            names.push_back(name);
-        }
+    const bool windy = std::any_of(microsolvers.begin(), microsolvers.end(), [](const PyroMicrosolverStepConstPtr& step) {
+        return step && step->setsVelocityBackground();
+    });
+    if (!windy) {
+        // The device keeps no copy of the background.
+        _field.setVelocityBackground({ 0.f, 0.f, 0.f });
     }
+    const std::vector<std::string> names = pyroAdvectFieldNames(settings.advect);
     PyroProjectSettings project = settings.project;
     project.pressure.aborted = hooks.aborted;
-    if (expansion >= 0) {
-        project.pressure.goalDivergenceField = expansion;
+    if (expand) {
+        project.pressure.goalDivergenceField = _field.scalarFieldIndex(kPyroDivergenceField);
     }
     if (collide) {
         project.pressure.solidDistanceField = _field.scalarFieldIndex(kPyroCollisionField);
@@ -466,7 +473,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
     }
     const bool correct = collide && settings.correctCollisions && !settings.correctFields.empty();
-    const bool speed = settings.fields.calculateSpeed;
+    const bool speed = settings.calculateSpeed;
 #ifdef NATRON_HAVE_GPU
     if (*onGpu && _runtime) {
         if (!deviceStage(error)) {
@@ -474,22 +481,8 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
         std::unique_ptr<gpu::GpuRecordContext> ctx;
         gpu::GpuStatus s = _runtime->newRecordContext(ctx);
-        if (s && hooks.forcesGpu) {
-            s = hooks.forcesGpu(*ctx, _field, _device, sub);
-        }
-        if (s) {
-            s = pyroApplyFieldsGpu(*ctx, _field, _device, sub.dt, settings.fields, settings.combustion);
-        }
-        PyroSolveStats diffused;
-        diffused.converged = true;
-        if (s && pyroDiffusesTemperature(settings.fields.temperature, sub.dt)) {
-            s = ctx->submitAndWait(30'000'000'000ull, hooks.aborted);
-            if (s) {
-                s = _fields.diffuseGpu(*_runtime, _field, _device, sub.dt, settings.fields.temperature, diffused);
-            }
-            if (s) {
-                s = _runtime->newRecordContext(ctx);
-            }
+        if (s && !expand) {
+            s = pyroApplyCombustionGpu(*ctx, _field, _device, sub.dt, settings.combustion);
         }
         if (s) {
             s = pyroAdvectFieldsGpu(*ctx, _field, _device, sub.dt, settings.advect, names);
@@ -504,7 +497,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
             PyroMicrosolverGpu recorder(*_runtime, ctx, hooks.aborted);
             for (const PyroMicrosolverStepConstPtr& step : microsolvers) {
                 if (hooks.aborted && hooks.aborted()) {
-                    // What was submitted before the stop, such as the diffusion, may have changed the device copy.
+                    // A microsolver may have submitted work before the stop, and so changed the device copy.
                     _hostCurrent = false;
 
                     return true;
@@ -532,7 +525,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
             return fail(error, "pyro step: the GPU solve failed: " + s.message);
         }
         if (stats) {
-            stats->converged = stats->converged && projected.converged && diffused.converged;
+            stats->converged = stats->converged && projected.converged;
             stats->removedNetDivergence = stats->removedNetDivergence || projected.pressure.removedNetDivergence;
         }
 
@@ -545,7 +538,9 @@ PyroStepper::substep(const PyroStepSettings& settings,
         return hooks.aborted && hooks.aborted();
     };
     try {
-        const PyroSolveStats diffused = _fields.apply(_field, sub.dt, settings.fields, settings.combustion);
+        if (!expand) {
+            (void)pyroApplyCombustion(_field, sub.dt, settings.combustion);
+        }
         if (stopped()) {
             return true;
         }
@@ -569,7 +564,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
         const PyroProjectStats projected = _project.step(_field, sub.dt, settings.advect, project);
         if (stats) {
-            stats->converged = stats->converged && projected.converged && diffused.converged;
+            stats->converged = stats->converged && projected.converged;
             stats->removedNetDivergence = stats->removedNetDivergence || projected.pressure.removedNetDivergence;
         }
     } catch (const std::exception& e) {
@@ -596,12 +591,14 @@ PyroStepper::step(int frame,
     PyroStepStats local;
     PyroStepStats* out = stats ? stats : &local;
     *out = PyroStepStats();
-    if (pyroFieldsMissing(_field, settings.fields, settings.combustion)) {
+    if (const std::vector<std::string> added = missingCoreFields(_field, settings); !added.empty()) {
         if (!hostStage(error)) {
             return PyroStepResult::eFailed;
         }
         try {
-            (void)pyroAddFields(_field, settings.fields, settings.combustion);
+            for (const std::string& name : added) {
+                (void)_field.addScalarField(name, 0.f);
+            }
         } catch (const std::exception& e) {
             (void)fail(error, e.what());
 

@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -363,6 +364,26 @@ TEST(PyroSourcing, AMissingVolumeIsSkippedAndNamed)
 
     ASSERT_TRUE(pyroPrepareSource(field, entry, volumes, &prepared, &missing, &error)) << error;
     EXPECT_EQ(1u, missing.size());
+}
+
+// A source of fuel fills the flame field alone: the smoke comes from the combustion reading it.
+TEST(PyroSourcing, AFuelSourceFillsFlameAndLeavesTheRestToCombustion)
+{
+    const std::vector<PyroSourceVolume> volumes = { scalarVolume("fuel", 0.8f, tileBox(2)) };
+    SparseTileField field = simulation(0.f);
+    const int flame = field.addScalarField(kPyroFlameField, 0.f);
+    PyroSourceEntry entry = scalarEntry(PyroSourceOperation::eMaximum);
+    entry.sourceVolume = "fuel";
+    entry.targetField = kPyroFlameField;
+    applyOnce(field, entry, volumes);
+    EXPECT_NEAR(0.8, field.scalarValue(flame, 3, 3, 3), 1e-6);
+    EXPECT_EQ(0.f, densityAt(field, 3, 3, 3));
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_EQ(0.f, field.velocityValue(axis, 3, 3, 3));
+    }
+
+    (void)pyroApplyCombustion(field, kFrameStep, PyroCombustionPassSettings());
+    EXPECT_NEAR(0.4, densityAt(field, 3, 3, 3), 1e-6);
 }
 
 TEST(PyroSourcing, AFrameRangeSourcesNothingPastItsLastFrame)

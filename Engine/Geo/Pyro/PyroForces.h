@@ -34,7 +34,6 @@
 
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroSideInputCache.h"
-#include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Global/GlobalDefines.h"
 
@@ -69,70 +68,24 @@ struct PyroWindSettings {
     std::array<double, 3> windDirection = { 1., 0., 0. };
 };
 
-struct PyroForceSettings
-    : PyroBuoyancySettings,
-      PyroWindSettings {
-};
-
 /** @brief Wind Direction times Wind Speed. */
 SparseTileVec3f pyroWindVelocity(const PyroWindSettings& settings);
 
-/** @brief Whether the forces change a velocity at all. */
-bool pyroForcesActive(const PyroForceSettings& settings);
-
 /**
- * @brief Applies buoyancy, density-weighted gravity and wind to @p field's velocity over a substep
- * of @p dt seconds, face by face, and makes the wind, zero without one, the velocity's background.
- * Buoyancy pushes along -gravity by buoyancyScale * g * T * (reference - ambient) / ambient, T
- * read from the temperature field at the face; density gravity pushes along gravity by gravityScale * g *
- * ramp(density remapped from densityRange), held at terminalVelocity; the wind pulls the velocity
- * toward the wind velocity with a rate of one per second.
- **/
-void pyroApplyForces(SparseTileField& field,
-                     double dt,
-                     const PyroForceSettings& settings);
-
-/**
- * @brief Force volumes on a simulation's lattice: the sum of the scaled forces, which act in
- * proportion to the density, and of the absolute ones, which do not. Accelerations, in world
- * units per second squared.
- **/
-struct PyroForceVolumes {
-    std::vector<PyroPreparedSource> scaled;
-    std::vector<PyroPreparedSource> absolute;
-};
-
-/**
- * @brief Gathers the vector volumes named in @p scaled and @p absolute (separated by spaces) onto
- * @p like's lattice. A name missing from @p volumes is appended to @p missing and left out.
- * Returns false with @p error set for a volume that is not a vector volume.
- **/
-bool pyroPrepareForceVolumes(const SparseTileField& like,
-                             const std::string& scaled,
-                             const std::string& absolute,
-                             const std::vector<PyroSourceVolume>& volumes,
-                             PyroForceVolumes* prepared,
-                             std::vector<std::string>* missing,
-                             std::string* error);
-
-/**
- * @brief Adds a * dt to every face of @p field's velocity for the absolute forces, and a * density
- * * dt for the scaled ones, density read from @p densityField at the face.
- **/
-void pyroApplyForceVolumes(SparseTileField& field,
-                           double dt,
-                           const PyroForceVolumes& forces,
-                           const std::string& densityField);
-
-/**
- * @brief The buoyancy and density-weighted gravity of pyroApplyForces() alone. The velocity
- * background is left as it is.
+ * @brief Applies buoyancy and density-weighted gravity to @p field's velocity over a substep of
+ * @p dt seconds, face by face. Buoyancy pushes along -gravity by buoyancyScale * g * T *
+ * (reference - ambient) / ambient, T read from the temperature field at the face; density gravity
+ * pushes along gravity by gravityScale * g * ramp(density remapped from densityRange), held at
+ * terminalVelocity. The velocity background is left as it is.
  **/
 void pyroApplyBuoyancy(SparseTileField& field,
                        double dt,
                        const PyroBuoyancySettings& settings);
 
-/** @brief The wind of pyroApplyForces() alone, which also makes the wind the velocity's background. */
+/**
+ * @brief Pulls the velocity toward the wind velocity with a rate of one per second, and makes the
+ * wind, zero without one, the velocity's background.
+ **/
 void pyroApplyWind(SparseTileField& field,
                    double dt,
                    const PyroWindSettings& settings);
@@ -209,6 +162,8 @@ public:
 
     bool writesVelocity() const override;
 
+    bool setsVelocityBackground() const override;
+
     bool gpuRuns(std::string* why) const override;
 
     void applyCpu(SparseTileField& field,
@@ -261,17 +216,6 @@ private:
 };
 
 #ifdef NATRON_HAVE_GPU
-/**
- * @brief Records pyroApplyForces() on @p device, @p field being the host field it was uploaded
- * from, except for the background: the caller sets the wind as the host field's velocity
- * background before uploading. Ends with a compute barrier.
- **/
-gpu::GpuStatus pyroApplyForcesGpu(gpu::GpuRecordContext& ctx,
-                                  const SparseTileField& field,
-                                  SparseTileFieldGpu& device,
-                                  double dt,
-                                  const PyroForceSettings& settings);
-
 /** @brief Records pyroApplyBuoyancy() on @p device. Ends with a compute barrier. */
 gpu::GpuStatus pyroApplyBuoyancyGpu(gpu::GpuRecordContext& ctx,
                                     const SparseTileField& field,

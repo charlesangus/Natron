@@ -36,7 +36,6 @@
 #include "Engine/Geo/Pyro/PyroAdvect.h"
 #include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
-#include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroProject.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -57,16 +56,16 @@ NATRON_NAMESPACE_ENTER
  * One frame of a pyro simulation on a SparseTileField: Global Substeps equal parts, each split
  * into as many substeps as the CFL condition asks for, up to Max Substeps. Every substep runs
  *
- *   source -> resize (the Bounds) -> collision -> expansion -> forces -> field updates ->
- *   advect the fields -> correct collisions -> speed -> microsolvers -> project the velocity
+ *   source -> resize (the Bounds) -> collision -> combustion -> advect the fields ->
+ *   correct collisions -> speed -> microsolvers -> project the velocity
  *
- * where source, collision, forces and the microsolvers are hooks the caller fills, and the fields are advected by the
- * velocity as it stands before the projection step advects it. The speed is the one the microsolvers
- * find, so it does not hold what they and the projection do to the velocity. With a collision hook or a closed
- * ground plane the collision fields (PyroCollision.h) are written on the host every substep that
- * needs it, and the projection takes them as its solid distance and solid velocity. The expansion is written on the host, from
- * the flame as sourced, because the projection reads its goal divergence from the host copy. Times are in seconds: a frame lasts
- * timeScale / framesPerSecond.
+ * where source, collision and the microsolvers are hooks the caller fills, and the fields are
+ * advected by the velocity as it stands before the projection step advects it. The speed is the one
+ * the microsolvers find, so it does not hold what they and the projection do to the velocity. With a
+ * collision hook or a closed ground plane the collision fields (PyroCollision.h) are written on the
+ * host every substep that needs it, and the projection takes them as its solid distance and solid
+ * velocity. Combustion with expansion runs on the host, because the projection reads its goal
+ * divergence from the host copy. Times are in seconds: a frame lasts timeScale / framesPerSecond.
  */
 
 inline constexpr const char* kPyroDensityField = "density";
@@ -95,7 +94,7 @@ struct PyroStepSettings {
      * of the global substep: 3 substeps of 4 last 1/4, 2/4 and 1/4.
      **/
     bool quantizeToMaxSubsteps = false;
-    // Each global substep only sources and resizes, in one substep: no forces, advection or projection.
+    // Each global substep only sources and resizes, in one substep: no combustion, microsolvers, advection or projection.
     bool sourceOnly = false;
     // The bounds are applied at the stepper's first substep and then left alone.
     bool staticBounds = false;
@@ -105,8 +104,9 @@ struct PyroStepSettings {
     SparseTileResizeSettings bounds;
     PyroAdvectSettings advect;
     PyroProjectSettings project;
-    PyroFieldSettings fields;
-    PyroCombustionSettings combustion;
+    PyroCombustionPassSettings combustion;
+    // Adds the speed field and writes it every substep.
+    bool calculateSpeed = false;
     // The Bandwidth of the collision fields; the collision hook rasterizes with the rest.
     PyroCollisionSettings collision;
     // Folded into the collision field after the collision hook.
@@ -135,18 +135,12 @@ struct PyroStepHooks {
     // After the resize: writes the collision fields over the active tiles, with
     // pyroRasterizeCollision(). Setting it makes every substep a host stage.
     std::function<void(SparseTileField&, const PyroSubstep&)> collision;
-    std::function<void(SparseTileField&, const PyroSubstep&)> forces;
-#ifdef NATRON_HAVE_GPU
-    // On the GPU only, after forces: records more forces on the device copy, the host field being
-    // the one it was uploaded from.
-    std::function<gpu::GpuStatus(gpu::GpuRecordContext&, const SparseTileField&, SparseTileFieldGpu&, const PyroSubstep&)> forcesGpu;
-#endif
     // Run in order, on whichever of the host and device copies the substep solves on. With a GPU
     // runtime set, a step that does not run on the GPU makes the whole frame solve on the CPU.
     std::vector<PyroMicrosolverStepConstPtr> microsolvers;
     // When set, gives each substep's microsolvers, and microsolvers is not read. Called once a
     // substep, except in substeps that stop after the resize, once the active tiles are the
-    // substep's and before the forces; the field's values may be stale. Throws std::exception to
+    // substep's and before the advection; the field's values may be stale. Throws std::exception to
     // fail the frame.
     std::function<std::vector<PyroMicrosolverStepConstPtr>(const SparseTileField&, const PyroSubstep&)> makeMicrosolvers;
     // Polled between substeps and between the phases, microsolvers and solver iterations inside one; true stops the frame.
@@ -254,7 +248,6 @@ private:
     // Whether the collision fields may hold a collider or plane, to clear once collision is off.
     bool _collisionWritten = false;
     PyroProjectStepper _project;
-    PyroFieldStepper _fields;
 #ifdef NATRON_HAVE_GPU
     SparseTileFieldGpu _device;
     PyroProjectStepperGpu _projectGpu;

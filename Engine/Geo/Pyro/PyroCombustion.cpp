@@ -70,32 +70,6 @@ pyroFlameBurn(double dt,
     return dt / settings.flameLifespan;
 }
 
-int
-pyroApplyExpansion(SparseTileField& field,
-                   const PyroCombustionSettings& settings)
-{
-    if (!settings.addExpansion) {
-        return -1;
-    }
-    int divergence = field.scalarFieldIndex(kPyroDivergenceField);
-    if (divergence < 0) {
-        divergence = field.addScalarField(kPyroDivergenceField, 0.f);
-    }
-    const int flame = field.scalarFieldIndex(kPyroFlameField);
-    float* out = field.scalarData(divergence);
-    const float* in = (flame >= 0) ? field.scalarData(flame) : nullptr;
-    const PyroRemap remap(settings.expansionFlame);
-    const float rate = static_cast<float>(settings.expansionRate);
-    field.forEachTile([&](std::int32_t slot) {
-        const std::size_t begin = static_cast<std::size_t>(slot) * kSparseTileVoxels;
-        for (std::size_t i = begin; i < begin + kSparseTileVoxels; ++i) {
-            out[i] = in ? rate * remap(in[i]) : 0.f;
-        }
-    });
-
-    return divergence;
-}
-
 namespace {
 
 // Shared by the CPU loop and pyro_combustion so both evaluate the same float expressions.

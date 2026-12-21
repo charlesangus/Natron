@@ -56,6 +56,13 @@ struct PyroRemapSettings {
     std::vector<float> ramp;
 };
 
+struct PyroControlSettings {
+    bool use = false;
+    // A scalar field; a missing one leaves the effect at full strength.
+    std::string field = "density";
+    PyroRemapSettings remap;
+};
+
 /** @brief The constants of a remap, as the CPU and the kernels both evaluate it in float. */
 struct PyroRemapTerms {
     float low = 0.f;

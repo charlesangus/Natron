@@ -57,7 +57,10 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Names the file a layer region is written to, and that file's metadata, authoring nothing.
+ * @brief Names the file a layer region is written to, and sets layer metadata, for that file and
+ * for the scene: a layer of the node's own authors the fields toggled on, and they hold through the
+ * nodes downstream (SceneOps::getExplicitMetadata()). The save path and the colour fields concern
+ * the file alone; with nothing else set, no layer is authored.
  * In Preceding Layers mode it gathers the layers before it into a region
  * (SceneOps::claimPreceding()); in Following Layers mode it opens one (SceneOps::openRegion()).
  * Inside a region a USDLayerBegin opened, with nothing of the region outside its reach, it
@@ -82,8 +85,9 @@ public:
         .description = "Name the file a group of layers is written to, and its layer metadata. In Preceding Layers mode the "
                        "layers added since the last read file, merge, break or region go into one file; in Following "
                        "Layers mode the layers added after this node do, up to a USDLayerEnd, a merge or a break. "
-                       "USDWrite writes each such file and sublayers it from the file of the region around it. The scene "
-                       "itself is unchanged.",
+                       "USDWrite writes each such file and sublayers it from the file of the region around it. The "
+                       "layer metadata also applies to the scene from this node on, over the project's values and "
+                       "the input's; nothing is converted to a new up axis or unit.",
         .grouping = PLUGIN_GROUP_USD_COMPOSITION,
         .majorVersion = 1,
         .minorVersion = 0,

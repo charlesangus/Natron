@@ -1742,6 +1742,14 @@ authorExplicitLayerMetadata(const SceneLayerEdit& edit,
         }
         layer->SetCustomLayerData(customData);
     }
+    if (edit.explicitMetadata) {
+        std::shared_ptr<SceneLayerRegionSettings> recorded = std::make_shared<SceneLayerRegionSettings>(settings);
+        recorded->savePath.clear();
+        recorded->node.clear();
+        recorded->colorConfiguration.reset();
+        recorded->colorManagementSystem.reset();
+        *edit.explicitMetadata = recorded->isEmpty() ? nullptr : recorded;
+    }
 } // authorExplicitLayerMetadata
 
 PXR_NS::UsdStageRefPtr

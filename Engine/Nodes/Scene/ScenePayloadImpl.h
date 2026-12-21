@@ -155,6 +155,9 @@ struct SceneLayerEntry {
     // The live textures the layer authors, which consumers render before Hydra reads them. Null
     // for a layer that authors none.
     std::shared_ptr<const LiveTextureSourceList> liveTextures;
+    // The layer metadata the user set explicitly, which the values every node's layer authors do
+    // not override. Null for a layer of anything but a USDConfigureLayer's, or a graft of one.
+    std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
     // The layer leaves projection cameras for the composed stage to resolve.
     bool deferredProjections = false;
     // The layer sits above a USDLayerBreak: it composes like any other, but an export that strips
@@ -195,6 +198,9 @@ struct ScenePayloadImpl {
     U64 stackHash = 0;
     U64 contentHash = 0;
     SceneMetadata metadata;
+    // The explicit metadata of every entry of the stack, the stronger winning field by field.
+    // Null when none has any.
+    std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
     // The regions entries appended to the payload go into, outermost first.
     std::vector<SceneLayerRegionPtr> openRegions;
 };

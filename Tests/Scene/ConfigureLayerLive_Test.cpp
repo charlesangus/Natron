@@ -44,13 +44,20 @@
 #include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDConfigureLayer.h"
 #include "Engine/Nodes/Scene/USDLayerBegin.h"
+#include "Engine/Nodes/Scene/USDLayerBreak.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
+#include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
+#include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -226,6 +233,67 @@ protected:
 
         ASSERT_TRUE(knob != NULL);
         knob->setValue(path);
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const char* name,
+                          const char* id)
+    {
+        KnobChoice* knob = dynamic_cast<KnobChoice*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValueFromID(id, 0);
+    }
+
+    static void setString(const NodePtr& node,
+                          const char* name,
+                          const std::string& value)
+    {
+        KnobString* knob = dynamic_cast<KnobString*>(node->getKnobByName(name).get());
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    void setProjectUpAxisZ(bool z)
+    {
+        KnobChoice* upAxis = dynamic_cast<KnobChoice*>(getApp()->getProject()->getKnobByName("upAxis").get());
+
+        ASSERT_TRUE(upAxis != NULL);
+        upAxis->setValue(z ? 1 : 0);
+        ASSERT_EQ(z, getApp()->getProject()->isProjectUpAxisZ());
+    }
+
+    void setProjectMetersPerUnit(double metersPerUnit)
+    {
+        KnobDouble* knob = dynamic_cast<KnobDouble*>(getApp()->getProject()->getKnobByName("metersPerUnit").get());
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue(metersPerUnit);
+        ASSERT_EQ(metersPerUnit, getApp()->getProject()->getProjectMetersPerUnit());
+    }
+
+    // Later inputs are stronger.
+    NodePtr merge(const NodePtr& weaker,
+                  const NodePtr& stronger)
+    {
+        NodePtr node = after(PLUGINID_NATRON_USDMERGE, weaker);
+
+        if (node) {
+            EXPECT_TRUE(node->connectInput(stronger, 1));
+        }
+
+        return node;
+    }
+
+    static void expectMetadata(const ScenePayload& payload,
+                               SceneMetadata::UpAxisEnum upAxis,
+                               double metersPerUnit,
+                               double timeCodesPerSecond)
+    {
+        EXPECT_EQ(upAxis, payload.getMetadata().upAxis);
+        EXPECT_EQ(metersPerUnit, payload.getMetadata().metersPerUnit);
+        EXPECT_EQ(timeCodesPerSecond, payload.getMetadata().timeCodesPerSecond);
     }
 };
 
@@ -501,4 +569,177 @@ TEST_F(ConfigureLayerLiveTest, ABareRegionWithLayersIsConfiguredByPrecedingAndNe
     EXPECT_EQ(begin->getFullyQualifiedName(), regions[1]->node);
     EXPECT_EQ(following->getFullyQualifiedName(), regions[2]->node);
     EXPECT_EQ(regions[1], regions[2]->parent);
+}
+
+TEST_F(ConfigureLayerLiveTest, ExplicitValuesSurviveTheNodesDownstream)
+{
+    ASSERT_FALSE(getApp()->getProject()->isProjectUpAxisZ());
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && node);
+    authorUpAxis(node, SceneMetadata::eUpAxisZ);
+    author(node, kUSDConfigureLayerParamMetersPerUnit, 0.5);
+    author(node, kUSDConfigureLayerParamTimeCodesPerSecond, 48.);
+    author(node, kUSDConfigureLayerParamStartTime, 5.);
+    author(node, kUSDConfigureLayerParamDefaultPrim, ball->getScriptName());
+    author(node, kUSDConfigureLayerParamRenderSettingsPrimPath, std::string("/Render/Settings"));
+
+    NodePtr prune = pruneSphere(node, ball);
+    NodePtr attribute = after(PLUGINID_NATRON_USDSETATTRIBUTE, node);
+    ASSERT_TRUE(prune && attribute);
+    setString(attribute, kUSDSetAttributeParamPrimPattern, "/" + ball->getScriptName());
+    setString(attribute, kUSDSetAttributeParamAttributeName, "tint");
+    setChoice(attribute, kUSDSetAttributeParamValueType, "float");
+    for (const NodePtr& edit : { prune, attribute }) {
+        SCOPED_TRACE(edit->getScriptName());
+        const ScenePayload output = evaluate(edit);
+        const std::vector<PXR_NS::SdfLayerRefPtr> layers = layersOf(output);
+        ASSERT_EQ((std::size_t)3, layers.size());
+        // The node's own layer still carries the project's axis.
+        EXPECT_EQ(std::string("Y"), upAxisOf(layers.back()));
+        expectMetadata(output, SceneMetadata::eUpAxisZ, 0.5, 48.);
+        EXPECT_EQ(ball->getScriptName(), output.getMetadata().defaultPrim);
+        PXR_NS::UsdStageRefPtr stage = SceneOps::compose(output);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(PXR_NS::UsdGeomTokens->z, PXR_NS::UsdGeomGetStageUpAxis(stage));
+        EXPECT_EQ(48., stage->GetTimeCodesPerSecond());
+    }
+
+    NodePtr breaker = after(PLUGINID_NATRON_USDLAYERBREAK, node);
+    NodePtr afterBreak = pruneSphere(breaker, ball);
+    ASSERT_TRUE(breaker && afterBreak);
+    expectMetadata(evaluate(breaker), SceneMetadata::eUpAxisZ, 0.5, 48.);
+    const ScenePayload broken = evaluate(afterBreak);
+    expectMetadata(broken, SceneMetadata::eUpAxisZ, 0.5, 48.);
+    const ScenePayload stripped = SceneOps::stripContext(broken);
+    EXPECT_EQ((std::size_t)1, stripped.getNumLayers());
+    expectMetadata(stripped, SceneMetadata::eUpAxisZ, 0.5, 48.);
+    ASSERT_TRUE(SceneOps::getExplicitMetadata(stripped).startTime.has_value());
+    EXPECT_EQ(5., *SceneOps::getExplicitMetadata(stripped).startTime);
+
+    NodePtr xform = after(PLUGINID_NATRON_USDXFORMPRIM, node);
+    NodePtr afterXform = after(PLUGINID_NATRON_USDPRUNE, xform);
+    ASSERT_TRUE(xform && afterXform);
+    setString(xform, kSceneParamPrimPath, "/Set");
+    setString(afterXform, kUSDPruneParamPrimPattern, "/Set/" + ball->getScriptName());
+    for (const NodePtr& edit : { xform, afterXform }) {
+        SCOPED_TRACE(edit->getScriptName());
+        const ScenePayload output = evaluate(edit);
+        expectMetadata(output, SceneMetadata::eUpAxisZ, 0.5, 48.);
+        const SceneLayerRegionSettings& settings = SceneOps::getExplicitMetadata(output);
+        EXPECT_TRUE(settings.startTime.has_value());
+        // Their prims moved under the Xform.
+        EXPECT_FALSE(settings.defaultPrim.has_value());
+        EXPECT_FALSE(settings.renderSettingsPrimPath.has_value());
+        EXPECT_EQ(std::string(), output.getMetadata().defaultPrim);
+    }
+}
+
+TEST_F(ConfigureLayerLiveTest, AnExplicitValueEqualToTheProjectsHoldsWhenTheProjectChanges)
+{
+    ASSERT_FALSE(getApp()->getProject()->isProjectUpAxisZ());
+    const double projectMetersPerUnit = getApp()->getProject()->getProjectMetersPerUnit();
+    NodePtr ball = sphere();
+    NodePtr node = configure(ball, "preceding");
+    NodePtr edit = pruneSphere(node, ball);
+    ASSERT_TRUE(ball && node && edit);
+    author(node, kUSDConfigureLayerParamComment, std::string("kept"));
+
+    const ScenePayload implicit = evaluate(node);
+    EXPECT_FALSE(SceneOps::getExplicitMetadata(implicit).upAxis.has_value());
+    EXPECT_TRUE(SceneOps::getExplicitMetadata(implicit).comment.has_value());
+
+    // The layer's content is what it was: only what is explicit changes.
+    authorUpAxis(node, SceneMetadata::eUpAxisY);
+    author(node, kUSDConfigureLayerParamMetersPerUnit, projectMetersPerUnit);
+    const ScenePayload toggled = evaluate(node);
+    EXPECT_TRUE(SceneOps::sameLayerContent(layersOf(implicit).back(), layersOf(toggled).back()));
+    EXPECT_FALSE(toggled.isSameStack(implicit));
+    EXPECT_TRUE(SceneOps::getExplicitMetadata(toggled).upAxis.has_value());
+    EXPECT_TRUE(SceneOps::getExplicitMetadata(toggled).metersPerUnit.has_value());
+
+    setProjectUpAxisZ(true);
+    setProjectMetersPerUnit(projectMetersPerUnit * 0.5);
+    EXPECT_EQ(SceneMetadata::eUpAxisZ, evaluate(ball).getMetadata().upAxis);
+    const ScenePayload output = evaluate(edit);
+    EXPECT_EQ(SceneMetadata::eUpAxisY, output.getMetadata().upAxis);
+    EXPECT_EQ(projectMetersPerUnit, output.getMetadata().metersPerUnit);
+
+    setAuthored(node, kUSDConfigureLayerParamUpAxis, false);
+    setAuthored(node, kUSDConfigureLayerParamMetersPerUnit, false);
+    const ScenePayload released = evaluate(edit);
+    EXPECT_EQ(SceneMetadata::eUpAxisZ, released.getMetadata().upAxis);
+    EXPECT_EQ(projectMetersPerUnit * 0.5, released.getMetadata().metersPerUnit);
+}
+
+TEST_F(ConfigureLayerLiveTest, AConfiguredMaterialInputDoesNotConfigureTheMainScene)
+{
+    const double projectMetersPerUnit = getApp()->getProject()->getProjectMetersPerUnit();
+    NodePtr ball = sphere();
+    NodePtr surface = after(PLUGINID_NATRON_USDPREVIEWSURFACE, NodePtr());
+    NodePtr material = configure(surface, "preceding");
+    ASSERT_TRUE(ball && surface && material);
+    authorUpAxis(material, SceneMetadata::eUpAxisZ);
+    author(material, kUSDConfigureLayerParamMetersPerUnit, 0.5);
+    author(material, kUSDConfigureLayerParamComment, std::string("material"));
+    NodePtr assign = after(PLUGINID_NATRON_USDASSIGNMATERIAL, ball);
+    ASSERT_TRUE(bool(assign));
+    setString(assign, kUSDAssignMaterialParamPrimPattern, "/" + ball->getScriptName());
+    ASSERT_TRUE(assign->connectInput(material, kUSDAssignMaterialInputMaterial));
+
+    const ScenePayload output = evaluate(assign);
+    EXPECT_TRUE(SceneOps::getExplicitMetadata(output).isEmpty());
+    EXPECT_EQ(SceneMetadata::eUpAxisY, output.getMetadata().upAxis);
+    EXPECT_EQ(projectMetersPerUnit, output.getMetadata().metersPerUnit);
+
+    // Nor does it override what the main scene sets, though its layers sit above.
+    NodePtr mainScene = configure(ball, "preceding");
+    ASSERT_TRUE(bool(mainScene));
+    author(mainScene, kUSDConfigureLayerParamMetersPerUnit, 0.25);
+    author(mainScene, kUSDConfigureLayerParamTimeCodesPerSecond, 48.);
+    author(material, kUSDConfigureLayerParamTimeCodesPerSecond, 96.);
+    NodePtr assignConfigured = after(PLUGINID_NATRON_USDASSIGNMATERIAL, mainScene);
+    ASSERT_TRUE(bool(assignConfigured));
+    setString(assignConfigured, kUSDAssignMaterialParamPrimPattern, "/" + ball->getScriptName());
+    ASSERT_TRUE(assignConfigured->connectInput(material, kUSDAssignMaterialInputMaterial));
+    const ScenePayload configured = evaluate(assignConfigured);
+    expectMetadata(configured, SceneMetadata::eUpAxisY, 0.25, 48.);
+    EXPECT_FALSE(SceneOps::getExplicitMetadata(configured).comment.has_value());
+}
+
+TEST_F(ConfigureLayerLiveTest, AMergeKeepsAnExplicitValueOverAStrongerPlainBranch)
+{
+    NodePtr ball = sphere();
+    NodePtr other = sphere();
+    NodePtr node = configure(ball, "preceding");
+    ASSERT_TRUE(ball && other && node);
+    authorUpAxis(node, SceneMetadata::eUpAxisZ);
+    author(node, kUSDConfigureLayerParamMetersPerUnit, 0.5);
+    author(node, kUSDConfigureLayerParamTimeCodesPerSecond, 48.);
+    NodePtr merged = merge(node, other);
+    ASSERT_TRUE(bool(merged));
+
+    const ScenePayload output = evaluate(merged);
+    ASSERT_EQ((std::size_t)3, output.getNumLayers());
+    EXPECT_EQ(std::string("Y"), upAxisOf(layersOf(output).back()));
+    expectMetadata(output, SceneMetadata::eUpAxisZ, 0.5, 48.);
+}
+
+TEST_F(ConfigureLayerLiveTest, AMergeOfTwoConfiguredBranchesTakesTheStrongerFieldByField)
+{
+    NodePtr ball = sphere();
+    NodePtr other = sphere();
+    NodePtr weaker = configure(ball, "preceding");
+    NodePtr stronger = configure(other, "preceding");
+    ASSERT_TRUE(ball && other && weaker && stronger);
+    authorUpAxis(weaker, SceneMetadata::eUpAxisZ);
+    author(weaker, kUSDConfigureLayerParamMetersPerUnit, 0.5);
+    author(stronger, kUSDConfigureLayerParamMetersPerUnit, 0.25);
+    author(stronger, kUSDConfigureLayerParamTimeCodesPerSecond, 48.);
+    NodePtr merged = merge(weaker, stronger);
+    ASSERT_TRUE(bool(merged));
+    expectMetadata(evaluate(merged), SceneMetadata::eUpAxisZ, 0.25, 48.);
+
+    setChoice(merged, kUSDMergeParamOpinionOrder, "lower");
+    expectMetadata(evaluate(merged), SceneMetadata::eUpAxisZ, 0.5, 48.);
 }

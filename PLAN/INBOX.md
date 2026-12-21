@@ -66,3 +66,7 @@ Gate g1 (run 50676211369, release, 1edb599a2b) ctest shard 1: `NatronUtilityRast
 - from: natron-executor-4
 
 Gate run 50839599792 (fast, d436d07370, shard 2): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed at `Tests/Scene/USDRenderMoonRay_Test.cpp:3938` in the parallel run and passed on retry. M501 does not touch MoonRay rendering. Add to the flake evidence (see also M958 - MoonRay Deep Fog Test Flakes). `CardProject25DGpuTest` also timed out (300 s) and passed on retry; M501 adds cases to it, so M501's lane is diagnosing that one itself.
+
+### 2026-12-21T14:30:00-05:00 — change-request
+- refs: M906
+- Flake, from natron-executor-5: `NatronUtilityRasterPart4` timed out (300 s, shard 2) and passed on retry in M486 - Channel Network Core gate run 50843625664 (fast, 3b15693cdf). M486 only adds new channel-network files. Same timeout as in the M636, M633 and M628 gates.

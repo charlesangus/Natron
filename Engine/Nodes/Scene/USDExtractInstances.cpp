@@ -177,46 +177,54 @@ USDExtractInstances::initializeKnobs()
                       tr("The instances to extract. For point instances, write the path of the instancer, then their indices in "
                          "brackets: /World/inst[3] is one instance, /World/inst[0 2-5] several, and /World/inst[*] every one. The "
                          "first instance is 0. An instancer without brackets gives all of its instances. For native instances, "
-                         "write the instanceable prims."));
+                         "write the paths of the instanceable prims, or a pattern such as /World/tree*; other prims are "
+                         "skipped with a warning."));
     _primPath = addString(tr("Primitive Path"), kUSDExtractInstancesParamPrimPath, "/extracted", KnobString::ePrimPathHintPath,
                           tr("The prim the extracted prims go under. It is created when the scene does not have it. Point "
                              "instances go under it in a prim named after their instancer, such as "
-                             "/extracted/inst/instance_3."));
+                             "/extracted/inst/instance_3, and native instances right under it with their own names."));
     _primName = addString(tr("Primitive Name"), kUSDExtractInstancesParamPrimName, "", KnobString::ePrimPathHintNone,
                           tr("What the extracted prims' names start with, before an underscore and their index. Instances that "
-                             "appear later are numbered on from those of the first frame. Leave it empty for \"instance\"."));
+                             "appear later are numbered on from those of the first frame. Leave it empty for \"instance\". Native "
+                             "instances keep their own names when it is empty, and are otherwise numbered from 0 in the order "
+                             "of their paths."));
     _flattenHierarchy = addBool(tr("Flatten Hierarchy"), kUSDExtractInstancesParamFlattenHierarchy, false,
                                 tr("Puts the extracted prims right under Primitive Path, without a prim for each instancer. "
-                                   "Extracting the same index from several instancers is then an error."));
+                                   "Extracting the same index from several instancers is then an error. Native instances always go "
+                                   "right under Primitive Path."));
     _prototype = addChoice(tr("Prototype"), kUSDExtractInstancesParamPrototype,
                            { ChoiceOption("fromInstances", tr("From Instances").toStdString(),
-                                          tr("The prototype each instance draws.").toStdString()),
+                                          tr("What each instance draws: its prototype, or the native instance itself.").toStdString()),
                              ChoiceOption("fromExistingPrimitives", tr("From Existing Primitives").toStdString(),
                                           tr("The prim at Prototype Primitive, for every instance.").toStdString()) },
                            (int)ePrototypeFromInstances,
                            tr("What the extracted prims are copies of."));
     _prototypePrim = addString(tr("Prototype Primitive"), kUSDExtractInstancesParamPrototypePrim, "", KnobString::ePrimPathHintPath,
                                tr("The prim to put in the place of each instance when Prototype is From Existing Primitives, such "
-                                  "as a more detailed model."));
+                                  "as a more detailed model. Its own transform is replaced by that of the instance. Primitive Path "
+                                  "cannot be at or inside it."));
     _modifySource = addChoice(tr("Modify Source Primitive"), kUSDExtractInstancesParamModifySource,
                               { ChoiceOption("doNotModify", tr("Do Not Modify").toStdString(),
                                              tr("Leaves it as it is.").toStdString()),
                                 ChoiceOption("hideSourcePrimitive", tr("Hide Source Primitive").toStdString(),
-                                             tr("Makes it invisible, so that only its copies are drawn.").toStdString()) },
+                                             tr("Makes it invisible, so that only its copies are drawn. Instances left in the scene "
+                                                "that draw it are hidden too.")
+                                                 .toStdString()) },
                               (int)eModifySourceDoNotModify,
                               tr("What happens to the prim at Prototype Primitive when Prototype is From Existing Primitives."));
     _makeInstanceable = addBool(tr("Make Instanceable"), kUSDExtractInstancesParamMakeInstanceable, false,
                                 tr("Makes the extracted prims native instances: they draw faster when many share a prototype, but "
-                                   "the prims below them cannot be edited."));
+                                   "the prims below them cannot be edited. When off, copies of instances can be edited."));
     _bindMaterials = addBool(tr("Bind Materials"), kUSDExtractInstancesParamBindMaterials, false,
                              tr("Binds the material that applies to the source instance to its extracted prim. Turn it on when "
-                                "the material is bound on or above the instancer; one bound inside the prototype follows by "
-                                "itself."));
+                                "the material is bound on or above the instancer, or above the native instance; one bound inside "
+                                "what is copied follows by itself."));
     _deactivateExtractedInstancers = addBool(tr("Deactivate Entirely Extracted Instancers"), kUSDExtractInstancesParamDeactivateExtractedInstancers, false,
                                              tr("Makes a point instancer inactive when all of its instances are extracted."));
     _scalarPrimvars = addBool(tr("Scalar Primvars With Unauthored Element Size"), kUSDExtractInstancesParamScalarPrimvars, true,
                               tr("Gives an extracted prim a single value, instead of an array of one, for each primvar of the "
-                                 "instancer that has one value per instance and no element size."));
+                                 "instancer that has one value per instance and no element size. Primvars that USD defines as arrays, "
+                                 "such as displayColor and displayOpacity, always stay arrays."));
     _sourceMode = addChoice(tr("Source Mode"), kUSDExtractInstancesParamSourceMode,
                             { ChoiceOption("hide", tr("Hide").toStdString(),
                                            tr("Makes them invisible: point instances through invisibleIds, native instances through "
@@ -255,6 +263,7 @@ USDExtractInstances::refreshEnabledKnobs()
     const std::pair<KnobIPtr, bool> states[] = {
         { _prototypePrim.lock(), existingPrototype },
         { _modifySource.lock(), existingPrototype },
+        { _flattenHierarchy.lock(), pointInstances },
         { _deactivateExtractedInstancers.lock(), pointInstances },
         { _scalarPrimvars.lock(), pointInstances },
         { _frame.lock(), frozen },
@@ -324,6 +333,8 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     KnobStringPtr primNameKnob = _primName.lock();
     KnobBoolPtr flattenKnob = _flattenHierarchy.lock();
     KnobChoicePtr prototypeKnob = _prototype.lock();
+    KnobStringPtr prototypePrimKnob = _prototypePrim.lock();
+    KnobChoicePtr modifySourceKnob = _modifySource.lock();
     KnobChoicePtr sourceModeKnob = _sourceMode.lock();
     KnobBoolPtr makeInstanceableKnob = _makeInstanceable.lock();
     KnobBoolPtr bindMaterialsKnob = _bindMaterials.lock();
@@ -331,24 +342,24 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     KnobBoolPtr scalarPrimvarsKnob = _scalarPrimvars.lock();
     KnobBoolPtr freezeExtractionKnob = _freezeExtraction.lock();
     KnobDoublePtr frameKnob = _frame.lock();
-    if (!typeKnob || !primPathKnob || !primNameKnob || !flattenKnob || !prototypeKnob || !sourceModeKnob || !makeInstanceableKnob || !bindMaterialsKnob
-        || !deactivateExtractedKnob || !scalarPrimvarsKnob || !freezeExtractionKnob || !frameKnob) {
+    if (!typeKnob || !primPathKnob || !primNameKnob || !flattenKnob || !prototypeKnob || !prototypePrimKnob || !modifySourceKnob
+        || !sourceModeKnob || !makeInstanceableKnob || !bindMaterialsKnob || !deactivateExtractedKnob || !scalarPrimvarsKnob || !freezeExtractionKnob || !frameKnob) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return eStatusFailed;
     }
     const std::string text = _instances.getExpression();
-    if (typeKnob->getValue() != (int)eTypePointInstancer) {
-        return passThrough(tr("Native instances cannot be extracted yet; the scene is passed through unchanged.").toStdString());
-    }
-    if (prototypeKnob->getValue() != (int)ePrototypeFromInstances) {
-        return passThrough(tr("Existing primitives cannot replace instances yet; the scene is passed through unchanged.").toStdString());
-    }
+    const bool native = typeKnob->getValue() == (int)eTypeNativeInstances;
 
     std::string pattern;
     std::vector<InstanceSelector::Entry> bracketed;
     PrimSelector::Reach patternReach;
-    if (!InstanceSelector::split(text, &pattern, &bracketed, errorMessage) || !PrimSelector::getReach(pattern, &patternReach, errorMessage)) {
+    if (native) {
+        pattern = text;
+    } else if (!InstanceSelector::split(text, &pattern, &bracketed, errorMessage)) {
+        return fail();
+    }
+    if (!PrimSelector::getReach(pattern, &patternReach, errorMessage)) {
         return fail();
     }
     const bool hasPattern = !PrimSelector::isBlank(pattern);
@@ -358,6 +369,17 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     }
     if (upstream.isEmpty() || (!hasPattern && bracketed.empty())) {
         return passThrough(std::string());
+    }
+    if (prototypeKnob->getValue() == (int)ePrototypeFromExistingPrimitives) {
+        if (prototypePrimKnob->getValue().empty()) {
+            *errorMessage = tr("Prototype Primitive is empty. Set it to the prim that replaces the instances.").toStdString();
+
+            return fail();
+        }
+        if (!SceneNodeAuthoring::getPrimPath(prototypePrimKnob, &settings.prototypePrim, errorMessage)) {
+            return fail();
+        }
+        settings.hidesPrototypePrim = modifySourceKnob->getValue() == (int)eModifySourceHide;
     }
     settings.primName = primNameKnob->getValue();
     settings.flatten = flattenKnob->getValue();
@@ -401,34 +423,43 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
         }
     } else {
         SceneQueryPool::Lease lease;
+        std::vector<PXR_NS::SdfPath> nativePaths;
         std::map<std::string, InstanceSelector::Entry> entries;
         for (const InstanceSelector::Entry& entry : bracketed) {
             entries[entry.path] = entry;
         }
-        const auto addWhole = [&entries](const std::string& path) {
+        const auto addWhole = [&entries, &nativePaths, native](const std::string& path) {
+            if (native) {
+                nativePaths.push_back(PXR_NS::SdfPath(path));
+
+                return;
+            }
             InstanceSelector::Entry& entry = entries[path];
             entry.path = path;
             entry.all = true;
         };
         std::string patternWarning;
         if (patternReach.literalOnly) {
-            // Not matched as a pattern, so that a path to anything else than an instancer is an error.
+            // Not matched as a pattern, so that a path to what cannot be extracted is reported.
             for (const std::string& path : patternReach.literals) {
                 addWhole(path);
             }
         } else if (hasPattern) {
             SceneNodeAuthoring::PatternMatches found;
-            const SceneNodeAuthoring::PatternFilter isInstancer = [](const PXR_NS::UsdPrim& prim) {
+            // Of a pattern for native instances, all other matches are reported.
+            const SceneNodeAuthoring::PatternFilter filter = native ? SceneNodeAuthoring::PatternFilter() : [](const PXR_NS::UsdPrim& prim) {
                 return prim.IsA<PXR_NS::UsdGeomPointInstancer>();
             };
-            if (!SceneNodeAuthoring::matchPattern(&_matches, upstream, pattern, args.context, 0, isInstancer, &lease, &found, errorMessage)) {
+            if (!SceneNodeAuthoring::matchPattern(&_matches, upstream, pattern, args.context, native ? 1 : 0, filter, &lease, &found, errorMessage)) {
                 return fail();
             }
             for (const PXR_NS::SdfPath& path : found.paths) {
                 addWhole(path.GetString());
             }
             if (found.paths.empty()) {
-                patternWarning = tr("The pattern \"%1\" selects no loaded point instancer.").arg(QString::fromStdString(pattern)).toStdString();
+                patternWarning = (native ? tr("The pattern \"%1\" selects no loaded prim.") : tr("The pattern \"%1\" selects no loaded point instancer."))
+                                     .arg(QString::fromStdString(pattern))
+                                     .toStdString();
             }
         }
         if (!lease.isValid()) {
@@ -452,7 +483,11 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
             return SceneOps::frameToTimeCode(upstream, frame, framesPerSecond);
         };
         std::shared_ptr<InstancesRead> fresh = std::make_shared<InstancesRead>();
-        const bool ok = InstanceExtraction::readPointInstances(stage, selected, settings, frames, frameToTime, abortedFunc, &fresh->extraction, errorMessage);
+        std::sort(nativePaths.begin(), nativePaths.end());
+        nativePaths.erase(std::unique(nativePaths.begin(), nativePaths.end()), nativePaths.end());
+        const bool ok = native
+            ? InstanceExtraction::readNativeInstances(stage, nativePaths, settings, frames, frameToTime, abortedFunc, &fresh->extraction, errorMessage)
+            : InstanceExtraction::readPointInstances(stage, selected, settings, frames, frameToTime, abortedFunc, &fresh->extraction, errorMessage);
         if (!patternWarning.empty()) {
             fresh->extraction.warnings.push_back(patternWarning);
         }

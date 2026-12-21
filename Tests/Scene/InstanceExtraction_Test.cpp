@@ -121,10 +121,38 @@ struct Fixture {
         return error;
     }
 
-    // Composes the extracting layer over the input.
+    bool readNative(const std::vector<std::string>& paths)
+    {
+        std::vector<PXR_NS::SdfPath> prims;
+        for (const std::string& path : paths) {
+            prims.push_back(PXR_NS::SdfPath(path));
+        }
+
+        return InstanceExtraction::readNativeInstances(input, prims, settings, frames, [](double frame) { return frame; }, nullptr, &extraction, &error);
+    }
+
+    std::string nativeErrorOf(const std::vector<std::string>& paths)
+    {
+        EXPECT_FALSE(readNative(paths));
+
+        return error;
+    }
+
     void extract(const std::vector<InstanceSelector::Entry>& entries)
     {
         EXPECT_TRUE(read(entries)) << error;
+        compose();
+    }
+
+    void extractNative(const std::vector<std::string>& paths)
+    {
+        EXPECT_TRUE(readNative(paths)) << error;
+        compose();
+    }
+
+    // Composes the extracting layer over the input.
+    void compose()
+    {
         SceneLayerEdit edit;
         edit.layer = layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
         edit.firstFrame = 1.;
@@ -711,6 +739,7 @@ TEST(InstanceExtraction, LaterFramesThatCannotBeReadAreNamed)
 TEST(InstanceExtraction, EachPrimTakesItsElementOfTheInstancersPrimvars)
 {
     const std::string colors = "        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1)] (\n            interpolation = \"varying\"\n        )\n"
+                               "        float[] primvars:displayOpacity = [0, 0.25, 0.5] (\n            interpolation = \"vertex\"\n        )\n"
                                "        float[] primvars:pair = [1, 2, 3, 4, 5, 6] (\n            elementSize = 2\n            interpolation = \"vertex\"\n        )\n"
                                "        string[] primvars:label = [\"a\", \"b\"] (\n            interpolation = \"vertex\"\n        )\n        int[] primvars:label:indices = [1, 0, 1]\n"
                                "        float[] primvars:weights = [7, 8] (\n            interpolation = \"constant\"\n        )\n";
@@ -723,10 +752,12 @@ TEST(InstanceExtraction, EachPrimTakesItsElementOfTheInstancersPrimvars)
     for (int i = 0; i < 3; ++i) {
         const PXR_NS::UsdPrim prim = f.prim("/extracted/inst/instance_" + std::to_string(i));
         const PXR_NS::UsdGeomPrimvarsAPI primvars(prim);
-        PXR_NS::VtValue color;
-        EXPECT_TRUE(primvars.GetPrimvar(PXR_NS::TfToken("displayColor")).Get(&color));
-        ASSERT_TRUE(color.IsHolding<PXR_NS::GfVec3f>());
-        EXPECT_EQ(expected[i], color.UncheckedGet<PXR_NS::GfVec3f>());
+        PXR_NS::VtVec3fArray color;
+        EXPECT_TRUE(PXR_NS::UsdGeomGprim(prim).GetDisplayColorAttr().Get(&color));
+        EXPECT_EQ(PXR_NS::VtVec3fArray({ expected[i] }), color);
+        PXR_NS::VtFloatArray opacity;
+        EXPECT_TRUE(PXR_NS::UsdGeomGprim(prim).GetDisplayOpacityAttr().Get(&opacity));
+        EXPECT_EQ(PXR_NS::VtFloatArray({ 0.25f * i }), opacity);
         EXPECT_EQ(PXR_NS::UsdGeomTokens->constant, primvars.GetPrimvar(PXR_NS::TfToken("displayColor")).GetInterpolation());
         PXR_NS::VtFloatArray pair;
         EXPECT_TRUE(primvars.GetPrimvar(PXR_NS::TfToken("pair")).Get(&pair));
@@ -744,9 +775,12 @@ TEST(InstanceExtraction, EachPrimTakesItsElementOfTheInstancersPrimvars)
     f.settings.scalarPrimvars = false;
     f.extract({ entryOf("/World/inst") });
     EXPECT_NE(digest, f.extraction.digest);
-    PXR_NS::VtVec3fArray array;
-    EXPECT_TRUE(displayColorOf(f, "/extracted/inst/instance_1").Get(&array));
-    EXPECT_EQ(PXR_NS::VtVec3fArray({ expected[1] }), array);
+    PXR_NS::VtStringArray array;
+    EXPECT_TRUE(f.prim("/extracted/inst/instance_1").GetAttribute(PXR_NS::TfToken("primvars:label")).Get(&array));
+    EXPECT_EQ(PXR_NS::VtStringArray({ "a" }), array);
+    PXR_NS::VtVec3fArray color;
+    EXPECT_TRUE(displayColorOf(f, "/extracted/inst/instance_1").Get(&color));
+    EXPECT_EQ(PXR_NS::VtVec3fArray({ expected[1] }), color);
 }
 
 TEST(InstanceExtraction, PrimvarsFollowTheInstanceAndItsTime)
@@ -906,4 +940,414 @@ TEST(InstanceExtraction, InstancersStillInUseStayActive)
     bound.extract({ entryOf("/World/inst") });
     EXPECT_TRUE(bound.prim("/World/inst").IsActive());
     EXPECT_EQ("/World/inst/Red", materialOf(bound, "/extracted/inst/instance_0"));
+}
+
+namespace {
+const char* const kHero = "def Sphere \"Hero\"\n{\n    double radius = 3\n    double3 xformOp:translate = (50, 0, 0)\n"
+                          "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n}\n";
+
+// Two native instances of one asset under a moved parent with whatever world gives, the second
+// with whatever properties give it.
+std::string
+nativeOf(const std::string& world = std::string(),
+         const std::string& properties = std::string())
+{
+    return "def Xform \"Asset\"\n{\n    def Sphere \"Geo\"\n    {\n        double3 xformOp:translate = (0, 1, 0)\n"
+           "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n"
+           "def Xform \"World\"\n{\n    double3 xformOp:translate = (10, 0, 0)\n    float3 xformOp:scale = (1, 2, 1)\n"
+           "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n"
+        + world
+        + "    def Xform \"a\" (\n        instanceable = true\n        references = </Asset>\n    )\n    {\n    }\n"
+          "    def Xform \"b\" (\n        instanceable = true\n        references = </Asset>\n    )\n    {\n"
+          "        double3 xformOp:translate = (0, 0, 7)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+        + properties + "    }\n    def Sphere \"plain\"\n    {\n    }\n}\n";
+}
+
+PXR_NS::GfRange3d
+inputBound(const Fixture& f,
+           const std::string& path)
+{
+    PXR_NS::UsdGeomBBoxCache cache(PXR_NS::UsdTimeCode(1.), { PXR_NS::UsdGeomTokens->default_ });
+
+    return cache.ComputeWorldBound(f.input->GetPrimAtPath(PXR_NS::SdfPath(path))).ComputeAlignedRange();
+}
+
+std::string
+warningsOf(const Fixture& f)
+{
+    std::string all;
+    for (const std::string& warning : f.extraction.warnings) {
+        all += warning + "\n";
+    }
+
+    return all;
+}
+} // anonymous namespace
+
+TEST(InstanceExtraction, AnExistingPrimitiveReplacesTheInstance)
+{
+    Fixture f(sceneOf(std::string(), kHero));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+
+    EXPECT_EQ("", warningsOf(f));
+    EXPECT_EQ(1u, f.extraction.prototypes.size());
+    for (int i = 1; i <= 3; ++i) {
+        const PXR_NS::UsdPrim copy = f.prim("/extracted/inst/instance_" + std::to_string(i));
+        EXPECT_EQ("Sphere", copy.GetTypeName().GetString());
+        double radius = 0.;
+        EXPECT_TRUE(copy.GetAttribute(PXR_NS::TfToken("radius")).Get(&radius));
+        EXPECT_EQ(3., radius);
+        EXPECT_TRUE(PXR_NS::GfIsClose(instanceWorld(f, i, 1.), worldOf(copy, 1.), 1e-9)) << i;
+    }
+    EXPECT_EQ(Mask({ true, false, false, false, true }), f.mask());
+    EXPECT_TRUE(isDrawn(f, "/Hero", 1.));
+
+    const U64 digest = f.extraction.digest;
+    f.settings.hidesPrototypePrim = true;
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_NE(digest, f.extraction.digest);
+    EXPECT_FALSE(isDrawn(f, "/Hero", 1.));
+    EXPECT_TRUE(isDrawn(f, "/extracted/inst/instance_1", 1.));
+    EXPECT_TRUE(isDrawn(f, "/extracted/inst/instance_2", 1.));
+}
+
+TEST(InstanceExtraction, CopiesOfAHiddenExistingPrimitiveKeepItsOwnVisibility)
+{
+    const std::string blinking = "def Sphere \"Hero\"\n{\n    token visibility.timeSamples = {\n        1: \"inherited\",\n        3: \"invisible\"\n    }\n}\n";
+    Fixture f(sceneOf(std::string(), blinking));
+    f.frames = kFourFrames;
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    f.settings.hidesPrototypePrim = true;
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_EQ(kFourFrames, f.extraction.frames);
+    EXPECT_EQ(Mask({ true, true, false, false }), drawnAt(f, "/extracted/inst/instance_1"));
+    EXPECT_EQ(Mask({ false, false, false, false }), drawnAt(f, "/Hero"));
+
+    Fixture g(sceneOf(std::string(), "def Sphere \"Hero\"\n{\n    token visibility = \"invisible\"\n}\n"));
+    g.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    g.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_FALSE(isDrawn(g, "/extracted/inst/instance_1", 1.));
+    EXPECT_EQ("The Prototype Primitive /Hero is invisible, and so are its copies.\n", warningsOf(g));
+}
+
+TEST(InstanceExtraction, ExistingPrimitivesThatCannotBeUsedAreAnError)
+{
+    Fixture f(sceneOf(std::string(), std::string(kHero) + "def Sphere \"Off\" (\n    active = false\n)\n{\n}\n"));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Missing");
+    EXPECT_EQ("The scene has no loaded prim at the Prototype Primitive /Missing.", f.errorOf({ entryOf("/World/inst") }));
+    EXPECT_NE(f.extraction.readPaths.end(), std::find(f.extraction.readPaths.begin(), f.extraction.readPaths.end(), "/Missing"));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Off");
+    EXPECT_EQ("The Prototype Primitive /Off is inactive.", f.errorOf({ entryOf("/World/inst") }));
+
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    for (const char* path : { "/Hero", "/Hero/copies" }) {
+        f.settings.primPath = PXR_NS::SdfPath(path);
+        EXPECT_TRUE(contains(f.errorOf({ entryOf("/World/inst") }), "at or inside the Prototype Primitive /Hero, which would then hold itself")) << path;
+    }
+
+    Fixture g(sceneOf(std::string(), "def Xform \"extracted\"\n{\n    def Sphere \"inst\"\n    {\n    }\n}\n"));
+    g.settings.prototypePrim = PXR_NS::SdfPath("/extracted/inst");
+    EXPECT_TRUE(contains(g.errorOf({ entryOf("/World/inst") }), "which would then hold itself"));
+}
+
+TEST(InstanceExtraction, AnUnloadedExistingPrimitiveIsAnError)
+{
+    const PXR_NS::SdfLayerRefPtr model = layerOf("def Xform \"Model\"\n{\n    def Sphere \"Geo\"\n    {\n    }\n}\n");
+    Fixture f(sceneOf(std::string(), "def \"Hero\" (\n    payload = @" + model->GetIdentifier() + "@</Model>\n)\n{\n}\n"));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_TRUE(bool(f.prim("/extracted/inst/instance_1/Geo")));
+
+    f.input->Unload();
+    EXPECT_EQ("The payload of the Prototype Primitive /Hero is not loaded.", f.errorOf({ entryOf("/World/inst") }));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero/Geo");
+    EXPECT_EQ("The scene has no loaded prim at the Prototype Primitive /Hero/Geo.", f.errorOf({ entryOf("/World/inst") }));
+}
+
+TEST(InstanceExtraction, AnExistingPrimitiveInsideAnInstanceCanBeCopiedButNotHidden)
+{
+    Fixture f(sceneOf(std::string(), "class Xform \"Asset\"\n{\n    def Sphere \"Geo\"\n    {\n        double radius = 3\n    }\n}\n"
+                                     "def \"Set\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n"));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Set/Geo");
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+    double radius = 0.;
+    EXPECT_TRUE(f.prim("/extracted/inst/instance_2").GetAttribute(PXR_NS::TfToken("radius")).Get(&radius));
+    EXPECT_EQ(3., radius);
+
+    f.settings.hidesPrototypePrim = true;
+    EXPECT_TRUE(contains(f.errorOf({ entryOf("/World/inst") }), "is inside an instance, where nothing can be hidden"));
+}
+
+TEST(InstanceExtraction, AnExistingPrimitiveWithoutATypeIsNotHidden)
+{
+    Fixture f(sceneOf(std::string(), "def \"Hero\"\n{\n    def Sphere \"Geo\"\n    {\n    }\n}\n"));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    f.settings.hidesPrototypePrim = true;
+    f.extract({ entryOf("/World/inst", kOneToThree) });
+    EXPECT_TRUE(contains(warningsOf(f), "/Hero is not hidden, since visibility has no effect"));
+    EXPECT_FALSE(bool(f.layer->GetPrimAtPath(PXR_NS::SdfPath("/Hero"))));
+    EXPECT_EQ("Xform", f.prim("/extracted/inst/instance_1").GetTypeName().GetString());
+}
+
+TEST(InstanceExtraction, AnExistingPrimitiveFollowsInstancesThroughTheirPrototypes)
+{
+    Fixture f(sceneOf(std::string(), kHero));
+    f.input->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")).GetAttribute(PXR_NS::TfToken("protoIndices")).Set(PXR_NS::VtIntArray({ 1, 0, 0, 1, 0 }), PXR_NS::UsdTimeCode(3.));
+    f.input->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")).GetAttribute(PXR_NS::TfToken("protoIndices")).Set(PXR_NS::VtIntArray({ 0, 1, 0, 1, 0 }), PXR_NS::UsdTimeCode(1.));
+    f.frames = kFourFrames;
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    f.extract({ entryOf("/World/inst") });
+
+    EXPECT_EQ("", warningsOf(f));
+    for (std::size_t i = 0; i < 5; ++i) {
+        expectFollows(f, "/extracted/inst/instance_" + std::to_string(i), i, { 1., 2., 3., 4. });
+    }
+}
+
+TEST(InstanceExtraction, AnInstancerReplacingItsOwnInstancesStaysActiveInTheCopies)
+{
+    Fixture f(instancerOf("inst"));
+    f.settings.prototypePrim = PXR_NS::SdfPath("/inst");
+    f.settings.deactivateExtracted = true;
+    f.extract({ entryOf("/inst") });
+
+    EXPECT_FALSE(f.prim("/inst").IsActive());
+    EXPECT_TRUE(f.prim("/extracted/inst/instance_1").IsActive());
+}
+
+TEST(InstanceExtraction, NativeInstancesBecomeEditableCopiesInPlace)
+{
+    for (const InstanceAuthoring::RemovalModeEnum removal : { InstanceAuthoring::eRemovalHide, InstanceAuthoring::eRemovalDeactivate }) {
+        Fixture f(nativeOf());
+        f.settings.removal = removal;
+        f.extractNative({ "/World/a", "/World/b", "/World/plain" });
+
+        EXPECT_EQ("Not extracted, not being native instances: /World/plain.\n", warningsOf(f));
+        EXPECT_EQ(2u, f.extraction.prims.size());
+        for (const std::string& name : { std::string("a"), std::string("b") }) {
+            const std::string path = "/extracted/" + name;
+            const PXR_NS::UsdPrim geo = f.prim(path + "/Geo");
+            ASSERT_TRUE(bool(geo)) << path;
+            EXPECT_FALSE(geo.IsInstanceProxy());
+            EXPECT_TRUE(f.prim(path).IsActive());
+            EXPECT_TRUE(isDrawn(f, path + "/Geo", 1.));
+            expectNear(inputBound(f, "/World/" + name), f.worldBound(path));
+            EXPECT_TRUE(geo.GetAttribute(PXR_NS::TfToken("radius")).Set(3.));
+            if (removal == InstanceAuthoring::eRemovalHide) {
+                EXPECT_FALSE(isDrawn(f, "/World/" + name, 1.));
+                EXPECT_TRUE(f.prim("/World/" + name).IsActive());
+            } else {
+                EXPECT_FALSE(f.prim("/World/" + name).IsActive());
+            }
+        }
+        EXPECT_TRUE(isDrawn(f, "/World/plain", 1.));
+        EXPECT_TRUE(f.extraction.frames.empty());
+    }
+}
+
+TEST(InstanceExtraction, NativeInstancesFollowTheirAnimatedAncestors)
+{
+    const std::string animated = "    double3 xformOp:translate.timeSamples = {\n        1: (0, 0, 0),\n        4: (9, 0, 3)\n    }\n"
+                                 "    token visibility.timeSamples = {\n        1: \"inherited\",\n        4: \"invisible\"\n    }\n";
+    std::string scene = nativeOf(animated);
+    const std::string still = "    double3 xformOp:translate = (10, 0, 0)\n";
+    scene.replace(scene.find(still), still.size(), std::string());
+    Fixture f(scene + "def Xform \"Set\"\n{\n    double xformOp:rotateY.timeSamples = {\n        1: 0,\n        4: 90\n    }\n"
+                      "    uniform token[] xformOpOrder = [\"xformOp:rotateY\"]\n}\n");
+    f.frames = kFourFrames;
+    for (const char* parent : { "/extracted", "/Set" }) {
+        f.settings.primPath = PXR_NS::SdfPath(parent);
+        f.extractNative({ "/World/b" });
+        const std::string path = std::string(parent) + "/b";
+        EXPECT_EQ(kFourFrames, f.extraction.frames);
+        for (double frame : kFourFrames) {
+            EXPECT_TRUE(PXR_NS::GfIsClose(worldOf(f.input->GetPrimAtPath(PXR_NS::SdfPath("/World/b")), frame), worldOf(f.prim(path), frame), 1e-9)) << path << " at " << frame;
+        }
+        EXPECT_EQ(Mask({ true, true, true, false }), drawnAt(f, path));
+        EXPECT_EQ(Mask({ false, false, false, false }), drawnAt(f, "/World/b"));
+    }
+
+    f.settings.primPath = PXR_NS::SdfPath("/extracted");
+    f.frames = std::vector<double>(1, 3.);
+    f.extractNative({ "/World/b" });
+    EXPECT_TRUE(f.extraction.frames.empty());
+    EXPECT_TRUE(PXR_NS::GfIsClose(worldOf(f.input->GetPrimAtPath(PXR_NS::SdfPath("/World/b")), 3.), worldOf(f.prim("/extracted/b"), 1.), 1e-9));
+    EXPECT_EQ(Mask({ true, true, true, true }), drawnAt(f, "/extracted/b"));
+}
+
+TEST(InstanceExtraction, NativeInstancesKeepWhatTheyInheritedFromTheirParents)
+{
+    const std::string world = "    uniform token purpose = \"proxy\"\n    float primvars:heat = 4 (\n        interpolation = \"constant\"\n    )\n"
+                              "    float primvars:glow = 5 (\n        interpolation = \"constant\"\n    )\n"
+                              "    rel material:binding = </Red>\n    rel material:binding:preview = </Blue>\n";
+    const std::string properties = "        float primvars:glow = 6 (\n            interpolation = \"constant\"\n        )\n        rel material:binding = </Blue>\n";
+    const std::string materials = "def Material \"Red\"\n{\n}\ndef Material \"Blue\"\n{\n}\n";
+    Fixture f(nativeOf(world, properties) + materials + kHero);
+    f.extractNative({ "/World/a", "/World/b" });
+
+    const auto valueOf = [&f](const std::string& path, const char* name) {
+        float value = 0.f;
+        f.prim(path).GetAttribute(PXR_NS::TfToken(name)).Get(&value);
+
+        return value;
+    };
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->proxy, PXR_NS::UsdGeomImageable(f.prim("/extracted/a/Geo")).ComputePurpose());
+    EXPECT_EQ(4.f, valueOf("/extracted/a", "primvars:heat"));
+    EXPECT_EQ(5.f, valueOf("/extracted/a", "primvars:glow"));
+    EXPECT_EQ(4.f, valueOf("/extracted/b", "primvars:heat"));
+    EXPECT_EQ(6.f, valueOf("/extracted/b", "primvars:glow"));
+    EXPECT_EQ("", materialOf(f, "/extracted/a/Geo"));
+    EXPECT_EQ("/Blue", materialOf(f, "/extracted/b/Geo"));
+
+    f.settings.bindMaterials = true;
+    f.extractNative({ "/World/a", "/World/b" });
+    EXPECT_EQ("/Red", materialOf(f, "/extracted/a/Geo"));
+    EXPECT_EQ("/Blue", materialOf(f, "/extracted/a/Geo", PXR_NS::UsdShadeTokens->preview));
+    EXPECT_EQ("/Blue", materialOf(f, "/extracted/b/Geo"));
+
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    f.extractNative({ "/World/a", "/World/b" });
+    EXPECT_EQ(4.f, valueOf("/extracted/b", "primvars:heat"));
+    EXPECT_EQ(5.f, valueOf("/extracted/a", "primvars:glow"));
+    EXPECT_EQ(6.f, valueOf("/extracted/b", "primvars:glow"));
+    EXPECT_EQ("/Red", materialOf(f, "/extracted/a"));
+    EXPECT_EQ("/Blue", materialOf(f, "/extracted/b"));
+
+    f.settings.prototypePrim = PXR_NS::SdfPath();
+    f.settings.primPath = PXR_NS::SdfPath("/World/extracted");
+    f.extractNative({ "/World/a" });
+    EXPECT_FALSE(bool(f.layer->GetAttributeAtPath(PXR_NS::SdfPath("/World/extracted/a.primvars:heat"))));
+}
+
+TEST(InstanceExtraction, MaterialsInsideANativeInstanceStayWithIt)
+{
+    const std::string asset = "def Xform \"Asset\"\n{\n    rel material:binding = </Asset/Red>\n    def Material \"Red\"\n    {\n    }\n    def Sphere \"Geo\"\n    {\n    }\n}\n"
+                              "def \"a\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n";
+    Fixture f(asset + kHero);
+    f.settings.bindMaterials = true;
+    f.extractNative({ "/a" });
+    EXPECT_EQ("/extracted/a/Red", materialOf(f, "/extracted/a/Geo"));
+
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+    f.extractNative({ "/a" });
+    EXPECT_EQ("", materialOf(f, "/extracted/a"));
+    EXPECT_EQ("Material not bound, being inside the instance that is replaced: /a.\n", warningsOf(f));
+}
+
+TEST(InstanceExtraction, AnExistingPrimitiveReplacesNativeInstances)
+{
+    for (const InstanceAuthoring::RemovalModeEnum removal : { InstanceAuthoring::eRemovalHide, InstanceAuthoring::eRemovalDeactivate }) {
+        Fixture f(nativeOf() + kHero);
+        f.settings.removal = removal;
+        f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
+        f.settings.hidesPrototypePrim = true;
+        f.extractNative({ "/World/b" });
+        EXPECT_EQ("Sphere", f.prim("/extracted/b").GetTypeName().GetString());
+        EXPECT_TRUE(PXR_NS::GfIsClose(worldOf(f.input->GetPrimAtPath(PXR_NS::SdfPath("/World/b")), 1.), worldOf(f.prim("/extracted/b"), 1.), 1e-9));
+        EXPECT_TRUE(isDrawn(f, "/extracted/b", 1.));
+        EXPECT_FALSE(isDrawn(f, "/Hero", 1.));
+
+        // A source that is what replaces them all.
+        f.settings.prototypePrim = PXR_NS::SdfPath("/World/a");
+        f.extractNative({ "/World/a", "/World/b" });
+        for (const char* path : { "/extracted/a", "/extracted/b" }) {
+            EXPECT_TRUE(f.prim(path).IsActive());
+            EXPECT_TRUE(isDrawn(f, std::string(path) + "/Geo", 1.));
+            EXPECT_FALSE(f.prim(std::string(path) + "/Geo").IsInstanceProxy());
+        }
+    }
+}
+
+TEST(InstanceExtraction, NativeInstancesInsideOthersAreExtractedFromTheCopy)
+{
+    const std::string scene = "def Xform \"Leaf\"\n{\n    def Sphere \"Geo\"\n    {\n    }\n}\n"
+                              "def Xform \"Tree\"\n{\n    def \"leaf\" (\n        instanceable = true\n        references = </Leaf>\n    )\n    {\n    }\n}\n"
+                              "def \"tree\" (\n    instanceable = true\n    references = </Tree>\n)\n{\n}\n";
+    Fixture f(scene);
+    EXPECT_EQ("/tree/leaf is inside the instance /tree, where nothing can be hidden or deactivated. Extract /tree first, then the instance inside its copy.",
+              f.nativeErrorOf({ "/tree/leaf" }));
+    f.extractNative({ "/tree", "/tree/leaf" });
+    EXPECT_EQ(1u, f.extraction.prims.size());
+    EXPECT_EQ("Inside an instance that is extracted, and left as they are in its copy: /tree/leaf.\n", warningsOf(f));
+    EXPECT_TRUE(f.prim("/extracted/tree/leaf").IsInstance());
+    EXPECT_FALSE(f.prim("/extracted/tree/leaf").IsInstanceProxy());
+}
+
+TEST(InstanceExtraction, NativeInstancesThatAreNotDrawnAreSkippedWithAWarning)
+{
+    const PXR_NS::SdfLayerRefPtr model = layerOf("def Xform \"Model\"\n{\n}\n");
+    const std::string instance = " (\n    instanceable = true\n    references = </Asset>\n)\n{\n";
+    Fixture f(nativeOf() + "def Xform \"Hidden\"" + instance + "    token visibility = \"invisible\"\n}\ndef \"Bare\"" + instance + "}\n"
+              + "def \"Off\" (\n    active = false\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n"
+              + "def \"Lazy\" (\n    instanceable = true\n    payload = @" + model->GetIdentifier() + "@</Model>\n)\n{\n}\n"
+              + "def PointInstancer \"inst\"\n{\n    rel prototypes = [</World/a>]\n    int[] protoIndices = [0]\n    point3f[] positions = [(0, 0, 0)]\n}\n");
+    f.input->Unload();
+    f.extractNative({ "/Bare", "/Hidden", "/Lazy", "/Missing", "/Off", "/World/a" });
+
+    EXPECT_EQ("Not extracted, no loaded prim being there: /Missing.\n"
+              "Not extracted, their payload not being loaded: /Lazy.\n"
+              "Not extracted, belonging to a point instancer that draws them: /World/a.\n"
+              "Already hidden or inactive, so not extracted: /Off, /Hidden.\n",
+              warningsOf(f));
+    ASSERT_EQ(1u, f.extraction.prims.size());
+    EXPECT_EQ("/extracted/Bare", f.extraction.prims.front().path.GetString());
+}
+
+TEST(InstanceExtraction, NativeInstancesWithoutATypeCannotBeHidden)
+{
+    Fixture f("def \"Asset\"\n{\n    def Sphere \"Geo\"\n    {\n    }\n}\ndef \"a\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n");
+    f.extractNative({ "/a" });
+    EXPECT_TRUE(f.extraction.prims.empty());
+    EXPECT_TRUE(contains(warningsOf(f), "Set Source Mode to Deactivate for them: /a."));
+
+    f.settings.removal = InstanceAuthoring::eRemovalDeactivate;
+    f.extractNative({ "/a" });
+    EXPECT_EQ("Xform", f.prim("/extracted/a").GetTypeName().GetString());
+    EXPECT_FALSE(f.prim("/a").IsActive());
+}
+
+TEST(InstanceExtraction, NativeInstancesCompetingForAPathAreAnErrorUnlessNumbered)
+{
+    const std::string scene = nativeOf() + "def Xform \"a\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n";
+    Fixture f(scene);
+    EXPECT_TRUE(contains(f.nativeErrorOf({ "/World/a", "/a" }), "/World/a and /a would both be extracted to /extracted/a. Set Primitive Name"));
+    f.settings.primName = "rock";
+    f.extractNative({ "/World/a", "/World/plain", "/a" });
+    EXPECT_TRUE(bool(f.prim("/extracted/rock_0")));
+    EXPECT_TRUE(bool(f.prim("/extracted/rock_1")));
+    EXPECT_FALSE(bool(f.prim("/extracted/a")));
+
+    f.settings.primName.clear();
+    f.settings.primPath = PXR_NS::SdfPath("/World");
+    EXPECT_TRUE(contains(f.nativeErrorOf({ "/a" }), "The input already has a prim at /World/a, where /a would be extracted."));
+    f.settings.primPath = PXR_NS::SdfPath("/World/a/copies");
+    EXPECT_TRUE(contains(f.nativeErrorOf({ "/a" }), "nothing inside the instance /World/a can be edited"));
+}
+
+TEST(InstanceExtraction, NativeCopiesAreInstancesOnlyOnRequest)
+{
+    Fixture f(nativeOf());
+    f.settings.makeInstanceable = true;
+    f.extractNative({ "/World/a", "/World/b" });
+    EXPECT_TRUE(f.prim("/extracted/a").IsInstance());
+    EXPECT_TRUE(isDrawn(f, "/extracted/a/Geo", 1.));
+
+    f.settings.prototypePrim = PXR_NS::SdfPath("/Asset");
+    f.extractNative({ "/World/a", "/World/b" });
+    EXPECT_TRUE(f.prim("/extracted/a").IsInstance());
+    EXPECT_EQ(f.prim("/extracted/a").GetPrototype().GetPath(), f.prim("/extracted/b").GetPrototype().GetPath());
+}
+
+TEST(InstanceExtraction, LongListsOfSkippedPrimsAreCutShort)
+{
+    std::string scene;
+    std::vector<std::string> paths;
+    for (int i = 10; i < 20; ++i) {
+        scene += "def Sphere \"s" + std::to_string(i) + "\"\n{\n}\n";
+        paths.push_back("/s" + std::to_string(i));
+    }
+    Fixture f(scene);
+    EXPECT_TRUE(f.readNative(paths)) << f.error;
+    EXPECT_EQ("Not extracted, not being native instances: /s10, /s11, /s12, /s13, /s14, /s15, /s16, /s17 and 2 more.\n", warningsOf(f));
 }

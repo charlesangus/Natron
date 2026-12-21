@@ -44,27 +44,32 @@ NATRON_NAMESPACE_ENTER
 struct SceneLayerEdit;
 
 /**
- * @brief Turning instances of point instancers into prims of their own, each a reference to its
- * instance's prototype placed where the instance is. readPointInstances() reads the input and
- * authorExtraction() writes the layer, so that what was read can be remembered and keyed on its
- * digest between the two.
+ * @brief Turning instances into prims of their own, each a reference to what its instance draws, or
+ * to a prim that replaces it, placed where the instance is. readPointInstances() and
+ * readNativeInstances() read the input and authorExtraction() writes the layer, so that what was
+ * read can be remembered and keyed on its digest between the two.
  **/
 namespace InstanceExtraction {
 struct Settings {
     // Where the extracted prims go.
     PXR_NS::SdfPath primPath;
-    // What an extracted prim's name starts with, before _<index>. Empty for "instance".
+    // What an extracted prim's name starts with, before _<index>. Empty for "instance", or for the
+    // name of a native instance on its own.
     std::string primName;
+    // What every extracted prim references. Empty for what its instance draws.
+    PXR_NS::SdfPath prototypePrim;
+    // Hides prototypePrim, but not its copies.
+    bool hidesPrototypePrim = false;
     // Puts the extracted prims right under primPath instead of under a prim named after their instancer.
     bool flatten = false;
     InstanceAuthoring::RemovalModeEnum removal = InstanceAuthoring::eRemovalHide;
     bool makeInstanceable = false;
-    // Binds the material the instancer resolves to where the prototype binds none itself.
+    // Binds the material the source resolves to where the prototype binds none itself.
     bool bindMaterials = false;
     // Deactivates the instancers that keep no instance.
     bool deactivateExtracted = false;
     // Whether a primvar with one value per instance and no authored element size gives each prim a
-    // single value and not an array of one.
+    // single value and not an array of one. One that a schema defines as an array stays an array.
     bool scalarPrimvars = true;
 };
 
@@ -92,9 +97,11 @@ struct MaterialBinding {
     PXR_NS::TfToken strength;
 };
 
-// A prototype of one instancer, and what every prim extracted from it is given.
+// What the prims extracted from one instancer or native instance reference, and what each is given.
 struct Prototype {
     PXR_NS::SdfPath path;
+    // The extraction deactivates it, which its copies must not follow.
+    bool staysActive = false;
     // Its type, or its lack of one, takes no transform.
     bool needsXformType = false;
     bool instanceable = false;
@@ -137,6 +144,7 @@ struct Extraction {
     // With none, nothing is authored.
     std::vector<ExtractedPrim> prims;
     std::vector<InstanceAuthoring::Removal> removals;
+    std::vector<PXR_NS::SdfPath> hidden;
     std::vector<PXR_NS::SdfPath> deactivated;
     bool makesInstanceable = false;
     // What to tell the user, one sentence each.
@@ -163,8 +171,8 @@ struct Extraction {
  * warning.
  *
  * Returns false with *errorMessage set when an entry selects from something else than a point
- * instancer that can be extracted from, when two prims would share a path and when nothing can be
- * placed at settings.primPath; and with it empty when aborted turned true. readPaths holds in either
+ * instancer that can be extracted from, when two prims would share a path, when nothing can be
+ * placed at settings.primPath and when settings.prototypePrim cannot be used; and with it empty when aborted turned true. readPaths holds in either
  * case what was read by then.
  **/
 bool readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
@@ -175,6 +183,24 @@ bool readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                         const std::function<bool()>& aborted,
                         Extraction* extraction,
                         std::string* errorMessage);
+
+/**
+ * @brief Reads from stage what extracting the native instances at paths, each of them once, takes.
+ * The rest is as for readPointInstances(). The prims go right under settings.primPath, whatever
+ * settings.flatten is, and those with a settings.primName are numbered in the order of the paths.
+ *
+ * What is no instance, and instances that are never drawn on their own, are left out with a warning.
+ * An instance inside another one that is not extracted too is an error, since USD
+ * ignores edits to it.
+ **/
+bool readNativeInstances(const PXR_NS::UsdStageRefPtr& stage,
+                         const std::vector<PXR_NS::SdfPath>& paths,
+                         const Settings& settings,
+                         const std::vector<double>& frames,
+                         const std::function<double(double)>& frameToTime,
+                         const std::function<bool()>& aborted,
+                         Extraction* extraction,
+                         std::string* errorMessage);
 
 /**
  * @brief Authors extraction on edit.layer, which holds nothing at the extracted paths. Returns

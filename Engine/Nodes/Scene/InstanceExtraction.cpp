@@ -28,7 +28,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iterator>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -57,6 +59,7 @@ namespace {
     typedef std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> PathSet;
 
     const std::size_t kMaxListedRanges = 8;
+    const std::size_t kMaxListedPaths = 8;
     const std::size_t kPollInterval = 1024;
 
     QString
@@ -151,6 +154,33 @@ namespace {
         return false;
     }
 
+    // Calls visit with each point instancer of the stage and each of its prototypes, until it returns
+    // false. Returns false when aborted.
+    bool
+    visitPrototypes(const PXR_NS::UsdStageRefPtr& stage,
+                    const std::function<bool()>& aborted,
+                    const std::function<bool(const PXR_NS::SdfPath& instancer, const PXR_NS::SdfPath& prototype)>& visit)
+    {
+        std::size_t count = 0;
+        for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+            if ((++count % kPollInterval == 0) && aborted && aborted()) {
+                return false;
+            }
+            if (!prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
+                continue;
+            }
+            PXR_NS::SdfPathVector targets;
+            PXR_NS::UsdGeomPointInstancer(prim).GetPrototypesRel().GetForwardedTargets(&targets);
+            for (const PXR_NS::SdfPath& target : targets) {
+                if (!visit(prim.GetPath(), target)) {
+                    return true;
+                }
+            }
+        }
+
+        return true;
+    }
+
     /**
      * Finds the point instancers of the stage whose prototype is, or holds, one of instancers: an
      * instancer drawn through another one is in no single place.
@@ -167,30 +197,20 @@ namespace {
                 insideOf.emplace(path, instancer);
             }
         }
-        std::size_t count = 0;
-        for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
-            if ((++count % kPollInterval == 0) && aborted && aborted()) {
-                errorMessage->clear();
+        errorMessage->clear();
+        const bool completed = visitPrototypes(stage, aborted, [&](const PXR_NS::SdfPath& instancer, const PXR_NS::SdfPath& target) {
+            const auto found = insideOf.find(target);
+            if ((found == insideOf.end()) || (found->second == instancer)) {
+                return true;
+            }
 
-                return false;
-            }
-            if (!prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
-                continue;
-            }
-            PXR_NS::SdfPathVector targets;
-            PXR_NS::UsdGeomPointInstancer(prim).GetPrototypesRel().GetForwardedTargets(&targets);
-            for (const PXR_NS::SdfPath& target : targets) {
-                const auto found = insideOf.find(target);
-                if ((found != insideOf.end()) && (found->second != prim.GetPath())) {
-                    return fail(EffectInstance::tr("%1 is drawn as a prototype of the point instancer %2, so its instances are in no single "
-                                                   "place. Extract the instances of %2 first, then those of the copies.")
-                                    .arg(toQString(found->second), toQString(prim.GetPath())),
-                                errorMessage);
-                }
-            }
-        }
+            return fail(EffectInstance::tr("%1 is drawn as a prototype of the point instancer %2, so its instances are in no single "
+                                           "place. Extract the instances of %2 first, then those of the copies.")
+                            .arg(toQString(found->second), toQString(instancer)),
+                        errorMessage);
+        });
 
-        return true;
+        return completed && errorMessage->empty();
     }
 
     // Finds parent on stage, and adds to xforms what is to be defined down to it.
@@ -241,6 +261,18 @@ namespace {
         return true;
     }
 
+    // What a prim referencing prim needs of it.
+    Prototype
+    makePrototype(const PXR_NS::UsdPrim& prim)
+    {
+        Prototype prototype;
+        prototype.path = prim.GetPath();
+        prototype.needsXformType = !prim.IsA<PXR_NS::UsdGeomXformable>();
+        prototype.instanceable = prim.IsInstanceable();
+
+        return prototype;
+    }
+
     // Reads the prototypes of one instancer, each once.
     class PrototypeReader {
     public:
@@ -264,8 +296,10 @@ namespace {
         PrototypeReader(const PXR_NS::UsdStageRefPtr& stage,
                         const PXR_NS::UsdGeomPointInstancer& instancer,
                         PXR_NS::UsdTimeCode time,
+                        const PXR_NS::UsdPrim& replacement,
                         Extraction* extraction)
             : _stage(stage)
+            , _replacement(replacement)
             , _time(time)
             , _extraction(extraction)
         {
@@ -320,18 +354,21 @@ namespace {
                 return;
             }
             entry->status = eStatusFound;
-            entry->index = _extraction->prototypes.size();
             const PXR_NS::UsdGeomXformable xformable(prim);
             if (xformable) {
                 entry->xformable = xformable;
                 entry->varies = xformable.TransformMightBeTimeVarying();
                 readTransform(entry);
             }
-            Prototype prototype;
-            prototype.path = path;
-            prototype.needsXformType = !xformable;
-            prototype.instanceable = prim.IsInstanceable();
-            _extraction->prototypes.push_back(prototype);
+            if (_replacement && _replaced) {
+                entry->index = _replacementIndex;
+
+                return;
+            }
+            entry->index = _extraction->prototypes.size();
+            _replacementIndex = entry->index;
+            _replaced = (bool)_replacement;
+            _extraction->prototypes.push_back(makePrototype(_replacement ? _replacement : prim));
         }
 
         void readTransform(Entry* entry) const
@@ -341,6 +378,11 @@ namespace {
         }
 
         PXR_NS::UsdStageRefPtr _stage;
+        // What the copies are of whichever prototype their instance has. Invalid for that prototype.
+        PXR_NS::UsdPrim _replacement;
+        // In Extraction::prototypes, once _replaced.
+        std::size_t _replacementIndex = 0;
+        bool _replaced = false;
         PXR_NS::UsdTimeCode _time;
         Extraction* _extraction;
         PXR_NS::SdfPathVector _targets;
@@ -564,29 +606,68 @@ namespace {
         }
     }
 
-    // A primvar that applies to an instancer.
+    // A primvar that applies to an instancer or native instance.
     struct CarriedPrimvar {
         PXR_NS::UsdGeomPrimvar primvar;
-        // From a prim above the instancer.
+        // From a prim above it.
         bool inherited = false;
         // The primvar, and its indices when they are kept.
         std::vector<CarriedAttribute> attributes;
         bool usable = true;
     };
 
+    // Whether any schema defines the primvar attribute called name as an array. What reads it through
+    // the schema finds nothing in a single value.
+    bool
+    isSchemaArray(const PXR_NS::TfToken& name)
+    {
+        typedef std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> TokenSet;
+        static const TokenSet names = []() {
+            TokenSet found;
+            const PXR_NS::UsdSchemaRegistry& registry = PXR_NS::UsdSchemaRegistry::GetInstance();
+            std::set<PXR_NS::TfType> types;
+            PXR_NS::TfType::Find<PXR_NS::UsdSchemaBase>().GetAllDerivedTypes(&types);
+            for (const PXR_NS::TfType& type : types) {
+                const PXR_NS::TfToken schema = PXR_NS::UsdSchemaRegistry::GetSchemaTypeName(type);
+                const PXR_NS::UsdPrimDefinition* definition = registry.FindConcretePrimDefinition(schema);
+                if (!definition) {
+                    definition = registry.FindAppliedAPIPrimDefinition(schema);
+                }
+                if (!definition) {
+                    continue;
+                }
+                for (const PXR_NS::TfToken& property : definition->GetPropertyNames()) {
+                    if (!PXR_NS::TfStringStartsWith(property.GetString(), "primvars:")) {
+                        continue;
+                    }
+                    const PXR_NS::UsdPrimDefinition::Attribute attribute = definition->GetAttributeDefinition(property);
+                    if (attribute && attribute.GetTypeName().IsArray()) {
+                        found.insert(property);
+                    }
+                }
+            }
+
+            return found;
+        }();
+
+        return names.count(name) > 0;
+    }
+
+    // Reads those of primvars, which apply to source, that have a value.
     std::vector<CarriedPrimvar>
-    readPrimvars(const PXR_NS::UsdPrim& instancer,
+    readPrimvars(const PXR_NS::UsdPrim& source,
+                 const std::vector<PXR_NS::UsdGeomPrimvar>& primvars,
                  const std::vector<PXR_NS::UsdTimeCode>& times,
                  bool scalarPrimvars)
     {
         std::vector<CarriedPrimvar> carried;
-        for (const PXR_NS::UsdGeomPrimvar& primvar : PXR_NS::UsdGeomPrimvarsAPI(instancer).FindPrimvarsWithInheritance()) {
+        for (const PXR_NS::UsdGeomPrimvar& primvar : primvars) {
             if (!primvar.HasValue()) {
                 continue;
             }
             CarriedPrimvar one;
             one.primvar = primvar;
-            one.inherited = primvar.GetAttr().GetPrim() != instancer;
+            one.inherited = primvar.GetAttr().GetPrim() != source;
             const PXR_NS::TfToken interpolation = primvar.GetInterpolation();
             const bool whole = (interpolation == PXR_NS::UsdGeomTokens->constant) || (interpolation == PXR_NS::UsdGeomTokens->uniform);
             const std::size_t count = primvar.ValueMightBeTimeVarying() ? times.size() : 1;
@@ -598,7 +679,7 @@ namespace {
             attribute.colorSpace = primvar.GetAttr().HasColorSpace() ? primvar.GetAttr().GetColorSpace() : PXR_NS::TfToken();
             if (!whole) {
                 attribute.perInstance = (std::size_t)std::max(1, primvar.GetElementSize());
-                attribute.scalar = scalarPrimvars && (attribute.elementSize == 0);
+                attribute.scalar = scalarPrimvars && (attribute.elementSize == 0) && !isSchemaArray(attribute.name);
                 if (attribute.scalar) {
                     attribute.typeName = attribute.typeName.GetScalarType();
                 }
@@ -680,9 +761,11 @@ namespace {
         return false;
     }
 
-    // The materials prim resolves to. What it was read from goes to readPaths.
+    // The materials prim resolves to, without those a reference to prim brings along when referenced
+    // is true. What it was read from goes to readPaths.
     std::vector<MaterialBinding>
     readMaterials(const PXR_NS::UsdPrim& prim,
+                  bool referenced,
                   std::vector<std::string>* readPaths)
     {
         for (PXR_NS::UsdPrim p = prim; p && !p.IsPseudoRoot(); p = p.GetParent()) {
@@ -699,12 +782,21 @@ namespace {
         }
 
         std::vector<MaterialBinding> bindings;
+        PXR_NS::SdfPath general;
+        const std::string collections = PXR_NS::UsdShadeTokens->materialBindingCollection.GetString();
         const PXR_NS::UsdShadeMaterialBindingAPI api(prim);
         for (const PXR_NS::TfToken& purpose : { PXR_NS::UsdShadeTokens->allPurpose, PXR_NS::UsdShadeTokens->preview, PXR_NS::UsdShadeTokens->full }) {
             PXR_NS::UsdRelationship relationship;
             const PXR_NS::UsdShadeMaterial material = api.ComputeBoundMaterial(purpose, &relationship);
             // A purpose without a binding of its own falls back to the one for all purposes.
-            if (!material || (!bindings.empty() && (bindings.front().material == material.GetPath()))) {
+            if (!material || (material.GetPath() == general)) {
+                continue;
+            }
+            if (purpose.IsEmpty()) {
+                general = material.GetPath();
+            }
+            // Whether a collection still has the copy in it is another matter.
+            if (referenced && (relationship.GetPrim() == prim) && !PXR_NS::TfStringStartsWith(relationship.GetName().GetString(), collections)) {
                 continue;
             }
             MaterialBinding binding;
@@ -720,6 +812,29 @@ namespace {
         return bindings;
     }
 
+    // Whether prim's own visibility leaves it visible at each of times, or a single value when it does
+    // not vary.
+    std::vector<bool>
+    readShown(const PXR_NS::UsdPrim& prim,
+              const std::vector<PXR_NS::UsdTimeCode>& times)
+    {
+        const PXR_NS::UsdAttribute attribute = prim.GetAttribute(PXR_NS::UsdGeomTokens->visibility);
+        std::vector<bool> shown;
+        for (std::size_t f = 0; f < ((attribute && attribute.ValueMightBeTimeVarying()) ? times.size() : 1); ++f) {
+            PXR_NS::TfToken visibility;
+            shown.push_back(!attribute || !attribute.Get(&visibility, times[f]) || (visibility != PXR_NS::UsdGeomTokens->invisible));
+        }
+
+        return shown;
+    }
+
+    template <typename T>
+    bool
+    areEqual(const std::vector<T>& values)
+    {
+        return std::adjacent_find(values.begin(), values.end(), std::not_equal_to<T>()) == values.end();
+    }
+
     // Turns the frames a prim's instance is drawn at into what to author over the prototype's own
     // visibility, which the authored one replaces.
     void
@@ -729,11 +844,7 @@ namespace {
     {
         const PXR_NS::UsdAttribute attribute = prototype.GetAttribute(PXR_NS::UsdGeomTokens->visibility);
         const bool varies = attribute && attribute.ValueMightBeTimeVarying();
-        std::vector<bool> shown;
-        for (std::size_t f = 0; f < (varies ? times.size() : 1); ++f) {
-            PXR_NS::TfToken visibility;
-            shown.push_back(!attribute || !attribute.Get(&visibility, times[f]) || (visibility != PXR_NS::UsdGeomTokens->invisible));
-        }
+        const std::vector<bool> shown = readShown(prototype, times);
         for (ExtractedPrim* prim : prims) {
             std::vector<bool>& visible = prim->visible;
             if (visible.empty()) {
@@ -746,7 +857,7 @@ namespace {
             for (std::size_t f = 0; f < visible.size(); ++f) {
                 visible[f] = visible[f] && shown[varies ? f : 0];
             }
-            if (std::find(visible.begin(), visible.end(), !visible.front()) == visible.end()) {
+            if (areEqual(visible)) {
                 visible.resize(1);
             }
             if (!varies && (visible.size() == 1) && visible.front()) {
@@ -777,6 +888,77 @@ namespace {
         }
     }
 
+    // Adds what source hands to its copies under destination to Extraction::carried, and to begins
+    // where the attributes of each primvar begin there. What the copies must do without becomes
+    // unusable.
+    void
+    addCarried(const PXR_NS::UsdPrim& source,
+               const PXR_NS::UsdPrim& destination,
+               std::vector<CarriedPrimvar>* primvars,
+               std::vector<std::size_t>* begins,
+               Extraction* extraction)
+    {
+        const PXR_NS::UsdGeomPrimvarsAPI destinationPrimvars(destination);
+        for (CarriedPrimvar& one : *primvars) {
+            if (!one.usable) {
+                extraction->warnings.push_back(EffectInstance::tr("The primvar %1 of %2 is not carried to the extracted prims, since it does not have a "
+                                                                  "value for each instance.")
+                                                   .arg(QString::fromStdString(one.primvar.GetPrimvarName().GetString()), toQString(source.GetPath()))
+                                                   .toStdString());
+            }
+            // The destination may be under the prim it comes from too.
+            if (one.inherited && destination && (destinationPrimvars.FindPrimvarWithInheritance(one.primvar.GetPrimvarName()).GetAttr() == one.primvar.GetAttr())) {
+                one.usable = false;
+            }
+            begins->push_back(extraction->carried.size());
+            if (one.usable) {
+                extraction->carried.insert(extraction->carried.end(), one.attributes.begin(), one.attributes.end());
+            }
+        }
+    }
+
+    // Gives the copies of prim, prototype, the primvars it does not replace itself.
+    void
+    carryPrimvars(const PXR_NS::UsdPrim& prim,
+                  const std::vector<CarriedPrimvar>& primvars,
+                  const std::vector<std::size_t>& begins,
+                  Prototype* prototype)
+    {
+        const PXR_NS::UsdGeomPrimvarsAPI prototypePrimvars(prim);
+        for (std::size_t i = 0; i < primvars.size(); ++i) {
+            const CarriedPrimvar& one = primvars[i];
+            const PXR_NS::UsdGeomPrimvar own = prototypePrimvars.GetPrimvar(one.primvar.GetPrimvarName());
+            if (!one.usable || (one.inherited && own && own.HasAuthoredValue())) {
+                continue;
+            }
+            for (std::size_t a = 0; a < one.attributes.size(); ++a) {
+                prototype->carried.push_back(begins[i] + a);
+            }
+            if ((one.attributes.size() == 1) && own && own.IsIndexed()) {
+                prototype->blockedIndices.push_back(own.GetIndicesAttr().GetName());
+            }
+        }
+    }
+
+    // Gives the copies of prim, prototype, the purpose their source resolves to and the materials
+    // among materials that prim does not replace itself.
+    void
+    carryPurposeAndMaterials(const PXR_NS::UsdPrim& prim,
+                             const PXR_NS::TfToken& purpose,
+                             const std::vector<MaterialBinding>& materials,
+                             Prototype* prototype)
+    {
+        if ((purpose != PXR_NS::UsdGeomTokens->default_) && !prim.GetAttribute(PXR_NS::UsdGeomTokens->purpose).HasAuthoredValue()) {
+            prototype->purpose = purpose;
+        }
+        const bool bindsItself = bindsMaterial(prim);
+        for (const MaterialBinding& binding : materials) {
+            if (!bindsItself || !binding.strength.IsEmpty()) {
+                prototype->materials.push_back(binding);
+            }
+        }
+    }
+
     // Reads what the prims extracted from one instancer get besides their transforms: those from
     // firstPrim on, whose prototypes are those from firstPrototype on.
     bool
@@ -798,27 +980,10 @@ namespace {
         const PXR_NS::TfToken purpose = PXR_NS::UsdGeomImageable(instancer).ComputePurpose();
         std::vector<MaterialBinding> materials;
         if (settings.bindMaterials) {
-            materials = readMaterials(instancer, &extraction->readPaths);
+            materials = readMaterials(instancer, false, &extraction->readPaths);
         }
-        const PXR_NS::UsdGeomPrimvarsAPI destinationPrimvars(destination);
-        // Where the attributes of each primvar begin in Extraction::carried.
         std::vector<std::size_t> begins;
-        for (CarriedPrimvar& one : *primvars) {
-            if (!one.usable) {
-                extraction->warnings.push_back(EffectInstance::tr("The primvar %1 of %2 is not carried to the extracted prims, since it does not have a "
-                                                                  "value for each instance.")
-                                                   .arg(QString::fromStdString(one.primvar.GetPrimvarName().GetString()), toQString(instancer.GetPath()))
-                                                   .toStdString());
-            }
-            // The destination may be under the prim it comes from too.
-            if (one.inherited && destination && (destinationPrimvars.FindPrimvarWithInheritance(one.primvar.GetPrimvarName()).GetAttr() == one.primvar.GetAttr())) {
-                one.usable = false;
-            }
-            begins.push_back(extraction->carried.size());
-            if (one.usable) {
-                extraction->carried.insert(extraction->carried.end(), one.attributes.begin(), one.attributes.end());
-            }
-        }
+        addCarried(instancer, destination, primvars, &begins, extraction);
 
         for (std::size_t p = firstPrototype; p < extraction->prototypes.size(); ++p) {
             if (aborted && aborted()) {
@@ -827,29 +992,8 @@ namespace {
             Prototype& prototype = extraction->prototypes[p];
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(prototype.path);
             applyPrototypeVisibility(prim, times, copies[p - firstPrototype]);
-            if ((purpose != PXR_NS::UsdGeomTokens->default_) && !prim.GetAttribute(PXR_NS::UsdGeomTokens->purpose).HasAuthoredValue()) {
-                prototype.purpose = purpose;
-            }
-            const bool bindsItself = bindsMaterial(prim);
-            for (const MaterialBinding& binding : materials) {
-                if (!bindsItself || !binding.strength.IsEmpty()) {
-                    prototype.materials.push_back(binding);
-                }
-            }
-            const PXR_NS::UsdGeomPrimvarsAPI prototypePrimvars(prim);
-            for (std::size_t i = 0; i < primvars->size(); ++i) {
-                const CarriedPrimvar& one = (*primvars)[i];
-                const PXR_NS::UsdGeomPrimvar own = prototypePrimvars.GetPrimvar(one.primvar.GetPrimvarName());
-                if (!one.usable || (one.inherited && own && own.HasAuthoredValue())) {
-                    continue;
-                }
-                for (std::size_t a = 0; a < one.attributes.size(); ++a) {
-                    prototype.carried.push_back(begins[i] + a);
-                }
-                if ((one.attributes.size() == 1) && own && own.IsIndexed()) {
-                    prototype.blockedIndices.push_back(own.GetIndicesAttr().GetName());
-                }
-            }
+            carryPurposeAndMaterials(prim, purpose, materials, &prototype);
+            carryPrimvars(prim, *primvars, begins, &prototype);
         }
 
         return true;
@@ -990,6 +1134,7 @@ namespace {
         hasher.appendU64(extraction.prototypes.size());
         for (const Prototype& prototype : extraction.prototypes) {
             hasher.appendString(prototype.path.GetString());
+            hasher.appendBool(prototype.staysActive);
             hasher.appendBool(prototype.needsXformType);
             hasher.appendBool(prototype.instanceable);
             hasher.appendString(prototype.purpose.GetString());
@@ -1029,6 +1174,10 @@ namespace {
         hasher.appendU64(extraction.removals.size());
         for (const InstanceAuthoring::Removal& removal : extraction.removals) {
             hasher.appendU64(removal.digest);
+        }
+        hasher.appendU64(extraction.hidden.size());
+        for (const PXR_NS::SdfPath& path : extraction.hidden) {
+            hasher.appendString(path.GetString());
         }
         hasher.appendU64(extraction.deactivated.size());
         for (const PXR_NS::SdfPath& path : extraction.deactivated) {
@@ -1126,6 +1275,271 @@ namespace {
             return readElement(carried, last, extracted.elements[last]);
         });
     }
+
+    bool
+    checkSettings(const Settings& settings,
+                  const std::vector<double>& frames,
+                  std::string* errorMessage)
+    {
+        if (!settings.primName.empty() && !PXR_NS::SdfPath::IsValidIdentifier(settings.primName + "_")) {
+            return fail(EffectInstance::tr("\"%1\" cannot start a prim name: use letters, digits and underscores, and no digit first.")
+                            .arg(QString::fromStdString(settings.primName)),
+                        errorMessage);
+        }
+        if (frames.empty()) {
+            return fail(EffectInstance::tr("No frame to read."), errorMessage);
+        }
+
+        return true;
+    }
+
+    // Finds the prim that settings puts in the place of every instance, if any.
+    bool
+    readReplacement(const PXR_NS::UsdStageRefPtr& stage,
+                    const Settings& settings,
+                    const std::vector<PXR_NS::UsdTimeCode>& times,
+                    PXR_NS::UsdPrim* replacement,
+                    Extraction* extraction,
+                    std::string* errorMessage)
+    {
+        const PXR_NS::SdfPath& path = settings.prototypePrim;
+        if (path.IsEmpty()) {
+            return true;
+        }
+        extraction->readPaths.push_back(path.GetString());
+        if (settings.primPath.HasPrefix(path)) {
+            return fail(EffectInstance::tr("Nothing can be extracted to %1: it is at or inside the Prototype Primitive %2, which would then "
+                                           "hold itself. Choose another Primitive Path.")
+                            .arg(toQString(settings.primPath), toQString(path)),
+                        errorMessage);
+        }
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim) {
+            return fail(EffectInstance::tr("The scene has no loaded prim at the Prototype Primitive %1.").arg(toQString(path)), errorMessage);
+        }
+        if (!prim.IsActive()) {
+            return fail(EffectInstance::tr("The Prototype Primitive %1 is inactive.").arg(toQString(path)), errorMessage);
+        }
+        if (!prim.IsLoaded()) {
+            return fail(EffectInstance::tr("The payload of the Prototype Primitive %1 is not loaded.").arg(toQString(path)), errorMessage);
+        }
+        const std::vector<bool> shown = readShown(prim, times);
+        if (std::find(shown.begin(), shown.end(), true) == shown.end()) {
+            extraction->warnings.push_back(EffectInstance::tr("The Prototype Primitive %1 is invisible, and so are its copies.").arg(toQString(path)).toStdString());
+        }
+        if (settings.hidesPrototypePrim) {
+            if (prim.IsInstanceProxy()) {
+                return fail(EffectInstance::tr("The Prototype Primitive %1 is inside an instance, where nothing can be hidden. Set Modify Source "
+                                               "Primitive to Do Not Modify.")
+                                .arg(toQString(path)),
+                            errorMessage);
+            }
+            if (prim.IsA<PXR_NS::UsdGeomImageable>()) {
+                extraction->hidden.push_back(path);
+            } else {
+                extraction->warnings.push_back(EffectInstance::tr("The Prototype Primitive %1 is not hidden, since visibility has no effect on a prim of its type.")
+                                                   .arg(toQString(path))
+                                                   .toStdString());
+            }
+        }
+        *replacement = prim;
+
+        return true;
+    }
+
+    // Completes extraction once all else is read.
+    void
+    finishExtraction(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::vector<double>& frames,
+                     const std::vector<PXR_NS::UsdTimeCode>& times,
+                     Extraction* extraction)
+    {
+        for (std::vector<PXR_NS::SdfPath>* paths : { &extraction->hidden, &extraction->deactivated }) {
+            std::sort(paths->begin(), paths->end());
+            paths->erase(std::unique(paths->begin(), paths->end()), paths->end());
+        }
+        // References compose with what this very extraction authors on the prims they target.
+        std::vector<std::vector<bool>> shown;
+        for (Prototype& prototype : extraction->prototypes) {
+            prototype.staysActive = std::binary_search(extraction->deactivated.begin(), extraction->deactivated.end(), prototype.path);
+            shown.push_back(std::vector<bool>());
+            if (std::binary_search(extraction->hidden.begin(), extraction->hidden.end(), prototype.path)) {
+                shown.back() = readShown(stage->GetPrimAtPath(prototype.path), times);
+                if (areEqual(shown.back())) {
+                    shown.back().resize(1);
+                }
+            }
+        }
+        for (ExtractedPrim& prim : extraction->prims) {
+            if (prim.visible.empty()) {
+                prim.visible = shown[prim.prototype];
+            }
+        }
+        if (isSampled(*extraction)) {
+            extraction->frames = frames;
+        }
+        extraction->digest = digestOf(*extraction);
+    }
+
+    // Prims to name in a warning.
+    class PathList {
+    public:
+        void add(const PXR_NS::SdfPath& path)
+        {
+            if (++_count <= kMaxListedPaths) {
+                _names += (_names.isEmpty() ? QString() : QString::fromUtf8(", ")) + toQString(path);
+            }
+        }
+
+        // Adds text, with %1 for the prims, to warnings unless there are none.
+        void warn(const QString& text,
+                  std::vector<std::string>* warnings) const
+        {
+            if (_count > 0) {
+                const QString names = (_count > kMaxListedPaths) ? EffectInstance::tr("%1 and %2 more").arg(_names, QString::number(_count - kMaxListedPaths)) : _names;
+                warnings->push_back(text.arg(names).toStdString());
+            }
+        }
+
+    private:
+        QString _names;
+        std::size_t _count = 0;
+    };
+
+    struct NativeInstance {
+        PXR_NS::UsdPrim prim;
+        // Its position among the instances selected.
+        std::size_t number = 0;
+        std::vector<bool> visible;
+        bool moves = false;
+    };
+
+    // Finds the instances among the prims at paths that can be extracted, and warns of the others.
+    bool
+    readNativeSources(const PXR_NS::UsdStageRefPtr& stage,
+                      const std::vector<PXR_NS::SdfPath>& paths,
+                      bool hides,
+                      const std::vector<PXR_NS::UsdTimeCode>& times,
+                      const std::function<bool()>& aborted,
+                      std::vector<NativeInstance>* instances,
+                      Extraction* extraction,
+                      std::string* errorMessage)
+    {
+        PathList missing;
+        PathList unloaded;
+        PathList plain;
+        PathList nested;
+        PathList prototypes;
+        PathList hidden;
+        PathList untyped;
+        const PathSet selected(paths.begin(), paths.end());
+        std::vector<NativeInstance> found;
+        std::size_t count = 0;
+        for (const PXR_NS::SdfPath& path : paths) {
+            if ((++count % kPollInterval == 0) && aborted && aborted()) {
+                return false;
+            }
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+            if (prim && prim.IsActive() && prim.IsLoaded() && !prim.IsInstance()) {
+                plain.add(path);
+                continue;
+            }
+            extraction->readPaths.push_back(path.GetString());
+            if (!prim) {
+                missing.add(path);
+            } else if (!prim.IsActive()) {
+                hidden.add(path);
+            } else if (!prim.IsLoaded()) {
+                unloaded.add(path);
+            } else if (prim.IsInstanceProxy()) {
+                PXR_NS::UsdPrim outermost = prim;
+                while (outermost.IsInstanceProxy()) {
+                    outermost = outermost.GetParent();
+                }
+                if (!selected.count(outermost.GetPath())) {
+                    return fail(EffectInstance::tr("%1 is inside the instance %2, where nothing can be hidden or deactivated. Extract %2 first, then "
+                                                   "the instance inside its copy.")
+                                    .arg(toQString(path), toQString(outermost.GetPath())),
+                                errorMessage);
+                }
+                nested.add(path);
+            } else {
+                NativeInstance instance;
+                instance.prim = prim;
+                instance.number = found.size();
+                found.push_back(instance);
+            }
+        }
+
+        PathSet targets;
+        if (!found.empty() && !visitPrototypes(stage, aborted, [&targets](const PXR_NS::SdfPath& /*instancer*/, const PXR_NS::SdfPath& target) {
+                targets.insert(target);
+
+                return true;
+            })) {
+            return false;
+        }
+        PXR_NS::UsdGeomXformCache xformCache(times.front());
+        for (NativeInstance& instance : found) {
+            if ((++count % kPollInterval == 0) && aborted && aborted()) {
+                return false;
+            }
+            const PXR_NS::SdfPath path = instance.prim.GetPath();
+            bool isPrototype = false;
+            bool visibilityVaries = false;
+            for (PXR_NS::UsdPrim p = instance.prim; p && !p.IsPseudoRoot(); p = p.GetParent()) {
+                isPrototype = isPrototype || targets.count(p.GetPath()) || p.IsA<PXR_NS::UsdGeomPointInstancer>();
+                const PXR_NS::UsdAttribute visibility = p.GetAttribute(PXR_NS::UsdGeomTokens->visibility);
+                visibilityVaries = visibilityVaries || (visibility && visibility.ValueMightBeTimeVarying());
+            }
+            if (isPrototype) {
+                prototypes.add(path);
+                continue;
+            }
+            for (std::size_t f = 0; f < (visibilityVaries ? times.size() : 1); ++f) {
+                instance.visible.push_back(PXR_NS::UsdGeomImageable(instance.prim).ComputeVisibility(times[f]) != PXR_NS::UsdGeomTokens->invisible);
+            }
+            if (areEqual(instance.visible)) {
+                if (!instance.visible.front()) {
+                    hidden.add(path);
+                    continue;
+                }
+                instance.visible.clear();
+            }
+            if (hides && !instance.prim.IsA<PXR_NS::UsdGeomImageable>()) {
+                untyped.add(path);
+                continue;
+            }
+            instance.moves = worldTransformVaries(instance.prim, &xformCache);
+            instances->push_back(instance);
+        }
+
+        std::vector<std::string>* warnings = &extraction->warnings;
+        missing.warn(EffectInstance::tr("Not extracted, no loaded prim being there: %1."), warnings);
+        unloaded.warn(EffectInstance::tr("Not extracted, their payload not being loaded: %1."), warnings);
+        plain.warn(EffectInstance::tr("Not extracted, not being native instances: %1."), warnings);
+        nested.warn(EffectInstance::tr("Inside an instance that is extracted, and left as they are in its copy: %1."), warnings);
+        prototypes.warn(EffectInstance::tr("Not extracted, belonging to a point instancer that draws them: %1."), warnings);
+        hidden.warn(EffectInstance::tr("Already hidden or inactive, so not extracted: %1."), warnings);
+        untyped.warn(EffectInstance::tr("Not extracted, since visibility has no effect on prims without a type. Set Source Mode to Deactivate for them: %1."), warnings);
+
+        return true;
+    }
+
+    // The constant primvars among primvars, which are those that apply to a whole prim.
+    std::vector<PXR_NS::UsdGeomPrimvar>
+    keepConstant(std::vector<PXR_NS::UsdGeomPrimvar> primvars)
+    {
+        primvars.erase(std::remove_if(primvars.begin(), primvars.end(), [](const PXR_NS::UsdGeomPrimvar& primvar) { return primvar.GetInterpolation() != PXR_NS::UsdGeomTokens->constant; }),
+                       primvars.end());
+
+        return primvars;
+    }
+
+    struct CarriedPrimvars {
+        std::vector<CarriedPrimvar> primvars;
+        std::vector<std::size_t> begins;
+    };
 } // anonymous namespace
 
 bool
@@ -1141,13 +1555,8 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
     *extraction = Extraction();
     errorMessage->clear();
     const std::string prefix = (settings.primName.empty() ? std::string("instance") : settings.primName) + "_";
-    if (!PXR_NS::SdfPath::IsValidIdentifier(prefix)) {
-        return fail(EffectInstance::tr("\"%1\" cannot start a prim name: use letters, digits and underscores, and no digit first.")
-                        .arg(QString::fromStdString(settings.primName)),
-                    errorMessage);
-    }
-    if (frames.empty()) {
-        return fail(EffectInstance::tr("No frame to read."), errorMessage);
+    if (!checkSettings(settings, frames, errorMessage)) {
+        return false;
     }
 
     std::vector<PXR_NS::UsdTimeCode> times;
@@ -1179,7 +1588,8 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
     if (selections.empty()) {
         return true;
     }
-    if (!checkNotPrototypes(stage, instancers, aborted, errorMessage)) {
+    PXR_NS::UsdPrim replacement;
+    if (!readReplacement(stage, settings, times, &replacement, extraction, errorMessage) || !checkNotPrototypes(stage, instancers, aborted, errorMessage)) {
         return false;
     }
 
@@ -1209,7 +1619,8 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
         const bool maskVaries = varies(instancer.GetInvisibleIdsAttr());
         PXR_NS::UsdGeomXformCache xformCache(times.front());
         const bool instancerMoves = worldTransformVaries(instancer.GetPrim(), &xformCache);
-        std::vector<CarriedPrimvar> primvars = readPrimvars(instancer.GetPrim(), times, settings.scalarPrimvars);
+        std::vector<CarriedPrimvar> primvars = readPrimvars(instancer.GetPrim(), PXR_NS::UsdGeomPrimvarsAPI(instancer).FindPrimvarsWithInheritance(),
+                                                            times, settings.scalarPrimvars);
         const bool hasElements = std::any_of(primvars.begin(), primvars.end(), [](const CarriedPrimvar& one) { return one.attributes.front().perInstance > 0; });
         const bool elementsVary = hasElements
             && std::any_of(primvars.begin(), primvars.end(), [](const CarriedPrimvar& one) { return one.attributes.front().values.size() > 1; });
@@ -1222,7 +1633,7 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
         std::vector<std::int64_t> maskedIds;
         PXR_NS::GfMatrix4d instancerToWorld;
         InstanceTracker tracker(selection, selectsAll[s]);
-        PrototypeReader prototypes(stage, instancer, times.front(), extraction);
+        PrototypeReader prototypes(stage, instancer, times.front(), replacement, extraction);
         Destination destination;
         const std::size_t firstPrototype = extraction->prototypes.size();
         const std::size_t firstPrim = extraction->prims.size();
@@ -1361,7 +1772,12 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                 if (starts || moves) {
                     PXR_NS::GfMatrix4d transform = !prim.transforms.empty() ? prim.transforms[f - 1] : prim.transform;
                     if (exists) {
-                        transform = prototypes.get(instance.prototypeNumber)->transform * transforms.cdata()[instance.index] * instancerToWorld;
+                        const PrototypeReader::Entry* prototype = prototypes.get(instance.prototypeNumber);
+                        if (replacement && instance.changesPrototype) {
+                            const PrototypeReader::Entry* current = prototypes.get(protoIndices.cdata()[instance.index]);
+                            prototype = (current && (current->status == PrototypeReader::eStatusFound)) ? current : prototype;
+                        }
+                        transform = prototype->transform * transforms.cdata()[instance.index] * instancerToWorld;
                         if (!destination.singular) {
                             transform *= destination.worldToParent[(destination.worldToParent.size() > 1) ? f : 0];
                         }
@@ -1399,7 +1815,7 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
         for (const TrackedInstance& instance : tracker.instances) {
             if (instance.extracted) {
                 extractedIds.push_back(instance.id);
-                if (instance.changesPrototype) {
+                if (instance.changesPrototype && !replacement) {
                     addTo(&switching, instance);
                 }
                 continue;
@@ -1451,13 +1867,167 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
     if (!readDeactivations(stage, aborted, &emptied, extraction)) {
         return false;
     }
-    if (isSampled(*extraction)) {
-        extraction->frames = frames;
-    }
-    extraction->digest = digestOf(*extraction);
+    finishExtraction(stage, frames, times, extraction);
 
     return true;
 } // readPointInstances
+
+bool
+readNativeInstances(const PXR_NS::UsdStageRefPtr& stage,
+                    const std::vector<PXR_NS::SdfPath>& paths,
+                    const Settings& settings,
+                    const std::vector<double>& frames,
+                    const std::function<double(double)>& frameToTime,
+                    const std::function<bool()>& aborted,
+                    Extraction* extraction,
+                    std::string* errorMessage)
+{
+    *extraction = Extraction();
+    errorMessage->clear();
+    if (!checkSettings(settings, frames, errorMessage)) {
+        return false;
+    }
+    std::vector<PXR_NS::UsdTimeCode> times;
+    for (double frame : frames) {
+        times.push_back(PXR_NS::UsdTimeCode(frameToTime(frame)));
+    }
+    extraction->readPaths.push_back(settings.primPath.GetString());
+    const bool hides = settings.removal == InstanceAuthoring::eRemovalHide;
+    std::vector<NativeInstance> instances;
+    if (!readNativeSources(stage, paths, hides, times, aborted, &instances, extraction, errorMessage)) {
+        return false;
+    }
+    if (instances.empty()) {
+        return true;
+    }
+    PathSet defined;
+    Destination destination;
+    PXR_NS::UsdPrim replacement;
+    if (!readReplacement(stage, settings, times, &replacement, extraction, errorMessage)
+        || !readDestination(stage, settings.primPath, times, &defined, &extraction->xforms, &destination, errorMessage)) {
+        return false;
+    }
+
+    extraction->makesInstanceable = settings.makeInstanceable;
+    std::unordered_map<PXR_NS::SdfPath, PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> owners;
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        const PXR_NS::UsdPrim& source = instances[i].prim;
+        ExtractedPrim prim;
+        prim.path = settings.primPath.AppendChild(settings.primName.empty() ? source.GetName() : PXR_NS::TfToken(settings.primName + "_" + std::to_string(instances[i].number)));
+        const auto owner = owners.emplace(prim.path, source.GetPath());
+        if (!owner.second) {
+            return fail(EffectInstance::tr("%1 and %2 would both be extracted to %3. Set Primitive Name, which numbers the extracted prims, or "
+                                           "extract them with separate nodes that differ in Primitive Path.")
+                            .arg(toQString(owner.first->second), toQString(source.GetPath()), toQString(prim.path)),
+                        errorMessage);
+        }
+        if (destination.parentExists && stage->GetPrimAtPath(prim.path)) {
+            return fail(EffectInstance::tr("The input already has a prim at %1, where %2 would be extracted. Change Primitive Path or Primitive Name.")
+                            .arg(toQString(prim.path), toQString(source.GetPath())),
+                        errorMessage);
+        }
+        prim.prototype = i;
+        prim.resetsXformStack = destination.singular;
+        prim.visible = instances[i].visible;
+        extraction->prims.push_back(prim);
+        extraction->prototypes.push_back(makePrototype(replacement ? replacement : source));
+        (hides ? extraction->hidden : extraction->deactivated).push_back(source.GetPath());
+    }
+
+    std::size_t count = 0;
+    PXR_NS::UsdGeomXformCache xformCache(times.front());
+    const bool parentMoves = destination.worldToParent.size() > 1;
+    const bool anyMoves = parentMoves || std::any_of(instances.begin(), instances.end(), [](const NativeInstance& instance) { return instance.moves; });
+    for (std::size_t f = 0; f < (anyMoves ? times.size() : 1); ++f) {
+        xformCache.SetTime(times[f]);
+        for (std::size_t i = 0; i < instances.size(); ++i) {
+            if ((++count % kPollInterval == 0) && aborted && aborted()) {
+                return false;
+            }
+            const bool moves = parentMoves || instances[i].moves;
+            if ((f > 0) && !moves) {
+                continue;
+            }
+            PXR_NS::GfMatrix4d transform = xformCache.GetLocalToWorldTransform(instances[i].prim);
+            if (!destination.singular) {
+                transform *= destination.worldToParent[parentMoves ? f : 0];
+            }
+            ExtractedPrim& prim = extraction->prims[i];
+            if (f == 0) {
+                prim.transform = transform;
+            }
+            if (moves) {
+                prim.transforms.push_back(transform);
+            }
+        }
+    }
+
+    PathList unbound;
+    std::unordered_map<PXR_NS::SdfPath, CarriedPrimvars, PXR_NS::SdfPath::Hash> inherited;
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        if (aborted && aborted()) {
+            return false;
+        }
+        const PXR_NS::UsdPrim& source = instances[i].prim;
+        const PXR_NS::UsdPrim& copied = replacement ? replacement : source;
+        ExtractedPrim& prim = extraction->prims[i];
+        Prototype& prototype = extraction->prototypes[i];
+        if (areEqual(prim.transforms)) {
+            prim.transforms.clear();
+        }
+        applyPrototypeVisibility(copied, times, { &prim });
+
+        std::vector<MaterialBinding> materials;
+        if (settings.bindMaterials) {
+            materials = readMaterials(source, !replacement, &extraction->readPaths);
+            const auto isInside = [&source](const MaterialBinding& binding) { return binding.material.HasPrefix(source.GetPath()); };
+            if (replacement) {
+                const auto left = std::remove_if(materials.begin(), materials.end(), isInside);
+                if (left != materials.end()) {
+                    unbound.add(source.GetPath());
+                }
+                materials.erase(left, materials.end());
+            }
+            for (MaterialBinding& binding : materials) {
+                binding.material = binding.material.ReplacePrefix(source.GetPath(), prim.path);
+            }
+        }
+        const PXR_NS::TfToken purpose = PXR_NS::UsdGeomImageable(source).ComputePurpose();
+        if (replacement) {
+            carryPurposeAndMaterials(copied, purpose, materials, &prototype);
+        } else {
+            carryPurposeAndMaterials(copied, purpose, std::vector<MaterialBinding>(), &prototype);
+            prototype.materials = materials;
+        }
+
+        const PXR_NS::UsdPrim parent = source.GetParent();
+        const auto read = inherited.emplace(parent.GetPath(), CarriedPrimvars());
+        CarriedPrimvars& above = read.first->second;
+        if (read.second && !parent.IsPseudoRoot()) {
+            above.primvars = readPrimvars(source, keepConstant(PXR_NS::UsdGeomPrimvarsAPI(parent).FindPrimvarsWithInheritance()), times, settings.scalarPrimvars);
+            addCarried(source, destination.deepest, &above.primvars, &above.begins, extraction);
+        }
+        if (!replacement) {
+            carryPrimvars(copied, above.primvars, above.begins, &prototype);
+            continue;
+        }
+        const PXR_NS::UsdGeomPrimvarsAPI sourcePrimvars(source);
+        CarriedPrimvars applying = above;
+        for (CarriedPrimvar& one : applying.primvars) {
+            const PXR_NS::UsdGeomPrimvar replacing = sourcePrimvars.GetPrimvar(one.primvar.GetPrimvarName());
+            one.usable = one.usable && !(replacing && replacing.HasAuthoredValue());
+        }
+        carryPrimvars(copied, applying.primvars, applying.begins, &prototype);
+        CarriedPrimvars own;
+        own.primvars = readPrimvars(source, keepConstant(sourcePrimvars.GetPrimvarsWithAuthoredValues()), times, settings.scalarPrimvars);
+        addCarried(source, destination.deepest, &own.primvars, &own.begins, extraction);
+        carryPrimvars(copied, own.primvars, own.begins, &prototype);
+    }
+    unbound.warn(EffectInstance::tr("Material not bound, being inside the instance that is replaced: %1."), &extraction->warnings);
+    finishExtraction(stage, frames, times, extraction);
+
+    return true;
+} // readNativeInstances
 
 bool
 authorExtraction(const SceneLayerEdit& edit,
@@ -1538,6 +2108,9 @@ authorExtraction(const SceneLayerEdit& edit,
         if (extraction.makesInstanceable || prototype.instanceable) {
             prim->SetInstanceable(extraction.makesInstanceable);
         }
+        if (prototype.staysActive) {
+            prim->SetActive(true);
+        }
         bool authored = extracted.visible.empty()
             || authorValues(PXR_NS::SdfAttributeSpec::New(prim, PXR_NS::UsdGeomTokens->visibility.GetString(), PXR_NS::SdfValueTypeNames->Token), times,
                             extracted.visible.size(), true, [&](std::size_t f) { return toVisibility(extracted.visible[f]); });
@@ -1568,6 +2141,14 @@ authorExtraction(const SceneLayerEdit& edit,
         }
         if (!authored) {
             return failAt(extracted.path);
+        }
+    }
+    for (const PXR_NS::SdfPath& path : extraction.hidden) {
+        const PXR_NS::SdfPrimSpecHandle prim = PXR_NS::SdfCreatePrimInLayer(edit.layer, path);
+        const PXR_NS::SdfAttributeSpecHandle visibility = prim ? PXR_NS::SdfAttributeSpec::New(prim, PXR_NS::UsdGeomTokens->visibility.GetString(), PXR_NS::SdfValueTypeNames->Token)
+                                                               : PXR_NS::SdfAttributeSpecHandle();
+        if (!visibility || !visibility->SetDefaultValue(toVisibility(false))) {
+            return failAt(path);
         }
     }
     for (const PXR_NS::SdfPath& path : extraction.deactivated) {

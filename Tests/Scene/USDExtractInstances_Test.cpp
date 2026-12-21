@@ -355,24 +355,33 @@ TEST_F(USDExtractInstancesTest, EnabledKnobsFollowTypePrototypeAndFreezeExtracti
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEXTRACTINSTANCES));
     ASSERT_TRUE(bool(node));
 
-    EXPECT_FALSE(isEnabled(node, kUSDExtractInstancesParamPrototypePrim));
-    EXPECT_FALSE(isEnabled(node, kUSDExtractInstancesParamModifySource));
+    const char* const always[] = {
+        kUSDExtractInstancesParamInstances,
+        kUSDExtractInstancesParamPrimPath,
+        kUSDExtractInstancesParamPrimName,
+        kUSDExtractInstancesParamPrototype,
+        kUSDExtractInstancesParamMakeInstanceable,
+        kUSDExtractInstancesParamBindMaterials,
+        kUSDExtractInstancesParamSourceMode,
+        kUSDExtractInstancesParamFreezeExtraction,
+    };
+    for (const bool native : { false, true }) {
+        setChoice(node, kUSDExtractInstancesParamType, native ? "nativeInstances" : "pointInstancer");
+        for (const bool existing : { false, true }) {
+            setChoice(node, kUSDExtractInstancesParamPrototype, existing ? "fromExistingPrimitives" : "fromInstances");
+            EXPECT_EQ(existing, isEnabled(node, kUSDExtractInstancesParamPrototypePrim));
+            EXPECT_EQ(existing, isEnabled(node, kUSDExtractInstancesParamModifySource));
+            EXPECT_EQ(!native, isEnabled(node, kUSDExtractInstancesParamFlattenHierarchy));
+            EXPECT_EQ(!native, isEnabled(node, kUSDExtractInstancesParamDeactivateExtractedInstancers));
+            EXPECT_EQ(!native, isEnabled(node, kUSDExtractInstancesParamScalarPrimvars));
+            for (const char* name : always) {
+                EXPECT_TRUE(isEnabled(node, name)) << name;
+            }
+        }
+    }
     EXPECT_FALSE(isEnabled(node, kUSDExtractInstancesParamFrame));
-    EXPECT_TRUE(isEnabled(node, kUSDExtractInstancesParamDeactivateExtractedInstancers));
-    EXPECT_TRUE(isEnabled(node, kUSDExtractInstancesParamScalarPrimvars));
-
-    setChoice(node, kUSDExtractInstancesParamPrototype, "fromExistingPrimitives");
-    EXPECT_TRUE(isEnabled(node, kUSDExtractInstancesParamPrototypePrim));
-    EXPECT_TRUE(isEnabled(node, kUSDExtractInstancesParamModifySource));
-    setChoice(node, kUSDExtractInstancesParamPrototype, "fromInstances");
-    EXPECT_FALSE(isEnabled(node, kUSDExtractInstancesParamPrototypePrim));
-
     setBool(node, kUSDExtractInstancesParamFreezeExtraction, true);
     EXPECT_TRUE(isEnabled(node, kUSDExtractInstancesParamFrame));
-
-    setChoice(node, kUSDExtractInstancesParamType, "nativeInstances");
-    EXPECT_FALSE(isEnabled(node, kUSDExtractInstancesParamDeactivateExtractedInstancers));
-    EXPECT_FALSE(isEnabled(node, kUSDExtractInstancesParamScalarPrimvars));
 }
 
 TEST_F(USDExtractInstancesTest, TheNamedInstancesBecomePrims)
@@ -600,14 +609,14 @@ TEST_F(USDExtractInstancesTest, TogglesReachTheExtractedPrims)
 {
     NodePtr node = extract(readUsda("def Material \"Red\"\n{\n}\ndef PointInstancer \"inst\"\n{\n    rel material:binding = </Red>\n    rel prototypes = </inst/Ball>\n"
                                     "    int[] protoIndices = [0, 0]\n    point3f[] positions = [(0, 0, 0), (1, 0, 0)]\n"
-                                    "    color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0)] (\n        interpolation = \"vertex\"\n    )\n"
+                                    "    color3f[] primvars:tint = [(1, 0, 0), (0, 1, 0)] (\n        interpolation = \"vertex\"\n    )\n"
                                     "    def Sphere \"Ball\"\n    {\n    }\n}\n"),
                            "/inst");
     ASSERT_TRUE(bool(node));
     const PXR_NS::SdfPath path("/extracted/inst/instance_1");
     const auto readColor = [&path](const PXR_NS::UsdStageRefPtr& stage) {
         PXR_NS::VtValue value;
-        stage->GetPrimAtPath(path).GetAttribute(PXR_NS::TfToken("primvars:displayColor")).Get(&value);
+        stage->GetPrimAtPath(path).GetAttribute(PXR_NS::TfToken("primvars:tint")).Get(&value);
 
         return value;
     };
@@ -628,4 +637,101 @@ TEST_F(USDExtractInstancesTest, TogglesReachTheExtractedPrims)
     EXPECT_EQ("/Red", PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(path)).ComputeBoundMaterial().GetPath().GetString());
     EXPECT_TRUE(stage->GetPrimAtPath(path).IsInstanceable());
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/inst")).IsActive());
+}
+
+TEST_F(USDExtractInstancesTest, AnExistingPrimitiveReplacesTheInstances)
+{
+    NodePtr node = extract(readUsda(std::string(kScene) + "def Sphere \"Hero\"\n{\n    double radius = 3\n}\n"), "/World/inst[1]");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDExtractInstancesParamPrototype, "fromExistingPrimitives");
+    EXPECT_TRUE(contains(errorOf(node), "Prototype Primitive is empty"));
+    setString(node, kUSDExtractInstancesParamPrototypePrim, "/Missing");
+    EXPECT_TRUE(contains(errorOf(node), "no loaded prim at the Prototype Primitive /Missing"));
+
+    setString(node, kUSDExtractInstancesParamPrototypePrim, "/Hero");
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/inst/instance_1"));
+    EXPECT_EQ(kNoMessage, messageOf(node));
+    double radius = 0.;
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/extracted/inst/instance_1")).GetAttribute(PXR_NS::TfToken("radius")).Get(&radius));
+    EXPECT_EQ(3., radius);
+    EXPECT_EQ(PXR_NS::GfVec3d(1., 0., 7.), worldTranslation(stage, "/extracted/inst/instance_1"));
+    EXPECT_TRUE(isVisible(stage, "/Hero", 1.));
+
+    setChoice(node, kUSDExtractInstancesParamModifySource, "hideSourcePrimitive");
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/inst/instance_1"));
+    EXPECT_FALSE(isVisible(stage, "/Hero", 1.));
+    EXPECT_TRUE(isVisible(stage, "/extracted/inst/instance_1", 1.));
+
+    setString(node, kUSDExtractInstancesParamPrimPath, "/Hero/copies");
+    EXPECT_TRUE(contains(errorOf(node), "would then hold itself"));
+}
+
+namespace {
+const char* const kNativeScene = "def Xform \"Asset\"\n{\n    def Sphere \"Geo\"\n    {\n    }\n}\n"
+                                 "def Xform \"World\"\n{\n    double3 xformOp:translate = (0, 0, 7)\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                 "    def Xform \"a\" (\n        instanceable = true\n        references = </Asset>\n    )\n    {\n    }\n"
+                                 "    def Xform \"b\" (\n        instanceable = true\n        references = </Asset>\n    )\n    {\n    }\n"
+                                 "    def Sphere \"plain\"\n    {\n    }\n}\n";
+} // anonymous namespace
+
+TEST_F(USDExtractInstancesTest, NativeInstancesBecomeEditableCopies)
+{
+    NodePtr input = readUsda(kNativeScene);
+    NodePtr node = extract(input, "/World/a /World/plain");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDExtractInstancesParamType, "nativeInstances");
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/a/Geo"));
+    EXPECT_EQ((int)eMessageTypeWarning, messageOf(node).first);
+    EXPECT_TRUE(contains(messageOf(node).second, "not being native instances: /World/plain.")) << messageOf(node).second;
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/extracted/a/Geo")).IsInstanceProxy());
+    EXPECT_EQ(PXR_NS::GfVec3d(0., 0., 7.), worldTranslation(stage, "/extracted/a"));
+    EXPECT_TRUE(isVisible(stage, "/extracted/a/Geo", 1.));
+    EXPECT_FALSE(isVisible(stage, "/World/a", 1.));
+    EXPECT_FALSE(hasPrim(stage, "/extracted/b"));
+
+    // A pattern reaching inside the instances selects no prim there.
+    setString(node, kUSDExtractInstancesParamInstances, "/World//");
+    setChoice(node, kUSDExtractInstancesParamSourceMode, "deactivate");
+    setString(node, kUSDExtractInstancesParamPrimName, "tree");
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/tree_1/Geo"));
+    EXPECT_FALSE(contains(messageOf(node).second, "Geo")) << messageOf(node).second;
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/a")).IsActive());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/b")).IsActive());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/extracted/tree_0")).IsActive());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/extracted/tree_1")).IsActive());
+
+    const ScenePayload upstream = evaluate(input);
+    for (const char* instances : { "/World/plain", "/World/z*", "/Nowhere" }) {
+        setString(node, kUSDExtractInstancesParamInstances, instances);
+        EXPECT_TRUE(evaluate(node).isSameStack(upstream)) << instances;
+        EXPECT_EQ((int)eMessageTypeWarning, messageOf(node).first) << instances;
+        EXPECT_TRUE(contains(messageOf(node).second, "passed through unchanged")) << instances;
+    }
+    setString(node, kUSDExtractInstancesParamInstances, "/World/a/Geo");
+    EXPECT_TRUE(contains(errorOf(node), "/World/a/Geo is inside the instance /World/a"));
+}
+
+TEST_F(USDExtractInstancesTest, MovingNativeInstancesAreFollowedOverTheProjectRange)
+{
+    setProjectRange(1, 3);
+    NodePtr node = extract(readUsda("def Xform \"Asset\"\n{\n    def Sphere \"Geo\"\n    {\n    }\n}\n"
+                                    "def Xform \"World\"\n{\n    double3 xformOp:translate.timeSamples = {\n        1: (1, 0, 0),\n        4: (4, 0, 0)\n    }\n"
+                                    "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                    "    def Xform \"a\" (\n        instanceable = true\n        references = </Asset>\n    )\n    {\n    }\n}\n"),
+                           "/World/a");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDExtractInstancesParamType, "nativeInstances");
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/a"));
+    for (int frame = 1; frame <= 3; ++frame) {
+        EXPECT_NEAR(frame, worldTranslation(stage, "/extracted/a", frame)[0], 1e-9);
+    }
+    setProjectRange(1, 4);
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage) && hasPrim(stage, "/extracted/a"));
+    EXPECT_NEAR(4., worldTranslation(stage, "/extracted/a", 4.)[0], 1e-9);
 }

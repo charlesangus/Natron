@@ -80,6 +80,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Tests/Scene/CyclesTestUtils.h"
 #include "Tests/Scene/MoonRayTestProcesses.h"
 #include "Tests/TestWatchdog.h"
@@ -538,6 +539,7 @@ protected:
         EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
         _stage.reset();
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, std::map<std::string, PXR_NS::VtValue>());
         BaseTest::TearDown();
         _watchdog.stop();
     }
@@ -835,6 +837,64 @@ protected:
             << "the headlight stays with Render Everything on";
         // Less the engines the worker makes again when a delegate is slow to show a restart.
         EXPECT_EQ(builds + (_render->getStatus().unseenRemakes - remakesBefore), HydraRender::getEngineBuildCount());
+    }
+
+    /**
+     * The view's headlight on, off, on and off again over the near cube lit by the red key alone.
+     * Each frame with it off is lit red by the key, not merely dimmer than the headlit one: a
+     * delegate that left the stage's lights out after the headlight would show black. Each frame
+     * with it on is lit white, unless the delegate has no light to put at the camera and renders
+     * the stage's lights anyway.
+     **/
+    void checkHeadlightToggles(const char* renderer)
+    {
+        ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), renderer));
+        if (std::string(renderer) == kMoonRayRendererId) {
+            // MoonRay's pixel samples 8.
+            _render->setMaxSamples(64);
+        }
+        sync(withKey(_base));
+        const int c = kSize / 2;
+        const auto centre = [c](const ProgressiveRender::Frame& frame, int channel) {
+            return meanOver(frame, c - 2, c + 2, c - 2, c + 2, channel, std::function<bool(int, int)>());
+        };
+        const std::shared_ptr<const ProgressiveRender::Frame> keyOnly = lastWhenDone(0);
+        ASSERT_TRUE(bool(keyOnly));
+        const float keyRed = centre(*keyOnly, 0);
+        ASSERT_GT(keyRed, 0.02f) << "the key light does not light the near cube";
+        ASSERT_LT(centre(*keyOnly, 1), 0.1f * keyRed) << "something other than the red key lights the near cube";
+
+        ProgressiveRender::View lit = _view;
+        lit.headlight = true;
+        for (int round = 0; round < 2; ++round) {
+            std::size_t mark = publishedCount();
+            _render->setView(lit);
+            const std::shared_ptr<const ProgressiveRender::Frame> on = lastWhenDone(mark);
+            ASSERT_TRUE(bool(on));
+            const ProgressiveRender::Status onStatus = _render->getStatus();
+            ASSERT_TRUE(onStatus.headlightAsked);
+            const float onRed = centre(*on, 0);
+            const float onGreen = centre(*on, 1);
+            if (onStatus.headlight) {
+                EXPECT_GT(onGreen, 0.01f) << "round " << round << ": the light on the near cube is not the white headlight";
+            } else {
+                EXPECT_GT(onRed, 0.5f * keyRed) << "round " << round << ": the key does not light the near cube";
+            }
+
+            mark = publishedCount();
+            _render->setView(_view);
+            const std::shared_ptr<const ProgressiveRender::Frame> off = lastWhenDone(mark);
+            ASSERT_TRUE(bool(off));
+            EXPECT_FALSE(_render->getStatus().headlightAsked);
+            EXPECT_FALSE(_render->getStatus().headlight);
+            const float offRed = centre(*off, 0);
+            const float offGreen = centre(*off, 1);
+            std::printf("[          ] round %d, the near cube's red and green: %g %g by the key, %g %g headlight on, %g %g headlight off\n",
+                        round, keyRed, centre(*keyOnly, 1), onRed, onGreen, offRed, offGreen);
+            EXPECT_GT(offRed, 0.02f) << "round " << round << ": the near cube is unlit with the headlight off";
+            EXPECT_GT(offRed, 0.5f * keyRed) << "round " << round << ": the key light does not light the near cube after the headlight";
+            EXPECT_LT(offGreen, 0.1f * offRed) << "round " << round << ": the headlight stays with it off";
+        }
     }
 
     // Waits for the render to finish from the mark-th frame on, and gives its last frame's prims.
@@ -1846,6 +1906,32 @@ TEST_F(ProgressiveRenderTest, AHeadlightStandsInForHiddenLightsOnMoonRay)
         return;
     }
     checkHeadlight(kMoonRayRendererId);
+}
+
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnCycles)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    checkHeadlightToggles(kRenderDelegateCyclesId);
+}
+
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnMoonRay)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    checkHeadlightToggles(kMoonRayRendererId);
+}
+
+// Direct light alone, one sample a pixel on the CPU: the key's distant light needs no more.
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnNatronUtility)
+{
+    RenderDelegates::Delegate utility;
+    ASSERT_TRUE(RenderDelegates::find(kRenderDelegateUtilityId, &utility)) << "Natron Utility is not registered";
+    ASSERT_TRUE(utility.available) << utility.error;
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu)) } });
+    checkHeadlightToggles(kRenderDelegateUtilityId);
 }
 
 namespace {

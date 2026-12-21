@@ -84,9 +84,34 @@ placeShutter(int position,
     }
 }
 
+// Where a knob goes: on a page, or in a group on one.
+struct KnobSink {
+    KnobPagePtr page;
+    KnobGroupPtr group;
+
+    KnobSink(const KnobPagePtr& p)
+        : page(p)
+    {
+    }
+
+    KnobSink(const KnobGroupPtr& g)
+        : group(g)
+    {
+    }
+
+    void add(const KnobIPtr& knob) const
+    {
+        if (group) {
+            group->addKnob(knob);
+        } else {
+            page->addKnob(knob);
+        }
+    }
+};
+
 KnobDoublePtr
 createLengthKnob(USDCamera* holder,
-                 const KnobPagePtr& page,
+                 const KnobSink& page,
                  const QString& label,
                  const char* name,
                  const QString& toolTip,
@@ -99,14 +124,14 @@ createLengthKnob(USDCamera* holder,
     knob->setHintToolTip(toolTip);
     knob->setDefaultValue(defaultValue);
     knob->setMinimum(minimum);
-    page->addKnob(knob);
+    page.add(knob);
 
     return knob;
 }
 
 KnobBoolPtr
 createEditKnob(USDCamera* holder,
-               const KnobPagePtr& page,
+               const KnobSink& page,
                const QString& label,
                const char* name,
                const QString& toolTip)
@@ -117,7 +142,7 @@ createEditKnob(USDCamera* holder,
     knob->setHintToolTip(toolTip);
     knob->setDefaultValue(false);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.add(knob);
 
     return knob;
 }
@@ -418,8 +443,31 @@ void
 USDCamera::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+    KnobPagePtr lensPage = createKnob<KnobPage>(tr("Lens"));
+    lensPage->setName(kUSDCameraPageLens);
+    KnobPagePtr shutterPage = createKnob<KnobPage>(tr("Shutter And Exposure"));
+    shutterPage->setName(kUSDCameraPageShutterAndExposure);
+
+    const auto makeGroup = [this](const KnobPagePtr& parent, const QString& label, const char* name, bool opened) {
+        KnobGroupPtr group = createKnob<KnobGroup>(label);
+        group->setName(name);
+        group->setDefaultValue(opened);
+        parent->addKnob(group);
+
+        return group;
+    };
+    KnobGroupPtr fileGroup;
+    KnobGroupPtr transformGroup;
+    KnobGroupPtr apertureGroup;
+    KnobGroupPtr depthOfFieldGroup;
+    KnobGroupPtr clippingGroup;
+    KnobGroupPtr shutterGroup;
+    KnobGroupPtr exposureGroup;
 
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Camera"), tr("The path of the camera prim the node authors."));
+
+    fileGroup = makeGroup(page, tr("File"), kUSDCameraGroupFile, true);
+    transformGroup = makeGroup(page, tr("Transform"), kUSDCameraGroupTransform, true);
 
     KnobBoolPtr readFromFile = createKnob<KnobBool>(tr("Read From File"));
     readFromFile->setName(kUSDCameraParamReadFromFile);
@@ -428,28 +476,28 @@ USDCamera::initializeKnobs()
                                     "current frame; an Edit toggle lets a group's knobs override them."));
     readFromFile->setDefaultValue(false);
     readFromFile->setAnimationEnabled(false);
-    page->addKnob(readFromFile);
+    fileGroup->addKnob(readFromFile);
     _readFromFile = readFromFile;
 
     KnobFilePtr file = createKnob<KnobFile>(tr("File"));
     file->setName(kUSDCameraParamFile);
     file->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) holding the camera."));
     file->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
-    page->addKnob(file);
+    fileGroup->addKnob(file);
     _file = file;
 
     KnobButtonPtr reload = file->createReloadButton(kUSDCameraParamReload,
                                                     tr("Reads the file again, and every file it brings in, so the camera follows files changed on "
                                                        "disk. Each changed file is read again in place: every scene using it shows the new content. "
                                                        "Renders reading scenes are stopped or waited for first."));
-    page->addKnob(reload);
+    fileGroup->addKnob(reload);
     _reload = reload;
 
     KnobChoicePtr cameraPrim = createKnob<KnobChoice>(tr("Camera Prim"));
     cameraPrim->setName(kUSDCameraParamCameraPrim);
     cameraPrim->setHintToolTip(tr("The file's camera to read, by prim path. The first camera in the file by default."));
     cameraPrim->setAnimationEnabled(false);
-    page->addKnob(cameraPrim);
+    fileGroup->addKnob(cameraPrim);
     _cameraPrim = cameraPrim;
 
     KnobDoublePtr frameOffset = createKnob<KnobDouble>(tr("Frame Offset"));
@@ -459,16 +507,16 @@ USDCamera::initializeKnobs()
                                    "project frame rate."));
     frameOffset->setAnimationEnabled(false);
     frameOffset->setDefaultValue(0.);
-    page->addKnob(frameOffset);
+    fileGroup->addKnob(frameOffset);
     _frameOffset = frameOffset;
 
-    _editTransform = createEditKnob(this, page, tr("Edit Transform"), kUSDCameraParamEditTransform,
+    _editTransform = createEditKnob(this, transformGroup, tr("Edit Transform"), kUSDCameraParamEditTransform,
                                     tr("Enables the transform knobs, which then move the file camera in its own space: "
                                        "they start at no change and act after the file's transform. Off shows the file's "
                                        "transform again."));
-    _transform.create(this, page);
+    _transform.create(this, transformGroup);
 
-    _editLens = createEditKnob(this, page, tr("Edit Lens"), kUSDCameraParamEditLens,
+    _editLens = createEditKnob(this, lensPage, tr("Edit Lens"), kUSDCameraParamEditLens,
                                tr("Enables the lens knobs, from projection to focus distance, whose values then replace "
                                   "the file's. They start at the file's values at the current frame. Off shows the file's "
                                   "values again."));
@@ -484,31 +532,43 @@ USDCamera::initializeKnobs()
     }
     projection->setDefaultValue((int)eProjectionPerspective);
     projection->setAnimationEnabled(false);
-    page->addKnob(projection);
+    lensPage->addKnob(projection);
     _projection = projection;
 
     const double unbounded = -std::numeric_limits<double>::max();
-    _focalLength = createLengthKnob(this, page, tr("Focal Length"), kUSDCameraParamFocalLength,
+    _focalLength = createLengthKnob(this, lensPage, tr("Focal Length"), kUSDCameraParamFocalLength,
                                     tr("The lens focal length, in millimetres."), 50., 0.);
-    _horizontalAperture = createLengthKnob(this, page, tr("Horizontal Aperture"), kUSDCameraParamHorizontalAperture,
+    apertureGroup = makeGroup(lensPage, tr("Aperture"), kUSDCameraGroupAperture, true);
+    _horizontalAperture = createLengthKnob(this, apertureGroup, tr("Horizontal Aperture"), kUSDCameraParamHorizontalAperture,
                                            tr("The width of the film back, in millimetres."), 36., 0.);
-    _verticalAperture = createLengthKnob(this, page, tr("Vertical Aperture"), kUSDCameraParamVerticalAperture,
+    _verticalAperture = createLengthKnob(this, apertureGroup, tr("Vertical Aperture"), kUSDCameraParamVerticalAperture,
                                          tr("The height of the film back, in millimetres."), 24., 0.);
-    _horizontalApertureOffset = createLengthKnob(this, page, tr("Horizontal Aperture Offset"), kUSDCameraParamHorizontalApertureOffset,
+    _horizontalApertureOffset = createLengthKnob(this, apertureGroup, tr("Horizontal Aperture Offset"), kUSDCameraParamHorizontalApertureOffset,
                                                  tr("Shifts the film back horizontally, in millimetres."), 0., unbounded);
-    _verticalApertureOffset = createLengthKnob(this, page, tr("Vertical Aperture Offset"), kUSDCameraParamVerticalApertureOffset,
+    _verticalApertureOffset = createLengthKnob(this, apertureGroup, tr("Vertical Aperture Offset"), kUSDCameraParamVerticalApertureOffset,
                                                tr("Shifts the film back vertically, in millimetres."), 0., unbounded);
-    _fStop = createLengthKnob(this, page, tr("F Stop"), kUSDCameraParamFStop,
+    depthOfFieldGroup = makeGroup(lensPage, tr("Depth Of Field"), kUSDCameraGroupDepthOfField, true);
+    _fStop = createLengthKnob(this, depthOfFieldGroup, tr("F Stop"), kUSDCameraParamFStop,
                               tr("The lens aperture for depth of field. 0 turns depth of field off. It does not change "
                                  "brightness: Exposure F Stop does."),
                               0., 0.);
-    _focusDistance = createLengthKnob(this, page, tr("Focus Distance"), kUSDCameraParamFocusDistance,
+    _focusDistance = createLengthKnob(this, depthOfFieldGroup, tr("Focus Distance"), kUSDCameraParamFocusDistance,
                                       tr("The distance in focus, in scene units."), 0., 0.);
-    _editShutter = createEditKnob(this, page, tr("Edit Shutter"), kUSDCameraParamEditShutter,
+    clippingGroup = makeGroup(lensPage, tr("Clipping"), kUSDCameraGroupClipping, false);
+    _editClipping = createEditKnob(this, clippingGroup, tr("Edit Clipping"), kUSDCameraParamEditClipping,
+                                   tr("Enables Near and Far, whose values then replace the file's clipping range. They "
+                                      "start at the file's values at the current frame. Off shows the file's values again."));
+    _near = createLengthKnob(this, clippingGroup, tr("Near"), kUSDCameraParamNear,
+                             tr("The near clipping distance, in scene units."), 0.1, 0.);
+    _far = createLengthKnob(this, clippingGroup, tr("Far"), kUSDCameraParamFar,
+                            tr("The far clipping distance, in scene units."), 10000., 0.);
+
+    shutterGroup = makeGroup(shutterPage, tr("Shutter"), kUSDCameraGroupShutter, true);
+    _editShutter = createEditKnob(this, shutterGroup, tr("Edit Shutter"), kUSDCameraParamEditShutter,
                                   tr("Enables the shutter knobs, whose values then replace the file's shutter. They start "
                                      "at the file's shutter at the current frame, under Custom. Off shows the file's "
                                      "shutter again."));
-    _shutter = createLengthKnob(this, page, tr("Shutter"), kUSDCameraParamShutter,
+    _shutter = createLengthKnob(this, shutterGroup, tr("Shutter"), kUSDCameraParamShutter,
                                 tr("How long the shutter is open, in frames. Storm's Motion Blur, on USDRenderSettings' Storm "
                                    "tab, and the other render delegates blur over it. Under Custom it shows Shutter Close minus Shutter "
                                    "Open."),
@@ -529,16 +589,16 @@ USDCamera::initializeKnobs()
         shutterPosition->populateChoices(options);
     }
     shutterPosition->setDefaultValue((int)eUSDCameraShutterPositionCentred);
-    page->addKnob(shutterPosition);
+    shutterGroup->addKnob(shutterPosition);
     _shutterPosition = shutterPosition;
 
-    _shutterOpen = createLengthKnob(this, page, tr("Shutter Open"), kUSDCameraParamShutterOpen,
+    _shutterOpen = createLengthKnob(this, shutterGroup, tr("Shutter Open"), kUSDCameraParamShutterOpen,
                                     tr("When the shutter opens, in frames relative to the frame rendered: -0.25 opens it a "
                                        "quarter of a frame before. Written as the camera's shutter:open, which USDRender's "
                                        "Motion Blur for Storm and the other render delegates read. Set by Shutter and "
                                        "Shutter Position, and edited directly under Custom."),
                                     -0.25, unbounded);
-    _shutterClose = createLengthKnob(this, page, tr("Shutter Close"), kUSDCameraParamShutterClose,
+    _shutterClose = createLengthKnob(this, shutterGroup, tr("Shutter Close"), kUSDCameraParamShutterClose,
                                      tr("When the shutter closes, in frames relative to the frame rendered, written as the "
                                         "camera's shutter:close. A Shutter Close not after Shutter Open renders without "
                                         "motion blur. Set by Shutter and Shutter Position, and edited directly under Custom."),
@@ -549,33 +609,26 @@ USDCamera::initializeKnobs()
         shutter->setDisplayMaximum(1.);
     }
 
-    _editClipping = createEditKnob(this, page, tr("Edit Clipping"), kUSDCameraParamEditClipping,
-                                   tr("Enables Near and Far, whose values then replace the file's clipping range. They "
-                                      "start at the file's values at the current frame. Off shows the file's values again."));
-    _near = createLengthKnob(this, page, tr("Near"), kUSDCameraParamNear,
-                             tr("The near clipping distance, in scene units."), 0.1, 0.);
-    _far = createLengthKnob(this, page, tr("Far"), kUSDCameraParamFar,
-                            tr("The far clipping distance, in scene units."), 10000., 0.);
-
-    _editExposure = createEditKnob(this, page, tr("Edit Exposure"), kUSDCameraParamEditExposure,
+    exposureGroup = makeGroup(shutterPage, tr("Exposure"), kUSDCameraGroupExposure, true);
+    _editExposure = createEditKnob(this, exposureGroup, tr("Edit Exposure"), kUSDCameraParamEditExposure,
                                    tr("Enables the exposure knobs, whose values then replace the file's. They start at the "
                                       "file's values at the current frame. Off shows the file's values again."));
-    _exposure = createLengthKnob(this, page, tr("Exposure"), kUSDCameraParamExposure,
+    _exposure = createLengthKnob(this, exposureGroup, tr("Exposure"), kUSDCameraParamExposure,
                                  tr("The exposure in stops: each stop doubles the brightness of the light a render or the "
                                     "viewer shows. Left at its default and not animated, the camera authors no exposure."),
                                  0., unbounded);
-    _exposureTime = createLengthKnob(this, page, tr("Exposure Time"), kUSDCameraParamExposureTime,
+    _exposureTime = createLengthKnob(this, exposureGroup, tr("Exposure Time"), kUSDCameraParamExposureTime,
                                      tr("The exposure time multiplier on brightness. 1 changes nothing. It does not set the "
                                         "shutter or motion blur: Shutter does."),
                                      1., 0.);
-    _exposureIso = createLengthKnob(this, page, tr("Exposure Iso"), kUSDCameraParamExposureIso,
+    _exposureIso = createLengthKnob(this, exposureGroup, tr("Exposure Iso"), kUSDCameraParamExposureIso,
                                     tr("The sensor sensitivity: brightness scales with Exposure Iso / 100, so 100 changes nothing."),
                                     100., 0.);
-    _exposureFStop = createLengthKnob(this, page, tr("Exposure F Stop"), kUSDCameraParamExposureFStop,
+    _exposureFStop = createLengthKnob(this, exposureGroup, tr("Exposure F Stop"), kUSDCameraParamExposureFStop,
                                       tr("The aperture that sets brightness: brightness scales with 1 / Exposure F Stop squared, "
                                          "so 1 changes nothing. It does not change depth of field: F Stop does."),
                                       1., 0.);
-    _exposureResponsivity = createLengthKnob(this, page, tr("Exposure Responsivity"), kUSDCameraParamExposureResponsivity,
+    _exposureResponsivity = createLengthKnob(this, exposureGroup, tr("Exposure Responsivity"), kUSDCameraParamExposureResponsivity,
                                              tr("A multiplier on brightness for the sensor's response. 1 changes nothing."),
                                              1., 0.);
 

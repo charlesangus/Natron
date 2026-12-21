@@ -55,7 +55,7 @@ Designs an Edit Scope: a group node marked as the edit target. Interactive edits
   - verify: each edit kind named in `## Scope` (transform drag, inspector value, visibility toggle, active toggle) has a row stating its processor, its find-or-create rule and its undo.
   - size: M
 
-- [ ] M581.P2.T2 — Open forks laid out for the user
+- [x] M581.P2.T2 — Open forks laid out for the user
   - files: `docs/edit-scope.md`
   - approach: an "Open questions" section, each fork with options, pros, cons and implications, and no choice made:
     - one scope per script, or several with a current one;

@@ -479,7 +479,7 @@ future core work has solid ground to build on.
 | M469 | LensFlare Layers And Diagram | done | M466, M468 | | E24 | F31 | | [M469-lensflare-layers-and-diagram.md](PLAN/MILESTONES/M469-lensflare-layers-and-diagram.md) |
 | M470 | LensFlare From USD Lights | done | M466, M468 | | E24 | F31 | | [M470-lensflare-from-usd-lights.md](PLAN/MILESTONES/M470-lensflare-from-usd-lights.md) |
 | M471 | Lens Browser Previews | done | M463, M466, M467, M468 | natron-executor-7 | E24 | F31 | | [M471-lens-browser-previews.md](PLAN/MILESTONES/M471-lens-browser-previews.md) |
-| M480 | LensFlare Creative Aberrations | doing | M474, M466, M467, M468 | natron-executor-5 | E24 |  | | [M480-lensflare-creative-aberrations.md](PLAN/MILESTONES/M480-lensflare-creative-aberrations.md) |
+| M480 | LensFlare Creative Aberrations | todo | M474, M466, M467, M468 | | E24 |  | | [M480-lensflare-creative-aberrations.md](PLAN/MILESTONES/M480-lensflare-creative-aberrations.md) |
 | M296 | Raw Prepare Output Format | done | M80 | misty-marten | E3 | | | [M296-raw-prepare-output-format.md](PLAN/MILESTONES/M296-raw-prepare-output-format.md) |
 | M297 | Viewer Node Knobs Follow-ups | done | M164 | | E3 | | | [M297-viewer-node-knobs-followups.md](PLAN/MILESTONES/M297-viewer-node-knobs-followups.md) |
 | M298 | RenderIsolation Taskgraph Hang | done | M177 | bosley-native-nodes | E3 | | | [M298-renderisolation-taskgraph-hang.md](PLAN/MILESTONES/M298-renderisolation-taskgraph-hang.md) |
@@ -776,7 +776,7 @@ future core work has solid ground to build on.
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
-| M778 | USDLight Full Schema | todo | - |  | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
+| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
 | M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |

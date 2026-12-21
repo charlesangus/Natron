@@ -37,6 +37,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QRegularExpression>
 #include <QString>
 #include <QStringList>
 
@@ -652,6 +653,54 @@ TEST_F(NativeImageWrangleTest, CreateParametersAddsGain)
     ASSERT_TRUE(gain != NULL);
     EXPECT_EQ(1, gain->getDimension());
     EXPECT_TRUE(wrangleOf(node)->createParameters().empty()) << "the parameter is there already";
+}
+
+TEST_F(NativeImageWrangleTest, TheHelpPageCarriesTheBundledReference)
+{
+    NodePtr node = makeWrangle(NodePtr(), "");
+    ASSERT_TRUE(bool(node));
+
+    const QString page = node->makeDocumentation(false);
+    EXPECT_TRUE(page.contains(QString::fromUtf8("## The language"))) << page.toStdString();
+    EXPECT_TRUE(page.contains(QString::fromUtf8("## Reading other pixels")));
+    EXPECT_TRUE(page.contains(QString::fromUtf8("valuenoise(p)")));
+    EXPECT_FALSE(page.contains(QString::fromUtf8("Tolerance:")));
+}
+
+// Every fenced block of the help page is a snippet that compiles and renders, with the parameters
+// Create Parameters adds for it.
+TEST_F(NativeImageWrangleTest, DocumentedExamplesCompile)
+{
+    NodePtr probe = makeWrangle(NodePtr(), "");
+    ASSERT_TRUE(bool(probe));
+    const QString page = probe->makeDocumentation(false);
+    const QStringList parts = page.split(QString::fromUtf8("```"));
+    ASSERT_GE(parts.size(), 3);
+
+    int examples = 0;
+    for (int i = 1; i < parts.size(); i += 2) {
+        QString block = parts[i];
+        // The opening fence may name a language.
+        block.remove(QRegularExpression(QString::fromUtf8("^[^\\n]*\\n")));
+        const std::string snippet = block.toStdString();
+        SCOPED_TRACE(snippet);
+
+        NodePtr source = makeSource();
+        NodePtr second = makeSource();
+        NodePtr node = makeWrangle(source, snippet, 2.);
+        ASSERT_TRUE(source && second && node);
+        connectNodes(second, node, 1, true);
+        wrangleOf(node)->createParameters();
+
+        RenderedPlane plane;
+        ASSERT_TRUE(renderRGBA(node, 0, _window, &plane));
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+        EXPECT_NE((int)eMessageTypeError, type) << message.toStdString();
+        ++examples;
+    }
+    EXPECT_GE(examples, 8);
 }
 
 TEST_F(NativeImageWrangleTest, NoUnplannedPulls)

@@ -1856,20 +1856,17 @@ struct MoonRayProbe {
         std::uint64_t hash = 0;
     };
 
-    // Whether the render's line is still to be printed.
     bool pending = false;
     std::chrono::steady_clock::time_point began;
-    // The last progress and arrival its stats carried: hdMoonray drops both once the frame is complete.
+    // The last ones reported: hdMoonray drops both from its stats once the frame is complete.
     double percentDone = -1.;
     double arrival = -1.;
     double loopEndMs = -1.;
     Read beauty;
     Read deep;
     std::uint64_t deepSamples = 0;
-    // The deep read's hash without Z and ZBack.
     std::uint64_t deepHashNoZ = 0;
-    // How far the deep frame flattens from the flat colour of the same render: the worst pixel and how many pixels
-    // are past kProbeFlatDifference. -1 when there is no colour of the frame's size to compare with.
+    // -1 when there is no colour of the deep frame's size to compare with.
     double flatWorst = -1.;
     std::uint32_t flatWorstX = 0;
     std::uint32_t flatWorstY = 0;
@@ -1910,7 +1907,6 @@ struct EngineEntry {
     double timeCodesPerSecond = 0.;
     // How many of the volume fields Cycles read again after a failure the renders have reported.
     std::size_t fieldFailuresReported = 0;
-    // The process's engine build count once this engine was made.
     std::uint64_t engineBuild = 0;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
     int threads = 0;
@@ -3341,7 +3337,6 @@ decodeDeepIds(const EngineEntry& entry,
 
 const std::uint64_t kProbeHashSeed = 14695981039346656037ULL;
 
-// FNV-1a over 32-bit words, continuing from hash.
 std::uint64_t
 probeHash(std::uint64_t hash,
           const void* words,
@@ -3363,7 +3358,7 @@ probeMs(const MoonRayProbe& probe)
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probe.began).count();
 }
 
-// Notes when engine's image was read, before the time hashing it takes.
+// Called before the image is hashed, so that the time hashing takes is not counted.
 void
 probeRead(UsdImagingGLEngine* engine,
           const MoonRayProbe& probe,
@@ -3404,7 +3399,6 @@ probeDeep(const HydraDeepBuffer& deep,
 
 const double kProbeFlatDifference = 0.01;
 
-// Compares deep, as the host gives it out, with rgba, the flat colour of the same render, over the channels deep has.
 void
 probeDeepAgainstFlat(const HydraDeepBuffer& deep,
                      const std::vector<float>& rgba,
@@ -3457,7 +3451,6 @@ probeReadText(const MoonRayProbe::Read& read)
     return text;
 }
 
-// Prints the line of entry's last render, once however often its buffers are read.
 void
 printMoonRayProbe(EngineEntry& entry)
 {

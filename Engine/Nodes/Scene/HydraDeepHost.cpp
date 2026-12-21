@@ -70,7 +70,6 @@ namespace {
         return false;
     }
 
-    // The last of view's first count samples that is a point at depth z, -1 when there is none.
     int
     findPointAt(const DeepPixelView& view,
                 int count,

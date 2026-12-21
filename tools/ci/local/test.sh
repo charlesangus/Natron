@@ -544,6 +544,7 @@ PY
         # ctest TIMEOUT, the dump would freeze an iteration that is still inside its repeat budget.
         REPEAT_ENV+=("NATRON_TEST_CTEST_TIMEOUT_S=${WATCHDOG_SECONDS}")
         echo "== test.sh: repeat ${REPEAT_TEST} x ${REPEAT_COUNT}, ${REPEAT_PARALLEL} at a time, ${REPEAT_TIMEOUT} s each (${BUILD_TYPE}) =="
+        # shellcheck disable=SC2153
         echo "+ cd ${REPEAT_CWD} && env ${REPEAT_ENV[*]} ${REPEAT_CMD[*]}"
 
         LOG_DIR="${BUILD_DIR}/Testing/repeat/${REPEAT_TEST//[^A-Za-z0-9_.-]/_}"

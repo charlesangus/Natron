@@ -3609,7 +3609,6 @@ flattenedChannels(const HydraDeepBuffer& deep,
     return flat;
 }
 
-// The deep samples of pixel (x, y) of result and its flat colour, for a failure's message.
 std::string
 describePixel(const HydraRender::Result& result,
               int x,
@@ -3637,7 +3636,6 @@ describePixel(const HydraRender::Result& result,
     return text.str();
 }
 
-// The worst difference between two renders and the pixel it is at.
 struct WorstDifference {
     double value = 0.;
     int x = 0;
@@ -3671,8 +3669,6 @@ struct WorstDifference {
 // volume segments do, under 5e-4 in the renders measured. A camera sample missing from either moves a pixel far more.
 const double kOwnFlatBound = 0.01;
 
-// The worst difference, over every pixel and those of names the deep frame has, between result's flattened deep frame
-// and its own flat colour.
 WorstDifference
 worstAgainstOwnFlat(const HydraRender::Result& result,
                     const std::vector<std::string>& names)
@@ -3723,7 +3719,6 @@ const CardRegion kCardRegions[] = {
     { "the Veil alone", 21, 29, true, false },
 };
 
-// The mean of each channel of result's flat colour over region.
 std::vector<double>
 regionMean(const HydraRender::Result& result,
            const CardRegion& region)

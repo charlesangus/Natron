@@ -95,7 +95,6 @@ struct ColourSample {
 
 const char* const kColourChannels[4] = { "R", "G", "B", "A" };
 
-// A one-pixel frame holding samples in the order given, with Z, ZBack, R, G, B and A channels.
 HydraDeepBuffer
 colourPixel(const std::vector<ColourSample>& samples)
 {
@@ -118,7 +117,6 @@ colourPixel(const std::vector<ColourSample>& samples)
     return deep;
 }
 
-// The R, G, B and A of deep's pixel, each sample over the next in the order they are stored.
 std::vector<double>
 overInStoredOrder(const HydraDeepBuffer& deep)
 {

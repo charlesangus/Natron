@@ -73,14 +73,20 @@ try:
                 return True
         return False
 
-    def current_scroll_area(panel):
-        tabs = tab_widget(panel)
-        page = tabs.currentWidget() if tabs is not None else None
-        return page if isinstance(page, QScrollArea) else None
+    def enclosing_scroll_area(panel):
+        # Node panels build plain tab pages: the scrolling belongs to the area holding the panel.
+        w = panel.parentWidget()
+        while w is not None:
+            if isinstance(w, QScrollArea):
+                return w
+            w = w.parentWidget()
+        return None
 
     def scroll_range(panel):
-        area = current_scroll_area(panel)
-        return None if area is None else area.verticalScrollBar().maximum()
+        area = enclosing_scroll_area(panel)
+        if area is None or not area.isVisible():
+            return None
+        return area.verticalScrollBar().maximum()
 
     def label_shown(panel, text):
         for w in panel.findChildren(QLabel):
@@ -144,6 +150,20 @@ try:
             check(ok, "the %s tab fits without scrolling (scroll range %r)" % (tab, scroll_range(panel)))
             yield ("sleep", 300)
             screen_crop(shots[tab], panel)
+
+        # Control: the fit measure must report overflow once the content no longer fits.
+        require(show_tab(panel, "Lens"), "switch to the Lens tab")
+        area = enclosing_scroll_area(panel)
+        require(area is not None, "the panel sits in a scroll area")
+        full_height = area.maximumHeight()
+        params["clippingGroup"].setOpened(True)
+        area.setMaximumHeight(150)
+        ok = yield ("until", lambda: (scroll_range(panel) or 0) > 0, POLL_TIMEOUT_S)
+        check(ok, "a short panel with every Lens group open reports a scroll range (got %r)" % scroll_range(panel))
+        area.setMaximumHeight(full_height)
+        params["clippingGroup"].setOpened(False)
+        ok = yield ("until", lambda: scroll_range(panel) == 0, POLL_TIMEOUT_S)
+        check(ok, "the Lens tab fits again once restored (scroll range %r)" % scroll_range(panel))
 
         # Clipping starts closed, so Near is hidden until it is opened.
         require(show_tab(panel, "Lens"), "switch to the Lens tab")

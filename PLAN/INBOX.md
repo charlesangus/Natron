@@ -102,7 +102,7 @@ Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate
 - Flakes, from natron-executor-5: in M367 - USD Camera Exposure gate 2 (run 50856212910, fast, 4cb0cbe43d, shard 1), `RenderIsolation.LoweringParallelRendersMidRenderFinishes` failed after 76 ms and passed on retry, and `NatronUtilityRasterPart4` needed a retry again. M367 changes only camera exposure.
 
 ### 2026-12-21T16:10:00-05:00 — change-request
-- refs: M367
+- refs: none
 - From natron-executor-5 (review of M367 - USD Camera Exposure, PR #747): USDComponentOutput's thumbnail can render through a scene camera (Thumbnail Camera), but its request (`Engine/Nodes/Scene/USDComponentOutput.cpp`, about lines 1834-1857) sets no exposure scale and leaves Storm's own exposure compensation on. A camera that authors exposure is therefore exposed by Storm and not by Cycles or MoonRay, so the same thumbnail differs greatly between renderers. Found by reading the code, not reproduced. Predates M367. Suggested fix: one helper shared with USDRender that sets the scale from `CameraExposureOps::read()` and turns Storm's compensation off, with a test per renderer.
 
 ### 2026-12-21T16:20:00-05:00 — change-request

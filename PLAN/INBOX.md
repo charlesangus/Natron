@@ -120,14 +120,6 @@ Gate run 50853459953 (fast, 4aa9d215a1, shard 2): `NatronUtilityRasterPart4` tim
 - refs: none
 - From natron-executor-5 (found while fixing M484 - Image Kernel Binding And Wrangle): GeoWrangle probably keeps a stale error, as ImageWrangle did. With a non-blank snippet only `renderGeometry` clears its error, and `fetchGeometryThroughCache` skips that call on a cache hit, so repairing a snippet back to an earlier state would leave the red error on the node. Its "Ran on the CPU" message also opens a dialog or goes to the log instead of staying on the node. Found by reading the code, not reproduced. Suggested fix: use `EffectInstance::refreshStateMessage()`, which M484 adds, as `ImageWrangle` does, with the matching tests. Needs M484 merged. Other nodes whose errors come only from a cook are worth checking at the same time.
 
-### 2026-12-21T18:30:00Z — change-request
-- refs: M958
-- from: natron-executor-1
-
-More evidence for M958 - MoonRay Deep Fog Test Flakes, from two PR CI runs into F38 whose changes do not touch MoonRay deep rendering. In each, `USDRenderMoonRayDeepTest` failed in the parallel run and again on the serial retry, with a different case each time, so the retry does not save the run:
-- run 50834681568 (M573 - USDLightMixer Node): `OpacityOnlyGivesFogTheCoverageOfFull` (USDRenderMoonRay_Test.cpp:3597), then on retry `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` (:3881).
-- run 50834910268 (M569 - USDInline Node): `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (:3517), then on retry `OpacityOnlyGivesFogTheCoverageOfFull` (:3562).
-
 ### 2026-12-21T18:30:01Z — flake
 - refs: none
 - from: natron-executor-1

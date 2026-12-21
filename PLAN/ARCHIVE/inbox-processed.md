@@ -3275,3 +3275,12 @@ Two keyer edge behaviours to decide, plus a cleanup, found while writing M317 - 
 - from: cat-plan drain (split from a 2026-12-20 entry by natron-executor-4 that also named M500, now done)
 - M500 - USDProject3D Lens Maps (done, merged into F34 - Scene Lens Distortion) made small additive edits in `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (a lens-map `LiveTextureSource` kind, baked in `prepare()`) and `Gui/SceneViewport.cpp` (prepares downstream lens-map sources in the sync worker). M879 - Texture Painting UAT Round 2 also lists these files. Expect textual conflicts only; whichever of F34 and M879 lands second resolves them.
   - applied 2026-12-21 by natron-executor-3: noted in M879 - Texture Painting UAT Round 2 Decisions
+
+### 2026-12-21T18:30:00Z — change-request
+- refs: M958
+- from: natron-executor-1
+
+More evidence for M958 - MoonRay Deep Fog Test Flakes, from two PR CI runs into F38 whose changes do not touch MoonRay deep rendering. In each, `USDRenderMoonRayDeepTest` failed in the parallel run and again on the serial retry, with a different case each time, so the retry does not save the run:
+- run 50834681568 (M573 - USDLightMixer Node): `OpacityOnlyGivesFogTheCoverageOfFull` (USDRenderMoonRay_Test.cpp:3597), then on retry `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` (:3881).
+- run 50834910268 (M569 - USDInline Node): `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (:3517), then on retry `OpacityOnlyGivesFogTheCoverageOfFull` (:3562).
+  - applied 2026-12-21 by natron-executor-5: recorded in M958 - MoonRay Deep Fog Test Flakes Decisions; no plan change, all three tests are in the repeats of the fix

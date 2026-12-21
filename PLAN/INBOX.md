@@ -140,3 +140,12 @@ Same two runs (50834681568, 50834910268): `NatronUtilityGoldenTest.TexturedSubdi
 - from: natron-executor-8
 
 PR CI run 50842946968 (a62075e495, into feature/f35-pyro): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (NativeGolden.cpp:539), `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (USDRenderMoonRay_Test.cpp:3517, 3518) and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (USDRenderMoonRay_Test.cpp:644) failed in the parallel run and passed on retry. M883 changes only pyro passes and missing-plug-in input checks. Add to M906 - Gate Flakes Round 2's evidence.
+
+### 2026-12-21 — failures in M501 - Lens Maps In The Scene gate 3
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+
+Gate run 50867385007 (fast, 8561b71714):
+- `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed at `Tests/Scene/USDRenderMoonRay_Test.cpp:3632` (worst 0.125, limit 0.01) and passed on retry. M501 does not touch MoonRay rendering. See also M958 - MoonRay Deep Fog Test Flakes.
+- `Tests/gui/scene_projection_delegates.py` failed "Lens None shows the lens-free picture again in Cycles" (93 passed, 1 failed). The same script passed in M501 gates 1 and 2, and the commit in between changes only map-file lenses, which this script does not use. Suspected cause, not confirmed: the check compares two progressive Cycles pictures and allows fewer than 12 changed cells out of about 13,700, and the lens picture was saved at 7 of 1024 samples. Being re-run on the same build.

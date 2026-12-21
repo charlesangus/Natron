@@ -21,12 +21,12 @@ Extract the Group / Group Type logic into one shared component that every native
 
 ## Phase 633.1: Shared component
 
-- [ ] M633.P1.T1 — Audit every Geo* node's group knobs and selection rules
+- [x] M633.P1.T1 — Audit every Geo* node's group knobs and selection rules
   - files: read-only: `Engine/Geo/*.cpp`, `Engine/Nodes/Geo*` (every node with a group knob, e.g. GeoTransform, GeoUVProject, GeoDisplace, GeoWrangle, GeoDelete, GeoToUSD); `.local/docs` Houdini group docs; table to `build/m633/group-audit.md`
   - approach: per node, list knob script names, labels, defaults, accepted group classes, Guess behaviour and how a selection maps to the element class it modifies. Note where they disagree and what Houdini does.
   - verify: the table covers every Geo* node with a group knob, with file:line
   - size: M
-- [ ] M633.P1.T2 — Write the shared group component and its test
+- [x] M633.P1.T2 — Write the shared group component and its test
   - files: new `Engine/Geo/GeoGroupSelection.{h,cpp}` (or extend `GeoOpUtils`), `Engine/CMakeLists.txt`; new `Tests/Native/GeoGroupSelection_Test.cpp`
   - approach: a class that declares the Group/Group Type knobs on a node (labels from script names), resolves Guess from the group's class, and returns a selection for the requested element class (points, vertices, primitives) using T1's agreed rules. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: the test covers blank group, each class-to-class mapping, Guess and unselected elements, all green
@@ -41,3 +41,9 @@ Extract the Group / Group Type logic into one shared component that every native
   - size: L
 
 **Verification gate:** full build and ctest green; Xvfb screenshot of two nodes' Group knobs side by side showing identical presentation, sent to the user.
+
+## Decisions
+
+- 2026-12-21 — P1 in 097be2fced: `Engine/Geo/GeoGroupSelection.{h,cpp}` (pure resolver + class conversion) and `Engine/Nodes/Geometry/GeoGroupKnobs.{h,cpp}` (knob declaration, Guess last and default, labels from script names), `Tests/Native/GeoGroupSelection_Test.cpp` (14 cases). Audit rules: point group on a primitive op needs all its points (GeoDelete keeps its own any-point promotion for deletion); per-node Guess fallback; Guess recognises vertex groups; blank = every element; unknown name selects nothing. Gate g1 green (ctest 1509).
+- 2026-12-21 — (user) An explicit Group Type with a group of another class converts the group (same rule everywhere, in the tooltip), as this file planned, rather than erroring.
+- 2026-12-21 — (user) GeoWrangle and GeoKernelGraph move onto the shared component: Group becomes a pattern and an unknown name selects nothing, like every other node.

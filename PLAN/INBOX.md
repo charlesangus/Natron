@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — m113_warp crashes in the viewer render after its checks (M501 - Lens Maps In The Scene gate 7)
+- type: change-request
+- refs: none
+- from: natron-executor-4
+
+Gate 7 (run 50914825596, fast, e08c283dc3): `Tests/gui/m113_warp.py` passed all 191 checks, then Natron segfaulted (exit 139) on the `ViewerCurrentFrameRequestRendererBackup` thread. Disassembly of the gate AppImage puts the fault in `Node::getScriptName_mt_safe()` on a null node, called from `Engine/ViewerInstance.cpp` (about line 5636, `inArgs.activeInputToRender->getNode()->getScriptName_mt_safe()`; line 5460 has the same pattern). The script's last section calls `py_viewer.seek(1)` and then at once `destroy_all(...)`, deleting CornerPin1, which feeds Viewer1, while that render is running. M501 touches no viewer code and none of its code is on the stack. Suggested fix: null-check `getNode()` there and end the render. Fits M907 - Main GUI Script Failures or a new row.
+
 ### 2026-12-21 — retry flake in M501 - Lens Maps In The Scene gate 7
 - type: change-request
 - refs: M906

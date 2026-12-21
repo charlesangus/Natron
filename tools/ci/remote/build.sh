@@ -71,7 +71,11 @@
 #                        environment, which every iteration and the background load
 #                        inherit (a test's own ENVIRONMENT property still wins).
 #                        Repeatable; NAME starts NATRON_ or GTEST_, VALUE may not
-#                        contain whitespace.
+#                        contain whitespace. Two are read by the repeat step itself:
+#                        NATRON_REPEAT_GTEST_EXCLUDE=<Suite.Case[:Suite.Case...]> drops
+#                        those gtest cases from every iteration, and
+#                        NATRON_REPEAT_KEEP_GOING=1 runs all N iterations and reports,
+#                        per case, how many of them FAILED.
 #   --appimage        -> also package the AppImage and download it into build/remote/<preset>/.
 #                        Without it (or --gui or --debug-symbols, which imply it) the
 #                        run builds no AppImage. Use it for UAT builds and for a run

@@ -50,7 +50,7 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
     - With no microsolver writing velocity, the solver posts the note when temperature is present.
     - GPU matches CPU.
   - size: L
-- [ ] M884.P1.T2 — Strip pages and fused passes
+- [x] M884.P1.T2 — Strip pages and fused passes
   - files: `PyroSolver.{h,cpp}` (pages listed in Scope; `readForceSettings`, `readShapeSettings`, `readFieldSettings`, `readGuideSettings`, `readShapeGuideSettings`, `refreshEnabledKnobs`), `Engine/Geo/Pyro/PyroFields.{h,cpp}`, `PyroStep.{h,cpp}`, `Engine/Gpu/Kernels/pyro_fields.*`, `Engine/Nodes/Pyro/PyroGuides.{h,cpp}` (delete), `Tests/Native/PyroFields_Test.cpp` (delete; covered by `PyroFieldPasses_Test`), `PyroGuides_Test.cpp` (delete), `PyroSourcing_Test.cpp`, `PyroCombustion_Test.cpp`, `Tests/gui/m54[2-6]_pyro_*.py` (delete), CMake
   - approach:
     - Remove the per-substep pages and their readers, and move Combustion and Simulation onto new pages per the knob map. The stepper runs M883 - Pyro Field Pass Split's combustion pass as the core stage.
@@ -87,3 +87,4 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
 - 2026-12-20 — From M883 - Pyro Field Pass Split: the wind step needs the field's velocity background set on the host before GPU recording; add a host-side prepare hook to PyroMicrosolverStep (or set it when wiring wind). Steps report missing-field notes through per-step note() methods; give the base step a note channel the node can post.
 - 2026-12-21 — P1.T1 (69317a4be2, unbuilt): the solver fills `hooks.makeMicrosolvers`, called per substep, because `hooks.microsolvers` is fixed for the frame. `prepareGpu` and `note` are virtuals on the base step. The node-level GPU match is tested at stepper level. Guide naming waits for the shaping nodes (M887). T2 must keep a reset of the velocity background to 0 when no wind step runs, which `hooks.forces` does today.
 - 2026-12-21 — For M886: a node that keeps a `PyroDiffuseCache` across frames must call `releaseGpu()` itself before its GPU runtime goes.
+- 2026-12-21 — P1.T2 (00ec7326b6, unbuilt; CPU pass tests run in a scratch build): `pyroFilterColor` and `PyroGuides` are deleted, so M889 needs an independent reference for its blur checks. The solver's Look tests left `PyroBake_Test` with the page. `m547_pyro_look.py` stays, but its smoke no longer rises without a buoyancy microsolver; the milestone that reworks the look (M893, M895) owns it.

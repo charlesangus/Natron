@@ -26,7 +26,7 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 **Edge cases:**
 - Mixed pipes (Classic → Vertical, Vertical → Ports): each end uses its own layout's anchor and tangent; a Classic end's tangent is its radial direction.
 - Bend points on a bezier pipe: the pipe is drawn as one bezier per segment through the bend points, tangents continuous at each bend.
-- Unconnected inputs on a Vertical node: short stubs pointing up (masks: right), length from `disconnectedArrowLength`; unconnected output stub points down, length from `outputStubLength`.
+- Unconnected inputs and outputs on a Vertical node: no pipe is drawn, the connector stands for it (user, 2026-12-21).
 - Inspector-style nodes (Viewer, Switch) in Vertical: all inputs on top, widened; no unfold.
 - Dots and Backdrops: never restyled.
 - Long names: the name beside the body is not truncated; it may overlap neighbours, as in Classic.
@@ -84,6 +84,20 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
   - verify: the Xvfb script selects a GeoPrimitive, creates GeoTransform and GeoNormals from Tab, and asserts each lands below the previous with no overlap; a Classic image chain places as before.
   - size: M
 
+## Phase 524.4: Screenshot Feedback Round 1
+
+- [ ] M524.P4.T1 — Vertical connector look and body fit
+  - files: `Gui/VerticalLayout.{h,cpp}`, `Gui/VerticalNodeGui.{h,cpp}`, `Gui/Edge.cpp`, `Gui/NodeGraph*.cpp` (hover), `Tests/VerticalLayout_Test.cpp`, `Tests/gui/vertical_node_*.py`
+  - approach: draw no disconnected input or output pipe on a Vertical node: the connector stands for it, and grabbing it still starts a pipe. Hovering a connector shows its name beside it. Connectors are slightly larger, have no white ring, and are filled with the edge colour of the data type they accept (outputs: the type they carry). The top and bottom rows keep clear of the body's rounded corners, and the body is slightly taller so connectors do not overlap the icon.
+  - verify: gtest for the corner inset and row clearance; the Xvfb scripts assert no dangling pipe is drawn, the hover name, and each connector's colour against its type's edge colour.
+  - size: L
+
+- [ ] M524.P4.T2 — Custom label screenshots in Ports and Vertical
+  - files: `Tests/gui/node_style_prefs.py`, `Tests/gui/vertical_node_style.py`
+  - approach: set a node's custom label and capture it in Ports and in Vertical style, one file each.
+  - verify: the scripts assert the label text is drawn and not clipped; new screenshots go to the user.
+  - size: M
+
 **Verification gate:** release gate green per `.local/build-mode`; `VerticalLayout_Test` passes; every `Tests/gui/vertical_node_*.py` and `node_style_prefs.py` pass under Xvfb at 1920x1080; M351 - Shader Graph Presentation's `graph_connector_goldens.py` passes unchanged; GUI bench rule (`tools/bench/gui/run.sh --xvfb` vs `baselines/xvfb.jsonl`) with no regression, recorded in `## Decisions`; the user OKs each screenshot.
 
 ## Decisions
@@ -98,3 +112,4 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-12-20 — **Restyle mechanics:** style and Pipe Shape changes apply when settings are saved (Preferences OK or `saveSettings()`), the same as colour changes. A restyle rebuilds the node item and keeps its position, selection, panel and viewer overlay. Undo entries that hold a restyled node's old item are dropped. `graph_connector_goldens.py`'s geometry case pins Geometry Node Style to Classic, so its golden stays valid. Code: 8ebc0e16c6 (pipes), ae5064fae1 (styles, Ports for classic nodes).
 - 2026-12-20 — **Gestures:** a press on a Vertical connector starts a pipe drag. A connected non-Classic node hides its output stub, which is shown only while a pipe is dragged from it. Ports nodes in the main graph cannot yet start a pipe from their output or take a press on an unconnected input: their connectors are hidden there. Code: 32c7d5f068.
 - 2026-12-20 — **Gate:** run 50607428596 on 1b722bb398 passed: ctest 1510/1510 (two timeouts passed on retry); all eight GUI scripts green, including graph_connector_goldens, m118, m121 and m159. The GUI bench rule could not run because this host has no Docker; it is left for the GPU host. Badges on Vertical nodes sit left of the body; on Ports-style classic nodes, icons sit at the right of the header and badges in a row above it.
+- 2026-12-21 — **Screenshot feedback (user):** connectors replace disconnected pipes, so the dangling input and output stubs in Scope are dropped for Vertical nodes; hovering a connector shows its name; connectors stay clear of the rounded corners; slightly taller body and slightly larger connectors; custom-label screenshots wanted in Ports and Vertical. To try: connectors coloured with the edge colour of the type they accept, and no white ring. Phase 524.4.

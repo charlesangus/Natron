@@ -70,3 +70,10 @@ Gate run 50839599792 (fast, d436d07370, shard 2): `USDRenderMoonRayDeepTest.FogB
 ### 2026-12-21T14:30:00-05:00 — change-request
 - refs: M906
 - Flake, from natron-executor-5: `NatronUtilityRasterPart4` timed out (300 s, shard 2) and passed on retry in M486 - Channel Network Core gate run 50843625664 (fast, 3b15693cdf). M486 only adds new channel-network files. Same timeout as in the M636, M633 and M628 gates.
+
+### 2026-12-21 — retry flake in M524 - Vertical Node Style gate
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+
+Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate` failed in the parallel run and passed on retry. NatronUtilitySamplingDelegate .***Exception: SegFault  9.45 sec. M524 changes only the node graph GUI. Add to the flake evidence.

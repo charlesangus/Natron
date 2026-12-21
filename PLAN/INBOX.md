@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — MoonRay abort flake in M563 - USDSetAttribute Tweak Modes PR CI
+- type: change-request
+- refs: M906
+- from: natron-executor-1
+
+PR #715 CI run 50890285510 (debug ctest, 1b5b629789): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (54.9 s) and failed again on the in-job retry (22.7 s); 1524 of 1525 tests passed. M563 changes USDSetAttribute only, not MoonRay. Failed job re-run. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — retry flake in M222 - User Control Of GPU Placement gate g13
 - type: change-request
 - refs: M906

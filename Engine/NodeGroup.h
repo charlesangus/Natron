@@ -48,6 +48,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kNatronGroupInputIsMaskParamName "isMask"
 #define kNatronGroupInputIsOptionalParamName "optional"
+#define kNatronGroupInputOrderParamName "inputOrder"
 
 NATRON_NAMESPACE_ENTER
 
@@ -327,6 +328,11 @@ public:
      **/
     virtual void notifyInputMaskStateChanged(const NodePtr& /*node*/) {}
 
+    /**
+     * @brief Called when the order key (EffectInstance::getGroupInputOrder()) of a group input
+     * connector of the collection changed.
+     **/
+    virtual void notifyInputOrderChanged(const NodePtr& /*node*/) { }
 
     /**
      * @brief Callback called when a node of the collection is being activated
@@ -418,16 +424,17 @@ public:
     virtual bool isInputOptional(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool isInputMask(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string getPluginDescription() const OVERRIDE WARN_UNUSED_RETURN;
-    virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual std::string getInputLabel(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
     virtual double getCurrentTime() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual ViewIdx getCurrentView() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void addAcceptedComponents(int inputNb, std::list<ImageLayerDesc>* comps) OVERRIDE FINAL;
     virtual void addSupportedBitDepth(std::list<ImageBitDepthEnum>* depths) const OVERRIDE FINAL;
-    virtual void notifyNodeDeactivated(const NodePtr& node) OVERRIDE FINAL;
-    virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE FINAL;
+    virtual void notifyNodeDeactivated(const NodePtr& node) OVERRIDE;
+    virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE;
     virtual void notifyInputOptionalStateChanged(const NodePtr& node) OVERRIDE FINAL;
     virtual void notifyInputMaskStateChanged(const NodePtr& node) OVERRIDE FINAL;
-    virtual void notifyNodeNameChanged(const NodePtr& node) OVERRIDE FINAL;
+    virtual void notifyInputOrderChanged(const NodePtr& node) OVERRIDE FINAL;
+    virtual void notifyNodeNameChanged(const NodePtr& node) OVERRIDE;
     virtual LayerKnobSpec getLayerKnobSpec() const OVERRIDE WARN_UNUSED_RETURN { return LayerKnobSpec(); }
 
     virtual bool isHostChannelSelectorSupported(bool* defaultR, bool* defaultG, bool* defaultB, bool* defaultA) const OVERRIDE WARN_UNUSED_RETURN;
@@ -504,6 +511,10 @@ protected:
     virtual void initializeKnobs() OVERRIDE;
 
 private:
+    // Gives node an order key past the group's other inputs when it has none or another input
+    // already holds its key.
+    void assignGroupInputOrder(const NodePtr& node);
+
     virtual bool knobChanged(KnobI * k, ValueChangedReasonEnum reason,
                              ViewSpec /*view*/,
                              double /*time*/,

@@ -47,6 +47,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -94,7 +95,7 @@ struct ReformatCase {
     bool flip;
     bool flop;
     bool turn;
-    bool preserveBB;
+    bool preserveBbox;
 };
 
 const ReformatCase kCases[] = {
@@ -146,7 +147,7 @@ protected:
     static bool setCase(const NodePtr& node,
                         const ReformatCase& c)
     {
-        return setKnobValue(node, kReformatParamType, std::string(c.type)) && setKnobValues(node, kReformatParamBoxSize, { 50., 20. }) && setKnobValues(node, kReformatParamBoxFixed, { 1. }) && setKnobValues(node, kReformatParamScale, { 0.45, 0.7 }) && setKnobValue(node, kReformatParamResize, std::string(c.resize)) && setKnobValues(node, kReformatParamCenter, { c.center ? 1. : 0. }) && setKnobValues(node, kReformatParamFlip, { c.flip ? 1. : 0. }) && setKnobValues(node, kReformatParamFlop, { c.flop ? 1. : 0. }) && setKnobValues(node, kReformatParamTurn, { c.turn ? 1. : 0. }) && setKnobValues(node, kReformatParamPreserveBoundingBox, { c.preserveBB ? 1. : 0. });
+        return setKnobValue(node, kReformatParamType, std::string(c.type)) && setKnobValues(node, kReformatParamBoxSize, { 50., 20. }) && setKnobValues(node, kReformatParamBoxFixed, { 1. }) && setKnobValues(node, kReformatParamScale, { 0.45, 0.7 }) && setKnobValue(node, kReformatParamResize, std::string(c.resize)) && setKnobValues(node, kReformatParamCenter, { c.center ? 1. : 0. }) && setKnobValues(node, kReformatParamFlip, { c.flip ? 1. : 0. }) && setKnobValues(node, kReformatParamFlop, { c.flop ? 1. : 0. }) && setKnobValues(node, kReformatParamTurn, { c.turn ? 1. : 0. }) && setKnobValues(node, kReformatParamPreserveBoundingBox, { c.preserveBbox ? 1. : 0. });
     }
 };
 
@@ -179,7 +180,10 @@ TEST_F(NativeReformatGpuTest, EligibilityFollowsTheSupportedSettings)
     {
         GpuQuery q = eligibleQuery();
         q.hasConcatenatedInput = true;
-        EXPECT_FALSE(effect->canRenderOnGpu(q)) << "a transform concatenated from upstream";
+        q.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix };
+        EXPECT_EQ(supported, effect->canRenderOnGpu(q)) << "a transform concatenated from upstream";
+        q.concatenatedSteps = { InverseWarpChain::eGpuStepUnsupported };
+        EXPECT_FALSE(effect->canRenderOnGpu(q)) << "a warp with no GPU form concatenated from upstream";
     }
 }
 
@@ -386,7 +390,7 @@ expectGpuMatchesCpu(GpuParityRuntime& runtime,
 
 } // namespace
 
-// Every resize type, with centre, flip, flop, turn and preserveBB, under the default filter, on the
+// Every resize type, with centre, flip, flop, turn and preserveBbox, under the default filter, on the
 // parity source moved off the format's origin.
 TEST_F(NativeReformatGpuTest, EveryCaseMatchesTheCpuRender)
 {

@@ -33,7 +33,7 @@
 
 #define PLUGINID_NATRON_DEEPCOLORLOOKUP "DeepColorLookup"
 
-#define kDeepColorLookupParamLut "lut"
+#define kDeepColorLookupParamLut "LUT"
 #define kDeepColorLookupParamSource "source"
 #define kDeepColorLookupParamTarget "target"
 #define kDeepColorLookupParamSetRGB "setRGB"

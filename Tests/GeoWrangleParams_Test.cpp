@@ -159,7 +159,7 @@ TEST_F(GeoWrangleParamsTest, TheSnippetsParameterCallsAreFoundOnceEach)
         "float a = chf(\"amp\") + ch(\"amp\");\n"
         "int n = chi( \"count\" );\n"
         "vector o = chv(\"offset\");\n"
-        "string s = chs(\"label\");\n"
+        "string s = chs(\"tag_text\");\n"
         "float r = chramp(\"falloff\", @P.y);\n"
         "string t = \"chf(\\\"quoted\\\")\";\n");
     ASSERT_EQ(5u, calls.size());
@@ -168,7 +168,7 @@ TEST_F(GeoWrangleParamsTest, TheSnippetsParameterCallsAreFoundOnceEach)
     EXPECT_EQ("count", calls[1].name);
     EXPECT_EQ("chi", calls[1].function);
     EXPECT_EQ("offset", calls[2].name);
-    EXPECT_EQ("label", calls[3].name);
+    EXPECT_EQ("tag_text", calls[3].name);
     EXPECT_EQ("falloff", calls[4].name);
     EXPECT_EQ("chramp", calls[4].function);
 }
@@ -199,24 +199,24 @@ TEST_F(GeoWrangleParamsTest, CreateParametersPicksTheKnobTypeFromTheFunction)
 {
     setSnippet("i@n = chi(\"count\");\n"
                "@P += chv(\"offsetAmount\");\n"
-               "s@tag = chs(\"label\");\n"
+               "s@tag = chs(\"tag_text\");\n"
                "@P.y *= chramp(\"falloff\", @P.y);\n");
     pressCreateParameters();
 
     KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(_wrangle->getKnobByName("count"));
     KnobDoublePtr offset = std::dynamic_pointer_cast<KnobDouble>(_wrangle->getKnobByName("offsetAmount"));
-    KnobStringPtr label = std::dynamic_pointer_cast<KnobString>(_wrangle->getKnobByName("label"));
+    KnobStringPtr tagText = std::dynamic_pointer_cast<KnobString>(_wrangle->getKnobByName("tag_text"));
     KnobParametricPtr falloff = std::dynamic_pointer_cast<KnobParametric>(_wrangle->getKnobByName("falloff"));
     ASSERT_TRUE(count != NULL);
     ASSERT_TRUE(offset != NULL);
-    ASSERT_TRUE(label != NULL);
+    ASSERT_TRUE(tagText != NULL);
     ASSERT_TRUE(falloff != NULL);
     EXPECT_EQ(3, offset->getDimension());
     EXPECT_EQ("Offset Amount", offset->getLabel());
 
     count->setValue(4);
     offset->setValue(1., ViewSpec::all(), 0);
-    label->setValue("tagged");
+    tagText->setValue("tagged");
 
     GeoDetailConstPtr source;
     GeoDetailConstPtr result;

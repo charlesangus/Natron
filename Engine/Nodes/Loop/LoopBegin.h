@@ -98,7 +98,7 @@ private:
                        "is in Feedback mode: each iteration after the first then starts from the output of "
                        "the iteration before it. With the LoopEnd's Cross Frame on, frames after its Start "
                        "Frame start from the LoopEnd's output at the frame before. With several LoopBegins, "
-                       "the LoopEnd's Feedback LoopBegins chooses which ones do. The loop and its settings "
+                       "the LoopEnd's Feedback Loop Begins chooses which ones do. The loop and its settings "
                        "are the LoopEnd's.",
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = PLUGIN_MAJOR_NATRON_LOOPBEGIN,

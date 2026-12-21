@@ -37,13 +37,13 @@
 #define PLUGIN_MAJOR_NATRON_CLAMP 1
 
 #define kClampParamMinimum "minimum"
-#define kClampParamMinimumEnable "minimumEnable"
+#define kClampParamMinimumEnable "enableMinimum"
 #define kClampParamMaximum "maximum"
-#define kClampParamMaximumEnable "maximumEnable"
+#define kClampParamMaximumEnable "enableMaximum"
 #define kClampParamMinClampTo "minClampTo"
-#define kClampParamMinClampToEnable "minClampToEnable"
+#define kClampParamMinClampToEnable "enableMinClampTo"
 #define kClampParamMaxClampTo "maxClampTo"
-#define kClampParamMaxClampToEnable "maxClampToEnable"
+#define kClampParamMaxClampToEnable "enableMaxClampTo"
 
 NATRON_NAMESPACE_ENTER
 

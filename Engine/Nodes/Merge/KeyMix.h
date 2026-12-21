@@ -34,7 +34,7 @@
 #define PLUGINID_NATRON_KEYMIX "KeyMix"
 #define PLUGIN_MAJOR_NATRON_KEYMIX 1
 
-#define kKeyMixParamSetBBox "setBBox"
+#define kKeyMixParamSetBBox "setBbox"
 #define kKeyMixBBoxUnion "union"
 #define kKeyMixBBoxB "B"
 #define kKeyMixBBoxA "A"
@@ -125,7 +125,7 @@ public:
 
     /**
      * @brief B's region when the node is B (A or the mask not applied, or a mix of 0); otherwise
-     * the union of A and B, B's or A's as setBBox chooses. The project format when the chosen inputs have none.
+     * the union of A and B, B's or A's as setBbox chooses. The project format when the chosen inputs have none.
      **/
     virtual StatusEnum getRegionOfDefinition(U64 hash,
                                              double time,

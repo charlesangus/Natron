@@ -164,7 +164,7 @@ ReadTimeDomainKnobs::create(KnobHolder* holder,
     page->addKnob(userEdited);
     _userEdited = userEdited;
 
-    KnobIntPtr originalRange = AppManager::createKnob<KnobInt>(holder, tr("Original Range"), 2);
+    KnobIntPtr originalRange = AppManager::createKnob<KnobInt>(holder, tr("Original Frame Range"), 2);
     originalRange->setName(kKnobOriginalFrameRange);
     originalRange->setDimensionName(0, "min");
     originalRange->setDimensionName(1, "max");

@@ -490,7 +490,7 @@ TEST(ApplyOps, ProjectUserKnobsReplacePagesAndKeepVariables)
 {
     ProjectSerialization project = projectWithVariables();
     SetUserKnobsOp op;
-    op.pagesOrder = { "Extra", "rfvPage" };
+    op.pagesOrder = { "Extra", "variables" };
     op.userPages.push_back(pageWithDouble("Extra", kDoubleKnob));
     expectAllApplied(apply(&project, { op }));
 
@@ -507,12 +507,12 @@ TEST(ApplyOps, ProjectUserKnobsAddAnOrdinaryKnobBesideTheVariables)
 {
     ProjectSerialization project = projectWithVariables();
     SetUserKnobsOp op;
-    op.pagesOrder = { "rfvPage" };
-    op.userPages.push_back(pageWithDouble("rfvPage", kDoubleKnob));
+    op.pagesOrder = { "variables" };
+    op.userPages.push_back(pageWithDouble("variables", kDoubleKnob));
     op.userPages.front().label = "Variables";
     GroupKnobChildSerialization staleVariables;
     staleVariables.isGroup = true;
-    staleVariables.group.name = "rfvVariables";
+    staleVariables.group.name = "projectVariables";
     staleVariables.group.isRFVGroup = true;
     op.userPages.front().children.push_front(staleVariables);
     expectAllApplied(apply(&project, { op }));

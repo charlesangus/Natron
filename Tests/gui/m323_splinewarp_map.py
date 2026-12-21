@@ -57,7 +57,7 @@ MOVED_LEVELS = 20
 MOVED_ALL = 0.3
 MOVED_SOME = 0.1
 FADE_MARGIN = 0.1
-MAP_KNOBS = (("mapChannel", "Map Channel"), ("mapInvert", "Invert Map"),
+MAP_KNOBS = (("mapChannel", "Map Channel"), ("invertMap", "Invert Map"),
              ("mapResponse", "Map Response"), ("mapGamma", "Map Gamma"))
 
 try:
@@ -223,7 +223,7 @@ try:
         require(warp.connectInput(0, checker), "connected the CheckerBoard to the SplineWarp")
         # With the format's edges held still the move eases out away from the link and barely reaches
         # the bands.
-        boundary = warp.getParam("boundaryBBox")
+        boundary = warp.getParam("boundaryBbox")
         require(boundary is not None, "the SplineWarp has a Boundary BBox parameter")
         boundary.set(False)
         require(not boundary.getValue(), "turned Boundary BBox off")
@@ -286,7 +286,7 @@ try:
               "the white end equals the warp with no Map (largest difference %d levels)" % white_vs_unmapped)
 
         gt.section("invert-map")
-        invert = warp.getParam("mapInvert")
+        invert = warp.getParam("invertMap")
         require(invert is not None, "the SplineWarp has an Invert Map parameter")
         invert.set(True)
         inverted = yield from show(viewer, warp)

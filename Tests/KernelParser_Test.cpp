@@ -534,6 +534,28 @@ TEST(KernelParserTest, Noise4FunctionsTakeAnyPositionAndOptionalFractalArguments
     expectError("f@a = snoise(@P);", 1, "snoise", "function 'snoise' is not supported");
 }
 
+TEST(KernelParserTest, FullNoiseTakesAPositionAndOptionalNoiseParameters)
+{
+    const char* const corpus[] = {
+        "f@a = fullnoise(@P.x) + fullnoise(@uv.xy) + fullnoise(@P) + fullnoise(@orient);",
+        "v@Cd = fullnoise(@P, 3, 7, 2, 5, 2.5, 0.4, 0.2, 1, 5, 0.8, 0.3, 2, 0.5, 1.5);",
+        "int t = @ptnum % 5; f@a = fullnoise(@P, t, @ptnum, 1.0, 3.9);",
+        "vector4 p = set(@P.x, @P.y, @P.z, @Time); v@v = fullnoise(p, 1) * 2;",
+    };
+    for (const char* source : corpus) {
+        Compiled c;
+        compile(source, c);
+        EXPECT_TRUE(c.ok) << source << "\n"
+                          << c.error.line << ":" << c.error.column << " " << c.error.message;
+    }
+
+    expectError("f@a = fullnoise();", 1, "fullnoise", "'fullnoise' takes 1 to 15 arguments, not 0");
+    expectError("f@a = fullnoise(@P, 0, 0, 1, 4, 2, 0.5, 0, 0, 0, 1, 0.1, 0, 0.5, 1, 2);", 1, "fullnoise",
+                "'fullnoise' takes 1 to 15 arguments, not 16");
+    expectError("f@a = fullnoise(\"P\");", 1, "\"P\"", "'fullnoise' takes a float or a vector");
+    expectError("f@a = fullnoise(@P, {1, 2, 3});", 1, "{1", "expected an int");
+}
+
 TEST(KernelParserTest, KernelDirectoryIncludesNoGeometryHeaders)
 {
     const std::filesystem::path kernel = std::filesystem::path(NATRON_TESTS_ENGINE_DIR) / "Kernel";

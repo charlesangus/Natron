@@ -26,6 +26,7 @@
 #include "NativeKnobRepeat.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -59,9 +60,14 @@ onMainThread()
 std::string
 numberedLabel(const std::string& label,
               bool showsIndex,
-              int block)
+              int block,
+              bool attachIndex = false)
 {
-    return showsIndex ? label + " " + std::to_string(block) : label;
+    if (!showsIndex) {
+        return label;
+    }
+
+    return label + (attachIndex ? "" : " ") + std::to_string(block);
 }
 
 double
@@ -105,7 +111,8 @@ applyNumeric(KNOB_TYPE& knob,
 KnobIPtr
 createRepeatedKnob(KnobHolder* holder,
                    const RepeatedKnobSpec& spec,
-                   int block)
+                   int block,
+                   const std::string& groupName)
 {
     const std::string label = numberedLabel(spec.label, spec.labelShowsIndex, block);
     const int dimension = std::max(1, spec.dimension);
@@ -151,7 +158,13 @@ createRepeatedKnob(KnobHolder* holder,
     }
     }
 
-    knob->setName(NativeKnobRepeat::knobName(spec.stem, block));
+    if (groupName.empty() || spec.stem.empty()) {
+        knob->setName(NativeKnobRepeat::knobName(spec.stem, block));
+    } else {
+        std::string stem = spec.stem;
+        stem[0] = (char)std::toupper((unsigned char)stem[0]);
+        knob->setName(groupName + stem);
+    }
     if (!spec.hint.empty()) {
         knob->setHintToolTip(spec.hint);
     }
@@ -426,14 +439,14 @@ NativeKnobRepeat::createBlock(int block)
 
     KnobGroupPtr group;
     if (!_spec.groupStem.empty()) {
-        group = AppManager::createKnob<KnobGroup>(_holder, numberedLabel(_spec.groupLabel, _spec.groupLabelShowsIndex, block));
+        group = AppManager::createKnob<KnobGroup>(_holder, numberedLabel(_spec.groupLabel, _spec.groupLabelShowsIndex, block, _spec.knobNamesCarryGroup));
         group->setName(knobName(_spec.groupStem, block));
         group->setDefaultValue(true);
         insertInContainer(at++, group);
         created.group = group;
     }
     for (const RepeatedKnobSpec& spec : _spec.knobs) {
-        KnobIPtr knob = createRepeatedKnob(_holder, spec, block);
+        KnobIPtr knob = createRepeatedKnob(_holder, spec, block, _spec.knobNamesCarryGroup && group ? knobName(_spec.groupStem, block) : std::string());
         if (group) {
             group->addKnob(knob);
         } else {

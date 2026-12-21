@@ -98,10 +98,26 @@ private:
 
     virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const OVERRIDE FINAL;
 
-    // The width the preset icon takes left of the body, with its gap; 0 when it is hidden.
-    double presetIconReach() const;
+    virtual bool packsShownBadges() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
+    // Centres the plug-in icon in the body and fits the preset icon left of it.
+    void placeIcons();
 
     void placeConnectorName();
+
+    // The order badges are placed in, nearest the body first.
+    static constexpr NodeBadgeEnum kBadgeOrder[] = {
+        eNodeBadgeMessage,
+        eNodeBadgeTemplate,
+        eNodeBadgeLinkedNode,
+        eNodeBadgeExpression,
+        eNodeBadgePassThrough,
+        eNodeBadgeAvailableViews,
+        eNodeBadgeStreamIssues,
+    };
 
     VerticalConnectorDots* _dots;
     NodeGraphSimpleTextItem* _connectorName;

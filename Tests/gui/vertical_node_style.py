@@ -1,12 +1,15 @@
 """Geometry nodes are drawn in the vertical style.
 
 Checks that GeoTransform and GeoMerge get the vertical item, that GeoMerge's body widens as
-inputs are connected, that hovering a connector names it, and that no badge (the error and
-warning badge included) or icon covers a connector dot, the name or another badge. Also checks
-that ports keep off the body's corners, are named beside them on hover (a mask and a spare input
-too), are filled with the colour of the pipe they take, and that a two-line label is drawn whole.
-Shots each node plain, GeoMerge with an attribute-conflict warning, GeoWrangle with a compile
-error, a node with a label, and nodes of the three families together, one file each.
+inputs are connected, that hovering a connector names it, and that no shown badge (the error and
+warning badge included) or icon covers a connector dot, the name or another badge. Shown badges
+make one row that starts on the body's left edge and closes up when one is hidden, and Merge's
+operator icon lies inside the body beside the plug-in icon; the other styles keep fixed badge
+places. Also checks that ports keep off the body's corners, are named beside them on hover (a mask
+and a spare input too), are filled with the colour of the pipe they take, and that a two-line label
+is drawn whole. Shots each node plain, GeoMerge with an attribute-conflict warning, GeoWrangle with
+a compile error, a node with a label, nodes of the three families together, and Merge with one badge
+and with two, one file each.
 """
 
 import os
@@ -26,11 +29,17 @@ DEFAULT_BODY_WIDTH = 80.0
 DEFAULT_BODY_HEIGHT = 34.0
 # The corner radius plus the port radius.
 PORT_INSET = 11.0
+STYLES = ("classic", "ports", "vertical")
 STYLE_VERTICAL = 2
 STYLE_PREFS = ("imageNodeStyle", "usdNodeStyle", "geometryNodeStyle")
 SCENE_COLOUR = (0.9, 0.2, 0.1)
 COLOUR_TOLERANCE = 12
 INK_CONTRAST = 60
+# How far apart, in scene units, the badges of a row may be, and the slack for whole-pixel places.
+BADGE_GAP = 4.0
+BADGE_SLACK = 1.5
+# From the body outwards.
+BADGE_ORDER = ("message", "template", "linkedNode", "expression", "passThrough", "availableViews", "streamIssues")
 LABEL = "first line\nsecond line"
 
 try:
@@ -94,18 +103,70 @@ try:
                 and a[1] + eps < b[1] + b[3] and b[1] + eps < a[1] + a[3])
 
     def check_decorations_clear(node, case):
-        """Every badge, shown or not, and every shown icon stays off the connectors, the name and each other."""
+        """Every shown badge and icon stays off the connectors, the name and each other, and the badges are in a row."""
         rects = decoration_rects(node)
-        decorations = [(n, r) for n, shown, r in rects
-                       if n.startswith("badge:") or (n.startswith("icon:") and shown)]
+        decorations = [(n, r) for n, shown, r in rects if n.startswith(("badge:", "icon:")) and shown]
         covered = [(n, r) for n, shown, r in rects if not n.startswith(("badge:", "icon:")) and shown]
-        check(any(n == "badge:message" for n, _ in decorations) and any(n == "output" for n, _ in covered),
+        check(any(n == "badge:message" for n, _, _ in rects) and any(n == "output" for n, _ in covered),
               "%s: the decoration hook reports the message badge and the output dot (got %r)" % (case, rects))
         hits = [(d, c) for d, dr in decorations for c, cr in covered if overlap(dr, cr)]
         check(not hits, "%s: no badge or icon covers a connector or the name (got %r)" % (case, hits))
         clashes = [(a, b) for i, (a, ar) in enumerate(decorations) for b, br in decorations[i + 1:] if overlap(ar, br)]
         check(not clashes, "%s: no two badges or icons overlap (got %r)" % (case, clashes))
+        check_badge_row(node, case)
         return rects
+
+    def shown_badges(node):
+        """The kinds of node's shown badges, from the body outwards."""
+        shown = set(n.split(":")[1] for n, on, _ in decoration_rects(node) if on and n.startswith("badge:"))
+        return [kind for kind in BADGE_ORDER if kind in shown]
+
+    def check_badge_row(node, case):
+        """The nearest shown badge straddles the body's left edge and the others follow it closely."""
+        rects = dict((n, r) for n, _, r in decoration_rects(node))
+        x, y, _w, h = node_box(node)
+        inner = None
+        for kind in shown_badges(node):
+            bx, by, bw, bh = rects["badge:" + kind]
+            check(abs(by + bh / 2.0 - y - h / 2.0) <= BADGE_SLACK,
+                  "%s: the %s badge is level with the body's middle (%.1f in %.1f)" % (case, kind, by + bh / 2.0 - y, h))
+            if inner is None:
+                check(abs(bx + bw / 2.0 - x) <= BADGE_SLACK,
+                      "%s: the %s badge straddles the body's left edge (centre %.1f from it)" % (case, kind, bx + bw / 2.0 - x))
+            else:
+                gap = inner - bx - bw
+                check(-0.01 <= gap <= BADGE_GAP, "%s: the %s badge is next to the one before it (gap %.1f)" % (case, kind, gap))
+            inner = bx
+
+    def check_preset_icon(node, case):
+        """The operator icon is inside the body, left of the plug-in icon, itself in the body's middle."""
+        rects = dict((n, r) for n, shown, r in decoration_rects(node) if shown)
+        if not check("icon:preset" in rects and "icon:plugin" in rects, "%s: both icons are shown (got %r)" % (case, sorted(rects))):
+            return
+        x, y, w, h = node_box(node)
+        px, py, pw, ph = rects["icon:preset"]
+        ix, iy, iw, ih = rects["icon:plugin"]
+        check(px >= x and py >= y and px + pw <= x + w and py + ph <= y + h,
+              "%s: the operator icon is inside the body (%r in %r)" % (case, rects["icon:preset"], (x, y, w, h)))
+        check(pw >= 10.0, "%s: the operator icon is large enough to read (%.1f wide)" % (case, pw))
+        check(px + pw <= ix + 0.01, "%s: the operator icon is left of the plug-in icon (%.1f, %.1f)" % (case, px + pw, ix))
+        check(abs(py + ph / 2.0 - y - h / 2.0) <= 1.0, "%s: the operator icon is centred vertically" % case)
+        check(abs(ix + iw / 2.0 - x - w / 2.0) <= 1.0 and abs(iy + ih / 2.0 - y - h / 2.0) <= 1.0,
+              "%s: the plug-in icon is in the middle of the body" % case)
+
+    def style_of(node):
+        got = QMetaObject.invokeMethod(graph_view(), "nodeItemState", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                       Q_ARG(str, node.getScriptName()))
+        return str(got[0]) if got else None
+
+    def badge_centres(node):
+        """{kind: (x, y)} of every badge, shown or not, relative to the body's top left corner."""
+        x, y, _w, _h = node_box(node)
+        return dict((n.split(":")[1], (r[0] + r[2] / 2.0 - x, r[1] + r[3] / 2.0 - y))
+                    for n, _, r in decoration_rects(node) if n.startswith("badge:"))
+
+    def near(a, b):
+        return abs(a[0] - b[0]) <= BADGE_SLACK and abs(a[1] - b[1]) <= BADGE_SLACK
 
     def set_pref(name, *values):
         p = settings.getParam(name)
@@ -347,6 +408,13 @@ try:
         save_crop(merge, "vertical_geomerge_warning.png")
         rects = check_decorations_clear(merge, "GeoMerge warning")
         check(any(n == "badge:message" and shown for n, shown, _ in rects), "GeoMerge shows its warning badge (got %r)" % rects)
+        template = merge.getParam("templateDisplay")
+        if check(template is not None, "GeoMerge has the Template Display parameter"):
+            template.setValue(True)
+            ok = yield ("until", lambda: shown_badges(merge)[0:2] == ["message", "template"], POLL_TIMEOUT_S)
+            check(ok, "GeoMerge shows its warning and template badges, the warning nearest (got %r)" % shown_badges(merge))
+            check_decorations_clear(merge, "GeoMerge warning and template")
+            template.setValue(False)
 
         section("error")
         wrangle = make("GeoWrangle", 800, 300)
@@ -422,6 +490,69 @@ try:
         yield ("sleep", SETTLE_MS)
         check(str(hook("connectorColors", usd_merge, -1)[0]) != fills[1], "a new Scene Edges colour reaches the ports")
         check_port_colours(usd_merge, "USDMerge with a new Scene Edges colour")
+
+        yield from badge_checks(image_merge)
+
+    def badge_checks(merge):
+        section("badges and the operator icon")
+        ok = yield ("until", lambda: shown_badges(merge) == ["passThrough"], POLL_TIMEOUT_S)
+        check(ok, "Merge with only B connected shows its pass-through badge alone (got %r)" % shown_badges(merge))
+        alone = badge_centres(merge)["passThrough"]
+        check_preset_icon(merge, "Merge")
+        check_decorations_clear(merge, "Merge passing through")
+        view_on(merge, SHOT_ZOOM)
+        yield ("sleep", SETTLE_MS)
+        save_crop(merge, "vertical_merge_badge.png")
+
+        other = make("Merge", 2400, 300)
+        mix = merge.getParam("mix")
+        require(mix is not None, "Merge has a mix parameter")
+
+        def express(on):
+            text = "%s.mix.getValue(0)" % other.getScriptName() if on else ""
+            require(mix.setExpression(text, False, 0), "%s the expression on Merge's mix" % ("set" if on else "clear"))
+            expected = ["expression", "passThrough"] if on else ["passThrough"]
+            return ("until", lambda: shown_badges(merge) == expected, POLL_TIMEOUT_S)
+
+        ok = yield express(True)
+        check(ok, "Merge shows two badges (got %r)" % shown_badges(merge))
+        check(badge_centres(merge)["passThrough"][0] < alone[0] - 5.0, "the pass-through badge makes room for the expression one")
+        check_decorations_clear(merge, "Merge with an expression")
+        yield ("sleep", SETTLE_MS)
+        save_crop(merge, "vertical_merge_two_badges.png")
+        ok = yield express(False)
+        check(ok and near(badge_centres(merge)["passThrough"], alone),
+              "the pass-through badge moves back to the body once the expression is gone (%r, was %r)"
+              % (badge_centres(merge)["passThrough"], alone))
+        check_decorations_clear(merge, "Merge without the expression")
+
+        for style in ("classic", "ports"):
+            set_pref("imageNodeStyle", STYLES.index(style))
+            ok = yield ("until", lambda: style_of(merge) == style and "passThrough" in shown_badges(merge), POLL_TIMEOUT_S)
+            require(ok, "Merge is drawn in the %s style with its pass-through badge" % style)
+            yield ("sleep", SETTLE_MS)
+            before = badge_centres(merge)
+            ok = yield express(True)
+            check(ok, "%s: the expression badge is shown" % style)
+            during = badge_centres(merge)
+            check(all(near(before[k], during[k]) for k in before),
+                  "%s: showing a badge moves no other (%r -> %r)" % (style, before, during))
+            if style == "classic":
+                _x, _y, w, h = node_box(merge)
+                places = {"expression": (w, 0.0), "passThrough": (w, h), "availableViews": (0.0, 0.0), "linkedNode": (0.0, h)}
+                check(all(near(during[k], at) for k, at in places.items()),
+                      "classic: the badges sit on the body's corners (got %r, expected %r)" % (during, places))
+            yield express(False)
+
+        set_pref("imageNodeStyle", STYLE_VERTICAL)
+        ok = yield ("until", lambda: style_of(merge) == "vertical" and shown_badges(merge) == ["passThrough"], POLL_TIMEOUT_S)
+        require(ok, "Merge is back in the vertical style")
+        yield ("sleep", SETTLE_MS)
+        merge.createLinkedNode()
+        ok = yield ("until", lambda: shown_badges(merge) == ["linkedNode", "passThrough"], POLL_TIMEOUT_S)
+        check(ok, "a Linked Node adds its badge before the pass-through one (got %r)" % shown_badges(merge))
+        check_preset_icon(merge, "Merge with a Linked Node")
+        check_decorations_clear(merge, "Merge with a Linked Node")
 
     run(steps())
 except Exception:

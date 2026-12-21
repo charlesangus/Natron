@@ -56,7 +56,7 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const double kConnectorNameGap = 3.;
-const double kSideDecorationGap = 3.;
+const double kSideDecorationGap = 2.;
 
 // A thin edge that keeps a port apart from a body or background of its own colour: darker than the
 // fill, or a grey just above it when the fill is too dark for that to show.
@@ -249,62 +249,76 @@ VerticalNodeGui::resizeExtraContent(int /*w*/,
                                     int /*h*/,
                                     bool /*forceResize*/)
 {
-    const QRectF body = bodyRect();
-    NodeGraphPixmapItem* icon = getPluginIconItem();
-    if (icon && icon->isVisible()) {
-        const QRectF iconRect = icon->boundingRect();
-        icon->setPos(body.center() - iconRect.center());
-    }
-    QGraphicsPixmapItem* preset = getPresetIconItem();
-    if (preset && preset->isVisible()) {
-        const QRectF presetRect = preset->boundingRect();
-        preset->setPos(body.left() - TO_DPIX(kSideDecorationGap) - presetRect.right(), body.center().y() - presetRect.center().y());
-    }
+    placeIcons();
     if (_dots) {
         _dots->refreshGeometry();
     }
     placeConnectorName();
 }
 
-double
-VerticalNodeGui::presetIconReach() const
+void
+VerticalNodeGui::placeIcons()
 {
+    const QRectF body = bodyRect();
+    NodeGraphPixmapItem* icon = getPluginIconItem();
+    const bool hasIcon = icon && icon->isVisibleTo(this);
+    if (hasIcon) {
+        icon->setPos(body.center() - icon->boundingRect().center());
+    }
     QGraphicsPixmapItem* preset = getPresetIconItem();
-
-    return (preset && preset->isVisible()) ? (preset->boundingRect().width() + TO_DPIX(kSideDecorationGap)) : 0.;
+    if (!preset || !preset->isVisibleTo(this)) {
+        return;
+    }
+    const QRectF rect = preset->boundingRect();
+    if (rect.isEmpty()) {
+        return;
+    }
+    // Clear of the largest badge that can straddle the left edge, shown or not: the icon would
+    // otherwise change size as badges come and go.
+    double badgeReach = 0.;
+    for (NodeBadgeEnum badge : kBadgeOrder) {
+        badgeReach = std::max(badgeReach, badgeDiameter(badge) / 2.);
+    }
+    const double gap = TO_DPIX(kSideDecorationGap);
+    const double left = body.left() + badgeReach + gap;
+    const double right = hasIcon ? (icon->mapRectToParent(icon->boundingRect()).left() - gap) : (body.right() - badgeReach - gap);
+    const double height = body.height() - 2. * (VerticalLayout::hoveredConnectorRadius() + gap);
+    const double scale = std::min(1., std::min((right - left) / rect.width(), height / rect.height()));
+    if (scale <= 0.) {
+        return;
+    }
+    const double centreX = hasIcon ? (right - rect.width() * scale / 2.) : body.center().x();
+    preset->setTransformationMode(Qt::SmoothTransformation);
+    preset->setScale(scale);
+    preset->setPos(QPointF(centreX, body.center().y()) - rect.center() * scale);
 }
 
 QPointF
 VerticalNodeGui::badgeCenter(NodeBadgeEnum badge,
                              const QRectF& bbox) const
 {
-    // Left of the body, the one side no connector or text uses, nearest first, so that none
-    // covers a dot. Fixed slots: a badge turning on or off does not move the others.
-    static const NodeBadgeEnum columns[][2] = {
-        { eNodeBadgeMessage, eNodeBadgeMessage },
-        { eNodeBadgeTemplate, eNodeBadgeTemplate },
-        { eNodeBadgeLinkedNode, eNodeBadgeLinkedNode },
-        { eNodeBadgeExpression, eNodeBadgePassThrough },
-        { eNodeBadgeAvailableViews, eNodeBadgeStreamIssues },
-    };
+    // On the left edge, the one side without connectors or text, then outwards from it. A hidden
+    // badge takes no room.
+    const double centreY = std::floor(bbox.center().y());
     const double gap = TO_DPIX(kSideDecorationGap);
-    const double centreY = bbox.center().y();
-    double right = bbox.left() - gap - presetIconReach();
+    double centreX = std::floor(bbox.left());
+    bool nearest = true;
 
-    for (const auto& column : columns) {
-        const bool stacked = column[0] != column[1];
-        const double width = std::max(badgeDiameter(column[0]), badgeDiameter(column[1]));
-        for (int i = 0; i < (stacked ? 2 : 1); ++i) {
-            if (column[i] != badge) {
-                continue;
-            }
-            const double radius = badgeDiameter(badge) / 2.;
-            const double offset = stacked ? ((i == 0) ? -1. : 1.) * (radius + gap / 2.) : 0.;
-
-            // Whole pixels, as letter badges are laid out on them.
-            return QPointF(std::floor(right - width / 2.), std::floor(centreY + offset));
+    for (NodeBadgeEnum candidate : kBadgeOrder) {
+        if ((candidate != badge) && !isBadgeShown(candidate)) {
+            continue;
         }
-        right -= width + gap;
+        const double radius = badgeDiameter(candidate) / 2.;
+        if (!nearest) {
+            // Whole pixels, as letter badges are laid out on them.
+            centreX = std::floor(centreX - gap - radius);
+        }
+        if (candidate == badge) {
+            return QPointF(centreX, centreY);
+        }
+        nearest = false;
+        // From here on the outer edge of the badges placed so far.
+        centreX -= radius;
     }
 
     return NodeGui::badgeCenter(badge, bbox);

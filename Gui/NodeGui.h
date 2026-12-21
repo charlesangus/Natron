@@ -779,6 +779,15 @@ protected:
      **/
     virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const;
 
+    /**
+     * @brief Whether badgeCenter() depends on which badges are shown, so that showing or hiding
+     * one has to place the others again.
+     **/
+    virtual bool packsShownBadges() const { return false; }
+
+    // Whether badge is on, also while the whole node is hidden.
+    bool isBadgeShown(NodeBadgeEnum badge) const;
+
     // The colour the name item's text is picked to read against.
     QColor getNameBackgroundColor() const;
 
@@ -1126,6 +1135,18 @@ private:
 
     void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);
+
+    // Null for the message badge, and for a badge this node cannot show.
+    NodeGuiIndicator* badgeIndicator(NodeBadgeEnum badge) const;
+
+    // Places every badge but the message one, or those shown only.
+    void placeIndicators(const QRectF& bbox, bool shownOnly);
+
+    // Shows or hides any badge but the message one.
+    void setIndicatorActive(NodeBadgeEnum badge, bool active);
+
+    // Call after a badge was shown or hidden.
+    void onShownBadgesChanged();
 
     void refreshNameItemTextColor();
 

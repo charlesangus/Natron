@@ -1511,9 +1511,7 @@ NodeGui::refreshTemplateIndicator()
     }
     NodePtr node = getNode();
     const bool shown = node && node->isTemplateDisplayEnabled();
-    if (_templateIndicator->isActive() != shown) {
-        _templateIndicator->setActive(shown);
-    }
+    setIndicatorActive(eNodeBadgeTemplate, shown);
 }
 
 bool
@@ -1800,23 +1798,7 @@ NodeGui::resize(int width,
         _resizeHandle->setPolygon(poly);
     }
 
-    _streamIssuesWarning->refreshPosition(badgeCenter(eNodeBadgeStreamIssues, bbox));
-
-    if (_expressionIndicator) {
-        _expressionIndicator->refreshPosition(badgeCenter(eNodeBadgeExpression, bbox));
-    }
-    if (_availableViewsIndicator) {
-        _availableViewsIndicator->refreshPosition(badgeCenter(eNodeBadgeAvailableViews, bbox));
-    }
-    if (_linkedNodeIndicator) {
-        _linkedNodeIndicator->refreshPosition(badgeCenter(eNodeBadgeLinkedNode, bbox));
-    }
-    if (_passThroughIndicator) {
-        _passThroughIndicator->refreshPosition(badgeCenter(eNodeBadgePassThrough, bbox));
-    }
-    if (_templateIndicator) {
-        _templateIndicator->refreshPosition(badgeCenter(eNodeBadgeTemplate, bbox));
-    }
+    placeIndicators(bbox, false);
 
     refreshUserColorBorderGeometry();
     refreshMessageGeometry(_boundingBox->rect());
@@ -2840,6 +2822,85 @@ NodeGui::badgeCenter(NodeBadgeEnum badge,
     }
 }
 
+NodeGuiIndicator*
+NodeGui::badgeIndicator(NodeBadgeEnum badge) const
+{
+    switch (badge) {
+    case eNodeBadgeStreamIssues:
+        return _streamIssuesWarning.get();
+    case eNodeBadgeExpression:
+        return _expressionIndicator.get();
+    case eNodeBadgeAvailableViews:
+        return _availableViewsIndicator.get();
+    case eNodeBadgeLinkedNode:
+        return _linkedNodeIndicator.get();
+    case eNodeBadgePassThrough:
+        return _passThroughIndicator.get();
+    case eNodeBadgeTemplate:
+        return _templateIndicator.get();
+    case eNodeBadgeMessage:
+    default:
+        return NULL;
+    }
+}
+
+bool
+NodeGui::isBadgeShown(NodeBadgeEnum badge) const
+{
+    if (badge == eNodeBadgeMessage) {
+        return _messageBadge && _messageBadge->isVisibleTo(this);
+    }
+    const NodeGuiIndicator* indicator = badgeIndicator(badge);
+
+    return indicator && indicator->isActive();
+}
+
+void
+NodeGui::placeIndicators(const QRectF& bbox,
+                         bool shownOnly)
+{
+    static const NodeBadgeEnum badges[] = {
+        eNodeBadgeStreamIssues,
+        eNodeBadgeExpression,
+        eNodeBadgeAvailableViews,
+        eNodeBadgeLinkedNode,
+        eNodeBadgePassThrough,
+        eNodeBadgeTemplate,
+    };
+    for (NodeBadgeEnum badge : badges) {
+        NodeGuiIndicator* indicator = badgeIndicator(badge);
+        if (indicator && (!shownOnly || indicator->isActive())) {
+            indicator->refreshPosition(badgeCenter(badge, bbox));
+        }
+    }
+}
+
+void
+NodeGui::setIndicatorActive(NodeBadgeEnum badge,
+                            bool active)
+{
+    NodeGuiIndicator* indicator = badgeIndicator(badge);
+    if (!indicator || (indicator->isActive() == active)) {
+        return;
+    }
+    indicator->setActive(active);
+    onShownBadgesChanged();
+}
+
+void
+NodeGui::onShownBadgesChanged()
+{
+    if (!packsShownBadges()) {
+        return;
+    }
+    // Not resize(): the body and its pipes stay as they are, and it would raise the node.
+    placeIndicators(bodyRect(), true);
+    if (_graph) {
+        // The badges reach outside the body, so the area the graph finds this node in changes.
+        _graph->noteNodeGeometryChanged(this);
+    }
+}
+
 std::vector<NodeGui::DecorationRect>
 NodeGui::getDecorationSceneRects() const
 {
@@ -3323,10 +3384,14 @@ NodeGui::onPersistentMessageChanged()
         } else {
             _messageCaptionLine.clear();
         }
+        const bool badgeToggled = isBadgeShown(eNodeBadgeMessage) != showMessage;
         _messageBadge->setVisible(showMessage);
         _messageBorder->setVisible(showMessage);
         _messageCaption->setVisible(showMessage && !_messageCaptionLine.isEmpty());
         refreshMessageGeometry(_boundingBox->rect());
+        if (badgeToggled) {
+            onShownBadgesChanged();
+        }
     }
     refreshStateIndicator();
 
@@ -4037,14 +4102,9 @@ NodeGui::onKnobsLinksChanged()
 
     refreshLinkLinesAppearance();
 
-    if (_expressionIndicator->isActive() != hasExpression) {
-        _expressionIndicator->setActive(hasExpression);
-    }
+    setIndicatorActive(eNodeBadgeExpression, hasExpression);
     if (_linkedNodeIndicator) {
-        const bool isLinkedNode = node->isLinkedNode();
-        if (_linkedNodeIndicator->isActive() != isLinkedNode) {
-            _linkedNodeIndicator->setActive(isLinkedNode);
-        }
+        setIndicatorActive(eNodeBadgeLinkedNode, node->isLinkedNode());
     }
 } // onKnobsLinksChanged
 
@@ -4347,7 +4407,7 @@ NodeGui::onStreamWarningsChanged()
     }
     node->getStreamWarnings(&warnings);
     if ( warnings.empty() ) {
-        _streamIssuesWarning->setActive(false);
+        setIndicatorActive(eNodeBadgeStreamIssues, false);
 
         return;
     }
@@ -4362,7 +4422,7 @@ NodeGui::onStreamWarningsChanged()
     }
     setToolTip(tooltip);
     _streamIssuesWarning->setToolTip(tooltip);
-    _streamIssuesWarning->setActive( !tooltip.isEmpty() );
+    setIndicatorActive(eNodeBadgeStreamIssues, !tooltip.isEmpty());
 }
 
 ////////////////////////////////////////// NodeGuiIndicator ////////////////////////////////////////////////////////
@@ -5996,9 +6056,7 @@ NodeGui::onAvailableViewsChanged()
     const std::vector<std::string>& views = node->getCreatedViews();
 
     if ( views.empty() || (views.size() == 1) ) {
-        if ( _availableViewsIndicator->isActive() ) {
-            _availableViewsIndicator->setActive(false);
-        }
+        setIndicatorActive(eNodeBadgeAvailableViews, false);
 
         return;
     }
@@ -6027,7 +6085,7 @@ NodeGui::onAvailableViewsChanged()
         }
     }
     _availableViewsIndicator->setToolTip(toolTip);
-    _availableViewsIndicator->setActive(true);
+    setIndicatorActive(eNodeBadgeAvailableViews, true);
 }
 
 void
@@ -6064,8 +6122,7 @@ NodeGui::onIdentityStateChanged(int inputNb)
     identityStateSet = true;
     _identityInput = ptInput;
 
-
-    _passThroughIndicator->setActive(ptInput.get() != 0);
+    setIndicatorActive(eNodeBadgePassThrough, ptInput.get() != 0);
     if (ptInput) {
         QString tooltip = tr("This node is a pass-through and produces the same results as %1.").arg( QString::fromUtf8( ptInput->getLabel().c_str() ) );
         _passThroughIndicator->setToolTip(tooltip);

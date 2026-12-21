@@ -1148,8 +1148,11 @@ TEST_F(GeoForEachTest, EditsBetweenCooksAreSeen)
     EXPECT_EQ(18, faces->primitiveCount());
     EXPECT_EQ(18 * 4, faces->pointCount());
 
+    // With no Begin extracting a piece, the End takes its pieces from its Piece input.
     setChoice(piece, kGeoForEachBeginParamMethod, (int)eGeoForEachBeginFetchInput);
+    connectNodes(boxes, loop, 1, true);
     EXPECT_EQ(18 * 18, cook("begin method")->primitiveCount());
+    disconnectNodes(boxes, loop, true);
     setChoice(piece, kGeoForEachBeginParamMethod, (int)eGeoForEachBeginExtractPiece);
     EXPECT_EQ(18, cook("begin method back")->primitiveCount());
 

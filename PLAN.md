@@ -663,7 +663,7 @@ future core work has solid ground to build on.
 | M564 | USDConfigurePrim Node | done | M449 | natron-executor-1 | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | doing | M449 | natron-executor-3 | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
 | M566 | USDCollection Node | done | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
-| M567 | USD Light Linking | todo | M562, M566 |  | E27 | F38 | | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
+| M567 | USD Light Linking | doing | M562, M566 | natron-executor-5 | E27 | F38 | | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
 | M568 | USD Render Geometry Settings | done | M494 | natron-executor-7 | E27 | F26 | | [M568-usd-render-geometry-settings.md](PLAN/MILESTONES/M568-usd-render-geometry-settings.md) |
 | M569 | USDInline Node | doing | - | natron-executor-1 | E27 | F38 | | [M569-usdinline-node.md](PLAN/MILESTONES/M569-usdinline-node.md) |
 | M570 | Scene Query Expression API | done | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |

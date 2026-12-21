@@ -25,9 +25,11 @@
 
 #include "OSGLContext.h"
 
+#include <algorithm>
+#include <cctype>
 #include <limits>
-#include <stdexcept>
 #include <sstream> // stringstream
+#include <stdexcept>
 
 #include <QDebug>
 #include <QMutex>
@@ -503,8 +505,12 @@ OSGLContext::isSoftwareRendererName(const std::string& rendererName)
         "swrast",
         "Software Rasterizer",
     };
+    std::string lower = rendererName;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char)std::tolower(c); });
     for (const char* name : softwareNames) {
-        if (rendererName.find(name) != std::string::npos) {
+        std::string lowerName = name;
+        std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        if (lower.find(lowerName) != std::string::npos) {
             return true;
         }
     }

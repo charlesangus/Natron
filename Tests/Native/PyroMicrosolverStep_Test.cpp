@@ -39,6 +39,7 @@
 #include <gtest/gtest.h>
 
 #include "Native/NativeGpuParity.h"
+#include "Native/PyroMicrosolverTestSupport.h"
 
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
@@ -47,97 +48,17 @@
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
-#include "Engine/Gpu/GpuKernel.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
-
-#include "pyro_microsolver_test_add_spirv.h"
 #endif
 
 NATRON_NAMESPACE_USING
+using namespace pyrotest;
 
 namespace {
 
 constexpr double kVoxel = 0.1;
 constexpr double kDt = 1. / 24.;
-
-// The CPU twin of pyro_microsolver_test.slang: each value gains value + slope * c, c being the
-// voxel's coordinate inside its tile along the axis.
-void
-addRamp(float* data,
-        std::size_t count,
-        int axis,
-        float value,
-        float slope)
-{
-    const unsigned shift = static_cast<unsigned>(2 - axis) * 3u;
-    for (std::size_t i = 0; i < count; ++i) {
-        const unsigned voxel = static_cast<unsigned>(i % static_cast<std::size_t>(kSparseTileVoxels));
-        const float c = static_cast<float>((voxel >> shift) & 7u);
-        data[i] = data[i] + (value + slope * c);
-    }
-}
-
-#ifdef NATRON_HAVE_GPU
-// pyro_microsolver_test.slang's PyroMicrosolverTestParams.
-struct PyroMicrosolverTestParams {
-    std::uint32_t count = 0;
-    std::uint32_t groupsX = 0;
-    std::uint32_t axis = 0;
-    float value = 0.f;
-    float slope = 0.f;
-};
-static_assert(sizeof(PyroMicrosolverTestParams) == 20, "must match pyro_microsolver_test.slang");
-
-// Registered on each runtime createRampRuntime() makes.
-gpu::GpuKernelId gRampKernel = gpu::GpuKernelId::Count;
-
-bool
-createRampRuntime(std::unique_ptr<GpuParityRuntime>& rt)
-{
-    if (!createRuntime(rt)) {
-        return false;
-    }
-    gpu::GpuKernelDesc d;
-    d.spirv = pyro_microsolver_test_add_spirv;
-    d.spirvWords = pyro_microsolver_test_add_spirv_words;
-    d.entry = pyro_microsolver_test_add_entry;
-    d.storageBufferCount = pyro_microsolver_test_add_storage_buffers;
-    d.pushConstantBytes = pyro_microsolver_test_add_push_bytes;
-    d.groupSize = { pyro_microsolver_test_add_group_size[0], pyro_microsolver_test_add_group_size[1], pyro_microsolver_test_add_group_size[2] };
-    gRampKernel = rt->runtime().registerKernel(d);
-
-    return true;
-}
-
-constexpr std::uint32_t kThreads = 256;
-constexpr std::uint64_t kMaxGroupsX = 65535;
-
-gpu::GpuStatus
-recordRamp(gpu::GpuRecordContext& ctx,
-           const gpu::GpuBuffer& data,
-           std::uint64_t count,
-           int axis,
-           float value,
-           float slope)
-{
-    if (count == 0) {
-        return {};
-    }
-    PyroMicrosolverTestParams p;
-    p.count = static_cast<std::uint32_t>(count);
-    p.axis = static_cast<std::uint32_t>(axis);
-    p.value = value;
-    p.slope = slope;
-    const std::uint64_t groups = std::max<std::uint64_t>((count + kThreads - 1) / kThreads, 1);
-    const std::uint64_t x = std::min(groups, kMaxGroupsX);
-    p.groupsX = static_cast<std::uint32_t>(x);
-    const std::uint64_t y = (groups + x - 1) / x;
-
-    return ctx.dispatch(gRampKernel, { &data }, p,
-                        { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u });
-}
-#endif // NATRON_HAVE_GPU
 
 // Adds a constant to a scalar field.
 class AddConstantStep : public PyroMicrosolverStep {
@@ -224,46 +145,6 @@ private:
     SparseTileBlurSettings _settings;
 };
 
-// Adds value + slope * c to one velocity component, c being the face's coordinate inside its
-// tile along that axis: with a slope the added velocity diverges.
-class AddVelocityStep : public PyroMicrosolverStep {
-public:
-    AddVelocityStep(int axis,
-                    float value,
-                    float slope)
-        : _axis(axis)
-        , _value(value)
-        , _slope(slope)
-    {
-    }
-
-    bool writesVelocity() const override { return true; }
-
-    bool gpuRuns(std::string* /*why*/) const override { return true; }
-
-    void applyCpu(SparseTileField& field,
-                  const PyroSubstep& /*sub*/) const override
-    {
-        addRamp(field.velocityData(_axis), field.velocityTileCount() * kSparseTileVoxels, _axis, _value, _slope);
-    }
-
-#ifdef NATRON_HAVE_GPU
-    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
-                             const SparseTileField& /*field*/,
-                             SparseTileFieldGpu& device,
-                             const PyroSubstep& /*sub*/) const override
-    {
-        return recordRamp(recorder.context(), device.velocityData(_axis), static_cast<std::uint64_t>(device.velocityTileCount()) * kSparseTileVoxels, _axis,
-                          _value, _slope);
-    }
-#endif
-
-private:
-    int _axis;
-    float _value;
-    float _slope;
-};
-
 // Asks for a field the field may lack, and records whether it was there each time it ran.
 class EnsureFieldStep : public PyroMicrosolverStep {
 public:
@@ -340,17 +221,6 @@ public:
 
 private:
     std::shared_ptr<int> _runs;
-};
-
-// A step with no GPU form: gpuRuns() keeps its default.
-class CpuOnlyStep : public PyroMicrosolverStep {
-public:
-    void applyCpu(SparseTileField& field,
-                  const PyroSubstep& /*sub*/) const override
-    {
-        const int density = field.scalarFieldIndex(kPyroDensityField);
-        addRamp(field.scalarData(density), field.tileCount() * kSparseTileVoxels, 0, 0.25f, 0.f);
-    }
 };
 
 // A dense 2x2x2-tile box around the origin, so the tiles never change between substeps.

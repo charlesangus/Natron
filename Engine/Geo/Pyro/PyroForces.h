@@ -175,7 +175,7 @@ public:
      * @brief What the step leaves undone on @p field as it is before the stepper adds the resident
      * fields: empty, or a sentence naming each missing field.
      **/
-    std::string note(const SparseTileField& field) const;
+    std::string note(const SparseTileField& field) const override;
 
     /** @brief The temperature, at 0, when there is buoyancy. */
     std::vector<PyroResidentField> residentFields() const override;
@@ -198,10 +198,6 @@ private:
     PyroBuoyancySettings _settings;
 };
 
-/**
- * @brief On the GPU the step cannot change the host field, so whoever runs it sets
- * velocityBackground() on the host field before recording it.
- **/
 class PyroWindStep : public PyroMicrosolverStep {
 public:
     explicit PyroWindStep(PyroWindSettings settings);
@@ -218,8 +214,12 @@ public:
     void applyCpu(SparseTileField& field,
                   const PyroSubstep& sub) const override;
 
+    /** @brief Sets the wind as @p field's velocity background, which has no device copy. */
+    void prepareGpu(SparseTileField& field,
+                    const PyroSubstep& sub) const override;
+
 #ifdef NATRON_HAVE_GPU
-    /** @brief Fails unless @p field's velocity background is velocityBackground(). */
+    /** @brief Fails unless prepareGpu() ran on @p field. */
     gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
                              const SparseTileField& field,
                              SparseTileFieldGpu& device,
@@ -239,7 +239,7 @@ public:
     const PyroFieldForceSettings& settings() const { return _settings; }
 
     /** @brief What the step leaves undone on @p field: empty, or a sentence per cause. */
-    std::string note(const SparseTileField& field) const;
+    std::string note(const SparseTileField& field) const override;
 
     bool writesVelocity() const override;
 

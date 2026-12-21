@@ -279,7 +279,7 @@ public:
      * @brief What the step does differently on @p field than its settings say: a threshold or
      * control field it lacks, or a Base Block Size below the voxel size. Empty when nothing is.
      **/
-    std::string note(const SparseTileField& field) const;
+    std::string note(const SparseTileField& field) const override;
 
 protected:
     /** @brief Throws std::invalid_argument as the passes do for @p guideField. */

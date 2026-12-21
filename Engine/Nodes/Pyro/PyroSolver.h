@@ -352,6 +352,7 @@ public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Volumes For Sourcing", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false, .time = InputTime::Any },
         InputSpec { .label = "Volumes Or Geometry For Collision", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Forces", .kind = eDataKindNetwork, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
     };
 
     static constexpr NodeSpec kNodeSpec = {
@@ -362,7 +363,8 @@ public:
                        "(by default density and temperature take the larger of their value and the source's), the "
                        "simulated region grows and shrinks with the smoke (Bounds), buoyancy, gravity, wind and force "
                        "volumes push the velocity, colliders from Volumes Or Geometry For Collision and the "
-                       "ground planes keep the smoke out, density dissipates, temperature diffuses and cools, flame burns "
+                       "ground planes keep the smoke out, the pyro microsolvers on Forces run every substep before the "
+                       "pressure projection, density dissipates, temperature diffuses and cools, flame burns "
                        "away and can emit density, heat and expansion, and the fields are carried by a velocity kept "
                        "divergence-free. "
                        "Before Start Frame the output is empty; from it, one VDB primitive per field the Export Fields "
@@ -560,6 +562,9 @@ private:
                                     double time,
                                     ViewIdx view,
                                     const RenderContextPtr& context) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool refusesInputNode(int inputNb,
+                                  const Node& upstream,
+                                  std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
     virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;

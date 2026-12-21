@@ -127,6 +127,22 @@ public:
                           const PyroSubstep& sub) const
         = 0;
 
+    /**
+     * @brief What the step leaves undone on @p field, whose topology and field names are current
+     * but whose values may be stale, as it is before the stepper adds the resident fields: empty,
+     * or sentences to show the user. Empty by default.
+     **/
+    virtual std::string note(const SparseTileField& field) const;
+
+    /**
+     * @brief Changes what recordGpu() needs of the host field but cannot change itself: state with
+     * no device copy, such as the velocity background. Runs right before recordGpu(), after the
+     * steps listed earlier are recorded, and must leave the topology, the fields and their values
+     * alone. Not run on the CPU. Does nothing by default.
+     **/
+    virtual void prepareGpu(SparseTileField& field,
+                            const PyroSubstep& sub) const;
+
 #ifdef NATRON_HAVE_GPU
     /**
      * @brief Records the step on @p device, the upload of @p field, whose topology, field indices
@@ -147,10 +163,11 @@ using PyroMicrosolverStepConstPtr = std::shared_ptr<const PyroMicrosolverStep>;
 
 /**
  * @brief Whether every step of @p steps runs on the GPU; when one does not, false with its reason
- * in @p why.
+ * in @p why and its index in @p refusing.
  **/
 bool pyroMicrosolversRunOnGpu(const std::vector<PyroMicrosolverStepConstPtr>& steps,
-                              std::string* why);
+                              std::string* why,
+                              int* refusing = nullptr);
 
 /** @brief Whether a resident field of @p steps is missing from @p field. */
 bool pyroMicrosolverFieldsMissing(const SparseTileField& field,

@@ -12,6 +12,7 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 
 - **Volumes For Sourcing** holds the VDB primitives the **Source Volumes** list reads by name, and the force volumes of the External Forces page. A plain fog volume named `density` gives density; lift needs a volume for the temperature field too.
 - **Volumes Or Geometry For Collision** holds the colliders: polygons, distance VDBs, or both, which the smoke flows around as the Collision page says.
+- **Forces** takes a chain of pyro microsolvers, optional. They run in order, first the one furthest upstream, in every substep between the advection and the pressure solve. Inputs of theirs that hold geometry are read at the frame being solved. When one of them does not run on the GPU, the frame solves on the CPU and a note on the node says which. Other nodes are refused.
 
 ## Parameters
 
@@ -154,7 +155,7 @@ Both are read at the frame Limit Source Range sources. In the part of a Frame Ra
 
 ### Speed And Viscosity
 
-- **Calculate Speed Field** adds a `speed` field holding the length of the velocity at each voxel centre after the pressure solve. Off by default.
+- **Calculate Speed Field** adds a `speed` field holding the length of the velocity at each voxel centre as the microsolvers on Forces find it, before they and the pressure solve change it. Off by default.
 - **Viscosity** evens out the velocity of neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
 
 ### Shape

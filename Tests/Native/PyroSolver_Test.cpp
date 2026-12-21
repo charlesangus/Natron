@@ -48,6 +48,8 @@
 #include "CacheMemoryPressureGuard.h"
 #include "GeoRenderTestEffect.h"
 #include "Native/NativeGpuParity.h"
+#include "Native/PyroMicrosolverTestSupport.h"
+#include "Scene/ShaderManifestTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -56,6 +58,8 @@
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/Pyro/PyroForces.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
@@ -170,6 +174,29 @@ buoyancy(SparseTileField& field,
             }
         }
     });
+}
+
+// The largest difference between the densities of two fields of the same tiles.
+double
+largestDensityDifference(const SparseTileField& a,
+                         const SparseTileField& b)
+{
+    EXPECT_EQ(a.tileCount(), b.tileCount());
+    const float* da = a.scalarData(a.scalarFieldIndex(kPyroDensityField));
+    const float* db = b.scalarData(b.scalarFieldIndex(kPyroDensityField));
+    double largest = 0.;
+    for (std::size_t slot = 0; slot < a.tileCount(); ++slot) {
+        const std::int32_t other = b.topology().slotOf(a.topology().coordOf(static_cast<std::int32_t>(slot)));
+        EXPECT_GE(other, 0);
+        if (other < 0) {
+            return 1e30;
+        }
+        for (int v = 0; v < kSparseTileVoxels; ++v) {
+            largest = std::max(largest, (double)std::abs(da[slot * kSparseTileVoxels + v] - db[static_cast<std::size_t>(other) * kSparseTileVoxels + v]));
+        }
+    }
+
+    return largest;
 }
 
 // A dense box from y = -1.6 to 3.2, so the field's tiles never change and CPU and GPU runs line up.
@@ -299,21 +326,79 @@ TEST(PyroStep, CpuAndGpuAgreeAtFrameTen)
 
     const SparseTileField& a = cpu.field();
     const SparseTileField& b = gpu.field();
-    ASSERT_EQ(a.tileCount(), b.tileCount());
-    const int density = a.scalarFieldIndex(kPyroDensityField);
-    double maxDiff = 0.;
-    for (std::size_t slot = 0; slot < a.tileCount(); ++slot) {
-        const std::int32_t other = b.topology().slotOf(a.topology().coordOf(static_cast<std::int32_t>(slot)));
-        ASSERT_GE(other, 0);
-        for (int v = 0; v < kSparseTileVoxels; ++v) {
-            maxDiff = std::max(maxDiff, (double)std::abs(a.scalarData(density)[slot * kSparseTileVoxels + v] - b.scalarData(density)[static_cast<std::size_t>(other) * kSparseTileVoxels + v]));
-        }
-    }
-    EXPECT_LT(maxDiff, 1e-2);
+    EXPECT_LT(largestDensityDifference(a, b), 1e-2);
     const DensityMoments ma = densityMoments(a);
     const DensityMoments mb = densityMoments(b);
     EXPECT_NEAR(ma.mass, mb.mass, 1e-3 * ma.mass);
     EXPECT_NEAR(ma.meanY, mb.meanY, 1e-3);
+#endif
+}
+
+TEST(PyroStep, MadeMicrosolversAgreeOnTheCpuAndTheGpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!pyrotest::createRampRuntime(rt)) {
+        return;
+    }
+    PyroWindSettings wind;
+    wind.windSpeed = 1.;
+    const PyroStepSettings settings = denseSettings();
+    PyroStepHooks hooks;
+    hooks.makeMicrosolvers = [wind](const SparseTileField&,
+                                    const PyroSubstep&) {
+        return std::vector<PyroMicrosolverStepConstPtr> { std::make_shared<PyroWindStep>(wind), std::make_shared<pyrotest::AddVelocityStep>(1, 0.1f, 0.f) };
+    };
+
+    PyroStepper cpu(ballField(5));
+    PyroStepper gpu(ballField(5));
+    gpu.setGpu(&rt->runtime());
+    for (int frame = 1; frame <= 6; ++frame) {
+        std::string error;
+        PyroStepStats stats;
+        ASSERT_EQ(PyroStepResult::eOk, cpu.step(frame, settings, hooks, NULL, &error)) << error;
+        ASSERT_EQ(PyroStepResult::eOk, gpu.step(frame, settings, hooks, &stats, &error)) << error;
+        EXPECT_TRUE(stats.cpuReason.empty()) << stats.cpuReason;
+        EXPECT_EQ(-1, stats.cpuMicrosolver);
+    }
+    std::string error;
+    ASSERT_TRUE(gpu.syncHost(&error)) << error;
+    EXPECT_LT(largestDensityDifference(cpu.field(), gpu.field()), 1e-2);
+    const DensityMoments a = densityMoments(cpu.field());
+    const DensityMoments b = densityMoments(gpu.field());
+    EXPECT_GT(a.meanY, densityMoments(ballField(5)).meanY + 0.01);
+    EXPECT_NEAR(a.mass, b.mass, 1e-3 * a.mass);
+    EXPECT_NEAR(a.meanY, b.meanY, 1e-3);
+#endif
+}
+
+TEST(PyroStep, AMadeStepWithoutAGpuFormSolvesOnlyItsFrameOnTheCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!pyrotest::createRampRuntime(rt)) {
+        return;
+    }
+    PyroStepHooks hooks;
+    hooks.makeMicrosolvers = [](const SparseTileField&,
+                                const PyroSubstep& sub) {
+        std::vector<PyroMicrosolverStepConstPtr> steps = { std::make_shared<pyrotest::AddVelocityStep>(1, 0.1f, 0.f) };
+        if (sub.frame == 1) {
+            steps.push_back(std::make_shared<pyrotest::CpuOnlyStep>());
+        }
+
+        return steps;
+    };
+    PyroStepper stepper(ballField(5));
+    stepper.setGpu(&rt->runtime());
+    std::string error;
+    PyroStepStats stats;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, denseSettings(), hooks, &stats, &error)) << error;
+    EXPECT_FALSE(stats.cpuReason.empty());
+    EXPECT_EQ(1, stats.cpuMicrosolver);
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(2, denseSettings(), hooks, &stats, &error)) << error;
+    EXPECT_TRUE(stats.cpuReason.empty()) << stats.cpuReason;
+    EXPECT_EQ(-1, stats.cpuMicrosolver);
 #endif
 }
 
@@ -727,6 +812,161 @@ TEST_F(PyroSolverTest, HotSmokeRises)
     const DensityMoments rest = solvedAt(still, 12., 0.2);
     EXPECT_GT(rest.mass, 0.);
     EXPECT_GT(previous, rest.meanY + 0.1);
+}
+
+class PyroSolverForcesTest
+    : public PyroSolverTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        pyrotest::registerPushMicrosolverOnce();
+        PyroSolverTest::SetUp();
+    }
+
+    NodePtr push(double velocity)
+    {
+        NodePtr node = add(kPyroTestPushMicrosolverID);
+        if (node) {
+            setDouble(node, kPyroTestPushParamVelocity, velocity);
+        }
+
+        return node;
+    }
+
+    // The test microsolver's kernel is not in the application's GPU runtime.
+    NodePtr cpuSolverOn(const NodePtr& source)
+    {
+        NodePtr node = solverOn(source, 0.2);
+        if (node) {
+            setChoice(node, kPyroSolverParamUseGpu, (int)ePyroUseGpuOff);
+        }
+
+        return node;
+    }
+
+    static bool saysNothingMoves(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+
+        return message.contains(QString::fromUtf8("Nothing in Forces moves the smoke"));
+    }
+};
+
+TEST_F(PyroSolverForcesTest, AMicrosolverMovesTheSmoke)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    NodePtr up = push(0.5);
+    ASSERT_TRUE(source && up);
+    NodePtr still = cpuSolverOn(source);
+    NodePtr pushed = cpuSolverOn(source);
+    ASSERT_TRUE(still && pushed);
+    connectNodes(up, pushed, 2, true);
+
+    const DensityMoments a = solvedAt(still, 6., 0.2);
+    const DensityMoments b = solvedAt(pushed, 6., 0.2);
+    EXPECT_GT(a.mass, 0.);
+    EXPECT_GT(b.meanY, a.meanY + 0.02);
+}
+
+TEST_F(PyroSolverForcesTest, EditsInTheChainSolveAgain)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    NodePtr side = sphereVolume(0.4, 0.2);
+    NodePtr a = push(0.1);
+    NodePtr b = push(0.2);
+    ASSERT_TRUE(source && side && a && b);
+    NodePtr node = cpuSolverOn(source);
+    ASSERT_TRUE(node != NULL);
+    connectNodes(side, a, pyrotest::kPushSideInput, true);
+    connectNodes(a, b, 0, true);
+    connectNodes(b, node, 2, true);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+
+    (void)solvedAt(node, 1., 0.2);
+    ASSERT_EQ(1u, pyro->getSolvedFrameCount());
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_EQ(1u, pyro->getSolvedFrameCount());
+
+    setDouble(a, kPyroTestPushParamVelocity, 0.3);
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_EQ(2u, pyro->getSolvedFrameCount()) << "a microsolver's knob";
+
+    setDouble(side, kVDBFromPolygonsParamVoxelSize, 0.15);
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_EQ(3u, pyro->getSolvedFrameCount()) << "a side input's knob";
+
+    disconnectNodes(b, node, true);
+    disconnectNodes(a, b, true);
+    connectNodes(b, a, 0, true);
+    connectNodes(a, node, 2, true);
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_EQ(4u, pyro->getSolvedFrameCount()) << "the order";
+
+    b->getDisabledKnob()->setValue(true);
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_EQ(5u, pyro->getSolvedFrameCount()) << "a bypass";
+}
+
+TEST_F(PyroSolverForcesTest, ADotInTheChainChangesNothing)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    NodePtr up = push(0.5);
+    NodePtr dot = add(PLUGINID_NATRON_DOT);
+    ASSERT_TRUE(source && up && dot);
+    NodePtr direct = cpuSolverOn(source);
+    NodePtr dotted = cpuSolverOn(source);
+    ASSERT_TRUE(direct && dotted);
+    connectNodes(up, direct, 2, true);
+    connectNodes(up, dot, 0, true);
+    connectNodes(dot, dotted, 2, true);
+
+    const DensityMoments a = solvedAt(direct, 4., 0.2);
+    const DensityMoments b = solvedAt(dotted, 4., 0.2);
+    EXPECT_GT(a.mass, 0.);
+    EXPECT_EQ(a.mass, b.mass);
+    EXPECT_EQ(a.meanY, b.meanY);
+    EXPECT_EQ(a.maxAbsX, b.maxAbsX);
+}
+
+TEST_F(PyroSolverForcesTest, TemperatureWithNothingMovingItIsNoted)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    NodePtr up = push(0.5);
+    ASSERT_TRUE(source && up);
+    NodePtr cold = cpuSolverOn(source);
+    NodePtr hot = cpuSolverOn(source);
+    NodePtr moved = cpuSolverOn(source);
+    ASSERT_TRUE(cold && hot && moved);
+    for (const NodePtr& node : { hot, moved }) {
+        setString(node, NativeKnobRepeat::groupKnobName(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
+    }
+    connectNodes(up, moved, 2, true);
+
+    for (const NodePtr& node : { cold, hot, moved }) {
+        (void)solvedAt(node, 2., 0.2);
+    }
+    EXPECT_FALSE(saysNothingMoves(cold));
+    EXPECT_TRUE(saysNothingMoves(hot));
+    EXPECT_FALSE(saysNothingMoves(moved));
+}
+
+TEST_F(PyroSolverForcesTest, ANodeThatIsNotAMicrosolverIsRefusedAndFailsTheFrame)
+{
+    NodePtr node = cpuSolverOn(sphereVolume(0.5, 0.2));
+    NodePtr shader = createShaderNode(getApp(), "cycles_principled_bsdf", getApp()->getProject());
+    ASSERT_TRUE(node && shader);
+    _nodes.push_back(shader);
+    EXPECT_EQ(Node::eCanConnectInput_refusedNode, node->canConnectInput(shader, 2));
+
+    // Loading a project connects without asking.
+    ASSERT_TRUE(node->connectInput(shader, 2));
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &detail, &error));
+    EXPECT_NE(std::string::npos, error.find(shader->getScriptName_mt_safe())) << error;
 }
 
 TEST_F(PyroSolverTest, ExportingOnlyDensityOutputsOnePrimitive)

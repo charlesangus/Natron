@@ -25,6 +25,7 @@
 
 #include "PyroMicrosolver.h"
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -100,6 +101,18 @@ PyroMicrosolverStep::gpuRuns(std::string* why) const
     return false;
 }
 
+std::string
+PyroMicrosolverStep::note(const SparseTileField& /*field*/) const
+{
+    return std::string();
+}
+
+void
+PyroMicrosolverStep::prepareGpu(SparseTileField& /*field*/,
+                                const PyroSubstep& /*sub*/) const
+{
+}
+
 #ifdef NATRON_HAVE_GPU
 gpu::GpuStatus
 PyroMicrosolverStep::recordGpu(PyroMicrosolverGpu& /*recorder*/,
@@ -123,13 +136,17 @@ PyroMicrosolverStep::guideFields() const
 
 bool
 pyroMicrosolversRunOnGpu(const std::vector<PyroMicrosolverStepConstPtr>& steps,
-                         std::string* why)
+                         std::string* why,
+                         int* refusing)
 {
-    for (const PyroMicrosolverStepConstPtr& step : steps) {
+    for (std::size_t i = 0; i < steps.size(); ++i) {
         std::string reason;
-        if (step && !step->gpuRuns(&reason)) {
+        if (steps[i] && !steps[i]->gpuRuns(&reason)) {
             if (why) {
                 *why = reason;
+            }
+            if (refusing) {
+                *refusing = static_cast<int>(i);
             }
 
             return false;

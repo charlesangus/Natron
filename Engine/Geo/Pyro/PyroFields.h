@@ -53,7 +53,7 @@ NATRON_NAMESPACE_ENTER
  *   density dissipation -> Clamp Below -> cooling -> colour dissipation
  *
  * then the colour blur and sharpening, which read neighbours, then the temperature diffusion, an
- * implicit solve. The speed field is written after the projection. Rates are per second: a
+ * implicit solve. The speed field is written before the microsolvers and the projection. Rates are per second: a
  * dissipation of 0.1 keeps 0.9 of the density after one second, whatever the substeps.
  */
 

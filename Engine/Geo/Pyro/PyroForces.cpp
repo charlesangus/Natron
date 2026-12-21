@@ -526,6 +526,13 @@ PyroWindStep::applyCpu(SparseTileField& field,
     pyroApplyWind(field, sub.dt, _settings);
 }
 
+void
+PyroWindStep::prepareGpu(SparseTileField& field,
+                         const PyroSubstep& /*sub*/) const
+{
+    field.setVelocityBackground(velocityBackground());
+}
+
 PyroFieldForceStep::PyroFieldForceStep(PyroFieldForceSettings settings,
                                        PyroSideInputTilesConstPtr volumes)
     : _settings(std::move(settings))

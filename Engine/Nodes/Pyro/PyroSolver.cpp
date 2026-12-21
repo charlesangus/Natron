@@ -55,6 +55,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/GpuWeight.h"
@@ -69,6 +70,8 @@
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
+#include "Engine/Nodes/Pyro/PyroMicrosolverChain.h"
+#include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
 #include "Engine/Project.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -267,14 +270,35 @@ otherColliderFrame(const PyroSourceRange& range,
     return false;
 }
 
+constexpr int kForcesInput = 2;
+
+// Every simulation field holds a temperature; it is of use once some of it is not 0, the ambient.
+bool
+anyTemperature(const SparseTileField& field)
+{
+    const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    if (temperature < 0) {
+        return false;
+    }
+    const float* data = field.scalarData(temperature);
+
+    return std::any_of(data, data + field.tileCount() * (std::size_t)kSparseTileVoxels, [](float t) { return t != 0.f; });
+}
+
 } // anonymous namespace
 
 struct PyroSolver::Resident {
     GeoSimSeries series;
     int frame = 0;
-    std::unique_ptr<PyroStepper> stepper;
-    // Keeps the GPU runtime the stepper's device buffers belong to from being recreated.
+    // Keeps the GPU runtime the device buffers of the members below belong to from being recreated.
+    // Declared before them, so that it is destroyed after them.
     std::shared_ptr<void> gpuHold;
+    std::unique_ptr<PyroStepper> stepper;
+    // The microsolvers' side inputs on the simulation's tiles.
+    PyroSideInputCache sideInputs;
+    // What the last frame's step reported, shown until the next one reports, and whether as a warning.
+    std::vector<std::string> stepNotes;
+    bool stepWarning = false;
     GeoDetailConstPtr output;
     // Minimal GPU's sources, prepared once per source frame: the cycle repeats them.
     std::map<int, std::shared_ptr<const std::vector<PyroPreparedSource>>> sources;
@@ -3511,7 +3535,15 @@ PyroSolver::pullsInputInRender(int inputNb,
                                ViewIdx /*view*/,
                                const RenderContextPtr& /*context*/) const
 {
-    return (inputNb == 0) || (inputNb == 1);
+    return (inputNb == 0) || (inputNb == 1) || (inputNb == kForcesInput);
+}
+
+bool
+PyroSolver::refusesInputNode(int inputNb,
+                             const Node& upstream,
+                             std::string* reason) const
+{
+    return (inputNb == kForcesInput) && pyroRefusesMicrosolverChainInput(upstream, reason);
 }
 
 void
@@ -4162,8 +4194,9 @@ PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
 void
 PyroSolver::dropPartialFrame(Resident& resident)
 {
-    // The stepper's device buffers go before the hold on the runtime they belong to.
+    // The device buffers go before the hold on the runtime they belong to.
     resident.stepper.reset();
+    resident.sideInputs.clear();
     resident.gpuHold.reset();
 }
 
@@ -4387,9 +4420,18 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         step.sourceOnly = h < s.startFrame + s.framesBeforeSolve;
         PyroStepper& stepper = *state->stepper;
 
+        std::vector<const PyroMicrosolverNode*> chain;
+        std::string chainError;
+        if (!pyroCollectMicrosolvers(getNode()->getInput(kForcesInput), (double)h, &chain, &chainError)) {
+            return stop(fail(tr("Forces at frame %1: %2").arg(h).arg(QString::fromUtf8(chainError.c_str())).toStdString(), errorMessage));
+        }
+
         const std::size_t activeVoxels = step.bounds.dense ? boxVoxels(step.bounds, s.voxelSize)
                                                            : stepper.field().tileCount() * (std::size_t)kSparseTileVoxels;
         GpuChoice gpu = chooseGpu(s, activeVoxels);
+        if (state->gpuHold && (state->gpuHold != gpu.hold)) {
+            state->sideInputs.clear();
+        }
         stepper.setGpu(gpu.runtime);
         state->gpuHold = gpu.runtime ? gpu.hold : std::shared_ptr<void>();
 
@@ -4474,6 +4516,65 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             };
         }
 
+        PyroStepStats stats;
+        std::vector<std::string> stepNotes;
+        bool chainRan = false;
+        bool chainMoves = false;
+        bool chainWind = false;
+        bool sideInputAborted = false;
+        hooks.makeMicrosolvers = nullptr;
+        if (!chain.empty()) {
+            hooks.makeMicrosolvers = [&, h](const SparseTileField& field,
+                                            const PyroSubstep& sub) {
+                std::vector<PyroMicrosolverStepConstPtr> steps;
+                chainRan = true;
+                chainWind = false;
+                for (const PyroMicrosolverNode* microsolver : chain) {
+                    const std::string name = microsolver->getScriptName_mt_safe();
+                    PyroMicrosolverInputs inputs;
+                    inputs.geometry.resize((std::size_t)microsolver->getNInputs());
+                    inputs.tiles.resize(inputs.geometry.size());
+                    for (const int side : microsolver->sideInputs()) {
+                        PyroSideInputTilesConstPtr tiles;
+                        std::string sideError;
+                        // Bypassed once a frame: the later substeps read what the first one evaluated.
+                        const bool byPassCache = args.byPassCache && (sub.index == 0);
+                        const PyroSideInputStatus status = state->sideInputs.get(microsolver->getInput(side), (double)h, args.view, byPassCache,
+                                                                                 getCurrentRenderContext(), field, &tiles, &sideError, hooks.aborted);
+                        if (status == PyroSideInputStatus::eAborted) {
+                            sideInputAborted = true;
+                            throw std::runtime_error("aborted");
+                        }
+                        if (status != PyroSideInputStatus::eOk) {
+                            throw std::runtime_error(name + ": " + sideError);
+                        }
+                        if (tiles && tiles->detail()) {
+                            inputs.geometry[(std::size_t)side] = tiles->detail();
+                            inputs.tiles[(std::size_t)side] = tiles;
+                        }
+                    }
+                    PyroMicrosolverStepConstPtr made;
+                    try {
+                        made = microsolver->makeStep((double)(sub.frame - 1) + sub.fraction, args.view, inputs);
+                    } catch (const std::exception& e) {
+                        throw std::runtime_error(name + ": " + e.what());
+                    }
+                    if (made) {
+                        chainMoves = chainMoves || made->writesVelocity();
+                        chainWind = chainWind || dynamic_cast<const PyroWindStep*>(made.get());
+                        const std::string note = made->note(field);
+                        const std::string named = name + ": " + note;
+                        if (!note.empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {
+                            stepNotes.push_back(named);
+                        }
+                    }
+                    steps.push_back(made);
+                }
+
+                return steps;
+            };
+        }
+
         const std::shared_ptr<const PyroForceSettings> forces = std::make_shared<const PyroForceSettings>(readForceSettings((double)h));
         const bool onGpu = stepper.usesGpu();
         const bool fieldForces = pyroForcesActive(*forces);
@@ -4491,18 +4592,20 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             return ((double)(sub.frame - 1) + sub.fraction) * secondsPerFrame;
         };
         hooks.forces = nullptr;
-        if (volumeForces || ((fieldForces || shaped) && !onGpu) || windy || backgroundStale) {
-            hooks.forces = [forces, forceVolumes, onGpu, fieldForces, wind, shape, shaped, shapeTime](SparseTileField& field,
-                                                                                                      const PyroSubstep& sub) {
+        // A microsolver can turn the frame over to the CPU, whose forces are these.
+        if (volumeForces || ((fieldForces || shaped) && (!onGpu || !chain.empty())) || windy || backgroundStale) {
+            hooks.forces = [forces, forceVolumes, onGpu, fieldForces, wind, shape, shaped, shapeTime, &stats, &chainWind](SparseTileField& field,
+                                                                                                                          const PyroSubstep& sub) {
+                const bool onHost = !onGpu || !stats.cpuReason.empty();
+                const SparseTileVec3f background = chainWind ? field.velocityBackground() : wind;
                 if (forceVolumes) {
                     pyroApplyForceVolumes(field, sub.dt, *forceVolumes, forces->densityField);
                 }
-                if (!onGpu && fieldForces) {
+                if (onHost && fieldForces) {
                     pyroApplyForces(field, sub.dt, *forces);
-                } else {
-                    field.setVelocityBackground(wind);
                 }
-                if (!onGpu && shaped) {
+                field.setVelocityBackground(background);
+                if (onHost && shaped) {
                     pyroApplyShape(field, sub.dt, shapeTime(sub), *shape);
                 }
             };
@@ -4603,19 +4706,26 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             notes.push_back(getScriptName_mt_safe() + ": " + note);
         }
         notes.insert(notes.end(), checkpointNotes.begin(), checkpointNotes.end());
-        if (!checkpointWarning.empty()) {
-            notes.push_back(checkpointWarning);
-        }
-        postMessage((gpu.unavailable.empty() && checkpointWarning.empty()) ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
+        const auto postNotes = [&]() {
+            std::vector<std::string> all = notes;
+            all.insert(all.end(), state->stepNotes.begin(), state->stepNotes.end());
+            if (!checkpointWarning.empty()) {
+                all.push_back(checkpointWarning);
+            }
+            const bool warning = !gpu.unavailable.empty() || !checkpointWarning.empty() || state->stepWarning;
+            postMessage(warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(all));
+        };
+        postNotes();
 
         std::string stepError;
-        PyroStepStats stats;
         const PyroStepResult result = stepper.step(h, step, hooks, &stats, &stepError);
-        if ((result == PyroStepResult::eOk) && step.combustion.addExpansion && stats.removedNetDivergence) {
-            postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + tr("Add Expansion at frame %1: the expanding gas has no open side of the domain to leave through, so the pressure solve removed its mean and the expansion is lost. Open a side of the domain.").arg(h).toStdString());
+        state->sideInputs.trim();
+        const bool expansionLost = (result == PyroStepResult::eOk) && step.combustion.addExpansion && stats.removedNetDivergence;
+        if (expansionLost) {
+            stepNotes.push_back(getScriptName_mt_safe() + ": " + tr("Add Expansion at frame %1: the expanding gas has no open side of the domain to leave through, so the pressure solve removed its mean and the expansion is lost. Open a side of the domain.").arg(h).toStdString());
         }
-        if (result == PyroStepResult::eAborted) {
-            if (stats.substeps == 0) {
+        if ((result == PyroStepResult::eAborted) || ((result == PyroStepResult::eFailed) && sideInputAborted)) {
+            if ((result == PyroStepResult::eAborted) && (stats.substeps == 0)) {
                 keepResident(std::move(state));
             } else if (!running.editedSinceStart()) {
                 // A frame stopped part way leaves a field that is no solved frame. Rebuilding the
@@ -4631,12 +4741,23 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             return fail(tr("frame %1 failed: %2").arg(h).arg(QString::fromUtf8(stepError.c_str())).toStdString(), errorMessage);
         }
 
+        if (!stats.cpuReason.empty()) {
+            const std::string name = chain[(std::size_t)stats.cpuMicrosolver]->getScriptName_mt_safe();
+            stepNotes.push_back(getScriptName_mt_safe() + ": " + tr("%1 does not run on the GPU (%2): the CPU solves instead.").arg(QString::fromUtf8(name.c_str())).arg(QString::fromUtf8(stats.cpuReason.c_str())).toStdString());
+        }
+        if (!step.sourceOnly && (chain.empty() || chainRan) && !chainMoves && anyTemperature(stepper.field())) {
+            stepNotes.push_back(getScriptName_mt_safe() + ": " + tr("Nothing in Forces moves the smoke: connect PyroBuoyancy to make temperature rise.").toStdString());
+        }
+        state->stepNotes = std::move(stepNotes);
+        state->stepWarning = expansionLost;
+        postNotes();
+
         GeoDetailBuilder builder;
         (void)sparseTileExportToDetail(stepper.field(), builder);
         const GeoDetailConstPtr result_detail = std::make_shared<const GeoDetail>(builder.finish());
 
         ++_solvedFrames;
-        if (stepper.usesGpu()) {
+        if (stepper.usesGpu() && stats.cpuReason.empty()) {
             ++_gpuSolvedFrames;
         }
         if (!commitOutput(series, resetGeneration, h, false, caching ? result_detail : GeoDetailConstPtr(), !s.cacheSimulation)) {
@@ -4652,12 +4773,8 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                 (void)pyroPruneCheckpoints(s.checkpoints, h);
                 checkpointWarning.clear();
             } else if (written == PyroCheckpointWriteResult::eFailed) {
-                if (!checkpointWarning.empty() && !notes.empty() && (notes.back() == checkpointWarning)) {
-                    notes.pop_back();
-                }
                 checkpointWarning = getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 could not be written: %2").arg(h).arg(QString::fromUtf8(writeError.c_str())).toStdString();
-                notes.push_back(checkpointWarning);
-                postMessage(eMessageTypeWarning, geoJoinNotes(notes));
+                postNotes();
             }
         }
         if (!progress.solved(h, (double)(h - from) / (double)total)) {

@@ -58,10 +58,11 @@ NATRON_NAMESPACE_ENTER
  * into as many substeps as the CFL condition asks for, up to Max Substeps. Every substep runs
  *
  *   source -> resize (the Bounds) -> collision -> expansion -> forces -> field updates ->
- *   advect the fields -> correct collisions -> microsolvers -> project the velocity -> speed
+ *   advect the fields -> correct collisions -> speed -> microsolvers -> project the velocity
  *
  * where source, collision, forces and the microsolvers are hooks the caller fills, and the fields are advected by the
- * velocity as it stands before the projection step advects it. With a collision hook or a closed
+ * velocity as it stands before the projection step advects it. The speed is the one the microsolvers
+ * find, so it does not hold what they and the projection do to the velocity. With a collision hook or a closed
  * ground plane the collision fields (PyroCollision.h) are written on the host every substep that
  * needs it, and the projection takes them as its solid distance and solid velocity. The expansion is written on the host, from
  * the flame as sourced, because the projection reads its goal divergence from the host copy. Times are in seconds: a frame lasts
@@ -143,6 +144,11 @@ struct PyroStepHooks {
     // Run in order, on whichever of the host and device copies the substep solves on. With a GPU
     // runtime set, a step that does not run on the GPU makes the whole frame solve on the CPU.
     std::vector<PyroMicrosolverStepConstPtr> microsolvers;
+    // When set, gives each substep's microsolvers, and microsolvers is not read. Called once a
+    // substep, except in substeps that stop after the resize, once the active tiles are the
+    // substep's and before the forces; the field's values may be stale. Throws std::exception to
+    // fail the frame.
+    std::function<std::vector<PyroMicrosolverStepConstPtr>(const SparseTileField&, const PyroSubstep&)> makeMicrosolvers;
     // Polled between substeps and between the phases, microsolvers and solver iterations inside one; true stops the frame.
     std::function<bool()> aborted;
 };
@@ -155,6 +161,8 @@ struct PyroStepStats {
     bool removedNetDivergence = false;
     // Set when a GPU runtime was set but a microsolver made the frame solve on the CPU: its reason.
     std::string cpuReason;
+    // The index of that microsolver in its substep's list; -1 when cpuReason is not set.
+    int cpuMicrosolver = -1;
 };
 
 enum class PyroStepResult {
@@ -216,11 +224,19 @@ public:
 private:
     bool hostStage(std::string* error);
     bool deviceStage(std::string* error);
+    /**
+     * @brief Adds the resident fields @p steps lack, and with a step the GPU does not run clears
+     * *onGpu, bringing the field back to the host, and says why in @p stats.
+     **/
+    bool admitMicrosolvers(const std::vector<PyroMicrosolverStepConstPtr>& steps,
+                           bool* onGpu,
+                           PyroStepStats* stats,
+                           std::string* error);
     bool collisionIsCurrent(const PyroStepSettings& settings) const;
     bool substep(const PyroStepSettings& settings,
                  const PyroStepHooks& hooks,
                  const PyroSubstep& sub,
-                 bool onGpu,
+                 bool* onGpu,
                  PyroStepStats* stats,
                  std::string* error);
 

@@ -326,6 +326,36 @@ PyroStepper::deviceStage(std::string* error)
 }
 
 bool
+PyroStepper::admitMicrosolvers(const std::vector<PyroMicrosolverStepConstPtr>& steps,
+                               bool* onGpu,
+                               PyroStepStats* stats,
+                               std::string* error)
+{
+    if (pyroMicrosolverFieldsMissing(_field, steps)) {
+        if (!hostStage(error)) {
+            return false;
+        }
+        try {
+            pyroAddMicrosolverFields(_field, steps);
+        } catch (const std::exception& e) {
+            return fail(error, e.what());
+        }
+    }
+    std::string refusal;
+    int refusing = -1;
+    if (*onGpu && !pyroMicrosolversRunOnGpu(steps, &refusal, &refusing)) {
+        if (!hostStage(error)) {
+            return false;
+        }
+        *onGpu = false;
+        stats->cpuReason = refusal;
+        stats->cpuMicrosolver = refusing;
+    }
+
+    return true;
+}
+
+bool
 PyroStepper::collisionIsCurrent(const PyroStepSettings& settings) const
 {
     return _planesCurrent && (_planes == settings.groundPlanes) && (_planesBackground == pyroCollisionBackground(_field, settings.collision))
@@ -336,7 +366,7 @@ bool
 PyroStepper::substep(const PyroStepSettings& settings,
                      const PyroStepHooks& hooks,
                      const PyroSubstep& sub,
-                     bool onGpu,
+                     bool* onGpu,
                      PyroStepStats* stats,
                      std::string* error)
 {
@@ -348,7 +378,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
         _planesCurrent = false;
     }
     int expansion = -1;
-    if (hooks.source || hooks.collision || hooks.forces || resize || expand || (planes && !collisionIsCurrent(settings))) {
+    if (hooks.source || hooks.collision || resize || expand || (planes && !collisionIsCurrent(settings))) {
         if (!hostStage(error)) {
             return false;
         }
@@ -383,14 +413,34 @@ PyroStepper::substep(const PyroStepSettings& settings,
             if (expand) {
                 expansion = pyroApplyExpansion(_field, settings.combustion);
             }
-            if (hooks.forces && !settings.sourceOnly) {
-                hooks.forces(_field, sub);
-            }
         } catch (const std::exception& e) {
             return fail(error, e.what());
         }
     }
-    if (settings.sourceOnly || (sub.dt <= 0.) || (_field.tileCount() == 0)) {
+    const bool idle = settings.sourceOnly || (sub.dt <= 0.) || (_field.tileCount() == 0);
+    std::vector<PyroMicrosolverStepConstPtr> made;
+    if (!idle && hooks.makeMicrosolvers) {
+        try {
+            made = hooks.makeMicrosolvers(_field, sub);
+        } catch (const std::exception& e) {
+            return fail(error, e.what());
+        }
+        if (!admitMicrosolvers(made, onGpu, stats, error)) {
+            return false;
+        }
+    }
+    const std::vector<PyroMicrosolverStepConstPtr>& microsolvers = hooks.makeMicrosolvers ? made : hooks.microsolvers;
+    if (hooks.forces && !settings.sourceOnly) {
+        if (!hostStage(error)) {
+            return false;
+        }
+        try {
+            hooks.forces(_field, sub);
+        } catch (const std::exception& e) {
+            return fail(error, e.what());
+        }
+    }
+    if (idle) {
         return true;
     }
     std::vector<std::string> names = pyroAdvectFieldNames(settings.advect);
@@ -418,7 +468,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
     const bool correct = collide && settings.correctCollisions && !settings.correctFields.empty();
     const bool speed = settings.fields.calculateSpeed;
 #ifdef NATRON_HAVE_GPU
-    if (onGpu && _runtime) {
+    if (*onGpu && _runtime) {
         if (!deviceStage(error)) {
             return false;
         }
@@ -447,9 +497,12 @@ PyroStepper::substep(const PyroStepSettings& settings,
         if (s && correct) {
             s = pyroCorrectCollisionsGpu(*ctx, _field, _device, settings.correctFields);
         }
-        if (s && !hooks.microsolvers.empty()) {
+        if (s && speed) {
+            s = pyroCalculateSpeedGpu(*ctx, _field, _device);
+        }
+        if (s && !microsolvers.empty()) {
             PyroMicrosolverGpu recorder(*_runtime, ctx, hooks.aborted);
-            for (const PyroMicrosolverStepConstPtr& step : hooks.microsolvers) {
+            for (const PyroMicrosolverStepConstPtr& step : microsolvers) {
                 if (hooks.aborted && hooks.aborted()) {
                     // What was submitted before the stop, such as the diffusion, may have changed the device copy.
                     _hostCurrent = false;
@@ -459,6 +512,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
                 if (!step) {
                     continue;
                 }
+                step->prepareGpu(_field, sub);
                 s = step->recordGpu(recorder, _field, _device, sub);
                 if (!s) {
                     break;
@@ -472,15 +526,6 @@ PyroStepper::substep(const PyroStepSettings& settings,
         PyroProjectStats projected;
         if (s) {
             s = _projectGpu.step(*_runtime, _field, _device, sub.dt, settings.advect, project, projected);
-        }
-        if (s && speed) {
-            s = _runtime->newRecordContext(ctx);
-            if (s) {
-                s = pyroCalculateSpeedGpu(*ctx, _field, _device);
-            }
-            if (s) {
-                s = ctx->submitAndWait(30'000'000'000ull, hooks.aborted);
-            }
         }
         _hostCurrent = false;
         if (!s) {
@@ -508,7 +553,10 @@ PyroStepper::substep(const PyroStepSettings& settings,
         if (correct) {
             pyroCorrectCollisions(_field, settings.correctFields);
         }
-        for (const PyroMicrosolverStepConstPtr& step : hooks.microsolvers) {
+        if (speed) {
+            pyroCalculateSpeed(_field);
+        }
+        for (const PyroMicrosolverStepConstPtr& step : microsolvers) {
             if (stopped()) {
                 return true;
             }
@@ -520,9 +568,6 @@ PyroStepper::substep(const PyroStepSettings& settings,
             return true;
         }
         const PyroProjectStats projected = _project.step(_field, sub.dt, settings.advect, project);
-        if (speed) {
-            pyroCalculateSpeed(_field);
-        }
         if (stats) {
             stats->converged = stats->converged && projected.converged && diffused.converged;
             stats->removedNetDivergence = stats->removedNetDivergence || projected.pressure.removedNetDivergence;
@@ -585,26 +630,9 @@ PyroStepper::step(int frame,
         clearCollisionFields(_field);
         _collisionWritten = false;
     }
-    if (pyroMicrosolverFieldsMissing(_field, hooks.microsolvers)) {
-        if (!hostStage(error)) {
-            return PyroStepResult::eFailed;
-        }
-        try {
-            pyroAddMicrosolverFields(_field, hooks.microsolvers);
-        } catch (const std::exception& e) {
-            (void)fail(error, e.what());
-
-            return PyroStepResult::eFailed;
-        }
-    }
     bool onGpu = usesGpu();
-    std::string refusal;
-    if (onGpu && !pyroMicrosolversRunOnGpu(hooks.microsolvers, &refusal)) {
-        if (!hostStage(error)) {
-            return PyroStepResult::eFailed;
-        }
-        onGpu = false;
-        out->cpuReason = refusal;
+    if (!hooks.makeMicrosolvers && !admitMicrosolvers(hooks.microsolvers, &onGpu, out, error)) {
+        return PyroStepResult::eFailed;
     }
 
     const double globalDt = settings.timeScale / settings.framesPerSecond / settings.globalSubsteps;
@@ -631,7 +659,7 @@ PyroStepper::step(int frame,
             sub.fraction = (g + end) / settings.globalSubsteps;
             sub.index = index++;
             sub.dt = quantize ? globalDt * (end - begin) : globalDt / count;
-            const bool stepped = substep(settings, hooks, sub, onGpu, out, error);
+            const bool stepped = substep(settings, hooks, sub, &onGpu, out, error);
             // The substep polls the callback too and may have stopped part way, with or without a
             // failure; the stopped substep counts as run because it may have touched the field.
             if (hooks.aborted && hooks.aborted()) {

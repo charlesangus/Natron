@@ -160,3 +160,16 @@ Gate run 50867385007 (fast, 8561b71714):
 ### 2026-12-21T19:30:00Z — change-request
 - refs: none
 - From natron-executor-5 (found in M958 - MoonRay Deep Fog Test Flakes): suggested milestone "MoonRay Deep Matches Beauty Behind Fog". Where a part-transparent (presence) surface sits in or behind fog, flattened MoonRay deep does not match the beauty pixel for pixel: up to 0.18 in red at 16 samples in `USDRenderMoonRayDeepTest.ACardInsideFogHeldOutBehindItMatchesItsOwnDeepSamplesCutAtTheHolder`. Cause, read from the source and not yet confirmed: `PathIntegrator.cc:742-745` resolves presence at random below throughput 0.25, and the flat pass includes the fog in that throughput while the second pass, which gives the deep surfaces, ignores volumes. Confirm first by rendering once with presence quality 1, or by printing pixel 17,24. Suggested fix, in the MoonRay fork: store each resolved presence per depth in `DeepParams` during the first pass and reuse it when `mIgnoreVolumes` is set; check the vectorised path too. Then assert deep against flat over the whole frame in that test, bound about 0.01. Needs a fork commit, a new pin and an image rebuild. Needs M958 merged.
+
+### 2026-12-21T20:00:00Z — change-request
+- refs: none
+- From natron-executor-5 (found in M367 - USD Camera Exposure): suggested milestone "Cycles And MoonRay Keep Bright Bounced Light". Interiors lit through windows render nearly black in Cycles. The Lobby (CamLobbyWide, exposure -10) has a mean of 0.0113, against 1.66 with the clamp off.
+  - Cause, proved by renders: `cyclesSampleClampIndirect` defaults to 10 (`Engine/Nodes/Scene/CyclesSettings.cpp:174`), in scene units before exposure, while the Lobby's dome is 12,000. Since M650 - Delegate Preview Surface Refraction, clear glass refracts, so light through a window counts as a bounce and is clamped. With the glass set not to refract, the light comes back with the clamp still on.
+  - Decision for the user: (A, recommended) default the clamp to 0: one line, a tooltip and a test; more fireflies in noisy interiors. (B) keep 10 but measure it after exposure: keeps firefly control, but every exposure edit restarts the render.
+  - MoonRay has the same kind of clamp (default 10 from depth 1, `SceneVariables.cc:562`), and Natron has no knob for it. Not rendered; measure it in the same milestone. Natron Utility has none.
+  - Test: a bright dome seen through refracting glass. Lobby gate: window pixels in Cycles read 10 to 12 after exposure.
+  - Evidence: `.local/tmp/m367-lobby-cause` on natron-executor-5's host.
+
+### 2026-12-21T20:00:01Z — change-request
+- refs: none
+- From natron-executor-5 (seen while measuring the Lobby for M367 - USD Camera Exposure): a 320x180 Storm render of the Lobby through USDRender holds 410 non-finite pixels, with or without the dome light. Not traced. Find out whether Storm's shading or Natron's readback makes them, and whether they reach the output.

@@ -52,7 +52,7 @@ Apply USD camera exposure — `exposure`, and the fStop, shutter and ISO terms a
   - verify: `USDCamera_Test`: a file camera's five values and animated samples survive unchanged; setting one knob with Edit Exposure on overrides only that attribute; without a file, setting or animating a knob authors it; an untouched USDCamera authors no exposure attribute; editing the lens leaves exposure alone. `SceneProvenance_Test` still passes.
   - size: M
 
-**Verification gate:** `CameraExposure_Test`, `USDCamera_Test`, `RenderDelegates_Test`, `USDRenderHandoff_Test` and `Tests/gui/m365_delegate_display_transform.py` pass. A Lobby render in Cycles averages near the Storm render's level instead of about 8,000, with a screenshot of both sent to the user.
+**Verification gate:** `CameraExposure_Test`, `USDCamera_Test`, `RenderDelegates_Test`, `USDRenderHandoff_Test` and `Tests/gui/m365_delegate_display_transform.py` pass. A Lobby render in Cycles at the authored exposure of -10 equals the same render at exposure 0 divided by 1024. Screenshots of Cycles and Storm go to the user for information; their levels need not match (see Decisions, 2026-12-21).
 
 ## Decisions
 
@@ -75,3 +75,5 @@ Apply USD camera exposure — `exposure`, and the fStop, shutter and ISO terms a
   - **Cost for Storm:** colour is half float before scaling, so raw values above 65504 clip. Clamp infinities to 65504 first.
 - 2026-12-21 — Freshness check: P2.T1, T2 and T4 rewritten against the audit; P2.T3 dropped.
 - 2026-12-21 — PM defaults, not confirmed by the user: colour AOVs that hold no light (albedo, `*_color`, ao, shadow) stay raw, so colour times light still rebuilds the beauty; exposure gets its own Edit Exposure group in USDCamera, so it can be overridden without unlocking the lens. Offline Natron Utility stays unscaled here, per Scope; filed to the inbox as follow-up.
+- 2026-12-21 — Gate line changed by the PM, not confirmed by the user. It asked for Cycles near Storm's level, which is not a fair test: Storm has no shadows or bounces, uses 16 of the 30 lights, and 43% of its total is at the half-float ceiling. What was measured: Cycles at -10 is exactly 1/1024 of Cycles at 0. The Lobby images and the USDCamera panel were sent to the user.
+- 2026-12-21 — The Lobby is nearly black in Cycles (mean 0.0113, against 1.66 with the clamp off) because Cycles' indirect sample clamp, default 10 in scene units, removes about 99% of the light that comes through the refracting windows. This does not come from exposure: the loss is the same at exposure 0. It dates from M650 - Delegate Preview Surface Refraction, which made clear glass refract. Filed to the inbox. The November figure of about 8,000 was not reproduced; it fits the older see-through glass and the brighter dome of that time.

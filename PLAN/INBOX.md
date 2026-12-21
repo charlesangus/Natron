@@ -108,3 +108,10 @@ Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate
 ### 2026-12-21T16:20:00-05:00 — change-request
 - refs: none
 - From natron-executor-5 (noticed while building M486 - Channel Network Core): `KnobHelper::getDimensionContentHashRecursive` (`Engine/Knob.cpp`, about line 9011) follows expression dependencies without remembering ones it has already hashed, so a diamond-shaped chain of expressions (each layer read twice by the next) looks exponential to hash. Found by reading the code, not measured. Suggested work: a gtest with about 24 diamond layers and a time limit; if it is slow, memoise per hash pass without changing any hash value, then compare `tools/bench/hash_bench.py` with main.
+
+### 2026-12-21 — retry flake in M501 - Lens Maps In The Scene gate 2
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+
+Gate run 50853459953 (fast, 4aa9d215a1, shard 2): `NatronUtilityRasterPart4` timed out (300 s) and passed on retry, the same timeout as in the M486, M636, M633 and M628 gates. M501 does not touch the Natron utility rasteriser. Add to the flake evidence. (`USDProject3DTest.AMapOnlyLensAuthorsItsOwnMapWhereAModelBakesOne` also failed, on retry too; it is M501's own test and is being fixed in its lane.)

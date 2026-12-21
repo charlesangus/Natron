@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flake in M501 - Lens Maps In The Scene gate 7
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+
+Gate 7 (run 50914825596, fast, e08c283dc3): `Rows/EdgePolicyMatrixTest` timed out on shard 2 and passed on retry. M501 changes lens-map loading, not edge policies. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — Tests link killed twice in M590 - Non-Modal Notifications gate
 - type: change-request
 - refs: M916

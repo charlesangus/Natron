@@ -41,7 +41,7 @@ Designs an Edit Scope: a group node marked as the edit target. Interactive edits
   - verify: the section lists every caller of `applySceneKnobEdits` and every node-creating action in `Gui/SceneSelectionActions.cpp` (checked by grep in the PR description).
   - size: M
 
-- [ ] M581.P1.T2 — Reference study
+- [x] M581.P1.T2 — Reference study
   - files: `docs/edit-scope.md`
   - approach: write the "Reference" section from the local docs: Gaffer's EditScope and its viewer and editor behaviour (prune, hide and unhide from the current scope, in-place inspector edits, the scope chooser), and Solaris's Edit LOP and viewport overrides in the session layer. Say what each does with edits made outside its scope's branch. The section is a design reference: these names stay out of code, tooltips and node docs.
   - verify: every claim cites the local doc file it comes from.

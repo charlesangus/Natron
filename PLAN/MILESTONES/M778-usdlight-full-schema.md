@@ -37,17 +37,17 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
 
 ## Phase 778.1: Types and inputs
 
-- [ ] M778.P1.T1 — Disk, Cylinder and Portal types with their size knobs
+- [x] M778.P1.T1 — Disk, Cylinder and Portal types with their size knobs
   - files: `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`
   - approach: Check the pinned pxr headers (`pxr/usd/usdLux/portalLight.h`, `domeLight_1.h`) for the assumed inputs first. Extend `LightTypeEnum` and the Type choice with Disk, Cylinder and Portal; add knobs Disk Radius (reusing Radius, retooltipped per type), Length, Treat As Point (sphere), Treat As Line (cylinder), and Portal Width and Height (reusing Width and Height). Extend `refreshKnobVisibility` and the `authorLayer` switch. Knob labels are readable script names; follow `createScalarKnob` and the existing tooltips' style.
   - verify: ctest USDLight: each new type authors the right prim type and its inputs, animated values author time samples, and switching type hides the other types' knobs.
   - size: M
-- [ ] M778.P1.T2 — Diffuse, Specular and Color Temperature on every type
+- [x] M778.P1.T2 — Diffuse, Specular and Color Temperature on every type
   - files: `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`
   - approach: Add Diffuse and Specular (default 1), Enable Color Temperature (default off) and Color Temperature (default 6500, hidden while disabled) after Normalize, authored for every type through `UsdLuxLightAPI`. The temperature is authored only while enabled.
   - verify: ctest USDLight: the four inputs are authored on every type; Color Temperature is absent while disabled.
   - size: M
-- [ ] M778.P1.T3 — Dome format, guide radius, pole axis and portals; rect texture
+- [x] M778.P1.T3 — Dome format, guide radius, pole axis and portals; rect texture
   - files: `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`
   - approach: Dome gains Texture Format (Automatic, Lat-Long, Mirrored Ball, Angular, Cube Map Vertical Cross, mapping to `inputs:texture:format` tokens), Guide Radius (`guideRadius`), Pole Axis (Scene → `DomeLight`; Y, Z → `DomeLight_1` with `inputs:poleAxis`) and Portals (a prim pattern knob, resolved on the input-free node against the layer it authors plus any stage the node can see; matched `PortalLight` prims become the `portals` relationship targets). Rect gains Texture File (`inputs:texture:file`), with the dome's unresolved-path warning generalised to both.
   - verify: ctest USDLight: each format token, both dome prim types with pole axis, the portals relationship targets, a rect texture and the unresolved-path warning for both types.
@@ -55,12 +55,12 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
 
 ## Phase 778.2: Shaping and shadows
 
-- [ ] M778.P2.T1 — Shaping group with IES profiles
+- [x] M778.P2.T1 — Shaping group with IES profiles
   - files: `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`
   - approach: A "Shaping" group, hidden for Distant, Dome and Portal: Enable Shaping (off) applies `UsdLuxShapingAPI`; Cone Angle (90), Cone Softness (0), Focus (0), Focus Tint (black), IES File, IES Angle Scale (0) and IES Normalize (off), authored only while Enable Shaping is on. The IES file warns when it does not resolve, as the dome texture does.
   - verify: ctest USDLight: shaping off applies no API and authors nothing; on, every input is authored with animation; an unresolved IES path warns.
   - size: M
-- [ ] M778.P2.T2 — Shadow group behind Authored toggles
+- [x] M778.P2.T2 — Shadow group behind Authored toggles
   - files: `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`
   - approach: A "Shadow" group with Shadow Enable, Shadow Color, Shadow Distance, Shadow Falloff and Shadow Falloff Gamma, registered in an `AuthoredKnobSet` as the render settings nodes do. `UsdLuxShadowAPI` is applied only when at least one is authored, and only authored inputs are written.
   - verify: ctest USDLight: no toggle on → no API; one toggle on → API applied and only that input authored; the companion toggle follows the first edit.
@@ -81,3 +81,6 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
 
 **Verification gate:** build and ctest green (USDLight, SceneGuides, USDRender tests); the M778 GUI script passes under Xvfb with screenshots approved by the user.
 - 2026-12-21 — The cone guide's dashed softness circle sits at cone angle x (1 - softness), where UsdLuxShapingAPI's falloff starts (smoothStart = lerp(softness, cutoff, 0)).
+- 2026-12-21 — Schema check: every assumed input exists. `UsdLuxDomeLight_1`'s pole axis is the uniform token `poleAxis` (no `inputs:` prefix), so Pole Axis is not animatable; `guideRadius`, `treatAsPoint` and `treatAsLine` have no `inputs:` prefix either.
+- 2026-12-21 — Portals (PM): the node has no inputs, so it sees only its own layer. Plain paths are authored as relationship targets as given, since portals normally come from other nodes; a plain path that exists in the node's layer but is not a PortalLight is skipped with a warning; wildcard patterns match only the node's own layer.
+- 2026-12-21 — Normalize keeps its existing default (on), though the schema default is off: the milestone adds inputs and does not revisit existing knobs.

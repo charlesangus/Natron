@@ -133,3 +133,10 @@ Same two runs (50834681568, 50834910268): `NatronUtilityGoldenTest.TexturedSubdi
 ### 2026-12-21T17:40:00-05:00 — change-request
 - refs: none
 - From natron-executor-5 (freshness check of M576 - Point Instance Extract And Prune): USDPrune's Prune Unselected should keep the sources of internal references held by the kept prims. Today isolating a prim that references another prim on the same stage can prune its source, so the kept prim loses its geometry. Found by reasoning and a USD probe, not reproduced in Natron. M576's extracted instances make this common. Needs M576 merged.
+
+### 2026-12-21T19:00:00Z — retry flakes in M883 - Pyro Field Pass Split PR CI
+- type: change-request
+- refs: M906
+- from: natron-executor-8
+
+PR CI run 50842946968 (a62075e495, into feature/f35-pyro): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (NativeGolden.cpp:539), `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (USDRenderMoonRay_Test.cpp:3517, 3518) and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (USDRenderMoonRay_Test.cpp:644) failed in the parallel run and passed on retry. M883 changes only pyro passes and missing-plug-in input checks. Add to M906 - Gate Flakes Round 2's evidence.

@@ -47,6 +47,8 @@
 
 #include <gtest/gtest.h>
 
+#include <pxr/imaging/hd/tokens.h>
+
 #include "Engine/GpuContext.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -423,6 +425,55 @@ TEST(USDRenderHandoff, HostSyncMatchesTheReadbackBitForBit)
     reportNoGpu("built without the GPU backend");
 #else
     checkForcedRung(gpu::GlHandoffPath::ZeroCopyHostSync);
+#endif
+}
+
+// The pack shader exposes the hand-off's colour, and the processor the frame's.
+TEST(USDRenderHandoff, AnExposedFrameMatchesTheProcessors)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    Harness h;
+    if (!h.init()) {
+        return;
+    }
+    ScopedEnv env("NATRON_USDRENDER_HANDOFF", nullptr);
+    HydraHandoff handoff(h.context.get());
+    h.request.settings[PXR_NS::HdRenderSettingsTokens->enableExposureCompensation.GetString()] = PXR_NS::VtValue(false);
+    std::string error;
+    HydraRender::Result full;
+    HydraRender::Result half;
+    ASSERT_TRUE(HydraRender::render(h.request, &full, &error)) << error;
+    h.request.exposureScale = 0.5;
+    ASSERT_TRUE(HydraRender::render(h.request, &half, &error)) << error;
+    ASSERT_EQ((std::size_t)kWidth * kHeight * 4, full.rgba.size());
+    ASSERT_EQ(full.rgba.size(), half.rgba.size());
+    int wrong = 0;
+    bool lit = false;
+    for (std::size_t i = 0; i < full.rgba.size(); ++i) {
+        const bool alpha = (i % 4) == 3;
+        lit = lit || (!alpha && (full.rgba[i] > 0.f));
+        wrong += (half.rgba[i] == full.rgba[i] * (alpha ? 1.f : 0.5f)) ? 0 : 1;
+    }
+    EXPECT_TRUE(lit);
+    EXPECT_EQ(0, wrong);
+
+    const Placement whole = placements().front();
+    std::vector<float> window;
+    std::map<std::uint32_t, std::string> primPaths;
+    ASSERT_TRUE(HydraRender::renderWindow(h.request, whole.window, &window, &primPaths, &error)) << error;
+    EXPECT_EQ(half.rgba, window);
+    if (handoff.path() == gpu::GlHandoffPath::Readback) {
+        std::printf("[  SKIPPED ] no GL-to-Vulkan rung here: %s\n", handoff.reason().c_str());
+
+        return;
+    }
+    for (const Placement& p : placements()) {
+        error.clear();
+        const std::string what = "exposed " + describe(p);
+        EXPECT_TRUE(handOverAndCompare(h, handoff, p, what, &error)) << what << ": " << error;
+    }
 #endif
 }
 

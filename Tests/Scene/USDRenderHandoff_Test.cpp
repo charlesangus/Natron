@@ -40,6 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -216,6 +217,8 @@ public:
         request.time = PXR_NS::UsdTimeCode(1);
         request.width = kWidth;
         request.height = kHeight;
+        // The fixture has no light: without this one every colour compared would be black.
+        request.headlight = true;
         EXPECT_TRUE(HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request.time, double(kWidth) / kHeight, HydraRender::eFitModeFill, &request.frustum, &error)) << error;
 
         return !::testing::Test::HasFailure();
@@ -450,13 +453,15 @@ TEST(USDRenderHandoff, AnExposedFrameMatchesTheProcessors)
     ASSERT_EQ((std::size_t)kWidth * kHeight * 4, full.rgba.size());
     ASSERT_EQ(full.rgba.size(), half.rgba.size());
     int wrong = 0;
-    bool lit = false;
+    std::set<float> levels;
     for (std::size_t i = 0; i < full.rgba.size(); ++i) {
         const bool alpha = (i % 4) == 3;
-        lit = lit || (!alpha && (full.rgba[i] > 0.f));
+        if (!alpha && (full.rgba[i] > 0.f)) {
+            levels.insert(full.rgba[i]);
+        }
         wrong += (half.rgba[i] == full.rgba[i] * (alpha ? 1.f : 0.5f)) ? 0 : 1;
     }
-    EXPECT_TRUE(lit);
+    EXPECT_GT(levels.size(), 16u) << "the frame has too few light levels to compare";
     EXPECT_EQ(0, wrong);
 
     const Placement whole = placements().front();

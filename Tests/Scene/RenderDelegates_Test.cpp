@@ -142,6 +142,32 @@ moonRayOrSkip()
     return false;
 }
 
+// A request for stage's root layer, whose content sceneHash identifies, through /World/Cam, size x size,
+// with renderer. False after a gtest failure.
+bool
+stageRequest(const PXR_NS::UsdStageRefPtr& stage,
+             U64 sceneHash,
+             const void* owner,
+             const std::string& renderer,
+             int size,
+             HydraRender::Request* request)
+{
+    request->owner = owner;
+    request->scene = SceneOps::appendLayer(ScenePayload(), stage->GetRootLayer(), sceneHash);
+    request->time = PXR_NS::UsdTimeCode(1.);
+    request->width = size;
+    request->height = size;
+    request->renderer = renderer;
+    std::string error;
+    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request->time, 1., HydraRender::eFitModeFill, &request->frustum, &error)) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+
+    return true;
+}
+
 // A request for the reference scene through its camera, size x size, with renderer. False after a
 // gtest failure.
 bool
@@ -156,20 +182,8 @@ referenceRequest(const void* owner,
 
         return false;
     }
-    request->owner = owner;
-    request->scene = SceneOps::appendLayer(ScenePayload(), stage->GetRootLayer(), 1);
-    request->time = PXR_NS::UsdTimeCode(1.);
-    request->width = size;
-    request->height = size;
-    request->renderer = renderer;
-    std::string error;
-    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request->time, 1., HydraRender::eFitModeFill, &request->frustum, &error)) {
-        ADD_FAILURE() << error;
 
-        return false;
-    }
-
-    return true;
+    return stageRequest(stage, 1, owner, renderer, size, request);
 }
 
 /**
@@ -793,6 +807,11 @@ namespace {
 const int kExposedSize = 32;
 // A path tracer may add up a pixel's samples in another order in each render of one scene.
 const float kRepeatTolerance = 1e-4f;
+const float kMoonRayDeepZTolerance = 0.1f;
+// MoonRay gives a deep sample the ray direction of whichever camera sample reached it first and the
+// distance of the farthest it merged, which lie less than half the tolerance apart in depth. So Z moves
+// by up to that much between two renders of one scene, even for a card square to the camera.
+const float kMoonRayDeepZSpread = 0.5f * kMoonRayDeepZTolerance + kRepeatTolerance;
 const char* const kUnexposed = "        float exposure = 0\n";
 const char* const kOneStopDown = "        float exposure = -1\n";
 
@@ -907,6 +926,7 @@ protected:
         BaseTest::SetUp();
         std::map<std::string, PXR_NS::VtValue> moonRay;
         moonRay["moonray:sceneVariable:pixel_samples"] = PXR_NS::VtValue(4);
+        moonRay[kMoonRayDeepZToleranceKey] = PXR_NS::VtValue(kMoonRayDeepZTolerance);
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
         HydraRender::setRendererSettings(kMoonRayRendererId, moonRay);
     }
@@ -1062,8 +1082,10 @@ protected:
         return ok && (*image != nullptr);
     }
 
-    // The deep card at -1 against at 0, over every sample of the frame.
-    void checkDeepCard(const std::string& renderer)
+    // The deep card at -1 against at 0, over every sample of the frame. Two renders of one scene by
+    // renderer give depths up to depthSpread apart.
+    void checkDeepCard(const std::string& renderer,
+                       float depthSpread)
     {
         DeepImagePtr full;
         DeepImagePtr half;
@@ -1071,6 +1093,8 @@ protected:
         ASSERT_TRUE(renderDeep(renderer, glowingCard(kOneStopDown), &half));
         const int middle = kExposedSize / 2 * kExposedSize + kExposedSize / 2;
         ASSERT_GE(full->getSampleTable().getCount(middle), 1u);
+        // MoonRay may split a pixel of the card in one render only, but into pieces close enough in depth
+        // for HydraRender's deep compaction to join them again.
         ASSERT_EQ(full->getSampleTable().getCounts(), half->getSampleTable().getCounts());
         std::size_t samples = 0;
         for (const auto count : full->getSampleTable().getCounts()) {
@@ -1081,7 +1105,8 @@ protected:
             const char* name;
             float scale;
             float centre;
-        } channels[] = { { "R", 0.5f, 2.f }, { "G", 0.5f, 1.f }, { "B", 0.5f, 0.5f }, { "A", 1.f, 1.f }, { "Z", 1.f, 10.f } };
+            float tolerance;
+        } channels[] = { { "R", 0.5f, 2.f, 0.01f }, { "G", 0.5f, 1.f, 0.01f }, { "B", 0.5f, 0.5f, 0.01f }, { "A", 1.f, 1.f, kRepeatTolerance }, { "Z", 1.f, 10.f, depthSpread } };
         for (const auto& channel : channels) {
             const DeepChannelBuffer* fullValues = full->getChannel(channel.name);
             const DeepChannelBuffer* halfValues = half->getChannel(channel.name);
@@ -1092,7 +1117,7 @@ protected:
             EXPECT_NEAR(channel.centre, a[first], 0.05f * channel.centre) << channel.name;
             const float worst = worstApart(a, b, 1, 0, 1, channel.scale);
             EXPECT_GE(worst, 0.f) << channel.name;
-            EXPECT_LE(worst, (channel.scale == 1.f) ? kRepeatTolerance : 0.01f) << channel.name;
+            EXPECT_LE(worst, channel.tolerance) << channel.name;
         }
     }
 
@@ -1178,14 +1203,14 @@ TEST_F(RenderDelegatesExposure, OnlyTheLightAovsOfCyclesAreExposed)
 TEST_F(RenderDelegatesExposure, CyclesDeepColourHalves)
 {
     if (CyclesTestUtils::cyclesOrSkip()) {
-        checkDeepCard(kRenderDelegateCyclesId);
+        checkDeepCard(kRenderDelegateCyclesId, kRepeatTolerance);
     }
 }
 
 TEST_F(RenderDelegatesExposure, MoonRayDeepColourHalves)
 {
     if (moonRayOrSkip()) {
-        checkDeepCard(kMoonRayRendererId);
+        checkDeepCard(kMoonRayRendererId, kMoonRayDeepZSpread);
     }
 }
 
@@ -1216,9 +1241,12 @@ TEST(RenderDelegates, AChangedExposureScaleAloneChangesTheOwnersFrame)
     if (CyclesTestUtils::cyclesOrSkip()) {
         renderers.push_back(kRenderDelegateCyclesId);
     }
+    // The reference scene has no light, so its colour would be black at any exposure.
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    ASSERT_TRUE(stage->GetRootLayer()->ImportFromString(glowingCard(std::string())));
     for (const std::string& renderer : renderers) {
         HydraRender::Request request;
-        ASSERT_TRUE(referenceRequest(&owner, renderer, 32, &request));
+        ASSERT_TRUE(stageRequest(stage, 0x610, &owner, renderer, kExposedSize, &request));
         if (renderer == kRenderDelegateCyclesId) {
             request.settings = CyclesTestUtils::fixedSampling(4);
         } else {
@@ -1246,7 +1274,11 @@ TEST(RenderDelegates, AChangedExposureScaleAloneChangesTheOwnersFrame)
         EXPECT_EQ(rendered, HydraRender::getEngineRenderCount()) << renderer;
         HydraRender::release(&owner);
 
-        EXPECT_GT(*std::max_element(full.rgba.begin(), full.rgba.end()), 0.f) << renderer;
+        ASSERT_EQ((std::size_t)kExposedSize * kExposedSize * 4, full.rgba.size()) << renderer;
+        const std::size_t middle = (std::size_t)(kExposedSize / 2 * kExposedSize + kExposedSize / 2) * 4;
+        EXPECT_NEAR(2.f, full.rgba[middle], 0.1f) << renderer;
+        EXPECT_NEAR(1.f, full.rgba[middle + 1], 0.05f) << renderer;
+        EXPECT_NEAR(0.5f, full.rgba[middle + 2], 0.025f) << renderer;
         EXPECT_EQ(0.f, worstApart(full.rgba, half.rgba, 4, 0, 3, 0.5f)) << renderer;
         EXPECT_EQ(0.f, worstApart(full.rgba, half.rgba, 4, 3, 4, 1.f)) << renderer << " alpha";
         EXPECT_EQ(half.rgba, halfWindow) << renderer;

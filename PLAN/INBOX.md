@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flake in M222 - User Control Of GPU Placement gate g13
+- type: change-request
+- refs: M906
+- from: natron-executor-2
+
+Gate g13 (run 50895360446, release, 0209155649): `NatronUtilityGoldenTest` failed on shard 2 and passed on retry. M222 changes node-graph badges and GPU placement, not the Natron utility renderer. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — m113_warp crashes in the viewer render after its checks (M501 - Lens Maps In The Scene gate 7)
 - type: change-request
 - refs: none

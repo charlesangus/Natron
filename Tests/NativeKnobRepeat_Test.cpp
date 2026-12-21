@@ -1005,17 +1005,23 @@ TEST_F(NativeKnobRepeatTest, RowButtonsLeaveADrivenCountAlone)
     getApp()->setUndoRecorder(recorder);
 
     ASSERT_NO_THROW(countOf(node)->setExpression(0, "3", false, true));
+    EXPECT_FALSE(node->getKnobByName("addAfter1")->isEnabled(0));
+    EXPECT_FALSE(node->getKnobByName("remove1")->isEnabled(0));
     press(node, "addAfter", 1);
     press(node, "remove", 1);
     EXPECT_EQ(std::string("3"), countOf(node)->getExpression(0));
     EXPECT_TRUE(recorder->commands.empty());
     expectOriginalRows(node);
     countOf(node)->clearExpression(0, true);
+    EXPECT_TRUE(node->getKnobByName("addAfter1")->isEnabled(0));
+    EXPECT_TRUE(node->getKnobByName("remove1")->isEnabled(0));
     countOf(node)->setValue(3);
     recorder->commands.clear();
 
     ASSERT_TRUE(countOf(other)->linkTo(0, countOf(node), 0));
     recorder->commands.clear();
+    EXPECT_FALSE(node->getKnobByName("addAfter1")->isEnabled(0));
+    EXPECT_FALSE(node->getKnobByName("remove1")->isEnabled(0));
     press(node, "remove", 1);
     EXPECT_TRUE(recorder->commands.empty());
     expectOriginalRows(node);

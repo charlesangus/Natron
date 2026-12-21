@@ -69,6 +69,9 @@ public:
                                  const QString& label,
                                  const QString& purpose);
 
+    // The explanation of the expression syntax create() ends the tooltip with.
+    static QString getSyntaxToolTip();
+
     KnobStringPtr getKnob() const;
 
     // The knob's value, or empty before create().

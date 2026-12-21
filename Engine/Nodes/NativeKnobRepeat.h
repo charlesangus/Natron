@@ -91,7 +91,9 @@ struct RepeatedKnobSpec {
  * the group's name.
  *
  * rowButtons gives each block an Add After and a Remove button after its knobs, named from the stems
- * addAfter and remove as any other knob of the block is, so no knob may use those stems.
+ * addAfter and remove as any other knob of the block is, so no knob may use those stems. A node with
+ * two repeats gives one of them a buttonStem, which makes them <buttonStem>AddAfter and
+ * <buttonStem>Remove.
  **/
 struct RepeatedBlockSpec {
     std::string countName;
@@ -105,6 +107,7 @@ struct RepeatedBlockSpec {
     bool groupLabelShowsIndex = true;
     bool knobNamesCarryGroup = false;
     bool rowButtons = false;
+    std::string buttonStem;
     std::vector<RepeatedKnobSpec> knobs;
 };
 

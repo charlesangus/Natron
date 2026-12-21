@@ -417,6 +417,21 @@ NativeKnobRepeat::createCount(KnobHolder* holder)
     count->setMaximum(_spec.countMaximum);
     count->setDefaultValue(std::clamp(_spec.countDefault, _spec.countMinimum, _spec.countMaximum));
     _count = count;
+    if (_spec.rowButtons) {
+        // Linking or driving the count need not change its value, which is all onKnobChanged() hears of.
+        const std::weak_ptr<NativeKnobRepeat*> self = _self;
+        const auto refresh = [self]() {
+            const std::shared_ptr<NativeKnobRepeat*> repeat = self.lock();
+            if (repeat && *repeat && onMainThread()) {
+                (*repeat)->refreshRowButtons();
+            }
+        };
+        const KnobSignalSlotHandler* handler = count->getSignalSlotHandler().get();
+        QObject::connect(handler, &KnobSignalSlotHandler::expressionChanged, holder, refresh);
+        QObject::connect(handler, &KnobSignalSlotHandler::knobSlaved, holder, refresh);
+        QObject::connect(handler, &KnobSignalSlotHandler::linkChanged, holder, refresh);
+        QObject::connect(handler, &KnobSignalSlotHandler::driverChanged, holder, refresh);
+    }
 
     return count;
 }
@@ -630,7 +645,8 @@ NativeKnobRepeat::createRowButton(int block,
     const std::string label = QCoreApplication::translate("NativeKnobRepeat", addsRow ? "Add After" : "Remove").toStdString();
     KnobButtonPtr button = AppManager::createKnob<KnobButton>(_holder, numberedLabel(label, !carriesGroup, block));
 
-    button->setName(repeatedKnobName(addsRow ? "addAfter" : "remove", block, carriesGroup ? group->getName() : std::string()));
+    const std::string stem = _spec.buttonStem.empty() ? std::string(addsRow ? "addAfter" : "remove") : (_spec.buttonStem + (addsRow ? "AddAfter" : "Remove"));
+    button->setName(repeatedKnobName(stem, block, carriesGroup ? group->getName() : std::string()));
     button->setHintToolTip(QCoreApplication::translate("NativeKnobRepeat", addsRow ? "Inserts a row with default values below this one. The rows below it move down one, with their animation, expressions and links. Does nothing while the number of rows is animated, linked or set by an expression." : "Removes this row. The rows below it move up one, with their animation, expressions and links. Does nothing while the number of rows is animated, linked or set by an expression.").toStdString());
     button->setIconLabel(addsRow ? NATRON_ICONS_PATH "lucide/plus.svg" : NATRON_ICONS_PATH "lucide/minus.svg");
     button->setEvaluateOnChange(false);
@@ -651,13 +667,14 @@ NativeKnobRepeat::refreshRowButtons()
         blocks = _blocks;
     }
     const int count = (int)blocks.size();
+    const bool driven = isCountDriven();
     for (const Block& block : blocks) {
         // The default follows, or a disabled button would be saved with the project.
         if (KnobButtonPtr addAfter = block.addAfter.lock()) {
-            addAfter->setDefaultAllDimensionsEnabled(count < _spec.countMaximum);
+            addAfter->setDefaultAllDimensionsEnabled(!driven && (count < _spec.countMaximum));
         }
         if (KnobButtonPtr remove = block.remove.lock()) {
-            remove->setDefaultAllDimensionsEnabled(count > _spec.countMinimum);
+            remove->setDefaultAllDimensionsEnabled(!driven && (count > _spec.countMinimum));
         }
     }
 }

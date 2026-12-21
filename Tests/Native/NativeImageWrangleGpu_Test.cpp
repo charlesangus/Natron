@@ -26,9 +26,11 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <list>
 #include <string>
 #include <vector>
 
@@ -43,15 +45,18 @@
 #include "Tests/BaseTest.h"
 #include "Tests/Native/NativeGpuParity.h"
 #include "Tests/NativeParity.h"
+#include "Tests/RenderBothWays.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/GpuRegionStrips.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/Filter/ImageKernelGpu.h"
 #include "Engine/Nodes/Filter/ImageWrangle.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Transform/Transform.h"
@@ -80,6 +85,12 @@ const char* const kBoxBlur = "vector4 total = 0;\n"
                              "    }\n"
                              "}\n"
                              "@rgba = total / 25.0;\n";
+
+// A snippet with no GPU form.
+const char* const kChramp = "@rgba *= chramp(\"falloff\", @P.x / 64.0);\n";
+
+// A shader the driver's compiler refuses.
+const char* const kBrokenShader = "#version 450\nvoid main() { this is not glsl; }\n";
 
 #ifdef NATRON_HAVE_GPU
 // Below it the pool's smallest size class, 64 kB, is too large for any strip; the output of the
@@ -202,7 +213,39 @@ protected:
         return node;
     }
 
+    // The message the node shows, "" when it shows none; type is its MessageTypeEnum.
+    static std::string messageOf(const NodePtr& node,
+                                 int* type)
+    {
+        QString message;
+        *type = -1;
+        node->getPersistentMessage(&message, type, false);
+
+        return message.toStdString();
+    }
+
+    NodePtr makeChrampWrangle(const NodePtr& source)
+    {
+        NodePtr node = makeWrangle(source, kChramp);
+        ImageWrangle* wrangle = node ? dynamic_cast<ImageWrangle*>(node->getEffectInstance().get()) : NULL;
+        EXPECT_TRUE(wrangle != NULL);
+        if (!wrangle || wrangle->createParameters().empty()) {
+            return NodePtr();
+        }
+
+        return node;
+    }
+
 #ifdef NATRON_HAVE_GPU
+    // Renders node on the GPU and on the CPU, with the message the node shows once the GPU frame
+    // is done in *message and *type.
+    static EndToEndResult renderNoted(const NodePtr& node,
+                                      std::string* message,
+                                      int* type)
+    {
+        return renderEndToEnd({ node }, node, RectI(0, 0, kParitySourceWidth, kParitySourceHeight), kTime, GpuContextReady(), [&]() { *message = messageOf(node, type); });
+    }
+
     // Renders node with graph on the GPU and compares it with the CPU. False when there is no
     // device or the render failed, after which the test must return.
     static bool renderMatches(const std::vector<NodePtr>& graph,
@@ -518,4 +561,105 @@ TEST_F(NativeImageWrangleGpuTest, ARunawayLoopIsRejected)
     EXPECT_EQ(0u, compareImages(result.cpu, result.gpu, ParityTolerance::exact()).mismatches);
 }
 
+// A snippet with no GPU form runs on the CPU with the CPU's pixels, and the node says which part
+// kept it there.
+TEST_F(NativeImageWrangleGpuTest, ChrampRunsOnTheCpuAndSaysWhy)
+{
+    GpuPoolPoisonScope poison;
+    NodePtr node = makeChrampWrangle(makeSource());
+    ASSERT_TRUE(bool(node));
+    std::string message;
+    int type = -1;
+    const EndToEndResult result = renderNoted(node, &message, &type);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_FALSE(result.ranInRegion(node));
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    EXPECT_EQ(0u, compareImages(result.cpu, result.gpu, ParityTolerance::exact()).mismatches);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_EQ(0u, message.find("Ran on the CPU: ")) << message;
+    EXPECT_NE(std::string::npos, message.find("chramp")) << message;
+}
+
+// The driver's refusal of the shader is met once: the frame that meets it, and every later one,
+// run on the CPU and show it, and the compiler is not asked again.
+TEST_F(NativeImageWrangleGpuTest, ACompilerRejectionIsReportedOnce)
+{
+    GpuPoolPoisonScope poison;
+    NodePtr node = makeWrangle(makeSource(), "@rgba *= 2.0;\n");
+    ASSERT_TRUE(bool(node));
+    std::atomic<int> asked(0);
+    setImageKernelGpuSourceForTests([&asked](const std::string&) {
+        ++asked;
+
+        return std::string(kBrokenShader);
+    });
+    std::string first;
+    std::string second;
+    int type = -1;
+    const EndToEndResult one = renderNoted(node, &first, &type);
+    const int firstType = type;
+    const EndToEndResult two = renderNoted(node, &second, &type);
+    setImageKernelGpuSourceForTests(nullptr);
+    if (one.skipped || two.skipped) {
+        return;
+    }
+    ASSERT_TRUE(one.ok) << one.error;
+    ASSERT_TRUE(two.ok) << two.error;
+    EXPECT_EQ(1, asked.load());
+    EXPECT_FALSE(one.ranInRegion(node));
+    EXPECT_FALSE(two.ranInRegion(node));
+    EXPECT_EQ((int)eMessageTypeInfo, firstType);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_EQ(0u, first.find("Ran on the CPU: ")) << first;
+    EXPECT_NE(std::string::npos, first.find("compiler")) << first;
+    EXPECT_EQ(first, second);
+    ASSERT_EQ(two.cpu.size(), two.gpu.size());
+    EXPECT_EQ(0u, compareImages(two.cpu, two.gpu, ParityTolerance::exact()).mismatches);
+}
+
+// Changing the snippet gives the GPU another try, and a snippet that runs there shows nothing.
+TEST_F(NativeImageWrangleGpuTest, FixingTheSnippetClearsTheMessage)
+{
+    GpuPoolPoisonScope poison;
+    NodePtr node = makeWrangle(makeSource(), "@rgba *= 2.0;\n");
+    ASSERT_TRUE(bool(node));
+    setImageKernelGpuSourceForTests([](const std::string&) { return std::string(kBrokenShader); });
+    std::string message;
+    int type = -1;
+    const EndToEndResult rejected = renderNoted(node, &message, &type);
+    setImageKernelGpuSourceForTests(nullptr);
+    if (rejected.skipped) {
+        return;
+    }
+    ASSERT_TRUE(rejected.ok) << rejected.error;
+    ASSERT_FALSE(message.empty());
+
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 3.0;\n")));
+    const EndToEndResult fixed = renderNoted(node, &message, &type);
+    ASSERT_TRUE(fixed.ok) << fixed.error;
+    EXPECT_TRUE(fixed.ranInRegion(node));
+    EXPECT_EQ(std::string(), message);
+
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string(kChramp)));
+    const EndToEndResult chramp = renderNoted(node, &message, &type);
+    ASSERT_TRUE(chramp.ok) << chramp.error;
+    EXPECT_NE(std::string::npos, message.find("chramp")) << message;
+}
+
 #endif // NATRON_HAVE_GPU
+
+// With no GPU in use the snippet runs on the CPU for want of one, which is nothing to warn of.
+TEST_F(NativeImageWrangleGpuTest, NoMessageWithoutAGpu)
+{
+    NodePtr node = makeChrampWrangle(makeSource());
+    ASSERT_TRUE(bool(node));
+    GpuPlacementOffGuard off;
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, RectI(0, 0, kParitySourceWidth, kParitySourceHeight), std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error)) << error;
+    int type = -1;
+    EXPECT_EQ(std::string(), messageOf(node, &type));
+}

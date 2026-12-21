@@ -78,6 +78,10 @@ public:
         std::list<ImageLayerDesc> writtenLayers;
         std::bitset<4> writtenColor;
         bool readsTime = false;
+        // The GPU compiler's rejection of the program's shader, set by the first render that met
+        // it: later renders go straight to the CPU with it. Empty until then.
+        mutable std::mutex gpuRejectionLock;
+        mutable std::string gpuRejection;
 
         /** @brief Whether the program writes any channel of plane, an output plane of the node. */
         bool writes(const ImageLayerDesc& plane) const;

@@ -211,6 +211,11 @@ private:
                                    const RectI& outputRect,
                                    const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // Asks the driver's compiler for the shader of the plane, so that a rejection is known, and
+    // shown on the node, before the region records anything.
+    virtual StatusEnum prepareOpGpu(const GpuPrepareArgs& args,
+                                    std::shared_ptr<const void>* prepared) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     std::string snippetText() const;
@@ -230,6 +235,14 @@ private:
 
     // Fills the outputs with the snippet's result over args.roi.
     StatusEnum runKernel(const RenderActionArgs& args, const KernelSetup& setup, RenderImages* images) WARN_UNUSED_RETURN;
+
+    // Why the snippet cannot run on the GPU, empty when it can or when no GPU is in use: it
+    // depends on the snippet and its inputs only, never on the tile or the plane being rendered.
+    std::string cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled) const WARN_UNUSED_RETURN;
+
+    // Shows "Ran on the CPU: " and cpuReason() on the node, or clears the node's message when
+    // there is none.
+    void showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled);
 
     KnobStringWPtr _snippet;
     KnobButtonWPtr _createParameters;

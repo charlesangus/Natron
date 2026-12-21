@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -671,6 +672,30 @@ ImageKernelGpuPlans::plan(const std::shared_ptr<const ImageKernelCook::Compiled>
     return made;
 }
 
+namespace {
+std::mutex gSourceLock;
+std::function<std::string(const std::string&)> gSourceReplacement;
+} // namespace
+
+std::string
+imageKernelGpuSource(const ImageKernelGpuPlan& plan)
+{
+    std::function<std::string(const std::string&)> replace;
+    {
+        std::lock_guard<std::mutex> lock(gSourceLock);
+        replace = gSourceReplacement;
+    }
+
+    return replace ? replace(plan.kernel.source) : plan.kernel.source;
+}
+
+void
+setImageKernelGpuSourceForTests(std::function<std::string(const std::string&)> replace)
+{
+    std::lock_guard<std::mutex> lock(gSourceLock);
+    gSourceReplacement = std::move(replace);
+}
+
 StatusEnum
 recordImageKernelGpu(const ImageKernelGpuPlan& plan,
                      const GpuRenderArgs& args,
@@ -722,7 +747,7 @@ recordImageKernelGpu(const ImageKernelGpuPlan& plan,
 
     gpu::GpuRecordContext& context = args.context;
     std::shared_ptr<gpu::GpuKernel> kernel;
-    if (!context.runtimeKernel(plan.kernel.source, gpu::ShaderStage::Compute, "main", kernel) || !kernel) {
+    if (!context.runtimeKernel(imageKernelGpuSource(plan), gpu::ShaderStage::Compute, "main", kernel) || !kernel) {
         return eStatusFailed;
     }
     gpu::GpuBuffer* frame = nullptr;

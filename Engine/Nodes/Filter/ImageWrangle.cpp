@@ -39,6 +39,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/GpuContext.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -634,7 +635,7 @@ ImageWrangle::renderOp(const RenderActionArgs& args,
     if ((computed != eStatusOK) || aborted()) {
         return computed;
     }
-    clearPersistentMessage(false);
+    showCpuReason(setup.compiled);
 
     for (const RenderImages::Output& output : images.outputs) {
         const int layerNComps = output.layer.getNumComponents();
@@ -715,6 +716,12 @@ ImageWrangle::canRenderOpOnGpu(const GpuQuery& query) const
     KernelSetup setup;
     if (!compiledSetup(query.time, query.view, &setup)) {
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(setup.compiled->gpuRejectionLock);
+        if (!setup.compiled->gpuRejection.empty()) {
+            return false;
+        }
     }
     const ImageLayerDesc target = gpuTargetLayer(query);
     if ((target.getNumComponents() != query.nComps) || !_gpuPlans.plan(setup.compiled, target)->runsOnGpu()) {
@@ -803,6 +810,93 @@ ImageWrangle::getOpGpuInputRoI(int inputNb,
     return RectI(window.x1 - dx, window.y1 - dy, window.x2 + dx, window.y2 + dy);
 }
 
+std::string
+ImageWrangle::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled) const
+{
+#ifdef NATRON_HAVE_GPU
+    GpuContext* const gpu = appPTR ? appPTR->getGpuContext() : nullptr;
+    if (!compiled || !compiled->program || !gpu || !gpu->isAvailable()) {
+        return std::string();
+    }
+    {
+        std::lock_guard<std::mutex> lock(compiled->gpuRejectionLock);
+        if (!compiled->gpuRejection.empty()) {
+            return compiled->gpuRejection;
+        }
+    }
+    // The colour plane in four channels stands for every colour render: the plane being rendered
+    // must not decide the message.
+    std::vector<ImageLayerDesc> targets;
+    const ImageLayerDesc color = ImageLayerDesc::mapNCompsToColorLayer(4);
+    if (compiled->writes(color)) {
+        targets.push_back(color);
+    }
+    targets.insert(targets.end(), compiled->writtenLayers.begin(), compiled->writtenLayers.end());
+    for (const ImageLayerDesc& target : targets) {
+        const std::shared_ptr<const ImageKernelGpuPlan> plan = _gpuPlans.plan(compiled, target);
+        if (!plan->runsOnGpu()) {
+            return plan->cpuOnlyReason;
+        }
+    }
+#else
+    Q_UNUSED(compiled);
+#endif
+
+    return std::string();
+}
+
+void
+ImageWrangle::showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled)
+{
+    const std::string reason = cpuReason(compiled);
+    if (reason.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeInfo, "Ran on the CPU: " + reason);
+    }
+}
+
+StatusEnum
+ImageWrangle::prepareOpGpu(const GpuPrepareArgs& args,
+                           std::shared_ptr<const void>* /*prepared*/)
+{
+#ifdef NATRON_HAVE_GPU
+    KernelSetup setup;
+    if (!compiledSetup(args.query.time, args.query.view, &setup) || !args.newComputeContext) {
+        return eStatusOK;
+    }
+    const std::shared_ptr<const ImageKernelGpuPlan> plan = _gpuPlans.plan(setup.compiled, gpuTargetLayer(args.query));
+    if (!plan->runsOnGpu()) {
+        return eStatusOK;
+    }
+    const std::unique_ptr<gpu::GpuRecordContext> context = args.newComputeContext();
+    if (!context) {
+        return eStatusOK;
+    }
+    std::shared_ptr<gpu::GpuKernel> kernel;
+    const gpu::GpuStatus status = context->runtimeKernel(imageKernelGpuSource(*plan), gpu::ShaderStage::Compute, "main", kernel);
+    if (status && kernel) {
+        return eStatusOK;
+    }
+    // Only the compiler's refusal of the source says something about the snippet: a lost device
+    // or a full one fails this render and leaves the next to try again.
+    GpuContext* const gpuContext = appPTR ? appPTR->getGpuContext() : nullptr;
+    if ((status.result == VK_ERROR_INITIALIZATION_FAILED) && gpuContext && gpuContext->isAvailable()) {
+        {
+            std::lock_guard<std::mutex> lock(setup.compiled->gpuRejectionLock);
+            setup.compiled->gpuRejection = "the GPU compiler rejected the snippet";
+        }
+        showCpuReason(setup.compiled);
+    }
+
+    return ((status.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) || (status.result == VK_ERROR_OUT_OF_HOST_MEMORY)) ? eStatusOutOfMemory : eStatusFailed;
+#else
+    Q_UNUSED(args);
+
+    return eStatusOK;
+#endif
+}
+
 StatusEnum
 ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
 {
@@ -857,7 +951,7 @@ ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
     if (stageFinishIsCopy(stages.applyMask, (float)stages.mix, false, query.nComps, stages.processChannels)) {
         const StatusEnum status = recordImageKernelGpu(*plan, args, options, inputs, args.output);
         if (status == eStatusOK) {
-            clearPersistentMessage(false);
+            showCpuReason(setup.compiled);
         }
 
         return status;
@@ -873,7 +967,7 @@ ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
     if (recordImageKernelGpu(*plan, args, options, inputs, computed) != eStatusOK) {
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    showCpuReason(setup.compiled);
 
     return recordStagesGpuFinish(stages, finishArgs, computed);
 #else

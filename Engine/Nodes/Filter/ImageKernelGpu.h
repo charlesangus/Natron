@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -106,6 +107,15 @@ private:
     mutable std::mutex _lock;
     mutable std::vector<std::shared_ptr<const ImageKernelGpuPlan>> _plans;
 };
+
+/** @brief The shader source the GPU compiles for plan: plan.kernel.source unless a test replaced it. */
+std::string imageKernelGpuSource(const ImageKernelGpuPlan& plan) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Has imageKernelGpuSource() answer replace(plan.kernel.source) until called with an empty
+ * function, so that a test can hand the driver a shader it rejects.
+ **/
+void setImageKernelGpuSourceForTests(std::function<std::string(const std::string&)> replace);
 
 /** @brief What a recorded run reads beside its plan. */
 struct ImageKernelGpuInputs {

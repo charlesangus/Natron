@@ -26,12 +26,16 @@
 #include "InstanceSelector.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
+#include <numeric>
 
 #include <QString>
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+
+#include <pxr/usd/usd/attributeQuery.h>
 
 NATRON_NAMESPACE_ENTER
 
@@ -304,6 +308,22 @@ trimmed(const std::string& text)
     return text.substr(begin, end - begin);
 }
 
+// text with each run of commas and spaces as one space, and none at either end.
+std::string
+withoutCommas(const std::string& text)
+{
+    std::string spaced;
+    for (char c : text) {
+        if (!isSpace(c) && (c != ',')) {
+            spaced += c;
+        } else if (!spaced.empty() && (spaced.back() != ' ')) {
+            spaced += ' ';
+        }
+    }
+
+    return trimmed(spaced);
+}
+
 std::vector<std::int64_t>
 idsOf(const InstanceSelector::Selection& selection,
       const std::vector<IndexRange>& ranges)
@@ -374,6 +394,113 @@ selectSharedIds(InstanceSelector::Selection* selection)
     }
     selection->indices.insert(selection->indices.end(), selection->sharedIndices.begin(), selection->sharedIndices.end());
     normalizeRanges(&selection->indices);
+}
+
+// Reads the number of instances of the instancer at path, and its ids, left empty when it authors
+// none.
+bool
+readInstances(const PXR_NS::UsdAttributeQuery& protoIndicesQuery,
+              const PXR_NS::UsdAttributeQuery& idsQuery,
+              const QString& path,
+              PXR_NS::UsdTimeCode time,
+              std::int64_t* count,
+              PXR_NS::VtInt64Array* ids,
+              std::string* errorMessage)
+{
+    PXR_NS::VtIntArray protoIndices;
+    protoIndicesQuery.Get(&protoIndices, time);
+    *count = (std::int64_t)protoIndices.size();
+    if (idsQuery.Get(ids, time)) {
+        if (ids->size() != protoIndices.size()) {
+            return fail(EffectInstance::tr("%1 has %2 instances but %3 ids, so its instances cannot be told apart. Give it one id per "
+                                           "instance, or remove its ids attribute.")
+                            .arg(path, QString::number(protoIndices.size()), QString::number(ids->size())),
+                        errorMessage);
+        }
+    } else {
+        *ids = PXR_NS::VtInt64Array();
+    }
+
+    return true;
+}
+
+// The ids of all count instances but the sorted excluded ones: sorted, each once. authoredIds
+// itself when that is what it holds.
+PXR_NS::VtInt64Array
+idsWithout(const PXR_NS::VtInt64Array& authoredIds,
+           std::int64_t count,
+           const std::vector<std::int64_t>& excluded)
+{
+    const auto isIncreasing = [](const std::int64_t* begin, const std::int64_t* end) {
+        return std::adjacent_find(begin, end, [](std::int64_t a, std::int64_t b) { return a >= b; }) == end;
+    };
+    std::vector<std::int64_t> sorted;
+    const std::int64_t* begin = authoredIds.cdata();
+    const std::int64_t* end = begin + authoredIds.size();
+    if (authoredIds.empty()) {
+        sorted.resize((std::size_t)count);
+        std::iota(sorted.begin(), sorted.end(), std::int64_t(0));
+        begin = sorted.data();
+        end = begin + sorted.size();
+    } else if (!isIncreasing(begin, end)) {
+        sorted.assign(begin, end);
+        std::sort(sorted.begin(), sorted.end());
+        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+        begin = sorted.data();
+        end = begin + sorted.size();
+    } else if (excluded.empty()) {
+        return authoredIds;
+    }
+    if (excluded.empty()) {
+        return PXR_NS::VtInt64Array(begin, end);
+    }
+    std::vector<std::int64_t> kept;
+    kept.reserve((std::size_t)(end - begin));
+    std::set_difference(begin, end, excluded.begin(), excluded.end(), std::back_inserter(kept));
+
+    return PXR_NS::VtInt64Array(kept.begin(), kept.end());
+}
+
+// Unites the ids of consecutive times in time linear in their number, up to the sorting of births.
+class IdUnion {
+public:
+    // Adds the sorted ids of a time, previous being those of the time before.
+    void add(const PXR_NS::VtInt64Array& ids,
+             const PXR_NS::VtInt64Array& previous)
+    {
+        std::set_difference(ids.cbegin(), ids.cend(), previous.cbegin(), previous.cend(), std::back_inserter(_born));
+        if (_born.size() > _all.size()) {
+            merge();
+        }
+    }
+
+    std::vector<std::int64_t> take()
+    {
+        merge();
+
+        return std::move(_all);
+    }
+
+private:
+    void merge()
+    {
+        std::sort(_born.begin(), _born.end());
+        const std::size_t middle = _all.size();
+        _all.insert(_all.end(), _born.begin(), _born.end());
+        std::inplace_merge(_all.begin(), _all.begin() + middle, _all.end());
+        _all.erase(std::unique(_all.begin(), _all.end()), _all.end());
+        _born.clear();
+    }
+
+    std::vector<std::int64_t> _all;
+    // Unsorted, and merged only once they outnumber _all.
+    std::vector<std::int64_t> _born;
+};
+
+std::string
+noInstancesWarning(const QString& path)
+{
+    return EffectInstance::tr("%1 has no instances.").arg(path).toStdString();
 }
 } // anonymous namespace
 
@@ -446,7 +573,7 @@ InstanceSelector::split(const std::string& text,
             }
             pos = close + 1;
             const bool holdsIndices = std::all_of(text.begin() + open + 1, text.begin() + close, [](char held) {
-                return isSpace(held) || isDigit(held) || (held == '-') || (held == '*');
+                return isSpace(held) || isDigit(held) || (held == '-') || (held == '*') || (held == ',');
             });
             if (!literal || !holdsIndices) {
                 continue;
@@ -461,6 +588,12 @@ InstanceSelector::split(const std::string& text,
             if ((pos < text.size()) && !isSpace(text[pos]) && !isSetOperator(text[pos])) {
                 continue;
             }
+            const std::string spaced = withoutCommas(text.substr(open + 1, close - open - 1));
+            if (!spaced.empty() && (text.find(',', open + 1) < close)) {
+                return fail(EffectInstance::tr("%1 separates its instances with commas. Use spaces instead: %2[%3].")
+                                .arg(QString::fromStdString(text.substr(begin, pos - begin)), QString::fromStdString(path), QString::fromStdString(spaced)),
+                            errorMessage);
+            }
             if ((depth != 0) || (previous == '~')) {
                 return failJoined(path);
             }
@@ -469,7 +602,8 @@ InstanceSelector::split(const std::string& text,
                 entries->push_back(Entry());
                 entries->back().path = path;
             }
-            if (!readIndexList(text, open + 1, close, &(*entries)[added.first->second], errorMessage)) {
+            // Commas alone name no instance, just as spaces do.
+            if (!readIndexList(text, spaced.empty() ? close : open + 1, close, &(*entries)[added.first->second], errorMessage)) {
                 return false;
             }
             plain.append(text, copied, begin - copied);
@@ -581,17 +715,11 @@ InstanceSelector::resolve(const PXR_NS::UsdStageRefPtr& stage,
     selection->found = true;
 
     const PXR_NS::UsdGeomPointInstancer instancer(prim);
-    PXR_NS::VtIntArray protoIndices;
-    instancer.GetProtoIndicesAttr().Get(&protoIndices, time);
-    selection->instanceCount = (std::int64_t)protoIndices.size();
-    if (instancer.GetIdsAttr().Get(&selection->authoredIds, time) && (selection->authoredIds.size() != protoIndices.size())) {
-        return fail(EffectInstance::tr("%1 has %2 instances but %3 ids, so its instances cannot be told apart. Give it one id per "
-                                       "instance, or remove its ids attribute.")
-                        .arg(path, QString::number(protoIndices.size()), QString::number(selection->authoredIds.size())),
-                    errorMessage);
+    if (!readInstances(PXR_NS::UsdAttributeQuery(instancer.GetProtoIndicesAttr()), PXR_NS::UsdAttributeQuery(instancer.GetIdsAttr()), path, time, &selection->instanceCount, &selection->authoredIds, errorMessage)) {
+        return false;
     }
     if (selection->instanceCount == 0) {
-        selection->warnings.push_back(EffectInstance::tr("%1 has no instances.").arg(path).toStdString());
+        selection->warnings.push_back(noInstancesWarning(path));
     }
 
     const std::int64_t count = selection->instanceCount;
@@ -627,5 +755,117 @@ InstanceSelector::resolve(const PXR_NS::UsdStageRefPtr& stage,
 
     return true;
 } // InstanceSelector::resolve
+
+bool
+InstanceSelector::resolveOverTime(const PXR_NS::UsdStageRefPtr& stage,
+                                  const Entry& entry,
+                                  InstanceSetEnum set,
+                                  const std::vector<PXR_NS::UsdTimeCode>& times,
+                                  bool keepPerTime,
+                                  const std::function<bool()>& aborted,
+                                  Selection* selection,
+                                  TimedIds* ids,
+                                  std::string* errorMessage)
+{
+    *selection = Selection();
+    *ids = TimedIds();
+    errorMessage->clear();
+    const QString path = QString::fromStdString(entry.path);
+    if (times.empty()) {
+        return fail(EffectInstance::tr("There is no frame to read %1 at.").arg(path), errorMessage);
+    }
+    if (aborted && aborted()) {
+        return false;
+    }
+    if (!resolve(stage, entry, times.front(), selection, errorMessage)) {
+        return false;
+    }
+    if (!selection->found) {
+        return true;
+    }
+
+    const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(selection->path));
+    const PXR_NS::UsdAttributeQuery protoIndicesQuery(instancer.GetProtoIndicesAttr());
+    const PXR_NS::UsdAttributeQuery idsQuery(instancer.GetIdsAttr());
+    const bool varying = (times.size() > 1) && (protoIndicesQuery.ValueMightBeTimeVarying() || idsQuery.ValueMightBeTimeVarying());
+    // Indices select the same ids at every time; anything else follows what each time has.
+    const bool followed = !entry.all && (set == eInstanceSetSelected);
+    const bool none = entry.all && (set == eInstanceSetUnselected);
+    const bool emptyAtFirst = selection->instanceCount == 0;
+
+    if (followed) {
+        ids->all = selection->getSelectedIds();
+    } else if (!none && !varying) {
+        ids->all = (set == eInstanceSetSelected) ? selection->getSelectedIds() : selection->getUnselectedIds();
+    }
+    if (!varying || ((followed || none) && !emptyAtFirst)) {
+        return true;
+    }
+
+    const std::vector<std::int64_t> excluded = (set == eInstanceSetUnselected) ? selection->getSelectedIds() : std::vector<std::int64_t>();
+    const bool collecting = !followed && !none;
+    IdUnion all;
+    PXR_NS::VtInt64Array readIds = selection->authoredIds;
+    std::int64_t readCount = selection->instanceCount;
+    PXR_NS::VtInt64Array current;
+    bool bornLater = false;
+    bool changes = false;
+    if (collecting) {
+        current = idsWithout(readIds, readCount, excluded);
+        all.add(current, PXR_NS::VtInt64Array());
+        if (keepPerTime) {
+            ids->perTime.reserve(times.size());
+            ids->perTime.push_back(current);
+        }
+    }
+    for (std::size_t i = 1; i < times.size(); ++i) {
+        if (aborted && aborted()) {
+            return false;
+        }
+        std::int64_t count = 0;
+        PXR_NS::VtInt64Array authoredIds;
+        if (!readInstances(protoIndicesQuery, idsQuery, path, times[i], &count, &authoredIds, errorMessage)) {
+            return false;
+        }
+        bornLater = bornLater || (count > 0);
+        if (!collecting) {
+            if (bornLater) {
+                break;
+            }
+            continue;
+        }
+        if ((count != readCount) || (authoredIds != readIds)) {
+            readCount = count;
+            readIds = authoredIds;
+            const PXR_NS::VtInt64Array next = idsWithout(readIds, readCount, excluded);
+            if (next != current) {
+                all.add(next, current);
+                current = next;
+                changes = true;
+            }
+        }
+        if (keepPerTime) {
+            ids->perTime.push_back(current);
+        }
+    }
+    if (collecting) {
+        ids->all = all.take();
+        if (!changes) {
+            ids->perTime.clear();
+        }
+    }
+    if (emptyAtFirst && bornLater) {
+        // resolve() had only this to say of an instancer without instances.
+        selection->warnings.clear();
+        if (!entry.all) {
+            selection->warnings.push_back(EffectInstance::tr("%1 has no instances at the first frame, where indices are looked up, so none "
+                                                             "is selected. Use %1[*] for all the instances that appear later.")
+                                              .arg(path)
+                                              .toStdString());
+        }
+    }
+
+    return true;
+} // InstanceSelector::resolveOverTime
 
 NATRON_NAMESPACE_EXIT

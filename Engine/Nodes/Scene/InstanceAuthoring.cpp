@@ -50,16 +50,17 @@ namespace {
         ids->erase(std::unique(ids->begin(), ids->end()), ids->end());
     }
 
-    // hidden and the sorted ids together, sorted, each id once.
+    // hidden and the sorted ids from begin to end together, sorted, each id once.
     PXR_NS::VtInt64Array
     uniteIds(const PXR_NS::VtInt64Array& hidden,
-             const std::vector<std::int64_t>& ids)
+             const std::int64_t* begin,
+             const std::int64_t* end)
     {
         std::vector<std::int64_t> sortedHidden(hidden.cbegin(), hidden.cend());
         sortUnique(&sortedHidden);
         std::vector<std::int64_t> united;
-        united.reserve(sortedHidden.size() + ids.size());
-        std::set_union(sortedHidden.begin(), sortedHidden.end(), ids.begin(), ids.end(), std::back_inserter(united));
+        united.reserve(sortedHidden.size() + (std::size_t)(end - begin));
+        std::set_union(sortedHidden.begin(), sortedHidden.end(), begin, end, std::back_inserter(united));
 
         return PXR_NS::VtInt64Array(united.begin(), united.end());
     }
@@ -136,6 +137,24 @@ readRemoval(const PXR_NS::UsdStageRefPtr& stage,
             Removal* removal,
             std::string* errorMessage)
 {
+    InstanceSelector::TimedIds sorted;
+    sorted.all = ids;
+    sortUnique(&sorted.all);
+
+    return readRemovalOverTime(stage, path, mode, sorted, frames, frameToTime, aborted, removal, errorMessage);
+}
+
+bool
+readRemovalOverTime(const PXR_NS::UsdStageRefPtr& stage,
+                    const PXR_NS::SdfPath& path,
+                    RemovalModeEnum mode,
+                    const InstanceSelector::TimedIds& ids,
+                    const std::vector<double>& frames,
+                    const std::function<double(double)>& frameToTime,
+                    const std::function<bool()>& aborted,
+                    Removal* removal,
+                    std::string* errorMessage)
+{
     *removal = Removal();
     errorMessage->clear();
     const PXR_NS::UsdPrim prim = stage ? stage->GetPrimAtPath(path) : PXR_NS::UsdPrim();
@@ -149,10 +168,14 @@ readRemoval(const PXR_NS::UsdStageRefPtr& stage,
 
         return false;
     }
+    if ((mode == eRemovalHide) && !ids.perTime.empty() && (ids.perTime.size() != frames.size())) {
+        *errorMessage = EffectInstance::tr("The instances of %1 were not read at the frames to author.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+        return false;
+    }
     removal->instancer = path;
     removal->mode = mode;
-    removal->ids = ids;
-    sortUnique(&removal->ids);
+    removal->ids = ids.all;
     if ((mode == eRemovalDeactivate) || removal->ids.empty()) {
         removal->digest = digestOf(*removal);
 
@@ -161,9 +184,11 @@ readRemoval(const PXR_NS::UsdStageRefPtr& stage,
 
     const PXR_NS::UsdGeomPointInstancer instancer(prim);
     const PXR_NS::UsdAttributeQuery invisibleIds(instancer.GetInvisibleIdsAttr());
-    // Hydra looks at the mask again over time only when invisibleIds itself has several samples,
-    // so varying ids need them even though every sample is the same.
-    const bool varying = invisibleIds.ValueMightBeTimeVarying() || instancer.GetIdsAttr().ValueMightBeTimeVarying();
+    // Hydra looks at the mask again over time only when invisibleIds itself has several samples.
+    // The mask has one element per instance, so varying ids and a varying number of instances need
+    // them even though every sample is the same.
+    const bool varying = !ids.perTime.empty() || invisibleIds.ValueMightBeTimeVarying() || instancer.GetIdsAttr().ValueMightBeTimeVarying()
+        || instancer.GetProtoIndicesAttr().ValueMightBeTimeVarying();
     std::vector<double> readFrames(1, frames.front());
     if (varying && (frames.size() > 1)) {
         readFrames = frames;
@@ -171,17 +196,20 @@ readRemoval(const PXR_NS::UsdStageRefPtr& stage,
     }
     removal->invisibleIds.reserve(readFrames.size());
     PXR_NS::VtInt64Array previous;
-    for (double frame : readFrames) {
+    for (std::size_t i = 0; i < readFrames.size(); ++i) {
         if (aborted && aborted()) {
             return false;
         }
         PXR_NS::VtInt64Array hidden;
-        invisibleIds.Get(&hidden, PXR_NS::UsdTimeCode(frameToTime(frame)));
-        if (!removal->invisibleIds.empty() && (hidden == previous)) {
+        invisibleIds.Get(&hidden, PXR_NS::UsdTimeCode(frameToTime(readFrames[i])));
+        const bool sameIds = (i > 0) && (ids.perTime.empty() || ids.perTime[i].IsIdentical(ids.perTime[i - 1]));
+        if (sameIds && (hidden == previous)) {
             removal->invisibleIds.push_back(removal->invisibleIds.back());
             continue;
         }
-        PXR_NS::VtInt64Array united = uniteIds(hidden, removal->ids);
+        const std::int64_t* begin = ids.perTime.empty() ? removal->ids.data() : ids.perTime[i].cdata();
+        const std::size_t count = ids.perTime.empty() ? removal->ids.size() : ids.perTime[i].size();
+        PXR_NS::VtInt64Array united = (hidden.empty() && !ids.perTime.empty()) ? ids.perTime[i] : uniteIds(hidden, begin, begin + count);
         previous = hidden;
         if (!removal->invisibleIds.empty() && (united == removal->invisibleIds.back())) {
             united = removal->invisibleIds.back();
@@ -191,7 +219,7 @@ readRemoval(const PXR_NS::UsdStageRefPtr& stage,
     removal->digest = digestOf(*removal);
 
     return true;
-} // readRemoval
+} // readRemovalOverTime
 
 bool
 authorRemovals(const SceneLayerEdit& edit,

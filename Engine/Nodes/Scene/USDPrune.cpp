@@ -26,7 +26,9 @@
 #include "USDPrune.h"
 
 #include <algorithm>
+#include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -35,6 +37,8 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Scene/InstanceAuthoring.h"
+#include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -233,47 +237,135 @@ findIsolateRoots(const PXR_NS::UsdStageRefPtr& stage,
 
     return true;
 } // findIsolateRoots
-// Evaluation contexts isolating's prune roots are kept for at once.
-const std::size_t kIsolateCacheEntries = 4;
-} // anonymous namespace
 
-struct USDPrune::IsolateCache {
-    struct Entry {
-        U64 context = 0;
-        ScenePayload upstream;
-        SceneLoadSetPtr loadSet;
-        std::string pattern;
-        // The Mode and the Keep checkboxes.
-        U64 settings = 0;
-        std::vector<PXR_NS::SdfPath> targets;
+// What the instance entries of a pattern prune. It holds nothing of the stage it was read from.
+struct InstancePrune {
+    // One per instancer some instances are pruned from.
+    std::vector<InstanceAuthoring::Removal> removals;
+    // Isolating only: the instancers with a selected instance, and their prototypes.
+    std::vector<PXR_NS::SdfPath> kept;
+    std::vector<std::string> warnings;
+    // The prims whose loading can change the above.
+    std::vector<std::string> loadReach;
+};
+
+typedef std::shared_ptr<const InstancePrune> InstancePrunePtr;
+
+struct InstancePruneRequest {
+    std::vector<InstanceSelector::Entry> entries;
+    InstanceAuthoring::RemovalModeEnum mode = InstanceAuthoring::eRemovalDeactivate;
+    bool isolate = false;
+    std::vector<double> frames;
+    double framesPerSecond = 0.;
+};
+
+// Returns false with *errorMessage set when an entry cannot be read, and with it empty when aborted
+// turned true.
+bool
+readInstancePrune(const PXR_NS::UsdStageRefPtr& stage,
+                  const ScenePayload& upstream,
+                  const InstancePruneRequest& request,
+                  const std::function<bool()>& aborted,
+                  InstancePrune* result,
+                  std::string* errorMessage)
+{
+    const auto frameToTime = [&upstream, &request](double frame) {
+        return SceneOps::frameToTimeCode(upstream, frame, request.framesPerSecond);
     };
+    std::vector<PXR_NS::UsdTimeCode> times;
+    for (double frame : request.frames) {
+        times.push_back(PXR_NS::UsdTimeCode(frameToTime(frame)));
+    }
+    std::vector<std::string> paths;
+    for (const InstanceSelector::Entry& entry : request.entries) {
+        paths.push_back(entry.path);
+        // Isolating around every instance prunes none, but still has to know that there are some.
+        const bool pruneOthers = request.isolate && !entry.all;
+        const bool perTime = request.mode == InstanceAuthoring::eRemovalHide;
+        InstanceSelector::Selection selection;
+        InstanceSelector::TimedIds ids;
+        if (!InstanceSelector::resolveOverTime(stage, entry, pruneOthers ? InstanceSelector::eInstanceSetUnselected : InstanceSelector::eInstanceSetSelected, times,
+                                               perTime, aborted, &selection, &ids, errorMessage)) {
+            return false;
+        }
+        result->warnings.insert(result->warnings.end(), selection.warnings.begin(), selection.warnings.end());
+        const bool selects = pruneOthers ? !selection.indices.empty() : !ids.all.empty();
+        if (!selects) {
+            continue;
+        }
+        if (request.isolate) {
+            result->kept.push_back(selection.path);
+            PXR_NS::SdfPathVector prototypes;
+            PXR_NS::UsdGeomPointInstancer(stage->GetPrimAtPath(selection.path)).GetPrototypesRel().GetForwardedTargets(&prototypes);
+            for (const PXR_NS::SdfPath& prototype : prototypes) {
+                if (prototype.IsPrimPath()) {
+                    result->kept.push_back(prototype);
+                }
+            }
+        }
+        if ((request.isolate && entry.all) || ids.all.empty()) {
+            continue;
+        }
+        InstanceAuthoring::Removal removal;
+        if (!InstanceAuthoring::readRemovalOverTime(stage, selection.path, request.mode, ids, request.frames, frameToTime, aborted, &removal, errorMessage)) {
+            return false;
+        }
+        result->removals.push_back(std::move(removal));
+    }
+    result->loadReach = SceneOps::getLoadReach(stage, paths);
 
-    std::mutex mutex;
-    // Most recently used first.
-    std::list<Entry> entries;
+    return true;
+} // readInstancePrune
 
-    // What isolating prunes for these, when an evaluation remembered it.
+struct IsolateResult {
+    std::vector<PXR_NS::SdfPath> targets;
+    // The instancers among the instance entries that a plain match keeps whole.
+    std::vector<PXR_NS::SdfPath> wholeInstancers;
+};
+
+std::string
+joinLines(const std::vector<std::string>& lines)
+{
+    std::string text;
+    for (const std::string& line : lines) {
+        if (!text.empty()) {
+            text += '\n';
+        }
+        text += line;
+    }
+
+    return text;
+}
+
+// Evaluation contexts a ResultCache remembers results for at once.
+const std::size_t kResultCacheEntries = 4;
+
+// What evaluations of a pattern on an input gave, the last one of each context.
+template <typename RESULT>
+class ResultCache {
+public:
+    // The result for these, when an evaluation remembered it. settings is all it depends on besides.
     bool find(const ScenePayload& upstream,
               const SceneEvaluationContext& context,
               const std::string& pattern,
               U64 settings,
-              std::vector<PXR_NS::SdfPath>* targets)
+              RESULT* result)
     {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard<std::mutex> lock(_mutex);
 
-        for (std::list<Entry>::iterator it = entries.begin(); it != entries.end(); ++it) {
+        for (typename std::list<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
             if ((it->pattern != pattern) || (it->settings != settings) || !it->upstream.isSameStack(upstream)
                 || (it->upstream.getStackHash() != upstream.getStackHash()) || !SceneEvaluationContext(0, it->loadSet).hasSameLoadSet(context)) {
                 continue;
             }
-            *targets = it->targets;
+            *result = it->result;
             Entry entry = *it;
             entry.context = context.id;
             entry.upstream = upstream;
             entry.loadSet = context.loadSet;
-            entries.erase(it);
+            _entries.erase(it);
             removeContext(context.id);
-            entries.push_front(entry);
+            _entries.push_front(entry);
 
             return true;
         }
@@ -285,9 +377,9 @@ struct USDPrune::IsolateCache {
                const SceneEvaluationContext& context,
                const std::string& pattern,
                U64 settings,
-               const std::vector<PXR_NS::SdfPath>& targets)
+               const RESULT& result)
     {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard<std::mutex> lock(_mutex);
 
         removeContext(context.id);
         Entry entry;
@@ -296,29 +388,48 @@ struct USDPrune::IsolateCache {
         entry.loadSet = context.loadSet;
         entry.pattern = pattern;
         entry.settings = settings;
-        entry.targets = targets;
-        entries.push_front(entry);
-        if (entries.size() > kIsolateCacheEntries) {
-            entries.pop_back();
+        entry.result = result;
+        _entries.push_front(entry);
+        if (_entries.size() > kResultCacheEntries) {
+            _entries.pop_back();
         }
     }
 
 private:
+    struct Entry {
+        U64 context = 0;
+        ScenePayload upstream;
+        SceneLoadSetPtr loadSet;
+        std::string pattern;
+        U64 settings = 0;
+        RESULT result;
+    };
+
     void removeContext(U64 id)
     {
-        for (std::list<Entry>::iterator it = entries.begin(); it != entries.end(); ++it) {
+        for (typename std::list<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
             if (it->context == id) {
-                entries.erase(it);
+                _entries.erase(it);
 
                 return;
             }
         }
     }
+
+    std::mutex _mutex;
+    // Most recently used first.
+    std::list<Entry> _entries;
+};
+} // anonymous namespace
+
+struct USDPrune::Caches {
+    ResultCache<IsolateResult> isolate;
+    ResultCache<InstancePrunePtr> instances;
 };
 
 USDPrune::USDPrune(NodePtr node)
     : NativeEffectBase(node)
-    , _isolateCache(new IsolateCache)
+    , _caches(new Caches)
 {
 }
 
@@ -344,21 +455,28 @@ USDPrune::initializeKnobs()
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
     _primPattern.create(this, page, kUSDPruneParamPrimPattern, tr("Prim Pattern"),
-                        tr("The prims to remove, or with Prune Unselected on, the prims to keep."));
+                        tr("The prims to remove, or with Prune Unselected on, the prims to keep. Indices in square brackets after "
+                           "the path of a point instancer name single instances of it, separated by spaces: "
+                           "/World/Trees[1 3 5-7], or /World/Trees[*] for every instance. The path has to be written in "
+                           "full, without wildcards. An index counts from 0 at the first frame of the project's frame "
+                           "range, and names the same instance at every other frame."));
 
     KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode"));
     mode->setName(kUSDPruneParamMode);
     mode->setHintToolTip(tr("How the pruned prims are removed: the matches, or with Prune Unselected on, the highest prims "
-                            "off every kept path."));
+                            "off every kept path. Single instances of a point instancer are removed from the instancer, "
+                            "which stays."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("deactivate", tr("Deactivate").toStdString(),
                                        tr("Makes each match inactive: it and its descendants are no longer on the stage, for "
-                                          "drawing, rendering or later patterns.")
+                                          "drawing, rendering or later patterns. A point instance is made inactive at every "
+                                          "frame, and later nodes cannot show it.")
                                            .toStdString()));
         options.push_back(ChoiceOption("hide", tr("Hide").toStdString(),
                                        tr("Makes each match that can be drawn invisible, and so its descendants: they stay on "
-                                          "the stage, and later nodes can still match and show them.")
+                                          "the stage, and later nodes can still match and show them. A point instance is added "
+                                          "to those its instancer hides already.")
                                            .toStdString()));
         mode->populateChoices(options);
     }
@@ -383,7 +501,9 @@ USDPrune::initializeKnobs()
     _pruneUnselected = addBool(tr("Prune Unselected"), kUSDPruneParamPruneUnselected, false,
                                tr("Keeps what Prim Pattern selects, with its ancestors and descendants, and prunes the rest "
                                   "of the scene by Mode, authoring only on the highest prims off every kept path; a pattern "
-                                  "that matches nothing prunes all but what the Keep checkboxes keep. In a viewer that leaves "
+                                  "that matches nothing prunes all but what the Keep checkboxes keep. Selected point "
+                                  "instances are kept with their instancer and its prototypes, and the instancer's other "
+                                  "instances are pruned, those that appear at later frames included. In a viewer that leaves "
                                   "payloads unloaded, only loaded prims match, and an unloaded branch is kept only when a "
                                   "loaded prim matched and the pattern could match inside the branch; renders load "
                                   "everything and are exact."));
@@ -444,8 +564,31 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
                       std::string* errorMessage)
 {
     const ScenePayload upstream = args.getInputScene(0);
+    std::string pattern;
+    std::string plainPattern;
+    std::vector<InstanceSelector::Entry> instanceEntries;
+    const auto readPattern = [&]() {
+        pattern = _primPattern.getExpression();
+        if (InstanceSelector::split(pattern, &plainPattern, &instanceEntries, errorMessage)) {
+            return true;
+        }
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return false;
+    };
+    if (!readPattern()) {
+        return eStatusFailed;
+    }
+    SceneLayerMemo::Key layerKey;
+    if (!instanceEntries.empty()) {
+        // Taken before the knobs the instances are read by, so that an edit landing during the reads
+        // moves the key emitSceneLayer() takes past this one.
+        if (!getSceneLayerKey(SceneLayerReads(), &layerKey, errorMessage) || !readPattern()) {
+            return eStatusFailed;
+        }
+    }
+    const bool hasInstances = !instanceEntries.empty() && !upstream.isEmpty();
     KnobChoicePtr modeKnob = _mode.lock();
-    const std::string pattern = _primPattern.getExpression();
     const ModeEnum mode = (modeKnob && (modeKnob->getValue() == (int)eModeHide)) ? eModeHide : eModeDeactivate;
     const auto boolValue = [](const KnobBoolWPtr& weak) {
         KnobBoolPtr knob = weak.lock();
@@ -462,14 +605,92 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
     const bool blank = PrimSelector::isBlank(pattern);
     const bool isolating = isolate && !blank && !upstream.isEmpty();
     const U64 isolateSettings = (U64)mode | (keeps.lights ? 2 : 0) | (keeps.cameras ? 4 : 0) | (keeps.materials ? 8 : 0) | (keeps.renderSettings ? 16 : 0);
-    std::vector<PXR_NS::SdfPath> targets;
+    const std::function<bool()> abortedFunc = [this]() {
+        return aborted();
+    };
+    SceneQueryPool::Lease lease;
+    const auto borrowStage = [&]() {
+        if (!lease.isValid()) {
+            lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+        }
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        if (!stage) {
+            if (errorMessage->empty()) {
+                *errorMessage = tr("USD could not compose the input scene.").toStdString();
+            }
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+        }
+
+        return stage;
+    };
+
+    InstancePrunePtr instances;
+    std::vector<std::string> warnings;
+    if (hasInstances) {
+        ContentHasher settings;
+        settings.appendU64((U64)mode);
+        settings.appendBool(isolate);
+        settings.appendDouble(layerKey.firstFrame);
+        settings.appendDouble(layerKey.lastFrame);
+        settings.appendDouble(layerKey.framesPerSecond);
+        const U64 instanceSettings = settings.finalize();
+        if (!_caches->instances.find(upstream, args.context, pattern, instanceSettings, &instances)) {
+            const PXR_NS::UsdStageRefPtr stage = borrowStage();
+            if (!stage) {
+                return eStatusFailed;
+            }
+            InstancePruneRequest request;
+            request.entries = instanceEntries;
+            request.mode = (mode == eModeHide) ? InstanceAuthoring::eRemovalHide : InstanceAuthoring::eRemovalDeactivate;
+            request.isolate = isolate;
+            SceneLayerEdit range;
+            range.firstFrame = layerKey.firstFrame;
+            range.lastFrame = layerKey.lastFrame;
+            request.frames = SceneNodeAuthoring::getSampleFrames(range);
+            request.framesPerSecond = layerKey.framesPerSecond;
+            const std::shared_ptr<InstancePrune> read = std::make_shared<InstancePrune>();
+            if (!readInstancePrune(stage, upstream, request, abortedFunc, read.get(), errorMessage)) {
+                if (!errorMessage->empty()) {
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+                }
+
+                return eStatusFailed;
+            }
+            instances = read;
+            // What was read across a knob or project edit must not serve the new key.
+            SceneLayerMemo::Key keyNow;
+            if (getSceneLayerKey(SceneLayerReads(), &keyNow, 0) && (keyNow == layerKey)) {
+                _caches->instances.store(upstream, args.context, pattern, instanceSettings, instances);
+            }
+        }
+        if (args.context.reach) {
+            args.context.reach->add(instances->loadReach);
+        }
+        warnings = instances->warnings;
+    }
+
+    IsolateResult pruned;
+    std::vector<PXR_NS::SdfPath>& targets = pruned.targets;
+    U64 isolateKey = isolateSettings;
+    if (instances) {
+        ContentHasher key;
+        key.appendU64(isolateSettings);
+        key.appendU64(instances->kept.size());
+        for (const PXR_NS::SdfPath& path : instances->kept) {
+            key.appendString(path.GetString());
+        }
+        for (const InstanceAuthoring::Removal& removal : instances->removals) {
+            key.appendString(removal.instancer.GetString());
+        }
+        isolateKey = key.finalize();
+    }
     bool remembered = false;
     if (isolating) {
         // What isolating prunes depends on every loaded prim, not only on where the pattern reaches.
         if (args.context.reach) {
             args.context.reach->add({ std::string("/") });
         }
-        remembered = _isolateCache->find(upstream, args.context, pattern, isolateSettings, &targets);
+        remembered = _caches->isolate.find(upstream, args.context, pattern, isolateKey, &pruned);
     }
 
     if (!remembered) {
@@ -480,33 +701,32 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
             };
         }
         const U64 filterKey = isolate ? (U64)eModeDeactivate : (U64)mode;
-        SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches found;
-        if (!SceneNodeAuthoring::matchPattern(&_matches, upstream, pattern, args.context, filterKey, filter, &lease, &found, errorMessage, isolate)) {
+        if (!SceneNodeAuthoring::matchPattern(&_matches, upstream, plainPattern, args.context, filterKey, filter, &lease, &found, errorMessage, isolate)) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
         }
         if (!isolating) {
             if (found.paths.empty() && !isolate && !upstream.isEmpty() && !blank) {
-                *outputScene = upstream;
-                setPersistentMessage(eMessageTypeWarning,
-                                     SceneNodeAuthoring::describeNoMatch(pattern, found, tr("the scene is passed through unchanged").toStdString()));
+                const bool prunesInstances = instances && !instances->removals.empty();
+                if (!PrimSelector::isBlank(plainPattern)) {
+                    const QString consequence = prunesInstances ? tr("only the instances are pruned") : tr("the scene is passed through unchanged");
+                    warnings.insert(warnings.begin(), SceneNodeAuthoring::describeNoMatch(plainPattern, found, consequence.toStdString()));
+                } else if (!prunesInstances) {
+                    warnings.push_back(tr("The scene is passed through unchanged.").toStdString());
+                }
+                if (!prunesInstances) {
+                    *outputScene = upstream;
+                    setPersistentMessage(eMessageTypeWarning, joinLines(warnings));
 
-                return eStatusOK;
+                    return eStatusOK;
+                }
             }
             targets = found.paths;
         } else {
-            if (!lease.isValid()) {
-                lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
-            }
-            const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+            const PXR_NS::UsdStageRefPtr stage = borrowStage();
             if (!stage) {
-                if (errorMessage->empty()) {
-                    *errorMessage = tr("USD could not compose the input scene.").toStdString();
-                }
-                setPersistentMessage(eMessageTypeError, *errorMessage);
-
                 return eStatusFailed;
             }
             // A plain path below an unloaded payload is found without its prim; the viewer never
@@ -517,12 +737,27 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
                     matches.push_back(path);
                 }
             }
+            if (instances) {
+                for (const InstanceAuthoring::Removal& removal : instances->removals) {
+                    const bool whole = std::any_of(matches.begin(), matches.end(), [&removal](const PXR_NS::SdfPath& match) {
+                        return removal.instancer.HasPrefix(match);
+                    });
+                    if (whole) {
+                        pruned.wholeInstancers.push_back(removal.instancer);
+                    }
+                }
+                for (const PXR_NS::SdfPath& path : instances->kept) {
+                    if (stage->GetPrimAtPath(path)) {
+                        matches.push_back(path);
+                    }
+                }
+            }
             // With no loaded match the pattern keeps nothing, and every unloaded branch is pruned
             // with the rest.
             std::vector<PXR_NS::SdfPath> reachPaths;
             if (!matches.empty()) {
                 PrimSelector::Reach reach;
-                if (!PrimSelector::getReach(pattern, &reach, errorMessage)) {
+                if (!PrimSelector::getReach(plainPattern, &reach, errorMessage)) {
                     setPersistentMessage(eMessageTypeError, *errorMessage);
 
                     return eStatusFailed;
@@ -530,25 +765,47 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
                 for (const std::string& prefix : reach.prefixes) {
                     reachPaths.push_back(PXR_NS::SdfPath(prefix));
                 }
+                for (const InstanceSelector::Entry& entry : instanceEntries) {
+                    reachPaths.push_back(PXR_NS::SdfPath(entry.path));
+                }
+                if (instances) {
+                    reachPaths.insert(reachPaths.end(), instances->kept.begin(), instances->kept.end());
+                }
             }
-            const std::function<bool()> abortedFunc = [this]() {
-                return aborted();
-            };
             if (!findIsolateRoots(stage, matches, reachPaths, !args.context.includesEverything(), keeps, mode == eModeHide, abortedFunc, &targets)) {
                 return eStatusFailed;
             }
-            _isolateCache->store(upstream, args.context, pattern, isolateSettings, targets);
+            _caches->isolate.store(upstream, args.context, pattern, isolateKey, pruned);
         }
     }
-    if (targets.empty()) {
+    lease.release();
+    const auto showWarnings = [this, &warnings]() {
+        if (warnings.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, joinLines(warnings));
+        }
+    };
+    if (instances && !pruned.wholeInstancers.empty()) {
+        const std::vector<PXR_NS::SdfPath>& whole = pruned.wholeInstancers;
+        const std::shared_ptr<InstancePrune> partial = std::make_shared<InstancePrune>(*instances);
+        partial->removals.erase(std::remove_if(partial->removals.begin(), partial->removals.end(),
+                                               [&whole](const InstanceAuthoring::Removal& removal) {
+                                                   return std::find(whole.begin(), whole.end(), removal.instancer) != whole.end();
+                                               }),
+                                partial->removals.end());
+        instances = partial;
+    }
+    const bool prunesInstances = instances && !instances->removals.empty();
+    if (targets.empty() && !prunesInstances) {
         *outputScene = upstream;
-        clearPersistentMessage(false);
+        showWarnings();
 
         return eStatusOK;
     }
 
-    SceneLayerMemo::AuthorFunc author = [this, targets, mode](const SceneLayerEdit& edit,
-                                                              std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [this, targets, mode, instances](const SceneLayerEdit& edit,
+                                                                         std::string* error) {
         PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!stage) {
             if (error->empty()) {
@@ -575,11 +832,11 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
             }
         }
 
-        return true;
+        return !instances || InstanceAuthoring::authorRemovals(edit, instances->removals, error);
     };
 
-    // Of the input, the layer reads only the prims it authors on and the metadata: an edit
-    // upstream that keeps them re-stacks the layer without authoring it again.
+    // Of the input, the layer reads only the prims it authors on, the instances it removes and the
+    // metadata: an edit upstream that keeps them re-stacks the layer without authoring it again.
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
     facts.appendU64(targets.size());
@@ -588,13 +845,23 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
     }
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+    if (prunesInstances) {
+        facts.appendU64(instances->removals.size());
+        for (const InstanceAuthoring::Removal& removal : instances->removals) {
+            facts.appendU64(removal.digest);
+        }
+    }
     reads.factsDigest = facts.finalize();
+    if (instances) {
+        reads.valuesRead = true;
+        reads.valuesReadUnder = layerKey;
+    }
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    showWarnings();
 
     return eStatusOK;
 } // USDPrune::renderScene

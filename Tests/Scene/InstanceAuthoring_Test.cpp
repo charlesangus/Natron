@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <numeric>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -84,6 +85,16 @@ struct Fixture {
         InstanceAuthoring::Removal removal;
         std::string error;
         EXPECT_TRUE(InstanceAuthoring::readRemoval(input, kInstancer, mode, ids, frames, [](double frame) { return frame; }, nullptr, &removal, &error)) << error;
+
+        return removal;
+    }
+
+    InstanceAuthoring::Removal readOverTime(InstanceAuthoring::RemovalModeEnum mode,
+                                            const InstanceSelector::TimedIds& ids) const
+    {
+        InstanceAuthoring::Removal removal;
+        std::string error;
+        EXPECT_TRUE(InstanceAuthoring::readRemovalOverTime(input, kInstancer, mode, ids, { 1., 2., 3. }, [](double frame) { return frame; }, nullptr, &removal, &error)) << error;
 
         return removal;
     }
@@ -196,6 +207,54 @@ TEST(InstanceAuthoring, VaryingIdsAreSampledSoThatTheMaskFollowsThem)
     EXPECT_TRUE(result.GetInvisibleIdsAttr().ValueMightBeTimeVarying());
     EXPECT_EQ(Mask({ true, false, false }), maskAt(result, 1.));
     EXPECT_EQ(Mask({ false, false, true }), maskAt(result, 2.));
+}
+
+TEST(InstanceAuthoring, AVaryingNumberOfInstancesIsSampledSoThatTheMaskFollowsIt)
+{
+    Fixture f(2);
+    f.instancer.GetProtoIndicesAttr().Set(PXR_NS::VtIntArray(2, 0), PXR_NS::UsdTimeCode(1.));
+    f.instancer.GetProtoIndicesAttr().Set(PXR_NS::VtIntArray(3, 0), PXR_NS::UsdTimeCode(2.));
+    const PXR_NS::UsdGeomPointInstancer result = f.author(f.read(InstanceAuthoring::eRemovalHide, { 1 }));
+    EXPECT_EQ(3u, authoredSamples(result));
+    EXPECT_EQ(Mask({ true, false }), maskAt(result, 1.));
+    EXPECT_EQ(Mask({ true, false, true }), maskAt(result, 2.));
+}
+
+TEST(InstanceAuthoring, IdsOfEachFrameAreHiddenThereAndDeactivatedTogether)
+{
+    InstanceSelector::TimedIds ids;
+    ids.all = { 1, 3, 4 };
+    ids.perTime = { arrayOf({ 1 }), arrayOf({}), arrayOf({ 3, 4 }) };
+    Fixture f;
+    f.instancer.CreateInvisibleIdsAttr().Set(arrayOf({ 0 }));
+    const InstanceAuthoring::Removal hidden = f.readOverTime(InstanceAuthoring::eRemovalHide, ids);
+    PXR_NS::UsdGeomPointInstancer result = f.author(hidden);
+    EXPECT_EQ(3u, authoredSamples(result));
+    EXPECT_EQ(Ids({ 0, 1 }), invisibleAt(result, 1.));
+    EXPECT_EQ(Ids({ 0 }), invisibleAt(result, 2.));
+    EXPECT_EQ(Ids({ 0, 3, 4 }), invisibleAt(result, 3.));
+
+    // The same ids altogether, at other frames.
+    InstanceSelector::TimedIds moved = ids;
+    std::swap(moved.perTime[0], moved.perTime[2]);
+    EXPECT_NE(hidden.digest, f.readOverTime(InstanceAuthoring::eRemovalHide, moved).digest);
+
+    f.edit.layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    result = f.author(f.readOverTime(InstanceAuthoring::eRemovalDeactivate, ids));
+    EXPECT_EQ(Ids({ 0 }), invisibleAt(result, 3.));
+    EXPECT_EQ(Mask({ false, false, true, false, false }), maskAt(result, 2.));
+}
+
+TEST(InstanceAuthoring, IdsOfOtherFramesAreAnError)
+{
+    InstanceSelector::TimedIds ids;
+    ids.all = { 1 };
+    ids.perTime = { arrayOf({ 1 }), arrayOf({}) };
+    Fixture f;
+    InstanceAuthoring::Removal removal;
+    std::string error;
+    EXPECT_FALSE(InstanceAuthoring::readRemovalOverTime(f.input, kInstancer, InstanceAuthoring::eRemovalHide, ids, { 1., 2., 3. }, [](double frame) { return frame; }, nullptr, &removal, &error));
+    EXPECT_NE("", error);
 }
 
 TEST(InstanceAuthoring, SamplesAreReadAndWrittenAtTheirOwnTimeCodes)

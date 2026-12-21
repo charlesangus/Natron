@@ -114,6 +114,54 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
     return selection;
 }
 
+// /World/inst with the ids of each of ids at times 1, 2, 3...
+PXR_NS::UsdStageRefPtr
+makeVaryingStage(const std::vector<Ids>& ids)
+{
+    const PXR_NS::UsdStageRefPtr stage = makeStage(0);
+    const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")));
+    instancer.CreateIdsAttr();
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const PXR_NS::UsdTimeCode time((double)(i + 1));
+        instancer.GetProtoIndicesAttr().Set(PXR_NS::VtIntArray(ids[i].size(), 0), time);
+        instancer.GetIdsAttr().Set(PXR_NS::VtInt64Array(ids[i].begin(), ids[i].end()), time);
+    }
+
+    return stage;
+}
+
+const std::vector<PXR_NS::UsdTimeCode> kTimes = { PXR_NS::UsdTimeCode(1.), PXR_NS::UsdTimeCode(2.), PXR_NS::UsdTimeCode(3.) };
+
+struct OverTime {
+    InstanceSelector::Selection selection;
+    InstanceSelector::TimedIds ids;
+};
+
+// Resolves text at kTimes and expects that to succeed.
+OverTime
+resolveOverTime(const PXR_NS::UsdStageRefPtr& stage,
+                const std::string& text,
+                InstanceSelector::InstanceSetEnum set,
+                bool keepPerTime = true)
+{
+    OverTime result;
+    std::string error;
+    EXPECT_TRUE(InstanceSelector::resolveOverTime(stage, entryOf(text), set, kTimes, keepPerTime, nullptr, &result.selection, &result.ids, &error)) << error;
+
+    return result;
+}
+
+std::vector<Ids>
+perTime(const InstanceSelector::TimedIds& ids)
+{
+    std::vector<Ids> result;
+    for (const PXR_NS::VtInt64Array& array : ids.perTime) {
+        result.push_back(Ids(array.cbegin(), array.cend()));
+    }
+
+    return result;
+}
+
 std::string
 resolveError(const PXR_NS::UsdStageRefPtr& stage,
              const std::string& text)
@@ -167,7 +215,7 @@ TEST(InstanceSelector, OtherBracketsAreLeftAsTheyWereTyped)
 {
     const char* const texts[] = {
         "", "  ", " /World/Box ", "/World/Box[ab]", "/World/Box[a-c]", "/World/B*[2]", "//inst[2]", "inst[2]", "/World/Box[0-3]/Geo",
-        "/World/Box[0-3]*", "/World/inst.ids[2]", "/World/inst[1,3]", "%/World/Set:all[2]", "//{name:\"a[2]\"}", "/World/* - /World/Box[ab]"
+        "/World/Box[0-3]*", "/World/inst.ids[2]", "/World/Box[1,3]/Geo", "/World/B*[1,3]", "%/World/Set:all[2]", "//{name:\"a[2]\"}", "/World/* - /World/Box[ab]"
     };
     for (const char* text : texts) {
         EXPECT_EQ(Texts({ text }), split(text));
@@ -194,6 +242,14 @@ TEST(InstanceSelector, BadIndicesAreErrorsNamingThePathAndTheText)
     EXPECT_EQ(Texts({ "error: The [ after /World/inst is never closed: write /World/inst[0] to select an instance." }), split("/World/inst[1 3"));
     EXPECT_EQ(Texts({ "error: /World/inst[...][...] cannot be read: only one [...] can follow a path, and an instance inside an instance cannot be selected." }),
               split("/World/inst[2][7]"));
+}
+
+TEST(InstanceSelector, CommasAreErrorsSuggestingSpaces)
+{
+    EXPECT_EQ(Texts({ "error: /World/inst[1,3] separates its instances with commas. Use spaces instead: /World/inst[1 3]." }), split("/World/inst[1,3]"));
+    EXPECT_EQ(Texts({ "error: /World/inst[ 1, 3-5 ,*] separates its instances with commas. Use spaces instead: /World/inst[1 3-5 *]." }),
+              split("/World/Box /World/inst[ 1, 3-5 ,*] /World/Cam"));
+    EXPECT_EQ(split("/World/inst[]"), split("/World/inst[,]"));
 }
 
 TEST(InstanceSelector, EntriesJoinedToSetOperatorsAreErrors)
@@ -283,6 +339,110 @@ TEST(InstanceSelector, InstancesAreReadAtTheGivenTime)
     EXPECT_EQ(Ids({ 6, 8, 9 }), resolve(stage, "/World/inst[0 2-3]", 2.).getSelectedIds());
 }
 
+TEST(InstanceSelector, AStaticInstancerHasTheSameIdsAtEveryTime)
+{
+    const PXR_NS::UsdStageRefPtr stage = makeStage(5, { 14, 13, 12, 11, 10 });
+    for (const char* text : { "/World/inst[1 3]", "/World/inst[*]" }) {
+        const InstanceSelector::Selection expected = resolve(stage, text);
+        const OverTime selected = resolveOverTime(stage, text, InstanceSelector::eInstanceSetSelected);
+        EXPECT_EQ(expected.getSelectedIds(), selected.ids.all);
+        EXPECT_TRUE(selected.ids.perTime.empty());
+        const OverTime others = resolveOverTime(stage, text, InstanceSelector::eInstanceSetUnselected);
+        EXPECT_EQ(expected.getUnselectedIds(), others.ids.all);
+        EXPECT_TRUE(others.ids.perTime.empty());
+    }
+}
+
+TEST(InstanceSelector, InstancesBornLaterAreFollowedByStarAndByTheUnselected)
+{
+    // Born 8 at 2, dead 5 at 2, and reborn 5 at 3.
+    const PXR_NS::UsdStageRefPtr stage = makeVaryingStage({ { 5, 6, 7 }, { 6, 7, 8 }, { 5, 6, 7 } });
+
+    OverTime result = resolveOverTime(stage, "/World/inst[*]", InstanceSelector::eInstanceSetSelected);
+    EXPECT_EQ(Ids({ 5, 6, 7, 8 }), result.ids.all);
+    EXPECT_EQ(std::vector<Ids>({ { 5, 6, 7 }, { 6, 7, 8 }, { 5, 6, 7 } }), perTime(result.ids));
+
+    // Index 1 is id 6 at the first time, and 7 at the second.
+    result = resolveOverTime(stage, "/World/inst[1]", InstanceSelector::eInstanceSetSelected);
+    EXPECT_EQ(Ids({ 6 }), result.ids.all);
+    EXPECT_TRUE(result.ids.perTime.empty());
+
+    result = resolveOverTime(stage, "/World/inst[1]", InstanceSelector::eInstanceSetUnselected);
+    EXPECT_EQ(Ids({ 5, 7, 8 }), result.ids.all);
+    EXPECT_EQ(std::vector<Ids>({ { 5, 7 }, { 7, 8 }, { 5, 7 } }), perTime(result.ids));
+
+    result = resolveOverTime(stage, "/World/inst[1]", InstanceSelector::eInstanceSetUnselected, false);
+    EXPECT_EQ(Ids({ 5, 7, 8 }), result.ids.all);
+    EXPECT_TRUE(result.ids.perTime.empty());
+
+    result = resolveOverTime(stage, "/World/inst[*]", InstanceSelector::eInstanceSetUnselected);
+    EXPECT_EQ(Ids(), result.ids.all);
+    EXPECT_TRUE(result.ids.perTime.empty());
+}
+
+TEST(InstanceSelector, EqualTimesShareTheirIds)
+{
+    // With no ids authored, only the number of instances counts.
+    const PXR_NS::UsdStageRefPtr stage = makeStage(2);
+    const PXR_NS::UsdAttribute protoIndices = PXR_NS::UsdGeomPointInstancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst"))).GetProtoIndicesAttr();
+    protoIndices.Set(PXR_NS::VtIntArray({ 0, 0 }), PXR_NS::UsdTimeCode(1.));
+    protoIndices.Set(PXR_NS::VtIntArray({ 0, 1 }), PXR_NS::UsdTimeCode(2.));
+    OverTime result = resolveOverTime(stage, "/World/inst[*]", InstanceSelector::eInstanceSetSelected);
+    EXPECT_EQ(Ids({ 0, 1 }), result.ids.all);
+    EXPECT_TRUE(result.ids.perTime.empty());
+
+    protoIndices.Set(PXR_NS::VtIntArray({ 0, 1, 1 }), PXR_NS::UsdTimeCode(3.));
+    result = resolveOverTime(stage, "/World/inst[*]", InstanceSelector::eInstanceSetSelected);
+    EXPECT_EQ(std::vector<Ids>({ { 0, 1 }, { 0, 1 }, { 0, 1, 2 } }), perTime(result.ids));
+    ASSERT_EQ(3u, result.ids.perTime.size());
+    EXPECT_TRUE(result.ids.perTime[0].IsIdentical(result.ids.perTime[1]));
+}
+
+TEST(InstanceSelector, AnInstancerEmptyAtTheFirstTimeWarnsOnlyWhenNothingIsSelected)
+{
+    const PXR_NS::UsdStageRefPtr stage = makeVaryingStage({ {}, { 1 }, { 1, 2 } });
+    OverTime result = resolveOverTime(stage, "/World/inst[*]", InstanceSelector::eInstanceSetSelected);
+    EXPECT_EQ(Ids({ 1, 2 }), result.ids.all);
+    EXPECT_EQ(std::vector<Ids>({ {}, { 1 }, { 1, 2 } }), perTime(result.ids));
+    EXPECT_EQ(Texts(), result.selection.warnings);
+
+    const Texts later = { "/World/inst has no instances at the first frame, where indices are looked up, so none is selected. Use /World/inst[*] for all "
+                          "the instances that appear later." };
+    result = resolveOverTime(stage, "/World/inst[0]", InstanceSelector::eInstanceSetSelected);
+    EXPECT_EQ(Ids(), result.ids.all);
+    EXPECT_EQ(later, result.selection.warnings);
+    result = resolveOverTime(stage, "/World/inst[0]", InstanceSelector::eInstanceSetUnselected);
+    EXPECT_EQ(Ids({ 1, 2 }), result.ids.all);
+    EXPECT_EQ(later, result.selection.warnings);
+
+    result = resolveOverTime(makeVaryingStage({ {}, {}, {} }), "/World/inst[*]", InstanceSelector::eInstanceSetSelected);
+    EXPECT_EQ(Texts({ "/World/inst has no instances." }), result.selection.warnings);
+}
+
+TEST(InstanceSelector, ReadingOverTimeFailsOnABadTimeAndStopsWhenAborted)
+{
+    const PXR_NS::UsdStageRefPtr stage = makeVaryingStage({ { 1, 2 }, { 1, 2 }, { 1, 2 } });
+    PXR_NS::UsdGeomPointInstancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")))
+        .GetIdsAttr()
+        .Set(PXR_NS::VtInt64Array({ 1 }), PXR_NS::UsdTimeCode(3.));
+    InstanceSelector::Selection selection;
+    InstanceSelector::TimedIds ids;
+    std::string error;
+    EXPECT_FALSE(InstanceSelector::resolveOverTime(stage, entryOf("/World/inst[*]"), InstanceSelector::eInstanceSetSelected, kTimes, true, nullptr, &selection, &ids, &error));
+    EXPECT_EQ("/World/inst has 2 instances but 1 ids, so its instances cannot be told apart. Give it one id per instance, or remove its ids attribute.", error);
+
+    int polls = 0;
+    const auto aborted = [&polls]() {
+        return ++polls == 2;
+    };
+    EXPECT_FALSE(InstanceSelector::resolveOverTime(stage, entryOf("/World/inst[*]"), InstanceSelector::eInstanceSetSelected, kTimes, true, aborted, &selection, &ids, &error));
+    EXPECT_EQ("", error);
+    EXPECT_EQ(2, polls);
+
+    EXPECT_FALSE(InstanceSelector::resolveOverTime(stage, entryOf("/World/inst[*]"), InstanceSelector::eInstanceSetSelected, {}, true, nullptr, &selection, &ids, &error));
+    EXPECT_NE("", error);
+}
+
 TEST(InstanceSelector, PrimsWithNoInstancesToSelectAreErrors)
 {
     const PXR_NS::UsdStageRefPtr stage = makeStage(5, { 1, 2, 3 });
@@ -339,4 +499,26 @@ TEST(InstanceSelector, AMillionInstancesStayInRanges)
     EXPECT_EQ(count / 2, selection.getSelectedCount());
     EXPECT_EQ((std::size_t)count / 2, selection.missingIndices.size());
     EXPECT_EQ((std::size_t)count / 2, selection.getUnselectedIds().size());
+}
+
+TEST(InstanceSelector, AMillionChangingInstancesAreUnitedOverManyTimes)
+{
+    const std::size_t count = 1000000;
+    const PXR_NS::UsdStageRefPtr stage = makeStage(0);
+    const PXR_NS::UsdAttribute protoIndices = PXR_NS::UsdGeomPointInstancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst"))).GetProtoIndicesAttr();
+    std::vector<PXR_NS::UsdTimeCode> times;
+    for (std::size_t i = 0; i < 10; ++i) {
+        times.push_back(PXR_NS::UsdTimeCode((double)i));
+        protoIndices.Set(PXR_NS::VtIntArray(count + i, 0), times.back());
+    }
+    InstanceSelector::Selection selection;
+    InstanceSelector::TimedIds ids;
+    std::string error;
+    ASSERT_TRUE(InstanceSelector::resolveOverTime(stage, entryOf("/World/inst[0]"), InstanceSelector::eInstanceSetUnselected, times, true, nullptr, &selection, &ids, &error)) << error;
+    ASSERT_EQ(count + 8, ids.all.size());
+    EXPECT_EQ(1, ids.all.front());
+    EXPECT_EQ((std::int64_t)count + 8, ids.all.back());
+    ASSERT_EQ(10u, ids.perTime.size());
+    EXPECT_EQ(count - 1, ids.perTime.front().size());
+    EXPECT_EQ(count + 8, ids.perTime.back().size());
 }

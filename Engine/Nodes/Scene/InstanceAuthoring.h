@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Global/GlobalDefines.h"
 
@@ -57,11 +58,12 @@ enum RemovalModeEnum {
 struct Removal {
     PXR_NS::SdfPath instancer;
     RemovalModeEnum mode = eRemovalDeactivate;
-    // The ids to remove: sorted, each once. With none, nothing is authored.
+    // The ids to remove, at any frame: sorted, each once. With none, nothing is authored.
     std::vector<std::int64_t> ids;
     // Hide only: the project frames to sample, empty to author a default.
     std::vector<double> frames;
-    // Hide only: the input's invisibleIds and ids together, at each of frames or as the default.
+    // Hide only: the input's invisibleIds and the ids to remove together, at each of frames or as
+    // the default.
     // Consecutive equal values share their storage.
     std::vector<PXR_NS::VtInt64Array> invisibleIds;
     // Of everything above: all authorRemovals() depends on besides the edit's time codes.
@@ -71,8 +73,8 @@ struct Removal {
 /**
  * @brief Reads from stage what removing ids, in any order, from the point instancer at path takes.
  *
- * frames are the project frames to sample when the instancer's invisibleIds or ids vary over time.
- * With only one frame, or when neither varies, the removal is a default read at frames.front(), which
+ * frames are the project frames to sample when the instancer's invisibleIds, ids or
+ * protoIndices vary over time. With only one frame, or when none varies, the removal is a default read at frames.front(), which
  * overrides every time sample of the input. frameToTime gives stage's time code at a frame.
  *
  * Returns false with *errorMessage set when path is not a point instancer or frames is empty, and
@@ -87,6 +89,21 @@ bool readRemoval(const PXR_NS::UsdStageRefPtr& stage,
                  const std::function<bool()>& aborted,
                  Removal* removal,
                  std::string* errorMessage);
+
+/**
+ * @brief readRemoval() for ids that differ from frame to frame (InstanceSelector::resolveOverTime(),
+ * whose times are those of frames). Hide removes at each frame the ids of that frame. Deactivate
+ * removes ids.all, since inactiveIds cannot vary, and needs no ids.perTime.
+ **/
+bool readRemovalOverTime(const PXR_NS::UsdStageRefPtr& stage,
+                         const PXR_NS::SdfPath& path,
+                         RemovalModeEnum mode,
+                         const InstanceSelector::TimedIds& ids,
+                         const std::vector<double>& frames,
+                         const std::function<double(double)>& frameToTime,
+                         const std::function<bool()>& aborted,
+                         Removal* removal,
+                         std::string* errorMessage);
 
 /**
  * @brief Authors removals on edit.layer. An instancer is in removals at most once per mode, since

@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -78,7 +79,7 @@ public:
      * expression, where brackets match one character of a name.
      *
      * Returns false with *errorMessage set for brackets that hold no valid index, an entry followed
-     * by more brackets, and an entry joined to a set operator. Whether plainExpression parses is
+     * by more brackets, an entry whose indices commas separate, and an entry joined to a set operator. Whether plainExpression parses is
      * left to PrimSelector.
      **/
     static bool split(const std::string& text,
@@ -133,6 +134,43 @@ public:
                         PXR_NS::UsdTimeCode time,
                         Selection* selection,
                         std::string* errorMessage);
+
+    enum InstanceSetEnum {
+        // What an entry selects.
+        eInstanceSetSelected = 0,
+        // The other instances of its instancer.
+        eInstanceSetUnselected
+    };
+
+    // The ids of some instances of one instancer at several times.
+    struct TimedIds {
+        // The ids of all the times together: sorted, each once.
+        std::vector<std::int64_t> all;
+        // The ids at each time, sorted, each once. Equal neighbours share their storage. Empty when
+        // every time has the ids of all.
+        std::vector<PXR_NS::VtInt64Array> perTime;
+    };
+
+    /**
+     * @brief The ids of the selected or unselected instances of entry at each of times. selection is
+     * what resolve() gives at times.front(), with warnings that hold for all of times.
+     *
+     * An index names the instance at that position at times.front(), whose id is then followed. The
+     * instances of [*], and the unselected ones, are those each time has, so instances born later
+     * are among them. With keepPerTime false, ids->perTime stays empty and only ids->all is filled.
+     *
+     * Returns false as resolve() does, for any of times, and with *errorMessage empty when aborted
+     * turned true.
+     **/
+    static bool resolveOverTime(const PXR_NS::UsdStageRefPtr& stage,
+                                const Entry& entry,
+                                InstanceSetEnum set,
+                                const std::vector<PXR_NS::UsdTimeCode>& times,
+                                bool keepPerTime,
+                                const std::function<bool()>& aborted,
+                                Selection* selection,
+                                TimedIds* ids,
+                                std::string* errorMessage);
 };
 
 NATRON_NAMESPACE_EXIT

@@ -67,7 +67,7 @@ Designs an Edit Scope: a group node marked as the edit target. Interactive edits
 
 ## Phase 581.3: Prototype spike
 
-- [ ] M581.P3.T1 — Test-only scope prototype
+- [x] M581.P3.T1 — Test-only scope prototype
   - files: `Tests/Scene/EditScopeSpike_Test.cpp` (new, deleted in P4.T1), `Tests/CMakeLists.txt`
   - approach: in the test file only, build a Group with Input and Output between a USDCamera and a viewer-less USDMerge. A local `acquireTransformEdit(group, primPath)` finds a USDEditTransform in the group whose pattern names the prim, else creates one, chains it before the Output and sets its pattern. Then apply a `SceneKnobEdit` through `applySceneKnobEdits` with an `UndoHistory`, and check the composed transform downstream of the group. Measure nothing.
   - verify: the test builds and passes: the downstream world transform moves; a second acquire returns the same node; a second prim adds a second processor (or grows the pattern, as P2.T1 proposes); one undo removes both the edit and the created node; the group round-trips through serialization with the processor inside.
@@ -88,3 +88,4 @@ Designs an Edit Scope: a group node marked as the edit target. Interactive edits
 - 2026-11-24 — **Design milestone (user):** design a Gaffer-style Edit Scope first. It is a group node marked as the edit target, where gizmo drags (USDEditTransform handles), prim inspector edits and Scene Graph panel toggles (visibility, active) create or update nodes inside it rather than hidden state. Deliverables: a design doc under `docs/`, a prototype spike if useful, and follow-up milestones as text in the doc, not board rows.
 - 2026-11-24 — The Light Mixer is a node (user, M573), so Edit Scope is not its dependency.
 - 2026-12-21 — The reference study names no other application in `docs/edit-scope.md` (the repo's rule for code and docs): the doc describes the reference behaviours unnamed, and the named study with its local-doc citations goes in this file's P1.T2 note and the PR body is kept unnamed too (PM).
+- 2026-12-21 — `EditScopeSpike_Test` passed, all 5 cases, in remote run 50919852214 on 63ecdb3ea2, before its removal. It lives in `Tests/EditScopeSpike_Test.cpp` in the GuiTests target, not `Tests/Scene/`, because `applySceneKnobEdits` and `UndoHistory` are in NatronGui. The first run (50910465929) found that a prim pattern ignores everything after a newline without an error, so the model stores space-separated paths; follow-up M978 - Prim Patterns Drop Text After A Newline. The spike also found that one undo cannot remove a node a gesture created without a NodeGraph: the creation and reconnect undo commands need the GUI graph. The test records that undo resets the values and leaves the created node, still wired, behind.

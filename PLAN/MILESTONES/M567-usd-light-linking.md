@@ -47,19 +47,19 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 
 ## Phase 567.1: Probe
 
-- [ ] M567.P1.T1 — Probe scene and per-delegate render test
+- [x] M567.P1.T1 — Probe scene and per-delegate render test
   - files: `Tests/Scene/USDLightLinkDelegates_Test.cpp`, `Tests/SuiteProperties.cmake` (`Tests/Scene/*_Test.cpp` is globbed)
   - approach: follow `meanLevel()` in `Tests/Scene/LightLevelsTestUtils.h` (`HydraRender::render`, `stormOrSkip`, `moonRayOrSkip`, `cyclesSettings`). Two spheres over a ground plane; compare fixed pixel rects with and without links. Measure a light link, a shadow link and one linked native instance per delegate (Storm, Cycles, MoonRay, Utility); print the table and assert that the unlinked render is lit. Set the REQUIRE_GL, REQUIRE_CYCLES and REQUIRE_MOONRAY variables on the suite.
   - verify: the gate prints a light-link, shadow-link and instance verdict for all four delegates.
   - size: L
 
-- [ ] M567.P1.T2 — Delegate constants the probe asserts
+- [x] M567.P1.T2 — Delegate constants the probe asserts
   - files: `Engine/Nodes/Scene/RenderDelegates.{h,cpp}`, `Tests/Scene/USDLightLinkDelegates_Test.cpp`, `Tests/Scene/RenderDelegates_Test.cpp`
   - approach: add `honoursLightLinks(id)` and `honoursShadowLinks(id)`, resolving `sceneDefault` first (ids: `CyclesAovs.h`, `MoonRayAovs.h`, `RenderDelegates.h`); the probe asserts them against its measurement. The PM records the measured table under Decisions.
   - verify: constants equal the measurement; an unknown id returns false for both.
   - size: M
 
-- [ ] M567.P1.T3 — Register the light-linking scene index for Cycles and MoonRay
+- [x] M567.P1.T3 — Register the light-linking scene index for Cycles and MoonRay
   - files: `Engine/Nodes/Scene/Utility/UtilityRendererPlugin.cpp` (called from `LiveTextureResolver.cpp`), `Tests/Scene/USDLightLinkDelegates_Test.cpp`
   - approach: `HdsiLightLinkingSceneIndex` is what turns link collections into Hydra categories, and only "Natron Utility" has it. Register it for "Cycles" and "Moonray" with the callback overload of `RegisterSceneIndexForRenderer`, phase 0, `InsertionOrderAtEnd`.
   - verify: the probe shows MoonRay honouring both links; existing goldens unchanged.
@@ -67,13 +67,13 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 
 ## Phase 567.2: Cycles fork
 
-- [ ] M567.P2.T1 — Map light and shadow links onto Cycles light sets
+- [x] M567.P2.T1 — Map light and shadow links onto Cycles light sets
   - files: `src/hydra/{light,geometry,instancer,render_delegate,session}.{h,cpp}`, `geometry.inl` in `.local/forks/cycles-m567` (branch `natron/m567-light-linking`)
   - approach: read the link tokens from the light data source and `HdCategoriesSchema` from the prim, as this delegate syncs from data sources; add `DirtyCategories` to `GetInitialDirtyBitsMask`. Collect all lights and geometry first and assign indices once before the render, not in each parallel Sync. Separate light and shadow tables, ignoring tokens no light uses. Index 0 is reserved for objects in every link in use and is the overflow fallback, and every light mask has bit 0; every other combination, "no category" included, gets 1-63. A light with no link has every bit. Set indices per instance, since Cycles has one `Object` each: follow Natron's `UtilityInstancer::computeInstanceCategories` and add the prim's and instancer's own categories. Tag changed objects, and the light manager with `LIGHT_MODIFIED`. Past 63 combinations warn with the count.
   - verify: review against the index rule; the image build of M567.P2.T2 compiles it.
   - size: L
 
-- [ ] M567.P2.T2 — Bump the Cycles pin
+- [x] M567.P2.T2 — Bump the Cycles pin
   - files: `tools/ci/local/deps/pins-image.json`, `Engine/Nodes/Scene/Shaders/manifest/cycles.json`, `Engine/Nodes/Scene/RenderDelegates.cpp`
   - approach: push the fork branch; set the pin's `version`, `url`, `asset` and `sha256`; `mirror.py upload cycles`; set the manifest's `source.commit`; dispatch `dev-image.yml` before the gate. Set the Cycles constants to true. If F26 - MaterialX Rendering has landed a newer pin, rebase the fork branch on it first.
   - verify: the probe shows Cycles honouring light, shadow and instance links; Cycles goldens unchanged.
@@ -81,31 +81,31 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 
 ## Phase 567.3: The node
 
-- [ ] M567.P3.T1 — Add After and Remove for repeated knob rows
+- [x] M567.P3.T1 — Add After and Remove for repeated knob rows
   - files: `Engine/Nodes/NativeKnobRepeat.{h,cpp}`, `Tests/NativeKnobRepeat_Test.cpp`
   - approach: `NativeKnobRepeat` already has the count, typed blocks, save/load and undo. Add optional Add After and Remove buttons per block that shift the values, animation and expressions of the blocks below and change the count, in one undoable edit. Blocks past the count are deleted, not hidden. A node that does not ask for the buttons is unchanged. M575 - USD Restructure And Graft reuses it.
   - verify: inserting and removing shift an animated key and an expression; undo and a save/load round trip restore the rows; `GeoAttribCreate` and `GeoFuse` unchanged.
   - size: L
 
-- [ ] M567.P3.T2 — Rule rows and light-centric authoring
+- [x] M567.P3.T2 — Rule rows and light-centric authoring
   - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`, `Engine/Nodes/Scene/USDLightLink.reg.inc`, `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`, `Tests/Scene/USDLightLink_Test.cpp`
   - approach: rule rows on `NativeKnobRepeat` (`countMaximum` 1024): `ruleCount` and per row Enable, Light, Includes, Excludes, Type, Prim-Centric (String knobs set up as prim patterns through `configure`; labels equal the readable script names). `authorCollection()` replaces membership, so merge all rows per light and type in memory, then author each collection once on `GetLightLinkCollectionAPI()` or `GetShadowLinkCollectionAPI()`, with the include-root rules from Edge cases. Warnings per Edge cases plus the delegate warning from `RenderDelegates`.
   - verify: gtest on an in-memory stage — links on two lights from two rows, empty includes keeping the root, non-empty includes dropping it, shadow type writes `shadowLink`, a light named by a collection reference (M566), a disabled row, a non-light match warns, removing a row removes its effect.
   - size: L
 
-- [ ] M567.P3.T3 — Prim-centric rows
+- [x] M567.P3.T3 — Prim-centric rows
   - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`, `Tests/Scene/USDLightLink_Test.cpp`
   - approach: resolve the row's Light pattern as the target prims and Includes and Excludes as light patterns, then apply the prim-centric edge case per light. These rows edit a light's current links, upstream ones included, and never replace them.
   - verify: gtest — three lights: Includes naming one leaves the prim lit by it alone and every other prim's lighting unchanged; Excludes removes only the named light; an included light whose link had dropped the root still reaches the prim; two rows on one light merge; a light-centric row in a second chained node replaces the first node's link.
   - size: M
 
-- [ ] M567.P3.T4 — Collection rows
+- [x] M567.P3.T4 — Collection rows
   - files: `Engine/Nodes/Scene/USDLightLink.{h,cpp}`, `Tests/Scene/USDLightLink_Test.cpp`
   - approach: `collectionCount` rows of Prim, Name, Includes, Excludes authored with `authorCollection()` (replace semantics, namespaced names allowed), composed before the rules resolve, so a rule can name a collection from the same node (`%name` or `%/Prim:name`, `docs/USDCollection.md`).
   - verify: gtest — a collection row then a rule using it by `%name`; a blank name warns and authors nothing.
   - size: M
 
-- [ ] M567.P3.T5 — Docs, toolbar entry, icon
+- [x] M567.P3.T5 — Docs, toolbar entry, icon
   - files: `Engine/Nodes/Scene/docs/USDLightLink.md`, `tools/icons/src/USDLightLink.svg`, `Gui/Resources/Images/NativeNodes/USDLightLink.png`
   - approach: docs in the style of the other scene nodes: every knob, rule types, prim-centric rows, row merging, include-root behaviour, the delegate table, and that MoonRay applies the first instance's links to every instance; no reference-app names. Grouping `PLUGIN_GROUP_USD_LIGHTS`.
   - verify: the node shows in the submenu; the docs name every knob and the table matches the constants.
@@ -119,7 +119,7 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 
 ## Phase 567.4: End-to-end check
 
-- [ ] M567.P4.T1 — Render check and Xvfb GUI script
+- [x] M567.P4.T1 — Render check and Xvfb GUI script
   - files: `Tests/gui/usd_lightlink.py`
   - approach: build two spheres, a light and USDLightLink in the Storm viewer and in Cycles, MoonRay or Utility; add a second rule row, remove a row, edit `Excludes`, and assert the stage and that a delegate that honours links re-renders differently; assert the warning text for a delegate the constants say does not. Screenshot the panel at 1920x1080 with five rows. Pass it with `--gui Tests/gui/usd_lightlink.py`.
   - verify: the script passes under Xvfb at 1920x1080; the user OKs the screenshots.
@@ -140,3 +140,4 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 - 2026-12-21 — P3.T6 audit: every In control has a knob and a doc line, and the Out controls are absent. Gaps found: the docs did not mention the collection rows' buttons (added), and the Cycles combination limit had no test (being added to `USDLightLinkDelegates_Test`).
 - 2026-12-21 — Renderer probe (gate 3, run 50873896326). Storm ignores light links, shadow links and links on native instances. Cycles honours light and shadow links, per instance. MoonRay honours both, but gives every native instance the first instance's links. Natron Utility honours both, per instance. The docs and constants already say so.
 - 2026-12-21 — Cycles fork bug found by the combination tests: a light set whose lights are not consecutive in a light tree leaf lost some of them. Fixed in the fork (d7dbc04a2f66) by covering the whole range; the kernel samples and weighs the same range and rejects unlinked lights, so the result is right with a little more noise. Pinned in 88312b4979.
+- 2026-12-21 — Gate 4 (run 50899869419, Cycles fork d7dbc04a2f66 pinned in 88312b4979): ctest 1526 of 1526; usd_lightlink.py 267 of 267 after a script fix (run on the same build), usd_toolbar_menu.py 58 of 58. All tasks done; screenshots sent to the user.

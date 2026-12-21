@@ -39,6 +39,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class ChannelNode;
+
 /**
  * @brief Cooks the channel nodes somebody subscribed to, on the global thread pool, and keeps their
  * sets up to date as the project is edited. An AppInstance owns one. The interface never waits for
@@ -64,6 +66,13 @@ NATRON_NAMESPACE_ENTER
  *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
  *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
  *    the node's error and calls the subscribers.
+ *
+ * Nodes that pass their first input through (ChannelNode::passesFirstInputThrough()), such as
+ * disabled ones
+ *  - They get no job. Their set is the input's, shared and cached under their own hash too, so that
+ *    lookup() finds it; a node reading one waits for the input's job.
+ *  - Their other inputs, their settings and an earlier failure of their own do not count, and an
+ *    error upstream passes on. Enabled again, a node finds the set or failure of that state.
  *
  * Superseded results
  *  - On every batch of hash marks the wanted state is worked out again from the subscriptions, and

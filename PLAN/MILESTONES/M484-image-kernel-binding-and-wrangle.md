@@ -92,3 +92,4 @@ Acceptance sketch:
 - 2026-12-21 — Sample Radius is a knob, default 0, with the zero case in its tooltip. PM default on the consultant's recommendation, not confirmed by the user: inference only works for constant offsets.
 - 2026-12-21 — Overlap recheck: P1.T2 and P1.T3 change code that M483 - Particle Kernel Graph Node's unmerged branch rewrites (`cmake/SlangGlslFunctions.cmake`, `KernelGpuCodegen.cpp` `assemble()`/`emitCoreCall`). No other doing row conflicts. The branch is therefore stacked on milestone/m483-particle-kernel-graph-node and cannot merge before it; line numbers in the briefs were taken on main.
 - 2026-12-21 — Gate 5 green on 4d21acaf2b (run 50887951228): 1514 tests, GPU tests on llvmpipe, `m484_image_wrangle.py` 51 of 51. PR #751, based on M483 - Particle Kernel Graph Node's branch. No hardware GPU has run it.
+- 2026-12-21 — Review round 1 (Codex, PR #751): 4 findings, all fixed in 436de3ca0b; gate 6 green (1514 tests, GUI 51 of 51).

@@ -579,7 +579,7 @@ future core work has solid ground to build on.
 | M459 | ColorWarp 3D View | done | M458 | bosley-executor | E3 | F28 | | [M459-colorwarp-3d-view.md](PLAN/MILESTONES/M459-colorwarp-3d-view.md) |
 | M482 | Geometry VOP Node | done | M351, M360 | natron-executor-2 | E25 | | | [M482-geometry-vop-node.md](PLAN/MILESTONES/M482-geometry-vop-node.md) |
 | M483 | Particle Kernel Graph Node | doing | M482, M406 | natron-executor-5 | E25 | | uat | [M483-particle-kernel-graph-node.md](PLAN/MILESTONES/M483-particle-kernel-graph-node.md) |
-| M484 | Image Kernel Binding And Wrangle | doing | M360, M408 | natron-executor-5 | E25 | | | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
+| M484 | Image Kernel Binding And Wrangle | doing | M360, M408 | natron-executor-5 | E25 | | response | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
 | M485 | Image VOP Node | todo | M482, M484 |  | E25 | | | [M485-image-vop-node.md](PLAN/MILESTONES/M485-image-vop-node.md) |
 | M486 | Channel Network Core | doing | M351 | natron-executor-5 | E26 | F32 | response | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
 | M487 | Channel Export And chop() | todo | M486 |  | E26 | F32 | | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
@@ -1135,6 +1135,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M484 - Image Kernel Binding And Wrangle, ImageWrangle screenshots (natron-executor-5, 2026-12-21):** panel, error and Create Parameters screenshots sent. OK? It merges after M483 - Particle Kernel Graph Node, which waits on UAT.
 
 - **M367 - USD Camera Exposure, the new USDCamera panel layout (natron-executor-5, 2026-12-21):** three tabs (Controls, Lens, Shutter And Exposure) with twirldowns; screenshots sent. OK to merge, or change the grouping?
 

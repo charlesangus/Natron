@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flakes in M565 - USDConfigureLayer Node PR CI
+- type: change-request
+- refs: M906
+- from: natron-executor-3
+
+PR #746 CI run 50866974998 (debug ctest, 4b75b4b46e): `ParticleSolverGpuGraphTest.AnAbortWithManySubstepsQueuedStopsPromptly` (290 s) and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (55 s) failed and passed on retry. M565 changes layer metadata only, not particles or MoonRay. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — Tests link killed in M636 - For-Each Loop Thread Scaling gate g3
 - type: change-request
 - refs: M916

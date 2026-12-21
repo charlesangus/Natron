@@ -54,8 +54,9 @@ class GeoGroupKnobs {
 public:
     /**
      * @brief Declares the group string knob @p groupName and, when @p rules has more than one
-     * class, the Group Type menu @p typeName: the rules' classes in order, then Guess from
-     * Group, which is the default. Labels are the readable script names. @p subject opens the
+     * class and @p typeName is set, the Group Type menu @p typeName: the rules' classes in order,
+     * then Guess from Group, which is the default. With several classes and a null @p typeName
+     * the class is always guessed from the group. Labels are the readable script names. @p subject opens the
      * group tooltip and says what the selection is for ("The points to move.").
      **/
     void declare(KnobHolder* holder,

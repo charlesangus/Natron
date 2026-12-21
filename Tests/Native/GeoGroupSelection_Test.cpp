@@ -294,6 +294,25 @@ TEST(GeoGroupSelection, GuessMixingClassesIsAnErrorOnlyWhenTheNodeOffersAChoice)
     EXPECT_EQ((std::vector<GeoOffset> { 0, 1, 2, 4, 5 }), offsets(s.points(f.detail)));
 }
 
+TEST(GeoGroupSelection, SeveralClassesWithoutAMenuAreGuessed)
+{
+    const Fixture f = makeFixture();
+    const GeoGroupSelectionRules primitivesEdges = rulesOf({ eGeoSelectionClassPrimitives, eGeoSelectionClassEdges }, eGeoSelectionClassPrimitives);
+    EXPECT_EQ(eGeoSelectionClassEdges, resolve(f, "seam", std::nullopt, primitivesEdges).groupClass());
+    EXPECT_EQ(eGeoSelectionClassEdges, resolve(f, "p1-4", std::nullopt, primitivesEdges).groupClass());
+    EXPECT_EQ(eGeoSelectionClassPrimitives, resolve(f, "right", std::nullopt, primitivesEdges).groupClass());
+    EXPECT_EQ(eGeoSelectionClassPrimitives, resolve(f, "1", std::nullopt, primitivesEdges).groupClass());
+
+    const GeoGroupSelection points = resolve(f, "left", std::nullopt, primitivesEdges);
+    EXPECT_EQ(eGeoSelectionClassPrimitives, points.groupClass());
+    EXPECT_EQ((std::vector<GeoOffset> { f.q0 }), offsets(points.primitives(f.detail)));
+
+    GeoGroupSelection mixed;
+    std::string error;
+    EXPECT_FALSE(geoResolveGroupSelection(f.detail, "right seam", std::nullopt, primitivesEdges, &mixed, &error));
+    EXPECT_FALSE(error.empty());
+}
+
 TEST(GeoGroupSelection, TermsOfAnotherClassThanTheGroupTypeAreConverted)
 {
     const Fixture f = makeFixture();
@@ -368,4 +387,37 @@ TEST(GeoGroupSelection, LabelsAreReadableScriptNames)
     EXPECT_EQ(std::string("Source Group Type"), geoKnobLabelFromScriptName("sourceGroupType"));
     EXPECT_EQ(std::string("A Group"), geoKnobLabelFromScriptName("aGroup"));
     EXPECT_EQ(std::string("Hard Points Group"), geoKnobLabelFromScriptName("hardPointsGroup"));
+}
+
+TEST(GeoGroupSelection, SelectGroupAsReadsOneClassAndConverts)
+{
+    const Fixture f = makeFixture();
+    const auto selected = [&](const std::string& pattern, GeoSelectionClassEnum cls) {
+        GeoElementMask mask;
+        std::string error;
+        EXPECT_TRUE(geoSelectGroupAs(f.detail, pattern, cls, &mask, &error)) << pattern << ": " << error;
+        std::vector<GeoOffset> offsets;
+        for (std::size_t i = 0; i < mask.size(); ++i) {
+            if (mask[i]) {
+                offsets.push_back(GeoOffset(i));
+            }
+        }
+
+        return offsets;
+    };
+    EXPECT_EQ(std::vector<GeoOffset>({ 0, 1, 2, 3, 4, 5, 6 }), selected("", eGeoSelectionClassPoints));
+    EXPECT_EQ(std::vector<GeoOffset>({ 1, 2, 4, 5 }), selected("right", eGeoSelectionClassPoints));
+    EXPECT_EQ(std::vector<GeoOffset>({ 1, 4 }), selected("seam", eGeoSelectionClassPoints));
+    EXPECT_EQ(std::vector<GeoOffset>({ f.q0 }), selected("left", eGeoSelectionClassPrimitives));
+    EXPECT_EQ(std::vector<GeoOffset>({ f.q0, f.q1 }), selected("", eGeoSelectionClassPrimitives));
+    EXPECT_TRUE(selected("nowhere", eGeoSelectionClassPoints).empty());
+    EXPECT_TRUE(selected("nowhere", eGeoSelectionClassPrimitives).empty());
+}
+
+TEST(GeoGroupSelection, AttributeClassesMapToSelectionClasses)
+{
+    EXPECT_EQ(eGeoSelectionClassPoints, geoSelectionClassOf(eGeoAttribClassPoint));
+    EXPECT_EQ(eGeoSelectionClassVertices, geoSelectionClassOf(eGeoAttribClassVertex));
+    EXPECT_EQ(eGeoSelectionClassPrimitives, geoSelectionClassOf(eGeoAttribClassPrimitive));
+    EXPECT_EQ(eGeoSelectionClassPoints, geoSelectionClassOf(eGeoAttribClassDetail));
 }

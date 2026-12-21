@@ -419,12 +419,6 @@ patternTokens(const std::string& pattern)
 }
 
 bool
-isBlank(const std::string& text)
-{
-    return text.find_first_not_of(" \t\r\n") == std::string::npos;
-}
-
-bool
 isPackedIntrinsic(const std::string& name)
 {
     return (name == kGeoPackedXformAttr) || (name == kGeoPackedBoundsAttr) || (name == kGeoPackedDetailAttr) || (name == kGeoPackedUSDPathAttr) || (name == kGeoPackedUSDParentXformAttr) || (name == kGeoVDBGridAttr) || (name == kGeoVDBBoundsAttr);
@@ -572,55 +566,29 @@ struct SourcePart {
     GeoElementMask points;
 };
 
-// The primitives every one of whose points the mask holds.
-GeoElementMask
-primitivesOnPoints(const GeoDetail& source,
-                   const GeoElementMask& points)
-{
-    GeoElementMask primitives((std::size_t)source.primitiveMap().offsetSize(), 0);
-    source.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
-        const GeoVertexRange range = source.primitiveVertices(primitive);
-        bool all = range.count > 0;
-        for (GeoOffset k = 0; all && (k < range.count); ++k) {
-            all = points[(std::size_t)source.vertexPoint(range.start + k)] != 0;
-        }
-        primitives[(std::size_t)primitive] = all ? 1 : 0;
-    });
-
-    return primitives;
-}
+const GeoGroupSelectionRules kSourceGroupRules { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives };
+const GeoGroupSelectionRules kTargetGroupRules { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints };
 
 bool
 selectSource(const GeoDetail& source,
              const std::string& group,
-             GeoCopySourceGroupTypeEnum groupType,
+             std::optional<GeoSelectionClassEnum> groupType,
              SourcePart* part,
              std::string* errorMessage)
 {
-    if (isBlank(group)) {
-        part->primitives.assign((std::size_t)source.primitiveMap().offsetSize(), 1);
-        part->points.assign((std::size_t)source.pointMap().offsetSize(), 1);
-
-        return true;
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(source, group, groupType, kSourceGroupRules, &selection, errorMessage)) {
+        return false;
     }
-    GeoGroupTypeEnum type = groupType == eGeoCopySourceGroupTypePoints ? eGeoGroupTypePoints : eGeoGroupTypePrimitives;
-    if (groupType == eGeoCopySourceGroupTypeGuess) {
-        const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypePrimitives };
-        if (!geoGuessGroupType(source, group, allowed, eGeoGroupTypePrimitives, &type, errorMessage)) {
-            return false;
-        }
+    part->primitives = selection.primitives(source);
+    // Selected primitives bring their points when the part is extracted; selected points also keep those no kept primitive uses.
+    if (selection.everything() || (selection.groupClass() == eGeoSelectionClassPoints)) {
+        part->points = selection.points(source);
+    } else {
+        part->points.assign((std::size_t)source.pointMap().offsetSize(), 0);
     }
-    if (type == eGeoGroupTypePoints) {
-        if (!geoSelectElements(source, eGeoAttribClassPoint, group, &part->points, errorMessage)) {
-            return false;
-        }
-        part->primitives = primitivesOnPoints(source, part->points);
 
-        return true;
-    }
-    part->points.assign((std::size_t)source.pointMap().offsetSize(), 0);
-
-    return geoSelectElements(source, eGeoAttribClassPrimitive, group, &part->primitives, errorMessage);
+    return true;
 }
 
 GeoDetailConstPtr
@@ -1195,9 +1163,11 @@ copyGeometryToPoints(const GeoDetailConstPtr& source,
 {
     SourcePart selected;
     GeoElementMask targetSelected;
-    if (!selectSource(*source, params.sourceGroup, params.sourceGroupType, &selected, errorMessage) || !geoSelectElements(target, eGeoAttribClassPoint, params.targetGroup, &targetSelected, errorMessage)) {
+    GeoGroupSelection targetSelection;
+    if (!selectSource(*source, params.sourceGroup, params.sourceGroupType, &selected, errorMessage) || !geoResolveGroupSelection(target, params.targetGroup, std::nullopt, kTargetGroupRules, &targetSelection, errorMessage)) {
         return false;
     }
+    targetSelected = targetSelection.points(target);
     std::vector<GeoOffset> targetPoints;
     target.pointMap().forEachLive([&](GeoIndex,
                                       GeoOffset point) {
@@ -1478,25 +1448,11 @@ GeoCopyToPoints::initializeKnobs()
         return knob;
     };
 
-    _sourceGroup = createString(tr("Source Group"), kGeoCopyToPointsParamSourceGroup,
-                                tr("The part of the Prototype to copy: a group pattern (group names, globs, element numbers, "
-                                   "@attr comparisons, ! and ^). Selected primitives bring the points they use; selected "
-                                   "points bring the primitives all of whose points are selected. Empty copies all of it."),
-                                std::string());
-    _sourceGroupType = createChoice(
-        tr("Source Group Type"), kGeoCopyToPointsParamSourceGroupType,
-        tr("Whether the Source Group selects points or primitives."),
-        { ChoiceOption("guess", tr("Guess From Group").toStdString(),
-                       tr("Points or primitives, from the groups and attributes the pattern names; primitives when it "
-                          "names neither.")
-                           .toStdString()),
-          ChoiceOption("points", tr("Points").toStdString(), tr("The pattern selects Prototype points.").toStdString()),
-          ChoiceOption("primitives", tr("Primitives").toStdString(), tr("The pattern selects Prototype primitives.").toStdString()) },
-        (int)eGeoCopySourceGroupTypeGuess);
-    _targetGroup = createString(tr("Target Group"), kGeoCopyToPointsParamTargetGroup,
-                                tr("The Points to copy onto: a group pattern (group names, globs, element numbers, @attr comparisons, "
-                                   "! and ^). Empty copies onto every point."),
-                                std::string());
+    _sourceGroup.declare(this, parent, kGeoCopyToPointsParamSourceGroup, kGeoCopyToPointsParamSourceGroupType, kSourceGroupRules,
+                         tr("The part of the Prototype to copy. Selected primitives bring the points they use; selected "
+                            "points also bring points no selected primitive uses."));
+    _targetGroup.declare(this, parent, kGeoCopyToPointsParamTargetGroup, nullptr, kTargetGroupRules,
+                         tr("The Points to copy onto."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "pieceSeparator");
     _usePieceAttribute = createToggle(tr("Use Piece Attribute"), kGeoCopyToPointsParamUsePieceAttribute,
@@ -1651,9 +1607,9 @@ GeoCopyToPoints::readParams(double time,
 
         return ((value >= 0) && (value <= last)) ? value : fallback;
     };
-    p.sourceGroup = text(_sourceGroup, p.sourceGroup);
-    p.sourceGroupType = (GeoCopySourceGroupTypeEnum)choice(_sourceGroupType, (int)p.sourceGroupType, (int)eGeoCopySourceGroupTypePrimitives);
-    p.targetGroup = text(_targetGroup, p.targetGroup);
+    p.sourceGroup = _sourceGroup.pattern(time, view);
+    p.sourceGroupType = _sourceGroup.type(time, view);
+    p.targetGroup = _targetGroup.pattern(time, view);
     p.usePieceAttribute = toggle(_usePieceAttribute, p.usePieceAttribute);
     p.pieceAttribute = text(_pieceAttribute, p.pieceAttribute);
     p.packAndInstance = toggle(_packAndInstance, p.packAndInstance);

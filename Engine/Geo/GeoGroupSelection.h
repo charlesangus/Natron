@@ -135,6 +135,20 @@ bool geoResolveGroupSelection(const GeoDetail& detail,
                               GeoGroupSelection* selection,
                               std::string* error);
 
+/**
+ * @brief Reads @p pattern in the one class @p cls, terms of other classes converted, as a mask
+ * over that class: blank selects every live element. For groups with a fixed class and no Group
+ * Type. Edges read as their endpoints.
+ **/
+bool geoSelectGroupAs(const GeoDetail& detail,
+                      std::string_view pattern,
+                      GeoSelectionClassEnum cls,
+                      GeoElementMask* mask,
+                      std::string* error);
+
+/** @brief The selection class whose elements are @p cls; points for the detail class. */
+GeoSelectionClassEnum geoSelectionClassOf(GeoAttribClassEnum cls);
+
 /** @brief The elements of @p from converted to the mask class @p to, by the rules above. */
 GeoElementMask geoConvertSelection(const GeoDetail& detail,
                                    GeoSelectionClassEnum from,

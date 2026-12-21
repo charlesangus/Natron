@@ -594,4 +594,37 @@ geoResolveGroupSelection(const GeoDetail& detail,
     return true;
 }
 
+bool
+geoSelectGroupAs(const GeoDetail& detail,
+                 std::string_view pattern,
+                 GeoSelectionClassEnum cls,
+                 GeoElementMask* mask,
+                 std::string* error)
+{
+    const GeoGroupSelectionRules rules { { cls }, cls };
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(detail, pattern, cls, rules, &selection, error)) {
+        return false;
+    }
+    *mask = selection.elements(detail, attribClassOf(cls));
+
+    return true;
+}
+
+GeoSelectionClassEnum
+geoSelectionClassOf(GeoAttribClassEnum cls)
+{
+    switch (cls) {
+    case eGeoAttribClassVertex:
+        return eGeoSelectionClassVertices;
+    case eGeoAttribClassPrimitive:
+        return eGeoSelectionClassPrimitives;
+    case eGeoAttribClassPoint:
+    case eGeoAttribClassDetail:
+        break;
+    }
+
+    return eGeoSelectionClassPoints;
+}
+
 NATRON_NAMESPACE_EXIT

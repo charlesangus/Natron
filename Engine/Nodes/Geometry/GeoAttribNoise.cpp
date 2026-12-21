@@ -274,10 +274,8 @@ GeoAttribNoise::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoAttribNoiseParamGroup,
-                                 tr("The elements that receive noise: a group pattern read over the Attribute Class (group names, globs, "
-                                    "element numbers, @attr comparisons, ! and ^). Empty is every element."),
-                                 std::string());
+    _group.declare(this, page, kGeoAttribNoiseParamGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
+                   tr("The elements that receive noise, read in the Attribute Class."));
     _attributeClass = geoOpsAddChoiceKnob(this, page, tr("Attribute Class"), kGeoAttribNoiseParamAttributeClass,
                                           tr("The kind of element the attributes belong to."), attributeClassOptions(), 0);
     _attributes = geoOpsAddStringKnob(this, page, tr("Attributes"), kGeoAttribNoiseParamAttributes,
@@ -377,7 +375,7 @@ GeoAttribNoise::updateEnabled()
         }
     }
     if (const KnobChoicePtr cls = _attributeClass.lock()) {
-        if (const KnobStringPtr group = _group.lock()) {
+        if (const KnobStringPtr group = _group.groupKnob()) {
             group->setAllDimensionsEnabled(GeoAttribOps::attributeClassFromIndex(cls->getValue()) != eGeoAttribClassDetail);
         }
     }
@@ -414,7 +412,7 @@ GeoAttribNoise::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoAttribNoiseParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.attributeClass = GeoAttribOps::attributeClassFromIndex(valueAt<KnobChoice, int>(_attributeClass, 0, time, view));
     p.attributes = valueAt<KnobString, std::string>(_attributes, p.attributes, time, view);
     p.size = valueAt<KnobInt, int>(_size, p.size, time, view);

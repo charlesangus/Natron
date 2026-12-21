@@ -754,7 +754,9 @@ hasExactMembers(const PXR_NS::SdfPathExpression& expression)
     const auto onLogic = [&exact](Expression::Op op, int /*position*/) {
         exact = exact || ((op != Expression::Union) && (op != Expression::ImpliedUnion));
     };
-    expression.Walk(onLogic, [](const Expression::ExpressionReference&) { }, [](const Expression::PathPattern&) { });
+    const auto onReference = [](const Expression::ExpressionReference&) { };
+    const auto onPattern = [](const Expression::PathPattern&) { };
+    expression.Walk(onLogic, onReference, onPattern);
 
     return exact;
 }

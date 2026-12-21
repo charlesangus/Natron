@@ -41,6 +41,7 @@
 #include <pxr/imaging/hf/pluginDesc.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 

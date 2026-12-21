@@ -63,7 +63,7 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
     - `PyroSourcing_Test` passes.
     - Every M882 knob-map row assigned to PyroSolver exists, with its label equal to the readable script name.
   - size: L
-- [ ] M884.P1.T3 — Checkpoint identity over the chain
+- [x] M884.P1.T3 — Checkpoint identity over the chain
   - files: `PyroSolver.cpp` (`:4462`, `:4789`), `Engine/Geo/Pyro/PyroCheckpoint.{h,cpp}`, `Tests/Native/PyroCheckpoint_Test.cpp`
   - approach:
     - No new hashing (design call 10). The test proves it.
@@ -73,7 +73,7 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
     - Solve to 20 with interval 5, clear the cache and request 22. Only 21–22 are stepped, and frame 22 equals an uninterrupted run.
     - Editing the microsolver knob makes the checkpoints stale, with the existing info message.
   - size: M
-- [ ] M884.P1.T4 — Timeline cache GUI script
+- [x] M884.P1.T4 — Timeline cache GUI script
   - files: `Tests/gui/m841_pyro_timeline_cache.py` → `Tests/gui/m884_pyro_cache.py`
   - approach: Port to PyroSource → PyroSolver with a test-free chain: a PyroMerge with nothing connected.
   - verify: under Xvfb, scrubbing does not re-solve, and bypassing the PyroMerge resets the cache line.
@@ -88,3 +88,5 @@ PyroSolver becomes the core solver with a Forces microsolver input. Every per-su
 - 2026-12-21 — P1.T1 (69317a4be2, unbuilt): the solver fills `hooks.makeMicrosolvers`, called per substep, because `hooks.microsolvers` is fixed for the frame. `prepareGpu` and `note` are virtuals on the base step. The node-level GPU match is tested at stepper level. Guide naming waits for the shaping nodes (M887). T2 must keep a reset of the velocity background to 0 when no wind step runs, which `hooks.forces` does today.
 - 2026-12-21 — For M886: a node that keeps a `PyroDiffuseCache` across frames must call `releaseGpu()` itself before its GPU runtime goes.
 - 2026-12-21 — P1.T2 (00ec7326b6, unbuilt; CPU pass tests run in a scratch build): `pyroFilterColor` and `PyroGuides` are deleted, so M889 needs an independent reference for its blur checks. The solver's Look tests left `PyroBake_Test` with the page. `m547_pyro_look.py` stays, but its smoke no longer rises without a buoyancy microsolver; the milestone that reworks the look (M893, M895) owns it.
+- 2026-12-21 — P1.T3 (fa7a56eb4b): no production change; the chain is already in the solve hash. For M885's wind node: `PyroSolver::stepperFrom` does not restore the velocity background, so a resumed run with wind differs by rounding (about 2e-20 in density); set it from the `vel` grid before `setActiveTiles` for an exact resume.
+- 2026-12-21 — P1.T4 (3c26dcf7e5): the chain has a VolumeRasterizeAttributes between PyroSource and PyroSolver, since PyroSource emits points and Sourcing reads volumes.

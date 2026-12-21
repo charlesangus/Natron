@@ -176,6 +176,7 @@
 #include "Engine/Nodes/Network/Channel/ChannelNetwork.h"
 #include "Engine/Nodes/Network/Channel/ChannelOutput.h"
 #include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
+#include "Engine/Nodes/Network/Channel/ChannelWave.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
@@ -2353,6 +2354,7 @@ AppManager::loadBuiltinNodePlugins()
     registerKernelPortTypes();
     registerChannelPortTypes();
     registerChannelOutputPlugin();
+    registerChannelWavePlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelParameterPlugin();

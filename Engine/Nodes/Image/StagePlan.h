@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <bitset>
+#include <cstddef>
 #include <functional>
 #include <list>
 #include <mutex>
@@ -606,6 +607,13 @@ bool stageGpuInputView(EffectInstance& effect,
                        const GpuRenderArgs& args,
                        int inputNb,
                        GpuImageView* view) WARN_UNUSED_RETURN;
+
+/**
+ * @brief bytes uploaded to a scratch buffer of args' recorder, which owns it, for a kernel to bind.
+ * Null when bytes is empty or larger than a scratch buffer holds, or the upload fails.
+ **/
+gpu::GpuBuffer* uploadGpuScratch(const GpuRenderArgs& args,
+                                 std::span<const std::byte> bytes) WARN_UNUSED_RETURN;
 
 /**
  * @brief A one-row view of words followed by the chain of the nodes concatenated into input

@@ -1379,8 +1379,8 @@ USDComponentOutput::writeFrameRange(int firstFrame,
         return fail(tr("Cannot create the directory %1.").arg(dir));
     }
     UsdExport::ExportReport report;
-    if (!UsdExport::writeScene(scene, settings, &report)) {
-        return fail(report.error);
+    if (!UsdExport::writeScene(scene, settings, &report, [this]() { return aborted(); })) {
+        return report.aborted ? eStatusFailed : fail(report.error);
     }
     QStringList warnings = report.warnings;
 
@@ -1940,6 +1940,9 @@ USDComponentOutput::buildThumbnailScene(const QString& topPath,
     settings.height = resolutionKnob->getValue(1);
     settings.camera = cameraKnob->getValue();
     settings.defaultLights = lightsKnob->getValue();
+    settings.aborted = [this, job = tThumbnailJob]() {
+        return aborted() || (job && job->isAborted());
+    };
 
     if (const EffectInstancePtr input = getInput(kUSDComponentOutputInputThumbnailScene)) {
         std::string error;

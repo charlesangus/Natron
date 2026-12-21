@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Nodes/Transform/LensModels.h"
@@ -75,10 +76,17 @@ struct Resolved {
         // Nothing distorts; message holds why, without what the caller then does.
         eStatusPassThrough,
         // The lens cannot be used; message holds the error.
-        eStatusError
+        eStatusError,
+        // The lens has maps and no model: maps holds them, and frame the region of the format the
+        // lens spans.
+        eStatusMaps
     };
 
     Status status = eStatusPassThrough;
+    // Set with eStatusMaps. resolveInput() fills liveTextures and frame of maps; after
+    // resolveScene() they are the caller's to fill.
+    SceneLensMaps::Request maps;
+    LensModels::Frame frame = LensModels::Frame();
     LensModels::ModelType type = LensModels::eModelNuke;
     // What model is built from, after the scene's intrinsics and reference size applied.
     ParamValues params {};

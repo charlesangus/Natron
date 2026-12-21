@@ -42,6 +42,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/ScenePrimElements.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -537,11 +538,24 @@ U64 getStageOpenCount();
  * for one-off uses (tests, writing a file); consumers that follow a changing stack keep a
  * SceneStage, and nodes reading their upstream borrow one from SceneQueryPool. The lens maps of
  * the projections it resolves go to projectionLensMaps, and those it cannot resolve to
- * unresolvedProjections, when given (SceneProjectionCameras::resolve()).
+ * unresolvedProjections, when given (SceneProjectionCameras::resolve()). The maps of
+ * lenses no thread has loaded yet go to pendingLensMaps, their projections being unresolved:
+ * loadProjectionLensMaps() before composing leaves none.
  **/
 PXR_NS::UsdStageRefPtr compose(const ScenePayload& payload,
                                LiveTextureSourceList* projectionLensMaps = nullptr,
-                               std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections = nullptr);
+                               std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections = nullptr,
+                               std::vector<SceneLensMaps::Request>* pendingLensMaps = nullptr);
+
+/**
+ * @brief Loads, on the calling thread, the maps payload's projections need of lenses that have
+ * no model, for the next compose() to resolve them. Waits for as long as a live map takes to
+ * render, so it must be called without a SceneWriteBarrier::ReadScope; does nothing on the main
+ * thread. Stops when aborted returns true, and then returns false: the projections of the maps
+ * it did not reach stay unresolved. A map that cannot be loaded is compose()'s to report.
+ **/
+bool loadProjectionLensMaps(const ScenePayload& payload,
+                            const std::function<bool()>& aborted) WARN_UNUSED_RETURN;
 
 /**
  * @brief The payload asset paths layer authors anywhere in its prims and variants, as authored.
@@ -556,11 +570,13 @@ std::set<std::string> getAuthoredPayloadAssets(const PXR_NS::SdfLayerRefPtr& lay
  * is given, each once. Opens the layers not yet open, and the returned references keep them open.
  * Payload arcs are never opened, so a stage's unloaded payloads stay unread: their anchored asset
  * paths are appended to *payloadPaths when it is given, each once, and what they bring in is not
- * followed.
+ * followed. The lens map files those layers name, at any time and in any variant, are appended to
+ * *lensMapPaths when it is given, each once, as the resolver finds them; none is opened.
  **/
 std::vector<PXR_NS::SdfLayerRefPtr> getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
                                                         std::vector<std::string>* missingPaths = nullptr,
-                                                        std::vector<std::string>* payloadPaths = nullptr);
+                                                        std::vector<std::string>* payloadPaths = nullptr,
+                                                        std::vector<std::string>* lensMapPaths = nullptr);
 
 /**
  * @brief The file layers already open that layer brings in through sublayers, references and

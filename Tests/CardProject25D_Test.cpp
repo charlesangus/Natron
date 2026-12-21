@@ -35,6 +35,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -44,6 +45,7 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "LensMapTestUtils.h"
 #include "Native/NativeGpuParity.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
@@ -59,10 +61,12 @@
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Image/Resampler.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Transform/CardProject25D.h"
 #include "Engine/Nodes/Transform/CardProjectMath.h"
@@ -276,6 +280,22 @@ TEST(CardProjectMathTest, ACardBehindTheCameraIsInvalid)
     EXPECT_FALSE(CardProjectMath::outputToSource(p, 32., 24., &sx, &sy));
 }
 
+namespace {
+const char* const kRadialLens = "            uniform token model = \"nuke\"\n"
+                                "            float parameters:k1 = -0.05\n";
+
+// Writes plane, whose rows run bottom-up, as a float EXR over its window.
+bool
+writeMap(const std::string& path,
+         const RenderedPlane& plane)
+{
+    const int width = plane.window.width();
+    const int height = plane.window.height();
+
+    return LensMapTest::writeExr(path, width, height, RectI(0, 0, width, height), plane.pixels);
+}
+} // namespace
+
 class CardProject25DTest
     : public BaseTest {
 protected:
@@ -430,6 +450,11 @@ protected:
         ASSERT_TRUE(effect->placeInFrontOfCamera(&error)) << error;
     }
 
+    std::string mapPath()
+    {
+        return (_dir.path() + QString::fromUtf8("/map") + QString::number(_files++) + QString::fromUtf8(".exr")).toStdString();
+    }
+
     // An STMap of the lens on the camera of reader, as LensDistortion renders it.
     NodePtr makeLensMap(const NodePtr& source,
                         const NodePtr& reader,
@@ -528,13 +553,41 @@ protected:
         connectNodes(zero, card, input, true);
     }
 
+    // makeLensSetup() with a camera whose lens has maps and no model: files written from maps, the
+    // Undistort and the Redistort STMap of kRadialLens.
+    void makeMapLensSetup(NodePtr* source,
+                          NodePtr* card,
+                          NodePtr maps[2])
+    {
+        std::string attributes;
+        NodePtr mapSource = make(kTestPluginIDParitySource);
+        ASSERT_TRUE(bool(mapSource));
+        NodePtr modelReader = makeReader(lensScene(kRadialLens));
+        ASSERT_TRUE(bool(modelReader));
+        const char* const directions[2] = { kLensDistortionDirectionUndistort, kLensDistortionDirectionDistort };
+        const char* const names[2] = { "undistortMap", "redistortMap" };
+        for (int k = 0; k < 2; ++k) {
+            maps[k] = makeLensMap(mapSource, modelReader, directions[k]);
+            ASSERT_TRUE(bool(maps[k]));
+            RenderedPlane plane;
+            std::string error;
+            ASSERT_TRUE(renderRGBA(maps[k], 1., &plane, &error)) << error;
+            // The map inputs ignore alpha, where a lens's map is transparent at alpha 0.
+            for (std::size_t i = 3; i < plane.pixels.size(); i += 4) {
+                plane.pixels[i] = 1.f;
+            }
+            const std::string path = (_dir.path() + QString::fromUtf8("/map") + QString::number(_files++) + QString::fromUtf8(".exr")).toStdString();
+            ASSERT_TRUE(writeMap(path, plane)) << path;
+            attributes += std::string("            asset ") + names[k] + " = @" + path + "@\n";
+        }
+        NodePtr reader;
+        makeLensSetup(lensScene(attributes), source, &reader, card);
+    }
+
     std::vector<NodePtr> _nodes;
     QTemporaryDir _dir;
     int _files = 0;
 };
-
-const char* const kRadialLens = "            uniform token model = \"nuke\"\n"
-                                "            float parameters:k1 = -0.05\n";
 
 TEST_F(CardProject25DTest, DefaultsAndScriptNames)
 {
@@ -871,6 +924,346 @@ TEST_F(CardProject25DTest, ARenderLensRendersAsItsRedistortMap)
     EXPECT_LE(maxInteriorDifference(mapped, lens, 2), 2e-3) << describeInteriorDifference(mapped, lens, 2, 2e-3);
 }
 
+// A lens with maps and no model against the same maps, from the lens as a model, on the map inputs.
+TEST_F(CardProject25DTest, AMapOnlyLensRendersAsItsMapsConnected)
+{
+    NodePtr source;
+    NodePtr card;
+    NodePtr maps[2];
+    makeMapLensSetup(&source, &card, maps);
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    std::string error;
+    const std::string none = SceneLensSource::noneLensId();
+    const std::string first = SceneLensSource::defaultLensId();
+    RenderedPlane plain;
+    ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, first));
+    RenderedPlane projection;
+    ASSERT_TRUE(renderRGBA(card, 1., &projection, &error)) << error;
+    EXPECT_GT(maxInteriorDifference(plain, projection, 2), 0.01);
+
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRenderLens, first));
+    RenderedPlane both;
+    ASSERT_TRUE(renderRGBA(card, 1., &both, &error)) << error;
+    EXPECT_GT(maxInteriorDifference(projection, both, 2), 0.01);
+
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, none));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRenderLens, none));
+    connectNodes(maps[0], card, kCardProject25DInputUndistort, true);
+    connectNodes(maps[1], card, kCardProject25DInputRedistort, true);
+    RenderedPlane mapped;
+    ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
+    EXPECT_LE(maxInteriorDifference(mapped, both, 2), 1e-4) << describeInteriorDifference(mapped, both, 2, 1e-4);
+
+    disconnectNodes(maps[1], card, true);
+    connectIdentityMap(card, kCardProject25DInputRedistort, kCardProject25DParamRedistortMode);
+    ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
+    EXPECT_LE(maxInteriorDifference(mapped, projection, 2), 1e-4) << describeInteriorDifference(mapped, projection, 2, 1e-4);
+}
+
+TEST_F(CardProject25DTest, AMissingLensMapFileIsAnError)
+{
+    NodePtr source;
+    NodePtr reader;
+    NodePtr card;
+    const std::string path = (_dir.path() + QString::fromUtf8("/missing.exr")).toStdString();
+    makeLensSetup(lensScene("            asset undistortMap = @" + path + "@\n"), &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+    RenderedPlane plane;
+    std::string error;
+    EXPECT_FALSE(renderRGBA(card, 1., &plane, &error));
+    QString message;
+    int type = 0;
+    card->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeError, type);
+    EXPECT_NE(-1, message.indexOf(QString::fromUtf8("Projection Lens"))) << message.toStdString();
+}
+
+// A map of another resolution than the plate's is the same lens: here one scaling the plate.
+TEST_F(CardProject25DTest, ALensMapOfAnotherResolutionRendersAlike)
+{
+    const int sizes[3][2] = { { (int)kFrameWidth, (int)kFrameHeight }, { 160, 120 }, { 32, 24 } };
+    RenderedPlane atPlateResolution;
+    for (int i = 0; i < 3; ++i) {
+        SCOPED_TRACE(sizes[i][0]);
+        const std::string path = mapPath();
+        ASSERT_TRUE(LensMapTest::writeScalingMap(path, sizes[i][0], sizes[i][1], 0.5)) << path;
+        NodePtr source;
+        NodePtr reader;
+        NodePtr card;
+        makeLensSetup(lensScene("            asset undistortMap = @" + path + "@\n"), &source, &reader, &card);
+        if (HasFatalFailure()) {
+            return;
+        }
+        std::string error;
+        RenderedPlane plain;
+        ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+        ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+        RenderedPlane mapped;
+        ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
+        EXPECT_GT(maxInteriorDifference(plain, mapped, 3), 0.01);
+        if (i == 0) {
+            atPlateResolution = mapped;
+        } else {
+            // Within the border a coarse map keeps its edge texels' displacement.
+            EXPECT_LE(maxInteriorDifference(atPlateResolution, mapped, 3), 2e-3) << describeInteriorDifference(atPlateResolution, mapped, 3, 2e-3);
+        }
+    }
+}
+
+// The lens a map was made from renders as the map does whatever the map's own aspect ratio: the
+// model scales with the aperture's width alone, so the map must not stretch to the aperture's height.
+TEST_F(CardProject25DTest, ALensMapOfAnotherAspectRendersAsItsModel)
+{
+    const double k1 = -0.2;
+    NodePtr source;
+    NodePtr reader;
+    NodePtr card;
+    makeLensSetup(lensScene("            uniform token model = \"nuke\"\n"
+                            "            float parameters:k1 = -0.2\n"),
+                  &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::string error;
+    RenderedPlane plain;
+    ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+    RenderedPlane modelled;
+    ASSERT_TRUE(renderRGBA(card, 1., &modelled, &error)) << error;
+    ASSERT_GT(maxInteriorDifference(plain, modelled, 3), 0.02);
+
+    struct MapFormat {
+        int width;
+        int height;
+        double par;
+    };
+    const MapFormat formats[3] = { { 256, 192, 1. }, { 256, 256, 1. }, { 128, 256, 2. } };
+    for (const MapFormat& format : formats) {
+        SCOPED_TRACE(std::to_string(format.width) + "x" + std::to_string(format.height));
+        const std::string path = mapPath();
+        ASSERT_TRUE(LensMapTest::writeRadialMap(path, format.width, format.height, format.par, k1)) << path;
+        makeLensSetup(lensScene("            asset undistortMap = @" + path + "@\n"), &source, &reader, &card);
+        if (HasFatalFailure()) {
+            return;
+        }
+        ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+        RenderedPlane mapped;
+        ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
+        // Stretching the square map moves the frame's top edge by about 2 pixels, 0.08 in green.
+        EXPECT_LE(maxInteriorDifference(modelled, mapped, 3), 5e-3) << describeInteriorDifference(modelled, mapped, 3, 5e-3);
+    }
+}
+
+// The render lens sends the frame's edge past the format, onto a larger card, and the projection
+// lens brings it back: the two cancel only where the projection map's overscan is read.
+TEST_F(CardProject25DTest, AnOverscanLensMapIsUsedOutsideItsFormat)
+{
+    const int width = (int)kFrameWidth;
+    const int height = (int)kFrameHeight;
+    const std::string redistort = mapPath();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(redistort, width, height, 1.25)) << redistort;
+    const RectI windows[2] = { RectI(-16, -12, width + 16, height + 12), RectI(0, 0, width, height) };
+    for (int i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        const std::string undistort = mapPath();
+        ASSERT_TRUE(LensMapTest::writeScalingMap(undistort, width, height, windows[i], 0.8)) << undistort;
+        NodePtr source;
+        NodePtr reader;
+        NodePtr card;
+        makeLensSetup(lensScene("            asset undistortMap = @" + undistort + "@\n            asset redistortMap = @" + redistort + "@\n"), &source, &reader, &card);
+        if (HasFatalFailure()) {
+            return;
+        }
+        ASSERT_TRUE(setKnobValues(card, kCardProject25DParamUniformScale, { 2. }));
+        std::string error;
+        RenderedPlane plain;
+        ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+        ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+        ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRenderLens, std::string(SceneLensSource::defaultLensId())));
+        RenderedPlane both;
+        ASSERT_TRUE(renderRGBA(card, 1., &both, &error)) << error;
+        if (i == 0) {
+            EXPECT_LE(maxInteriorDifference(plain, both, 2), 2e-3) << describeInteriorDifference(plain, both, 2, 2e-3);
+        } else {
+            EXPECT_GT(maxInteriorDifference(plain, both, 2), 0.01);
+        }
+    }
+}
+
+// The redistort map halves the plate, so its inverse has positions over the middle half alone: that
+// half must render to its edge as with the undistort map that has positions everywhere.
+TEST_F(CardProject25DTest, ALensWithOnlyARedistortMapRendersToTheEdgeOfItsInverse)
+{
+    const int width = (int)kFrameWidth;
+    const int height = (int)kFrameHeight;
+    const std::string undistort = mapPath();
+    const std::string redistort = mapPath();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(undistort, 4 * width, 4 * height, 2.)) << undistort;
+    ASSERT_TRUE(LensMapTest::writeScalingMap(redistort, 4 * width, 4 * height, 0.5)) << redistort;
+    const std::string lenses[2] = { "            asset undistortMap = @" + undistort + "@\n", "            asset redistortMap = @" + redistort + "@\n" };
+    RenderedPlane planes[2];
+    for (int i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        NodePtr source;
+        NodePtr reader;
+        NodePtr card;
+        makeLensSetup(lensScene(lenses[i]), &source, &reader, &card);
+        if (HasFatalFailure()) {
+            return;
+        }
+        ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+        std::string error;
+        ASSERT_TRUE(renderRGBA(card, 1., &planes[i], &error)) << error;
+        ASSERT_EQ((std::size_t)width * height * 4, planes[i].pixels.size());
+    }
+    double worst = 0.;
+    double brightest = 0.;
+    for (int y = height / 4; y < 3 * height / 4; ++y) {
+        for (int x = width / 4; x < 3 * width / 4; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                const std::size_t i = ((std::size_t)y * width + x) * 4 + c;
+                worst = std::max(worst, (double)std::abs(planes[0].pixels[i] - planes[1].pixels[i]));
+                brightest = std::max(brightest, (double)planes[1].pixels[i]);
+            }
+        }
+    }
+    EXPECT_GT(brightest, 0.1);
+    EXPECT_LE(worst, 5e-3);
+}
+
+TEST_F(CardProject25DTest, ALiveLensMapRendersAsItsFileDoes)
+{
+    NodePtr mapSource = make(kTestPluginIDParitySource);
+    NodePtr modelReader = makeReader(lensScene(kRadialLens));
+    ASSERT_TRUE(mapSource && modelReader);
+    NodePtr map = makeLensMap(mapSource, modelReader, kLensDistortionDirectionUndistort);
+    ASSERT_TRUE(bool(map));
+    std::string error;
+    RenderedPlane positions;
+    ASSERT_TRUE(renderRGBA(map, 1., &positions, &error)) << error;
+    const std::string path = mapPath();
+    ASSERT_TRUE(writeMap(path, positions)) << path;
+
+    const std::string first = SceneLensSource::defaultLensId();
+    NodePtr source;
+    NodePtr reader;
+    NodePtr card;
+    makeLensSetup(lensScene("            asset undistortMap = @" + path + "@\n"), &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    RenderedPlane plain;
+    ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, first));
+    RenderedPlane fromFile;
+    ASSERT_TRUE(renderRGBA(card, 1., &fromFile, &error)) << error;
+    EXPECT_GT(maxInteriorDifference(plain, fromFile, 2), 0.01);
+
+    const std::string bareCamera = "#usda 1.0\n"
+                                   "def Xform \"World\"\n{\n"
+                                   "    def Camera \"Cam\"\n    {\n"
+                                   "        float focalLength = 50\n"
+                                   "        float horizontalAperture = 36\n"
+                                   "        float verticalAperture = 27\n"
+                                   "    }\n}\n";
+    makeLensSetup(bareCamera, &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodePtr sceneLens = make(PLUGINID_NATRON_USDLENSDISTORTION);
+    ASSERT_TRUE(bool(sceneLens));
+    disconnectNodes(reader, card, true);
+    connectNodes(reader, sceneLens, kUSDLensDistortionInputScene, true);
+    connectNodes(map, sceneLens, kUSDLensDistortionInputUndistortMap, true);
+    ASSERT_TRUE(setKnobValue(sceneLens, kUSDLensDistortionParamPrimPattern, std::string("/World/Cam")));
+    ASSERT_TRUE(setKnobValue(sceneLens, kUSDLensDistortionParamAddToLenses, std::string("append")));
+    ASSERT_TRUE(setKnobValue(sceneLens, "model", std::string("none")));
+    connectNodes(sceneLens, card, kCardProject25DInputRender, true);
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, first));
+    RenderedPlane live;
+    // A live map is only ever rendered on a render thread.
+    bool rendered = false;
+    std::thread renderThread([&]() { rendered = renderRGBA(card, 1., &live, &error); });
+    renderThread.join();
+    ASSERT_TRUE(rendered) << error;
+    EXPECT_LE(maxInteriorDifference(fromFile, live, 2), 1e-4) << describeInteriorDifference(fromFile, live, 2, 1e-4);
+}
+
+TEST_F(CardProject25DTest, ALensWithAModelAndMapsUsesTheModel)
+{
+    const std::string path = mapPath();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(path, (int)kFrameWidth, (int)kFrameHeight, 0.5)) << path;
+    const std::string maps = "            asset undistortMap = @" + path + "@\n            asset redistortMap = @" + path + "@\n";
+    const char* const lensParams[2] = { kCardProject25DParamProjectionLens, kCardProject25DParamRenderLens };
+    for (const char* lensParam : lensParams) {
+        SCOPED_TRACE(lensParam);
+        const std::string lenses[3] = { kRadialLens, kRadialLens + maps, maps };
+        RenderedPlane planes[3];
+        for (int i = 0; i < 3; ++i) {
+            NodePtr source;
+            NodePtr reader;
+            NodePtr card;
+            makeLensSetup(lensScene(lenses[i]), &source, &reader, &card);
+            if (HasFatalFailure()) {
+                return;
+            }
+            ASSERT_TRUE(setKnobValue(card, lensParam, std::string(SceneLensSource::defaultLensId())));
+            std::string error;
+            ASSERT_TRUE(renderRGBA(card, 1., &planes[i], &error)) << error;
+            QString message;
+            int type = 0;
+            card->getPersistentMessage(&message, &type, false);
+            EXPECT_TRUE(message.isEmpty()) << message.toStdString();
+        }
+        EXPECT_EQ(0., maxDifference(planes[0], planes[1]));
+        EXPECT_GT(maxInteriorDifference(planes[2], planes[1], 2), 0.01);
+    }
+}
+
+TEST_F(CardProject25DTest, AnAbortedLensMapLoadLeavesNoMessageAndTheNextRenderLoadsIt)
+{
+    // Large enough to be read in several bands.
+    const std::string path = mapPath();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(path, 1024, 768, 0.5)) << path;
+    NodePtr source;
+    NodePtr reader;
+    NodePtr card;
+    makeLensSetup(lensScene("            asset undistortMap = @" + path + "@\n"), &source, &reader, &card);
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::string error;
+    RenderedPlane plain;
+    ASSERT_TRUE(renderRGBA(card, 1., &plain, &error)) << error;
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+    SceneLensMaps::Request request;
+    request.undistortMap = path;
+    {
+        const LensMapTest::AbortInMapRead abort;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted,
+                  LensMapTest::renderAbortable(card, 1., RectI(0, 0, (int)kFrameWidth, (int)kFrameHeight), abort.abortInfo()));
+        EXPECT_TRUE(abort.reached());
+    }
+    EXPECT_TRUE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+    QString message;
+    int type = 0;
+    card->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.isEmpty()) << message.toStdString();
+
+    RenderedPlane mapped;
+    ASSERT_TRUE(renderRGBA(card, 1., &mapped, &error)) << error;
+    EXPECT_GT(maxInteriorDifference(plain, mapped, 2), 0.01);
+    EXPECT_FALSE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+}
+
 TEST_F(CardProject25DTest, AConnectedMapOverridesTheLens)
 {
     NodePtr source;
@@ -988,6 +1381,10 @@ protected:
     }
 };
 
+class CardProject25DGpuLensTest
+    : public CardProject25DGpuTest {
+};
+
 // A turned, shrunk card under a cubic filter, so the frame has filtered taps, the card's edges and
 // the opaque outside.
 TEST_F(CardProject25DGpuTest, ATurnedCardRendersAlikeOnTheGpu)
@@ -1031,7 +1428,7 @@ TEST_F(CardProject25DGpuTest, MotionBlurRendersAlikeOnTheGpu)
     expectGpuParity("panning camera", { source, camera, card }, card, 2.);
 }
 
-TEST_F(CardProject25DGpuTest, AMapPairRendersAlikeOnTheGpu)
+TEST_F(CardProject25DGpuLensTest, AMapPairRendersAlikeOnTheGpu)
 {
     NodePtr source;
     NodePtr camera;
@@ -1061,7 +1458,7 @@ TEST_F(CardProject25DGpuTest, AMapPairRendersAlikeOnTheGpu)
 
 // A single map's other side is its inverse, solved on the CPU. The map is a diagonal IDistort ramp,
 // so its inverse is not a translation.
-TEST_F(CardProject25DGpuTest, AOneMapRendersAlikeOnTheGpu)
+TEST_F(CardProject25DGpuLensTest, AOneMapRendersAlikeOnTheGpu)
 {
     NodePtr source;
     NodePtr camera;
@@ -1089,7 +1486,7 @@ TEST_F(CardProject25DGpuTest, AOneMapRendersAlikeOnTheGpu)
 // The inverse is solved from the map's pixels before the card's region records, so a map rendered
 // on the GPU is read back from the frame's store rather than rendered again while the region holds
 // its buffers.
-TEST_F(CardProject25DGpuTest, AOneMapRenderedOnTheGpuRendersAlike)
+TEST_F(CardProject25DGpuLensTest, AOneMapRenderedOnTheGpuRendersAlike)
 {
     NodePtr source;
     NodePtr camera;
@@ -1124,7 +1521,7 @@ TEST_F(CardProject25DGpuTest, AOneMapRenderedOnTheGpuRendersAlike)
 }
 
 // A 3DE anamorphic lens on both cameras, with the card turned so the lenses do not cancel.
-TEST_F(CardProject25DGpuTest, SceneLensesRenderAlikeOnTheGpu)
+TEST_F(CardProject25DGpuLensTest, SceneLensesRenderAlikeOnTheGpu)
 {
     NodePtr source;
     NodePtr reader;
@@ -1141,6 +1538,24 @@ TEST_F(CardProject25DGpuTest, SceneLensesRenderAlikeOnTheGpu)
 
     ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRenderLens, std::string(SceneLensSource::noneLensId())));
     expectGpuParity("projection lens", { source, reader, card }, card, 1.);
+}
+
+TEST_F(CardProject25DGpuLensTest, AMapOnlyLensRendersAlikeOnTheGpu)
+{
+    NodePtr source;
+    NodePtr card;
+    NodePtr maps[2];
+    makeMapLensSetup(&source, &card, maps);
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRenderLens, std::string(SceneLensSource::defaultLensId())));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, std::string(SceneLensSource::defaultLensId())));
+    expectGpuParity("both lenses", { source, card }, card, 1.);
+
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRenderLens, std::string(SceneLensSource::noneLensId())));
+    expectGpuParity("projection lens", { source, card }, card, 1.);
 }
 
 namespace {

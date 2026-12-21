@@ -27,12 +27,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -43,11 +46,15 @@
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 
+#include "Engine/AbortPollHook.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
@@ -281,6 +288,8 @@ struct LiveTextureExport {
     double frame = 0.;
     QString path;
     bool needed = false;
+    // Whether a lens reads it as a map of positions.
+    bool lensMapInput = false;
 };
 
 // Letters, digits, '_', '-' and '.' kept, anything else '_': a node's name as a file name.
@@ -302,13 +311,37 @@ fileNameOf(const std::string& name)
  * @brief Every URI sources author over their frames, keyed to the file in directory it is
  * exported to: <node>_<layer>.exr for a source that does not vary, else <node>_<layer>.<frame>.exr,
  * the frame padded to 4 digits. A lens map, whose maps are shared by every projection through the
- * same lens, goes to lensMap_<hash>.exr.
+ * same lens, goes to lensMap_<hash>.exr. When two would go to one file, as fileNameOf() may give
+ * two nodes the same name, the later gets a hash of its node and layer before the frame.
  **/
 std::map<std::string, LiveTextureExport>
 planLiveTextureExports(const LiveTextureSourceList& sources,
                        const QString& directory)
 {
     std::map<std::string, LiveTextureExport> exports;
+    std::set<QString> taken;
+    const auto add = [&exports, &taken](const std::string& uri, const LiveTextureExport& e, const QString& stem, const QString& suffix) {
+        if (exports.find(uri) != exports.end()) {
+            return;
+        }
+        LiveTextureExport planned = e;
+        planned.path = stem + suffix;
+        // The node and layer first, so that the name stays from one export to the next; the URI
+        // changes with the image.
+        ContentHasher names;
+        names.appendString(e.source.nodeName);
+        names.appendString(e.source.layer);
+        ContentHasher whole;
+        whole.appendString(uri);
+        for (U64 hash : { names.finalize(), whole.finalize() }) {
+            if (taken.find(planned.path) == taken.end()) {
+                break;
+            }
+            planned.path = stem + QString::fromUtf8("_%1").arg((qulonglong)hash, 16, 16, QLatin1Char('0')) + suffix;
+        }
+        taken.insert(planned.path);
+        exports.insert(std::make_pair(uri, planned));
+    };
 
     for (const LiveTextureSource& source : sources) {
         if (source.kind == LiveTextureSource::eKindLensMap) {
@@ -316,8 +349,9 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
                 LiveTextureExport e;
                 e.source = source;
                 e.frame = map.frame;
-                e.path = QDir(directory).filePath(QString::fromUtf8(kSceneLensMapUriNode "_%1.exr").arg((qulonglong)SceneLensMapBake::getHash(*map.request), 16, 16, QLatin1Char('0')));
-                exports.insert(std::make_pair(SceneLensMapBake::getUri(*map.request), e));
+                add(SceneLensMapBake::getUri(*map.request), e,
+                    QDir(directory).filePath(QString::fromUtf8(kSceneLensMapUriNode "_%1").arg((qulonglong)SceneLensMapBake::getHash(*map.request), 16, 16, QLatin1Char('0'))),
+                    QString::fromUtf8(".exr"));
             }
             continue;
         }
@@ -328,8 +362,8 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
             LiveTextureExport e;
             e.source = source;
             e.frame = frame;
-            e.path = source.varying ? QString::fromUtf8("%1.%2.exr").arg(stem).arg((int)source.getSourceFrame(frame), 4, 10, QLatin1Char('0')) : stem + QString::fromUtf8(".exr");
-            exports.insert(std::make_pair(source.getUri(frame), e));
+            add(source.getUri(frame), e, stem,
+                source.varying ? QString::fromUtf8(".%1.exr").arg((int)source.getSourceFrame(frame), 4, 10, QLatin1Char('0')) : QString::fromUtf8(".exr"));
         }
     }
 
@@ -338,12 +372,15 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
 
 /**
  * @brief Writes buffer to path as RGBA OpenEXR, top row first: half float for an image, full float
- * for data, such as a lens map's plate positions, that half float would round past its use.
+ * for data, such as a lens map's plate positions, that half float would round past its use. window
+ * places the buffer in its format, for a reader that needs to know the format; when null the file
+ * holds the buffer alone.
  **/
 bool
 writeLiveTextureFile(const LiveTextureBufferConstPtr& buffer,
                      const QString& path,
                      bool fullFloat,
+                     const LiveTextureWindow& window,
                      std::string* error)
 {
     const std::string file = path.toStdString();
@@ -356,6 +393,20 @@ writeLiveTextureFile(const LiveTextureBufferConstPtr& buffer,
     }
     OIIO::ImageSpec spec(buffer->getWidth(), buffer->getHeight(), 4, fullFloat ? OIIO::TypeDesc::FLOAT : OIIO::TypeDesc::HALF);
     spec.attribute("compression", "zip");
+    if (!window.isNull()) {
+        if ((window.window.width() != buffer->getWidth()) || (window.window.height() != buffer->getHeight())) {
+            *error = USDWrite::tr("the image is not the size of its data window.").toStdString();
+
+            return false;
+        }
+        spec.full_x = window.format.x1;
+        spec.full_y = 0;
+        spec.full_width = window.format.width();
+        spec.full_height = window.format.height();
+        spec.x = window.window.x1;
+        spec.y = window.format.y2 - window.window.y2;
+        spec.attribute("PixelAspectRatio", (float)window.pixelAspectRatio);
+    }
     if (!out->open(file, spec)) {
         *error = out->geterror();
 
@@ -363,7 +414,7 @@ writeLiveTextureFile(const LiveTextureBufferConstPtr& buffer,
     }
     bool ok = true;
     for (int y = 0; ok && (y < buffer->getHeight()); ++y) {
-        ok = out->write_scanline(y, 0, OIIO::TypeDesc::FLOAT, buffer->getRow(buffer->getHeight() - 1 - y));
+        ok = out->write_scanline(spec.y + y, 0, OIIO::TypeDesc::FLOAT, buffer->getRow(buffer->getHeight() - 1 - y));
     }
     ok = out->close() && ok;
     if (!ok) {
@@ -389,6 +440,116 @@ namesOneOf(const PXR_NS::VtValue& value,
     *uri = path;
 
     return true;
+}
+
+// The textures of a write, kept apart from the files they replace until commit().
+class StagedTextures {
+public:
+    StagedTextures()
+        : _staging()
+        , _directory()
+        , _files()
+        , _created(false)
+    {
+    }
+
+    ~StagedTextures()
+    {
+        _staging.reset();
+        if (_created) {
+            // Leaves a directory that holds anything as it is.
+            QDir().rmdir(_directory);
+        }
+    }
+
+    StagedTextures(const StagedTextures&) = delete;
+    StagedTextures& operator=(const StagedTextures&) = delete;
+
+    // Creates directory, and the place the files wait in under it, so on the same file system.
+    bool open(const QString& directory)
+    {
+        if (_staging) {
+            return true;
+        }
+        _directory = directory;
+        _created = !QDir(directory).exists();
+        if (!QDir().mkpath(directory)) {
+            return false;
+        }
+        _staging = std::make_unique<QTemporaryDir>(directory + QString::fromUtf8("/.staged-XXXXXX"));
+
+        return _staging->isValid();
+    }
+
+    // Where to write the file that ends up at path, in the directory open() was given.
+    QString add(const QString& path)
+    {
+        const QString file = _staging->filePath(QFileInfo(path).fileName());
+
+        _files.push_back(std::make_pair(file, path));
+
+        return file;
+    }
+
+    // Replaces nothing when a file cannot take its place for being a directory.
+    bool commit(std::string* error)
+    {
+        for (const std::pair<QString, QString>& file : _files) {
+            if (QFileInfo(file.second).isDir()) {
+                *error = USDWrite::tr("Cannot write %1: it is a directory.").arg(file.second).toStdString();
+
+                return false;
+            }
+        }
+        for (const std::pair<QString, QString>& file : _files) {
+            std::error_code code;
+            std::filesystem::rename(file.first.toStdString(), file.second.toStdString(), code);
+            if (code) {
+                *error = USDWrite::tr("Cannot write %1: %2").arg(file.second).arg(QString::fromStdString(code.message())).toStdString();
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+private:
+    std::unique_ptr<QTemporaryDir> _staging;
+    QString _directory;
+    std::vector<std::pair<QString, QString>> _files;
+    bool _created;
+};
+
+// Which of uris the lenses of layer name as maps, at any time.
+std::set<std::string>
+findLensMapInputs(const PXR_NS::SdfLayerHandle& layer,
+                  const std::set<std::string>& uris)
+{
+    std::set<std::string> found;
+
+    if (uris.empty()) {
+        return found;
+    }
+    const PXR_NS::TfToken undistortMap(kSceneLensAttrUndistortMap);
+    const PXR_NS::TfToken redistortMap(kSceneLensAttrRedistortMap);
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+        if (!path.IsPrimPropertyPath() || ((path.GetNameToken() != undistortMap) && (path.GetNameToken() != redistortMap))) {
+            return;
+        }
+        std::string uri;
+        PXR_NS::VtValue value;
+        if (layer->HasField(path, PXR_NS::SdfFieldKeys->Default, &value) && namesOneOf(value, uris, &uri)) {
+            found.insert(uri);
+        }
+        for (double time : layer->ListTimeSamplesForPath(path)) {
+            if (layer->QueryTimeSample(path, time, &value) && namesOneOf(value, uris, &uri)) {
+                found.insert(uri);
+            }
+        }
+    });
+
+    return found;
 }
 
 /**
@@ -618,6 +779,10 @@ struct ProjectionBake {
     std::map<std::string, QStringList> ignoredControls;
     // The prim whose authoring failed, if one did.
     std::string failed;
+    // Why, when it was a lens map that could not be loaded.
+    std::string failure;
+    // The bake stopped short, and nothing of it is to be written.
+    bool aborted = false;
     // The specs the Geometry projections that were baked and those that keep their Storm shader
     // reach. A baked one's specs are stripped unless a kept one also reaches them, since one
     // referenced layer can serve both.
@@ -645,12 +810,14 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                 const WrittenSpecLocator& locator,
                 const WrittenPrimFunc& writes,
                 const LiveTextureSourceList& liveTextureSources,
+                const std::function<bool()>& aborted,
                 ProjectionBake* result)
 {
     if (!scene || !output || times.empty()) {
         return;
     }
-    // A baked UV has no texture to read: the lens model the maps are baked from is evaluated.
+    // A baked UV has no texture to read: the lens model or the map the textures are baked from is
+    // evaluated.
     std::map<std::string, const SceneLensMapBake::Request*> lensRequests;
     for (const LiveTextureSource& source : liveTextureSources) {
         if (source.kind == LiveTextureSource::eKindLensMap) {
@@ -859,6 +1026,14 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
         const PXR_NS::UsdShadeShader lensTexture(scene->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(kUSDProject3DLensMapTextureName))));
         const PXR_NS::UsdShadeInput lensFile = lensTexture ? lensTexture.GetInput(PXR_NS::TfToken("file")) : PXR_NS::UsdShadeInput();
         const bool cameraVaries = mightVary(matrixInput) || mightVary(windowInput) || mightVary(hasLensInput) || mightVary(lensFile);
+        struct BakedGprim {
+            PXR_NS::UsdPrim prim;
+            PXR_NS::UsdGeomPrimvar framePrimvar;
+            PXR_NS::UsdGeomPrimvar referencePrimvar;
+            PXR_NS::UsdGeomPrimvar primvar;
+            bool varies = false;
+        };
+        std::vector<BakedGprim> bakedGprims;
         for (const PXR_NS::UsdPrim& prim : gprims) {
             const PXR_NS::UsdGeomMesh mesh(prim);
             const PXR_NS::UsdGeomPrimvar framePrimvar = frameOf(prim);
@@ -886,8 +1061,31 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
 
                 return;
             }
-            const std::size_t sampleCount = varies ? times.size() : 1;
-            for (std::size_t i = 0; i < sampleCount; ++i) {
+            bakedGprims.push_back(BakedGprim { prim, framePrimvar, referencePrimvar, primvar, varies });
+        }
+        // Every prim at one time before the next time, so that only one time's lens map is held and
+        // none is loaded twice.
+        SceneLensMaps::MapConstPtr loadedMap;
+        const SceneLensMapBake::Request* loadedLens = nullptr;
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            for (const BakedGprim& work : bakedGprims) {
+                if (!work.varies && (i > 0)) {
+                    continue;
+                }
+                if (aborted && aborted()) {
+                    result->aborted = true;
+
+                    return;
+                }
+                const PXR_NS::UsdPrim& prim = work.prim;
+                const PXR_NS::UsdGeomMesh mesh(prim);
+                const PXR_NS::UsdGeomPrimvar& framePrimvar = work.framePrimvar;
+                const PXR_NS::UsdGeomPrimvar& referencePrimvar = work.referencePrimvar;
+                const PXR_NS::UsdGeomPrimvar& primvar = work.primvar;
+                const bool hasFrame = hasValue(framePrimvar);
+                const bool hasReference = hasValue(referencePrimvar);
+                const bool hasFaces = prim.IsA<PXR_NS::UsdGeomMesh>();
+                const bool varies = work.varies;
                 const PXR_NS::UsdTimeCode time(times[i]);
                 const PXR_NS::UsdTimeCode authored = varies ? time : PXR_NS::UsdTimeCode::Default();
                 PXR_NS::GfMatrix4d worldToProjector(1.);
@@ -916,6 +1114,25 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         return;
                     }
                     lens = found->second;
+                }
+                SceneLensMaps::MapConstPtr lensMap;
+                if (lens && lens->fromMaps) {
+                    if (!loadedMap || (loadedLens != lens)) {
+                        loadedMap.reset();
+                        loadedLens = lens;
+                        const SceneLensMaps::Status status = SceneLensMaps::load(lens->maps, SceneLensMaps::eDirectionUndistort, aborted, &loadedMap, &result->failure);
+                        if (status == SceneLensMaps::eStatusAborted) {
+                            result->aborted = true;
+
+                            return;
+                        }
+                        if (status != SceneLensMaps::eStatusLoaded) {
+                            result->failed = materialPath.GetString();
+
+                            return;
+                        }
+                    }
+                    lensMap = loadedMap;
                 }
                 if (crop && ((window[0] < 1.f) || (window[1] < 1.f))) {
                     result->overscan.insert(materialPath.GetString());
@@ -954,7 +1171,18 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         LensModels::Sample sample;
                         double u = kOutsidePlate;
                         double v = kOutsidePlate;
-                        if (lens->model.map(LensModels::eDirectionDistort, format.x1 + frameX * formatWidth, format.y1 + frameY * formatHeight, &sample) && std::isfinite(sample.x) && std::isfinite(sample.y)) {
+                        if (lensMap) {
+                            double lensU = (frameX - lens->regionX) / lens->regionWidth;
+                            double lensV = (frameY - lens->regionY) / lens->regionHeight;
+                            if (SceneLensMapBake::sampleMap(*lensMap, &lensU, &lensV)) {
+                                const double plateU = lens->regionX + lensU * lens->regionWidth;
+                                const double plateV = lens->regionY + lensV * lens->regionHeight;
+                                if ((plateU >= 0.) && (plateU < 1.) && (plateV >= 0.) && (plateV < 1.)) {
+                                    u = plateU;
+                                    v = plateV;
+                                }
+                            }
+                        } else if (lens->model.map(LensModels::eDirectionDistort, format.x1 + frameX * formatWidth, format.y1 + frameY * formatHeight, &sample) && std::isfinite(sample.x) && std::isfinite(sample.y)) {
                             const double distortedX = (sample.x - format.x1) / formatWidth;
                             const double distortedY = (sample.y - format.y1) / formatHeight;
                             if ((distortedX >= 0.) && (distortedX < 1.) && (distortedY >= 0.) && (distortedY < 1.)) {
@@ -1314,12 +1542,18 @@ namespace UsdExport {
 bool
 writeScene(const ScenePayload& scene,
            const ExportSettings& settings,
-           ExportReport* report)
+           ExportReport* report,
+           const std::function<bool()>& aborted)
 {
     const auto fail = [report](const QString& message) {
         report->error = message;
 
         return false;
+    };
+    const auto stopped = [report, &aborted]() {
+        report->aborted = report->aborted || (aborted && aborted());
+
+        return report->aborted;
     };
 
     const QFileInfo outputInfo(settings.outputPath);
@@ -1368,6 +1602,11 @@ writeScene(const ScenePayload& scene,
     std::vector<std::pair<std::string, std::string>> lensesOutsideStage;
     // The files the write produces or references, which a removal of stale sidecars spares.
     std::set<QString> keep;
+    if (!SceneOps::loadProjectionLensMaps(scene, aborted)) {
+        report->aborted = true;
+
+        return false;
+    }
     {
         // The scene's layers are read while they are flattened: no write may edit them meanwhile.
         SceneWriteBarrier::ReadScope read;
@@ -1439,7 +1678,13 @@ writeScene(const ScenePayload& scene,
                 deletedSourceUris.insert(live.first);
                 deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
             }
-            bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, liveTextureSources, &projectionBake);
+            bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, liveTextureSources, aborted, &projectionBake);
+            if (projectionBake.aborted || stopped()) {
+                report->aborted = true;
+                mark.Clear();
+
+                return false;
+            }
             lensesOutsideStage = findLensesOutsideStage(composed);
             stacks[0].layout.output->SetSubLayerPaths(std::vector<std::string>());
             if (projectionBake.failed.empty()) {
@@ -1460,12 +1705,19 @@ writeScene(const ScenePayload& scene,
                 }
             }
             if (!projectionBake.failed.empty()) {
-                const std::string errors = takeUsdErrors(mark);
+                const std::string usdErrors = takeUsdErrors(mark);
+                const std::string& errors = projectionBake.failure.empty() ? usdErrors : projectionBake.failure;
 
                 return fail(USDWrite::tr("The projection on %1 could not be baked for export%2").arg(QString::fromStdString(projectionBake.failed)).arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
             }
         }
 
+        std::set<std::string> imageUris;
+        for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
+            if (live.second.source.kind == LiveTextureSource::eKindImage) {
+                imageUris.insert(live.first);
+            }
+        }
         // Asset paths are written relative to dir, the directory of the file holding layer.
         const auto finish = [&](const PXR_NS::SdfLayerRefPtr& layer, const WrittenStack& stack, const QString& dir, bool clip) {
             if (clip && stack.hasRange) {
@@ -1474,6 +1726,9 @@ writeScene(const ScenePayload& scene,
             for (const std::pair<const std::string, PXR_NS::SdfPath>& removed : removeTexturesReading(layer, deletedSourceUris)) {
                 const std::string& consumer = deletedSourceConsumers[removed.first];
                 materialsWithoutDeletedSources.insert(consumer.empty() ? removed.second.GetString() : consumer);
+            }
+            for (const std::string& uri : findLensMapInputs(layer, imageUris)) {
+                liveTextures[uri].lensMapInput = true;
             }
             PXR_NS::UsdUtilsModifyAssetPaths(layer, [&](const std::string& assetPath) {
                 const std::map<std::string, std::size_t>::const_iterator sidecar = stackOfLayer.find(assetPath);
@@ -1622,20 +1877,29 @@ writeScene(const ScenePayload& scene,
             return fail(plan.errors.front().message);
         }
     }
-    // Before the files that name them, so that a failure leaves the earlier files whole, and after
-    // the scene's layers are let go: a render may need to write to a scene of its own.
+    // Before the files that name them, so that a failure leaves those as they were, and after
+    // the scene's layers are let go: a render may need to write to a scene of its own. Staged beside
+    // the files they replace, which an abort between two of them so leaves as they were.
+    StagedTextures staged;
     for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
         if (!live.second.needed) {
             continue;
         }
-        if (!QDir().mkpath(texturesDir)) {
+        AbortPollHook::reached("USDWriteTextures");
+        if (stopped()) {
+            return false;
+        }
+        if (!staged.open(texturesDir)) {
             return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
         }
         LiveTextureStore& store = LiveTextureStore::instance();
         LiveTextureBufferConstPtr buffer = store.find(live.first);
         if (!buffer) {
-            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame);
+            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame, aborted);
             buffer = store.find(live.first);
+        }
+        if (!buffer && stopped()) {
+            return false;
         }
         if (!buffer) {
             const std::string failure = store.getFailure(live.first);
@@ -1643,7 +1907,9 @@ writeScene(const ScenePayload& scene,
             return fail(USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
         }
         std::string writeError;
-        if (!writeLiveTextureFile(buffer, live.second.path, live.second.source.kind == LiveTextureSource::eKindLensMap, &writeError)) {
+        const bool lensMap = live.second.source.kind == LiveTextureSource::eKindLensMap;
+        const LiveTextureWindow window = live.second.lensMapInput ? live.second.source.getWindow(live.second.frame) : LiveTextureWindow();
+        if (!writeLiveTextureFile(buffer, staged.add(live.second.path), lensMap || live.second.lensMapInput, window, &writeError)) {
             return fail(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
         }
     }
@@ -1661,6 +1927,13 @@ writeScene(const ScenePayload& scene,
 
         return open.empty() || SceneOps::reloadFileLayers(open, error);
     };
+    if (stopped()) {
+        return false;
+    }
+    std::string stagingError;
+    if (!staged.commit(&stagingError)) {
+        return fail(QString::fromStdString(stagingError));
+    }
     QStringList replaced;
     // The weakest first, so that a reader of the written file never finds a sublayer missing.
     for (std::vector<Written>::const_reverse_iterator it = written.rbegin(); it != written.rend(); ++it) {

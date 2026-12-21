@@ -52,6 +52,9 @@
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
 
+#include <QCoreApplication>
+#include <QThread>
+
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
@@ -60,6 +63,8 @@
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/ScenePredicates.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -1524,7 +1529,8 @@ getStageOpenCount()
 PXR_NS::UsdStageRefPtr
 compose(const ScenePayload& payload,
         LiveTextureSourceList* projectionLensMaps,
-        std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections)
+        std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections,
+        std::vector<SceneLensMaps::Request>* pendingLensMaps)
 {
     if (!checkUsdRuntime(nullptr)) {
         return PXR_NS::UsdStageRefPtr();
@@ -1549,27 +1555,75 @@ compose(const ScenePayload& payload,
     }
     resolved->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(resolved, payload.getMetadata(), nullptr);
-    SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps);
+    SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps, 0, getLiveTextures(payload), pendingLensMaps);
     stage = PXR_NS::UsdStageRefPtr();
 
     return openStage(resolved);
 }
 
+bool
+loadProjectionLensMaps(const ScenePayload& payload,
+                       const std::function<bool()>& aborted)
+{
+    if (!hasDeferredProjections(payload) || (QCoreApplication::instance() && (QThread::currentThread() == QCoreApplication::instance()->thread()))) {
+        return true;
+    }
+    std::vector<SceneLensMaps::Request> pending;
+    {
+        SceneWriteBarrier::ReadScope read;
+        (void)compose(payload, nullptr, nullptr, &pending);
+    }
+
+    return SceneLensMapBake::loadMaps(pending, aborted);
+}
+
 namespace {
     void
-    collectAuthoredPayloads(const PXR_NS::SdfPrimSpecHandle& spec,
-                            std::set<std::string>* assets)
+    collectLensMaps(const PXR_NS::SdfPrimSpecHandle& spec,
+                    std::set<std::string>* maps)
     {
+        const PXR_NS::SdfPath prim = spec->GetPath();
+        if (prim.IsAbsoluteRootPath()) {
+            return;
+        }
+        static const PXR_NS::TfToken names[] = { PXR_NS::TfToken(kSceneLensAttrUndistortMap), PXR_NS::TfToken(kSceneLensAttrRedistortMap) };
+        const PXR_NS::SdfLayerHandle layer = spec->GetLayer();
+        for (const PXR_NS::TfToken& name : names) {
+            const PXR_NS::SdfPath attribute = prim.AppendProperty(name);
+            if (!layer->HasSpec(attribute)) {
+                continue;
+            }
+            PXR_NS::VtValue value = layer->GetField(attribute, PXR_NS::SdfFieldKeys->Default);
+            if (value.IsHolding<PXR_NS::SdfAssetPath>()) {
+                maps->insert(value.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+            }
+            for (double time : layer->ListTimeSamplesForPath(attribute)) {
+                if (layer->QueryTimeSample(attribute, time, &value) && value.IsHolding<PXR_NS::SdfAssetPath>()) {
+                    maps->insert(value.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+                }
+            }
+        }
+    }
+
+    // maps may be null. One walk for both: it visits every prim of the layer.
+    void
+    collectAuthoredAssets(const PXR_NS::SdfPrimSpecHandle& spec,
+                          std::set<std::string>* assets,
+                          std::set<std::string>* maps)
+    {
+        if (maps) {
+            collectLensMaps(spec, maps);
+        }
         for (const PXR_NS::SdfPayload& payload : spec->GetFieldAs<PXR_NS::SdfPayloadListOp>(PXR_NS::SdfFieldKeys->Payload).GetAppliedItems()) {
             assets->insert(payload.GetAssetPath());
         }
         for (const PXR_NS::SdfPrimSpecHandle& child : spec->GetNameChildren()) {
-            collectAuthoredPayloads(child, assets);
+            collectAuthoredAssets(child, assets, maps);
         }
         for (const auto& variantSet : spec->GetVariantSets()) {
             const PXR_NS::SdfVariantSetSpecHandle set = variantSet.second;
             for (const PXR_NS::SdfVariantSpecHandle& variant : set->GetVariantList()) {
-                collectAuthoredPayloads(variant->GetPrimSpec(), assets);
+                collectAuthoredAssets(variant->GetPrimSpec(), assets, maps);
             }
         }
     }
@@ -1581,7 +1635,7 @@ getAuthoredPayloadAssets(const PXR_NS::SdfLayerRefPtr& layer)
     std::set<std::string> assets;
 
     if (layer) {
-        collectAuthoredPayloads(layer->GetPseudoRoot(), &assets);
+        collectAuthoredAssets(layer->GetPseudoRoot(), &assets, nullptr);
     }
 
     return assets;
@@ -1590,7 +1644,8 @@ getAuthoredPayloadAssets(const PXR_NS::SdfLayerRefPtr& layer)
 std::vector<PXR_NS::SdfLayerRefPtr>
 getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
                     std::vector<std::string>* missingPaths,
-                    std::vector<std::string>* payloadPaths)
+                    std::vector<std::string>* payloadPaths,
+                    std::vector<std::string>* lensMapPaths)
 {
     std::vector<PXR_NS::SdfLayerRefPtr> closure;
 
@@ -1605,6 +1660,7 @@ getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
     std::set<std::string> visited;
     std::set<std::string> missing;
     std::set<std::string> payloads;
+    std::set<std::string> lensMaps;
     std::vector<PXR_NS::SdfLayerRefPtr> pending(1, layer);
     PXR_NS::TfErrorMark mark;
     while (!pending.empty()) {
@@ -1616,7 +1672,21 @@ getFileLayerClosure(const PXR_NS::SdfLayerRefPtr& layer,
         if (!current->IsAnonymous()) {
             closure.push_back(current);
         }
-        const std::set<std::string> authoredPayloads = getAuthoredPayloadAssets(current);
+        std::set<std::string> authoredPayloads;
+        std::set<std::string> authoredMaps;
+        collectAuthoredAssets(current->GetPseudoRoot(), &authoredPayloads, lensMapPaths ? &authoredMaps : nullptr);
+        for (const std::string& map : authoredMaps) {
+            if (map.empty() || SceneLensMaps::isLiveUri(map)) {
+                continue;
+            }
+            const std::string anchored = PXR_NS::SdfComputeAssetPathRelativeToLayer(current, map);
+            // The path a stage reads the map at, which is the one its loads are stamped under.
+            const std::string resolved = PXR_NS::ArGetResolver().Resolve(anchored).GetPathString();
+            const std::string& path = resolved.empty() ? anchored : resolved;
+            if (!path.empty() && lensMaps.insert(path).second) {
+                lensMapPaths->push_back(path);
+            }
+        }
         for (const std::string& assetPath : current->GetCompositionAssetDependencies()) {
             if (assetPath.empty()) {
                 continue;

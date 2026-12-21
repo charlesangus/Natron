@@ -38,9 +38,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -58,8 +60,11 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "LensMapTestUtils.h"
 #include "SceneTestEffect.h"
 
+#include "Engine/AbortPollHook.h"
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
@@ -73,9 +78,11 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
@@ -87,6 +94,7 @@
 #include "Engine/Nodes/Scene/USDLayerBegin.h"
 #include "Engine/Nodes/Scene/USDLayerBreak.h"
 #include "Engine/Nodes/Scene/USDLayerEnd.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
@@ -98,6 +106,7 @@
 #include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
+#include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Nodes/Transform/LensModels.h"
@@ -317,14 +326,28 @@ protected:
         return dynamic_cast<USDWrite*>(node->getEffectInstance().get());
     }
 
+    static QString messageOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+
+        node->getPersistentMessage(&message, &type, false);
+
+        return message;
+    }
+
     // A write runs on a render thread, and the live textures it exports are not rendered on the
-    // main thread, which the tests run on.
+    // main thread, which the tests run on. The write is under the abort state of abortInfo when set.
     static StatusEnum writeOffMainThread(const NodePtr& node,
                                          int firstFrame,
-                                         int lastFrame)
+                                         int lastFrame,
+                                         const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr())
     {
         StatusEnum status = eStatusFailed;
-        std::thread renderThread([&]() { status = getWriter(node)->writeFrameRange(firstFrame, lastFrame, ViewIdx(0)); });
+        std::thread renderThread([&]() {
+            const EffectInstance::InheritedAbortScope scope(false, abortInfo, EffectInstancePtr());
+            status = getWriter(node)->writeFrameRange(firstFrame, lastFrame, ViewIdx(0));
+        });
         renderThread.join();
 
         return status;
@@ -861,6 +884,152 @@ TEST_F(USDWriteLiveTextureTest, AnAnimatedLiveTextureIsExportedOneFilePerFrame)
     }
 }
 
+TEST_F(USDWriteLiveTextureTest, AWriteAbortedBetweenTwoTexturesLeavesTheEarlierExportWhole)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(true);
+    ASSERT_TRUE(bool(material));
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString texturesDir = outDir + QString::fromUtf8("/scene_textures");
+    NodePtr writer = createWriter(material, outDir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeLayered, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    const std::map<QString, QByteArray> scene = fileContents(outDir);
+    const std::map<QString, QByteArray> textures = fileContents(texturesDir);
+    ASSERT_EQ((std::size_t)3, textures.size());
+
+    KnobColor* color = getKnob<KnobColor>(material->getEffectInstance()->getInput(0)->getNode(), kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    for (int frame = 1; frame <= 3; ++frame) {
+        color->setValueAtTime(frame, 0.2 * frame, ViewSpec::all(), 1);
+    }
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    int reached = 0;
+    AbortPollHook::setForTesting([&reached, abortInfo](const char* loop) {
+        if ((std::strcmp(loop, "USDWriteTextures") == 0) && (++reached == 2)) {
+            abortInfo->setAborted();
+        }
+    });
+    const StatusEnum status = writeOffMainThread(writer, 1, 3, abortInfo);
+    AbortPollHook::setForTesting(AbortPollHook::Callback());
+    EXPECT_EQ(eStatusFailed, status);
+    EXPECT_EQ(2, reached);
+    EXPECT_EQ(scene, fileContents(outDir));
+    EXPECT_EQ(textures, fileContents(texturesDir));
+    EXPECT_TRUE(QDir(texturesDir).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_EQ(textures.size(), fileContents(texturesDir).size());
+    EXPECT_NE(textures, fileContents(texturesDir));
+}
+
+// Whichever of the textures is written first, none is replaced when one of them cannot be.
+TEST_F(USDWriteLiveTextureTest, ADirectoryInTheWayOfATextureLeavesTheEarlierExportWhole)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(true);
+    ASSERT_TRUE(bool(material));
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString texturesDir = outDir + QString::fromUtf8("/scene_textures");
+    NodePtr writer = createWriter(material, outDir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeLayered, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    const std::map<QString, QByteArray> scene = fileContents(outDir);
+    const std::map<QString, QByteArray> textures = fileContents(texturesDir);
+    ASSERT_EQ((std::size_t)3, textures.size());
+
+    KnobColor* color = getKnob<KnobColor>(material->getEffectInstance()->getInput(0)->getNode(), kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    for (int frame = 1; frame <= 3; ++frame) {
+        color->setValueAtTime(frame, 0.2 * frame, ViewSpec::all(), 1);
+    }
+    for (const std::pair<const QString, QByteArray>& blocked : textures) {
+        SCOPED_TRACE(blocked.first.toStdString());
+        const QString path = QDir(texturesDir).filePath(blocked.first);
+        ASSERT_TRUE(QFile::remove(path));
+        ASSERT_TRUE(QDir().mkdir(path));
+        std::map<QString, QByteArray> others = textures;
+        others.erase(blocked.first);
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3));
+        EXPECT_TRUE(messageOf(writer).contains(blocked.first)) << messageOf(writer).toStdString();
+        EXPECT_EQ(scene, fileContents(outDir));
+        EXPECT_EQ(others, fileContents(texturesDir));
+        ASSERT_TRUE(QDir().rmdir(path));
+        QFile restored(path);
+        ASSERT_TRUE(restored.open(QIODevice::WriteOnly));
+        ASSERT_EQ((qint64)blocked.second.size(), restored.write(blocked.second));
+    }
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_EQ(textures.size(), fileContents(texturesDir).size());
+    EXPECT_NE(textures, fileContents(texturesDir));
+}
+
+// Read1's layer a_b and Read1_a's layer b would both go to Read1_a_b.exr.
+TEST_F(USDWriteLiveTextureTest, TwoTexturesOfOneFileNameAreExportedToTwoFiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(node));
+    std::string text = "#usda 1.0\ndef Material \"Mat\"\n{\n";
+    LiveTextureSourceList sources;
+    const float reds[] = { 0.25f, 0.75f };
+    const std::pair<const char*, const char*> names[] = { { "Read1", "a_b" }, { "Read1_a", "b" } };
+    for (int i = 0; i < 2; ++i) {
+        LiveTextureSource source;
+        source.node = node;
+        source.nodeName = names[i].first;
+        source.layer = names[i].second;
+        source.contentHash = 1;
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(4, 4);
+        ASSERT_TRUE(buffer != nullptr);
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                float* texel = buffer->getRow(y) + 4 * x;
+                texel[0] = reds[i];
+                texel[1] = texel[2] = 0.f;
+                texel[3] = 1.f;
+            }
+        }
+        LiveTextureStore::instance().insert(source.getUri(1.), buffer);
+        text += "    def Shader \"T" + std::to_string(i) + "\"\n    {\n        uniform token info:id = \"UsdUVTexture\"\n        asset inputs:file = @" + source.getUri(1.) + "@\n    }\n";
+        sources.push_back(source);
+    }
+    text += "}\n";
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(text));
+    SceneLayerEntry entry = SceneOps::getLayers(SceneOps::appendLayer(ScenePayload(), layer, 1)).front();
+    entry.liveTextures = std::make_shared<const LiveTextureSourceList>(sources);
+    const ScenePayload scene = SceneOps::appendEntry(ScenePayload(), entry);
+
+    ExportSettings settings;
+    settings.outputPath = tmp.path() + QString::fromUtf8("/scene.usda");
+    settings.exportMode = USDWrite::eExportModeFlattened;
+    settings.view = ViewIdx(0);
+    UsdExport::ExportReport report;
+    bool written = false;
+    std::thread worker([&]() { written = UsdExport::writeScene(scene, settings, &report); });
+    worker.join();
+    LiveTextureStore::instance().clear();
+    ASSERT_TRUE(written) << report.error.toStdString();
+
+    const QStringList files = fileNames(tmp.path() + QString::fromUtf8("/scene_textures"));
+    EXPECT_EQ(2, files.size());
+    EXPECT_TRUE(files.contains(QString::fromUtf8("Read1_a_b.exr"))) << files.join(QLatin1Char(' ')).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(settings.outputPath.toStdString());
+    ASSERT_TRUE(bool(stage));
+    for (int i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/Mat/T" + std::to_string(i)));
+        ASSERT_TRUE(prim.IsValid());
+        PXR_NS::SdfAssetPath asset;
+        ASSERT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:file")).Get(&asset));
+        EXPECT_NEAR(reds[i], centreRedOf(QString::fromStdString(asset.GetResolvedPath())), 1e-3) << asset.GetAssetPath();
+    }
+}
+
 TEST_F(USDWriteLiveTextureTest, AStaticLiveTextureIsExportedOnce)
 {
     QTemporaryDir tmp;
@@ -1084,14 +1253,18 @@ protected:
         return false;
     }
 
-    static QString messageOf(const NodePtr& node)
+    // Gives the rig's camera a lens whose undistort map is the file at mapPath, and no model.
+    void giveCameraAMap(const std::string& mapPath)
     {
-        QString message;
-        int type = 0;
-
-        node->getPersistentMessage(&message, &type, false);
-
-        return message;
+        NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+        ASSERT_TRUE(bool(lens));
+        getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue("/" + camera->getScriptName_mt_safe());
+        getKnob<KnobChoice>(lens, kUSDLensDistortionParamAddToLenses)->setValueFromID("append", 0);
+        getKnob<KnobChoice>(lens, "model")->setValueFromID(kSceneLensModelNone, 0);
+        getKnob<KnobFile>(lens, kUSDLensDistortionParamUndistortMapFile)->setValue(mapPath);
+        ASSERT_TRUE(lens->connectInput(camera, 0));
+        projector->disconnectInput(kUSDProject3DInputCamera);
+        ASSERT_TRUE(projector->connectInput(lens, kUSDProject3DInputCamera));
     }
 
     // The bounds of the card's UVs at time.
@@ -1406,6 +1579,149 @@ TEST_F(USDWriteProjectionTest, ABakedProjectionThroughALensBakesTheLensIntoItsUV
         }
     }
     EXPECT_GT(movedCount, (std::size_t)0);
+}
+
+// A lens with a map and no model has nothing to evaluate but the map: here one that halves the
+// plate about its centre, which bilinear reads reproduce exactly between texel centres.
+TEST_F(USDWriteProjectionTest, ABakedProjectionThroughAMappedLensBakesTheMapIntoItsUVs)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    const std::string mapPath = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 200, 100, 0.5)) << mapPath;
+    giveCameraAMap(mapPath);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar st = stOf(stage);
+    ASSERT_TRUE(bool(st));
+    PXR_NS::VtVec2fArray uvs;
+    ASSERT_TRUE(st.ComputeFlattened(&uvs));
+    const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/Card1")));
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::VtIntArray indices;
+    ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(indices.size(), uvs.size());
+    const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(1.)).GetLocalToWorldTransform(mesh.GetPrim());
+    int compared = 0;
+    for (std::size_t i = 0; i < uvs.size(); ++i) {
+        ASSERT_LT((std::size_t)indices[i], points.size());
+        const PXR_NS::GfVec3d world = toWorld.Transform(PXR_NS::GfVec3d(points[indices[i]]));
+        const double frameX = (world[0] + 1.) / 2.;
+        const double frameY = world[1] + 0.5;
+        // On the map's border rounding decides which side a vertex is on.
+        if ((frameX < 0.01) || (frameX > 0.99) || (frameY < 0.01) || (frameY > 0.99)) {
+            continue;
+        }
+        ++compared;
+        EXPECT_NEAR(0.25 + 0.5 * frameX, uvs[i][0], 1e-4) << "vertex " << i;
+        EXPECT_NEAR(0.25 + 0.5 * frameY, uvs[i][1], 1e-4) << "vertex " << i;
+    }
+    EXPECT_GT(compared, 0);
+}
+
+TEST_F(USDWriteProjectionTest, AWriteAbortedInALensMapLoadWritesNothingAndLeavesNoMessage)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    // Large enough to be read in several bands.
+    const std::string mapPath = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 1024, 512, 0.5)) << mapPath;
+    giveCameraAMap(mapPath);
+    if (HasFatalFailure()) {
+        return;
+    }
+    QDir(tmp.path()).mkdir(QString::fromUtf8("out"));
+    const QDir out(tmp.path() + QString::fromUtf8("/out"));
+    const QString path = out.filePath(QString::fromUtf8("scene.usda"));
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+
+    SceneLensMaps::clearCache();
+    {
+        const LensMapTest::AbortInMapRead abort;
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3, abort.abortInfo()));
+        EXPECT_TRUE(abort.reached());
+    }
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    EXPECT_TRUE(out.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    ASSERT_TRUE(QFileInfo(path).isFile());
+
+    // The evaluated scene is kept, so this time the write itself reads the map.
+    const QByteArray earlier("an earlier export");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    ASSERT_EQ((qint64)earlier.size(), file.write(earlier));
+    file.close();
+    SceneLensMaps::clearCache();
+    {
+        const LensMapTest::AbortInMapRead abort;
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3, abort.abortInfo()));
+        EXPECT_TRUE(abort.reached());
+    }
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_TRUE(file.readAll() == earlier);
+    SceneLensMaps::clearCache();
+}
+
+// A projection whose camera is only downstream leaves its map to whoever composes the scene.
+TEST_F(USDWriteProjectionTest, AnAbortedLoadOfADownstreamProjectionsLensMapSaysSo)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    SceneLensMaps::Request request;
+    request.undistortMap = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(request.undistortMap, 200, 100, 0.5)) << request.undistortMap;
+    giveCameraAMap(request.undistortMap);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const NodePtr lens = projector->getInput(kUSDProject3DInputCamera);
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(lens && merge);
+    projector->disconnectInput(kUSDProject3DInputCamera);
+    getKnob<KnobString>(projector, kUSDProject3DParamCameraPath)->setValue("/" + camera->getScriptName_mt_safe());
+    ASSERT_TRUE(merge->connectInput(card, 0));
+    ASSERT_TRUE(merge->connectInput(lens, 1));
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, merge->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    ASSERT_TRUE(SceneOps::hasDeferredProjections(payload));
+    bool finished = true;
+    std::thread abortedLoad([&]() { finished = SceneOps::loadProjectionLensMaps(payload, []() { return true; }); });
+    abortedLoad.join();
+    EXPECT_FALSE(finished);
+    EXPECT_TRUE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+
+    std::thread load([&]() { finished = SceneOps::loadProjectionLensMaps(payload, std::function<bool()>()); });
+    load.join();
+    EXPECT_TRUE(finished);
+    EXPECT_FALSE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+    SceneLensMaps::clearCache();
 }
 
 // A projection that stays live exports its lens map as an EXR the written texture reads, whose

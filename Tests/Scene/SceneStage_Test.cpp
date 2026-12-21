@@ -31,8 +31,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1367,4 +1369,36 @@ TEST(SceneStageLoads, AChunkedLoadReachesThePayloadsInsideNativeInstances)
     for (const PXR_NS::SdfPath& path : loaded) {
         EXPECT_EQ(path.GetParentPath(), seaPath) << path;
     }
+}
+
+// The thread a reader waits for may have to read a scene itself, while a writer waits for the
+// reader: it must be let in, or all three wait for ever.
+TEST(SceneWriteBarrierTest, AReaderIsLetInPastAPendingWriterWhileAnotherWaitsForIt)
+{
+    std::atomic<bool> written(false);
+    std::future<void> writer;
+    std::future<void> reader;
+    {
+        const SceneWriteBarrier::ReadScope reading;
+        writer = std::async(std::launch::async, [&written]() {
+            std::string error;
+            EXPECT_TRUE(SceneWriteBarrier::runExclusive([&written]() { written = true; }, &error)) << error;
+        });
+        // Until the writer is pending a new reader gets in at once; from then on it is held out.
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        bool heldOut = false;
+        while (!heldOut && (std::chrono::steady_clock::now() < deadline)) {
+            reader = std::async(std::launch::async, []() { const SceneWriteBarrier::ReadScope scope; });
+            heldOut = reader.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
+        }
+        EXPECT_TRUE(heldOut);
+        if (heldOut) {
+            const SceneWriteBarrier::WaitScope waiting;
+            EXPECT_EQ(std::future_status::ready, reader.wait_for(std::chrono::seconds(10)));
+            EXPECT_FALSE(written.load());
+        }
+    }
+    writer.wait();
+    reader.wait();
+    EXPECT_TRUE(written.load());
 }

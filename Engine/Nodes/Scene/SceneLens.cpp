@@ -21,9 +21,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <set>
+#include <utility>
 
 #include <pxr/base/gf/vec2i.h>
+
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -107,6 +111,60 @@ namespace {
         }
     }
 
+    // The map's path at time, as LensSample holds it; empty when unauthored.
+    std::string
+    readMapPath(const PXR_NS::UsdAttribute& attribute,
+                PXR_NS::UsdTimeCode time)
+    {
+        PXR_NS::SdfAssetPath asset;
+        if (!attribute || !attribute.Get(&asset, time)) {
+            return std::string();
+        }
+        const std::string& authored = asset.GetAssetPath();
+        static const std::string liveScheme(kLiveTextureScheme "://");
+        // The resolver only resolves a natron:// URI whose image is already rendered.
+        if (authored.empty() || (authored.compare(0, liveScheme.size(), liveScheme) == 0)) {
+            return authored;
+        }
+
+        return asset.GetResolvedPath().empty() ? authored : asset.GetResolvedPath();
+    }
+
+    bool
+    readMaps(const PXR_NS::UsdPrim& lens,
+             PXR_NS::UsdTimeCode time,
+             LensSample* sample,
+             std::string* error)
+    {
+        sample->undistortMap = readMapPath(lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrUndistortMap)), time);
+        sample->redistortMap = readMapPath(lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrRedistortMap)), time);
+        if (!sample->hasMap()) {
+            return true;
+        }
+        PXR_NS::TfToken type;
+        const PXR_NS::UsdAttribute typeAttribute = lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrMapType));
+        if (typeAttribute) {
+            typeAttribute.Get(&type, time);
+        }
+        if (!type.IsEmpty() && !mapTypeFromToken(type.GetString(), &sample->mapType)) {
+            *error = "The lens " + lens.GetPath().GetString() + " has an unknown map type, \"" + type.GetString() + "\".";
+
+            return false;
+        }
+        float scale = 1.f;
+        const PXR_NS::UsdAttribute scaleAttribute = lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrIDistortScale));
+        if (scaleAttribute && scaleAttribute.Get(&scale, time)) {
+            if (!std::isfinite(scale)) {
+                *error = "The lens " + lens.GetPath().GetString() + " has an IDistort scale that is not finite.";
+
+                return false;
+            }
+            sample->idistortScale = scale;
+        }
+
+        return true;
+    }
+
     // The aperture's width over height at time; 0 when either is not positive.
     double
     apertureAspect(const PXR_NS::UsdGeomCamera& camera,
@@ -169,6 +227,34 @@ namespace {
         return PXR_NS::UsdPrim();
     }
 } // namespace
+
+const char*
+mapTypeToken(MapType type)
+{
+    switch (type) {
+    case eMapTypeSTMap:
+        return kSceneLensMapTypeSTMap;
+    case eMapTypeIDistort:
+        return kSceneLensMapTypeIDistort;
+    }
+
+    return nullptr;
+}
+
+bool
+mapTypeFromToken(const std::string& token,
+                 MapType* type)
+{
+    if (token == kSceneLensMapTypeSTMap) {
+        *type = eMapTypeSTMap;
+    } else if (token == kSceneLensMapTypeIDistort) {
+        *type = eMapTypeIDistort;
+    } else {
+        return false;
+    }
+
+    return true;
+}
 
 LensChoice
 choiceFromId(const std::string& id)
@@ -325,17 +411,24 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
     if (modelAttribute) {
         modelAttribute.Get(&model, time);
     }
-    if (model.IsEmpty() || model.GetString() == kSceneLensModelNone) {
-        return true;
-    }
-    if (!LensModelParams::modelFromToken(model.GetString(), &sample->model)) {
+    const bool hasModel = !model.IsEmpty() && (model.GetString() != kSceneLensModelNone);
+    if (hasModel && !LensModelParams::modelFromToken(model.GetString(), &sample->model)) {
         *error = "The lens " + lens.GetPath().GetString() + " has an unknown model, \"" + model.GetString() + "\".";
-        sample->lens = PXR_NS::SdfPath();
+        *sample = LensSample();
 
         return false;
     }
+    if (!readMaps(lens, time, sample, error)) {
+        *sample = LensSample();
 
-    readParams(lens, time, sample);
+        return false;
+    }
+    if (!hasModel && !sample->hasMap()) {
+        return true;
+    }
+    if (hasModel) {
+        readParams(lens, time, sample);
+    }
 
     bool useCameraIntrinsics = false;
     const PXR_NS::UsdAttribute intrinsics = lens.GetAttribute(PXR_NS::TfToken(kSceneLensAttrUseCameraIntrinsics));
@@ -353,7 +446,7 @@ resolve(const PXR_NS::UsdStageRefPtr& stage,
     if (par && par.Get(&pixelAspectRatio, time) && std::isfinite(pixelAspectRatio) && pixelAspectRatio > 0.f) {
         sample->pixelAspectRatio = pixelAspectRatio;
     }
-    sample->active = true;
+    sample->active = hasModel;
 
     const double reference = referenceAspect(*sample);
     const double aperture = apertureAspect(geomCamera, time);
@@ -552,7 +645,11 @@ authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
                const std::vector<PXR_NS::SdfPath>& existingTargets,
                std::string* error)
 {
-    const char* const modelToken = LensModelParams::modelToken(values.model);
+    const char* const modelToken = values.hasModel ? LensModelParams::modelToken(values.model) : kSceneLensModelNone;
+    const auto usesParam = [&values](LensModelParams::Param param) {
+        return values.hasModel && LensModelParams::paramUsedBy(param, values.model);
+    };
+    const bool hasMap = !values.undistortMap.paths.empty() || !values.redistortMap.paths.empty();
     if (!stage || !camera.IsAbsolutePath() || !camera.IsPrimPath()) {
         *error = "The lens needs a camera path on a stage.";
 
@@ -573,8 +670,35 @@ authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
 
         return false;
     }
+    if (hasMap && (!mapTypeToken(values.mapType) || !std::isfinite(values.idistortScale))) {
+        *error = "The lens's map type or IDistort scale is not valid.";
+
+        return false;
+    }
+    for (const std::pair<const char*, const MapKeys*>& map : { std::make_pair(kSceneLensAttrUndistortMap, &values.undistortMap), std::make_pair(kSceneLensAttrRedistortMap, &values.redistortMap) }) {
+        const MapKeys& keys = *map.second;
+        if (!keys.times.empty() && keys.times.size() != keys.paths.size()) {
+            *error = std::string("The keys of ") + map.first + " have " + std::to_string(keys.times.size()) + " times for " + std::to_string(keys.paths.size()) + " paths.";
+
+            return false;
+        }
+        for (const std::string& path : keys.paths) {
+            if (path.empty()) {
+                *error = std::string("A path of ") + map.first + " is empty.";
+
+                return false;
+            }
+        }
+        for (double time : keys.times) {
+            if (!std::isfinite(time)) {
+                *error = std::string("A key time of ") + map.first + " is not finite.";
+
+                return false;
+            }
+        }
+    }
     for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
-        if (!LensModelParams::paramUsedBy(def.param, values.model)) {
+        if (!usesParam(def.param)) {
             continue;
         }
         const ParamKeys& keys = values.params[def.param];
@@ -629,7 +753,7 @@ authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
             attribute.Clear();
         }
         const ParamKeys& keys = values.params[def.param];
-        if (!LensModelParams::paramUsedBy(def.param, values.model) || keys.values.empty()) {
+        if (!usesParam(def.param) || keys.values.empty()) {
             continue;
         }
         if (!attribute) {
@@ -657,6 +781,41 @@ authorLensOver(const PXR_NS::UsdStageRefPtr& stage,
         || !setUniform(kSceneLensAttrReferenceSize, PXR_NS::SdfValueTypeNames->Int2, PXR_NS::VtValue(PXR_NS::GfVec2i(values.referenceWidth, values.referenceHeight)))
         || !setUniform(kSceneLensAttrPixelAspectRatio, PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue((float)values.pixelAspectRatio))) {
         *error = "Could not write the attributes of " + lensPath.GetString() + ".";
+
+        return false;
+    }
+
+    for (const char* name : { kSceneLensAttrMapType, kSceneLensAttrIDistortScale, kSceneLensAttrUndistortMap, kSceneLensAttrRedistortMap }) {
+        PXR_NS::UsdAttribute attribute = lens.GetAttribute(PXR_NS::TfToken(name));
+        if (attribute) {
+            attribute.Clear();
+        }
+    }
+    bool mapsWritten = true;
+    for (const std::pair<const char*, const MapKeys*>& map : { std::make_pair(kSceneLensAttrUndistortMap, &values.undistortMap), std::make_pair(kSceneLensAttrRedistortMap, &values.redistortMap) }) {
+        const MapKeys& keys = *map.second;
+        if (keys.paths.empty()) {
+            continue;
+        }
+        const PXR_NS::UsdAttribute attribute = lens.CreateAttribute(PXR_NS::TfToken(map.first), PXR_NS::SdfValueTypeNames->Asset, false);
+        if (!attribute) {
+            mapsWritten = false;
+            continue;
+        }
+        if (keys.times.empty()) {
+            mapsWritten = attribute.Set(PXR_NS::SdfAssetPath(keys.paths[0])) && mapsWritten;
+        } else {
+            for (std::size_t i = 0; i < keys.times.size(); ++i) {
+                mapsWritten = attribute.Set(PXR_NS::SdfAssetPath(keys.paths[i]), PXR_NS::UsdTimeCode(keys.times[i])) && mapsWritten;
+            }
+        }
+    }
+    if (hasMap) {
+        mapsWritten = setUniform(kSceneLensAttrMapType, PXR_NS::SdfValueTypeNames->Token, PXR_NS::VtValue(PXR_NS::TfToken(mapTypeToken(values.mapType)))) && mapsWritten;
+        mapsWritten = setUniform(kSceneLensAttrIDistortScale, PXR_NS::SdfValueTypeNames->Float, PXR_NS::VtValue((float)values.idistortScale)) && mapsWritten;
+    }
+    if (!mapsWritten) {
+        *error = "Could not write the maps of " + lensPath.GetString() + ".";
 
         return false;
     }

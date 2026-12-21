@@ -649,7 +649,7 @@ getLensMapValues(const SceneLensMapBake::Request& request)
 {
     double scale[2];
     double translation[2];
-    request.window.getUvTransform(scale, translation);
+    request.getUvTransform(scale, translation);
 
     return SceneProjectionCameras::lensMapValues(PXR_NS::GfVec4f((float)scale[0], (float)scale[1], (float)translation[0], (float)translation[1]), true);
 }
@@ -1290,11 +1290,13 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 computed->digest = digest.finalize();
 
                 // A lens's model and whether the camera has one never animate, so only a modelled
-                // lens is read at every frame.
+                // or mapped lens is read at every frame.
                 if (lensWanted) {
                     const LensModels::Frame lensFormat = { (double)plateFormat.x1, (double)plateFormat.y1, (double)plateFormat.x2, (double)plateFormat.y2, platePar };
                     const std::vector<double> lensFrames = useFrameHold ? std::vector<double>(1, frameHold) : SceneNodeAuthoring::getSampleFrames(range);
                     bool lensVaries = false;
+                    std::string previousMapKey;
+                    LensModels::Frame previousMapFrame = lensFormat;
                     for (double frame : lensFrames) {
                         SceneLensSource::Resolved resolved;
                         SceneLensSource::resolveOnStage(stage, cameraPath, lensId, PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(cameraScene, frame, fps)), lensFormat, fitValue, &resolved);
@@ -1305,15 +1307,46 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                         }
                         // Most cameras have no lens: only a lens the user named is worth a warning.
                         const bool named = lensId != SceneLensSource::defaultLensId();
-                        if (!resolved.message.empty() && ((resolved.status == SceneLensSource::Resolved::eStatusModel) || named)
+                        const bool modelled = resolved.status == SceneLensSource::Resolved::eStatusModel;
+                        const bool mapped = resolved.status == SceneLensSource::Resolved::eStatusMaps;
+                        if (!resolved.message.empty() && (modelled || mapped || named)
                             && (std::find(computed->lensWarnings.begin(), computed->lensWarnings.end(), resolved.message) == computed->lensWarnings.end())) {
                             computed->lensWarnings.push_back(resolved.message);
                         }
-                        if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
+                        if (!modelled && !mapped) {
+                            if (!computed->lensMaps.empty()) {
+                                *errorMessage = lensMessage(tr("The lens has no map at frame %1.").arg(frame).toStdString()).toStdString();
+
+                                return fail();
+                            }
                             break;
                         }
                         SceneLensMapBake::Request request;
-                        if (!SceneLensMapBake::makeRequest(resolved.model, plateFormat, platePar, &request, errorMessage)) {
+                        if (mapped) {
+                            SceneLensMaps::Request maps = resolved.maps;
+                            maps.frame = frame;
+                            const std::string mapKey = SceneLensMaps::getLoadKey(maps);
+                            if (!computed->lensMaps.empty() && (mapKey == previousMapKey) && (resolved.frame == previousMapFrame)) {
+                                const SceneLensMapBake::Request same = computed->lensMaps.back();
+                                const std::string sameUri = computed->lensMapUris.back();
+                                computed->lensMaps.push_back(same);
+                                computed->lensMapUris.push_back(sameUri);
+                                continue;
+                            }
+                            previousMapKey = mapKey;
+                            previousMapFrame = resolved.frame;
+                            maps.liveTextures = SceneOps::getLiveTextures(cameraScene);
+                            std::string mapError;
+                            const SceneLensMaps::Status loaded = SceneLensMapBake::makeMapRequest(maps, resolved.frame, lensFormat, [this]() { return aborted(); }, &request, &mapError);
+                            if (loaded == SceneLensMaps::eStatusAborted) {
+                                return eStatusFailed;
+                            }
+                            if (loaded != SceneLensMaps::eStatusLoaded) {
+                                *errorMessage = lensMessage(mapError).toStdString();
+
+                                return fail();
+                            }
+                        } else if (!SceneLensMapBake::makeRequest(resolved.model, plateFormat, platePar, &request, errorMessage)) {
                             *errorMessage = lensMessage(*errorMessage).toStdString();
 
                             return fail();

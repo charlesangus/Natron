@@ -44,16 +44,27 @@
 #define kUSDLensDistortionParamSourceNode "sourceNode"
 #define kUSDLensDistortionSourceNodeNone ":none"
 #define kUSDLensDistortionParamCopyFromLensDistortion "copyFromLensDistortion"
+#define kUSDLensDistortionParamMapType "mapType"
+#define kUSDLensDistortionParamIDistortScale "idistortScale"
+#define kUSDLensDistortionParamUndistortMapFile "undistortMapFile"
+#define kUSDLensDistortionParamRedistortMapFile "redistortMapFile"
+
+#define kUSDLensDistortionInputScene 0
+#define kUSDLensDistortionInputUndistortMap 1
+#define kUSDLensDistortionInputRedistortMap 2
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Authors a parametric lens on every camera a prim pattern selects in its input scene: a
- * NatronLens child named Lens Name, from the shared lens knobs, added to the camera's
- * natron:lenses after the targets the input gives it (Append) or as its only target (Replace).
- * Matches that are not cameras are skipped; a pattern that matches no prim passes the scene
- * through and sets a node warning. Copy From LensDistortion fills the lens knobs, keys included,
- * from a LensDistortion node of the same group.
+ * @brief Authors a lens on every camera a prim pattern selects in its input scene: a NatronLens
+ * child named Lens Name, from the shared lens knobs, added to the camera's natron:lenses after the
+ * targets the input gives it (Append) or as its only target (Replace). Matches that are not
+ * cameras are skipped; a pattern that matches no prim passes the scene through and sets a node
+ * warning. Copy From LensDistortion fills the lens knobs, keys included, from a LensDistortion
+ * node of the same group.
+ *
+ * Each map direction comes from its image input, authored as a natron:// live image, or else from
+ * its file knob; Model None authors a lens with maps only.
  **/
 class USDLensDistortion
     : public NativeEffectBase {
@@ -65,6 +76,8 @@ public:
 
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Scene", .kind = eDataKindScene },
+        InputSpec { .label = "Undistort Map", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Redistort Map", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
     };
 
     static constexpr NodeSpec kNodeSpec = {
@@ -74,7 +87,8 @@ public:
                        "and ? wildcards, // for any depth, set operators) in the input scene. Each camera gets a lens "
                        "prim named Lens Name, which nodes rendering through the camera can apply. Append adds it after "
                        "the lenses the camera already lists; Replace makes it the only one. Prims that are not cameras "
-                       "are left alone.",
+                       "are left alone. The lens may also carry an undistort and a redistort map, each from its image "
+                       "input or else from its file; with Model None the maps alone describe the lens.",
         .grouping = PLUGIN_GROUP_USD_CAMERAS,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -95,7 +109,10 @@ public:
 
     virtual ~USDLensDistortion();
 
+    virtual void purgeCaches() OVERRIDE FINAL;
+
 private:
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
@@ -107,6 +124,9 @@ private:
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Shows IDistort Scale only for IDistort maps.
+    void updateMapVisibility();
 
     /// Lists the LensDistortion nodes of this node's group in Source Node, keeping the pick when it is still listed.
     void refreshSourceMenu();
@@ -120,6 +140,10 @@ private:
     KnobStringWPtr _lensName;
     KnobChoiceWPtr _addToLenses;
     SceneLensKnobs _lens;
+    KnobChoiceWPtr _mapType;
+    KnobDoubleWPtr _idistortScale;
+    KnobFileWPtr _undistortMapFile;
+    KnobFileWPtr _redistortMapFile;
     PrimPatternCache _matches;
 };
 

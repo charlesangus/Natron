@@ -116,6 +116,8 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -14473,34 +14475,50 @@ SceneViewport::SceneViewport(QWidget* parent)
                 bool ok;
                 imp->renderer.setSyncEvaluatedFor(loadSet, reach);
                 const bool hasLiveTextures = !liveTextures.empty();
-                // One prepare for the plates and the lens maps: each prepare holds only its own
-                // textures for the frame on screen. A stage that keeps its projections, as at a new
-                // frame, finds their maps before it draws them. Not given up for a newer request,
-                // as the plates never are: the stage drawn next reads what is prepared now.
-                LiveTextureSourceList prepared = liveTextures;
-                prepared.insert(prepared.end(), lensMaps.begin(), lensMaps.end());
-                if (!prepared.empty()) {
-                    LiveTextureStore::instance().prepare(prepared, frame, quitting);
-                }
+                const std::function<bool()> superseded = [imp, &payload]() {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+                    return imp->quit || (imp->hasPending && !imp->pending.isSameStack(payload));
+                };
+                // The plates and the lens maps together, as a prepare holds only its own textures
+                // for the frame on screen. A stage that keeps its projections, as at a new frame,
+                // finds their maps before it draws them. The plates are not given up for a newer
+                // request, as the stage drawn next reads what is prepared now; a map that has to be
+                // loaded again is, for a newer scene.
+                LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, quitting, superseded);
                 if (!hasLiveTextures) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
                 }
                 lensMaps.clear();
-                if (ok) {
-                    imp->renderer.readStage([&lensMaps](const SceneStage* stage) {
+                std::vector<SceneLensMaps::Request> pendingLensMaps;
+                const std::function<void()> readLensMaps = [&]() {
+                    imp->renderer.readStage([&lensMaps, &pendingLensMaps](const SceneStage* stage) {
                         if (stage) {
                             lensMaps = stage->getProjectionLensMaps();
+                            pendingLensMaps = stage->getPendingLensMaps();
                         }
                     });
+                };
+                if (ok) {
+                    readLensMaps();
+                }
+                // Loaded here, where nothing of the stage is held and paints go on, then the same
+                // scene is synced again for its projections to find them. A newer scene cancels the
+                // load at once; the same scene at another frame only between two maps, or playback
+                // would cancel a load longer than a frame for ever.
+                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMapsNearestLast(pendingLensMaps, frame, superseded, newerRequest)) {
+                    imp->renderer.setSyncEvaluatedFor(loadSet, reach);
+                    ok = hasLiveTextures ? imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial) : imp->renderer.syncScene(payload, &error, serial);
+                    if (ok) {
+                        readLensMaps();
+                    }
                 }
                 // Outside the stage's lock, before the view hears of the sync, with the plates
                 // again so they stay held beside the maps.
                 if (!lensMaps.empty()) {
-                    prepared = liveTextures;
-                    prepared.insert(prepared.end(), lensMaps.begin(), lensMaps.end());
-                    LiveTextureStore::instance().prepare(prepared, frame, quitting);
+                    LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, quitting, superseded);
                 }
                 liveTextures.clear();
                 const QString qerror = QString::fromStdString(error);

@@ -30,13 +30,19 @@
 #include <tuple>
 #include <vector>
 
+#include <QString>
+#include <QStringList>
+
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -47,11 +53,56 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+const char* const kLiveTextureLayer = "rgba";
+
 struct CameraTarget {
     PXR_NS::SdfPath camera;
     // The lenses Append keeps first, read from the input: its natron:lenses targets, or its child lenses when it authors none.
     PXR_NS::SdfPathVector lenses;
 };
+
+// One map direction: the image on its input when one is connected, else its file.
+struct MapSource {
+    bool live = false;
+    LiveTextureSource source;
+    std::string file;
+};
+
+/// The URIs the layer authors for source, recorded as one of its live textures: one per frame when the image varies.
+SceneLens::MapKeys
+liveMapKeys(const SceneLayerEdit& edit,
+            const LiveTextureSource& source)
+{
+    const LiveTextureSource recorded = SceneNodeAuthoring::recordLiveTexture(edit, source);
+    SceneLens::MapKeys keys;
+
+    if (!recorded.varying) {
+        keys.paths.push_back(recorded.getUri(edit.firstFrame));
+
+        return keys;
+    }
+    for (double frame : SceneNodeAuthoring::getSampleFrames(edit)) {
+        keys.times.push_back(SceneNodeAuthoring::frameToTimeCode(edit, frame).GetValue());
+        keys.paths.push_back(recorded.getUri(frame));
+    }
+
+    return keys;
+}
+
+SceneLens::MapKeys
+mapKeys(const SceneLayerEdit& edit,
+        const MapSource& map)
+{
+    if (map.live) {
+        return liveMapKeys(edit, map.source);
+    }
+    SceneLens::MapKeys keys;
+    if (!map.file.empty()) {
+        keys.paths.push_back(map.file);
+    }
+
+    return keys;
+}
 } // anonymous namespace
 
 USDLensDistortion::USDLensDistortion(NodePtr node)
@@ -61,6 +112,20 @@ USDLensDistortion::USDLensDistortion(NodePtr node)
 
 USDLensDistortion::~USDLensDistortion()
 {
+}
+
+void
+USDLensDistortion::purgeCaches()
+{
+    SceneLensMapBake::forgetFailures();
+}
+
+void
+USDLensDistortion::appendNodeContentHash(ContentHasher& h) const
+{
+    // A map that failed for a reason its file's stamp does not show leaves the knobs' hash as it
+    // was once it loads, and the images rendered without it are cached under that hash.
+    h.appendU64(SceneLensMapBake::getForgottenFailures());
 }
 
 const NodeSpec*
@@ -107,7 +172,61 @@ USDLensDistortion::initializeKnobs()
     lensGroup->setDefaultValue(true);
     page->addKnob(lensGroup);
 
-    _lens.create(this, lensGroup);
+    _lens.create(this, lensGroup, true);
+
+    KnobChoicePtr mapType = createKnob<KnobChoice>(tr("Map Type"));
+    mapType->setName(kUSDLensDistortionParamMapType);
+    mapType->setHintToolTip(tr("How the maps hold positions, for both directions."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kSceneLensMapTypeSTMap, tr("STMap").toStdString(),
+                                       tr("Red and green hold the position each pixel reads, normalised over the reference format, "
+                                          "(0, 0) being its bottom left.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption(kSceneLensMapTypeIDistort, tr("IDistort").toStdString(),
+                                       tr("Red and green hold the displacement from each pixel's centre to the position it reads, "
+                                          "in reference pixels times IDistort Scale.")
+                                           .toStdString()));
+        mapType->populateChoices(options);
+    }
+    mapType->setDefaultValue((int)SceneLens::eMapTypeSTMap);
+    mapType->setAnimationEnabled(false);
+    lensGroup->addKnob(mapType);
+    _mapType = mapType;
+
+    KnobDoublePtr idistortScale = createKnob<KnobDouble>(tr("IDistort Scale"));
+    idistortScale->setName(kUSDLensDistortionParamIDistortScale);
+    idistortScale->setHintToolTip(tr("What the displacements of IDistort maps are multiplied by to give reference pixels."));
+    idistortScale->setDefaultValue(1.);
+    idistortScale->setDisplayMinimum(0.);
+    idistortScale->setDisplayMaximum(10.);
+    idistortScale->setAnimationEnabled(false);
+    lensGroup->addKnob(idistortScale);
+    _idistortScale = idistortScale;
+
+    // The formats OpenImageIO reads, through which the nodes applying the lens load its maps.
+    const std::vector<std::string> mapExtensions = { "exr", "tif", "tiff", "tx", "png", "dpx", "hdr" };
+    KnobFilePtr undistortFile = createKnob<KnobFile>(tr("Undistort Map File"));
+    undistortFile->setName(kUSDLensDistortionParamUndistortMapFile);
+    undistortFile->setHintToolTip(tr("The undistort map, an image in undistorted space holding the distorted plate position each "
+                                     "pixel reads, when nothing is connected to the Undistort Map input. Authored even when it does "
+                                     "not resolve."));
+    undistortFile->setAnimationEnabled(false);
+    undistortFile->setFileExtensions(mapExtensions);
+    lensGroup->addKnob(undistortFile);
+    _undistortMapFile = undistortFile;
+
+    KnobFilePtr redistortFile = createKnob<KnobFile>(tr("Redistort Map File"));
+    redistortFile->setName(kUSDLensDistortionParamRedistortMapFile);
+    redistortFile->setHintToolTip(tr("The redistort map, an image in distorted space holding the undistorted position each pixel "
+                                     "reads, when nothing is connected to the Redistort Map input. Authored even when it does not "
+                                     "resolve."));
+    redistortFile->setAnimationEnabled(false);
+    redistortFile->setFileExtensions(mapExtensions);
+    lensGroup->addKnob(redistortFile);
+    _redistortMapFile = redistortFile;
+
+    updateMapVisibility();
 
     KnobChoicePtr sourceNode = createKnob<KnobChoice>(tr("Source Node"));
     sourceNode->setName(kUSDLensDistortionParamSourceNode);
@@ -126,6 +245,16 @@ USDLensDistortion::initializeKnobs()
     _copyFromLensDistortion = copy;
 
     refreshSourceMenu();
+}
+
+void
+USDLensDistortion::updateMapVisibility()
+{
+    KnobChoicePtr mapType = _mapType.lock();
+    KnobDoublePtr scale = _idistortScale.lock();
+    if (mapType && scale) {
+        scale->setSecret(mapType->getValue() != (int)SceneLens::eMapTypeIDistort);
+    }
 }
 
 void
@@ -225,6 +354,7 @@ USDLensDistortion::onKnobsLoaded()
 {
     refreshSourceMenu();
     _lens.updateVisibility();
+    updateMapVisibility();
 }
 
 bool
@@ -244,6 +374,11 @@ USDLensDistortion::knobChanged(KnobI* k,
 
         return true;
     }
+    if (KnobChoicePtr mapType = _mapType.lock(); mapType && (k == mapType.get())) {
+        updateMapVisibility();
+
+        return true;
+    }
 
     return false;
 }
@@ -253,7 +388,7 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
                                ScenePayload* outputScene,
                                std::string* errorMessage)
 {
-    const ScenePayload upstream = args.getInputScene(0);
+    const ScenePayload upstream = args.getInputScene(kUSDLensDistortionInputScene);
     const std::string pattern = _primPattern.getExpression();
     KnobStringPtr lensNameKnob = _lensName.lock();
     KnobChoicePtr addKnob = _addToLenses.lock();
@@ -343,12 +478,37 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
         return eStatusOK;
     }
 
-    SceneLayerMemo::AuthorFunc author = [this, cameras, lensName, mode](const SceneLayerEdit& edit,
-                                                                        std::string* error) {
+    // A connected input wins over the file of its direction: the image is what the graph shows.
+    MapSource undistort;
+    MapSource redistort;
+    undistort.live = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDLensDistortionInputUndistortMap, kLiveTextureLayer, &undistort.source);
+    redistort.live = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDLensDistortionInputRedistortMap, kLiveTextureLayer, &redistort.source);
+    KnobChoicePtr mapTypeKnob = _mapType.lock();
+    KnobDoublePtr scaleKnob = _idistortScale.lock();
+    if (!mapTypeKnob || !scaleKnob) {
+        *errorMessage = tr("The node is being destroyed").toStdString();
+
+        return eStatusFailed;
+    }
+    if (!undistort.live) {
+        undistort.file = SceneNodeAuthoring::getAnchoredFilePath(_undistortMapFile.lock());
+    }
+    if (!redistort.live) {
+        redistort.file = SceneNodeAuthoring::getAnchoredFilePath(_redistortMapFile.lock());
+    }
+    const SceneLens::MapType mapType = (mapTypeKnob->getValue() == (int)SceneLens::eMapTypeIDistort) ? SceneLens::eMapTypeIDistort : SceneLens::eMapTypeSTMap;
+    const double idistortScale = scaleKnob->getValue();
+
+    SceneLayerMemo::AuthorFunc author = [this, cameras, lensName, mode, undistort, redistort, mapType, idistortScale](const SceneLayerEdit& edit,
+                                                                                                                      std::string* error) {
         SceneLens::LensValues values;
         if (!_lens.fill(edit, &values, error)) {
             return false;
         }
+        values.mapType = mapType;
+        values.idistortScale = idistortScale;
+        values.undistortMap = mapKeys(edit, undistort);
+        values.redistortMap = mapKeys(edit, redistort);
         PXR_NS::UsdStageRefPtr layerStage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!layerStage) {
             if (error->empty()) {
@@ -378,6 +538,13 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
             facts.appendString(lens.GetString());
         }
     }
+    // The map images' identities and hashes, without rendering them: the layer reads nothing else of them.
+    for (const MapSource* map : { &undistort, &redistort }) {
+        facts.appendBool(map->live);
+        if (map->live) {
+            SceneNodeAuthoring::appendLiveTextureSource(map->source, &facts);
+        }
+    }
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
@@ -386,7 +553,30 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+
+    // Checked on every evaluation: a file can appear or vanish, or an image fail to render, while the layer stays the same.
+    QStringList warnings;
+    for (const MapSource* map : { &undistort, &redistort }) {
+        if (map->live) {
+            const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(map->source, args.time);
+            if (!failure.empty()) {
+                warnings.push_back(tr("The map %1 cannot be rendered: %2.").arg(QString::fromStdString(map->source.getUri(args.time))).arg(QString::fromStdString(failure)));
+            }
+        } else if (!map->file.empty() && PXR_NS::ArGetResolver().Resolve(map->file).IsEmpty()) {
+            warnings.push_back(tr("The map file %1 does not resolve; it is authored anyway, and nodes applying the lens fail where it "
+                                  "does not resolve.")
+                                   .arg(QString::fromStdString(map->file)));
+        }
+    }
+    const bool hasMap = undistort.live || redistort.live || !undistort.file.empty() || !redistort.file.empty();
+    if (_lens.isNone() && !hasMap) {
+        warnings.push_back(tr("Model is None and the lens has no map: it distorts nothing."));
+    }
+    if (warnings.isEmpty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+    }
 
     return eStatusOK;
 } // USDLensDistortion::renderScene

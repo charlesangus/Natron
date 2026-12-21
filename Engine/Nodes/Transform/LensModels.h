@@ -77,6 +77,8 @@ enum ModelType {
 struct Frame {
     double x1, y1, x2, y2;
     double par;
+
+    bool operator==(const Frame&) const = default;
 };
 
 /// p' = M p + t, M = [[m00, m01], [m10, m11]].

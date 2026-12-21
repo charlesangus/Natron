@@ -107,8 +107,11 @@ is `<node>_<layer>.exr` for an image that does not change over time, and
 one that does, the path time-sampled per frame. A texture spans the image's
 format and its data beyond it, overscan included. The files are half-float RGBA, ZIP-compressed, with straight colour rather than
 premultiplied, of the project's first view. A projection's lens map, `lensMap_<hash>.exr`,
-is full-float, as it holds plate positions rather than colours. They are written before the USD files,
-so a texture that fails leaves the earlier USD files as they were. Off, the
+is full-float, as it holds plate positions rather than colours. An image a USDLensDistortion's
+map input reads is full-float too, and keeps its format, data window and pixel aspect ratio, so the
+written lens distorts as the live one does. They are all rendered before any file is replaced, so a
+texture that fails, or a render aborted meanwhile, leaves the earlier textures and USD files as
+they were. Off, the
 `natron://` paths are written as they are, and the node warns that the file is not
 portable. A `natron://` path whose source is no longer available, such as one read
 from an earlier file, is written as it is with a warning saying so. A texture

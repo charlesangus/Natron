@@ -43,7 +43,13 @@
 #define kSceneLensAttrUseCameraIntrinsics "useCameraIntrinsics"
 #define kSceneLensAttrReferenceSize "referenceSize"
 #define kSceneLensAttrPixelAspectRatio "pixelAspectRatio"
+#define kSceneLensAttrMapType "mapType"
+#define kSceneLensAttrUndistortMap "undistortMap"
+#define kSceneLensAttrRedistortMap "redistortMap"
+#define kSceneLensAttrIDistortScale "idistortScale"
 #define kSceneLensModelNone "none"
+#define kSceneLensMapTypeSTMap "stmap"
+#define kSceneLensMapTypeIDistort "idistort"
 
 // Menu ids of the Default and None entries. A prim name holds no ':', so no lens name equals them.
 #define kSceneLensChoiceDefault ":default"
@@ -102,9 +108,24 @@ std::vector<PXR_NS::SdfPath> appendBaseTargets(const PXR_NS::UsdPrim& camera);
 std::vector<MenuEntry> menuEntries(const PXR_NS::UsdStageRefPtr& stage,
                                    const PXR_NS::SdfPath& camera);
 
+/// How a lens's maps hold positions.
+enum MapType {
+    // Red and green hold positions normalised over the reference format.
+    eMapTypeSTMap = 0,
+    // Red and green hold displacements from the pixel's centre in reference pixels, times idistortScale.
+    eMapTypeIDistort
+};
+
+/// The schema token of type.
+const char* mapTypeToken(MapType type);
+
+/// False, leaving *type untouched, for a token that names no map type.
+bool mapTypeFromToken(const std::string& token, MapType* type) WARN_UNUSED_RETURN;
+
 /// A lens read at one time.
 struct LensSample {
-    // False when nothing distorts: None, no lens, a lens that is gone, or a model of "none".
+    // True when the lens has a model to apply. False for None, no lens, a lens that is gone, or a
+    // model of "none"; a lens with the model "none" may still have maps (hasMap()).
     bool active = false;
     PXR_NS::SdfPath lens;
     LensModels::ModelType model = LensModels::eModelNuke;
@@ -115,11 +136,25 @@ struct LensSample {
     int referenceWidth = 0;
     int referenceHeight = 0;
     double pixelAspectRatio = 1.;
+    // The maps' asset paths at the time read, empty when unauthored: a natron:// URI as authored,
+    // a file as the stage resolves it, or as authored when it does not resolve, so a missing file
+    // fails where the map is loaded. Assets are not interpolated: a time between two samples
+    // reads the earlier one. When active is true too, consumers use the model.
+    std::string undistortMap;
+    std::string redistortMap;
+    MapType mapType = eMapTypeSTMap;
+    double idistortScale = 1.;
+
+    bool hasMap() const
+    {
+        return !undistortMap.empty() || !redistortMap.empty();
+    }
 };
 
 /**
  * @brief The lens @p choice picks for the camera at @p camera, read at @p time. Returns false,
- * with *error set, when the camera is not a UsdGeomCamera or the lens's model token is unknown.
+ * with *error set, when the camera is not a UsdGeomCamera, the lens's model token is unknown, or
+ * the lens has a map and its mapType token is unknown or its idistortScale is not finite.
  * A dangling first target under Default, or a named lens that is gone, leaves the sample
  * inactive with *warning set. A reference size whose aspect (width x pixelAspectRatio over
  * height) is off the aperture's by more than 0.1% sets *warning too: the lens then fits the
@@ -194,8 +229,17 @@ struct ParamKeys {
     std::vector<std::array<double, 2>> values;
 };
 
+/// One map attribute's asset paths. Empty paths leave the map unauthored; empty times author
+/// paths[0] as the default; otherwise times and paths pair up as time samples.
+struct MapKeys {
+    std::vector<double> times;
+    std::vector<std::string> paths;
+};
+
 /// What authorLens writes. Parameters the model does not use are ignored.
 struct LensValues {
+    // False authors the model "none" and no parameters, for a lens that only has maps.
+    bool hasModel = true;
     LensModels::ModelType model = LensModels::eModelNuke;
     std::array<ParamKeys, LensModelParams::eParamCount> params;
     bool useCameraIntrinsics = false;
@@ -203,6 +247,11 @@ struct LensValues {
     int referenceWidth = 0;
     int referenceHeight = 0;
     double pixelAspectRatio = 1.;
+    // mapType and idistortScale are authored only with a map.
+    MapType mapType = eMapTypeSTMap;
+    MapKeys undistortMap;
+    MapKeys redistortMap;
+    double idistortScale = 1.;
 };
 
 enum AddMode {
@@ -213,11 +262,11 @@ enum AddMode {
 };
 
 /**
- * @brief Defines <camera>/<name> as a NatronLens and writes the model, the uniforms and the
- * parameters @p values.model uses, into the stage's edit target. A lens already at that path is
- * rewritten: the attributes it authors in the edit target are cleared first. Returns false, with
- * *error set, when the camera is not a UsdGeomCamera, @p name is no prim name, the path holds
- * another type, or @p values is not valid.
+ * @brief Defines <camera>/<name> as a NatronLens and writes the model, the uniforms, the
+ * parameters @p values.model uses and the maps, into the stage's edit target. A lens already at
+ * that path is rewritten: the attributes it authors in the edit target are cleared first.
+ * Returns false, with *error set, when the camera is not a UsdGeomCamera, @p name is no prim
+ * name, the path holds another type, or @p values is not valid.
  **/
 bool authorLens(const PXR_NS::UsdStageRefPtr& stage,
                 const PXR_NS::SdfPath& camera,

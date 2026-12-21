@@ -33,6 +33,7 @@
 
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -182,12 +183,19 @@ struct Unresolved {
  * prepares them in the LiveTextureStore before Hydra reads it. Returns a digest of everything
  * authored, 0 when there is nothing; when it equals skipIfDigest layer is left untouched, and the
  * lists are filled all the same.
+ *
+ * A lens that has maps and no model needs its map's window, which only loading the map tells.
+ * Stages are resolved under locks and on the main thread, so nothing is loaded here: a projection
+ * whose map no thread has loaded is unresolved, and its maps, read from liveTextures when live, are
+ * added to pendingLensMaps for SceneLensMapBake::loadMaps(), after which resolving again finds them.
  **/
 U64 resolve(const PXR_NS::UsdStageRefPtr& stage,
             const PXR_NS::SdfLayerRefPtr& layer,
             std::vector<Unresolved>* unresolved,
             LiveTextureSourceList* lensMaps,
-            U64 skipIfDigest = 0);
+            U64 skipIfDigest = 0,
+            const LiveTextureSourceList& liveTextures = LiveTextureSourceList(),
+            std::vector<SceneLensMaps::Request>* pendingLensMaps = nullptr);
 } // namespace SceneProjectionCameras
 
 NATRON_NAMESPACE_EXIT

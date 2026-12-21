@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flakes in M633 - Shared Geometry Group Selection gate g1
+- type: change-request
+- refs: M633
+- from: natron-executor-2
+
+Gate g1 (release, 097be2fced): `NatronUtilityGoldenTest` (shard 1) and `NatronUtilityRasterPart4` (shard 2) failed and passed on retry. M633 adds only new geometry-group files. Route to the current flakes milestone.
+
 ### 2026-12-20 — USDRenderSettings camera choice does not re-render
 - type: change-request
 - refs: M628

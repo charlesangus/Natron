@@ -187,6 +187,44 @@ TEST(SceneFileSourceTest, AWalkTakesTheDigestOfItsClosure)
     EXPECT_EQ(source.walk(a), SceneFileSource::eWalkUnchanged);
 }
 
+// Purging caches runs on the main thread, which must not wait on the disk.
+TEST(SceneFileSourceTest, APurgeLeavesTheStampingToTheNextWalk)
+{
+    const TwoFiles files;
+    SceneFileSource source;
+    const std::string a = files.path("a");
+
+    source.load(a);
+    source.walk(a);
+    const U64 walked = source.getDigest();
+    const std::uint64_t accesses = FileStampRegistry::instance().diskAccessCount();
+    source.purgeStamps();
+    EXPECT_EQ(accesses, FileStampRegistry::instance().diskAccessCount());
+    EXPECT_NE(walked, source.getDigest());
+    EXPECT_EQ(source.walk(a), SceneFileSource::eWalkDigestMoved);
+    EXPECT_EQ(source.getDigest(), walkedDigest(a));
+}
+
+TEST(SceneFileSourceTest, AWalkOvertakenByAPurgeIsDoneAgain)
+{
+    const TwoFiles files;
+    SceneFileSource source;
+    const std::string a = files.path("a");
+
+    source.load(a);
+    U64 purged = 0;
+    source.setWalkHookForTesting([&]() {
+        source.purgeStamps();
+        purged = source.getDigest();
+    });
+    EXPECT_EQ(source.walk(a), SceneFileSource::eWalkUnchanged);
+    source.setWalkHookForTesting(std::function<void()>());
+    ASSERT_NE(purged, U64(0));
+    EXPECT_EQ(source.getDigest(), purged);
+    EXPECT_EQ(source.walk(a), SceneFileSource::eWalkDigestMoved);
+    EXPECT_EQ(source.getDigest(), walkedDigest(a));
+}
+
 TEST(SceneFileSourceTest, ALensMapFileChangedOnDiskMovesTheDigestOnceItsStampIsDropped)
 {
     const TwoFiles files;

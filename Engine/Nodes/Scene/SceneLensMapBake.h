@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <functional>
 #include <string>
 #include <vector>
@@ -120,8 +121,9 @@ enum MapLookup {
 
 /**
  * @brief makeMapRequest() from what an earlier load of the same maps found, on any thread: it
- * never loads nor waits for a load. A failure holds until the file is reloaded, the map changes or
- * a makeMapRequest() succeeds.
+ * never loads nor waits for a load. A failure holds until forgetFailures(), the map changes or a
+ * makeMapRequest() succeeds; past getFailureLifetime() it counts as not loaded, so that a scene
+ * evaluated again tries the map again.
  **/
 MapLookup findMapRequest(const SceneLensMaps::Request& maps,
                          const LensModels::Frame& aperture,
@@ -138,14 +140,28 @@ bool loadMaps(const std::vector<SceneLensMaps::Request>& maps,
               const std::function<bool()>& aborted) WARN_UNUSED_RETURN;
 
 /**
- * @brief loadMaps(), the maps of the frames nearest @p frame first. Also false when
+ * @brief loadMaps(), the maps of the frames nearest @p frame last: SceneLensMaps then still holds
+ * those for the bake at @p frame, when all of them are more than it keeps. Also false when
  * @p interrupted, asked between two maps, returned true: at least one map is loaded by then, so a
  * caller interrupted over and over still gets through them all.
  **/
-bool loadMapsNearestFirst(std::vector<SceneLensMaps::Request> maps,
-                          double frame,
-                          const std::function<bool()>& aborted,
-                          const std::function<bool()>& interrupted);
+bool loadMapsNearestLast(std::vector<SceneLensMaps::Request> maps,
+                         double frame,
+                         const std::function<bool()>& aborted,
+                         const std::function<bool()>& interrupted);
+
+/**
+ * @brief Has every map whose load failed tried again when next looked up, as after a Reload: it may
+ * have failed for a reason the file's stamp does not show. Any thread.
+ **/
+void forgetFailures();
+
+// How many forgetFailures() calls forgot one: a scene resolved with failures under an earlier count
+// is to be resolved again.
+U64 getForgottenFailures();
+
+std::chrono::milliseconds getFailureLifetime();
+void setFailureLifetimeForTesting(std::chrono::milliseconds lifetime);
 
 // A digest of everything the map's texels depend on.
 U64 getHash(const Request& request);

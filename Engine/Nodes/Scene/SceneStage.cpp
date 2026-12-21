@@ -49,6 +49,7 @@
 
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
@@ -542,9 +543,20 @@ SceneStage::getPayload() const
 }
 
 bool
+SceneStage::needsProjectionSync() const
+{
+    if (!_pendingLensMaps.empty()) {
+        return true;
+    }
+
+    return (_forgottenLensFailures != SceneLensMapBake::getForgottenFailures())
+        && std::any_of(_unresolvedProjections.begin(), _unresolvedProjections.end(), [](const SceneProjectionCameras::Unresolved& projection) { return !projection.lensError.empty(); });
+}
+
+bool
 SceneStage::isSyncedTo(const ScenePayload& payload) const
 {
-    return _stage && _pendingLensMaps.empty() && (payload.getMetadata() == _metadata) && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths);
+    return _stage && !needsProjectionSync() && (payload.getMetadata() == _metadata) && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths);
 }
 
 bool
@@ -564,7 +576,7 @@ SceneStage::sync(const ScenePayload& payload)
         // Same layers, possibly through another payload object: keep the new one, which holds
         // the same layers.
         _payload = payload;
-        if (_pendingLensMaps.empty()) {
+        if (!needsProjectionSync()) {
             return false;
         }
         const U64 digest = _projectionsDigest;
@@ -676,6 +688,7 @@ SceneStage::syncProjections()
     _unresolvedProjections.clear();
     _projectionLensMaps.clear();
     _pendingLensMaps.clear();
+    _forgottenLensFailures = SceneLensMapBake::getForgottenFailures();
     const bool deferred = SceneOps::hasDeferredProjections(_payload);
     if (!deferred && (_projectionsDigest == 0)) {
         return;

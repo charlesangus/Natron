@@ -43,6 +43,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/KnobFile.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Project.h"
@@ -94,6 +95,7 @@ makeUnwalkedDigest()
 
 SceneFileSource::SceneFileSource()
     : _loadCount(0)
+    , _renewCount(0)
     , _walked(false)
     , _closureReloadCount(0)
     , _digest(0)
@@ -275,9 +277,11 @@ SceneFileSource::walk(const std::string& path)
     SceneWriteBarrier::ReadScope read;
     std::lock_guard<std::mutex> walkLock(_walkMutex);
     std::uint64_t loadCount;
+    std::uint64_t renewCount;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         loadCount = _loadCount;
+        renewCount = _renewCount;
         if (_path != path) {
             return eWalkUnchanged;
         }
@@ -338,9 +342,9 @@ SceneFileSource::walk(const std::string& path)
     // Declared before the lock, so the layers let go of are destroyed after it is released.
     std::vector<PXR_NS::SdfLayerRefPtr> retired;
     std::lock_guard<std::mutex> lock(_mutex);
-    // The file changed during the walk: its result is dropped, for the next walk to redo, and
-    // load() has already set the digest of the file now named.
-    if (_loadCount != loadCount) {
+    // The file changed or its stamps were dropped during the walk: its result is dropped, for the
+    // next walk to redo, and load() or renewDigest() has already set the digest.
+    if ((_loadCount != loadCount) || (_renewCount != renewCount)) {
         retired.swap(closure.layers);
 
         return eWalkUnchanged;
@@ -423,7 +427,7 @@ SceneFileSource::rekeyWhenTeardownIdle(const std::weak_ptr<const void>& owner,
                 stamps.invalidate(file.first);
             }
         }
-        takeDigest();
+        renewDigest();
         if (rekey) {
             rekey();
         }
@@ -470,6 +474,7 @@ SceneFileSource::reload(const std::string& path,
         if (!alive) {
             return;
         }
+        SceneLensMapBake::forgetFailures();
         FileStampRegistry& stamps = FileStampRegistry::instance();
         for (const std::string& file : before) {
             if (!file.empty()) {
@@ -483,7 +488,7 @@ SceneFileSource::reload(const std::string& path,
         }
         // A load() meanwhile has set the digest of the file now named.
         if (!loadedSince) {
-            takeDigest();
+            renewDigest();
         }
         if (done) {
             done(reloaded, errorMessage, before);
@@ -515,7 +520,7 @@ SceneFileSource::refresh(const std::vector<std::string>& paths)
     if (!reads) {
         return false;
     }
-    takeDigest();
+    renewDigest();
 
     return true;
 }
@@ -546,36 +551,20 @@ SceneFileSource::purgeStamps()
             stamps.invalidate(path);
         }
     }
-    takeDigest();
+    renewDigest();
 }
 
 void
-SceneFileSource::takeDigest()
+SceneFileSource::renewDigest()
 {
-    bool walked;
-    bool named;
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        walked = _walked;
-        named = !_path.empty();
-    }
-    if (walked) {
-        _digest = stampClosurePaths();
-    } else if (named) {
-        _digest = makeUnwalkedDigest();
-    }
-}
+    std::lock_guard<std::mutex> lock(_mutex);
 
-U64
-SceneFileSource::stampClosurePaths() const
-{
-    std::vector<std::string> paths;
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        paths = _closurePaths;
+    if (_path.empty()) {
+        return;
     }
-
-    return stampPaths(paths);
+    ++_renewCount;
+    _walked = false;
+    _digest = makeUnwalkedDigest();
 }
 
 U64
@@ -584,6 +573,7 @@ SceneFileSource::stampPaths(const std::vector<std::string>& paths)
     FileStampRegistry& stamps = FileStampRegistry::instance();
     ContentHasher h;
     h.appendU64(paths.size());
+    h.appendU64(SceneLensMapBake::getForgottenFailures());
     for (const std::string& path : paths) {
         h.appendU64(path.empty() ? 0 : stamps.stamp(path));
     }

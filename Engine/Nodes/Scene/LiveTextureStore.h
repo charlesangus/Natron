@@ -271,6 +271,17 @@ public:
                 const std::function<bool()>& aborted = std::function<bool()>());
 
     /**
+     * @brief prepare() of images and lensMaps together, held as one for the frame on screen, but
+     * for the maps still to bake, which may take a map file's whole load: those stop on
+     * lensMapsAborted, and the images only on aborted.
+     **/
+    void prepareWithLensMaps(const LiveTextureSourceList& images,
+                             const LiveTextureSourceList& lensMaps,
+                             double frame,
+                             const std::function<bool()>& aborted,
+                             const std::function<bool()>& lensMapsAborted);
+
+    /**
      * @brief The texture uri as a file a render delegate can read, with its mip chain, written the
      * first time a delegate asks so a session that only uses Storm never touches shared memory. From
      * then on the store holds the file's mapping in place of its own copy. Holding the result keeps

@@ -109,7 +109,10 @@ public:
 
     virtual ~USDLensDistortion();
 
+    virtual void purgeCaches() OVERRIDE FINAL;
+
 private:
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;

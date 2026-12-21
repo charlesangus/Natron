@@ -42,6 +42,7 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -81,6 +82,7 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
@@ -104,6 +106,7 @@
 #include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
+#include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Nodes/Transform/LensModels.h"
@@ -909,6 +912,112 @@ TEST_F(USDWriteLiveTextureTest, AWriteAbortedBetweenTwoTexturesLeavesTheEarlierE
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
     EXPECT_EQ(textures.size(), fileContents(texturesDir).size());
     EXPECT_NE(textures, fileContents(texturesDir));
+}
+
+// Whichever of the textures is written first, none is replaced when one of them cannot be.
+TEST_F(USDWriteLiveTextureTest, ADirectoryInTheWayOfATextureLeavesTheEarlierExportWhole)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(true);
+    ASSERT_TRUE(bool(material));
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString texturesDir = outDir + QString::fromUtf8("/scene_textures");
+    NodePtr writer = createWriter(material, outDir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeLayered, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    const std::map<QString, QByteArray> scene = fileContents(outDir);
+    const std::map<QString, QByteArray> textures = fileContents(texturesDir);
+    ASSERT_EQ((std::size_t)3, textures.size());
+
+    KnobColor* color = getKnob<KnobColor>(material->getEffectInstance()->getInput(0)->getNode(), kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    for (int frame = 1; frame <= 3; ++frame) {
+        color->setValueAtTime(frame, 0.2 * frame, ViewSpec::all(), 1);
+    }
+    for (const std::pair<const QString, QByteArray>& blocked : textures) {
+        SCOPED_TRACE(blocked.first.toStdString());
+        const QString path = QDir(texturesDir).filePath(blocked.first);
+        ASSERT_TRUE(QFile::remove(path));
+        ASSERT_TRUE(QDir().mkdir(path));
+        std::map<QString, QByteArray> others = textures;
+        others.erase(blocked.first);
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3));
+        EXPECT_TRUE(messageOf(writer).contains(blocked.first)) << messageOf(writer).toStdString();
+        EXPECT_EQ(scene, fileContents(outDir));
+        EXPECT_EQ(others, fileContents(texturesDir));
+        ASSERT_TRUE(QDir().rmdir(path));
+        QFile restored(path);
+        ASSERT_TRUE(restored.open(QIODevice::WriteOnly));
+        ASSERT_EQ((qint64)blocked.second.size(), restored.write(blocked.second));
+    }
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_EQ(textures.size(), fileContents(texturesDir).size());
+    EXPECT_NE(textures, fileContents(texturesDir));
+}
+
+// Read1's layer a_b and Read1_a's layer b would both go to Read1_a_b.exr.
+TEST_F(USDWriteLiveTextureTest, TwoTexturesOfOneFileNameAreExportedToTwoFiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(node));
+    std::string text = "#usda 1.0\ndef Material \"Mat\"\n{\n";
+    LiveTextureSourceList sources;
+    const float reds[] = { 0.25f, 0.75f };
+    const std::pair<const char*, const char*> names[] = { { "Read1", "a_b" }, { "Read1_a", "b" } };
+    for (int i = 0; i < 2; ++i) {
+        LiveTextureSource source;
+        source.node = node;
+        source.nodeName = names[i].first;
+        source.layer = names[i].second;
+        source.contentHash = 1;
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(4, 4);
+        ASSERT_TRUE(buffer != nullptr);
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                float* texel = buffer->getRow(y) + 4 * x;
+                texel[0] = reds[i];
+                texel[1] = texel[2] = 0.f;
+                texel[3] = 1.f;
+            }
+        }
+        LiveTextureStore::instance().insert(source.getUri(1.), buffer);
+        text += "    def Shader \"T" + std::to_string(i) + "\"\n    {\n        uniform token info:id = \"UsdUVTexture\"\n        asset inputs:file = @" + source.getUri(1.) + "@\n    }\n";
+        sources.push_back(source);
+    }
+    text += "}\n";
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(text));
+    SceneLayerEntry entry = SceneOps::getLayers(SceneOps::appendLayer(ScenePayload(), layer, 1)).front();
+    entry.liveTextures = std::make_shared<const LiveTextureSourceList>(sources);
+    const ScenePayload scene = SceneOps::appendEntry(ScenePayload(), entry);
+
+    UsdExport::ExportSettings settings;
+    settings.outputPath = tmp.path() + QString::fromUtf8("/scene.usda");
+    settings.exportMode = USDWrite::eExportModeFlattened;
+    settings.view = ViewIdx(0);
+    UsdExport::ExportReport report;
+    bool written = false;
+    std::thread worker([&]() { written = UsdExport::writeScene(scene, settings, &report); });
+    worker.join();
+    LiveTextureStore::instance().clear();
+    ASSERT_TRUE(written) << report.error.toStdString();
+
+    const QStringList files = fileNames(tmp.path() + QString::fromUtf8("/scene_textures"));
+    EXPECT_EQ(2, files.size());
+    EXPECT_TRUE(files.contains(QString::fromUtf8("Read1_a_b.exr"))) << files.join(QLatin1Char(' ')).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(settings.outputPath.toStdString());
+    ASSERT_TRUE(bool(stage));
+    for (int i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/Mat/T" + std::to_string(i)));
+        ASSERT_TRUE(prim.IsValid());
+        PXR_NS::SdfAssetPath asset;
+        ASSERT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:file")).Get(&asset));
+        EXPECT_NEAR(reds[i], centreRedOf(QString::fromStdString(asset.GetResolvedPath())), 1e-3) << asset.GetAssetPath();
+    }
 }
 
 TEST_F(USDWriteLiveTextureTest, AStaticLiveTextureIsExportedOnce)

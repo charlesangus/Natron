@@ -38,16 +38,22 @@
 #include <thread>
 #include <vector>
 
+#include <QString>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
 
 #include "BaseTest.h"
 #include "Engine/AbortPollHook.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Transform/LensModels.h"
+#include "Engine/OverlayMapFetch.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/RectI.h"
 #include "LensMapTestUtils.h"
 
@@ -468,7 +474,7 @@ TEST_F(SceneLensMapsTest, OneLiveImageAtTwoFramesIsOneLens)
     EXPECT_FALSE(SceneLensMaps::isSameLens(a, b));
 }
 
-TEST_F(SceneLensMapsTest, TheNearestFramesMapLoadsFirstAndAnInterruptionEndsAfterIt)
+TEST_F(SceneLensMapsTest, TheNearestFramesMapLoadsLastAndAnInterruptionEndsAfterTheFirst)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -483,15 +489,20 @@ TEST_F(SceneLensMapsTest, TheNearestFramesMapLoadsFirstAndAnInterruptionEndsAfte
     const auto isLoaded = [&maps](int index) { return SceneLensMaps::findLoaded(maps[index], SceneLensMaps::eDirectionUndistort) != nullptr; };
     const auto always = []() { return true; };
 
-    EXPECT_FALSE(SceneLensMapBake::loadMapsNearestFirst(maps, 6., always, std::function<bool()>()));
+    EXPECT_FALSE(SceneLensMapBake::loadMapsNearestLast(maps, 6., always, std::function<bool()>()));
     EXPECT_FALSE(isLoaded(0) || isLoaded(1) || isLoaded(2));
 
-    EXPECT_FALSE(SceneLensMapBake::loadMapsNearestFirst(maps, 6., std::function<bool()>(), always));
-    EXPECT_FALSE(isLoaded(0));
-    EXPECT_TRUE(isLoaded(1));
-    EXPECT_FALSE(isLoaded(2));
+    EXPECT_FALSE(SceneLensMapBake::loadMapsNearestLast(maps, 6., std::function<bool()>(), always));
+    EXPECT_TRUE(isLoaded(0));
+    EXPECT_FALSE(isLoaded(1) || isLoaded(2));
 
-    EXPECT_TRUE(SceneLensMapBake::loadMapsNearestFirst(maps, 6., std::function<bool()>(), std::function<bool()>()));
+    // Asked before the second map and again before the third.
+    int asked = 0;
+    EXPECT_FALSE(SceneLensMapBake::loadMapsNearestLast(maps, 6., std::function<bool()>(), [&asked]() { return ++asked == 2; }));
+    EXPECT_TRUE(isLoaded(0) && isLoaded(2));
+    EXPECT_FALSE(isLoaded(1));
+
+    EXPECT_TRUE(SceneLensMapBake::loadMapsNearestLast(maps, 6., std::function<bool()>(), std::function<bool()>()));
     EXPECT_TRUE(isLoaded(0) && isLoaded(1) && isLoaded(2));
 }
 
@@ -508,6 +519,73 @@ TEST_F(SceneLensMapsTest, AFailedLoadIsForgottenWithTheLoadedMaps)
 
     SceneLensMaps::clearCache();
     EXPECT_EQ(SceneLensMapBake::eMapLookupNotLoaded, SceneLensMapBake::findMapRequest(maps, plate, plate, &request, &error));
+}
+
+TEST_F(SceneLensMapsTest, AFailedLoadIsTriedAgainOnceForgottenOrExpired)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    SceneLensMaps::Request loadable;
+    loadable.undistortMap = dir.path().toStdString() + "/undistort.exr";
+    ASSERT_TRUE(LensMapTest::writeScalingMap(loadable.undistortMap, 8, 8, 1.));
+    SceneLensMaps::Request failing;
+    failing.undistortMap = "/no/such/dir/undistort.exr";
+    const LensModels::Frame plate = { 0., 0., 8., 8., 1. };
+    SceneLensMapBake::Request request;
+    std::string error;
+    const auto lookup = [&](const SceneLensMaps::Request& maps) { return SceneLensMapBake::findMapRequest(maps, plate, plate, &request, &error); };
+    const std::vector<SceneLensMaps::Request> both = { loadable, failing };
+    ASSERT_TRUE(SceneLensMapBake::loadMaps(both, std::function<bool()>()));
+    ASSERT_EQ(SceneLensMapBake::eMapLookupFailed, lookup(failing));
+
+    const U64 count = SceneLensMapBake::getForgottenFailures();
+    SceneLensMapBake::forgetFailures();
+    EXPECT_NE(count, SceneLensMapBake::getForgottenFailures());
+    EXPECT_EQ(SceneLensMapBake::eMapLookupNotLoaded, lookup(failing));
+    EXPECT_NE(SceneLensMapBake::eMapLookupNotLoaded, lookup(loadable));
+
+    // With no failure left, scenes resolved since have nothing to try again.
+    const U64 settled = SceneLensMapBake::getForgottenFailures();
+    SceneLensMapBake::forgetFailures();
+    EXPECT_EQ(settled, SceneLensMapBake::getForgottenFailures());
+
+    ASSERT_TRUE(SceneLensMapBake::loadMaps(both, std::function<bool()>()));
+    EXPECT_EQ(SceneLensMapBake::eMapLookupFailed, lookup(failing));
+    const std::chrono::milliseconds lifetime = SceneLensMapBake::getFailureLifetime();
+    SceneLensMapBake::setFailureLifetimeForTesting(std::chrono::milliseconds(0));
+    EXPECT_EQ(SceneLensMapBake::eMapLookupNotLoaded, lookup(failing));
+    EXPECT_NE(SceneLensMapBake::eMapLookupNotLoaded, lookup(loadable));
+    SceneLensMapBake::setFailureLifetimeForTesting(lifetime);
+    EXPECT_EQ(SceneLensMapBake::eMapLookupFailed, lookup(failing));
+}
+
+// Maps larger than the cache are gone from it by the time the overlay asks again.
+TEST_F(SceneLensMapsTest, AnOverlayGetsItsMapsThoughTheCacheDroppedThem)
+{
+    const NodePtr owner = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(owner));
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::vector<std::pair<SceneLensMaps::Request, SceneLensMaps::Direction>> wanted;
+    for (int size : { 8, 16 }) {
+        SceneLensMaps::Request request;
+        request.undistortMap = dir.path().toStdString() + "/undistort" + std::to_string(size) + ".exr";
+        ASSERT_TRUE(LensMapTest::writeScalingMap(request.undistortMap, size, size, 1.));
+        wanted.push_back(std::make_pair(request, SceneLensMaps::eDirectionUndistort));
+    }
+    std::vector<SceneLensMaps::MapConstPtr> loaded;
+    ASSERT_EQ(OverlayPointMap::ePending, SceneLensMaps::loadForOverlay(owner->getEffectInstance(), wanted, &loaded));
+    EXPECT_TRUE(loaded.empty());
+    ASSERT_TRUE(OverlayMapFetch::waitForFetches(10000));
+    SceneLensMaps::clearCache();
+    ASSERT_TRUE(SceneLensMaps::findLoaded(wanted[0].first, SceneLensMaps::eDirectionUndistort) == nullptr);
+
+    ASSERT_EQ(OverlayPointMap::eMapped, SceneLensMaps::loadForOverlay(owner->getEffectInstance(), wanted, &loaded));
+    ASSERT_EQ((std::size_t)2, loaded.size());
+    ASSERT_TRUE(loaded[0] != nullptr);
+    ASSERT_TRUE(loaded[1] != nullptr);
+    EXPECT_EQ(8, loaded[0]->buffer->getWidth());
+    EXPECT_EQ(16, loaded[1]->buffer->getWidth());
 }
 
 // A renderer reads a baked map as black past its texels, which must not reach the plate's edge.

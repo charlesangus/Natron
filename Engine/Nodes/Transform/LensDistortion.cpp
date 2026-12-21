@@ -382,16 +382,16 @@ mappedOverlayLeg(const EffectInstancePtr& owner,
     // Distorts, then undistorts.
     const SceneLensMaps::Direction directions[2] = { SceneLensMaps::eDirectionUndistort, SceneLensMaps::eDirectionRedistort };
     SceneLensMaps::MapConstPtr loaded[2];
-    const auto findMaps = [&]() {
-        for (int k = 0; k < 2; ++k) {
-            loaded[k] = SceneLensMaps::findLoaded(maps, directions[k]);
-        }
-
-        return loaded[0] || loaded[1];
-    };
-    if (!findMaps()) {
-        const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(owner, { { maps, directions[distort ? 0 : 1] } });
-        if ((result != OverlayPointMap::eMapped) || !findMaps()) {
+    for (int k = 0; k < 2; ++k) {
+        loaded[k] = SceneLensMaps::findLoaded(maps, directions[k]);
+    }
+    if (!loaded[0] && !loaded[1]) {
+        const int wanted = distort ? 0 : 1;
+        std::vector<SceneLensMaps::MapConstPtr> held;
+        const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(owner, { { maps, directions[wanted] } }, &held);
+        if (result == OverlayPointMap::eMapped) {
+            loaded[wanted] = held.front();
+        } else {
             const bool pending = result == OverlayPointMap::ePending;
 
             return OverlayPointMap::resultLeg(pending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable, !pending);

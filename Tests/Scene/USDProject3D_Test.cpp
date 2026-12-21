@@ -55,6 +55,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Format.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -2769,4 +2770,65 @@ TEST_F(USDProject3DTest, AStageResolvesAMappedLensDownstreamOnceItsMapIsLoaded)
     ASSERT_TRUE(bool(shader));
     EXPECT_EQ(synced.getProjectionLensMaps()[0].getUri(1.), getLensMapUri(shader));
     EXPECT_FALSE(synced.sync(payload));
+}
+
+// A map that failed to load is asked for again by the same scene once its failure is forgotten, as a
+// Reload does, and not before.
+TEST_F(USDProject3DTest, AStageAsksAgainForAFailedMapOnceTheFailureIsForgotten)
+{
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string mapPath = dir.filePath(QString::fromUtf8("undistort.exr")).toStdString();
+    getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion)->setValue(false);
+    NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+    NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(lens && card && merge);
+    getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue(getNodePath(camera).GetString());
+    getKnob<KnobChoice>(lens, kUSDLensDistortionParamAddToLenses)->setValueFromID("append", 0);
+    getKnob<KnobChoice>(lens, "model")->setValueFromID(kSceneLensModelNone, 0);
+    getKnob<KnobFile>(lens, kUSDLensDistortionParamUndistortMapFile)->setValue(mapPath);
+    ASSERT_TRUE(lens->connectInput(camera, 0));
+    projector->disconnectInput(kUSDProject3DInputCamera);
+    getKnob<KnobString>(projector, kUSDProject3DParamCameraPath)->setValue(getNodePath(camera).GetString());
+    ASSERT_TRUE(card->connectInput(projector, 0));
+    ASSERT_TRUE(merge->connectInput(card, 0));
+    ASSERT_TRUE(merge->connectInput(lens, 1));
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(merge, &payload, &error)) << error;
+    SceneStage synced;
+    ASSERT_TRUE(synced.isValid());
+    EXPECT_TRUE(synced.sync(payload));
+    const auto loadPending = [&synced]() {
+        const std::vector<SceneLensMaps::Request> pending = synced.getPendingLensMaps();
+        bool loaded = false;
+        std::thread worker([&]() { loaded = SceneLensMapBake::loadMaps(pending, std::function<bool()>()); });
+        worker.join();
+
+        return loaded;
+    };
+    ASSERT_EQ((std::size_t)1, synced.getPendingLensMaps().size());
+    ASSERT_TRUE(loadPending());
+    synced.sync(payload);
+    EXPECT_TRUE(synced.getPendingLensMaps().empty());
+    ASSERT_EQ((std::size_t)1, synced.getUnresolvedProjections().size());
+    EXPECT_FALSE(synced.getUnresolvedProjections()[0].lensError.empty());
+    EXPECT_TRUE(synced.isSyncedTo(payload));
+    EXPECT_FALSE(synced.sync(payload));
+
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 200, 100, 1.));
+    FileStampRegistry::instance().invalidate(mapPath);
+    SceneLensMapBake::forgetFailures();
+    EXPECT_FALSE(synced.isSyncedTo(payload));
+    synced.sync(payload);
+    ASSERT_EQ((std::size_t)1, synced.getPendingLensMaps().size());
+    ASSERT_TRUE(loadPending());
+    EXPECT_TRUE(synced.sync(payload));
+    EXPECT_TRUE(synced.isSyncedTo(payload));
+    EXPECT_TRUE(synced.getUnresolvedProjections().empty());
+    EXPECT_EQ((std::size_t)1, synced.getProjectionLensMaps().size());
 }

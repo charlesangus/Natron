@@ -75,6 +75,8 @@
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
 #include "Engine/ViewIdx.h"
@@ -1716,6 +1718,40 @@ TEST_F(LiveTextureTest, AnAbortedPrepareStopsTheSourceAndRecordsNoFailure)
     CountingTestRegistry::setRenderHook(CountingTestRegistry::RenderHook());
     EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, slow.source), 1.));
     EXPECT_TRUE(LiveTextureStore::instance().contains(uri));
+}
+
+// A newer scene cuts short the maps, not the images, which the frame on screen would lack.
+TEST_F(LiveTextureTest, LensMapsStillToBakeAreCutShortWithoutTheImages)
+{
+    const NodePtr counting = createNode(QString::fromUtf8(kTestPluginIDCounting));
+    ASSERT_TRUE(bool(counting));
+    CountingTestRegistry::reset();
+    LiveTextureSource image;
+    image.node = counting;
+    image.nodeName = counting->getFullyQualifiedName();
+    image.layer = "rgba";
+    image.contentHash = counting->getEffectInstance()->getHash();
+    const LensModels::Frame frame = { 0., 0., 16., 8., 1. };
+    const LensModels::NukeParams params = { 0.1, 0., 0., 0., 1., 0., 0. };
+    SceneLensMapBake::Request bake;
+    std::string error;
+    ASSERT_TRUE(SceneLensMapBake::makeRequest(LensModels::makeNuke(frame, params), RectI(0, 0, 16, 8), 1., &bake, &error)) << error;
+    const LiveTextureSource lensMap = SceneLensMapBake::makeSource(std::vector<double>(), std::vector<SceneLensMapBake::Request>(1, bake));
+
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const auto prepare = [&](bool superseded) {
+        std::thread worker([&]() {
+            store.prepareWithLensMaps(LiveTextureSourceList(1, image), LiveTextureSourceList(1, lensMap), 1., []() { return false; }, [superseded]() { return superseded; });
+        });
+        worker.join();
+    };
+    prepare(true);
+    EXPECT_TRUE(store.contains(image.getUri(1.))) << store.getFailure(image.getUri(1.));
+    EXPECT_FALSE(store.contains(lensMap.getUri(1.)));
+    prepare(false);
+    EXPECT_TRUE(store.contains(image.getUri(1.)));
+    EXPECT_TRUE(store.contains(lensMap.getUri(1.))) << store.getFailure(lensMap.getUri(1.));
+    CountingTestRegistry::reset();
 }
 
 // Waiting on another render's texture is cancelled as promptly as rendering one.

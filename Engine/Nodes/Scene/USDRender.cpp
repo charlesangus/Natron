@@ -2685,6 +2685,8 @@ USDRender::renderSetupKey(double time,
         project.appendDouble(format.getPixelAspectRatio());
         project.appendDouble(app->getProject()->getProjectFrameRate());
     }
+    // The setup holds what the lens maps that could not be loaded left out.
+    project.appendU64(SceneLensMapBake::getForgottenFailures());
     key->project = project.finalize();
 
     return true;

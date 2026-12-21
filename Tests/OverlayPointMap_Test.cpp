@@ -1254,20 +1254,36 @@ TEST_F(OverlayPointMapTest, ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRu
         std::atomic<int> runs(0);
         std::atomic<bool> offThread(false);
         const std::thread::id caller = std::this_thread::get_id();
-        const OverlayMapFetch::Work work = [&, succeeds](const std::function<bool()>&) {
+        const OverlayMapFetch::Work work = [&, succeeds](const std::function<bool()>&) -> std::shared_ptr<const void> {
             ++runs;
             offThread = std::this_thread::get_id() != caller;
 
-            return succeeds;
+            return succeeds ? std::make_shared<const int>(7) : std::shared_ptr<const int>();
         };
         const std::string key = succeeds ? "good" : "bad";
-        EXPECT_EQ(OverlayPointMap::ePending, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work));
+        std::shared_ptr<const void> loaded;
+        EXPECT_EQ(OverlayPointMap::ePending, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work, &loaded));
+        EXPECT_TRUE(loaded == nullptr);
         ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
         EXPECT_EQ(1, notified.load());
         EXPECT_TRUE(offThread.load());
-        EXPECT_EQ(succeeds ? OverlayPointMap::eMapped : OverlayPointMap::eUnmappable, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work));
+        const OverlayPointMap::Result expected = succeeds ? OverlayPointMap::eMapped : OverlayPointMap::eUnmappable;
+        EXPECT_EQ(expected, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work, &loaded));
+        EXPECT_EQ(succeeds, loaded != nullptr);
+        if (loaded) {
+            EXPECT_EQ(7, *static_cast<const int*>(loaded.get()));
+        }
+        // Another viewer's overlay finds it while the first holds it.
+        std::shared_ptr<const void> again;
+        EXPECT_EQ(expected, OverlayMapFetch::load(owner->getEffectInstance(), 0, key, work, &again));
+        EXPECT_TRUE(loaded == again);
         ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
         EXPECT_EQ(1, runs.load());
+
+        const std::weak_ptr<const void> released = loaded;
+        loaded.reset();
+        again.reset();
+        EXPECT_TRUE(released.expired());
     }
     QObject::disconnect(connection);
 }

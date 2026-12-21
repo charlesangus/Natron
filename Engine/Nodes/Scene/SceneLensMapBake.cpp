@@ -26,6 +26,8 @@
 #include "SceneLensMapBake.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -86,12 +88,18 @@ namespace {
         bool loaded = false;
         LiveTextureWindow window;
         std::string error;
+        std::chrono::steady_clock::time_point failedAt;
     };
 
     // Kept apart from the texels, which SceneLensMaps may evict: a caller that cannot wait for a
     // load must still learn the window of a map loaded once. An entry is a few numbers.
     std::mutex gOutcomesMutex;
     std::map<U64, LoadOutcome> gOutcomes;
+    std::atomic<U64> gForgottenFailures(0);
+
+    // A load may fail for a passing reason the file's stamp does not show, such as its permissions.
+    // Playback evaluates a new scene per frame, which must not read the file at every one.
+    std::atomic<long long> gFailureLifetimeMs(5000);
 
     // A live map fails for want of a source in one scene only, so that must not hold in another.
     U64
@@ -116,6 +124,21 @@ namespace {
         std::lock_guard<std::mutex> lock(gOutcomesMutex);
 
         gOutcomes[key] = outcome;
+        gOutcomes[key].failedAt = std::chrono::steady_clock::now();
+    }
+
+    // The scene that asked for maps reads their failures once all are loaded, however long that took.
+    void
+    renewFailures(const std::vector<SceneLensMaps::Request>& maps)
+    {
+        for (const SceneLensMaps::Request& each : maps) {
+            const U64 key = outcomeKey(each, hashMaps(each));
+            std::lock_guard<std::mutex> lock(gOutcomesMutex);
+            const std::map<U64, LoadOutcome>::iterator found = gOutcomes.find(key);
+            if ((found != gOutcomes.end()) && !found->second.loaded) {
+                found->second.failedAt = std::chrono::steady_clock::now();
+            }
+        }
     }
 
     // window and a texel around it, or window where pixel coordinates end.
@@ -363,6 +386,9 @@ findMapRequest(const SceneLensMaps::Request& maps,
         }
     }
     if (!outcome.loaded) {
+        if (std::chrono::steady_clock::now() - outcome.failedAt >= std::chrono::milliseconds(gFailureLifetimeMs.load())) {
+            return eMapLookupNotLoaded;
+        }
         *error = outcome.error;
 
         return eMapLookupFailed;
@@ -383,18 +409,19 @@ loadMaps(const std::vector<SceneLensMaps::Request>& maps,
             return false;
         }
     }
+    renewFailures(maps);
 
     return true;
 }
 
 bool
-loadMapsNearestFirst(std::vector<SceneLensMaps::Request> maps,
-                     double frame,
-                     const std::function<bool()>& aborted,
-                     const std::function<bool()>& interrupted)
+loadMapsNearestLast(std::vector<SceneLensMaps::Request> maps,
+                    double frame,
+                    const std::function<bool()>& aborted,
+                    const std::function<bool()>& interrupted)
 {
     std::stable_sort(maps.begin(), maps.end(), [frame](const SceneLensMaps::Request& a, const SceneLensMaps::Request& b) {
-        return std::abs(a.frame - frame) < std::abs(b.frame - frame);
+        return std::abs(a.frame - frame) > std::abs(b.frame - frame);
     });
     for (std::size_t i = 0; i < maps.size(); ++i) {
         if ((i > 0) && interrupted && interrupted()) {
@@ -404,8 +431,46 @@ loadMapsNearestFirst(std::vector<SceneLensMaps::Request> maps,
             return false;
         }
     }
+    renewFailures(maps);
 
     return true;
+}
+
+void
+forgetFailures()
+{
+    std::lock_guard<std::mutex> lock(gOutcomesMutex);
+    bool any = false;
+
+    for (std::map<U64, LoadOutcome>::iterator it = gOutcomes.begin(); it != gOutcomes.end();) {
+        if (it->second.loaded) {
+            ++it;
+        } else {
+            it = gOutcomes.erase(it);
+            any = true;
+        }
+    }
+    if (any) {
+        ++gForgottenFailures;
+    }
+}
+
+U64
+getForgottenFailures()
+{
+    return gForgottenFailures.load();
+}
+
+std::chrono::milliseconds
+getFailureLifetime()
+{
+    return std::chrono::milliseconds(gFailureLifetimeMs.load());
+}
+
+void
+setFailureLifetimeForTesting(std::chrono::milliseconds lifetime)
+{
+    gFailureLifetimeMs = lifetime.count();
 }
 
 U64

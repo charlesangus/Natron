@@ -14475,15 +14475,17 @@ SceneViewport::SceneViewport(QWidget* parent)
                 bool ok;
                 imp->renderer.setSyncEvaluatedFor(loadSet, reach);
                 const bool hasLiveTextures = !liveTextures.empty();
-                // One prepare for the plates and the lens maps: each prepare holds only its own
-                // textures for the frame on screen. A stage that keeps its projections, as at a new
-                // frame, finds their maps before it draws them. Not given up for a newer request,
-                // as the plates never are: the stage drawn next reads what is prepared now.
-                LiveTextureSourceList prepared = liveTextures;
-                prepared.insert(prepared.end(), lensMaps.begin(), lensMaps.end());
-                if (!prepared.empty()) {
-                    LiveTextureStore::instance().prepare(prepared, frame, quitting);
-                }
+                const std::function<bool()> superseded = [imp, &payload]() {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+                    return imp->quit || (imp->hasPending && !imp->pending.isSameStack(payload));
+                };
+                // The plates and the lens maps together, as a prepare holds only its own textures
+                // for the frame on screen. A stage that keeps its projections, as at a new frame,
+                // finds their maps before it draws them. The plates are not given up for a newer
+                // request, as the stage drawn next reads what is prepared now; a map that has to be
+                // loaded again is, for a newer scene.
+                LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, quitting, superseded);
                 if (!hasLiveTextures) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
@@ -14506,12 +14508,7 @@ SceneViewport::SceneViewport(QWidget* parent)
                 // scene is synced again for its projections to find them. A newer scene cancels the
                 // load at once; the same scene at another frame only between two maps, or playback
                 // would cancel a load longer than a frame for ever.
-                const std::function<bool()> superseded = [imp, &payload]() {
-                    std::lock_guard<std::mutex> lock(imp->queueMutex);
-
-                    return imp->quit || (imp->hasPending && !imp->pending.isSameStack(payload));
-                };
-                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMapsNearestFirst(pendingLensMaps, frame, superseded, newerRequest)) {
+                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMapsNearestLast(pendingLensMaps, frame, superseded, newerRequest)) {
                     imp->renderer.setSyncEvaluatedFor(loadSet, reach);
                     ok = hasLiveTextures ? imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial) : imp->renderer.syncScene(payload, &error, serial);
                     if (ok) {
@@ -14521,9 +14518,7 @@ SceneViewport::SceneViewport(QWidget* parent)
                 // Outside the stage's lock, before the view hears of the sync, with the plates
                 // again so they stay held beside the maps.
                 if (!lensMaps.empty()) {
-                    prepared = liveTextures;
-                    prepared.insert(prepared.end(), lensMaps.begin(), lensMaps.end());
-                    LiveTextureStore::instance().prepare(prepared, frame, quitting);
+                    LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, quitting, superseded);
                 }
                 liveTextures.clear();
                 const QString qerror = QString::fromStdString(error);

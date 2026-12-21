@@ -558,10 +558,11 @@ private:
 
     /**
      * @brief Loads the map of every active LensMap of lenses, or with load false only looks for the
-     * ones loaded already. False when one is missing, with the reason; an empty reason means the
+     * ones loaded already, and in held first when given: the projection's, then the render's, of the
+     * active ones of a single lens. False when one is missing, with the reason; an empty reason means the
      * render was aborted, or load was false. With load true, not for the main thread.
      **/
-    bool loadLensMaps(bool load, std::vector<SampleLenses>* lenses, std::string* error) WARN_UNUSED_RETURN;
+    bool loadLensMaps(bool load, std::vector<SampleLenses>* lenses, std::string* error, const std::vector<SceneLensMaps::MapConstPtr>* held = nullptr) WARN_UNUSED_RETURN;
 
     // map as the render samples it, over the region its pixels cover. Any thread.
     MapFieldConstPtr lensMapField(const SceneLensMaps::MapConstPtr& map) WARN_UNUSED_RETURN;

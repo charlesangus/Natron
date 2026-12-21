@@ -98,6 +98,10 @@ namespace {
     struct Entry {
         EntryStateEnum state = eEntryStateQueued;
         MapImageConstPtr image;
+        // What a load() gave: held until a caller takes it, then for as long as anything does. A
+        // cache of the caller's may drop it before the owner asks.
+        std::shared_ptr<const void> loaded;
+        std::weak_ptr<const void> taken;
         const AppInstance* app = 0;
         const EffectInstance* input = 0;
         AbortableRenderInfoPtr abortInfo;
@@ -414,6 +418,9 @@ namespace {
     runJob(const JobPtr& job)
     {
         MapImageConstPtr image;
+        std::shared_ptr<const void> loaded;
+        // Let go of once the mutex is released, as they may be large.
+        std::vector<std::shared_ptr<const void>> dropped;
         {
             const EffectInstancePtr input = job->input.lock();
             const EffectInstancePtr owner = job->owner.lock();
@@ -421,16 +428,12 @@ namespace {
             const bool wanted = requester && requester->isActivated() && !job->abortInfo->isAborted();
             if (wanted && job->work) {
                 const AbortableRenderInfoPtr abortInfo = job->abortInfo;
-                bool loaded = false;
                 try {
                     loaded = job->work([abortInfo]() { return abortInfo->isAborted(); });
                 } catch (const std::exception&) {
-                    loaded = false;
+                    loaded.reset();
                 }
                 appPTR->getAppTLS()->cleanupTLSForThread();
-                if (loaded) {
-                    image = std::make_shared<MapImage>();
-                }
             } else if (wanted && input) {
                 image = render(input, requester, job->abortInfo, job->time, job->view, job->channels);
             }
@@ -445,8 +448,18 @@ namespace {
                     c.entries.erase(found);
                 } else {
                     found->second.image = image;
-                    found->second.state = image ? eEntryStateDone : eEntryStateFailed;
+                    found->second.state = (image || loaded) ? eEntryStateDone : eEntryStateFailed;
                     found->second.finishedAt = std::chrono::steady_clock::now();
+                    if (job->work) {
+                        // One per slot, so that overlays nobody asks for again hold no more.
+                        for (std::pair<const Key, Entry>& other : c.entries) {
+                            if ((other.first.owner == job->key.owner) && (other.first.inputNb == job->key.inputNb) && other.second.loaded) {
+                                dropped.push_back(std::move(other.second.loaded));
+                                other.second.loaded.reset();
+                            }
+                        }
+                        found->second.loaded = loaded;
+                    }
                 }
             }
         }
@@ -565,10 +578,11 @@ MapImage::seedGrid(U64 key,
 }
 
 namespace {
-    // Answers job from the cache, or queues it: see fetch() and load().
+    // Answers job from the cache, or queues it: see fetch() and load(), whose *loaded it sets.
     MapImageConstPtr
     request(const JobPtr& job,
-            OverlayPointMap::Result* result)
+            OverlayPointMap::Result* result,
+            std::shared_ptr<const void>* loaded)
     {
         const Key& key = job->key;
         Cache& c = cache();
@@ -590,9 +604,19 @@ namespace {
                 entry.lastUse = ++c.clock;
                 switch (entry.state) {
                 case eEntryStateDone:
-                    if (job->work && !recent && !tearingDown) {
-                        c.entries.erase(found);
-                        break;
+                    if (job->work) {
+                        *loaded = entry.loaded ? entry.loaded : entry.taken.lock();
+                        entry.taken = *loaded;
+                        entry.loaded.reset();
+                        if (!*loaded) {
+                            if (recent || tearingDown) {
+                                *result = OverlayPointMap::eUnmappable;
+
+                                return MapImageConstPtr();
+                            }
+                            c.entries.erase(found);
+                            break;
+                        }
                     }
                     *result = OverlayPointMap::eMapped;
 
@@ -686,14 +710,15 @@ fetch(const EffectInstancePtr& owner,
     job->view = view;
     job->channels = channels;
 
-    return request(job, result);
+    return request(job, result, nullptr);
 } // fetch
 
 OverlayPointMap::Result
 load(const EffectInstancePtr& owner,
      int slot,
      const std::string& key,
-     const Work& work)
+     const Work& work,
+     std::shared_ptr<const void>* loaded)
 {
     OverlayPointMap::Result result = OverlayPointMap::eUnmappable;
     AppInstancePtr app;
@@ -712,7 +737,7 @@ load(const EffectInstancePtr& owner,
     job->app = app.get();
     job->owner = owner;
     job->work = work;
-    (void)request(job, &result);
+    (void)request(job, &result, loaded);
 
     return result;
 }

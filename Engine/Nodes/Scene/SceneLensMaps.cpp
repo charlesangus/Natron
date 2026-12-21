@@ -893,24 +893,40 @@ findLoaded(const Request& request,
 
 OverlayPointMap::Result
 loadForOverlay(const EffectInstancePtr& owner,
-               const std::vector<std::pair<Request, Direction>>& maps)
+               const std::vector<std::pair<Request, Direction>>& maps,
+               std::vector<MapConstPtr>* loaded)
 {
+    typedef std::vector<MapConstPtr> Maps;
+
+    loaded->clear();
     std::string key;
     for (const std::pair<Request, Direction>& map : maps) {
         key += getLoadKey(map.first) + ((map.second == eDirectionUndistort) ? "|undistort;" : "|redistort;");
     }
-
-    return OverlayMapFetch::load(owner, 0, key, [maps](const std::function<bool()>& aborted) {
+    const OverlayMapFetch::Work work = [maps](const std::function<bool()>& aborted) -> std::shared_ptr<const void> {
+        const std::shared_ptr<Maps> all = std::make_shared<Maps>();
         for (const std::pair<Request, Direction>& map : maps) {
-            MapConstPtr loaded;
+            MapConstPtr one;
             std::string error;
-            if (load(map.first, map.second, aborted, &loaded, &error) != eStatusLoaded) {
-                return false;
+            if (load(map.first, map.second, aborted, &one, &error) != eStatusLoaded) {
+                return std::shared_ptr<const void>();
             }
+            all->push_back(one);
         }
 
-        return true;
-    });
+        return all;
+    };
+    std::shared_ptr<const void> held;
+    const OverlayPointMap::Result result = OverlayMapFetch::load(owner, 0, key, work, &held);
+    if (result == OverlayPointMap::eMapped) {
+        const std::shared_ptr<const Maps> all = std::static_pointer_cast<const Maps>(held);
+        for (const MapConstPtr& map : *all) {
+            // Shares the ownership of all of them, which the fetch finds again while one is held.
+            loaded->push_back(MapConstPtr(all, map.get()));
+        }
+    }
+
+    return result;
 }
 
 LensModels::Frame

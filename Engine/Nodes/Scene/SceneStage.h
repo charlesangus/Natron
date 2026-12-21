@@ -96,13 +96,13 @@ public:
     /**
      * @brief Makes the stage compose payload's layers and metadata. Returns true if anything was
      * edited; syncing the stack already applied edits nothing and sends no notice, unless maps of
-     * getPendingLensMaps() have been loaded since.
+     * getPendingLensMaps() have been loaded since, or a lens's failure forgotten.
      **/
     bool sync(const ScenePayload& payload);
 
     /**
      * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers and
-     * metadata already, and no lens map is pending. Takes no lock of the stage's and edits nothing.
+     * metadata already, and no lens is to be resolved again. Takes no lock of the stage's and edits nothing.
      **/
     bool isSyncedTo(const ScenePayload& payload) const;
 
@@ -341,6 +341,9 @@ private:
 
     void syncProjections();
 
+    // Whether a lens may resolve on the same stack: its map loaded since, or its failure forgotten.
+    bool needsProjectionSync() const;
+
     // Under _loadMutex: moves the loads put off for a stale layer back to the pending ones once
     // SceneTeardown has gone idle. A newer request for a path wins.
     void takeReadyDeferredLoads();
@@ -380,6 +383,8 @@ private:
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
     LiveTextureSourceList _projectionLensMaps;
     std::vector<SceneLensMaps::Request> _pendingLensMaps;
+    // SceneLensMapBake::getForgottenFailures() when the projections were last resolved.
+    U64 _forgottenLensFailures = 0;
     // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
     // layer whose content it holds.
     struct LineageLayer {

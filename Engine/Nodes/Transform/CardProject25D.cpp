@@ -1364,8 +1364,10 @@ CardProject25D::lensMapField(const SceneLensMaps::MapConstPtr& map)
 bool
 CardProject25D::loadLensMaps(bool load,
                              std::vector<SampleLenses>* lenses,
-                             std::string* error)
+                             std::string* error,
+                             const std::vector<SceneLensMaps::MapConstPtr>* held)
 {
+    std::size_t nHeld = 0;
     error->clear();
     for (SampleLenses& lens : *lenses) {
         struct Side {
@@ -1385,7 +1387,7 @@ CardProject25D::loadLensMaps(bool load,
             }
             SceneLensMaps::MapConstPtr map;
             if (!load) {
-                map = SceneLensMaps::findLoaded(side.map->request, side.direction);
+                map = (held && (nHeld < held->size())) ? (*held)[nHeld++] : SceneLensMaps::findLoaded(side.map->request, side.direction);
                 if (!map) {
                     return false;
                 }
@@ -2389,9 +2391,10 @@ CardProject25D::prepareOverlayMap(double time,
             if (lenses.renderMap.active) {
                 wanted.push_back(std::make_pair(lenses.renderMap.request, SceneLensMaps::eDirectionRedistort));
             }
-            const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(self, wanted);
+            std::vector<SceneLensMaps::MapConstPtr> held;
+            const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(self, wanted, &held);
             loaded.assign(1, lenses);
-            if ((result != OverlayPointMap::eMapped) || !loadLensMaps(false, &loaded, &error)) {
+            if ((result != OverlayPointMap::eMapped) || !loadLensMaps(false, &loaded, &error, &held)) {
                 const bool pending = result == OverlayPointMap::ePending;
 
                 return OverlayPointMap::resultLeg(pending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable, !pending);

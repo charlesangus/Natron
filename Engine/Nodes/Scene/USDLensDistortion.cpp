@@ -42,6 +42,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -111,6 +112,20 @@ USDLensDistortion::USDLensDistortion(NodePtr node)
 
 USDLensDistortion::~USDLensDistortion()
 {
+}
+
+void
+USDLensDistortion::purgeCaches()
+{
+    SceneLensMapBake::forgetFailures();
+}
+
+void
+USDLensDistortion::appendNodeContentHash(ContentHasher& h) const
+{
+    // A map that failed for a reason its file's stamp does not show leaves the knobs' hash as it
+    // was once it loads, and the images rendered without it are cached under that hash.
+    h.appendU64(SceneLensMapBake::getForgottenFailures());
 }
 
 const NodeSpec*

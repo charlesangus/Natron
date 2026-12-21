@@ -49,6 +49,7 @@
 #include <QTemporaryDir>
 
 #include "Engine/AbortPollHook.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
@@ -310,13 +311,37 @@ fileNameOf(const std::string& name)
  * @brief Every URI sources author over their frames, keyed to the file in directory it is
  * exported to: <node>_<layer>.exr for a source that does not vary, else <node>_<layer>.<frame>.exr,
  * the frame padded to 4 digits. A lens map, whose maps are shared by every projection through the
- * same lens, goes to lensMap_<hash>.exr.
+ * same lens, goes to lensMap_<hash>.exr. When two would go to one file, as fileNameOf() may give
+ * two nodes the same name, the later gets a hash of its node and layer before the frame.
  **/
 std::map<std::string, LiveTextureExport>
 planLiveTextureExports(const LiveTextureSourceList& sources,
                        const QString& directory)
 {
     std::map<std::string, LiveTextureExport> exports;
+    std::set<QString> taken;
+    const auto add = [&exports, &taken](const std::string& uri, const LiveTextureExport& e, const QString& stem, const QString& suffix) {
+        if (exports.find(uri) != exports.end()) {
+            return;
+        }
+        LiveTextureExport planned = e;
+        planned.path = stem + suffix;
+        // The node and layer first, so that the name stays from one export to the next; the URI
+        // changes with the image.
+        ContentHasher names;
+        names.appendString(e.source.nodeName);
+        names.appendString(e.source.layer);
+        ContentHasher whole;
+        whole.appendString(uri);
+        for (U64 hash : { names.finalize(), whole.finalize() }) {
+            if (taken.find(planned.path) == taken.end()) {
+                break;
+            }
+            planned.path = stem + QString::fromUtf8("_%1").arg((qulonglong)hash, 16, 16, QLatin1Char('0')) + suffix;
+        }
+        taken.insert(planned.path);
+        exports.insert(std::make_pair(uri, planned));
+    };
 
     for (const LiveTextureSource& source : sources) {
         if (source.kind == LiveTextureSource::eKindLensMap) {
@@ -324,8 +349,9 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
                 LiveTextureExport e;
                 e.source = source;
                 e.frame = map.frame;
-                e.path = QDir(directory).filePath(QString::fromUtf8(kSceneLensMapUriNode "_%1.exr").arg((qulonglong)SceneLensMapBake::getHash(*map.request), 16, 16, QLatin1Char('0')));
-                exports.insert(std::make_pair(SceneLensMapBake::getUri(*map.request), e));
+                add(SceneLensMapBake::getUri(*map.request), e,
+                    QDir(directory).filePath(QString::fromUtf8(kSceneLensMapUriNode "_%1").arg((qulonglong)SceneLensMapBake::getHash(*map.request), 16, 16, QLatin1Char('0'))),
+                    QString::fromUtf8(".exr"));
             }
             continue;
         }
@@ -336,8 +362,8 @@ planLiveTextureExports(const LiveTextureSourceList& sources,
             LiveTextureExport e;
             e.source = source;
             e.frame = frame;
-            e.path = source.varying ? QString::fromUtf8("%1.%2.exr").arg(stem).arg((int)source.getSourceFrame(frame), 4, 10, QLatin1Char('0')) : stem + QString::fromUtf8(".exr");
-            exports.insert(std::make_pair(source.getUri(frame), e));
+            add(source.getUri(frame), e, stem,
+                source.varying ? QString::fromUtf8(".%1.exr").arg((int)source.getSourceFrame(frame), 4, 10, QLatin1Char('0')) : QString::fromUtf8(".exr"));
         }
     }
 
@@ -465,8 +491,16 @@ public:
         return file;
     }
 
+    // Replaces nothing when a file cannot take its place for being a directory.
     bool commit(std::string* error)
     {
+        for (const std::pair<QString, QString>& file : _files) {
+            if (QFileInfo(file.second).isDir()) {
+                *error = USDWrite::tr("Cannot write %1: it is a directory.").arg(file.second).toStdString();
+
+                return false;
+            }
+        }
         for (const std::pair<QString, QString>& file : _files) {
             std::error_code code;
             std::filesystem::rename(file.first.toStdString(), file.second.toStdString(), code);
@@ -1843,7 +1877,7 @@ writeScene(const ScenePayload& scene,
             return fail(plan.errors.front().message);
         }
     }
-    // Before the files that name them, so that a failure leaves the earlier files whole, and after
+    // Before the files that name them, so that a failure leaves those as they were, and after
     // the scene's layers are let go: a render may need to write to a scene of its own. Staged beside
     // the files they replace, which an abort between two of them so leaves as they were.
     StagedTextures staged;

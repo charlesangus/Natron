@@ -1172,11 +1172,37 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     return numFailed;
 } // LiveTextureStore::prepare
 
+void
+LiveTextureStore::prepareWithLensMaps(const LiveTextureSourceList& images,
+                                      const LiveTextureSourceList& lensMaps,
+                                      double frame,
+                                      const std::function<bool()>& aborted,
+                                      const std::function<bool()>& lensMapsAborted)
+{
+    LiveTextureSourceList sources = images;
+    bool baked = true;
+    for (const LiveTextureSource& lensMap : lensMaps) {
+        if (contains(lensMap.getUri(frame))) {
+            sources.push_back(lensMap);
+        } else {
+            baked = false;
+        }
+    }
+    // The maps stored already with the images, so that they stay held for the frame on screen.
+    prepare(sources, frame, aborted);
+    if (!baked) {
+        sources = images;
+        sources.insert(sources.end(), lensMaps.begin(), lensMaps.end());
+        prepare(sources, frame, lensMapsAborted);
+    }
+}
+
 namespace SceneCaches {
 void
 releaseLiveTextures()
 {
     LiveTextureStore::instance().clear();
+    SceneLensMapBake::forgetFailures();
 }
 } // namespace SceneCaches
 

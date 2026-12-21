@@ -142,10 +142,12 @@ MapConstPtr findLoaded(const Request& request,
 /**
  * @brief Has every one of @p maps loaded in the background for the overlay of @p owner, whose node
  * emits overlayMapChanged when done: OverlayMapFetch::load(), to be called when findLoaded() lacks
- * one of them.
+ * one of them. *loaded is set with eMapped only, to the maps in the order of @p maps: together they
+ * may be more than the cache keeps, so findLoaded() may still lack one.
  **/
 OverlayPointMap::Result loadForOverlay(const EffectInstancePtr& owner,
-                                       const std::vector<std::pair<Request, Direction>>& maps) WARN_UNUSED_RETURN;
+                                       const std::vector<std::pair<Request, Direction>>& maps,
+                                       std::vector<MapConstPtr>* loaded) WARN_UNUSED_RETURN;
 
 /**
  * @brief The region the format of a map of @p request spans, @p window being that map's, for a

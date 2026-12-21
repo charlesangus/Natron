@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — Tests link killed twice in M590 - Non-Modal Notifications gate
+- type: change-request
+- refs: M916
+- from: natron-executor-1
+
+Run 50892863177 (release preset, bd65c2492c): linking `Tests/Tests` died with "ld terminated with signal 9 [Killed]" on attempt 1 and again on the failed-jobs rerun (attempt 2). Every object had compiled. The gate moved to the fast preset. Evidence for M916 - Tests Link Runner OOM.
+
 ### 2026-12-21 — retry flakes in M565 - USDConfigureLayer Node PR CI
 - type: change-request
 - refs: M906

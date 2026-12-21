@@ -29,13 +29,16 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoImageSampler.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEODISPLACE "GeoDisplace"
@@ -77,10 +80,10 @@ enum GeoDisplaceChannelEnum {
 typedef GeoImageSampler GeoDisplaceImage;
 
 struct GeoDisplaceParams {
-    // A group pattern over groupType's class (see geoSelectElements() and geoSelectEdges()); empty for every point.
+    // A group pattern (see geoResolveGroupSelection()); empty for every point.
     std::string group;
-    // Points or Edges, or Guess to read the class from the pattern.
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    // Points or edges; nullopt guesses the class from the pattern.
+    std::optional<GeoSelectionClassEnum> groupType;
     GeoDisplaceByEnum displaceBy = eGeoDisplaceByNoise;
     double amplitude = 1.;
     double offset = 0.;
@@ -153,6 +156,9 @@ public:
 
     virtual ~GeoDisplace();
 
+    /** @brief The classes the Group Type menu offers, in menu order, and what Guess falls back to. */
+    static const GeoGroupSelectionRules& groupRules();
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -178,8 +184,7 @@ private:
                     std::string* errorMessage) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _displaceBy;
     KnobDoubleWPtr _amplitude;
     KnobDoubleWPtr _offset;

@@ -25,8 +25,10 @@
 
 #include "UtilityProfile.h"
 
+#ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuDevice.h"
+#endif
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 
 #include <algorithm>
@@ -307,8 +309,10 @@ namespace {
             out += "\"machine_steal_ms\":" + number(steal) + ",\"machine_busy_ms\":" + number(busy) + ",";
         }
         out += "\"rss_mb\":" + number(residentMegabytes());
+#ifdef NATRON_HAVE_GPU
         out += ",\"gpu_retiring_fences\":" + std::to_string(gpu::GpuDevice::retiringFencesInProcess());
         out += ",\"gpu_quarantined_buffers\":" + std::to_string(gpu::GpuBufferPool::quarantinedBuffersInProcess());
+#endif
         out += threadsField();
 
         return out + "}";

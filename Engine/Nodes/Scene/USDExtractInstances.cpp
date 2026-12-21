@@ -179,31 +179,31 @@ USDExtractInstances::initializeKnobs()
                          "first instance is 0. An instancer without brackets gives all of its instances. For native instances, "
                          "write the paths of the instanceable prims, or a pattern such as /World/tree*; other prims are "
                          "skipped with a warning."));
-    _primPath = addString(tr("Primitive Path"), kUSDExtractInstancesParamPrimPath, "/extracted", KnobString::ePrimPathHintPath,
+    _primPath = addString(tr("Prim Path"), kUSDExtractInstancesParamPrimPath, "/extracted", KnobString::ePrimPathHintPath,
                           tr("The prim the extracted prims go under. It is created when the scene does not have it. Point "
                              "instances go under it in a prim named after their instancer, such as "
                              "/extracted/inst/instance_3, and native instances right under it with their own names."));
-    _primName = addString(tr("Primitive Name"), kUSDExtractInstancesParamPrimName, "", KnobString::ePrimPathHintNone,
+    _primName = addString(tr("Prim Name"), kUSDExtractInstancesParamPrimName, "", KnobString::ePrimPathHintNone,
                           tr("What the extracted prims' names start with, before an underscore and their index. Instances that "
                              "appear later are numbered on from those of the first frame. Leave it empty for \"instance\". Native "
                              "instances keep their own names when it is empty, and are otherwise numbered from 0 in the order "
                              "of their paths."));
     _flattenHierarchy = addBool(tr("Flatten Hierarchy"), kUSDExtractInstancesParamFlattenHierarchy, false,
-                                tr("Puts the extracted prims right under Primitive Path, without a prim for each instancer. "
+                                tr("Puts the extracted prims right under Prim Path, without a prim for each instancer. "
                                    "Extracting the same index from several instancers is then an error. Native instances always go "
-                                   "right under Primitive Path."));
+                                   "right under Prim Path."));
     _prototype = addChoice(tr("Prototype"), kUSDExtractInstancesParamPrototype,
                            { ChoiceOption("fromInstances", tr("From Instances").toStdString(),
                                           tr("What each instance draws: its prototype, or the native instance itself.").toStdString()),
                              ChoiceOption("fromExistingPrimitives", tr("From Existing Primitives").toStdString(),
-                                          tr("The prim at Prototype Primitive, for every instance.").toStdString()) },
+                                          tr("The prim at Prototype Prim, for every instance.").toStdString()) },
                            (int)ePrototypeFromInstances,
                            tr("What the extracted prims are copies of."));
-    _prototypePrim = addString(tr("Prototype Primitive"), kUSDExtractInstancesParamPrototypePrim, "", KnobString::ePrimPathHintPath,
+    _prototypePrim = addString(tr("Prototype Prim"), kUSDExtractInstancesParamPrototypePrim, "", KnobString::ePrimPathHintPath,
                                tr("The prim to put in the place of each instance when Prototype is From Existing Primitives, such "
-                                  "as a more detailed model. Its own transform is replaced by that of the instance. Primitive Path "
+                                  "as a more detailed model. Its own transform is replaced by that of the instance. Prim Path "
                                   "cannot be at or inside it."));
-    _modifySource = addChoice(tr("Modify Source Primitive"), kUSDExtractInstancesParamModifySource,
+    _modifySource = addChoice(tr("Modify Source"), kUSDExtractInstancesParamModifySource,
                               { ChoiceOption("doNotModify", tr("Do Not Modify").toStdString(),
                                              tr("Leaves it as it is.").toStdString()),
                                 ChoiceOption("hideSourcePrimitive", tr("Hide Source Primitive").toStdString(),
@@ -211,19 +211,21 @@ USDExtractInstances::initializeKnobs()
                                                 "that draw it are hidden too.")
                                                  .toStdString()) },
                               (int)eModifySourceDoNotModify,
-                              tr("What happens to the prim at Prototype Primitive when Prototype is From Existing Primitives."));
+                              tr("What happens to the prim at Prototype Prim when Prototype is From Existing Primitives."));
     _makeInstanceable = addBool(tr("Make Instanceable"), kUSDExtractInstancesParamMakeInstanceable, false,
                                 tr("Makes the extracted prims native instances: they draw faster when many share a prototype, but "
-                                   "the prims below them cannot be edited. When off, copies of instances can be edited."));
+                                   "the prims below them cannot be edited. Copies of native instances only share a prototype "
+                                   "when Prototype is From Existing Primitives."));
     _bindMaterials = addBool(tr("Bind Materials"), kUSDExtractInstancesParamBindMaterials, false,
                              tr("Binds the material that applies to the source instance to its extracted prim. Turn it on when "
                                 "the material is bound on or above the instancer, or above the native instance; one bound inside "
                                 "what is copied follows by itself."));
-    _deactivateExtractedInstancers = addBool(tr("Deactivate Entirely Extracted Instancers"), kUSDExtractInstancesParamDeactivateExtractedInstancers, false,
-                                             tr("Makes a point instancer inactive when all of its instances are extracted."));
-    _scalarPrimvars = addBool(tr("Scalar Primvars With Unauthored Element Size"), kUSDExtractInstancesParamScalarPrimvars, true,
+    _deactivateExtractedInstancers = addBool(tr("Deactivate Extracted Instancers"), kUSDExtractInstancesParamDeactivateExtractedInstancers, false,
+                                             tr("Makes a point instancer inactive when all of its instances are extracted, unless something inside it is "
+                                                "still used elsewhere."));
+    _scalarPrimvars = addBool(tr("Scalar Primvars"), kUSDExtractInstancesParamScalarPrimvars, true,
                               tr("Gives an extracted prim a single value, instead of an array of one, for each primvar of the "
-                                 "instancer that has one value per instance and no element size. Primvars that USD defines as arrays, "
+                                 "instancer that has one value per instance and no authored element size. Primvars that USD defines as arrays, "
                                  "such as displayColor and displayOpacity, always stay arrays."));
     _sourceMode = addChoice(tr("Source Mode"), kUSDExtractInstancesParamSourceMode,
                             { ChoiceOption("hide", tr("Hide").toStdString(),
@@ -243,7 +245,7 @@ USDExtractInstances::initializeKnobs()
 
     KnobDoublePtr frame = createKnob<KnobDouble>(tr("Frame"));
     frame->setName(kUSDExtractInstancesParamFrame);
-    frame->setHintToolTip(tr("The project frame the instances are extracted at when Freeze Extraction is on."));
+    frame->setHintToolTip(tr("The project frame the instances are extracted at when Freeze Extraction is on. An animated Frame is read at the project's first frame."));
     frame->setDefaultValue(1.);
     page->addKnob(frame);
     _frame = frame;
@@ -372,7 +374,7 @@ USDExtractInstances::renderScene(const SceneRenderActionArgs& args,
     }
     if (prototypeKnob->getValue() == (int)ePrototypeFromExistingPrimitives) {
         if (prototypePrimKnob->getValue().empty()) {
-            *errorMessage = tr("Prototype Primitive is empty. Set it to the prim that replaces the instances.").toStdString();
+            *errorMessage = tr("Prototype Prim is empty. Set it to the prim that replaces the instances.").toStdString();
 
             return fail();
         }

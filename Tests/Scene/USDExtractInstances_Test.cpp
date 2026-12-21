@@ -297,7 +297,7 @@ TEST_F(USDExtractInstancesTest, KnobsHaveTheirDefaults)
     } choices[] = {
         { kUSDExtractInstancesParamType, "Type", "pointInstancer" },
         { kUSDExtractInstancesParamPrototype, "Prototype", "fromInstances" },
-        { kUSDExtractInstancesParamModifySource, "Modify Source Primitive", "doNotModify" },
+        { kUSDExtractInstancesParamModifySource, "Modify Source", "doNotModify" },
         { kUSDExtractInstancesParamSourceMode, "Source Mode", "hide" },
     };
     for (const auto& choice : choices) {
@@ -313,9 +313,9 @@ TEST_F(USDExtractInstancesTest, KnobsHaveTheirDefaults)
         const char* defaultValue;
     } strings[] = {
         { kUSDExtractInstancesParamInstances, "Instances", "" },
-        { kUSDExtractInstancesParamPrimPath, "Primitive Path", "/extracted" },
-        { kUSDExtractInstancesParamPrimName, "Primitive Name", "" },
-        { kUSDExtractInstancesParamPrototypePrim, "Prototype Primitive", "" },
+        { kUSDExtractInstancesParamPrimPath, "Prim Path", "/extracted" },
+        { kUSDExtractInstancesParamPrimName, "Prim Name", "" },
+        { kUSDExtractInstancesParamPrototypePrim, "Prototype Prim", "" },
     };
     for (const auto& string : strings) {
         const std::shared_ptr<KnobString> knob = knobOf<KnobString>(node, string.name);
@@ -332,8 +332,8 @@ TEST_F(USDExtractInstancesTest, KnobsHaveTheirDefaults)
         { kUSDExtractInstancesParamFlattenHierarchy, "Flatten Hierarchy", false },
         { kUSDExtractInstancesParamMakeInstanceable, "Make Instanceable", false },
         { kUSDExtractInstancesParamBindMaterials, "Bind Materials", false },
-        { kUSDExtractInstancesParamDeactivateExtractedInstancers, "Deactivate Entirely Extracted Instancers", false },
-        { kUSDExtractInstancesParamScalarPrimvars, "Scalar Primvars With Unauthored Element Size", true },
+        { kUSDExtractInstancesParamDeactivateExtractedInstancers, "Deactivate Extracted Instancers", false },
+        { kUSDExtractInstancesParamScalarPrimvars, "Scalar Primvars", true },
         { kUSDExtractInstancesParamFreezeExtraction, "Freeze Extraction", false },
     };
     for (const auto& toggle : bools) {
@@ -644,9 +644,9 @@ TEST_F(USDExtractInstancesTest, AnExistingPrimitiveReplacesTheInstances)
     NodePtr node = extract(readUsda(std::string(kScene) + "def Sphere \"Hero\"\n{\n    double radius = 3\n}\n"), "/World/inst[1]");
     ASSERT_TRUE(bool(node));
     setChoice(node, kUSDExtractInstancesParamPrototype, "fromExistingPrimitives");
-    EXPECT_TRUE(contains(errorOf(node), "Prototype Primitive is empty"));
+    EXPECT_TRUE(contains(errorOf(node), "Prototype Prim is empty"));
     setString(node, kUSDExtractInstancesParamPrototypePrim, "/Missing");
-    EXPECT_TRUE(contains(errorOf(node), "no loaded prim at the Prototype Primitive /Missing"));
+    EXPECT_TRUE(contains(errorOf(node), "no loaded prim at the Prototype Prim /Missing"));
 
     setString(node, kUSDExtractInstancesParamPrototypePrim, "/Hero");
     PXR_NS::UsdStageRefPtr stage = composed(node);

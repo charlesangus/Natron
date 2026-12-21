@@ -1028,22 +1028,22 @@ TEST(InstanceExtraction, CopiesOfAHiddenExistingPrimitiveKeepItsOwnVisibility)
     g.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
     g.extract({ entryOf("/World/inst", kOneToThree) });
     EXPECT_FALSE(isDrawn(g, "/extracted/inst/instance_1", 1.));
-    EXPECT_EQ("The Prototype Primitive /Hero is invisible, and so are its copies.\n", warningsOf(g));
+    EXPECT_EQ("The Prototype Prim /Hero is invisible, and so are its copies.\n", warningsOf(g));
 }
 
 TEST(InstanceExtraction, ExistingPrimitivesThatCannotBeUsedAreAnError)
 {
     Fixture f(sceneOf(std::string(), std::string(kHero) + "def Sphere \"Off\" (\n    active = false\n)\n{\n}\n"));
     f.settings.prototypePrim = PXR_NS::SdfPath("/Missing");
-    EXPECT_EQ("The scene has no loaded prim at the Prototype Primitive /Missing.", f.errorOf({ entryOf("/World/inst") }));
+    EXPECT_EQ("The scene has no loaded prim at the Prototype Prim /Missing.", f.errorOf({ entryOf("/World/inst") }));
     EXPECT_NE(f.extraction.readPaths.end(), std::find(f.extraction.readPaths.begin(), f.extraction.readPaths.end(), "/Missing"));
     f.settings.prototypePrim = PXR_NS::SdfPath("/Off");
-    EXPECT_EQ("The Prototype Primitive /Off is inactive.", f.errorOf({ entryOf("/World/inst") }));
+    EXPECT_EQ("The Prototype Prim /Off is inactive.", f.errorOf({ entryOf("/World/inst") }));
 
     f.settings.prototypePrim = PXR_NS::SdfPath("/Hero");
     for (const char* path : { "/Hero", "/Hero/copies" }) {
         f.settings.primPath = PXR_NS::SdfPath(path);
-        EXPECT_TRUE(contains(f.errorOf({ entryOf("/World/inst") }), "at or inside the Prototype Primitive /Hero, which would then hold itself")) << path;
+        EXPECT_TRUE(contains(f.errorOf({ entryOf("/World/inst") }), "at or inside the Prototype Prim /Hero, which would then hold itself")) << path;
     }
 
     Fixture g(sceneOf(std::string(), "def Xform \"extracted\"\n{\n    def Sphere \"inst\"\n    {\n    }\n}\n"));
@@ -1060,9 +1060,9 @@ TEST(InstanceExtraction, AnUnloadedExistingPrimitiveIsAnError)
     EXPECT_TRUE(bool(f.prim("/extracted/inst/instance_1/Geo")));
 
     f.input->Unload();
-    EXPECT_EQ("The payload of the Prototype Primitive /Hero is not loaded.", f.errorOf({ entryOf("/World/inst") }));
+    EXPECT_EQ("The payload of the Prototype Prim /Hero is not loaded.", f.errorOf({ entryOf("/World/inst") }));
     f.settings.prototypePrim = PXR_NS::SdfPath("/Hero/Geo");
-    EXPECT_EQ("The scene has no loaded prim at the Prototype Primitive /Hero/Geo.", f.errorOf({ entryOf("/World/inst") }));
+    EXPECT_EQ("The scene has no loaded prim at the Prototype Prim /Hero/Geo.", f.errorOf({ entryOf("/World/inst") }));
 }
 
 TEST(InstanceExtraction, AnExistingPrimitiveInsideAnInstanceCanBeCopiedButNotHidden)
@@ -1311,7 +1311,7 @@ TEST(InstanceExtraction, NativeInstancesCompetingForAPathAreAnErrorUnlessNumbere
 {
     const std::string scene = nativeOf() + "def Xform \"a\" (\n    instanceable = true\n    references = </Asset>\n)\n{\n}\n";
     Fixture f(scene);
-    EXPECT_TRUE(contains(f.nativeErrorOf({ "/World/a", "/a" }), "/World/a and /a would both be extracted to /extracted/a. Set Primitive Name"));
+    EXPECT_TRUE(contains(f.nativeErrorOf({ "/World/a", "/a" }), "/World/a and /a would both be extracted to /extracted/a. Set Prim Name"));
     f.settings.primName = "rock";
     f.extractNative({ "/World/a", "/World/plain", "/a" });
     EXPECT_TRUE(bool(f.prim("/extracted/rock_0")));

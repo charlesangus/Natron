@@ -239,7 +239,7 @@ namespace {
                 }
                 if (prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
                     return fail(EffectInstance::tr("Nothing can be extracted to %1: it is inside the point instancer %2, which draws nothing "
-                                                   "but its instances. Choose another Primitive Path.")
+                                                   "but its instances. Choose another Prim Path.")
                                     .arg(toQString(parent), toQString(path)),
                                 errorMessage);
                 }
@@ -1308,36 +1308,36 @@ namespace {
         }
         extraction->readPaths.push_back(path.GetString());
         if (settings.primPath.HasPrefix(path)) {
-            return fail(EffectInstance::tr("Nothing can be extracted to %1: it is at or inside the Prototype Primitive %2, which would then "
-                                           "hold itself. Choose another Primitive Path.")
+            return fail(EffectInstance::tr("Nothing can be extracted to %1: it is at or inside the Prototype Prim %2, which would then "
+                                           "hold itself. Choose another Prim Path.")
                             .arg(toQString(settings.primPath), toQString(path)),
                         errorMessage);
         }
         const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
         if (!prim) {
-            return fail(EffectInstance::tr("The scene has no loaded prim at the Prototype Primitive %1.").arg(toQString(path)), errorMessage);
+            return fail(EffectInstance::tr("The scene has no loaded prim at the Prototype Prim %1.").arg(toQString(path)), errorMessage);
         }
         if (!prim.IsActive()) {
-            return fail(EffectInstance::tr("The Prototype Primitive %1 is inactive.").arg(toQString(path)), errorMessage);
+            return fail(EffectInstance::tr("The Prototype Prim %1 is inactive.").arg(toQString(path)), errorMessage);
         }
         if (!prim.IsLoaded()) {
-            return fail(EffectInstance::tr("The payload of the Prototype Primitive %1 is not loaded.").arg(toQString(path)), errorMessage);
+            return fail(EffectInstance::tr("The payload of the Prototype Prim %1 is not loaded.").arg(toQString(path)), errorMessage);
         }
         const std::vector<bool> shown = readShown(prim, times);
         if (std::find(shown.begin(), shown.end(), true) == shown.end()) {
-            extraction->warnings.push_back(EffectInstance::tr("The Prototype Primitive %1 is invisible, and so are its copies.").arg(toQString(path)).toStdString());
+            extraction->warnings.push_back(EffectInstance::tr("The Prototype Prim %1 is invisible, and so are its copies.").arg(toQString(path)).toStdString());
         }
         if (settings.hidesPrototypePrim) {
             if (prim.IsInstanceProxy()) {
-                return fail(EffectInstance::tr("The Prototype Primitive %1 is inside an instance, where nothing can be hidden. Set Modify Source "
-                                               "Primitive to Do Not Modify.")
+                return fail(EffectInstance::tr("The Prototype Prim %1 is inside an instance, where nothing can be hidden. Set Modify Source "
+                                               "to Do Not Modify.")
                                 .arg(toQString(path)),
                             errorMessage);
             }
             if (prim.IsA<PXR_NS::UsdGeomImageable>()) {
                 extraction->hidden.push_back(path);
             } else {
-                extraction->warnings.push_back(EffectInstance::tr("The Prototype Primitive %1 is not hidden, since visibility has no effect on a prim of its type.")
+                extraction->warnings.push_back(EffectInstance::tr("The Prototype Prim %1 is not hidden, since visibility has no effect on a prim of its type.")
                                                    .arg(toQString(path))
                                                    .toStdString());
             }
@@ -1710,7 +1710,7 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                         const PXR_NS::SdfPath& path = extraction->prototypes[checkedPrototypes].path;
                         if (destination.parent.HasPrefix(path)) {
                             return fail(EffectInstance::tr("Nothing can be extracted to %1: it is inside the prototype %2, which would then hold "
-                                                           "itself. Choose another Primitive Path.")
+                                                           "itself. Choose another Prim Path.")
                                             .arg(toQString(destination.parent), toQString(path)),
                                         errorMessage);
                         }
@@ -1722,8 +1722,8 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                     prim.resetsXformStack = destination.singular;
                     prim.element = instance.index;
                     if (destination.parentExists && stage->GetPrimAtPath(prim.path)) {
-                        return fail(EffectInstance::tr("The input already has a prim at %1, where %2[%3] would be extracted. Change Primitive Path or "
-                                                       "Primitive Name.")
+                        return fail(EffectInstance::tr("The input already has a prim at %1, where %2[%3] would be extracted. Change Prim Path or "
+                                                       "Prim Name.")
                                         .arg(toQString(prim.path), toQString(selection.path), QString::number(instance.number)),
                                     errorMessage);
                     }
@@ -1731,7 +1731,7 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                         const auto owner = owners.emplace(prim.path, std::make_pair(s, instance.number));
                         if (!owner.second) {
                             return fail(EffectInstance::tr("%1[%2] and %3[%4] would both be extracted to %5. Extract them with separate nodes that "
-                                                           "differ in Primitive Path or Primitive Name%6.")
+                                                           "differ in Prim Path or Prim Name%6.")
                                             .arg(toQString(selections[owner.first->second.first].path), QString::number(owner.first->second.second),
                                                  toQString(selection.path), QString::number(instance.number), toQString(prim.path),
                                                  settings.flatten ? EffectInstance::tr(", or turn Flatten Hierarchy off") : QString()),
@@ -1916,13 +1916,13 @@ readNativeInstances(const PXR_NS::UsdStageRefPtr& stage,
         prim.path = settings.primPath.AppendChild(settings.primName.empty() ? source.GetName() : PXR_NS::TfToken(settings.primName + "_" + std::to_string(instances[i].number)));
         const auto owner = owners.emplace(prim.path, source.GetPath());
         if (!owner.second) {
-            return fail(EffectInstance::tr("%1 and %2 would both be extracted to %3. Set Primitive Name, which numbers the extracted prims, or "
-                                           "extract them with separate nodes that differ in Primitive Path.")
+            return fail(EffectInstance::tr("%1 and %2 would both be extracted to %3. Set Prim Name, which numbers the extracted prims, or "
+                                           "extract them with separate nodes that differ in Prim Path.")
                             .arg(toQString(owner.first->second), toQString(source.GetPath()), toQString(prim.path)),
                         errorMessage);
         }
         if (destination.parentExists && stage->GetPrimAtPath(prim.path)) {
-            return fail(EffectInstance::tr("The input already has a prim at %1, where %2 would be extracted. Change Primitive Path or Primitive Name.")
+            return fail(EffectInstance::tr("The input already has a prim at %1, where %2 would be extracted. Change Prim Path or Prim Name.")
                             .arg(toQString(prim.path), toQString(source.GetPath())),
                         errorMessage);
         }

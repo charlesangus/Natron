@@ -1,0 +1,33 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def PointInstancer "inst"
+    {
+        rel prototypes = [</World/inst/Prototypes/Cube>]
+        int[] protoIndices = [0, 0, 0, 0, 0, 0]
+        point3f[] positions = [(-7.5, 0, 0), (-4.5, 0, 0), (-1.5, 0, 0), (1.5, 0, 0), (4.5, 0, 0), (7.5, 0, 0)]
+        color3f[] primvars:displayColor = [(0.9, 0.05, 0.05), (0.05, 0.9, 0.05), (0.05, 0.05, 0.9), (0.9, 0.9, 0.05), (0.9, 0.05, 0.9), (0.05, 0.9, 0.9)] (
+            interpolation = "vertex"
+        )
+
+        def Scope "Prototypes"
+        {
+            def Cube "Cube"
+            {
+                double size = 1.5
+            }
+        }
+    }
+
+    def Cube "Marker"
+    {
+        double size = 1
+        double3 xformOp:translate = (0, -4, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}

@@ -21,11 +21,16 @@ Instance entries can stand in the pattern beside prim paths:
 `/World/Box /World/Trees[2]` prunes the box and one instance.
 
 - The brackets hold indices, ranges such as `5-7` and `*` for every instance,
-  separated by spaces. Commas are an error.
+  separated by spaces. Commas, an empty `[]` and a second `[...]` after the first
+  are errors.
 - Brackets name instances only directly after a literal absolute path. Anywhere
-  else, such as after a name with a wildcard, they keep their meaning in a path
-  expression. An instance entry cannot be joined to a set operator.
-- The path has to be a point instancer's; the path of any other prim is an error.
+  else, such as after a name with a wildcard or holding anything but digits, `-`,
+  `*` and spaces, they keep their meaning in a path expression. After a literal
+  path, `/World/Box[0-3]` is an instance entry, not the prims Box0 to Box3. An
+  instance entry cannot be joined to a set operator.
+- The path has to be a point instancer's; the path of any other prim is an error,
+  and so is a path inside a native instance. Instances that share an id are pruned
+  together, with a warning.
   A path with no loaded prim, and an index the instancer does not have, select
   nothing and set a warning.
 - An index is the position of the instance in the instancer's `protoIndices`,

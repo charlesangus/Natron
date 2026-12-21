@@ -208,9 +208,18 @@ jobs:
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
 
+      # No PR gate builds without the GPU backend, so breaks pile up here between runs. On a failure
+      # the build carries on past failing files (ninja -k 0) and lists every compile error, so one run
+      # shows them all.
       - name: Build (release, GPU off)
         id: build
-        run: tools/ci/local/build.sh release --no-ccache-stats --cmake-arg -DNATRON_GPU=OFF
+        run: |
+          if ! tools/ci/local/build.sh release --no-ccache-stats --cmake-arg -DNATRON_GPU=OFF; then
+            echo "::group::Every GPU-off compile error"
+            ninja -C build/release-*/ -k 0 -j4 2>&1 | grep -E '^FAILED:|error:' | sort -u || true
+            echo "::endgroup::"
+            exit 1
+          fi
 
       # build.sh puts a --cmake-arg build in build/release-<hash>, but test.sh and
       # the steps below look in build/release; a relative link makes the real

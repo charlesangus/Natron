@@ -983,6 +983,35 @@ stripProjectionSpecs(const PXR_NS::SdfLayerRefPtr& layer,
 }
 
 /**
+ * @brief Authors on layer the fields of settings a payload's own metadata (SceneMetadata) lacks:
+ * the comment, the time range, the frames per second and, by name, the custom data.
+ **/
+void
+authorDescriptiveMetadata(const PXR_NS::SdfLayerRefPtr& layer,
+                          const SceneLayerRegionSettings& settings)
+{
+    if (settings.comment) {
+        layer->SetDocumentation(*settings.comment);
+    }
+    if (settings.startTime) {
+        layer->SetStartTimeCode(*settings.startTime);
+    }
+    if (settings.endTime) {
+        layer->SetEndTimeCode(*settings.endTime);
+    }
+    if (settings.framesPerSecond) {
+        layer->SetFramesPerSecond(*settings.framesPerSecond);
+    }
+    if (!settings.customData.empty()) {
+        PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
+        for (const SceneLayerCustomDatum& datum : settings.customData) {
+            customData[datum.name] = datum.value;
+        }
+        layer->SetCustomLayerData(customData);
+    }
+}
+
+/**
  * @brief Authors on layer the metadata a layer region sets, over what it had. A colour
  * configuration naming a file is written as the file's other asset paths are, from dir.
  **/
@@ -994,25 +1023,14 @@ authorRegionMetadata(const PXR_NS::SdfLayerRefPtr& layer,
 {
     const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
 
+    authorDescriptiveMetadata(layer, settings);
     if (settings.defaultPrim) {
         // A root prim's path names it as well as its name does.
         const std::string& name = *settings.defaultPrim;
         layer->SetDefaultPrim(PXR_NS::TfToken((!name.empty() && (name[0] == '/') && (name.find('/', 1) == std::string::npos)) ? name.substr(1) : name));
     }
-    if (settings.comment) {
-        layer->SetComment(*settings.comment);
-    }
-    if (settings.startTime) {
-        layer->SetStartTimeCode(*settings.startTime);
-    }
-    if (settings.endTime) {
-        layer->SetEndTimeCode(*settings.endTime);
-    }
     if (settings.timeCodesPerSecond) {
         layer->SetTimeCodesPerSecond(*settings.timeCodesPerSecond);
-    }
-    if (settings.framesPerSecond) {
-        layer->SetFramesPerSecond(*settings.framesPerSecond);
     }
     if (settings.upAxis) {
         layer->SetField(rootPath, PXR_NS::UsdGeomTokens->upAxis, (*settings.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
@@ -1029,13 +1047,6 @@ authorRegionMetadata(const PXR_NS::SdfLayerRefPtr& layer,
     }
     if (settings.renderSettingsPrimPath) {
         layer->SetField(rootPath, PXR_NS::UsdRenderTokens->renderSettingsPrimPath, *settings.renderSettingsPrimPath);
-    }
-    if (!settings.customData.empty()) {
-        PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
-        for (const SceneLayerCustomDatum& datum : settings.customData) {
-            customData[datum.name] = datum.value;
-        }
-        layer->SetCustomLayerData(customData);
     }
 } // authorRegionMetadata
 
@@ -1467,6 +1478,7 @@ writeScene(const ScenePayload& scene,
             }
             finish(root, stacks[0], outputDir, false);
             authorStageMetadata(root, metadata, startTime, endTime, fps);
+            authorDescriptiveMetadata(root, SceneOps::getExplicitMetadata(scene));
             authorRegionMetadata(root, stacks[0].settings, outputDir, pathMode);
             written.push_back(Written { stacks[0].path, root });
         }
@@ -1494,6 +1506,7 @@ writeScene(const ScenePayload& scene,
                 authorRegionMetadata(output, stack.settings, dir, pathMode);
             } else if (!stack.source) {
                 authorStageMetadata(output, metadata, startTime, endTime, fps);
+                authorDescriptiveMetadata(output, SceneOps::getExplicitMetadata(scene));
                 authorRegionMetadata(output, stack.settings, dir, pathMode);
             } else {
                 // Only a stage's root layer's metadata takes effect, but a sidecar opened on its

@@ -2147,6 +2147,62 @@ traceHashMark(const Node* node,
     }
 }
 
+// Kept apart from HashMarkObservers so that a mark nobody observes shares no cache line that marks
+// write to.
+std::atomic<bool> hashMarksObserved(false);
+
+typedef std::shared_ptr<const std::function<void()>> HashMarkCallbackPtr;
+
+struct HashMarkObservers {
+    QObject relay; //< receives the posted deliveries; lives in the main thread
+    std::atomic<bool> deliveryPosted { false };
+    std::vector<HashMarkCallbackPtr> callbacks; //< main thread only
+};
+
+// Deliberately leaked, like the queue: a mark may still be posting while the last observer goes.
+// First called by a registration, which puts the relay in the main thread.
+HashMarkObservers&
+hashMarkObservers()
+{
+    static HashMarkObservers* observers = new HashMarkObservers;
+
+    return *observers;
+}
+
+void
+deliverHashMarks()
+{
+    HashMarkObservers& observers = hashMarkObservers();
+
+    // An exchange, not a store: it synchronizes with the marks that found the flag set and left
+    // their delivery to this one, so the callbacks see them.
+    observers.deliveryPosted.exchange(false);
+
+    // A callback may add or remove observers, itself included.
+    const std::vector<HashMarkCallbackPtr> callbacks = observers.callbacks;
+    for (const HashMarkCallbackPtr& callback : callbacks) {
+        if (std::find(observers.callbacks.begin(), observers.callbacks.end(), callback) != observers.callbacks.end()) {
+            (*callback)();
+        }
+    }
+}
+
+// To be called once the mark is complete and with no lock of the hash queue held.
+void
+notifyHashMarkObservers()
+{
+    // Sequentially consistent, which on x86-64 is the same plain load as a relaxed one: a relaxed
+    // load could be ordered before the mark, and a registration in between would miss it.
+    if (!hashMarksObserved.load()) {
+        return;
+    }
+    HashMarkObservers& observers = hashMarkObservers();
+    if (observers.deliveryPosted.exchange(true)) {
+        return;
+    }
+    QMetaObject::invokeMethod(&observers.relay, []() { deliverHashMarks(); }, Qt::QueuedConnection);
+}
+
 class FlushingHashDirtyMarksFlag {
 public:
     FlushingHashDirtyMarksFlag() { flushingHashDirtyMarks = true; }
@@ -2217,6 +2273,8 @@ Node::markHashDirtyInternal(bool includeGroupContents,
     invalidateRenderContextReads();
     traceHashMark(this, reason, knob);
     if (alreadyQueued && !includeGroupContents) {
+        notifyHashMarkObservers();
+
         return;
     }
     NodePtr self = weak_from_this().lock();
@@ -2226,14 +2284,19 @@ Node::markHashDirtyInternal(bool includeGroupContents,
 
         return;
     }
-    HashDirtyQueue& queue = hashDirtyQueue();
-    std::lock_guard<std::mutex> l(queue.entriesMutex);
     HashDirtyEntry entry;
     entry.node = self;
     entry.address = this;
     entry.includeGroupContents = includeGroupContents;
-    queue.entries.push_back(entry);
-    ++queue.pending;
+    {
+        HashDirtyQueue& queue = hashDirtyQueue();
+        std::lock_guard<std::mutex> l(queue.entriesMutex);
+        queue.entries.push_back(entry);
+        ++queue.pending;
+    }
+    // Only now: a delivery that ran before the entry is queued would find the dependents clean,
+    // and nothing would tell the observers again.
+    notifyHashMarkObservers();
 }
 
 void
@@ -2243,6 +2306,7 @@ Node::invalidateAllHashes(const char* reason,
     hashEpoch().fetch_add(1);
     invalidateRenderContextReads();
     traceHashMark(0, reason, knob);
+    notifyHashMarkObservers();
 }
 
 void
@@ -2253,6 +2317,31 @@ Node::setHashMarkTraceForTesting(const HashMarkTrace& trace)
 
     slot.trace = trace;
     hashMarkTraceOn.store(bool(trace));
+}
+
+std::unique_ptr<Node::HashMarkObserver>
+Node::observeHashMarks(const std::function<void()>& callback)
+{
+    if (!callback || !qApp || (QThread::currentThread() != qApp->thread())) {
+        return std::unique_ptr<HashMarkObserver>();
+    }
+
+    return std::unique_ptr<HashMarkObserver>(new HashMarkObserver(std::make_shared<const std::function<void()>>(callback)));
+}
+
+Node::HashMarkObserver::HashMarkObserver(const CallbackPtr& callback)
+    : _callback(callback)
+{
+    hashMarkObservers().callbacks.push_back(_callback);
+    hashMarksObserved.store(true);
+}
+
+Node::HashMarkObserver::~HashMarkObserver()
+{
+    std::vector<HashMarkCallbackPtr>& callbacks = hashMarkObservers().callbacks;
+
+    callbacks.erase(std::remove(callbacks.begin(), callbacks.end(), _callback), callbacks.end());
+    hashMarksObserved.store(!callbacks.empty());
 }
 
 namespace {

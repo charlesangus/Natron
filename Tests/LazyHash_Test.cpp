@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <list>
 #include <memory>
@@ -771,4 +772,285 @@ TEST_F(LazyHashTest, ANodeThatChangesTheLayersTableLeavesOtherHashesClean)
     EXPECT_TRUE(blur->getHashValueIfUpToDate(&hash));
     EXPECT_EQ(before, hash);
     EXPECT_EQ(before, blur->getHashValue());
+}
+
+// Marks from several threads before the main thread gets to its event loop cost it one event, and
+// none of them calls back from the marking thread.
+TEST_F(LazyHashTest, ObserverCoalescesMarks)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    QCoreApplication::sendPostedEvents();
+
+    std::atomic<int> deliveries(0);
+    std::atomic<int> offMainThread(0);
+    const std::thread::id mainThread = std::this_thread::get_id();
+    std::unique_ptr<Node::HashMarkObserver> observer = Node::observeHashMarks([&]() {
+        ++deliveries;
+        if (std::this_thread::get_id() != mainThread) {
+            ++offMainThread;
+        }
+    });
+    ASSERT_TRUE(bool(observer));
+
+    std::vector<std::thread> markers;
+    for (int t = 0; t < 4; ++t) {
+        markers.push_back(std::thread([&blur]() {
+            for (int i = 0; i < 200; ++i) {
+                blur->markHashDirty();
+            }
+        }));
+    }
+    for (int i = 0; i < 200; ++i) {
+        blur->markHashDirty();
+    }
+    for (std::thread& marker : markers) {
+        marker.join();
+    }
+    EXPECT_EQ(0, deliveries.load()) << "a mark called back instead of posting";
+
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(1, deliveries.load());
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(1, deliveries.load());
+
+    blur->markHashDirty();
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(2, deliveries.load()) << "a mark after a delivery was not delivered";
+    EXPECT_EQ(0, offMainThread.load());
+}
+
+// An epoch move marks no node in particular, yet the observer hears it and finds its node dirty.
+TEST_F(LazyHashTest, ObserverSeesEpochMove)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    QCoreApplication::sendPostedEvents();
+    const U64 before = blur->getHashValue();
+
+    int deliveries = 0;
+    bool foundClean = false;
+    std::unique_ptr<Node::HashMarkObserver> observer = Node::observeHashMarks([&]() {
+        U64 hash = 0;
+        ++deliveries;
+        foundClean = blur->getHashValueIfUpToDate(&hash);
+    });
+    ASSERT_TRUE(bool(observer));
+    U64 clean = 0;
+    ASSERT_TRUE(blur->getHashValueIfUpToDate(&clean));
+
+    std::thread editor([]() {
+        for (int i = 0; i < 100; ++i) {
+            Node::invalidateAllHashes("test");
+        }
+    });
+    editor.join();
+    EXPECT_EQ(0, deliveries);
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(1, deliveries);
+    EXPECT_FALSE(foundClean);
+    EXPECT_EQ(before, blur->getHashValue());
+}
+
+// A node whose earlier mark no read has applied yet is not queued again by a second one, which
+// must still be delivered.
+TEST_F(LazyHashTest, ObserverSeesRepeatEditOfQueuedNode)
+{
+    NodePtr blur = createBlur();
+    NodePtr downstream = createBlur();
+    ASSERT_TRUE(blur && downstream);
+    connectNodes(blur, downstream, 0, true);
+    KnobDoublePtr size = blurSize(blur);
+    ASSERT_TRUE(bool(size));
+    QCoreApplication::sendPostedEvents();
+    const U64 before = downstream->getHashValue();
+
+    int deliveries = 0;
+    std::unique_ptr<Node::HashMarkObserver> observer = Node::observeHashMarks([&deliveries]() { ++deliveries; });
+    ASSERT_TRUE(bool(observer));
+
+    blur->markHashDirty();
+    QCoreApplication::sendPostedEvents();
+    ASSERT_EQ(1, deliveries);
+    blur->markHashDirty();
+    QCoreApplication::sendPostedEvents();
+    ASSERT_EQ(2, deliveries);
+
+    size->setValue(size->getValue(0) + 2., ViewSpec::all(), 0);
+    QCoreApplication::sendPostedEvents();
+    EXPECT_GT(deliveries, 2);
+    EXPECT_NE(before, downstream->getHashValue());
+}
+
+// The edits land on a worker while the main thread takes deliveries, so marks keep arriving
+// around the moment a delivery clears the flag. The last hash a delivery read must be the final
+// one: any mark lost, or delivered before the hashes below it could show it, leaves an older one.
+TEST_F(LazyHashTest, ObserverLosesNoMarkOfAnUpstreamEdit)
+{
+    NodePtr upstream = createBlur();
+    NodePtr middle = createBlur();
+    NodePtr downstream = createBlur();
+    ASSERT_TRUE(upstream && middle && downstream);
+    connectNodes(upstream, middle, 0, true);
+    connectNodes(middle, downstream, 0, true);
+    KnobDoublePtr size = blurSize(upstream);
+    ASSERT_TRUE(bool(size));
+    const double original = size->getValue(0);
+    QCoreApplication::sendPostedEvents();
+    const U64 before = downstream->getHashValue();
+
+    U64 lastSeen = before;
+    std::unique_ptr<Node::HashMarkObserver> observer = Node::observeHashMarks([&]() {
+        lastSeen = downstream->getHashValue();
+    });
+    ASSERT_TRUE(bool(observer));
+
+    for (int round = 0; round < 20; ++round) {
+        std::atomic<bool> done(false);
+        std::thread editor([&]() {
+            for (int i = 1; i <= 25; ++i) {
+                size->setValue(original + round * 25 + i, ViewSpec::all(), 0);
+            }
+            done.store(true);
+        });
+        while (!done.load()) {
+            QCoreApplication::sendPostedEvents();
+            std::this_thread::yield();
+        }
+        editor.join();
+        QCoreApplication::sendPostedEvents();
+
+        const U64 seen = lastSeen;
+        ASSERT_NE(before, seen) << "round " << round;
+        ASSERT_EQ(downstream->getHashValue(), seen) << "round " << round;
+    }
+}
+
+TEST_F(LazyHashTest, ObserverRemovedDuringMarks)
+{
+    NodePtr blur = createBlur();
+    NodePtr other = createBlur();
+    ASSERT_TRUE(blur && other);
+    QCoreApplication::sendPostedEvents();
+
+    // The delivery is already posted when the observer goes.
+    int removedDeliveries = 0;
+    std::unique_ptr<Node::HashMarkObserver> removed = Node::observeHashMarks([&removedDeliveries]() { ++removedDeliveries; });
+    ASSERT_TRUE(bool(removed));
+    blur->markHashDirty();
+    removed.reset();
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(0, removedDeliveries);
+
+    std::atomic<bool> go(false);
+    std::vector<std::thread> markers;
+    for (int t = 0; t < 4; ++t) {
+        markers.push_back(std::thread([&, t]() {
+            while (!go.load()) {
+                std::this_thread::yield();
+            }
+            for (int i = 0; i < 5000; ++i) {
+                if (i % 16 == 0) {
+                    Node::invalidateAllHashes("test");
+                } else {
+                    (t % 2 ? blur : other)->markHashDirty();
+                }
+            }
+        }));
+    }
+    go.store(true);
+    int callsAfterRemoval = 0;
+    for (int round = 0; round < 500; ++round) {
+        // Outlives the observer, so that a late call is counted rather than undefined.
+        std::shared_ptr<bool> registered = std::make_shared<bool>(true);
+        std::unique_ptr<Node::HashMarkObserver> observer = Node::observeHashMarks([registered, &callsAfterRemoval]() {
+            if (!*registered) {
+                ++callsAfterRemoval;
+            }
+        });
+        EXPECT_TRUE(bool(observer));
+        if (round % 2) {
+            QCoreApplication::sendPostedEvents();
+        }
+        observer.reset();
+        *registered = false;
+        QCoreApplication::sendPostedEvents();
+    }
+    for (std::thread& marker : markers) {
+        marker.join();
+    }
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(0, callsAfterRemoval);
+
+    // Registering and removing under fire left the delivery flag usable.
+    int deliveries = 0;
+    std::unique_ptr<Node::HashMarkObserver> last = Node::observeHashMarks([&deliveries]() { ++deliveries; });
+    ASSERT_TRUE(bool(last));
+    blur->markHashDirty();
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(1, deliveries);
+}
+
+TEST_F(LazyHashTest, ObserverRemovedInsideACallback)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    QCoreApplication::sendPostedEvents();
+
+    int firstDeliveries = 0;
+    int secondDeliveries = 0;
+    std::unique_ptr<Node::HashMarkObserver> first;
+    std::unique_ptr<Node::HashMarkObserver> second;
+    first = Node::observeHashMarks([&]() {
+        ++firstDeliveries;
+        second.reset();
+        first.reset();
+    });
+    second = Node::observeHashMarks([&secondDeliveries]() { ++secondDeliveries; });
+    ASSERT_TRUE(first && second);
+
+    blur->markHashDirty();
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(1, firstDeliveries);
+    EXPECT_EQ(0, secondDeliveries);
+
+    blur->markHashDirty();
+    QCoreApplication::sendPostedEvents();
+    EXPECT_EQ(1, firstDeliveries);
+    EXPECT_EQ(0, secondDeliveries);
+}
+
+// The marked node is gone by the time its mark is delivered.
+TEST_F(LazyHashTest, ObserverDeliversTheMarkOfADestroyedNode)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    NodeWPtr watched = blur;
+    QCoreApplication::sendPostedEvents();
+
+    int deliveries = 0;
+    std::unique_ptr<Node::HashMarkObserver> observer = Node::observeHashMarks([&]() {
+        ++deliveries;
+        if (NodePtr node = watched.lock()) {
+            node->getHashValue();
+        }
+    });
+    ASSERT_TRUE(bool(observer));
+
+    std::thread marker([&blur]() { blur->markHashDirty(); });
+    marker.join();
+    blur->destroyNode(true, false);
+    blur.reset();
+    EXPECT_EQ(0, deliveries);
+    QCoreApplication::sendPostedEvents();
+    EXPECT_GE(deliveries, 1);
+}
+
+TEST_F(LazyHashTest, ObserverIsRefusedOffTheMainThread)
+{
+    bool refused = false;
+    std::thread worker([&refused]() { refused = !Node::observeHashMarks([]() { }); });
+    worker.join();
+    EXPECT_TRUE(refused);
+    EXPECT_FALSE(bool(Node::observeHashMarks(std::function<void()>())));
 }

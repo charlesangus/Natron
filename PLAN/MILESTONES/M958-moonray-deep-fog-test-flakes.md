@@ -31,7 +31,7 @@ Split out of M906 - Gate Flakes Round 2's Phase 906.1 (user, 2026-12-20). `USDRe
 
 ## Phase 958.1: MoonRay deep fog tolerance family
 
-- [ ] M958.P1.T1 — Capture what each MoonRay deep render actually rendered
+- [x] M958.P1.T1 — Capture what each MoonRay deep render actually rendered
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`renderDeepAndColour` ~3376, `worstDifferences` ~3436, the five tests in Scope), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (the progressive pass loop ~3700-3990 and its MoonRay converged path; `moonRaySamplesOf` ~529-560; `readDeepResource` ~2967; the result readout ~3022-3060; the existing `[  PROBE   ]` line ~4013)
   - approach:
     - Behind `NATRON_TEST_PROBE`, print one line per MoonRay render with:
@@ -52,7 +52,7 @@ Split out of M906 - Gate Flakes Round 2's Phase 906.1 (user, 2026-12-20). `USDRe
   - verify: the three repeat runs completed, and the evidence directory holds per-render probe lines for at least one failing iteration of each of the five tests, or the run shows 0 failures for a test (record that). A Decisions entry lists the per-test fail counts per configuration.
   - size: L
 
-- [ ] M958.P1.T2 — Name the cause of each deep failure mode
+- [x] M958.P1.T2 — Name the cause of each deep failure mode
   - files: the T1 evidence; `Engine/Nodes/Scene/HydraRenderImpl.cpp`; the hdMoonray deep AOV path (find it from `kHydraDeepAovSettingContent`, `kHydraDeepAovSettingFlatUnread`); `Engine/Nodes/Scene/MoonRaySettings*` (how `pixel_samples` and the deep-content setting reach a new engine)
   - approach: decide, from T1's hashes and counters, which of these holds for each failure mode. Record the answer per test in Decisions, with the evidence. Do not change code here.
     - **Early read** (the leading candidate): beauty or deep was read before MoonRay's last pass landed. That gives two buffers from different passes of one render, or a "converged" frame short of its samples, as M835 found for Cycles at 63 of 64. It would explain:
@@ -264,3 +264,4 @@ Every inbox report filed against these tests, by run id, moved here from M906 - 
 - 2026-12-21 — Natron-side companion (T3): `HydraDeepHost` folds point samples at the same Z in stored order with the ordered over before the tidy step, since a renderer's alphas assume front to back; `mergeCoincidentSamples` keeps its symmetric rule for DeepMerge.
 - 2026-12-21 — Mode B (3 of 30) is neither bug: the lit scene's flat colour itself varies by 0.014-0.025 at a few pixels between identical renders. T4 changes that check, not its bound alone.
 - 2026-12-21 — Pin: openmoonray `natron/m958-deep-fixes` 90bf76cfcc, on top of M513 - MoonRay OIDN Denoiser's 49bdb343a3. The branch is stacked on M513's and merges after it.
+- 2026-12-21 — Debug repeat (6 at once, run 50843331679, unpatched MoonRay): 6 of 30 iterations failed, and all six fit the diagnosis. Four are lost adds: Veil alpha 0.375 for 0.5 in `VolumeCompressionRes...` (twice) and `OpacityOnlyGivesFog...`, one of 4 samples, and 0.46875 for 0.5 in `FogBehindAPresenceCardHeldOut...`, one of 16. One is the z-merge split (+0.0666698 at pixel 8,10). One is the lit scene's own flat variation (0.01416 in deep and flat alike). Evidence in `.local/tmp/m958-p1-evidence/dbg-p6-50843331679`.

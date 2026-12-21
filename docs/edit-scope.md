@@ -126,7 +126,7 @@ Two existing designs inform this. They are described here by behaviour only.
 
 ## Proposed model
 
-The scope is a Group whose children are ordinary scene nodes. Every interactive edit made "into the scope" finds or creates one of those nodes (a processor) and writes its knobs. The scope has no state of its own beyond its children, so everything below follows from the nodes inside it. Where a rule depends on a fork in "Open questions" (one scope or several, how the current scope is chosen, a scope not upstream of the viewed node, replace or join the transform-target preference), the rule is written against "the scope the edit goes to" and holds whichever way the fork is decided.
+The scope is a Group whose children are ordinary scene nodes. Every interactive edit made "into the scope" finds or creates one of those nodes (a processor) and writes its knobs. The scope has no state of its own beyond its children, so everything below follows from the nodes inside it. Where a rule depends on a fork in "Open questions" (questions 1 to 4: one scope or several, how the current scope is chosen, a scope not upstream of the viewed node, replace or join the transform-target preference), the rule is written against "the scope the edit goes to" and holds whichever way the fork is decided.
 
 ### The scope node
 
@@ -171,7 +171,7 @@ Disabled nodes are skipped: a disabled edit was turned off on purpose, and a new
 
 **Pattern growth or one node per prim.** The choice depends on the kind:
 
-- *Transforms: one USDEditTransform per prim.* A USDEditTransform applies one transform to every prim it matches, each in its own frame (`editExistingNode` solves the delta in the last prim's op space). Prims whose frames differ would not move by the same world delta, and dragging one prim later would move the others too. One node per prim keeps each prim exact, keyable on its own and merged on its own. A drag of several prims finds or creates one processor per prim, all in the gesture's one undo step. The cost is many nodes for large selections.
+- *Transforms: one USDEditTransform per prim* (question 5 asks the user to confirm). A USDEditTransform applies one transform to every prim it matches, each in its own frame (`editExistingNode` solves the delta in the last prim's op space). Prims whose frames differ would not move by the same world delta, and dragging one prim later would move the others too. One node per prim keeps each prim exact, keyable on its own and merged on its own. A drag of several prims finds or creates one processor per prim, all in the gesture's one undo step. The cost is many nodes for large selections.
 - *Inspector values: one USDSetAttribute per prim and attribute.* The value belongs to one cell.
 - *Toggles: one growing node per kind per scope.* A toggle carries no per-prim value, and bulk toggles from the Scene Graph panel can touch hundreds of rows; hundreds of nodes would clutter the scope and lengthen every upstream walk. Paths are written one per line, sorted, so the graph merge's line-based string handling (M103 - Graph Diff And Merge) conflicts only when two sides touch neighbouring lines.
 
@@ -212,7 +212,7 @@ After a gesture, a worker job reads the viewed node's stage under the stage lock
 ### Handle drags outside the policy, and the open node
 
 - `commitOpHandleDrag` edits the USDEditTransform whose panel is open, and `writeGeoDrag` edits the geometry node whose handles are drawn. Both target a node the user chose explicitly, so they keep doing so with a scope current. A scope processor whose panel is open is edited by its own handles like any USDEditTransform. The one creating branch, `geoDragCreates` with `createGeoTransformAfter`, works on the geometry chain, which a scene scope does not sit on; moving it into a scope is left for later.
-- `createEditNode` opens the new node's settings panel (`openSettingsPanel`) so that the next drag finds it as the open node. Scope find-or-create matches by prim and does not need the panel; a drag of several prims would open one panel per prim. Scope creations therefore do not open panels. How this sits beside the Open Edit policy depends on the replace-or-join fork.
+- `createEditNode` opens the new node's settings panel (`openSettingsPanel`) so that the next drag finds it as the open node. Scope find-or-create matches by prim and does not need the panel; a drag of several prims would open one panel per prim. Scope creations therefore do not open panels. How this sits beside the Open Edit policy depends on question 4 in "Open questions".
 
 ### Summary per edit kind
 
@@ -223,8 +223,126 @@ After a gesture, a worker job reads the viewed node's stage under the stage lock
 | Visibility toggle | USDPrune Hide (hide); USDSetAttribute `visibility` = `inherited` (unhide of a prim hidden upstream) | One growing node of each per scope, one sorted path per line. Hide removes the path from the unhide list or adds it to the Hide list; unhide does the reverse. A list left empty deletes its node. Unhide under an invisible ancestor is refused. | One step `Hide <prim>` / `Unhide <prim>`, including a node created or deleted. Not animatable. |
 | Active toggle | USDPrune Deactivate (deactivate); USDConfigurePrim Active on (reactivate of a prim deactivated upstream) | Same as visibility with the Deactivate and reactivate lists. | One step `Deactivate <prim>` / `Activate <prim>`. Not animatable. |
 
-### How the forks bear on the model
+## Open questions
 
-- **One or several scopes, and how the current one is chosen:** every rule above takes the scope as an input (`acquire...(scope, path, ...)`), so it does not care how the scope was chosen.
-- **Scope not upstream of the viewed node:** path mapping fails because the viewed node's history does not contain the scope. "Refuse" stops there. "Fall back to the transform-target preference" runs today's `SceneTransformPolicyTarget::commit`. "Edit anyway" writes the unmapped path and skips the override check, because the edit is not in the viewed history.
-- **Replace or join the transform-target preference:** the scope path is a separate target either way, a new `SceneTransformTarget` or a branch of `commit`. Replacing means the preference is not read while a scope is current. Joining means it becomes another value of `Settings::Viewer3DTransformTargetEnum`, or Owner first with the scope taking the unowned prims instead of `createEditNode`.
+None of these is decided. Every rule in "Proposed model" takes the scope as an input (`acquire...(scope, path, ...)`), so the answers change how the scope is picked and what happens around it, not the find-or-create rules. Where the model's own reasoning points one way, a "Leaning" line says so; it is for the user to confirm or reject. The examples use a script with a Stage branch (`USDRead1` → `EditScope1` → `USDRender1`) and a Lookdev branch (`USDRead2` → `EditScope2` → `USDLight1`).
+
+### 1. One scope per script, or several with a current one
+
+**A. One scope per script.** Creating a second one is refused, or the second is ignored.
+
+- You see: one `EditScope1` in the graph. Every hide, drag and inspector edit lands there; there is nothing to choose.
+- Pros: nothing to choose and no chooser UI; the scope is the single record of interactive edits for the script.
+- Cons: a script with two branches can have the scope on only one of them, so every edit viewed on the other branch hits question 3. A scope cannot be kept per shot, per asset or per artist.
+- Implications: code needs a creation check (in the node and in Python) and a lookup "the script's scope". Question 2 reduces to on or off. The follow-up chooser milestone shrinks to a toggle. Users who want separate edit records split them by hand afterwards.
+
+**B. Several scopes, one current.**
+
+- You see: `EditScope1` on the Stage branch and `EditScope2` on the Lookdev branch; edits go to whichever is current (question 2).
+- Pros: each branch, shot or artist keeps its own edits, which also keeps merges and live-session edits apart. Matches the reference's proven shape.
+- Cons: the user has to know which scope is current; an edit can land in the "wrong" one.
+- Implications: needs question 2 answered and a visible indicator of the current scope. The chooser becomes its own follow-up milestone. The upstream search (connections only, see "The scope node") lists candidates.
+
+### 2. How the current scope is chosen
+
+Only matters under 1B. Options can be combined; the reference combines B (a default) with A (a per-viewer override), and lists only scopes upstream of the viewed node.
+
+**A. A per-viewer chooser.** A menu in each viewer's toolbar: the scopes upstream of the viewed node, plus None.
+
+- You see: `Scope: EditScope1 ▾` in the viewer's toolbar. A second viewer on the Lookdev branch shows `Scope: EditScope2 ▾`.
+- Pros: explicit and always visible where the edit is made; two viewers on two branches each edit their own scope; None is an obvious way out.
+- Cons: one more control per viewer; a new viewer starts at None (or a default) until set. The Scene Graph panel and the inspector must follow the scope of the viewer they track.
+- Implications: per-viewer state in `ViewerTab` and the viewer's saved settings (a sub-choice: save it with the project layout or not). When the viewed node changes, a choice that is no longer upstream has to be cleared or shown as unavailable (question 3).
+
+**B. A project-wide setting.** One current scope for the whole project, set from a menu or a project knob.
+
+- You see: `Edit > Edit Scope > EditScope1`. Every viewer, panel and inspector edits `EditScope1`.
+- Pros: set once; saved with the project, so it is still current on reopen.
+- Cons: a viewer on the Lookdev branch still targets `EditScope1`, so it hits question 3 until the user switches. If it is a project knob, changing it shows up in graph diffs and is shared in live sessions, so two peers on different branches keep switching it under each other.
+- Implications: either a project knob (diffed, shared, saved) or per-user GUI state (not shared); the live-session behaviour depends on which. Simplest code of the explicit options.
+
+**C. The scope whose settings panel is open.**
+
+- You see: open `EditScope1`'s panel and hide a prim: the Hide node lands in `EditScope1`. Close the panel and the same shortcut goes back to the no-scope behaviour.
+- Pros: no new UI; it extends today's Open Edit Node idea (`openEditNode` in the transform context) to the scope.
+- Cons: implicit; closing a panel or opening another Group's panel silently changes where edits go. Opening a processor's panel inside the scope (to tweak it) must still count as "scope open", or the scope switches off mid-task.
+- Implications: reads the open panel on each gesture; nothing saved. The per-gesture feedback (which scope took the edit) matters more here than in A or B.
+
+**D. The nearest scope upstream of the viewed node, automatically.**
+
+- You see: view `USDRender1` and edits go to `EditScope1`; view `USDLight1` and they go to `EditScope2`, with no setting touched.
+- Pros: zero setup; never targets a scope off the viewed branch, so question 3 cannot arise.
+- Cons: adding or rewiring a scope silently changes where edits go; a scope farther upstream (for example a shared asset scope before a shot scope) cannot be chosen; opting out needs a separate None switch.
+- Implications: one connection walk per gesture (cheap, UI thread). Fits well as the default under A ("follow nearest" until the user picks one).
+
+### 3. When the current scope is not upstream of the viewed node
+
+Arises under 1A, 2A when the viewed node changes, 2B and 2C; not under 2D, nor under a chooser that only lists upstream scopes and clears a stale choice. The edit's prim path cannot be mapped to the scope (see "Find-or-create rules"), because the viewed node's history does not contain it.
+
+**A. Refuse with a message.**
+
+- You see: hiding `/World/Box` while viewing `USDLight1` with `EditScope1` current: nothing changes, and the viewer says "EditScope1 is not upstream of USDLight1: pick a scope on this branch or set the scope to None."
+- Pros: no edit lands where it cannot be seen or checked; the override warning always has a history to read. Same rule the model already uses for a prim made downstream of the scope.
+- Cons: blocks the gesture; switching branches means switching scopes first.
+- Implications: needs a message surface in the viewer, the Scene Graph panel and the inspector (shared by every refusal in the model). The chooser shows the scope as unavailable.
+
+**B. Fall back to the transform-target preference.**
+
+- You see: dragging `/World/Box` while viewing `USDLight1` edits as today (Owner, Else Edit Node), and the viewer notes "Scope not upstream: using the preference."
+- Pros: transform drags never block; the behaviour off-branch is the one users already know.
+- Cons: only transform drags have a preference. Hide, active and inspector edits have no non-scope path, so they still need A or C. The scope stops being the full record of the user's edits without the user acting.
+- Implications: keeps `SceneTransformPolicyTarget::commit` as the off-branch path; the follow-up toggles and inspector milestones still need their own answer. Ties into question 4.
+
+**C. Edit anyway, unseen.**
+
+- You see: hiding `/World/Box` while viewing `USDLight1` adds `/World/Box` to `EditScope1`'s Hide node; the Lookdev viewer does not change. Viewing `USDRender1` later shows it hidden.
+- Pros: lets an artist author into a scope that feeds another output, for example preparing the Stage branch while looking at Lookdev.
+- Cons: the user sees nothing happen; the path is written unmapped, so if the branches name the prim differently the wrong prim (or none) is edited; the override warning cannot run.
+- Implications: the processor rules run on an unmapped path and skip the override check. Needs a message anyway ("edited EditScope1, not visible here"), which is close to A's cost.
+
+Leaning: A. The model already refuses edits it cannot map or verify, and an unseen edit conflicts with the override warning's purpose. For the user to confirm or reject.
+
+### 4. Whether the scope replaces or joins the transform-target preference
+
+Today `Settings::Viewer3DTransformTargetEnum` (Preferences > Viewer > Viewer 3D Transform Target, an app-wide user setting, not a project one) picks Owner, Else Edit Node; Open Edit Node; or Always Edit Node. It governs transform drags only. In every option below, handles of a node whose panel is open (`commitOpHandleDrag`) and geometry handles (`writeGeoDrag`) keep editing that node, as in "Handle drags outside the policy, and the open node".
+
+**A. Replace while a scope is current.** With a scope current, every drag goes to scope processors; the preference applies only when the scope is None.
+
+- You see: with `EditScope1` current, dragging the camera made by `USDCamera1` creates `Move_camera` in the scope instead of changing `USDCamera1`'s Translate.
+- Pros: one rule: with a scope current, the scope holds every interactive edit. Easy to explain and to diff.
+- Cons: dragging no longer adjusts the node that made a prim while a scope is current; an animated camera gets an Append op on top instead of a new key on its own curve.
+- Implications: a new `SceneTransformTarget` for the scope, chosen by `ViewerTab`; `commit` unchanged. The preference stays as it is for None. The chooser follow-up must make None quick to reach.
+
+**B. Join as a fourth preference value, "Edit Scope".**
+
+- You see: the preference menu lists Owner, Else Edit Node / Open Edit Node / Always Edit Node / Edit Scope.
+- Pros: one setting for where drags go; familiar place.
+- Cons: the preference is per user and app-wide, while the current scope is per viewer or per project, so the two must agree before drags go into the scope. Hide, active and inspector edits are not governed by the preference, so they follow the scope while drags may not: one gesture lands in the scope and the next does not.
+- Implications: the enum grows one value and `commit` gets a branch for it. Question 3's fallback (B) has no meaning when the preference itself is "Edit Scope".
+
+**C. Owner first, scope for the rest.** A prim with an owner node in the viewed branch is edited on that node's knobs; prims without one get scope processors instead of the new USDEditTransform `createEditNode` inserts after the viewed node today.
+
+- You see: dragging the camera edits `USDCamera1`'s Translate (with a key if it is animated); dragging a prim from a referenced asset creates `Move_Box1` in `EditScope1`.
+- Pros: keeps direct editing of nodes the user built; no stray USDEditTransform after the viewed node; the scope collects only edits that had no other home.
+- Cons: a mixed selection splits across owner nodes and the scope in one drag; the scope is not the full record of drags, so a diff of the scope does not show every interactive change.
+- Implications: the scope replaces `createEditNode` as Owner's fallback; Open Edit Node and Always Edit Node need their own answer (A or B for them). The owner search is unchanged.
+
+### 5. Transforms of several prims: one processor per prim, or one per selection
+
+The model proposes one USDEditTransform per prim (see "Pattern growth or one node per prim"). Toggles stay one growing node per kind either way.
+
+**A. One processor per prim.**
+
+- You see: dragging 3 selected prims adds `Move_Box1`, `Move_Box2`, `Move_Box3` to the scope.
+- Pros: each prim moves exactly by the drag in its own frame; each can be keyed, reset or merged on its own; a later drag of one prim touches only its node.
+- Cons: a drag of 200 prims adds 200 nodes, cluttering the scope and lengthening upstream walks.
+- Implications: the find rule is exact text match on one path; the spike tests a second prim adding a second processor.
+
+**B. One processor per selection**, reused while the same set is dragged (as Always Edit Node does with `matchesExactly`).
+
+- You see: dragging the 3 prims adds one `Move_Box1` whose pattern lists all three.
+- Pros: one node per gesture group, few nodes for large selections; moving the group again edits the same node.
+- Cons: the delta is solved in one prim's op space, so prims whose frames differ do not move by the same world delta; dragging one of the three later must add a second node on top, so edits stack and are harder to read and merge.
+- Implications: find matches a whole path set; the per-prim keying and reset rules no longer hold per prim.
+
+Leaning: A, for the exactness reasons the model gives. For the user to confirm or reject.

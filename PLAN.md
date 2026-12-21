@@ -623,7 +623,7 @@ future core work has solid ground to build on.
 | M521 | Easier Pipe Grabbing | done | - |  | E10 | F36 | | [M521-easier-pipe-grabbing.md](PLAN/MILESTONES/M521-easier-pipe-grabbing.md) |
 | M522 | Geometry Toolbar Category | done | - | | E10 | F15 | | [M522-geometry-toolbar-category.md](PLAN/MILESTONES/M522-geometry-toolbar-category.md) |
 | M523 | USDSetAttribute Type From Stage | done | - | | E9 |  | | [M523-usdsetattribute-type-from-stage.md](PLAN/MILESTONES/M523-usdsetattribute-type-from-stage.md) |
-| M524 | Vertical Node Style | doing | M351, M522 | natron-executor-4 | E10 |  |  | [M524-vertical-node-style.md](PLAN/MILESTONES/M524-vertical-node-style.md) |
+| M524 | Vertical Node Style | doing | M351, M522 | natron-executor-4 | E10 |  | response | [M524-vertical-node-style.md](PLAN/MILESTONES/M524-vertical-node-style.md) |
 | M540 | Sparse Tile Field Core | done | M417 | natron-executor-7 | E22 | F35 | | [M540-sparse-tile-field-core.md](PLAN/MILESTONES/M540-sparse-tile-field-core.md) |
 | M541 | Pyro Advection And Pressure | done | M540 | natron-executor-7 | E22 | F35 | | [M541-pyro-advection-and-pressure.md](PLAN/MILESTONES/M541-pyro-advection-and-pressure.md) |
 | M542 | PyroSolver Node And Sourcing | done | M541, M404 | natron-executor-7 | E22 | F35 | | [M542-pyrosolver-node-and-sourcing.md](PLAN/MILESTONES/M542-pyrosolver-node-and-sourcing.md) |
@@ -1135,6 +1135,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M524 - Vertical Node Style screenshots, round 2 (PM, 2026-12-21):** 30 shots from b3c0721255 were sent in chat with your eight changes in. OK, or what to change? In particular: keep the ports in their pipe colour without the ring? On USD and geometry nodes they are close to the body colour, and image ports are black.
 
 - **M563 - USDSetAttribute Tweak Modes, attribute picker sign-off (PM, 2026-12-21):** the picker you asked for is built and tested: a chevron beside Attribute Name opens a filterable menu of the matched prims' attributes. Is the screenshot OK? Once approved, PR #715 goes through PR CI and merges into F38 - Scene Authoring And Lighting.
 - **M590 - Non-Modal Notifications, card sign-off (PM, 2026-12-21):** notifications are now separate cards with a corner close button and optional action buttons. Are the screenshots OK? Only the project-load warnings card has an action so far (Show Error Log). Once approved, PR #724 goes through PR CI and merges.

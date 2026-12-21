@@ -86,13 +86,13 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 
 ## Phase 524.4: Screenshot Feedback Round 1
 
-- [ ] M524.P4.T1 — Vertical connector look and body fit
+- [x] M524.P4.T1 — Vertical connector look and body fit
   - files: `Gui/VerticalLayout.{h,cpp}`, `Gui/VerticalNodeGui.{h,cpp}`, `Gui/Edge.cpp`, `Gui/NodeGraph*.cpp` (hover), `Tests/VerticalLayout_Test.cpp`, `Tests/gui/vertical_node_*.py`
   - approach: draw no disconnected input or output pipe on a Vertical node: the connector stands for it, and grabbing it still starts a pipe. Hovering a connector shows its name beside it. Connectors are slightly larger, have no white ring, and are filled with the edge colour of the data type they accept (outputs: the type they carry). The top and bottom rows keep clear of the body's rounded corners, and the body is slightly taller so connectors do not overlap the icon.
   - verify: gtest for the corner inset and row clearance; the Xvfb scripts assert no dangling pipe is drawn, the hover name, and each connector's colour against its type's edge colour.
   - size: L
 
-- [ ] M524.P4.T2 — Custom label screenshots in Ports and Vertical
+- [x] M524.P4.T2 — Custom label screenshots in Ports and Vertical
   - files: `Tests/gui/node_style_prefs.py`, `Tests/gui/vertical_node_style.py`
   - approach: set a node's custom label and capture it in Ports and in Vertical style, one file each.
   - verify: the scripts assert the label text is drawn and not clipped; new screenshots go to the user.
@@ -114,3 +114,4 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-12-20 — **Gate:** run 50607428596 on 1b722bb398 passed: ctest 1510/1510 (two timeouts passed on retry); all eight GUI scripts green, including graph_connector_goldens, m118, m121 and m159. The GUI bench rule could not run because this host has no Docker; it is left for the GPU host. Badges on Vertical nodes sit left of the body; on Ports-style classic nodes, icons sit at the right of the header and badges in a row above it.
 - 2026-12-21 — **Screenshot feedback (user):** connectors replace disconnected pipes, so the dangling input and output stubs in Scope are dropped for Vertical nodes; hovering a connector shows its name; connectors stay clear of the rounded corners; slightly taller body and slightly larger connectors; custom-label screenshots wanted in Ports and Vertical. To try: connectors coloured with the edge colour of the type they accept, and no white ring. Phase 524.4.
 - 2026-12-21 — **Port look, round 1 (written, gate 50841613629 running):** body 34 high, port radius 5, spacing 18, rows inset 11 from the body's edges. Image ports are black with a grey outline because image pipes have no tint; an unconnected input uses its declared type. Clicking a free port still picks up its pipe to carry. Code: 79dd34ef2a on milestone/m524-vertical-node-style.
+- 2026-12-21 — **Gate, round 1 feedback:** run 50841613629 (79dd34ef2a) ctest green on both shards, 11 of 13 GUI scripts green; the other two were test-script faults, fixed in b3c0721255 and green in GUI re-run 50854967544. `shader_graph_drag.py` now expects the drop halo that M491 keeps for cycling a connection.

@@ -663,7 +663,7 @@ future core work has solid ground to build on.
 | M564 | USDConfigurePrim Node | done | M449 | natron-executor-1 | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | doing | M449 | natron-executor-3 | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
 | M566 | USDCollection Node | done | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
-| M567 | USD Light Linking | doing | M562, M566 | natron-executor-5 | E27 | F38 | | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
+| M567 | USD Light Linking | doing | M562, M566 | natron-executor-5 | E27 | F38 | response | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
 | M568 | USD Render Geometry Settings | done | M494 | natron-executor-7 | E27 | F26 | | [M568-usd-render-geometry-settings.md](PLAN/MILESTONES/M568-usd-render-geometry-settings.md) |
 | M569 | USDInline Node | done | - | natron-executor-1 | E27 | F38 | | [M569-usdinline-node.md](PLAN/MILESTONES/M569-usdinline-node.md) |
 | M570 | Scene Query Expression API | done | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |
@@ -1137,6 +1137,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M567 - USD Light Linking, screenshots (natron-executor-5, 2026-12-21):** three Cycles renders (no links, light link, shadow link) and the five-rule panel sent. OK to merge into F38?
 
 - **M576 - Point Instance Extract And Prune, `[...]` in prim patterns and screenshots (natron-executor-5, 2026-12-21):** proposal: `/World/Box[0-3]` names instances only when Box is a point instancer, and otherwise keeps the USD wildcard meaning (Box0 to Box3), as in the other nodes. OK, and OK on the panel and viewer screenshots?
 

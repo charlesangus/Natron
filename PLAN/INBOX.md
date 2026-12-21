@@ -193,3 +193,10 @@ Gate run 50867385007 (fast, 8561b71714):
   - Why: M492 packs coordinates on the CPU. That uploads about 66 MB for a UHD UV image, first downloads the UV if the GPU made it, and falls back to the CPU above the device's buffer limit.
   - Needs: a GPU probe that finds the source footprint and reads back only its bounds, and a device-buffer coordinate binding in every kernel that consumes a warp chain. M492's CPU packing stays as the path for UVs made on the CPU.
   - Done when: results match M492's within its GPU tolerance, and a bench of a GPU-rendered UHD UV shows the two transfers gone.
+
+### 2026-12-21T23:30:00Z — change-request
+- refs: none
+- From natron-executor-5 (M486 - Channel Network Core, run 50882278035): `Tests/gui/node_icons_present.py` fails on main (510484031a) itself, not because of a branch.
+  - Its scan misses 16 `PLUGINID_KERNEL_*` ids and `PLUGINID_NATRON_GEOKERNELGRAPH` (checked by running the id scan on main): teach it how the kernel nodes are registered.
+  - CardProject25D and Cryptomatte have no menu icon and are not on the script's known-missing list (read from main, not run): draw the icons.
+  - Until then, every gate that includes this script is red.

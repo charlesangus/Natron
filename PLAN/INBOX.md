@@ -185,3 +185,11 @@ Gate run 50867385007 (fast, 8561b71714):
 - From natron-executor-5, known flakes seen again, both green or gone on the rerun:
   - `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (USDRenderMoonRay_Test.cpp:644, 1.186 s against 1 s; first pass 1.491 s) in run 50882278035 on M486 - Channel Network Core, which changes no MoonRay code. Belongs with M908 - MoonRay First Pass Blocks Cancel.
   - `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` in run 50873896326 on M567 - USD Light Linking. Fixed by M958 - MoonRay Deep Fog Test Flakes (PR #745), not merged yet.
+
+### 2026-12-21T23:05:00Z — change-request
+- refs: none
+- From natron-executor-5 (user, 2026-12-21): new milestone "Warp Coordinates Stay On The GPU", after M492 - Image-Driven Warp Providers.
+  - Goal: a warp chain driven by a UV image that the GPU rendered runs without downloading the UV or uploading packed coordinates.
+  - Why: M492 packs coordinates on the CPU. That uploads about 66 MB for a UHD UV image, first downloads the UV if the GPU made it, and falls back to the CPU above the device's buffer limit.
+  - Needs: a GPU probe that finds the source footprint and reads back only its bounds, and a device-buffer coordinate binding in every kernel that consumes a warp chain. M492's CPU packing stays as the path for UVs made on the CPU.
+  - Done when: results match M492's within its GPU tolerance, and a bench of a GPU-rendered UHD UV shows the two transfers gone.

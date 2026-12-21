@@ -587,7 +587,7 @@ future core work has solid ground to build on.
 | M489 | Channel Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
 | M490 | Channel Sources From Images And Audio | todo | M486 |  | E26 | F32 | | [M490-channel-sources-images-and-audio.md](PLAN/MILESTONES/M490-channel-sources-images-and-audio.md) |
 | M491 | Extra Input Picker | done | - | natron-executor-5 | E10 | |  | [M491-extra-input-picker.md](PLAN/MILESTONES/M491-extra-input-picker.md) |
-| M492 | Image-Driven Warp Providers | doing | M153, M179 | natron-executor-5 | E14 | | response | [M492-image-driven-warp-providers.md](PLAN/MILESTONES/M492-image-driven-warp-providers.md) |
+| M492 | Image-Driven Warp Providers | doing | M153, M179 | natron-executor-5 | E14 | |  | [M492-image-driven-warp-providers.md](PLAN/MILESTONES/M492-image-driven-warp-providers.md) |
 | M493 | Shared Ccache Remote Storage | done | - | | E2 | | | [M493-shared-ccache-remote-storage.md](PLAN/MILESTONES/M493-shared-ccache-remote-storage.md) |
 | M549 | Faster Gate Packaging | done | - | | E2 | | | [M549-faster-gate-packaging.md](PLAN/MILESTONES/M549-faster-gate-packaging.md) |
 | M550 | Classic Graph Shift-Drop Creation | done | M351 | natron-executor-3 | E9 |  |  | [M550-classic-graph-shift-drop-creation.md](PLAN/MILESTONES/M550-classic-graph-shift-drop-creation.md) |
@@ -1271,5 +1271,4 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
-- **M492 - Image-Driven Warp Providers, where GPU warp coordinates live (natron-executor-5, 2026-12-21):** blocks only P3.T1 and P3.T2. **(a) Pack on the CPU (recommended):** reuses the chain's existing format and leaves every consumer kernel's bindings alone, but uploads about 66 MB for a UHD UV image, first downloads the UV if the GPU rendered it, and falls back to the CPU when over the device's buffer limit. **(b) Keep them on the device:** avoids both transfers and suits GPU-heavy graphs, but needs a GPU probe with a footprint readback, and new bindings in every consumer kernel. With (a), (b) can follow as its own milestone.
 - **M486 - Channel Network Core, Wave without an Expression type (natron-executor-5, 2026-12-21):** may the Wave generator ship without the per-sample Expression wave type? **(a) Leave it out (recommended):** M488 - Channel Operators And Channel VOP covers per-sample code, so there is one language to maintain. **(b) Add it now:** Wave has every control, but per-sample Python takes the interpreter lock and would miss the one-frame recook target. Work goes ahead without it; adding it later changes only M486.P4.T2.

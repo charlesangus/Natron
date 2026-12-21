@@ -604,17 +604,17 @@ GeoBoolean::apply(const GeoDetailConstPtr& a,
     GeoElementMask maskA;
     GeoElementMask maskB;
     std::string patternError;
-    if (!geoSelectElements(inputA, eGeoAttribClassPrimitive, p.aGroup, &maskA, &patternError)) {
+    if (!geoSelectGroupAs(inputA, p.aGroup, eGeoSelectionClassPrimitives, &maskA, &patternError)) {
         return fail("A Group: " + patternError);
     }
     if (twoInputs) {
-        if (!geoSelectElements(*b, eGeoAttribClassPrimitive, p.bGroup, &maskB, &patternError)) {
+        if (!geoSelectGroupAs(*b, p.bGroup, eGeoSelectionClassPrimitives, &maskB, &patternError)) {
             return fail("B Group: " + patternError);
         }
     } else if (isBlank(p.bGroup)) {
         maskB = maskA;
     } else {
-        if (!geoSelectElements(inputA, eGeoAttribClassPrimitive, p.bGroup, &maskB, &patternError)) {
+        if (!geoSelectGroupAs(inputA, p.bGroup, eGeoSelectionClassPrimitives, &maskB, &patternError)) {
             return fail("B Group: " + patternError);
         }
         if (isBlank(p.aGroup)) {
@@ -1618,11 +1618,8 @@ GeoBoolean::initializeKnobs()
     page = createKnob<KnobPage>(tr("Boolean").toStdString());
     parent = page;
     GeoAttribOps::geoOpsAddSeparator(this, page, "aSeparator", tr("A"));
-    _aGroup = addString(tr("A Group"), kGeoBooleanParamAGroup,
-                        tr("The primitives of A to operate on, as a primitive group pattern. Empty for every primitive. "
-                           "Without a B input, B Group picks the other set from A: an empty A Group then takes every "
-                           "primitive B Group does not, and with both empty A operates on itself."),
-                        "");
+    _aGroup.declare(this, parent, kGeoBooleanParamAGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                    tr("The primitives of A to operate on. Without a B input, B Group picks the other set from A: an empty A Group then takes every primitive B Group does not, and with both empty A operates on itself."));
     _aTreatAs = addChoice(tr("A Treat As"), kGeoBooleanParamATreatAs, tr("Whether A encloses a volume or is an open sheet."), treatAs);
     _aResolveSelfIntersections = addBool(tr("A Resolve Self Intersections"), kGeoBooleanParamAResolveSelfIntersections,
                                          tr("Treats the space A overlaps itself in as inside A once, removing the faces "
@@ -1630,10 +1627,8 @@ GeoBoolean::initializeKnobs()
                                          true);
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "bSeparator", tr("B"));
-    _bGroup = addString(tr("B Group"), kGeoBooleanParamBGroup,
-                        tr("The primitives of B to operate on, as a primitive group pattern. Empty for every primitive. "
-                           "Without a B input the pattern picks primitives of A."),
-                        "");
+    _bGroup.declare(this, parent, kGeoBooleanParamBGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                    tr("The primitives of B to operate on. Without a B input the pattern picks primitives of A."));
     _bTreatAs = addChoice(tr("B Treat As"), kGeoBooleanParamBTreatAs, tr("Whether B encloses a volume or is an open sheet."), treatAs);
     _bResolveSelfIntersections = addBool(tr("B Resolve Self Intersections"), kGeoBooleanParamBResolveSelfIntersections,
                                          tr("Treats the space B overlaps itself in as inside B once, removing the faces "
@@ -1857,10 +1852,10 @@ GeoBoolean::readParams(double time,
                        ViewSpec view) const
 {
     GeoBooleanParams p;
-    p.aGroup = valueAt<std::string>(_aGroup, p.aGroup, time, view);
+    p.aGroup = _aGroup.pattern(time, view);
     p.aTreatAs = choiceAt(_aTreatAs, p.aTreatAs, eGeoBooleanTreatAsSurface, time, view);
     p.aResolveSelfIntersections = valueAt<bool>(_aResolveSelfIntersections, p.aResolveSelfIntersections, time, view);
-    p.bGroup = valueAt<std::string>(_bGroup, p.bGroup, time, view);
+    p.bGroup = _bGroup.pattern(time, view);
     p.bTreatAs = choiceAt(_bTreatAs, p.bTreatAs, eGeoBooleanTreatAsSurface, time, view);
     p.bResolveSelfIntersections = valueAt<bool>(_bResolveSelfIntersections, p.bResolveSelfIntersections, time, view);
 

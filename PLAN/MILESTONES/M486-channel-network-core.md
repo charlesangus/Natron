@@ -27,25 +27,25 @@ Acceptance sketch:
 
 ## Phase 486.1: Channel Data And Cook Contract
 
-- [ ] M486.P1.T1 — Add the immutable `ChannelSampleSet` type
+- [x] M486.P1.T1 — Add the immutable `ChannelSampleSet` type
   - files: new `CH/ChannelSampleSet.{h,cpp}`, `Tests/Network/ChannelSampleSet_Test.cpp` (both globbed; no CMake edit)
   - approach: Named channels, each with a start frame (double), sample rate, project fps used for conversion, `std::vector<double>` samples, interpolation (Hold, Linear, Cubic), left/right extend (Hold, Default Value, Cycle, Mirror, Slope) and default value. Share as `std::shared_ptr<const ChannelSampleSet>`. Provide `find(name)`, `sample(channel, frame)` at any sub-frame, `byteSize()` and min/max over an index range. Rates differ from fps later (audio), so index = (frame - start) * rate / fps. No size cap. Reject duplicate names. Do not use the name ChannelSet: `KnobChannelSet` means image channels.
   - verify: `ChannelSampleSet.IntegerFramesAreExact` (bitwise equal), `.SubFrameInterpolation` for each mode, `.ExtendModes`, `.RateDiffersFromFps` (48000 at 24 fps), `.DuplicateNameRefused`, `.EmptyAndSingleSample`.
   - size: M
 
-- [ ] M486.P1.T2 — Add channel-name pattern expansion and matching
+- [x] M486.P1.T2 — Add channel-name pattern expansion and matching
   - files: new `CH/ChannelNamePattern.{h,cpp}`, `Tests/Network/ChannelNamePattern_Test.cpp`
   - approach: Pure functions. `expandChannelNames("tx ty t[xyz] chan[1-4] c[1-9:2]")` returns ordered names; `matchChannelNames(pattern, names)` supports `*` and `?`. Malformed brackets return an error string, never a partial list. Names are valid script identifiers, because later members address `net/node/chan`.
   - verify: `ChannelNamePattern.ExpandsListsRangesAndSteps`, `.NestedBracketsKeepOrder`, `.MalformedReportsError`, `.WildcardMatch`.
   - size: M
 
-- [ ] M486.P1.T3 — Register the `channel` network target and port type
+- [x] M486.P1.T3 — Register the `channel` network target and port type
   - files: new `CH/ChannelPortTypes.{h,cpp}`, `Engine/AppManager.cpp` ~2328, new `Tests/Network/ChannelPortTypes_Test.cpp`
   - approach: Mirror `registerKernelPortTypes` (`Kernel/KernelPortTypes.cpp:25-65`): define `kChannelTarget "channel"`, one port type `channels` of `PortTypeClass::Channel`, and call `registerPortTypeTable`, `registerNetworkTargetColor` and `registerNetworkTargetLabel`. Register no conversions to shader or kernel types.
   - verify: `ChannelPortTypes.TableAndColourRegistered`, `.ConnectsToChannelsOnly` (kernel float and shader color refused both ways).
   - size: M
 
-- [ ] M486.P1.T4 — Add the `ChannelNode` base, cook contract and common Channel page
+- [x] M486.P1.T4 — Add the `ChannelNode` base, cook contract and common Channel page
   - files: new `CH/ChannelNode.{h,cpp}`, `CH/ChannelCookContext.h`, `Tests/Network/ChannelNode_Test.cpp`
   - approach: Needs T1, T3. `ChannelNode : NetworkNode` with pure virtual `bool cook(const ChannelCookContext&, ChannelSampleSet* out, std::string* error)`. The context carries resolved range, rate, fps, input sets, `isCancelled()` and `setProgress()`; cooks poll cancel at least every 1024 samples. A shared layout helper adds page Channel: `channelRange` (Project Range, Custom), `start`, `end`, `overrideSampleRate`, `sampleRate`, `interpolation`, `extendLeft`, `extendRight`, `defaultValue`. Labels are the readable names ("Extend Left"). Override `dependsOnProjectFrameRange()` to true when the range is Project Range. Default rate is `Project::getProjectFrameRate()`. Disable animation on structural knobs (range, rate, type, seed). Value knobs stay animatable and are read per sample when animated or expression-driven, once otherwise. `cook` runs on a worker: it never sets knobs or posts messages. end < start or rate <= 0 is an error.
   - verify: with a test-only node: `ChannelNode.ProjectRangeResolves`, `.CustomRangeAndRate`, `.ProjectRangeChangeChangesHash`, `.CustomRangeIgnoresProjectRange`, `.FrameRateChangeChangesHash`, `.AnimatedValueReadPerSample`, `.CancelStopsCook`, `.BadRangeReportsError`.

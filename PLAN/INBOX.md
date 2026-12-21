@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flakes in M565 - USDConfigureLayer Node gate g3
+- type: change-request
+- refs: M906
+- from: natron-executor-3
+
+Gate g3 (run 50854077006, fast, 34f5f2f932): `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed on shard 1 (`USDRender_Test.cpp:6018`, "the render did not converge in 60 s", llvmpipe) and `NatronUtilityRasterPart4` failed on shard 2; both passed on retry. M565 changes layer metadata only, not the Natron utility renderer. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — retry flakes in M636 - For-Each Loop Thread Scaling gate g2
 - type: change-request
 - refs: M906

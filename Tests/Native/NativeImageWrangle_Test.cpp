@@ -900,10 +900,7 @@ TEST_F(NativeImageWrangleTest, DocumentedExamplesCompile)
 
         RenderedPlane plane;
         ASSERT_TRUE(renderRGBA(node, 0, _window, &plane));
-        QString message;
-        int type = 0;
-        node->getPersistentMessage(&message, &type, false);
-        EXPECT_NE((int)eMessageTypeError, type) << message.toStdString();
+        EXPECT_EQ(std::string(), errorOf(node));
         ++examples;
     }
     EXPECT_GE(examples, 8);

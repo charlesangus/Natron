@@ -662,7 +662,10 @@ TEST_F(NativeImageWrangleGpuTest, ACompilerRejectionIsReportedOnce)
     ASSERT_TRUE(one.ok) << one.error;
     ASSERT_TRUE(two.ok) << two.error;
     EXPECT_EQ(1, asked.load());
-    EXPECT_FALSE(one.ranInRegion(node));
+    // The first frame is placed on the GPU before the compiler is asked, and falls back from there.
+    EXPECT_FALSE(one.cpuFallbackReasons.empty());
+    ASSERT_EQ(one.cpu.size(), one.gpu.size());
+    EXPECT_EQ(0u, compareImages(one.cpu, one.gpu, ParityTolerance::exact()).mismatches);
     EXPECT_FALSE(two.ranInRegion(node));
     EXPECT_EQ((int)eMessageTypeInfo, firstType);
     EXPECT_EQ((int)eMessageTypeInfo, type);
@@ -697,6 +700,9 @@ TEST_F(NativeImageWrangleGpuTest, FixingTheSnippetClearsTheMessage)
     EXPECT_EQ(std::string(), message);
 
     ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string(kChramp)));
+    ImageWrangle* wrangle = dynamic_cast<ImageWrangle*>(node->getEffectInstance().get());
+    ASSERT_TRUE(wrangle != NULL);
+    ASSERT_FALSE(wrangle->createParameters().empty());
     const EndToEndResult chramp = renderNoted(node, &message, &type);
     ASSERT_TRUE(chramp.ok) << chramp.error;
     EXPECT_NE(std::string::npos, message.find("chramp")) << message;

@@ -480,6 +480,21 @@ ImageWrangle::addInputLayersNeeded(double time,
             (*comps)[i] = layers;
         }
     }
+
+    // The frame store serves a pull only when it holds every layer asked for, so one the Source
+    // lacks would send the whole pull upstream again.
+    KernelSetup setup;
+    setupKernel(time, view, &setup);
+    if (setup.blank) {
+        return;
+    }
+    const std::vector<ImageLayerDesc>& sourceLayers = setup.compiled->layouts[kImageWrangleInputSource].layers;
+    std::list<ImageLayerDesc>& planned = (*comps)[kImageWrangleInputSource];
+    for (const ImageLayerDesc& plane : producedPlanes) {
+        if (std::find(sourceLayers.begin(), sourceLayers.end(), plane) == sourceLayers.end()) {
+            planned.remove(plane);
+        }
+    }
 }
 
 StatusEnum

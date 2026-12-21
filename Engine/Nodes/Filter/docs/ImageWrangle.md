@@ -253,14 +253,14 @@ Pulse the brightness with time. The node renders anew on every frame:
 
 ## How closely the GPU matches the CPU
 
-For each value, the GPU's result is held to `|GPU - CPU| <= absolute + relative * max(1, |CPU|)`. The bounds below are what `Tests/Native/NativeImageWrangleGpu_Test.cpp` asserts, on a software GPU. They are not measured figures.
+For each value, the GPU's result is held to `|GPU - CPU| <= absolute + relative * max(1, |CPU|)`. The bounds below are the ones checked on a software GPU. They are not measured figures.
 
-| What is compared | Bound | Where |
-|---|---|---|
-| A gain, the mask and mix blend, and a read at Sample Radius 0 | relative 1e-6 | `ParityTolerance::arithmetic()` |
-| A gain against the Grade node on the CPU | relative 1e-6 | `ParityTolerance::arithmetic()` |
-| A box blur loop under Black and Stretch, every filter with reads past the radius, named layers read from two inputs and layers written, a half-scale render | absolute 1e-5 | `ParityTolerance::resampling()` |
-| A frame rendered whole against the same frame in strips, on the GPU | identical | `ParityTolerance::exact()` |
-| A frame rendered whole against the same frame in strips, GPU against CPU | absolute 1e-5 | `ParityTolerance::resampling()` |
-| Snippets that run on the CPU: a `chramp`, a loop that runs too long, a compiler rejection | identical to the CPU | `ParityTolerance::exact()` |
-| A snippet fixed after a loop that ran too long, back on the GPU | absolute 1e-5 | `ParityTolerance::resampling()` |
+| What is compared | Bound |
+|---|---|
+| A gain, the mask and mix blend, and a read at Sample Radius 0 | relative 1e-6 |
+| A gain against the Grade node on the CPU | relative 1e-6 |
+| A box blur loop under Black and Stretch, every filter with reads past the radius, named layers read from two inputs and layers written, a half-scale render | absolute 1e-5 |
+| A frame rendered whole against the same frame in strips, on the GPU | identical |
+| A frame rendered whole against the same frame in strips, GPU against CPU | absolute 1e-5 |
+| Snippets that run on the CPU: a `chramp`, a loop that runs too long, a compiler rejection | identical to the CPU |
+| A snippet fixed after a loop that ran too long, back on the GPU | absolute 1e-5 |

@@ -217,7 +217,8 @@ private:
                                     ViewIdx view,
                                     std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
-    // Drops the written layers the host plans on every input from those only the snippet reads.
+    // Drops the written layers the host plans on every input: from the Source those it lacks, from
+    // the others those the snippet does not read.
     virtual void addInputLayersNeeded(double time,
                                       ViewIdx view,
                                       const std::list<ImageLayerDesc>& producedPlanes,

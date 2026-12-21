@@ -697,7 +697,8 @@ bool selectPrimsWithPredicate(const PXR_NS::UsdStageRefPtr& stage,
                               const std::string& expression,
                               std::vector<PXR_NS::SdfPath>* paths,
                               std::string* errorMessage,
-                              const PXR_NS::Usd_PrimFlagsPredicate& predicate);
+                              const PXR_NS::Usd_PrimFlagsPredicate& predicate,
+                              std::vector<std::string>* warnings = nullptr);
 
 /**
  * @brief selectPrims() that polls cancelled as it walks and gives up as soon as it turns true,

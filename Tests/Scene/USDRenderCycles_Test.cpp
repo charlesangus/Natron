@@ -114,6 +114,7 @@
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDEmissiveMaterial.h"
 #include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDLightMixer.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
@@ -3146,6 +3147,40 @@ TEST_F(USDRenderCyclesLiveTextureTest, ALiveNormalMapBendsTheLighting)
     color->setValue(0.5, ViewSpec::all(), 2);
     const std::array<double, 4> bent = centreAtFrame(graph.render, 1.);
     EXPECT_LT(bent[0], 0.8 * flat[0]) << "flat " << flat[0] << ", bent " << bent[0];
+}
+
+// USDLightMixer hides a muted light with visibility = invisible, which holds only if Cycles drops
+// invisible lights: a second light muted that way must leave the one-light render.
+TEST_F(USDRenderCyclesLiveTextureTest, ALightMutedByTheLightMixerLeavesTheOneLightRender)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const Graph graph = createLiveTextureGraph(createConstant(1., 1., 1.), false);
+    ASSERT_TRUE(bool(graph.render));
+
+    const std::array<double, 4> oneLight = centreAtFrame(graph.render, 1.);
+    ASSERT_GT(oneLight[0], 0.02);
+
+    NodePtr fill = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr mixer = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTMIXER));
+    ASSERT_TRUE(fill && mixer);
+    setPrimPath(fill, "/Fill");
+    connectNodes(fill, mixer, 0, true);
+    connectNodes(mixer, graph.merge, 3, true);
+    const std::array<double, 4> twoLights = centreAtFrame(graph.render, 1.);
+    EXPECT_GT(twoLights[0], 1.3 * oneLight[0]) << "one light " << oneLight[0] << ", two " << twoLights[0];
+
+    USDLightMixer* effect = dynamic_cast<USDLightMixer*>(mixer->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const LightMixerOverrides overrides = effect->ensureLightOverrides("/Fill");
+    ASSERT_TRUE(bool(overrides.mute));
+    overrides.mute->setValue(true);
+    const std::array<double, 4> muted = centreAtFrame(graph.render, 1.);
+    EXPECT_FALSE(mixer->hasPersistentMessage()) << messageOf(mixer);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(oneLight[c], muted[c], 0.05 * oneLight[c] + 0.005) << "channel " << c << ", one light " << oneLight[c] << ", muted " << muted[c];
+    }
 }
 
 TEST_F(USDRenderCyclesLiveTextureTest, MatchesReferenceRender)

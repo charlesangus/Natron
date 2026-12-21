@@ -56,6 +56,7 @@
 #include "Gui/KnobGuiGroup.h"
 #include "Gui/KnobGuiLayerCustomData.h"
 #include "Gui/KnobGuiLayerSelect.h"
+#include "Gui/KnobGuiLightMixer.h"
 #include "Gui/KnobGuiParametric.h"
 #include "Gui/KnobGuiSeparator.h"
 #include "Gui/KnobGuiShuffleMap.h"
@@ -152,6 +153,9 @@ KnobGuiFactory::createGuiForKnob(KnobIPtr knob,
     }
     if (DeepSampleTable::isTableKnob(knob)) {
         return DeepSampleTable::BuildKnobGui(knob, container);
+    }
+    if (KnobGuiLightMixer::isMixerKnob(knob)) {
+        return KnobGuiLightMixer::BuildKnobGui(knob, container);
     }
     KnobSeparatorPtr isSeparator = std::dynamic_pointer_cast<KnobSeparator>(knob);
     if (isSeparator && !isSeparator->getColorWheelGrid().empty()) {

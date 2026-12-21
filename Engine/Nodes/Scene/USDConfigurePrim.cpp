@@ -32,6 +32,7 @@
 #include <string>
 #include <vector>
 
+#include <QDir>
 #include <QString>
 #include <QStringList>
 
@@ -530,7 +531,7 @@ USDConfigurePrim::renderScene(const SceneRenderActionArgs& args,
                 if (project) {
                     project->canonicalizePath(path);
                 }
-                path = SceneNodeAuthoring::anchorAssetPath(path);
+                path = SceneNodeAuthoring::anchorAssetPath(path, QDir::currentPath().toStdString());
                 values.appendString(path);
                 paths.push_back(PXR_NS::SdfAssetPath(path));
             }

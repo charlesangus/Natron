@@ -147,10 +147,11 @@ double getMetersPerUnit(const SceneLayerEdit& edit);
 std::string getAnchoredFilePath(const KnobFilePtr& knob);
 
 /**
- * @brief path, already expanded, anchored as getAnchoredFilePath() anchors a knob's: a URI or an
- * absolute path is kept, a relative path made absolute against the working directory.
+ * @brief path as an asset path to author in an anonymous layer: a relative path made absolute
+ * against directory, any other path, URI or empty path left as it is.
  **/
-std::string anchorAssetPath(const std::string& path);
+std::string anchorAssetPath(const std::string& path,
+                            const std::string& directory);
 
 /**
  * @brief The live texture of layer of the image the node connected to consumer's input inputNb

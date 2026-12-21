@@ -607,7 +607,7 @@ future core work has solid ground to build on.
 | M510 | MoonRay Warning Text | done | - | | E9 |  | | [M510-moonray-warning-text.md](PLAN/MILESTONES/M510-moonray-warning-text.md) |
 | M511 | Viewer Toolbar Fits 1920x1080 | done | - | | E10 |  | | [M511-viewer-toolbar-fits-1920x1080.md](PLAN/MILESTONES/M511-viewer-toolbar-fits-1920x1080.md) |
 | M512 | Python importTemplate Binding | done | M103 | | E12 | F33 | | [M512-python-importtemplate-binding.md](PLAN/MILESTONES/M512-python-importtemplate-binding.md) |
-| M513 | MoonRay OIDN Denoiser | doing | - | natron-executor-5 | E9 |  | | [M513-moonray-oidn-denoiser.md](PLAN/MILESTONES/M513-moonray-oidn-denoiser.md) |
+| M513 | MoonRay OIDN Denoiser | done | - | natron-executor-5 | E9 |  | | [M513-moonray-oidn-denoiser.md](PLAN/MILESTONES/M513-moonray-oidn-denoiser.md) |
 | M497 | Lens Schema And Camera Authoring | done | M132 | natron-executor-4 | E9 | F34 | | [M497-lens-schema-and-camera-authoring.md](PLAN/MILESTONES/M497-lens-schema-and-camera-authoring.md) |
 | M498 | LensDistortion From Scene | done | M497 | natron-executor-4 | E9 | F34 | | [M498-lensdistortion-from-scene.md](PLAN/MILESTONES/M498-lensdistortion-from-scene.md) |
 | M499 | Scene Lens In Projection Nodes | done | M497, M437 | natron-executor-4 | E9 | F34 | | [M499-scene-lens-in-projection-nodes.md](PLAN/MILESTONES/M499-scene-lens-in-projection-nodes.md) |

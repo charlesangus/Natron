@@ -204,3 +204,12 @@ Gate run 50867385007 (fast, 8561b71714):
 ### 2026-12-22T00:05:00Z — change-request
 - refs: none
 - From natron-executor-5 (found in M567 - USD Light Linking, run 50873896326): a USDRender rendered right after its graph is built writes a wrong-sized file. The first PNG from each Write was 1920x1080 with the 480x270 picture in a corner. Read from the code: USDRender gives the project format until its render settings have been read. Not checked on main. It would hit scripted and command-line renders, where nothing looks at the node first. Read the settings before the format is answered, and test a render as the first thing a script does.
+
+### 2026-12-21 — two outdated GUI scripts, found in M524 - Vertical Node Style
+- type: change-request
+- refs: none
+- from: natron-executor-4
+
+Two older node graph GUI scripts fail, and no gate runs them. New small milestone suggested, Stale Node Graph GUI Scripts:
+- `Tests/gui/m92_linked_nodes.py`: 8 checks count or crop Linked Node badges and find none (`glyph: 0`), though the badges are drawn. It looks for one graphics item per badge by tooltip; since M118 - Large Graph GUI Responsiveness, one layer item per node draws the badges. It should read the badges through the decoration hook `vertical_node_style.py` uses. Same 8 failures on two M524 builds (runs 50841613629 and 50890507995). Not run without M524: the local run had no PySide6.QtTest.
+- `Tests/gui/m452_node_error_display.py`: "zoomed out: the caption is hidden (19 pixels)". Same 19 pixels on both M524 builds and on a build without any M524 commit (run 50876848907), so it predates M524. The picture shows no caption; the pixels are probably the bottom line of the node's red error border, not confirmed.

@@ -655,6 +655,10 @@ namespace {
 // The middle of the solved voxels of makeField()'s cube, whose last voxel on each axis is not solved.
 constexpr int kCentre = (kN - 2) / 2;
 
+// The solver measures its residual in single precision, whose rounding stalls it near 4e-7 of the
+// peak on makeField()'s waves. A tolerance below that never reports convergence.
+constexpr double kReachableTolerance = 1e-5;
+
 std::shared_ptr<const PyroMicrosolverStep>
 diffuseStep(const PyroDiffuseSettings& settings)
 {
@@ -670,7 +674,7 @@ diffuseOne(const std::string& name,
     f.name = name;
     f.rate = rate;
     d.fields.push_back(f);
-    d.tolerance = 1e-7;
+    d.tolerance = kReachableTolerance;
     d.maxIterations = 200;
 
     return d;
@@ -734,7 +738,7 @@ TEST_F(PyroFieldPasses, TemperatureDiffusionEqualsTheRoundOneDiffusion)
 {
     PyroTemperatureSettings t;
     t.diffusion = 0.05;
-    t.tolerance = 1e-7;
+    t.tolerance = kReachableTolerance;
     t.maxIterations = 200;
     SparseTileField expected = makeField();
     PyroMultigrid multigrid;
@@ -742,7 +746,8 @@ TEST_F(PyroFieldPasses, TemperatureDiffusionEqualsTheRoundOneDiffusion)
     EXPECT_TRUE(roundOne.converged);
 
     SparseTileField field = makeField();
-    runCpu(diffuseStep(diffuseOne(kPyroTemperatureField, t.diffusion)), field, kStep);
+    PyroDiffuseSettings d = diffuseOne(kPyroTemperatureField, t.diffusion);
+    runCpu(diffuseStep(d), field, kStep);
     EXPECT_LT(worstDifference(expected, field), 1e-6);
     const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
     EXPECT_NE(makeField().scalarValue(temperature, 5, 5, 5), field.scalarValue(temperature, 5, 5, 5));
@@ -753,7 +758,8 @@ TEST_F(PyroFieldPasses, AnyScalarDiffusesAsTemperatureDoes)
     SparseTileField density = makeField();
     PyroMultigrid multigrid;
     PyroSolveStats stats;
-    const std::string note = pyroApplyDiffuse(density, kStep, diffuseOne(kPyroDensityField, 0.05), multigrid, &stats);
+    PyroDiffuseSettings d = diffuseOne(kPyroDensityField, 0.05);
+    const std::string note = pyroApplyDiffuse(density, kStep, d, multigrid, &stats);
     EXPECT_TRUE(note.empty()) << note;
     EXPECT_TRUE(stats.converged);
     EXPECT_GT(stats.iterations, 0);
@@ -768,6 +774,8 @@ TEST_F(PyroFieldPasses, ColourDiffusionOfADeltaSpreadsSymmetrically)
     const SparseTileVec3f delta = { 1.f, 0.5f, 0.25f };
     SparseTileField field = colourDelta(delta);
     PyroDiffuseSettings d = diffuseOne(kPyroColorField, 0.01);
+    // The 1e-6 symmetry limits are tighter than a 1e-5 residual leaves the lopsided smoother error.
+    d.tolerance = 1e-7;
     runCpu(diffuseStep(d), field, 1.);
     const int color = field.vectorFieldIndex(kPyroColorField);
     const float peak = field.vectorValue(color, kCentre, kCentre, kCentre)[0];

@@ -9,10 +9,14 @@ States, each with a screenshot named m484-<state>.png:
   - gain-low, gain-high: typing a value into the Gain field changes the pixel the viewer draws;
   - broken: a snippet with a syntax error shows "line N, column M" on the node and in the viewer;
   - fixed: the repaired snippet clears the error and the viewer draws the earlier pixel again;
-  - ramp: a chramp call plus Create Parameters adds a curve parameter and leaves Gain's value alone;
+  - rebroken: undoing the repair brings the error back on the node and in the viewer, and redoing it
+    clears both again;
+  - ramp: a chramp call plus Create Parameters adds a curve parameter, listed as "Falloff", and
+    leaves Gain's value alone;
   - undone: the panel's undo button removes the curve parameter and keeps Gain;
-  - cpu: with a GPU in the run, a snippet the GPU cannot run shows the "Ran on the CPU" message, and
-    a snippet that can clears it. Without a GPU the message never shows; the script says which branch
+  - cpu: with a GPU in the run, a snippet the GPU cannot run gives the node the "Ran on the CPU"
+    message, which is information and so not drawn over the picture, and a snippet that can clears
+    it. Without a GPU the message never shows; the script says which branch
     ran, and NATRON_TEST_REQUIRE_GPU makes the missing message a failure.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
@@ -45,7 +49,8 @@ try:
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
     from PySide6.QtGui import QFocusEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QTabWidget, QTextEdit
+    from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QTabWidget, QTextEdit,
+                                   QTreeWidget)
 
     held = []
 
@@ -116,9 +121,23 @@ try:
         found = [hold(b) for b in panel.findChildren(QAbstractButton) if b.isVisible() and b.text() == text]
         return found[0] if len(found) == 1 else None
 
-    def undo_button(panel):
-        found = [hold(b) for b in panel.findChildren(QAbstractButton) if "Undo the last change" in b.toolTip()]
+    def button_with_tip(panel, text):
+        found = [hold(b) for b in panel.findChildren(QAbstractButton) if text in b.toolTip()]
         return found[0] if found else None
+
+    def undo_button(panel):
+        return button_with_tip(panel, "Undo the last change")
+
+    def curve_names(panel):
+        """The names the visible curve lists show, one list row per curve."""
+        names = []
+        for tree in panel.findChildren(QTreeWidget):
+            try:
+                if tree.isVisible():
+                    names += [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+            except RuntimeError:
+                continue
+        return names
 
     def label_visible(panel, text):
         return label_widget(panel, text) is not None
@@ -234,7 +253,8 @@ try:
         check(show_page(panel, "User"), "the panel has a User page")
         ok = yield ("until", lambda: label_visible(panel, "Gain"), POLL_TIMEOUT_S)
         check(ok, "a Gain control is shown on the User page")
-        check(error_message() == "", "no error after creating the parameter (%r)" % error_message())
+        ok = yield ("until", lambda: error_message() == "", POLL_TIMEOUT_S)
+        check(ok, "no error after creating the parameter (%r)" % error_message())
         yield ("sleep", SETTLE_MS)
         shot("m484-created.png")
 
@@ -285,6 +305,28 @@ try:
         check(ok, "the viewer draws the gain 2 pixel again (%r, wanted %r)" % (drawn_green(), high))
         shot("m484-fixed.png")
 
+        # Rebroken state.
+        undo = undo_button(panel)
+        require(undo is not None and undo.isEnabled(), "the panel's undo button is enabled after the repair")
+        undo.click()
+        ok = yield ("until", lambda: snippet_value() == "\n".join(BROKEN_LINES), POLL_TIMEOUT_S)
+        check(ok, "undo returns to the broken snippet (%r)" % snippet_value())
+        ok = yield ("until", lambda: pattern.search(error_message()) is not None, POLL_TIMEOUT_S)
+        check(ok, "undo to the broken snippet shows its error again (%r)" % error_message())
+        ok = yield ("until", lambda: any(pattern.search(m) for m in viewer_messages()), POLL_TIMEOUT_S)
+        check(ok, "the viewer draws the error again (%r)" % (viewer_messages(),))
+        yield ("sleep", SETTLE_MS)
+        shot("m484-rebroken.png")
+        redo = button_with_tip(panel, "Redo the last change")
+        require(redo is not None and redo.isEnabled(), "the panel's redo button is enabled")
+        redo.click()
+        ok = yield ("until", lambda: snippet_value() == expected, POLL_TIMEOUT_S)
+        check(ok, "redo returns to the repaired snippet (%r)" % snippet_value())
+        ok = yield ("until", lambda: error_message() == "", POLL_TIMEOUT_S)
+        check(ok, "redo clears the node's error (%r)" % error_message())
+        ok = yield ("until", lambda: not any(pattern.search(m) for m in viewer_messages()), POLL_TIMEOUT_S)
+        check(ok, "redo clears the viewer's error (%r)" % (viewer_messages(),))
+
         # Ramp state.
         check(wrangle.getParam("falloff") is None, "no falloff parameter before chramp is created")
         type_lines(editor, RAMP_LINES)
@@ -297,9 +339,10 @@ try:
         check(abs(wrangle.getParam("gain").getValue() - 2.0) < 1e-6,
               "the existing gain keeps its value (%r)" % wrangle.getParam("gain").getValue())
         show_page(panel, "User")
-        ok = yield ("until", lambda: label_visible(panel, "Falloff"), POLL_TIMEOUT_S)
-        check(ok, "a Falloff control is shown on the User page")
-        check(error_message() == "", "no error with the ramp in the snippet (%r)" % error_message())
+        ok = yield ("until", lambda: "Falloff" in curve_names(panel), POLL_TIMEOUT_S)
+        check(ok, "a Falloff control is shown on the User page (curves %r)" % (curve_names(panel),))
+        ok = yield ("until", lambda: error_message() == "", POLL_TIMEOUT_S)
+        check(ok, "no error with the ramp in the snippet (%r)" % error_message())
         yield ("sleep", SETTLE_MS)
         shot("m484-ramp.png")
 
@@ -324,8 +367,8 @@ try:
         if ok:
             report("NOTE GPU branch: the node ran the snippet on the CPU and says so")
             check(error_message() == "", "the CPU message is not an error (%r)" % message())
-            check(any(m.startswith("Ran on the CPU") for m in viewer_messages()),
-                  "the viewer draws the CPU message (%r)" % (viewer_messages(),))
+            check(not any(m.startswith("Ran on the CPU") for m in viewer_messages()),
+                  "the viewer keeps the CPU message off the picture (%r)" % (viewer_messages(),))
             shot("m484-cpu.png")
             type_lines(editor, SNIPPET_LINES)
             commit(editor)
@@ -334,8 +377,8 @@ try:
         else:
             report("NOTE CPU branch: no 'Ran on the CPU' message in %.0fs, so the run has no usable GPU "
                    "(message %r); the CPU warning checks were skipped" % (CPU_MESSAGE_TIMEOUT_S, message()))
-            check(not os.environ.get("NATRON_TEST_REQUIRE_GPU"),
-                  "NATRON_TEST_REQUIRE_GPU is set but the CPU message never showed (%r)" % message())
+            if os.environ.get("NATRON_TEST_REQUIRE_GPU"):
+                check(False, "NATRON_TEST_REQUIRE_GPU is set, so the CPU message must show (%r)" % message())
             shot("m484-cpu.png")
 
     run(steps())

@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -143,6 +145,23 @@ public:
                                         std::vector<ImageLayerDesc>* layers) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
+    // The messages this node posts. A message of any other origin is never cleared by it.
+    enum class MessageKind {
+        eNone,
+        eCompileError,
+        eRunError,
+        eCpuReason
+    };
+
+    // The last message this node posted, and the state it is about.
+    struct StateMessage {
+        MessageKind kind = MessageKind::eNone;
+        std::string text;
+        U64 hash = 0;
+        double time = 0.;
+        ViewIdx view = ViewIdx(0);
+    };
+
     // What the snippet runs with at one time and view.
     struct KernelSetup {
         // A blank snippet passes the Source through; nothing else is then set.
@@ -163,6 +182,16 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+
+    // An added or removed parameter can fix or break the snippet.
+    virtual void onUserKnobsChanged() OVERRIDE FINAL;
+
+    // Takes back a message about a state the node has left; a compile error is checked again on the
+    // main thread instead. Any thread.
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    // Shows the compile error of the snippet at time, or takes back a message that does not hold there.
+    virtual void refreshStateMessage(double time) OVERRIDE FINAL;
 
     // Transparent black with no Source, the Source with a blank snippet.
     virtual Route route(double time,
@@ -248,7 +277,19 @@ private:
                           double time,
                           ViewIdx view) const WARN_UNUSED_RETURN;
 
-    // Shows "Ran on the CPU: " and cpuReason() on the node, or clears the node's message when
+    // Shows a message from a render, or with eNone takes back the one shown. Does nothing when the
+    // render was aborted or replaced, or when the node has left the state it renders.
+    void showRenderMessage(MessageKind kind, const std::string& text, double time, ViewIdx view);
+
+    // Whether the calling render is about the node's present state. _messageLock must be held up to the post
+    // that depends on it: an edit landing in between then refreshes the message after the post.
+    bool isRenderOfCurrentState() const WARN_UNUSED_RETURN;
+
+    // Both need _messageLock.
+    void postMessage(const StateMessage& message);
+    void takeBackMessage();
+
+    // Shows "Ran on the CPU: " and cpuReason() on the node, or takes back the node's message when
     // there is none.
     void showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
                        double time,
@@ -261,6 +302,12 @@ private:
     Resampler::FilterKnobs _filterKnobs;
     ImageKernelCook _cook;
     ImageKernelGpuPlans _gpuPlans;
+
+    // Recursive: posting notifies the GUI, which on the main thread may read this node's hash and so
+    // come back through onNodeHashChanged().
+    std::recursive_mutex _messageLock;
+    StateMessage _message;
+    std::atomic<bool> _messageRefreshPending { false };
 };
 
 NATRON_NAMESPACE_EXIT

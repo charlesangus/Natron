@@ -33,7 +33,13 @@
 #include <cstddef>
 #include <list>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <utility>
+
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QString>
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -49,6 +55,7 @@
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/RenderContext.h"
 #include "Engine/TimeLine.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -63,6 +70,12 @@ bool
 isBlank(const std::string& s)
 {
     return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); });
+}
+
+std::string
+cpuMessage(const std::string& reason)
+{
+    return "Ran on the CPU: " + reason;
 }
 
 bool
@@ -296,8 +309,6 @@ ImageWrangle::route(double time,
     if (!isBlank(snippetText())) {
         return Route::none();
     }
-    // renderOp(), which clears a compile error once the snippet compiles, does not run.
-    clearPersistentMessage(false);
 
     return Route::input(kImageWrangleInputSource, time);
 }
@@ -566,7 +577,7 @@ ImageWrangle::runKernel(const RenderActionArgs& args,
     context.nodeAborted = [this]() { return aborted(); };
     const ImageKernelCook::Outcome outcome = _cook.run(compiled, sources, targets, options, context);
     if (outcome.status == ImageKernelCook::Status::eFailed) {
-        setPersistentMessage(eMessageTypeError, outcome.error);
+        showRenderMessage(MessageKind::eRunError, outcome.error, args.time, args.view);
 
         return eStatusFailed;
     }
@@ -585,7 +596,7 @@ ImageWrangle::renderOp(const RenderActionArgs& args,
     }
     const ImageKernelCook::Compiled& compiled = *setup.compiled;
     if (!compiled.program) {
-        setPersistentMessage(eMessageTypeError, ImageKernelCook::compileErrorText(compiled.error));
+        showRenderMessage(MessageKind::eCompileError, ImageKernelCook::compileErrorText(compiled.error), args.time, args.view);
 
         return eStatusFailed;
     }
@@ -863,10 +874,180 @@ ImageWrangle::showCpuReason(const std::shared_ptr<const ImageKernelCook::Compile
 {
     const std::string reason = cpuReason(compiled, time, view);
     if (reason.empty()) {
-        clearPersistentMessage(false);
+        showRenderMessage(MessageKind::eNone, std::string(), time, view);
     } else {
-        setPersistentMessage(eMessageTypeInfo, "Ran on the CPU: " + reason);
+        showRenderMessage(MessageKind::eCpuReason, cpuMessage(reason), time, view);
     }
+}
+
+bool
+ImageWrangle::isRenderOfCurrentState() const
+{
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    if (!frameArgs) {
+        return true;
+    }
+    const AbortableRenderInfoPtr render = frameArgs->abortInfo.lock();
+    if (render && (render->isAborted() || render->isSuperseded())) {
+        return false;
+    }
+    U64 current = 0;
+    const NodePtr node = getNode();
+
+    return node && node->getHashValueIfUpToDate(&current) && (mixRenderContextKey(current, frameArgs->contextKey) == getRenderHash());
+}
+
+void
+ImageWrangle::showRenderMessage(MessageKind kind,
+                                const std::string& text,
+                                double time,
+                                ViewIdx view)
+{
+    std::lock_guard<std::recursive_mutex> lock(_messageLock);
+
+    U64 hash = 0;
+    const NodePtr node = getNode();
+    if (!node || !isRenderOfCurrentState() || !node->getHashValueIfUpToDate(&hash)) {
+        return;
+    }
+    if (kind == MessageKind::eNone) {
+        takeBackMessage();
+    } else {
+        postMessage(StateMessage { kind, text, hash, time, view });
+    }
+}
+
+void
+ImageWrangle::postMessage(const StateMessage& message)
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    _message = message;
+    const MessageTypeEnum type = (message.kind == MessageKind::eCpuReason) ? eMessageTypeInfo : eMessageTypeError;
+    QString shown;
+    int shownType = 0;
+    node->getPersistentMessage(&shown, &shownType, false);
+    if ((shownType == (int)type) && (shown == QString::fromUtf8(message.text.c_str()))) {
+        return;
+    }
+    if (type == eMessageTypeInfo) {
+        // setPersistentMessage() would open a dialog for an information message, and keep nothing.
+        node->setQuietInfoMessage(message.text);
+    } else {
+        node->setPersistentMessage(type, message.text);
+    }
+}
+
+void
+ImageWrangle::takeBackMessage()
+{
+    if (_message.kind == MessageKind::eNone) {
+        return;
+    }
+    const std::string text = _message.text;
+    _message = StateMessage();
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    QString shown;
+    int type = 0;
+    node->getPersistentMessage(&shown, &type, false);
+    if (shown == QString::fromUtf8(text.c_str())) {
+        node->clearPersistentMessage(false);
+    }
+}
+
+void
+ImageWrangle::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    std::lock_guard<std::recursive_mutex> lock(_messageLock);
+    if (_message.kind == MessageKind::eNone) {
+        return;
+    }
+    // Not the hash given: another thread may have recomputed it since. While it is dirty, the
+    // recompute to come calls this again.
+    U64 current = 0;
+    const NodePtr node = getNode();
+    if (!node || !node->getHashValueIfUpToDate(&current) || (current == _message.hash)) {
+        return;
+    }
+    if (_message.kind != MessageKind::eCompileError) {
+        takeBackMessage();
+
+        return;
+    }
+    // Most edits leave a broken snippet broken, and compiling here would read the inputs' layers in
+    // the middle of a hash recompute.
+    if (!QCoreApplication::instance() || _messageRefreshPending.exchange(true)) {
+        return;
+    }
+    const NodeWPtr weakNode = node;
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [weakNode]() {
+        const NodePtr owner = weakNode.lock();
+        ImageWrangle* const wrangle = owner ? dynamic_cast<ImageWrangle*>(owner->getEffectInstance().get()) : NULL;
+        if (!wrangle) {
+            return;
+        }
+        wrangle->_messageRefreshPending.store(false);
+        const AppInstancePtr app = wrangle->getApp();
+        if (owner->isActivated() && !owner->isBeingDestroyed() && app && !app->isQuitRequested()) {
+            wrangle->refreshStateMessage(app->getTimeLine()->currentFrame());
+        } }, Qt::QueuedConnection);
+}
+
+void
+ImageWrangle::onUserKnobsChanged()
+{
+    const NodePtr node = getNode();
+    if (node && node->isNodeCreated() && getApp()) {
+        refreshStateMessage(getApp()->getTimeLine()->currentFrame());
+    }
+}
+
+void
+ImageWrangle::refreshStateMessage(double time)
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const ViewIdx view(0);
+    // Without a Source the snippet never runs, and none of its layers can be resolved.
+    KernelSetup setup;
+    if (getInput(kImageWrangleInputSource)) {
+        setupKernel(time, view, &setup);
+    }
+    // Before the lock: a recompute takes the hash locks of the whole tree upstream.
+    const U64 hash = node->getHashValue();
+
+    std::lock_guard<std::recursive_mutex> lock(_messageLock);
+    if (!setup.blank && !setup.compiled->program) {
+        postMessage(StateMessage { MessageKind::eCompileError, ImageKernelCook::compileErrorText(setup.compiled->error), hash, time, view });
+
+        return;
+    }
+    if (_message.kind == MessageKind::eNone) {
+        return;
+    }
+    if (!setup.blank && (_message.hash == hash)) {
+        if ((_message.time == time) && ((_message.kind != MessageKind::eCompileError) || (_message.view != view))) {
+            return;
+        }
+        // Most reasons hold for every frame: keeping the message spares a flicker at each frame
+        // step of a snippet that always runs on the CPU.
+        if ((_message.kind == MessageKind::eCpuReason) && (_message.text == cpuMessage(cpuReason(setup.compiled, time, view)))) {
+            _message.time = time;
+            _message.view = view;
+
+            return;
+        }
+    }
+    takeBackMessage();
 }
 
 StatusEnum

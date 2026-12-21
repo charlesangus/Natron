@@ -28,15 +28,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
@@ -66,9 +69,12 @@
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
+#include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -275,6 +281,105 @@ wrangleOf(const NodePtr& node)
 {
     return node ? dynamic_cast<ImageWrangle*>(node->getEffectInstance().get()) : NULL;
 }
+
+// The error `node` shows, or "" when it shows none.
+std::string
+errorOf(const NodePtr& node)
+{
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+
+    return (type == (int)eMessageTypeError) ? message.toStdString() : std::string();
+}
+
+bool
+startsWith(const std::string& text,
+           const std::string& start)
+{
+    return text.compare(0, start.size(), start) == 0;
+}
+
+// Always records, and keeps the commands of every edit made during its lifetime.
+class CommandRecorder
+    : public UndoRecorderI {
+public:
+    virtual void openStep(const std::string& /*text*/) OVERRIDE FINAL { }
+
+    virtual void closeStep() OVERRIDE FINAL { }
+
+    virtual bool isCapturing() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
+    virtual std::uint64_t getCaptureSerial() const OVERRIDE FINAL
+    {
+        return serial;
+    }
+
+    virtual void record(const UndoCommandPtr& command,
+                        const UndoTouched& /*touched*/) OVERRIDE FINAL
+    {
+        commands.push_back(command);
+    }
+
+    // Each edit is its own step, or a second edit of one knob would join the first.
+    std::uint64_t serial = 0;
+    std::vector<UndoCommandPtr> commands;
+};
+
+// Installs a CommandRecorder on app for its lifetime, so that a failed assertion still removes it.
+class RecordedEdits {
+public:
+    explicit RecordedEdits(const AppInstancePtr& app)
+        : _app(app)
+        , _recorder(std::make_shared<CommandRecorder>())
+    {
+        _app->setUndoRecorder(_recorder);
+    }
+
+    ~RecordedEdits()
+    {
+        _app->setUndoRecorder(UndoRecorderPtr());
+    }
+
+    std::size_t count() const
+    {
+        return _recorder->commands.size();
+    }
+
+    void setSnippet(const NodePtr& node,
+                    const std::string& snippet)
+    {
+        ++_recorder->serial;
+        recordKnobEdit(node->getKnobByName(kImageWrangleParamSnippet));
+        EXPECT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, snippet));
+    }
+
+    void createParameters(const NodePtr& node)
+    {
+        ++_recorder->serial;
+        PythonUserKnobsUndoGuard guard(node->getEffectInstance().get());
+        wrangleOf(node)->createParameters();
+    }
+
+    void undo(std::size_t step)
+    {
+        UndoReplayGuard replaying(_app);
+        _recorder->commands[step]->undo();
+    }
+
+    void redo(std::size_t step)
+    {
+        UndoReplayGuard replaying(_app);
+        _recorder->commands[step]->redo();
+    }
+
+private:
+    AppInstancePtr _app;
+    std::shared_ptr<CommandRecorder> _recorder;
+};
 
 ImageLayerDesc
 heatLayer()
@@ -639,6 +744,107 @@ TEST_F(NativeImageWrangleTest, CompileErrorNamesLineAndColumn)
     ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;")));
     EXPECT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, _window, rgba, &planes, &error)) << error;
     EXPECT_FALSE(node->hasPersistentMessage()) << "a snippet that compiles clears the error";
+}
+
+// A repaired snippet's picture can come from the cache, which renders nothing.
+TEST_F(NativeImageWrangleTest, RepairingToACachedStateClearsTheErrorWithoutARender)
+{
+    const std::string good("@rgba *= 2;");
+    NodePtr source = makeSource();
+    NodePtr node = makeWrangle(source, good);
+    ASSERT_TRUE(source && node);
+    RenderedPlane before;
+    ASSERT_TRUE(renderRGBA(node, 0, _window, &before));
+    EXPECT_EQ("", errorOf(node));
+
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;\n@rgba = missing;")));
+    EXPECT_TRUE(startsWith(errorOf(node), "line 2, column 9: ")) << "before any render: " << errorOf(node);
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    const std::list<ImageLayerDesc> rgba(1, ImageLayerDesc::getRGBAComponents());
+    EXPECT_FALSE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, _window, rgba, &planes, &error));
+    EXPECT_TRUE(startsWith(errorOf(node), "line 2, column 9: ")) << "after the failed render: " << errorOf(node);
+
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, good));
+    EXPECT_FALSE(node->hasPersistentMessage()) << "before any render: " << errorOf(node);
+    RenderedPlane after;
+    ASSERT_TRUE(renderRGBA(node, 0, _window, &after));
+    EXPECT_FALSE(node->hasPersistentMessage()) << errorOf(node);
+    EXPECT_EQ(before.pixels, after.pixels);
+}
+
+TEST_F(NativeImageWrangleTest, UndoToABrokenSnippetShowsItsErrorAgain)
+{
+    const std::string good("@rgba *= 2;");
+    NodePtr source = makeSource();
+    NodePtr node = makeWrangle(source, good);
+    ASSERT_TRUE(source && node);
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(node, 0, _window, &plane));
+
+    RecordedEdits edits(getApp());
+    edits.setSnippet(node, "@rgba *= 2;\n@rgba = missing;");
+    edits.setSnippet(node, good);
+    ASSERT_EQ(2u, edits.count());
+    EXPECT_EQ("", errorOf(node));
+
+    edits.undo(1);
+    EXPECT_TRUE(startsWith(errorOf(node), "line 2, column 9: ")) << errorOf(node);
+    edits.undo(0);
+    EXPECT_FALSE(node->hasPersistentMessage()) << errorOf(node);
+    edits.redo(0);
+    EXPECT_TRUE(startsWith(errorOf(node), "line 2, column 9: ")) << errorOf(node);
+    edits.redo(1);
+    EXPECT_FALSE(node->hasPersistentMessage()) << errorOf(node);
+}
+
+TEST_F(NativeImageWrangleTest, AnEditThatLeavesTheSnippetBrokenKeepsItsError)
+{
+    NodePtr source = makeSource();
+    NodePtr node = makeWrangle(source, "@rgba *= missing;");
+    ASSERT_TRUE(source && node);
+    const std::string shown = errorOf(node);
+    EXPECT_NE("", shown);
+
+    const U64 before = node->getHashValue();
+    ASSERT_TRUE(setKnobValues(node, kImageWrangleParamSampleRadius, { 3. }));
+    ASSERT_NE(before, node->getHashValue());
+    EXPECT_EQ(shown, errorOf(node));
+    QCoreApplication::processEvents();
+    EXPECT_EQ(shown, errorOf(node));
+}
+
+TEST_F(NativeImageWrangleTest, CreateParametersClearsTheMissingParameterErrorAndUndoBringsItBack)
+{
+    NodePtr source = makeSource();
+    NodePtr node = makeWrangle(source, "@rgba *= ch(\"gain\");");
+    ASSERT_TRUE(source && node);
+    const std::string missing = errorOf(node);
+    EXPECT_NE("", missing);
+
+    RecordedEdits edits(getApp());
+    edits.createParameters(node);
+    ASSERT_EQ(1u, edits.count());
+    ASSERT_TRUE(bool(node->getKnobByName("gain")));
+    EXPECT_FALSE(node->hasPersistentMessage()) << errorOf(node);
+
+    edits.undo(0);
+    ASSERT_FALSE(bool(node->getKnobByName("gain")));
+    EXPECT_EQ(missing, errorOf(node));
+}
+
+// Only the node's own messages follow its state.
+TEST_F(NativeImageWrangleTest, AMessageOfAnotherOriginStays)
+{
+    NodePtr source = makeSource();
+    NodePtr node = makeWrangle(source, "@rgba *= missing;");
+    ASSERT_TRUE(source && node);
+    node->setPersistentMessage(eMessageTypeWarning, "from elsewhere");
+    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;")));
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ("from elsewhere", message.toStdString());
 }
 
 TEST_F(NativeImageWrangleTest, CreateParametersAddsGain)

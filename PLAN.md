@@ -672,7 +672,7 @@ future core work has solid ground to build on.
 | M573 | USDLightMixer Node | doing | M520 | natron-executor-1 | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
 | M575 | USD Restructure And Graft | todo | M520, M567 |  | E27 | F38 | | [M575-usd-restructure-and-graft.md](PLAN/MILESTONES/M575-usd-restructure-and-graft.md) |
-| M576 | Point Instance Extract And Prune | todo | M520 |  | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
+| M576 | Point Instance Extract And Prune | doing | M520 | natron-executor-5 | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
 | M577 | USDConstraint Node | todo | M520 |  | E27 | F38 | | [M577-usdconstraint-node.md](PLAN/MILESTONES/M577-usdconstraint-node.md) |
 | M578 | Scene Diff Inspector And Writer | todo | M571, M520 |  | E27 | F38 | | [M578-scene-diff-inspector-and-writer.md](PLAN/MILESTONES/M578-scene-diff-inspector-and-writer.md) |
 | M579 | USD Value Clip Sequences | done | - | natron-executor-6 | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
@@ -1128,7 +1128,7 @@ future core work has solid ground to build on.
 | F47 | Geometry Pin Alignment | open |  |  | feature/f47-geometry-pin-alignment | Align geometry or a camera to a plate by pinning and dragging points on the mesh while looking through the camera over the plate, with keyed solves and a baked camera export. |
 | F48 | Scatter Toolkit | open |  |  | feature/f48-scatter-toolkit | Houdini-parity scattering: every Scatter control on surfaces, curves and VDB volumes with any-attribute transfer, plus Attribute Interpolate, Points From Volume and Scatter and Align. |
 | F49 | ncnn Inference Switch | shipping | natron-executor-3 | | feature/f49-ncnn-inference-switch | Replace ONNX Runtime with ncnn (CPU and Vulkan), optionally OpenVINO on CPU, in one accepted switch. |
-| F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
+| F50 | Set Dressing Tools | open | natron-executor-5 |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 | F51 | UI Polish Batch IV | open |  |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
 | F52 | Geometry Groups And Cleanup | open | natron-executor-6 |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
 | F53 | Anchors And Links | open |  |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |

@@ -81,3 +81,7 @@ Gate run 50841613629 (fast, 79dd34ef2a, shard 2): `NatronUtilitySamplingDelegate
 ### 2026-12-21T14:45:00-05:00 — change-request
 - refs: M575
 - From natron-executor-5: M567 - USD Light Linking no longer builds `KnobRowList`. `NativeKnobRepeat` (`Engine/Nodes/NativeKnobRepeat.{h,cpp}`) already has the count, typed blocks, save/load and undo, and gains per-row Add After and Remove in M567.P3.T1. Point M575 - USD Restructure And Graft at it (its assumption, the USDGraft task and the 2026-11-24 decision name `KnobRowList`). Blocks past the count are deleted, not hidden.
+
+### 2026-12-21T15:15:00-05:00 — change-request
+- refs: M486
+- From natron-executor-5: two older knob dependency bugs found by reading while building M486 - Channel Network Core (not caused by it, not fixed there). Neither has a reproduction yet. (1) The node rename pass can miss an expression reader's dimension, because `insertDependenciesRecursive` (`Engine/NodeName.cpp` / `Engine/Knob.cpp`) doesn't merge `isExpr`, so that expression would keep the old node name. (2) `clearExpression` on a dimension that has only a text read source (`setReadDependencyExpression`) drops its dependencies until they are refreshed. Add both to a small bug-fix milestone, each starting with a failing test.

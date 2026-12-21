@@ -40,7 +40,7 @@ Extract the Group / Group Type logic into one shared component that every native
   - verify: every node's existing tests pass; a parametrised test runs the same group cases through each moved node
   - size: L
 
-- [ ] M633.P2.T2 — Move GeoWrangle and GeoKernelGraph onto the shared component
+- [x] M633.P2.T2 — (moved to a follow-up, see Decisions) Move GeoWrangle and GeoKernelGraph onto the shared component
   - files: `Engine/Nodes/Geometry/GeoWrangle.{h,cpp}`, `Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp}`, their tests
   - approach: after M483 - Particle Kernel Graph Node merges (it changes these files), replace their single-name group with `GeoGroupKnobs`; Group becomes a pattern and an unknown name selects nothing (user, 2026-12-21).
   - verify: their existing tests pass, updated for the pattern/unknown-name rule
@@ -55,3 +55,4 @@ Extract the Group / Group Type logic into one shared component that every native
 - 2026-12-21 — (user) GeoWrangle and GeoKernelGraph move onto the shared component: Group becomes a pattern and an unknown name selects nothing, like every other node.
 - 2026-12-21 — P2.T1 excludes GeoWrangle and GeoKernelGraph: M483 - Particle Kernel Graph Node (doing, earlier row) changes GeoKernelGraph.{h,cpp}, GeoKernelCook.h and GeoWrangle.h on its branch. Split into P2.T2, run after M483 merges.
 - 2026-12-21 — P2.T1 in 614137e2b2, f97c960822, 0cacc7cc19 (every Geo node with a group knob except Wrangle/KernelGraph; GeoOpUtils GeoGroupTypeEnum/geoGuessGroupType removed; new GeoGroupNodes_Test parametrised over Transform, AttribCreate, Peak, Delete). Gate g2 (run 50745632540): ctest 1509/1509 (NatronUtilityRasterPart4 retry), geo GUI scripts 6/8; m337_spreadsheet_geo and m600_nodes_selection fail only on the Scene Graph listing, which fails on main too (M907, inbox).
+- 2026-12-21 — PM: M633 ships without P2.T2 rather than hold an 85-file branch until M483 - Particle Kernel Graph Node merges. Moving GeoWrangle and GeoKernelGraph onto the shared component (user decision: pattern, unknown name selects nothing) is filed as a follow-up milestone in the inbox. Group-knob screenshot sent (Tests/gui/m633_group_knobs.py, 19/19 locally on the g2 AppImage).

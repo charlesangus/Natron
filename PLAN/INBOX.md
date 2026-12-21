@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — Wrangle and KernelGraph onto the shared group component
+- type: change-request
+- refs: M633
+- from: natron-executor-2
+
+New milestone, after M483 - Particle Kernel Graph Node merges (it changes these files): move `GeoWrangle` and `GeoKernelGraph` onto `GeoGroupKnobs` from M633 - Shared Geometry Group Selection (`Engine/Nodes/Geometry/GeoGroupKnobs.{h,cpp}`, `Engine/Geo/GeoGroupSelection.{h,cpp}`). User decision (2026-12-21, recorded in M633's Decisions): their Group becomes a pattern and an unknown name selects nothing, like every other geometry node. Update their tests for that; add both to `Tests/Native/GeoGroupNodes_Test.cpp`'s parametrised cases. Deps: M633, M483.
+
 ### 2026-12-21 — m600_nodes_selection Scene Graph failure is on main too
 - type: change-request
 - refs: M907

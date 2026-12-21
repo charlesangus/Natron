@@ -165,7 +165,7 @@ Gate run 50867385007 (fast, 8561b71714):
 - refs: none
 - From natron-executor-5 (found in M367 - USD Camera Exposure): suggested milestone "Cycles And MoonRay Keep Bright Bounced Light". Interiors lit through windows render nearly black in Cycles. The Lobby (CamLobbyWide, exposure -10) has a mean of 0.0113, against 1.66 with the clamp off.
   - Cause, proved by renders: `cyclesSampleClampIndirect` defaults to 10 (`Engine/Nodes/Scene/CyclesSettings.cpp:174`), in scene units before exposure, while the Lobby's dome is 12,000. Since M650 - Delegate Preview Surface Refraction, clear glass refracts, so light through a window counts as a bounce and is clamped. With the glass set not to refract, the light comes back with the clamp still on.
-  - Decision for the user: (A, recommended) default the clamp to 0: one line, a tooltip and a test; more fireflies in noisy interiors. (B) keep 10 but measure it after exposure: keeps firefly control, but every exposure edit restarts the render.
+  - Decided (user, 2026-12-21): the clamp is off by default. Set `cyclesSampleClampIndirect` to 0, with the tooltip and a test; artists can still turn it on against fireflies. Measuring the clamp after exposure was rejected, because every exposure edit would restart the render.
   - MoonRay has the same kind of clamp (default 10 from depth 1, `SceneVariables.cc:562`), and Natron has no knob for it. Not rendered; measure it in the same milestone. Natron Utility has none.
   - Test: a bright dome seen through refracting glass. Lobby gate: window pixels in Cycles read 10 to 12 after exposure.
   - Evidence: `.local/tmp/m367-lobby-cause` on natron-executor-5's host.

@@ -59,3 +59,10 @@ Gate g1 (run 50676211369, release, 1edb599a2b) ctest shard 1: `NatronUtilityRast
 ### 2026-12-21T13:15:00-05:00 — change-request
 - refs: M906
 - Flake, from natron-executor-5: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed once (122 s) and passed the ctest retry in M958 - MoonRay Deep Fog Test Flakes run 50835319214 (release, 3ad9c88969, shard 1). M958 changes only MoonRay probes, MoonRay tests and the repeat tool. Add to the evidence of M906 - Gate Flakes Round 2, or the current flakes milestone.
+
+### 2026-12-21 — retry flake in M501 - Lens Maps In The Scene gate 1
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+
+Gate run 50839599792 (fast, d436d07370, shard 2): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` failed at `Tests/Scene/USDRenderMoonRay_Test.cpp:3938` in the parallel run and passed on retry. M501 does not touch MoonRay rendering. Add to the flake evidence (see also M958 - MoonRay Deep Fog Test Flakes). `CardProject25DGpuTest` also timed out (300 s) and passed on retry; M501 adds cases to it, so M501's lane is diagnosing that one itself.

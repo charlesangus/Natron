@@ -1,0 +1,167 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "ChannelCache.h"
+
+#include <iterator>
+
+#include "Engine/AppManager.h"
+#include "Engine/MemoryInfo.h"
+#include "Engine/Settings.h"
+
+NATRON_NAMESPACE_ENTER
+
+ChannelCache::ChannelCache(std::size_t budget)
+    : _mutex()
+    , _budget(budget)
+    , _bytes(0)
+    , _entries()
+    , _index()
+{
+}
+
+std::size_t
+ChannelCache::defaultBudget()
+{
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
+    if (!settings) {
+        return 0;
+    }
+
+    return (std::size_t)(settings->getRamMaximumPercent() * (double)getSystemTotalRAM_conditionnally() / 8.);
+}
+
+void
+ChannelCache::refreshBudget()
+{
+    setBudget(defaultBudget());
+}
+
+void
+ChannelCache::setBudget(std::size_t budget)
+{
+    EntryList dropped;
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        _budget = budget;
+        evictLocked(&dropped);
+    }
+}
+
+std::size_t
+ChannelCache::getBudget() const
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    return _budget;
+}
+
+void
+ChannelCache::insert(U64 key,
+                     const ChannelSampleSetConstPtr& set)
+{
+    if (!set) {
+        return;
+    }
+
+    const std::size_t bytes = set->byteSize();
+    EntryList dropped;
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        std::unordered_map<U64, EntryList::iterator>::iterator found = _index.find(key);
+        if (found != _index.end()) {
+            _bytes -= found->second->bytes;
+            dropped.splice(dropped.end(), _entries, found->second);
+            _index.erase(found);
+        }
+
+        Entry entry;
+        entry.key = key;
+        entry.set = set;
+        entry.bytes = bytes;
+        _entries.push_front(entry);
+        _index[key] = _entries.begin();
+        _bytes += bytes;
+
+        evictLocked(&dropped);
+    }
+}
+
+ChannelSampleSetConstPtr
+ChannelCache::lookup(U64 key)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    std::unordered_map<U64, EntryList::iterator>::iterator found = _index.find(key);
+    if (found == _index.end()) {
+        return ChannelSampleSetConstPtr();
+    }
+    _entries.splice(_entries.begin(), _entries, found->second);
+
+    return found->second->set;
+}
+
+void
+ChannelCache::clear()
+{
+    EntryList dropped;
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        dropped.swap(_entries);
+        _index.clear();
+        _bytes = 0;
+    }
+}
+
+std::size_t
+ChannelCache::bytes() const
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    return _bytes;
+}
+
+std::size_t
+ChannelCache::entryCount() const
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    return _entries.size();
+}
+
+void
+ChannelCache::evictLocked(EntryList* dropped)
+{
+    while (_bytes > _budget && _entries.size() > 1) {
+        EntryList::iterator last = std::prev(_entries.end());
+        _bytes -= last->bytes;
+        _index.erase(last->key);
+        dropped->splice(dropped->end(), _entries, last);
+    }
+}
+
+NATRON_NAMESPACE_EXIT

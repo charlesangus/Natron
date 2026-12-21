@@ -44,6 +44,8 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -193,6 +195,42 @@ QString
 lensMessage(const std::string& message)
 {
     return EffectInstance::tr("Lens: %1").arg(QString::fromStdString(message));
+}
+
+/**
+ * @brief Moves *uv, a position over the format, from the undistorted aperture to where the lens map
+ * puts it. False, leaving *uv, where the map has no position, the outside of the lens.
+ **/
+bool
+sampleUndistortMap(const SceneLensMaps::Map& map,
+                   const LensModels::Frame& frame,
+                   double formatWidth,
+                   double formatHeight,
+                   PXR_NS::GfVec2d* uv)
+{
+    const double frameWidth = frame.x2 - frame.x1;
+    const double frameHeight = frame.y2 - frame.y1;
+    if (!(frameWidth > 0.) || !(frameHeight > 0.)) {
+        return false;
+    }
+    double u = ((*uv)[0] * formatWidth - frame.x1) / frameWidth;
+    double v = ((*uv)[1] * formatHeight - frame.y1) / frameHeight;
+    if (!SceneLensMapBake::sampleMap(map, &u, &v)) {
+        return false;
+    }
+    *uv = PXR_NS::GfVec2d((frame.x1 + u * frameWidth) / formatWidth, (frame.y1 + v * frameHeight) / formatHeight);
+
+    return true;
+}
+
+// Whether both name the same maps, over the same region: a live map's URI names its content.
+bool
+isSameMap(const SceneLensSource::Resolved& a,
+          const SceneLensSource::Resolved& b)
+{
+    return (a.maps.undistortMap == b.maps.undistortMap) && (a.maps.redistortMap == b.maps.redistortMap)
+        && (a.maps.mapType == b.maps.mapType) && (a.maps.idistortScale == b.maps.idistortScale)
+        && (a.frame.x1 == b.frame.x1) && (a.frame.y1 == b.frame.y1) && (a.frame.x2 == b.frame.x2) && (a.frame.y2 == b.frame.y2);
 }
 } // anonymous namespace
 
@@ -1088,14 +1126,17 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         }
 
         // The lens at the frames the camera is read at, Frame Hold when held. A lens's model and
-        // whether the camera has one never animate, so only a modelled lens is read at every frame.
+        // whether the camera has one never animate, so a lens that passes through is read once.
         std::vector<SceneLensSource::Resolved> lensSamples;
+        // The undistort map of each of lensSamples, null for a model.
+        std::vector<SceneLensMaps::MapConstPtr> lensMaps;
         if (lensWanted && computed->missingCamera.empty()) {
             const bool cameraApart = cameraInput && !SceneNodeAuthoring::getCameraInputContext(SceneEvaluationContext(), settings.cameraPath).includesEverything();
             const SceneEvaluationContext lensContext(args.context.id, cameraApart ? args.getInputContext(1).loadSet : args.context.loadSet, std::shared_ptr<SceneLoadReach>());
             const SceneEvaluationContext::Scope scope(lensContext);
             const LensModels::Frame format = { 0., 0., settings.formatWidth, settings.formatHeight, settings.formatPar };
             const std::vector<double> lensFrames = settings.useFrameHold ? std::vector<double>(1, settings.frameHold) : frames;
+            const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(cameraScene);
             bool lensVaries = false;
             for (double frame : lensFrames) {
                 SceneLensSource::Resolved resolved = SceneLensSource::resolveScene(cameraScene, frame, fps, settings.cameraPath, settings.lensId, format, (int)settings.fit, &_imp->lenses);
@@ -1107,21 +1148,49 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 }
                 const bool named = settings.lensId != SceneLensSource::defaultLensId();
                 // Most cameras have no lens: only a lens the user named is worth a warning.
-                if (!resolved.message.empty() && ((resolved.status == SceneLensSource::Resolved::eStatusModel) || named)
+                const bool modelled = resolved.status == SceneLensSource::Resolved::eStatusModel;
+                const bool mapped = resolved.status == SceneLensSource::Resolved::eStatusMaps;
+                if (!resolved.message.empty() && (modelled || mapped || named)
                     && (std::find(computed->lensWarnings.begin(), computed->lensWarnings.end(), resolved.message) == computed->lensWarnings.end())) {
                     computed->lensWarnings.push_back(resolved.message);
                 }
-                if (!lensSamples.empty()) {
-                    lensVaries = lensVaries || (resolved.type != lensSamples.front().type) || (resolved.params != lensSamples.front().params);
+                if (!lensSamples.empty() && (resolved.status != lensSamples.front().status)) {
+                    *errorMessage = lensMessage(tr("The lens has no map at frame %1.").arg(frame).toStdString()).toStdString();
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
                 }
-                const bool modelled = resolved.status == SceneLensSource::Resolved::eStatusModel;
+                if (!lensSamples.empty()) {
+                    lensVaries = lensVaries || (resolved.type != lensSamples.front().type) || (resolved.params != lensSamples.front().params)
+                        || (mapped && !isSameMap(resolved, lensSamples.front()));
+                }
+                SceneLensMaps::MapConstPtr lensMap;
+                if (mapped && !lensSamples.empty() && isSameMap(resolved, lensSamples.back())) {
+                    lensMap = lensMaps.back();
+                } else if (mapped) {
+                    resolved.maps.frame = frame;
+                    resolved.maps.liveTextures = liveTextures;
+                    std::string mapError;
+                    const SceneLensMaps::Status loaded = SceneLensMaps::load(resolved.maps, SceneLensMaps::eDirectionUndistort, [this]() { return aborted(); }, &lensMap, &mapError);
+                    if (loaded == SceneLensMaps::eStatusAborted) {
+                        return eStatusFailed;
+                    }
+                    if (loaded != SceneLensMaps::eStatusLoaded) {
+                        *errorMessage = lensMessage(mapError).toStdString();
+                        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                        return eStatusFailed;
+                    }
+                }
                 lensSamples.push_back(std::move(resolved));
-                if (!modelled) {
+                lensMaps.push_back(lensMap);
+                if (!modelled && !mapped) {
                     break;
                 }
             }
             if (!lensVaries) {
                 lensSamples.resize(1);
+                lensMaps.resize(1);
             }
             cameraVaries = cameraVaries || lensVaries;
         }
@@ -1192,6 +1261,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(upstream, frame, fps));
                 const CameraSample& camera = cameraSamples[(cameraSamples.size() == 1) ? 0 : std::min(f, cameraSamples.size() - 1)];
                 const SceneLensSource::Resolved* lens = lensSamples.empty() ? nullptr : &lensSamples[std::min(f, lensSamples.size() - 1)];
+                const SceneLensMaps::Map* const lensMap = lensMaps.empty() ? nullptr : lensMaps[std::min(f, lensMaps.size() - 1)].get();
                 const bool lensActive = lens && (lens->status == SceneLensSource::Resolved::eStatusModel);
                 PXR_NS::VtVec3fArray points;
                 PXR_NS::VtIntArray counts;
@@ -1230,6 +1300,11 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                             uv[0] = distorted.x / settings.formatWidth;
                             uv[1] = distorted.y / settings.formatHeight;
                         } else {
+                            ++computed->pointsUndistorted;
+                        }
+                    }
+                    if (lensMap && !isBehind) {
+                        if (!sampleUndistortMap(*lensMap, lens->frame, settings.formatWidth, settings.formatHeight, &uv)) {
                             ++computed->pointsUndistorted;
                         }
                     }

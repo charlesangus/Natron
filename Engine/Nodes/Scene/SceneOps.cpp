@@ -52,6 +52,9 @@
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
 
+#include <QCoreApplication>
+#include <QThread>
+
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
@@ -60,6 +63,7 @@
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/ScenePredicates.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -1524,7 +1528,8 @@ getStageOpenCount()
 PXR_NS::UsdStageRefPtr
 compose(const ScenePayload& payload,
         LiveTextureSourceList* projectionLensMaps,
-        std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections)
+        std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections,
+        std::vector<SceneLensMaps::Request>* pendingLensMaps)
 {
     if (!checkUsdRuntime(nullptr)) {
         return PXR_NS::UsdStageRefPtr();
@@ -1549,10 +1554,26 @@ compose(const ScenePayload& payload,
     }
     resolved->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(resolved, payload.getMetadata(), nullptr);
-    SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps);
+    SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps, 0, getLiveTextures(payload), pendingLensMaps);
     stage = PXR_NS::UsdStageRefPtr();
 
     return openStage(resolved);
+}
+
+bool
+loadProjectionLensMaps(const ScenePayload& payload,
+                       const std::function<bool()>& aborted)
+{
+    if (!hasDeferredProjections(payload) || (QCoreApplication::instance() && (QThread::currentThread() == QCoreApplication::instance()->thread()))) {
+        return true;
+    }
+    std::vector<SceneLensMaps::Request> pending;
+    {
+        SceneWriteBarrier::ReadScope read;
+        (void)compose(payload, nullptr, nullptr, &pending);
+    }
+
+    return SceneLensMapBake::loadMaps(pending, aborted);
 }
 
 namespace {

@@ -45,6 +45,7 @@
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/OverlayPointMap.h"
@@ -503,6 +504,7 @@ namespace {
         const int dataY2 = spec.y + spec.height;
         std::size_t positions = 0;
         for (int y = spec.y; y < dataY2; y += bandRows) {
+            AbortPollHook::reached("LensMapFileRows");
             if (aborted && aborted()) {
                 return eStatusAborted;
             }

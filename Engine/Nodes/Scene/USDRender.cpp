@@ -76,6 +76,8 @@
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneOverlayMaps.h"
@@ -2467,6 +2469,8 @@ struct USDRender::RenderSetup {
     // resolve warn of: read with the stage, so again on a camera-only change.
     LiveTextureSourceList lensMaps;
     std::string projectionWarning;
+    // The render was aborted before the maps lensMaps depends on were loaded: not to be reused.
+    bool lensMapsPending = false;
     // The lens maps that could not be baked, found again at every prepare.
     std::string lensMapWarning;
 
@@ -2691,6 +2695,21 @@ USDRender::prepareLiveTextures(ActiveSettings* active,
                                double time,
                                RenderSetup* setup)
 {
+    const std::vector<SceneLensMaps::Request> pending = active->lease.getPendingLensMaps();
+    std::string borrowError;
+    if (!pending.empty()) {
+        // Loading waits, for as long as a live map takes to render: not with a stage borrowed.
+        active->lease.release();
+        active->stage.Reset();
+        setup->lensMapsPending = !SceneLensMapBake::loadMaps(pending, [this]() { return aborted(); });
+        if (setup->lensMapsPending) {
+            return;
+        }
+        (void)borrowRenderStage(time, active, &borrowError);
+    }
+    if (!borrowError.empty()) {
+        setup->projectionWarning = borrowError;
+    }
     if (active->lease.isValid()) {
         setup->lensMaps = active->lease.getProjectionLensMaps();
         setup->projectionWarning.clear();
@@ -2752,7 +2771,7 @@ USDRender::prepareRender(double time,
     auto keep = [&](U64 structure) {
         const utilityProfile::Span keepTimed("setup_keep");
         RenderSetupKey after;
-        if (!keyed || !renderSetupKey(time, view, level, active, &after) || !(after == key)) {
+        if (!keyed || setup->lensMapsPending || !renderSetupKey(time, view, level, active, &after) || !(after == key)) {
             return;
         }
         after.structure = structure ? structure : cameraStructureDigest(active.scene, setup->cameraPath, setup->domes, setup->settingsPrimPath);

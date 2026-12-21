@@ -90,6 +90,12 @@ SceneQueryPool::Lease::getProjectionLensMaps() const
     return _stage ? _stage->getProjectionLensMaps() : LiveTextureSourceList();
 }
 
+std::vector<SceneLensMaps::Request>
+SceneQueryPool::Lease::getPendingLensMaps() const
+{
+    return _stage ? _stage->getPendingLensMaps() : std::vector<SceneLensMaps::Request>();
+}
+
 U64
 SceneQueryPool::Lease::getLoadEditCount() const
 {

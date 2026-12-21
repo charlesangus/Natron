@@ -38,6 +38,7 @@
 #include "Engine/Nodes/Image/FilterKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
@@ -99,7 +100,9 @@ inline constexpr NodeSpec kLensDistortionNodeSpec = {
                    "without solving the model again for every frame, unless the parameters are animated.\n"
                    "With Model Source set to Scene, the model and its parameters come from a lens of a camera of the "
                    "Scene input, at each frame, over the reference format; the model parameters then show the "
-                   "scene's values and cannot be edited.\n"
+                   "scene's values and cannot be edited. A lens with lens maps and no model warps the Source through "
+                   "its maps, as STMap would. A pixel where the map's alpha is 0, or past the image the map file holds, "
+                   "is black.\n"
                    "Strong Nuke distortion on an anamorphic format leaves black corners: the solve leaves the model's "
                    "domain there.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
@@ -227,6 +230,19 @@ private:
         double sourcePar = 1.;
     };
 
+    // The lens of a render: a model, or with mapped set the maps of a scene lens without one.
+    struct RenderLens {
+        LensModels::Model model;
+        bool mapped = false;
+        SceneLensMaps::Request maps;
+        // What the maps' format spans, in lens pixels.
+        LensModels::Frame frame {};
+        // What to tell the user once the map is loaded.
+        std::string message;
+        // Set by loadLensMap().
+        SceneLensMaps::MapConstPtr map;
+    };
+
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     virtual bool knobChanged(KnobI* k,
@@ -278,10 +294,23 @@ private:
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // Accepts what the stages accept in float; with a concatenated Source, only without a mask, a
-    // mix or an unprocessed channel, outside STMap output, and when every step has a GPU form.
+    // mix or an unprocessed channel, outside STMap output, and when every step has a GPU form. The
+    // STMap output of a scene lens's map is the CPU's.
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Loads the map of a scene lens before the render, which renderOpGpu() then only looks
+     * up: loading a live image there would render a node while a GPU region holds its device
+     * buffers. The continuation holds the map until the render has read it.
+     **/
+    virtual bool getRenderContinuation(const RenderContinuationArgs& args,
+                                       RenderContinuation* continuation) OVERRIDE FINAL;
+
+    virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual bool getOpGpuInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,
@@ -319,12 +348,19 @@ private:
     bool modelFromScene(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     // The lens of the Scene input at (time, view) over the reference format, with its message
-    // posted on the node.
+    // posted on the node, except that of a lens with maps, which loadLensMap() posts.
     SceneLensSource::Resolved sceneModel(double time, ViewIdx view, const Geometry& geometry) WARN_UNUSED_RETURN;
 
-    // The model a render uses: the knobs', or, with Model Source set to Scene, the scene's. False
-    // when the scene's lens cannot be used.
-    bool renderModel(double time, ViewIdx view, const Geometry& geometry, LensModels::Model* model) WARN_UNUSED_RETURN;
+    // The lens a render uses: the knobs', or, with Model Source set to Scene, the scene's, whose
+    // maps are not loaded. False when the scene's lens cannot be used.
+    bool renderModel(double time, ViewIdx view, const Geometry& geometry, RenderLens* lens) WARN_UNUSED_RETURN;
+
+    // Loads the map renders read under direction, and posts the outcome on the node. False when it
+    // cannot be read, or when the render was aborted. Not for the main thread.
+    bool loadLensMap(LensModels::Direction direction, RenderLens* lens) WARN_UNUSED_RETURN;
+
+    // renderOpGpu() of a lens with maps in Image output mode.
+    StatusEnum renderMapGpu(const GpuRenderArgs& args, const Settings& settings, const Geometry& geometry, const RenderLens& lens) WARN_UNUSED_RETURN;
 
     // Shows message as a warning or an error, or withdraws the one posted here when empty.
     void postSceneMessage(MessageTypeEnum type, const std::string& message);
@@ -373,6 +409,9 @@ private:
     mutable SceneLensSource::Cache _sceneCache;
     std::mutex _sceneMessageLock;
     std::string _postedSceneMessage;
+    // Whether the scene's lens resolved to maps since the node's hash last changed. A stale value
+    // costs a probe that finds nothing, or a GPU render that finds no map and goes to the CPU.
+    std::atomic<bool> _sceneMaps { false };
 };
 
 NATRON_NAMESPACE_EXIT

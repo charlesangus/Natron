@@ -29,10 +29,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <OpenImageIO/imageio.h>
 
 #include <QString>
 #include <QTemporaryDir>
@@ -46,7 +50,9 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
 #include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -59,6 +65,7 @@
 #include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
+#include "Engine/RectI.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -174,6 +181,46 @@ barrelLens()
     values.params[LensModelParams::eParamK1].values = { { -0.1, 0. } };
 
     return values;
+}
+
+/**
+ * @brief Bakes model's undistort map over the 2000 by 1000 format and writes it as an EXR whose
+ * data window is the baked window: the STMap of a lens that only has maps.
+ **/
+void
+writeBakedMap(const LensModels::Model& model,
+              const std::string& path)
+{
+    SceneLensMapBake::Request request;
+    std::string error;
+    ASSERT_TRUE(SceneLensMapBake::makeRequest(model, RectI(0, 0, 2000, 1000), 1., &request, &error)) << error;
+    LiveTextureBufferConstPtr buffer;
+    std::thread worker([&]() { buffer = SceneLensMapBake::bake(request, std::function<bool()>(), &error); });
+    worker.join();
+    ASSERT_TRUE(buffer != nullptr) << error;
+
+    const RectI& window = request.window.window;
+    const int width = buffer->getWidth();
+    const int height = buffer->getHeight();
+    ASSERT_EQ(window.width(), width);
+    ASSERT_EQ(window.height(), height);
+    std::vector<float> pixels((std::size_t)width * height * 4);
+    for (int fileRow = 0; fileRow < height; ++fileRow) {
+        const float* row = buffer->getRow(height - 1 - fileRow);
+        std::copy(row, row + 4 * (std::size_t)width, pixels.begin() + (std::size_t)fileRow * width * 4);
+    }
+    OIIO::ImageSpec spec(width, height, 4, OIIO::TypeDesc::FLOAT);
+    spec.x = window.x1;
+    spec.y = 1000 - window.y2;
+    spec.full_x = 0;
+    spec.full_y = 0;
+    spec.full_width = 2000;
+    spec.full_height = 1000;
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+    ASSERT_TRUE(bool(out)) << path;
+    ASSERT_TRUE(out->open(path, spec)) << out->geterror();
+    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
+    ASSERT_TRUE(out->close()) << out->geterror();
 }
 } // anonymous namespace
 
@@ -601,4 +648,243 @@ TEST_F(USDProjectUVTest, AnAnimatedLensAuthorsEachFramesDistortion)
     projected = composeNode(projector);
     ASSERT_TRUE(bool(projected));
     expectSameUVs(atLast, getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(1.)), 1e-5f);
+}
+
+// A lens with only an undistort map, baked from the barrel model, puts every vertex where the
+// model does, to within a texel of the map.
+TEST_F(USDProjectUVTest, AMapOnlyLensPutsEveryGridVertexUVWhereTheModelDoes)
+{
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "barrel", barrelLens(), SceneLens::eAddModeAppend, &error)) << error;
+    SceneLens::LensSample sample;
+    std::string warning;
+    ASSERT_TRUE(SceneLens::resolve(stage, kLensCamera, SceneLens::choiceFromId(SceneLensSource::defaultLensId()), PXR_NS::UsdTimeCode::Default(),
+                                   &sample, &warning, &error))
+        << error;
+    ASSERT_TRUE(sample.active);
+    const LensModels::Frame format = { 0., 0., 2000., 1000., 1. };
+    LensModels::Model model;
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kLensCamera)), PXR_NS::UsdTimeCode::Default(), format, &model, &error))
+        << error;
+
+    // The same camera, its lens now a map and no model.
+    const PXR_NS::UsdStageRefPtr mapStage = openGridStage();
+    ASSERT_TRUE(mapStage != nullptr);
+    ASSERT_TRUE(dir.isValid());
+    const std::string mapPath = (dir.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    writeBakedMap(model, mapPath);
+    ASSERT_FALSE(HasFatalFailure());
+    SceneLens::LensValues values;
+    values.hasModel = false;
+    values.referenceWidth = 2000;
+    values.referenceHeight = 1000;
+    values.undistortMap.paths = std::vector<std::string>(1, mapPath);
+    ASSERT_TRUE(SceneLens::authorLens(mapStage, kLensCamera, "mapped", values, SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(mapStage);
+    ASSERT_TRUE(bool(projector));
+
+    setLens(SceneLensSource::noneLensId());
+    const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ((std::size_t)32, undistorted.size());
+
+    setLens(SceneLensSource::defaultLensId());
+    const PXR_NS::VtVec2fArray mapped = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ(undistorted.size(), mapped.size());
+    std::size_t compared = 0;
+    double largest = 0.;
+    for (std::size_t i = 0; i < undistorted.size(); ++i) {
+        LensModels::Sample expected;
+        ASSERT_TRUE(model.map(LensModels::eDirectionDistort, (double)undistorted[i][0] * 2000., (double)undistorted[i][1] * 1000., &expected)) << "face vertex " << i;
+        // The map has no position where the lens lands off the format.
+        if ((expected.x < 0.) || (expected.x >= 2000.) || (expected.y < 0.) || (expected.y >= 1000.)) {
+            continue;
+        }
+        ++compared;
+        EXPECT_NEAR(expected.x / 2000., (double)mapped[i][0], 1. / 2000.) << "face vertex " << i;
+        EXPECT_NEAR(expected.y / 1000., (double)mapped[i][1], 1. / 1000.) << "face vertex " << i;
+        largest = std::max(largest, std::abs((double)mapped[i][0] - (double)undistorted[i][0]) + std::abs((double)mapped[i][1] - (double)undistorted[i][1]));
+    }
+    EXPECT_GE(compared, (std::size_t)16);
+    EXPECT_GT(largest, 1e-3);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+}
+
+// A map the lens names but that is not there stops the node with an error.
+TEST_F(USDProjectUVTest, AMapOnlyLensWhoseMapIsMissingIsANodeError)
+{
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    ASSERT_TRUE(dir.isValid());
+    SceneLens::LensValues values;
+    values.hasModel = false;
+    values.undistortMap.paths = std::vector<std::string>(1, (dir.path() + QString::fromUtf8("/missing.exr")).toStdString());
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "mapped", values, SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(stage);
+    ASSERT_TRUE(bool(projector));
+
+    ScenePayload payload;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluate(projector, &payload, &error));
+    EXPECT_TRUE(projector->hasPersistentMessage());
+}
+
+namespace {
+// The model the barrel lens has with K1 at k1, on the grid stage's lens camera.
+void
+buildBarrelModel(const PXR_NS::UsdStageRefPtr& stage,
+                 double k1,
+                 LensModels::Model* model)
+{
+    SceneLens::LensValues values = barrelLens();
+    values.params[LensModelParams::eParamK1].times.clear();
+    values.params[LensModelParams::eParamK1].values = { { k1, 0. } };
+    std::string error;
+    std::string warning;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "barrel", values, SceneLens::eAddModeAppend, &error)) << error;
+    SceneLens::LensSample sample;
+    ASSERT_TRUE(SceneLens::resolve(stage, kLensCamera, SceneLens::choiceFromId(SceneLensSource::defaultLensId()), PXR_NS::UsdTimeCode::Default(),
+                                   &sample, &warning, &error))
+        << error;
+    ASSERT_TRUE(sample.active);
+    const LensModels::Frame format = { 0., 0., 2000., 1000., 1. };
+    ASSERT_TRUE(SceneLens::buildModel(sample, PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(kLensCamera)), PXR_NS::UsdTimeCode::Default(), format, model, &error))
+        << error;
+}
+
+// Expects uvs where model puts undistorted, to within a texel, wherever that is on the format.
+void
+expectUVsOfModel(const LensModels::Model& model,
+                 const PXR_NS::VtVec2fArray& undistorted,
+                 const PXR_NS::VtVec2fArray& uvs)
+{
+    ASSERT_EQ(undistorted.size(), uvs.size());
+    std::size_t compared = 0;
+    for (std::size_t i = 0; i < undistorted.size(); ++i) {
+        LensModels::Sample expected;
+        ASSERT_TRUE(model.map(LensModels::eDirectionDistort, (double)undistorted[i][0] * 2000., (double)undistorted[i][1] * 1000., &expected)) << "face vertex " << i;
+        if ((expected.x < 0.) || (expected.x >= 2000.) || (expected.y < 0.) || (expected.y >= 1000.)) {
+            continue;
+        }
+        ++compared;
+        EXPECT_NEAR(expected.x / 2000., (double)uvs[i][0], 1. / 2000.) << "face vertex " << i;
+        EXPECT_NEAR(expected.y / 1000., (double)uvs[i][1], 1. / 1000.) << "face vertex " << i;
+    }
+    EXPECT_GE(compared, (std::size_t)16);
+}
+
+std::size_t
+getNumStSamples(const PXR_NS::UsdStageRefPtr& stage)
+{
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(kGrid)).GetPrimvar(PXR_NS::TfToken("st"));
+
+    return primvar ? primvar.GetAttr().GetNumTimeSamples() : 0;
+}
+} // anonymous namespace
+
+// The lens names one map up to frame 10 and another from frame 11: each frame's UVs are its map's.
+TEST_F(USDProjectUVTest, ATimeSampledMapGivesEachFrameItsOwnMapsUVs)
+{
+    double first = 0., last = 0.;
+    getApp()->getFrameRange(&first, &last);
+    ASSERT_LE(first, 1.);
+    ASSERT_GE(last, 11.);
+    const PXR_NS::UsdStageRefPtr modelStage = openGridStage();
+    ASSERT_TRUE(modelStage != nullptr);
+    LensModels::Model weak, strong;
+    buildBarrelModel(modelStage, -0.03, &weak);
+    ASSERT_FALSE(HasFatalFailure());
+    buildBarrelModel(modelStage, -0.1, &strong);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(dir.isValid());
+    const std::string weakPath = (dir.path() + QString::fromUtf8("/weak.exr")).toStdString();
+    const std::string strongPath = (dir.path() + QString::fromUtf8("/strong.exr")).toStdString();
+    writeBakedMap(weak, weakPath);
+    ASSERT_FALSE(HasFatalFailure());
+    writeBakedMap(strong, strongPath);
+    ASSERT_FALSE(HasFatalFailure());
+
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensValues values;
+    values.hasModel = false;
+    values.referenceWidth = 2000;
+    values.referenceHeight = 1000;
+    values.undistortMap.times = { 1., 11. };
+    values.undistortMap.paths = { weakPath, strongPath };
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "mapped", values, SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(stage);
+    ASSERT_TRUE(bool(projector));
+
+    setLens(SceneLensSource::noneLensId());
+    const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ((std::size_t)32, undistorted.size());
+
+    setLens(SceneLensSource::defaultLensId());
+    PXR_NS::UsdStageRefPtr projected = composeNode(projector);
+    ASSERT_TRUE(bool(projected)) << getMessage(projector).toStdString();
+    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), getNumStSamples(projected));
+    const PXR_NS::VtVec2fArray atFirst = getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(1.));
+    const PXR_NS::VtVec2fArray atLast = getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(11.));
+    expectUVsOfModel(weak, undistorted, atFirst);
+    expectUVsOfModel(strong, undistorted, atLast);
+    ASSERT_EQ(atFirst.size(), atLast.size());
+    double largest = 0.;
+    for (std::size_t i = 0; i < atFirst.size(); ++i) {
+        largest = std::max(largest, std::abs((double)atLast[i][0] - (double)atFirst[i][0]) + std::abs((double)atLast[i][1] - (double)atFirst[i][1]));
+    }
+    // More than the texel either is compared within.
+    EXPECT_GT(largest, 3e-3);
+    EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
+
+    // Held, one frame's map serves every frame.
+    getKnob<KnobBool>(projector, kUSDProjectUVParamUseFrameHold)->setValue(true);
+    getKnob<KnobDouble>(projector, kUSDProjectUVParamFrameHold)->setValue(11.);
+    projected = composeNode(projector);
+    ASSERT_TRUE(bool(projected));
+    EXPECT_LE(getNumStSamples(projected), (std::size_t)1);
+    expectSameUVs(atLast, getFlattenedSt(projected, kGrid, PXR_NS::UsdTimeCode(1.)), 1e-5f);
+}
+
+// One file, whether authored once or named again by a later time sample, leaves the UVs static.
+TEST_F(USDProjectUVTest, AMapThatStaysTheSameFileLeavesTheUVsWithoutTimeSamples)
+{
+    const PXR_NS::UsdStageRefPtr modelStage = openGridStage();
+    ASSERT_TRUE(modelStage != nullptr);
+    LensModels::Model model;
+    buildBarrelModel(modelStage, -0.1, &model);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = (dir.path() + QString::fromUtf8("/static.exr")).toStdString();
+    writeBakedMap(model, path);
+    ASSERT_FALSE(HasFatalFailure());
+
+    const PXR_NS::UsdStageRefPtr stage = openGridStage();
+    ASSERT_TRUE(stage != nullptr);
+    SceneLens::LensValues values;
+    values.hasModel = false;
+    values.referenceWidth = 2000;
+    values.referenceHeight = 1000;
+    values.undistortMap.paths = { path };
+    std::string error;
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "once", values, SceneLens::eAddModeAppend, &error)) << error;
+    values.undistortMap.times = { 1., 11. };
+    values.undistortMap.paths = { path, path };
+    ASSERT_TRUE(SceneLens::authorLens(stage, kLensCamera, "twice", values, SceneLens::eAddModeAppend, &error)) << error;
+    createReaderRig(stage);
+    ASSERT_TRUE(bool(projector));
+
+    setLens(SceneLensSource::noneLensId());
+    const PXR_NS::VtVec2fArray undistorted = getFlattenedSt(composeNode(projector), kGrid);
+    ASSERT_EQ((std::size_t)32, undistorted.size());
+    for (const char* lens : { "once", "twice" }) {
+        SCOPED_TRACE(lens);
+        setLens(lens);
+        const PXR_NS::UsdStageRefPtr projected = composeNode(projector);
+        ASSERT_TRUE(bool(projected)) << getMessage(projector).toStdString();
+        EXPECT_EQ((std::size_t)0, getNumStSamples(projected));
+        expectUVsOfModel(model, undistorted, getFlattenedSt(projected, kGrid));
+    }
 }

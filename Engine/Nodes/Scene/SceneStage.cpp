@@ -544,7 +544,7 @@ SceneStage::getPayload() const
 bool
 SceneStage::isSyncedTo(const ScenePayload& payload) const
 {
-    return _stage && (payload.getMetadata() == _metadata) && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths);
+    return _stage && _pendingLensMaps.empty() && (payload.getMetadata() == _metadata) && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths);
 }
 
 bool
@@ -564,8 +564,17 @@ SceneStage::sync(const ScenePayload& payload)
         // Same layers, possibly through another payload object: keep the new one, which holds
         // the same layers.
         _payload = payload;
+        if (_pendingLensMaps.empty()) {
+            return false;
+        }
+        const U64 digest = _projectionsDigest;
+        syncProjections();
+        if (_projectionsDigest == digest) {
+            return false;
+        }
+        ++_editCount;
 
-        return false;
+        return true;
     }
 
     std::vector<std::string> composedSubLayerPaths;
@@ -666,6 +675,7 @@ SceneStage::syncProjections()
 {
     _unresolvedProjections.clear();
     _projectionLensMaps.clear();
+    _pendingLensMaps.clear();
     const bool deferred = SceneOps::hasDeferredProjections(_payload);
     if (!deferred && (_projectionsDigest == 0)) {
         return;
@@ -676,7 +686,7 @@ SceneStage::syncProjections()
     if (!resolved) {
         return;
     }
-    const U64 digest = deferred ? SceneProjectionCameras::resolve(_stage, resolved, &_unresolvedProjections, &_projectionLensMaps, _projectionsDigest) : 0;
+    const U64 digest = deferred ? SceneProjectionCameras::resolve(_stage, resolved, &_unresolvedProjections, &_projectionLensMaps, _projectionsDigest, SceneOps::getLiveTextures(_payload), &_pendingLensMaps) : 0;
     if (digest == _projectionsDigest) {
         return;
     }
@@ -694,6 +704,12 @@ const LiveTextureSourceList&
 SceneStage::getProjectionLensMaps() const
 {
     return _projectionLensMaps;
+}
+
+const std::vector<SceneLensMaps::Request>&
+SceneStage::getPendingLensMaps() const
+{
+    return _pendingLensMaps;
 }
 
 std::size_t

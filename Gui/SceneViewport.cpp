@@ -116,6 +116,8 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -14488,12 +14490,26 @@ SceneViewport::SceneViewport(QWidget* parent)
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
                 }
                 lensMaps.clear();
-                if (ok) {
-                    imp->renderer.readStage([&lensMaps](const SceneStage* stage) {
+                std::vector<SceneLensMaps::Request> pendingLensMaps;
+                const std::function<void()> readLensMaps = [&]() {
+                    imp->renderer.readStage([&lensMaps, &pendingLensMaps](const SceneStage* stage) {
                         if (stage) {
                             lensMaps = stage->getProjectionLensMaps();
+                            pendingLensMaps = stage->getPendingLensMaps();
                         }
                     });
+                };
+                if (ok) {
+                    readLensMaps();
+                }
+                // Loaded here, where nothing of the stage is held and paints go on, then the same
+                // scene is synced again for its projections to find them.
+                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMaps(pendingLensMaps, quitting)) {
+                    imp->renderer.setSyncEvaluatedFor(loadSet, reach);
+                    ok = hasLiveTextures ? imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial) : imp->renderer.syncScene(payload, &error, serial);
+                    if (ok) {
+                        readLensMaps();
+                    }
                 }
                 // Outside the stage's lock, before the view hears of the sync, with the plates
                 // again so they stay held beside the maps.

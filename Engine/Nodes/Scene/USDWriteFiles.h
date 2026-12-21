@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <vector>
 
 #include <QString>
@@ -41,8 +42,9 @@ NATRON_NAMESPACE_ENTER
 namespace UsdExport {
 // What a write did: why it failed, or the files it wrote and what it warns about.
 struct ExportReport {
-    // Empty when the write succeeded.
+    // Empty when the write succeeded or was aborted.
     QString error;
+    bool aborted = false;
     // One message per line of the writer's warning.
     QStringList warnings;
     // The files written, the output first, then the sidecars, in the order the write lays them out.
@@ -55,11 +57,15 @@ struct ExportReport {
  * the projections, exports the live textures when settings.exportLiveTextures is set, writes the
  * files weakest first, removes the stale sidecars of an earlier layered write and reloads the
  * layers already open on the files written. False, with report->error, when it cannot; a failure
- * before the files are written leaves the earlier ones whole. The caller checks the USD runtime.
+ * before the files are written leaves the earlier ones whole. When aborted returns true before
+ * then it stops, false with report->aborted; once the first file is written it finishes, as the
+ * files only make a scene together. aborted is called on the calling thread. The caller checks
+ * the USD runtime.
  **/
 bool writeScene(const ScenePayload& scene,
                 const ExportSettings& settings,
-                ExportReport* report);
+                ExportReport* report,
+                const std::function<bool()>& aborted = std::function<bool()>());
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

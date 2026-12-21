@@ -38,6 +38,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
@@ -94,13 +95,14 @@ public:
 
     /**
      * @brief Makes the stage compose payload's layers and metadata. Returns true if anything was
-     * edited; syncing the stack already applied edits nothing and sends no notice.
+     * edited; syncing the stack already applied edits nothing and sends no notice, unless maps of
+     * getPendingLensMaps() have been loaded since.
      **/
     bool sync(const ScenePayload& payload);
 
     /**
      * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers and
-     * metadata already. Takes no lock of the stage's and edits nothing.
+     * metadata already, and no lens map is pending. Takes no lock of the stage's and edits nothing.
      **/
     bool isSyncedTo(const ScenePayload& payload) const;
 
@@ -128,6 +130,11 @@ public:
 
     // The lens maps of the projections the stage resolved, as last synced, for its readers to prepare.
     const LiveTextureSourceList& getProjectionLensMaps() const;
+
+    // The maps no thread had loaded at the last sync, whose projections stay unresolved. A reader
+    // that may wait loads them (SceneLensMapBake::loadMaps()) off the main thread, holding no lock
+    // of the stage's, and syncs the same payload again.
+    const std::vector<SceneLensMaps::Request>& getPendingLensMaps() const;
 
     /**
      * @brief Draws each prim of deltas moved in the world by its matrix (a Gf matrix, so the
@@ -372,6 +379,7 @@ private:
     U64 _projectionsDigest = 0;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
     LiveTextureSourceList _projectionLensMaps;
+    std::vector<SceneLensMaps::Request> _pendingLensMaps;
     // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
     // layer whose content it holds.
     struct LineageLayer {

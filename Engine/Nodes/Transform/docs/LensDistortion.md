@@ -47,6 +47,16 @@ Knobs makes the knobs editable again with the values they showed. The node warns
 input is not connected or has no camera, when Camera Path names no camera, and when the chosen lens
 no longer exists on the camera (a dangling Lens); the Source then passes through unchanged.
 
+A lens can have lens maps and no model. The node then warps the Source through the map, with the
+result STMap gives for it: Distort reads the lens's redistort map and Undistort its undistort map,
+and a lens with one direction only has the other solved from it. The map's format spans the
+reference format, so the map's resolution can differ from the plate's. A pixel is black where the
+map's alpha is 0 or past the image the map holds, whose pixels outside its format serve the
+overscan. A map that is missing, cannot be read or holds no position is an error on the node. The
+region of definition covers the output format and the Source, before `cropToFormat`: raise
+`overscan` to keep what the map pushes out of the frame. STMap output gives the map's own positions
+in the Source format, and renders on the CPU. When a lens has both a model and maps, the model is used.
+
 With Image output the node concatenates. Transforms and warps above the Source (Transform,
 CornerPin, SplineWarp, another LensDistortion) fold into its resample, and a consumer below it
 (Transform, CornerPin, SplineWarp, IDistort, STMap, ITransform, ICornerPin, another LensDistortion)
@@ -56,7 +66,9 @@ or a pixel aspect ratio other than the Source's. Through a chain a point with no
 source and reads as outside the image; with `cropToFormat` points outside the node's region read
 black or stretch from its edge, as they do when it renders on its own. A warp above it over an
 infinite region of definition fails the render with an error; crop the image above the warp.
-A chain uses the model the node renders with, the scene's lens with Model Source set to Scene.
+A chain uses the model the node renders with, the scene's lens with Model Source set to Scene. A
+scene lens with maps and no model folds in the nodes above it, but a consumer below samples its
+rendered image.
 The GPU does the same, in either role: `warpchain.slang` evaluates the chain per pixel in two-float
 pairs, and a node lower in the chain weighs what the folded nodes would have, so placement sees
 the work it does (`Tests/WarpChainGpuPlacement_Test.cpp`).
@@ -70,4 +82,5 @@ Tolerance:
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
 | LensDistortion (LensDistortion) | exact | `ParityTolerance::exact()` | Impulse filter against the Source sampled at `LensModels` coordinates; STMap output through STMap against Image output |
+| LensDistortion (LensDistortion) | custom | `ParityTolerance::resampling()` | A scene lens's map against STMap reading the same map, and CPU against GPU |
 | LensDistortion (LensDistortion) | custom | `ParityTolerance::make(...)` | Distort then Undistort against the Source (cubic, interior only); half render scale against a downscaled full render |

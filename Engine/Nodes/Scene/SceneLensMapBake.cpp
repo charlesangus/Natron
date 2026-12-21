@@ -29,12 +29,15 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
 
 #include "Engine/ContentHasher.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 
 NATRON_NAMESPACE_ENTER
@@ -65,7 +68,161 @@ namespace {
 
         return true;
     }
+
+    bool
+    isLiveUri(const std::string& path)
+    {
+        return path.rfind(std::string(kLiveTextureScheme) + "://", 0) == 0;
+    }
+
+    // A live URI names its image by content, so neither the frame nor the sources are needed.
+    U64
+    hashMaps(const SceneLensMaps::Request& maps)
+    {
+        ContentHasher hasher;
+
+        hasher.appendString("lensMaps");
+        for (const std::string* path : { &maps.undistortMap, &maps.redistortMap }) {
+            hasher.appendString(*path);
+            hasher.appendU64((path->empty() || isLiveUri(*path)) ? 0 : FileStampRegistry::instance().stamp(*path));
+        }
+        hasher.appendI64((std::int64_t)maps.mapType);
+        hasher.appendDouble(maps.idistortScale);
+
+        return hasher.finalize();
+    }
+
+    struct LoadOutcome {
+        bool loaded = false;
+        LiveTextureWindow window;
+        std::string error;
+    };
+
+    // Kept apart from the texels, which SceneLensMaps may evict: a caller that cannot wait for a
+    // load must still learn the window of a map loaded once. An entry is a few numbers.
+    std::mutex gOutcomesMutex;
+    std::map<U64, LoadOutcome> gOutcomes;
+
+    // A live map fails for want of a source in one scene only, so that must not hold in another.
+    U64
+    outcomeKey(const SceneLensMaps::Request& maps,
+               U64 mapsHash)
+    {
+        ContentHasher hasher;
+
+        hasher.appendU64(mapsHash);
+        for (const std::string* path : { &maps.undistortMap, &maps.redistortMap }) {
+            hasher.appendBool(isLiveUri(*path) && std::any_of(maps.liveTextures.begin(), maps.liveTextures.end(), [&](const LiveTextureSource& source) { return source.getUri(maps.frame) == *path; }));
+        }
+
+        return hasher.finalize();
+    }
+
+    void
+    setOutcome(U64 key,
+               const LoadOutcome& outcome)
+    {
+        std::lock_guard<std::mutex> lock(gOutcomesMutex);
+
+        gOutcomes[key] = outcome;
+    }
+
+    bool
+    fillMapRequest(const SceneLensMaps::Request& maps,
+                   U64 mapsHash,
+                   const LiveTextureWindow& window,
+                   const LensModels::Frame& lens,
+                   const LensModels::Frame& plate,
+                   Request* request,
+                   std::string* error)
+    {
+        const double width = plate.x2 - plate.x1;
+        const double height = plate.y2 - plate.y1;
+        if (!(width > 0.) || !(height > 0.) || !(lens.x2 > lens.x1) || !(lens.y2 > lens.y1)) {
+            *error = "The plate's format is not valid.";
+
+            return false;
+        }
+        request->frame = plate;
+        request->fromMaps = true;
+        request->maps = maps;
+        request->mapsHash = mapsHash;
+        request->window = window;
+        request->regionX = (lens.x1 - plate.x1) / width;
+        request->regionY = (lens.y1 - plate.y1) / height;
+        request->regionWidth = (lens.x2 - lens.x1) / width;
+        request->regionHeight = (lens.y2 - lens.y1) / height;
+
+        return true;
+    }
+
+    LiveTextureBufferConstPtr
+    bakeFromMaps(const Request& request,
+                 const std::function<bool()>& aborted,
+                 std::string* error)
+    {
+        SceneLensMaps::MapConstPtr map;
+        const SceneLensMaps::Status status = SceneLensMaps::load(request.maps, SceneLensMaps::eDirectionUndistort, aborted, &map, error);
+        if (status != SceneLensMaps::eStatusLoaded) {
+            if (status == SceneLensMaps::eStatusAborted) {
+                error->clear();
+            }
+
+            return LiveTextureBufferConstPtr();
+        }
+        // The request may be older than a reload of the file.
+        if ((hashMaps(request.maps) != request.mapsHash) || !(map->window.window == request.window.window) || !(map->window.format == request.window.format)) {
+            *error = "The lens's map changed while it was being used.";
+
+            return LiveTextureBufferConstPtr();
+        }
+        const RectI& window = request.window.window;
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(window.width(), window.height());
+        if (!buffer) {
+            *error = "The lens map of " + std::to_string(window.width()) + " by " + std::to_string(window.height()) + " pixels does not fit in memory.";
+
+            return LiveTextureBufferConstPtr();
+        }
+        const std::size_t columns = (std::size_t)window.width();
+        const std::size_t texels = columns * (std::size_t)window.height();
+        for (std::size_t band = 0; band < texels; band += kTexelsPerBand) {
+            if (aborted && aborted()) {
+                return LiveTextureBufferConstPtr();
+            }
+            tbb::parallel_for(tbb::blocked_range<std::size_t>(band, std::min(texels, band + kTexelsPerBand)), [&](const tbb::blocked_range<std::size_t>& range) {
+                for (std::size_t index = range.begin(); index < range.end(); ++index) {
+                    const int j = (int)(index / columns);
+                    const int i = (int)(index % columns);
+                    const float* in = map->buffer->getRow(j) + 4 * (std::size_t)i;
+                    float* texel = buffer->getRow(j) + 4 * (std::size_t)i;
+                    const double u = request.regionX + in[0] * request.regionWidth;
+                    const double v = request.regionY + in[1] * request.regionHeight;
+                    if ((in[3] <= 0.f) || !std::isfinite(u) || !std::isfinite(v)) {
+                        std::fill(texel, texel + 4, 0.f);
+                        continue;
+                    }
+                    texel[0] = (float)u;
+                    texel[1] = (float)v;
+                    texel[2] = 0.f;
+                    texel[3] = ((u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
+                }
+            });
+        }
+
+        return buffer;
+    }
 } // namespace
+
+void
+Request::getUvTransform(double scale[2],
+                        double translation[2]) const
+{
+    window.getUvTransform(scale, translation);
+    translation[0] -= scale[0] * regionX / regionWidth;
+    translation[1] -= scale[1] * regionY / regionHeight;
+    scale[0] /= regionWidth;
+    scale[1] /= regionHeight;
+}
 
 bool
 makeRequest(const LensModels::Model& model,
@@ -104,9 +261,94 @@ makeRequest(const LensModels::Model& model,
     return true;
 }
 
+SceneLensMaps::Status
+makeMapRequest(const SceneLensMaps::Request& maps,
+               const LensModels::Frame& lens,
+               const LensModels::Frame& plate,
+               const std::function<bool()>& aborted,
+               Request* request,
+               std::string* error)
+{
+    const U64 mapsHash = hashMaps(maps);
+    SceneLensMaps::MapConstPtr map;
+    const SceneLensMaps::Status status = SceneLensMaps::load(maps, SceneLensMaps::eDirectionUndistort, aborted, &map, error);
+    if (status == SceneLensMaps::eStatusAborted) {
+        return status;
+    }
+    LoadOutcome outcome;
+    outcome.loaded = status == SceneLensMaps::eStatusLoaded;
+    if (outcome.loaded) {
+        outcome.window = map->window;
+    } else {
+        outcome.error = *error;
+    }
+    setOutcome(outcomeKey(maps, mapsHash), outcome);
+    if (outcome.loaded && !fillMapRequest(maps, mapsHash, map->window, lens, plate, request, error)) {
+        return SceneLensMaps::eStatusFailed;
+    }
+
+    return status;
+}
+
+MapLookup
+findMapRequest(const SceneLensMaps::Request& maps,
+               const LensModels::Frame& lens,
+               const LensModels::Frame& plate,
+               Request* request,
+               std::string* error)
+{
+    const U64 mapsHash = hashMaps(maps);
+    LoadOutcome outcome;
+    {
+        std::lock_guard<std::mutex> lock(gOutcomesMutex);
+        const std::map<U64, LoadOutcome>::const_iterator found = gOutcomes.find(outcomeKey(maps, mapsHash));
+        if (found == gOutcomes.end()) {
+            return eMapLookupNotLoaded;
+        }
+        outcome = found->second;
+    }
+    if (!outcome.loaded) {
+        *error = outcome.error;
+
+        return eMapLookupFailed;
+    }
+
+    return fillMapRequest(maps, mapsHash, outcome.window, lens, plate, request, error) ? eMapLookupLoaded : eMapLookupFailed;
+}
+
+bool
+loadMaps(const std::vector<SceneLensMaps::Request>& maps,
+         const std::function<bool()>& aborted)
+{
+    const LensModels::Frame unit = { 0., 0., 1., 1., 1. };
+    for (const SceneLensMaps::Request& each : maps) {
+        Request request;
+        std::string error;
+        if (makeMapRequest(each, unit, unit, aborted, &request, &error) == SceneLensMaps::eStatusAborted) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 U64
 getHash(const Request& request)
 {
+    if (request.fromMaps) {
+        ContentHasher mapHasher;
+        mapHasher.appendU64(request.mapsHash);
+        for (double value : { request.regionX, request.regionY, request.regionWidth, request.regionHeight }) {
+            mapHasher.appendDouble(value);
+        }
+        for (const RectI* rect : { &request.window.format, &request.window.window }) {
+            for (int side : { rect->x1, rect->y1, rect->x2, rect->y2 }) {
+                mapHasher.appendI64(side);
+            }
+        }
+
+        return mapHasher.finalize();
+    }
     const LensModels::Model& model = request.model;
     ContentHasher hasher;
 
@@ -142,6 +384,9 @@ bake(const Request& request,
      std::string* error)
 {
     error->clear();
+    if (request.fromMaps) {
+        return bakeFromMaps(request, aborted, error);
+    }
     const RectI& window = request.window.window;
     const RectI& format = request.window.format;
     const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(window.width(), window.height());
@@ -181,6 +426,55 @@ bake(const Request& request,
 
     return buffer;
 } // bake
+
+bool
+sampleMap(const SceneLensMaps::Map& map,
+          double* u,
+          double* v)
+{
+    const RectI& format = map.window.format;
+    const RectI& window = map.window.window;
+    if (!map.buffer || window.isNull() || format.isNull()) {
+        return false;
+    }
+    // Texel i's centre is at i + 0.5 from the window's left.
+    const double tx = format.x1 + *u * format.width() - window.x1 - 0.5;
+    const double ty = format.y1 + *v * format.height() - window.y1 - 0.5;
+    const int width = map.buffer->getWidth();
+    const int height = map.buffer->getHeight();
+    if (!std::isfinite(tx) || !std::isfinite(ty) || (tx < -0.5) || (ty < -0.5) || (tx > width - 0.5) || (ty > height - 0.5)) {
+        return false;
+    }
+    const int x0 = (int)std::floor(tx);
+    const int y0 = (int)std::floor(ty);
+    const double fx = tx - x0;
+    const double fy = ty - y0;
+    double sumU = 0.;
+    double sumV = 0.;
+    double sumWeight = 0.;
+    for (int dy = 0; dy < 2; ++dy) {
+        const float* row = map.buffer->getRow(std::min(std::max(y0 + dy, 0), height - 1));
+        for (int dx = 0; dx < 2; ++dx) {
+            const float* texel = row + 4 * (std::size_t)std::min(std::max(x0 + dx, 0), width - 1);
+            if (!(texel[3] > 0.f)) {
+                continue;
+            }
+            const double weight = (dx ? fx : 1. - fx) * (dy ? fy : 1. - fy);
+            sumU += weight * texel[0];
+            sumV += weight * texel[1];
+            sumWeight += weight;
+        }
+    }
+    const double sampledU = sumU / sumWeight;
+    const double sampledV = sumV / sumWeight;
+    if (!(sumWeight > 1e-6) || !std::isfinite(sampledU) || !std::isfinite(sampledV)) {
+        return false;
+    }
+    *u = sampledU;
+    *v = sampledV;
+
+    return true;
+}
 
 LiveTextureSource
 makeSource(const std::vector<double>& frames,

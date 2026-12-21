@@ -156,6 +156,14 @@ resolveOnStage(const PXR_NS::UsdStageRefPtr& stage,
 
         return;
     }
+    if (!sample.active && sample.hasMap()) {
+        resolved->status = Resolved::eStatusMaps;
+        resolved->maps = SceneLensMaps::makeRequest(sample, 0., LiveTextureSourceList());
+        resolved->frame = (fitMode < 0) ? format : conformedAperture(PXR_NS::UsdGeomCamera(prim), time, format, fitMode);
+        resolved->message = warning;
+
+        return;
+    }
     if (!sample.active) {
         if (!warning.empty()) {
             passThrough(warning, resolved);
@@ -304,7 +312,13 @@ resolveInput(const EffectInstancePtr& sceneInput,
         return resolved;
     }
 
-    return resolveScene(scene, time, framesPerSecond, cameraPath, lensId, frame, -1, cache);
+    resolved = resolveScene(scene, time, framesPerSecond, cameraPath, lensId, frame, -1, cache);
+    if (resolved.status == Resolved::eStatusMaps) {
+        resolved.maps.frame = time;
+        resolved.maps.liveTextures = SceneOps::getLiveTextures(scene);
+    }
+
+    return resolved;
 } // resolveInput
 
 Resolved

@@ -55,6 +55,7 @@
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/RectI.h"
 
@@ -984,10 +985,19 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     int numFailed = 0;
     bool gaveUp = false;
     std::vector<const LiveTextureSource*> pending;
+    // Lens maps made from another map may read one of the other sources, and a round frees its
+    // URIs only once all its renders are done: in the same round they would wait for each other.
+    std::vector<const LiveTextureSource*> dependent;
     for (const LiveTextureSource& source : sources) {
-        pending.push_back(&source);
+        const SceneLensMapBake::Request* request = source.getLensMap(frame);
+        ((request && request->fromMaps) ? dependent : pending).push_back(&source);
     }
-    while (!pending.empty() && !gaveUp) {
+    // The renderers are waited for, so they read under this thread's scope if it holds one.
+    const bool reading = SceneWriteBarrier::isReadingOnThisThread();
+    while (!(pending.empty() && dependent.empty()) && !gaveUp) {
+        if (pending.empty()) {
+            pending.swap(dependent);
+        }
         if (isAborted()) {
             gaveUp = true;
             break;
@@ -1055,7 +1065,8 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             Job* const running = job.get();
             const double sourceFrame = running->sources.front()->getSourceFrame(frame);
             try {
-                renderers.emplace_back([running, sourceFrame]() {
+                renderers.emplace_back([running, sourceFrame, reading]() {
+                    const SceneWriteBarrier::SharedReadScope sharedRead(reading);
                     const LiveTextureSource& source = *running->sources.front();
                     try {
                         const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });

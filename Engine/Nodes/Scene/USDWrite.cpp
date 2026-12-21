@@ -759,12 +759,16 @@ USDWrite::writeFrameRange(int firstFrame,
     ScenePayload scene;
     std::string sceneError;
     if (evaluateScene(EvaluateSceneArgs(firstFrame, view), &scene, &sceneError) != eRenderRoIRetCodeOk) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
         return fail(sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError));
     }
 
     UsdExport::ExportReport report;
-    if (!UsdExport::writeScene(scene, settings, &report)) {
-        return fail(report.error);
+    if (!UsdExport::writeScene(scene, settings, &report, [this]() { return aborted(); })) {
+        return report.aborted ? eStatusFailed : fail(report.error);
     }
 
     clearPersistentMessage(false);

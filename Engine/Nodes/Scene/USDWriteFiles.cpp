@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
@@ -618,6 +619,10 @@ struct ProjectionBake {
     std::map<std::string, QStringList> ignoredControls;
     // The prim whose authoring failed, if one did.
     std::string failed;
+    // Why, when it was a lens map that could not be loaded.
+    std::string failure;
+    // The bake stopped short, and nothing of it is to be written.
+    bool aborted = false;
     // The specs the Geometry projections that were baked and those that keep their Storm shader
     // reach. A baked one's specs are stripped unless a kept one also reaches them, since one
     // referenced layer can serve both.
@@ -645,12 +650,14 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                 const WrittenSpecLocator& locator,
                 const WrittenPrimFunc& writes,
                 const LiveTextureSourceList& liveTextureSources,
+                const std::function<bool()>& aborted,
                 ProjectionBake* result)
 {
     if (!scene || !output || times.empty()) {
         return;
     }
-    // A baked UV has no texture to read: the lens model the maps are baked from is evaluated.
+    // A baked UV has no texture to read: the lens model or the map the textures are baked from is
+    // evaluated.
     std::map<std::string, const SceneLensMapBake::Request*> lensRequests;
     for (const LiveTextureSource& source : liveTextureSources) {
         if (source.kind == LiveTextureSource::eKindLensMap) {
@@ -659,6 +666,7 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
             }
         }
     }
+    std::map<const SceneLensMapBake::Request*, SceneLensMaps::MapConstPtr> loadedMaps;
     const auto everyPrim = PXR_NS::UsdTraverseInstanceProxies();
     std::map<PXR_NS::SdfPath, PXR_NS::UsdShadeShader> projections;
     for (const PXR_NS::UsdPrim& prim : scene->Traverse(everyPrim)) {
@@ -888,6 +896,11 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
             }
             const std::size_t sampleCount = varies ? times.size() : 1;
             for (std::size_t i = 0; i < sampleCount; ++i) {
+                if (aborted && aborted()) {
+                    result->aborted = true;
+
+                    return;
+                }
                 const PXR_NS::UsdTimeCode time(times[i]);
                 const PXR_NS::UsdTimeCode authored = varies ? time : PXR_NS::UsdTimeCode::Default();
                 PXR_NS::GfMatrix4d worldToProjector(1.);
@@ -916,6 +929,24 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         return;
                     }
                     lens = found->second;
+                }
+                SceneLensMaps::MapConstPtr lensMap;
+                if (lens && lens->fromMaps) {
+                    SceneLensMaps::MapConstPtr& loaded = loadedMaps[lens];
+                    if (!loaded) {
+                        const SceneLensMaps::Status status = SceneLensMaps::load(lens->maps, SceneLensMaps::eDirectionUndistort, aborted, &loaded, &result->failure);
+                        if (status == SceneLensMaps::eStatusAborted) {
+                            result->aborted = true;
+
+                            return;
+                        }
+                        if (status != SceneLensMaps::eStatusLoaded) {
+                            result->failed = materialPath.GetString();
+
+                            return;
+                        }
+                    }
+                    lensMap = loaded;
                 }
                 if (crop && ((window[0] < 1.f) || (window[1] < 1.f))) {
                     result->overscan.insert(materialPath.GetString());
@@ -954,7 +985,18 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         LensModels::Sample sample;
                         double u = kOutsidePlate;
                         double v = kOutsidePlate;
-                        if (lens->model.map(LensModels::eDirectionDistort, format.x1 + frameX * formatWidth, format.y1 + frameY * formatHeight, &sample) && std::isfinite(sample.x) && std::isfinite(sample.y)) {
+                        if (lensMap) {
+                            double lensU = (frameX - lens->regionX) / lens->regionWidth;
+                            double lensV = (frameY - lens->regionY) / lens->regionHeight;
+                            if (SceneLensMapBake::sampleMap(*lensMap, &lensU, &lensV)) {
+                                const double plateU = lens->regionX + lensU * lens->regionWidth;
+                                const double plateV = lens->regionY + lensV * lens->regionHeight;
+                                if ((plateU >= 0.) && (plateU < 1.) && (plateV >= 0.) && (plateV < 1.)) {
+                                    u = plateU;
+                                    v = plateV;
+                                }
+                            }
+                        } else if (lens->model.map(LensModels::eDirectionDistort, format.x1 + frameX * formatWidth, format.y1 + frameY * formatHeight, &sample) && std::isfinite(sample.x) && std::isfinite(sample.y)) {
                             const double distortedX = (sample.x - format.x1) / formatWidth;
                             const double distortedY = (sample.y - format.y1) / formatHeight;
                             if ((distortedX >= 0.) && (distortedX < 1.) && (distortedY >= 0.) && (distortedY < 1.)) {
@@ -1314,12 +1356,18 @@ namespace UsdExport {
 bool
 writeScene(const ScenePayload& scene,
            const ExportSettings& settings,
-           ExportReport* report)
+           ExportReport* report,
+           const std::function<bool()>& aborted)
 {
     const auto fail = [report](const QString& message) {
         report->error = message;
 
         return false;
+    };
+    const auto stopped = [report, &aborted]() {
+        report->aborted = report->aborted || (aborted && aborted());
+
+        return report->aborted;
     };
 
     const QFileInfo outputInfo(settings.outputPath);
@@ -1368,6 +1416,11 @@ writeScene(const ScenePayload& scene,
     std::vector<std::pair<std::string, std::string>> lensesOutsideStage;
     // The files the write produces or references, which a removal of stale sidecars spares.
     std::set<QString> keep;
+    if (!SceneOps::loadProjectionLensMaps(scene, aborted)) {
+        report->aborted = true;
+
+        return false;
+    }
     {
         // The scene's layers are read while they are flattened: no write may edit them meanwhile.
         SceneWriteBarrier::ReadScope read;
@@ -1439,7 +1492,13 @@ writeScene(const ScenePayload& scene,
                 deletedSourceUris.insert(live.first);
                 deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
             }
-            bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, liveTextureSources, &projectionBake);
+            bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, writes, liveTextureSources, aborted, &projectionBake);
+            if (projectionBake.aborted || stopped()) {
+                report->aborted = true;
+                mark.Clear();
+
+                return false;
+            }
             lensesOutsideStage = findLensesOutsideStage(composed);
             stacks[0].layout.output->SetSubLayerPaths(std::vector<std::string>());
             if (projectionBake.failed.empty()) {
@@ -1460,7 +1519,8 @@ writeScene(const ScenePayload& scene,
                 }
             }
             if (!projectionBake.failed.empty()) {
-                const std::string errors = takeUsdErrors(mark);
+                const std::string usdErrors = takeUsdErrors(mark);
+                const std::string& errors = projectionBake.failure.empty() ? usdErrors : projectionBake.failure;
 
                 return fail(USDWrite::tr("The projection on %1 could not be baked for export%2").arg(QString::fromStdString(projectionBake.failed)).arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
             }
@@ -1628,14 +1688,20 @@ writeScene(const ScenePayload& scene,
         if (!live.second.needed) {
             continue;
         }
+        if (stopped()) {
+            return false;
+        }
         if (!QDir().mkpath(texturesDir)) {
             return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
         }
         LiveTextureStore& store = LiveTextureStore::instance();
         LiveTextureBufferConstPtr buffer = store.find(live.first);
         if (!buffer) {
-            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame);
+            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame, aborted);
             buffer = store.find(live.first);
+        }
+        if (!buffer && stopped()) {
+            return false;
         }
         if (!buffer) {
             const std::string failure = store.getFailure(live.first);
@@ -1661,6 +1727,9 @@ writeScene(const ScenePayload& scene,
 
         return open.empty() || SceneOps::reloadFileLayers(open, error);
     };
+    if (stopped()) {
+        return false;
+    }
     QStringList replaced;
     // The weakest first, so that a reader of the written file never finds a sublayer missing.
     for (std::vector<Written>::const_reverse_iterator it = written.rbegin(); it != written.rend(); ++it) {

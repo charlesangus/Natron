@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/RectI.h"
 #include "Global/GlobalDefines.h"
@@ -65,6 +66,21 @@ struct Request {
     // The plate's format in full-resolution pixels and its pixel aspect ratio.
     LensModels::Frame frame = LensModels::Frame();
     LiveTextureWindow window;
+    // Set for a lens that has maps and no model: the texels are its undistort map, as
+    // SceneLensMaps loads it, and window is that map's, whose format is the lens's.
+    bool fromMaps = false;
+    SceneLensMaps::Request maps;
+    // With fromMaps, what the loaded texels depend on (the files' stamps included), and the
+    // region the lens's format spans, normalised over the plate's.
+    U64 mapsHash = 0;
+    double regionX = 0.;
+    double regionY = 0.;
+    double regionWidth = 1.;
+    double regionHeight = 1.;
+
+    // The map's texture coordinates are st * scale + translation, st being 0 to 1 over the plate.
+    void getUvTransform(double scale[2],
+                        double translation[2]) const;
 };
 
 /**
@@ -77,6 +93,46 @@ bool makeRequest(const LensModels::Model& model,
                  double pixelAspectRatio,
                  Request* request,
                  std::string* error) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The request for the undistort map of @p maps, loaded on the calling thread, which must
+ * not be the main thread. The window is the loaded map's. @p lens is the region of @p plate the
+ * lens spans, both in pixels of the plate. Fails with *error set when the map cannot be loaded;
+ * eStatusAborted when @p aborted returned true.
+ **/
+SceneLensMaps::Status makeMapRequest(const SceneLensMaps::Request& maps,
+                                     const LensModels::Frame& lens,
+                                     const LensModels::Frame& plate,
+                                     const std::function<bool()>& aborted,
+                                     Request* request,
+                                     std::string* error) WARN_UNUSED_RETURN;
+
+enum MapLookup {
+    eMapLookupLoaded = 0,
+    // *error holds why the map could not be loaded.
+    eMapLookupFailed,
+    // No thread has loaded the map yet: loadMaps() does.
+    eMapLookupNotLoaded
+};
+
+/**
+ * @brief makeMapRequest() from what an earlier load of the same maps found, on any thread: it
+ * never loads nor waits for a load. A failure holds until the file is reloaded, the map changes or
+ * a makeMapRequest() succeeds.
+ **/
+MapLookup findMapRequest(const SceneLensMaps::Request& maps,
+                         const LensModels::Frame& lens,
+                         const LensModels::Frame& plate,
+                         Request* request,
+                         std::string* error) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Loads the maps on the calling thread, which must not be the main thread, for
+ * findMapRequest() to answer; it also answers with the failures. False when @p aborted returned
+ * true first.
+ **/
+bool loadMaps(const std::vector<SceneLensMaps::Request>& maps,
+              const std::function<bool()>& aborted) WARN_UNUSED_RETURN;
 
 // A digest of everything the map's texels depend on.
 U64 getHash(const Request& request);
@@ -93,6 +149,15 @@ std::string getUri(const Request& request);
 LiveTextureBufferConstPtr bake(const Request& request,
                                const std::function<bool()>& aborted,
                                std::string* error);
+
+/**
+ * @brief Where the undistort map @p map puts the point (*u, *v) of the lens's undistorted frame on
+ * its distorted one, both 0 to 1 over the map's format: bilinear over the texels that have a
+ * position, as a shader reads it. False, leaving both, where none has, the outside of the lens.
+ **/
+bool sampleMap(const SceneLensMaps::Map& map,
+               double* u,
+               double* v);
 
 /**
  * @brief The lens-map live texture of requests, request i authored from frames[i] on, frames

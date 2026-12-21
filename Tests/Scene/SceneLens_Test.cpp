@@ -29,8 +29,10 @@
 
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -38,8 +40,16 @@
 
 #include <gtest/gtest.h>
 
+#include <OpenImageIO/imageio.h>
+
+#include <QString>
+#include <QTemporaryDir>
+
 #include "BaseTest.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
@@ -431,6 +441,123 @@ TEST_F(SceneLensTest, ADownstreamProjectionThroughABadLensIsUnresolvedWithTheErr
     EXPECT_EQ(std::string("/World/cam"), unresolved[0].camera);
     EXPECT_NE(std::string::npos, unresolved[0].lensError.find("nonsense")) << unresolved[0].lensError;
     EXPECT_TRUE(lensMaps.empty());
+}
+
+namespace {
+std::string
+mappedProjectionScene(const std::string& mapPath)
+{
+    return std::string("def Xform \"World\"\n{\n    def Camera \"cam\"\n    {\n")
+        + kWideApertures
+        + "        def NatronLens \"mapped\"\n        {\n"
+          "            asset "
+        + kSceneLensAttrUndistortMap + " = @" + mapPath + "@\n"
+                                                          "        }\n"
+                                                          "    }\n"
+                                                          "    def Shader \"projection\"\n    {\n"
+                                                          "        string " kUSDProject3DAttrCamera " = \"/World/cam\"\n"
+                                                          "        token " kUSDProject3DAttrLens " = \"mapped\"\n"
+                                                          "        int4 " kUSDProject3DAttrLensFormat " = (0, 0, 1920, 1080)\n"
+                                                          "        double " kUSDProject3DAttrLensPixelAspect " = 1\n"
+                                                          "    }\n}\n";
+}
+
+bool
+loadMapsOnWorker(const std::vector<SceneLensMaps::Request>& maps)
+{
+    bool loaded = false;
+    std::thread worker([&]() { loaded = SceneLensMapBake::loadMaps(maps, std::function<bool()>()); });
+    worker.join();
+
+    return loaded;
+}
+} // namespace
+
+// Resolving never loads a map: the projection stays unresolved, its map pending, until a thread
+// that may wait has loaded it.
+TEST_F(SceneLensTest, ADownstreamProjectionThroughAMappedLensResolvesOnceItsMapIsLoaded)
+{
+    const int width = 192;
+    const int height = 108;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("undistort.exr")).toStdString();
+    std::vector<float> pixels;
+    for (int row = 0; row < height; ++row) {
+        for (int x = 0; x < width; ++x) {
+            pixels.push_back((float)((x + 0.5) / width));
+            pixels.push_back((float)((height - row - 0.5) / height));
+            pixels.push_back(0.f);
+            pixels.push_back(1.f);
+        }
+    }
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+    ASSERT_TRUE(bool(out)) << path;
+    ASSERT_TRUE(out->open(path, OIIO::ImageSpec(width, height, 4, OIIO::TypeDesc::FLOAT))) << out->geterror();
+    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
+    ASSERT_TRUE(out->close()) << out->geterror();
+
+    const PXR_NS::UsdStageRefPtr stage = openStage(mappedProjectionScene(path));
+    ASSERT_TRUE(stage != nullptr);
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("projections");
+    ASSERT_TRUE(layer != nullptr);
+    std::vector<SceneProjectionCameras::Unresolved> unresolved;
+    LiveTextureSourceList lensMaps;
+    std::vector<SceneLensMaps::Request> pending;
+    SceneProjectionCameras::resolve(stage, layer, &unresolved, &lensMaps, 0, LiveTextureSourceList(), &pending);
+    ASSERT_EQ((std::size_t)1, unresolved.size());
+    EXPECT_FALSE(unresolved[0].lensError.empty());
+    EXPECT_TRUE(lensMaps.empty());
+    ASSERT_EQ((std::size_t)1, pending.size());
+    EXPECT_EQ(path, pending[0].undistortMap);
+
+    ASSERT_TRUE(loadMapsOnWorker(pending));
+    unresolved.clear();
+    pending.clear();
+    EXPECT_NE((U64)0, SceneProjectionCameras::resolve(stage, layer, &unresolved, &lensMaps, 0, LiveTextureSourceList(), &pending));
+    EXPECT_TRUE(unresolved.empty());
+    EXPECT_TRUE(pending.empty());
+    ASSERT_EQ((std::size_t)1, lensMaps.size());
+    EXPECT_EQ(LiveTextureSource::eKindLensMap, lensMaps[0].kind);
+
+    // The store serves the map under the URI the projection reads.
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const std::string uri = lensMaps[0].getUri(1.);
+    int numFailed = -1;
+    std::thread worker([&]() { numFailed = store.prepare(lensMaps, 1.); });
+    worker.join();
+    EXPECT_EQ(0, numFailed) << store.getFailure(uri);
+    const LiveTextureBufferConstPtr served = store.find(uri);
+    ASSERT_TRUE(bool(served));
+    EXPECT_EQ(width, served->getWidth());
+    EXPECT_EQ(height, served->getHeight());
+    store.clear();
+}
+
+// A map that cannot be loaded is no longer pending once tried: the projection has its error.
+TEST_F(SceneLensTest, ADownstreamProjectionThroughAMissingMapIsUnresolvedWithTheError)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("missing.exr")).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = openStage(mappedProjectionScene(path));
+    ASSERT_TRUE(stage != nullptr);
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("projections");
+    ASSERT_TRUE(layer != nullptr);
+    std::vector<SceneProjectionCameras::Unresolved> unresolved;
+    LiveTextureSourceList lensMaps;
+    std::vector<SceneLensMaps::Request> pending;
+    SceneProjectionCameras::resolve(stage, layer, &unresolved, &lensMaps, 0, LiveTextureSourceList(), &pending);
+    ASSERT_EQ((std::size_t)1, pending.size());
+    ASSERT_TRUE(loadMapsOnWorker(pending));
+
+    unresolved.clear();
+    pending.clear();
+    SceneProjectionCameras::resolve(stage, layer, &unresolved, &lensMaps, 0, LiveTextureSourceList(), &pending);
+    EXPECT_TRUE(pending.empty());
+    EXPECT_TRUE(lensMaps.empty());
+    ASSERT_EQ((std::size_t)1, unresolved.size());
+    EXPECT_NE(std::string::npos, unresolved[0].lensError.find("missing.exr")) << unresolved[0].lensError;
 }
 
 TEST_F(SceneLensTest, ATimeSampledCoefficientInterpolatesAndUnauthoredOnesTakeTheDefaults)

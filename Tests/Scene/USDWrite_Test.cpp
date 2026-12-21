@@ -58,8 +58,10 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "LensMapTestUtils.h"
 #include "SceneTestEffect.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
@@ -73,6 +75,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -87,6 +90,7 @@
 #include "Engine/Nodes/Scene/USDLayerBegin.h"
 #include "Engine/Nodes/Scene/USDLayerBreak.h"
 #include "Engine/Nodes/Scene/USDLayerEnd.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
@@ -318,13 +322,17 @@ protected:
     }
 
     // A write runs on a render thread, and the live textures it exports are not rendered on the
-    // main thread, which the tests run on.
+    // main thread, which the tests run on. The write is under the abort state of abortInfo when set.
     static StatusEnum writeOffMainThread(const NodePtr& node,
                                          int firstFrame,
-                                         int lastFrame)
+                                         int lastFrame,
+                                         const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr())
     {
         StatusEnum status = eStatusFailed;
-        std::thread renderThread([&]() { status = getWriter(node)->writeFrameRange(firstFrame, lastFrame, ViewIdx(0)); });
+        std::thread renderThread([&]() {
+            const EffectInstance::InheritedAbortScope scope(false, abortInfo, EffectInstancePtr());
+            status = getWriter(node)->writeFrameRange(firstFrame, lastFrame, ViewIdx(0));
+        });
         renderThread.join();
 
         return status;
@@ -1084,6 +1092,20 @@ protected:
         return false;
     }
 
+    // Gives the rig's camera a lens whose undistort map is the file at mapPath, and no model.
+    void giveCameraAMap(const std::string& mapPath)
+    {
+        NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+        ASSERT_TRUE(bool(lens));
+        getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue("/" + camera->getScriptName_mt_safe());
+        getKnob<KnobChoice>(lens, kUSDLensDistortionParamAddToLenses)->setValueFromID("append", 0);
+        getKnob<KnobChoice>(lens, "model")->setValueFromID(kSceneLensModelNone, 0);
+        getKnob<KnobFile>(lens, kUSDLensDistortionParamUndistortMapFile)->setValue(mapPath);
+        ASSERT_TRUE(lens->connectInput(camera, 0));
+        projector->disconnectInput(kUSDProject3DInputCamera);
+        ASSERT_TRUE(projector->connectInput(lens, kUSDProject3DInputCamera));
+    }
+
     static QString messageOf(const NodePtr& node)
     {
         QString message;
@@ -1406,6 +1428,149 @@ TEST_F(USDWriteProjectionTest, ABakedProjectionThroughALensBakesTheLensIntoItsUV
         }
     }
     EXPECT_GT(movedCount, (std::size_t)0);
+}
+
+// A lens with a map and no model has nothing to evaluate but the map: here one that halves the
+// plate about its centre, which bilinear reads reproduce exactly between texel centres.
+TEST_F(USDWriteProjectionTest, ABakedProjectionThroughAMappedLensBakesTheMapIntoItsUVs)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    const std::string mapPath = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 200, 100, 0.5)) << mapPath;
+    giveCameraAMap(mapPath);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar st = stOf(stage);
+    ASSERT_TRUE(bool(st));
+    PXR_NS::VtVec2fArray uvs;
+    ASSERT_TRUE(st.ComputeFlattened(&uvs));
+    const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/Card1")));
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::VtIntArray indices;
+    ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(indices.size(), uvs.size());
+    const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(1.)).GetLocalToWorldTransform(mesh.GetPrim());
+    int compared = 0;
+    for (std::size_t i = 0; i < uvs.size(); ++i) {
+        ASSERT_LT((std::size_t)indices[i], points.size());
+        const PXR_NS::GfVec3d world = toWorld.Transform(PXR_NS::GfVec3d(points[indices[i]]));
+        const double frameX = (world[0] + 1.) / 2.;
+        const double frameY = world[1] + 0.5;
+        // On the map's border rounding decides which side a vertex is on.
+        if ((frameX < 0.01) || (frameX > 0.99) || (frameY < 0.01) || (frameY > 0.99)) {
+            continue;
+        }
+        ++compared;
+        EXPECT_NEAR(0.25 + 0.5 * frameX, uvs[i][0], 1e-4) << "vertex " << i;
+        EXPECT_NEAR(0.25 + 0.5 * frameY, uvs[i][1], 1e-4) << "vertex " << i;
+    }
+    EXPECT_GT(compared, 0);
+}
+
+TEST_F(USDWriteProjectionTest, AWriteAbortedInALensMapLoadWritesNothingAndLeavesNoMessage)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    // Large enough to be read in several bands.
+    const std::string mapPath = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 1024, 512, 0.5)) << mapPath;
+    giveCameraAMap(mapPath);
+    if (HasFatalFailure()) {
+        return;
+    }
+    QDir(tmp.path()).mkdir(QString::fromUtf8("out"));
+    const QDir out(tmp.path() + QString::fromUtf8("/out"));
+    const QString path = out.filePath(QString::fromUtf8("scene.usda"));
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+
+    SceneLensMaps::clearCache();
+    {
+        const LensMapTest::AbortInMapRead abort;
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3, abort.abortInfo()));
+        EXPECT_TRUE(abort.reached());
+    }
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    EXPECT_TRUE(out.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    ASSERT_TRUE(QFileInfo(path).isFile());
+
+    // The evaluated scene is kept, so this time the write itself reads the map.
+    const QByteArray earlier("an earlier export");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    ASSERT_EQ((qint64)earlier.size(), file.write(earlier));
+    file.close();
+    SceneLensMaps::clearCache();
+    {
+        const LensMapTest::AbortInMapRead abort;
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3, abort.abortInfo()));
+        EXPECT_TRUE(abort.reached());
+    }
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_TRUE(file.readAll() == earlier);
+    SceneLensMaps::clearCache();
+}
+
+// A projection whose camera is only downstream leaves its map to whoever composes the scene.
+TEST_F(USDWriteProjectionTest, AnAbortedLoadOfADownstreamProjectionsLensMapSaysSo)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    SceneLensMaps::Request request;
+    request.undistortMap = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(request.undistortMap, 200, 100, 0.5)) << request.undistortMap;
+    giveCameraAMap(request.undistortMap);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const NodePtr lens = projector->getInput(kUSDProject3DInputCamera);
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(lens && merge);
+    projector->disconnectInput(kUSDProject3DInputCamera);
+    getKnob<KnobString>(projector, kUSDProject3DParamCameraPath)->setValue("/" + camera->getScriptName_mt_safe());
+    ASSERT_TRUE(merge->connectInput(card, 0));
+    ASSERT_TRUE(merge->connectInput(lens, 1));
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, merge->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    ASSERT_TRUE(SceneOps::hasDeferredProjections(payload));
+    bool finished = true;
+    std::thread abortedLoad([&]() { finished = SceneOps::loadProjectionLensMaps(payload, []() { return true; }); });
+    abortedLoad.join();
+    EXPECT_FALSE(finished);
+    EXPECT_TRUE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+
+    std::thread load([&]() { finished = SceneOps::loadProjectionLensMaps(payload, std::function<bool()>()); });
+    load.join();
+    EXPECT_TRUE(finished);
+    EXPECT_FALSE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+    SceneLensMaps::clearCache();
 }
 
 // A projection that stays live exports its lens map as an EXR the written texture reads, whose

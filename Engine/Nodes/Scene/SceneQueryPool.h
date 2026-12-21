@@ -35,6 +35,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -90,6 +91,9 @@ public:
 
         // The lens maps of the borrowed payload's projections the stage resolved.
         LiveTextureSourceList getProjectionLensMaps() const;
+
+        // SceneStage::getPendingLensMaps() of the stage: load them with the lease released, then borrow again.
+        std::vector<SceneLensMaps::Request> getPendingLensMaps() const;
 
         // How many times the stage's payload inclusion has changed in its life.
         U64 getLoadEditCount() const;

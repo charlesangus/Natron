@@ -30,10 +30,12 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -41,6 +43,7 @@
 #include "Engine/Nodes/Image/FilterKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneLensSource.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Transform/CardProjectMath.h"
@@ -135,7 +138,8 @@ inline constexpr NodeSpec kCardProject25DNodeSpec = {
                    "one lens.\n"
                    "Without an Undistort map, the Projection Lens of the Projection camera takes the distortion out of "
                    "the Source; without a Redistort map, the Render Lens of the Render camera puts it into the result. "
-                   "Each lens spans its camera's aperture as Fit Mode places it over the format.\n"
+                   "Each lens spans its camera's aperture as Fit Mode places it over the format. A lens with lens "
+                   "maps and no model applies its maps the same way.\n"
                    "Where the card does not cover a pixel, or the card is behind either camera, the output is Outside.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_CARDPROJECT25D,
@@ -295,10 +299,23 @@ private:
         double gain[2] = { 1., 1. };
     };
 
-    // The scene lenses of one shutter sample, over the lens pixels of the output and Source formats.
+    // The maps of a scene lens without a model, whose format spans span, in lens pixels.
+    struct LensMap {
+        bool active = false;
+        SceneLensMaps::Request request;
+        LensModels::Frame span {};
+        // Set by loadLensMaps(): the map, and the region its pixels cover in canonical coordinates.
+        MapFieldConstPtr field;
+        RectD frame;
+    };
+
+    // The scene lenses of one shutter sample, over the lens pixels of the output and Source
+    // formats. Where a side's map is active, it stands for the side's model.
     struct SampleLenses {
         bool projection = false;
         bool render = false;
+        LensMap projectionMap;
+        LensMap renderMap;
         LensModels::Model projectionModel {};
         LensModels::Model renderModel {};
     };
@@ -452,8 +469,9 @@ private:
     /**
      * @brief With a single lens map, solves its inverse before the render, which renderOpGpu()
      * then only looks up: reading the map there would render upstream while a GPU region holds
-     * its device buffers. The continuation holds the inverse until the render has read it and
-     * ends the render with the solve's status.
+     * its device buffers. The maps of scene lenses are loaded here for the same reason: one may be
+     * a live image a node renders. The continuation holds the inverse and the maps until the render
+     * has read them and ends the render with their status.
      **/
     virtual bool getRenderContinuation(const RenderContinuationArgs& args,
                                        RenderContinuation* continuation) OVERRIDE FINAL;
@@ -534,6 +552,25 @@ private:
                        SampleLenses* lenses,
                        std::string* error,
                        std::string* warning) WARN_UNUSED_RETURN;
+
+    // The lenses buildSamples() gives at time; false when they do not resolve.
+    bool lensesAt(double time, ViewIdx view, std::vector<SampleLenses>* lenses) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Loads the map of every active LensMap of lenses, or with load false only looks for the
+     * ones loaded already. False when one is missing, with the reason; an empty reason means the
+     * render was aborted, or load was false. With load true, not for the main thread.
+     **/
+    bool loadLensMaps(bool load, std::vector<SampleLenses>* lenses, std::string* error) WARN_UNUSED_RETURN;
+
+    // map as the render samples it, over the region its pixels cover. Any thread.
+    MapFieldConstPtr lensMapField(const SceneLensMaps::MapConstPtr& map) WARN_UNUSED_RETURN;
+
+    // Whether one shutter sample's map serves another's.
+    static bool sameLensMap(const LensMap& a, const LensMap& b) WARN_UNUSED_RETURN;
+
+    // Whether the GPU can take the lenses of every sample: it binds one map per side.
+    bool gpuTakesLensMaps(const std::vector<SampleLenses>& lenses, std::uint64_t maxScratchBytes) WARN_UNUSED_RETURN;
 
     /**
      * @brief Shows message as the render's own, replacing the one it showed last; empty shows
@@ -642,6 +679,12 @@ private:
     // The keys a render is solving now, and the signal each solve ends with.
     std::vector<U64> _inverseSolving;
     std::condition_variable _inverseReady;
+    std::mutex _lensMapMutex;
+    // Most recently used first.
+    std::list<std::pair<SceneLensMaps::MapConstPtr, MapFieldConstPtr>> _lensMapFields;
+    // Whether a lens resolved to maps since the node's hash last changed. A stale value costs a
+    // probe that finds nothing, or a GPU render that finds no loaded map and goes to the CPU.
+    std::atomic<bool> _sceneMaps { false };
     mutable std::mutex _gizmoMutex;
     // The key of the camera last evaluated, and that camera, null when it did not resolve.
     U64 _gizmoKey = 0;

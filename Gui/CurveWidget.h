@@ -55,14 +55,16 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 class CurveWidgetPrivate;
+class CurveWidgetTestAccess;
 
 class CurveWidget
     : public QOpenGLWidget, public OverlaySupport
 {
     friend class CurveGui;
     friend class CurveWidgetPrivate;
+    friend class CurveWidgetTestAccess;
 
-GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 

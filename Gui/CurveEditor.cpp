@@ -857,6 +857,13 @@ NodeCurveEditorElement::checkVisibleState(bool autoSelectOnShow)
     }
 } // NodeCurveEditorElement::checkVisibleState
 
+// Whether a curve has more to show than a constant value.
+static bool
+isAnimatedOrReadOnly(const CurveGui& curve)
+{
+    return !curve.isEditable() || curve.getInternalCurve()->isAnimated();
+}
+
 bool
 NodeCurveEditorElement::showsOwnCurve() const
 {
@@ -865,6 +872,9 @@ NodeCurveEditorElement::showsOwnCurve() const
     }
     if (DriverCurveGui* isDriverCurve = dynamic_cast<DriverCurveGui*>(_curve.get())) {
         return isDriverCurve->isShown();
+    }
+    if (!_curve->isEditable()) {
+        return true;
     }
     CurvePtr curve = _curve->getInternalCurve();
     KnobIPtr knob = getInternalKnob();
@@ -989,7 +999,7 @@ NodeCurveEditorElement::NodeCurveEditorElement(QTreeWidget* tree,
     }
     if (curve) {
         // even when there is only one keyframe, there may be tangents!
-        if (curve->getInternalCurve()->getKeyFramesCount() > 0) {
+        if (!curve->isEditable() || (curve->getInternalCurve()->getKeyFramesCount() > 0)) {
             _curveDisplayed = true;
         }
     } else {
@@ -1031,7 +1041,7 @@ NodeCurveEditorElement::NodeCurveEditorElement(QTreeWidget* tree,
         _curveDisplayed = isDriverCurve->isShown();
     } else if (curve) {
         // even when there is only one keyframe, there may be tangents!
-        if (curve->getInternalCurve()->getKeyFramesCount() > 0) {
+        if (!curve->isEditable() || (curve->getInternalCurve()->getKeyFramesCount() > 0)) {
             _curveDisplayed = true;
         }
     } else {
@@ -1055,7 +1065,7 @@ CurveEditor::centerOn(const std::vector<CurvePtr> & curves)
         const NodeCurveEditorContext::Elements & elems = (*it)->getElements();
         for (NodeCurveEditorContext::Elements::const_iterator it2 = elems.begin(); it2 != elems.end(); ++it2) {
             CurveGuiPtr curve = (*it2)->getCurve();
-            if (curve) {
+            if (curve && curve->isEditable()) {
                 std::vector<CurvePtr>::const_iterator found =
                     std::find( curves.begin(), curves.end(), curve->getInternalCurve() );
                 if ( found != curves.end() ) {
@@ -1272,7 +1282,7 @@ CurveEditor::showCurve(const KnobGuiPtr& knob,
                        int dimension)
 {
     NodeCurveEditorElement* elem = _imp->findNodeElement(knob, dimension);
-    if (elem && !elem->isHiddenByFold() && elem->getCurve()->getInternalCurve()->isAnimated()) {
+    if (elem && !elem->isHiddenByFold() && isAnimatedOrReadOnly(*elem->getCurve())) {
         elem->getCurve()->setVisible(true);
         elem->getTreeItem()->setHidden(false);
         if (elem->getTreeItem()->parent()) {
@@ -1292,7 +1302,7 @@ CurveEditor::showCurves(const KnobGuiPtr& knob)
 {
     for (int i = 0; i < knob->getKnob()->getDimension(); ++i) {
         NodeCurveEditorElement* elem = _imp->findNodeElement(knob, i);
-        if (elem && !elem->isHiddenByFold() && elem->getCurve()->getInternalCurve()->isAnimated()) {
+        if (elem && !elem->isHiddenByFold() && isAnimatedOrReadOnly(*elem->getCurve())) {
             elem->getCurve()->setVisible(true);
             elem->getTreeItem()->setHidden(false);
             if (elem->getTreeItem()->parent()) {
@@ -1411,7 +1421,7 @@ recursiveSelectElement(const std::list<NodeCurveEditorElement*>& elements,
         for (std::list<NodeCurveEditorElement*>::const_iterator it = elements.begin(); it != elements.end(); ++it) {
             CurveGuiPtr curve = (*it)->getCurve();
             cur->setSelected(true);
-            if (curve && !(*it)->isHiddenByFold() && curve->getInternalCurve()->isAnimated()) {
+            if (curve && !(*it)->isHiddenByFold() && isAnimatedOrReadOnly(*curve)) {
                 curves->push_back(curve);
             }
         }
@@ -1420,7 +1430,7 @@ recursiveSelectElement(const std::list<NodeCurveEditorElement*>& elements,
             if ( (*it)->getTreeItem() == cur ) {
                 CurveGuiPtr curve = (*it)->getCurve();
                 cur->setSelected(true);
-                if ( curve  && curve->getInternalCurve()->isAnimated() ) {
+                if (curve && isAnimatedOrReadOnly(*curve)) {
                     curves->push_back(curve);
                 } else {
                     for (int i = 0; i < cur->childCount(); ++i) {
@@ -2020,7 +2030,9 @@ CurveEditor::setSelectedCurve(const CurveGuiPtr& curve)
 {
     KnobCurveGuiPtr knobCurve = std::dynamic_pointer_cast<KnobCurveGui>(curve);
 
-    if (curve && !knobCurve) {
+    // A read-only plot clears the selected knob curve: the expression line and the loop, negate and
+    // reverse actions would otherwise edit a curve that no longer looks selected.
+    if (curve && !knobCurve && curve->isEditable()) {
         return;
     }
 

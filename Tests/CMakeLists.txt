@@ -551,6 +551,7 @@ set(GuiTests_SOURCES
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
+    ReadOnlyCurveGui_Test.cpp
     RenderDialogRange_Test.cpp
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp

@@ -264,13 +264,74 @@ CurveGui::nextPointForSegment(const double x, // < in curve coordinates
 Curve::YRange
 CurveGui::getCurveYRange() const
 {
-    return getInternalCurve()->getCurveYRange();
+    CurvePtr curve = getInternalCurve();
+
+    if (!curve) {
+        return Curve::YRange(-std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity());
+    }
+
+    return curve->getCurveYRange();
 }
 
 CurvePtr
 CurveGui::getInternalCurve() const
 {
     return _internalCurve;
+}
+
+bool
+CurveGui::getPlotBounds(RectD* /*bounds*/) const
+{
+    return false;
+}
+
+QPointF
+CurveGui::toCurveCoordinates(double widgetX,
+                             double widgetY) const
+{
+    return _curveWidget->toZoomCoordinates(widgetX, widgetY);
+}
+
+QPointF
+CurveGui::toWidgetCoordinates(double x,
+                              double y) const
+{
+    return _curveWidget->toWidgetCoordinates(x, y);
+}
+
+RectD
+CurveGui::getVisibleRect() const
+{
+    const QPointF btmLeft = _curveWidget->toZoomCoordinates(0, _curveWidget->height() - 1);
+    const QPointF topRight = _curveWidget->toZoomCoordinates(_curveWidget->width() - 1, 0);
+
+    return RectD(btmLeft.x(), btmLeft.y(), topRight.x(), topRight.y());
+}
+
+QColor
+CurveGui::getDrawColor() const
+{
+    return _selected ? _curveWidget->getSelectedCurveColor() : _color;
+}
+
+void
+CurveGui::drawName(int curveIndex,
+                   int curvesCount) const
+{
+    const RectD visible = getVisibleRect();
+    const double interval = visible.width() / (double)curvesCount;
+    const double textX = _curveWidget->toZoomCoordinates(15, 0).x() + interval * (double)curveIndex;
+    double textY;
+
+    try {
+        textY = evaluate(_internalCurve && !_internalCurve->isAnimated(), textX);
+    } catch (...) {
+        textY = evaluate(true, textX);
+    }
+
+    if ((textX >= visible.left()) && (textX <= visible.right()) && (textY >= visible.bottom()) && (textY <= visible.top())) {
+        _curveWidget->renderText(textX, textY, _name, _color, _curveWidget->getFont());
+    }
 }
 
 static void
@@ -393,7 +454,7 @@ CurveGui::drawCurve(int curveIndex,
 
     QPointF btmLeft = _curveWidget->toZoomCoordinates(0, _curveWidget->height() - 1);
     QPointF topRight = _curveWidget->toZoomCoordinates(_curveWidget->width() - 1, 0);
-    const QColor & curveColor = _selected ?  _curveWidget->getSelectedCurveColor() : _color;
+    const QColor curveColor = getDrawColor();
 
     {
         GLProtectAttrib a(GL_HINT_BIT | GL_ENABLE_BIT | GL_LINE_BIT | GL_COLOR_BUFFER_BIT | GL_POINT_BIT | GL_CURRENT_BIT);
@@ -447,21 +508,7 @@ CurveGui::drawCurve(int curveIndex,
 
         //render the name of the curve
         glColor4f(1.f, 1.f, 1.f, 1.f);
-
-
-        double interval = ( topRight.x() - btmLeft.x() ) / (double)curvesCount;
-        double textX = _curveWidget->toZoomCoordinates(15, 0).x() + interval * (double)curveIndex;
-        double textY;
-
-        try {
-            textY = evaluate(_internalCurve && !_internalCurve->isAnimated(), textX);
-        } catch (...) {
-            textY = evaluate(true, textX);
-        }
-
-        if ( ( textX >= btmLeft.x() ) && ( textX <= topRight.x() ) && ( textY >= btmLeft.y() ) && ( textY <= topRight.y() ) ) {
-            _curveWidget->renderText( textX, textY, _name, _color, _curveWidget->getFont() );
-        }
+        drawName(curveIndex, curvesCount);
         glColor4f( curveColor.redF(), curveColor.greenF(), curveColor.blueF(), curveColor.alphaF() );
 
         //draw keyframes
@@ -591,31 +638,54 @@ CurveGui::setVisibleAndRefresh(bool visible)
 bool
 CurveGui::areKeyFramesTimeClampedToIntegers() const
 {
-    return getInternalCurve()->areKeyFramesTimeClampedToIntegers();
+    CurvePtr curve = getInternalCurve();
+
+    return curve && curve->areKeyFramesTimeClampedToIntegers();
 }
 
 bool
 CurveGui::areKeyFramesValuesClampedToBooleans() const
 {
-    return getInternalCurve()->areKeyFramesValuesClampedToBooleans();
+    CurvePtr curve = getInternalCurve();
+
+    return curve && curve->areKeyFramesValuesClampedToBooleans();
 }
 
 bool
 CurveGui::areKeyFramesValuesClampedToIntegers() const
 {
-    return getInternalCurve()->areKeyFramesValuesClampedToIntegers();
+    CurvePtr curve = getInternalCurve();
+
+    return curve && curve->areKeyFramesValuesClampedToIntegers();
 }
 
 bool
 CurveGui::isYComponentMovable() const
 {
-    return getInternalCurve()->isYComponentMovable();
+    CurvePtr curve = getInternalCurve();
+
+    return curve && curve->isYComponentMovable();
 }
 
 KeyFrameSet
 CurveGui::getKeyFrames() const
 {
-    return getInternalCurve()->getKeyFrames_mt_safe();
+    CurvePtr curve = getInternalCurve();
+
+    return curve ? curve->getKeyFrames_mt_safe() : KeyFrameSet();
+}
+
+int
+CurveGui::getKeyFrameIndex(double /*time*/) const
+{
+    return -1;
+}
+
+KeyFrame
+CurveGui::setKeyFrameInterpolation(KeyframeTypeEnum /*interp*/,
+                                   int /*index*/)
+{
+    return KeyFrame();
 }
 
 KnobCurveGui::KnobCurveGui(CurveWidget* curveWidget,

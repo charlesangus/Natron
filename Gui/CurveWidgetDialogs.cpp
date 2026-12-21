@@ -100,7 +100,15 @@ ImportExportCurveDialog::ImportExportCurveDialog(bool isExportDialog,
         xstart = std::numeric_limits<double>::infinity();
         xend = -std::numeric_limits<double>::infinity();
         for (size_t i = 0; i < curves.size(); ++i) {
-            std::pair<double, double> r = curves[i]->getInternalCurve()->getXRange();
+            std::pair<double, double> r;
+            RectD plotBounds;
+            if (CurvePtr internalCurve = curves[i]->getInternalCurve()) {
+                r = internalCurve->getXRange();
+            } else if (curves[i]->getPlotBounds(&plotBounds)) {
+                r = std::make_pair(plotBounds.left(), plotBounds.right());
+            } else {
+                continue;
+            }
             if (r.first < xstart) {
                 xstart = r.first;
             }

@@ -404,13 +404,13 @@ TEST_F(EditScopeSpikeTest, TheScopeRoundTripsThroughAProjectSaveWithItsProcessor
     expectTranslation(PXR_NS::GfVec3d(2., 0., 0.), boxA);
 }
 
-TEST_F(EditScopeSpikeTest, APatternWithOnePathPerLineIsAUnion)
+TEST_F(EditScopeSpikeTest, APatternWithSpaceSeparatedPathsIsAUnion)
 {
-    const std::string lines("/BoxA\n/BoxB\n");
+    const std::string paths("/BoxA /BoxB");
 
     PrimSelector::Reach reach;
     std::string error;
-    ASSERT_TRUE(PrimSelector::getReach(lines, &reach, &error)) << error;
+    ASSERT_TRUE(PrimSelector::getReach(paths, &reach, &error)) << error;
     EXPECT_TRUE(reach.literalOnly);
     std::vector<std::string> literals = reach.literals;
     std::sort(literals.begin(), literals.end());
@@ -420,7 +420,7 @@ TEST_F(EditScopeSpikeTest, APatternWithOnePathPerLineIsAUnion)
     ASSERT_TRUE(bool(edit));
     const KnobStringPtr pattern = patternKnobOf(edit);
     ASSERT_TRUE(bool(pattern));
-    pattern->setValue(lines);
+    pattern->setValue(paths);
 
     PXR_NS::GfVec3d boxA, boxB;
     ASSERT_NO_FATAL_FAILURE(readWorldTranslation(_mergeDown, "/BoxA", &boxA));

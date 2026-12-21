@@ -669,7 +669,7 @@ future core work has solid ground to build on.
 | M570 | Scene Query Expression API | done | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |
 | M571 | Prim Inspector Value Sources | done | - | natron-executor-6 | E27 | F38 | | [M571-prim-inspector-value-sources.md](PLAN/MILESTONES/M571-prim-inspector-value-sources.md) |
 | M572 | Render Region | todo | - |  | E27 | F38 | | [M572-render-region.md](PLAN/MILESTONES/M572-render-region.md) |
-| M573 | USDLightMixer Node | doing | M520 | natron-executor-1 | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
+| M573 | USDLightMixer Node | done | M520 | natron-executor-1 | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
 | M575 | USD Restructure And Graft | todo | M520, M567 |  | E27 | F38 | | [M575-usd-restructure-and-graft.md](PLAN/MILESTONES/M575-usd-restructure-and-graft.md) |
 | M576 | Point Instance Extract And Prune | doing | M520 | natron-executor-5 | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |

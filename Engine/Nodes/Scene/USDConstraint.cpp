@@ -1,0 +1,1022 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "USDConstraint.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "Engine/AppInstance.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneConstraintMath.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+const char* const kOpPrefix = "xformOp:transform:";
+
+struct Option {
+    const char* id;
+    const char* label;
+    const char* tooltip;
+};
+
+std::vector<ChoiceOption>
+makeOptions(const std::vector<Option>& options)
+{
+    std::vector<ChoiceOption> result;
+
+    for (const Option& option : options) {
+        result.push_back(ChoiceOption(option.id,
+                                      EffectInstance::tr(option.label).toStdString(),
+                                      EffectInstance::tr(option.tooltip).toStdString()));
+    }
+
+    return result;
+}
+
+// In the order of SceneConstraintMath::AxisEnum.
+std::vector<Option>
+axisOptions()
+{
+    return {
+        { "positiveX", "+X", "The prim's positive X axis." },
+        { "negativeX", "-X", "The prim's negative X axis." },
+        { "positiveY", "+Y", "The prim's positive Y axis." },
+        { "negativeY", "-Y", "The prim's negative Y axis." },
+        { "positiveZ", "+Z", "The prim's positive Z axis." },
+        { "negativeZ", "-Z", "The prim's negative Z axis, the one cameras and lights look down." },
+    };
+}
+
+std::vector<Option>
+inputSourceOptions()
+{
+    return {
+        { "firstInput", "First Input", "The prim is read from the Scene input." },
+        { "secondInput", "Second Input", "The prim is read from the Target input, whose world space is taken to be the "
+                                         "Scene input's." },
+    };
+}
+
+/**
+ * Whether the world transform of prim may change over time: USD's answer for prim and each
+ * ancestor its transform inherits.
+ **/
+bool
+worldMightVary(PXR_NS::UsdGeomXformCache* cache,
+               const PXR_NS::UsdPrim& prim)
+{
+    for (PXR_NS::UsdPrim at = prim; at && !at.IsPseudoRoot(); at = at.GetParent()) {
+        if (cache->TransformMightBeTimeVarying(at)) {
+            return true;
+        }
+        if (cache->GetResetXformStack(at)) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+// Whether the prim at path is absent from stage because a payload above it is unloaded.
+bool
+mayBeInUnloadedPayload(const PXR_NS::UsdStageRefPtr& stage,
+                       const PXR_NS::SdfPath& path)
+{
+    for (PXR_NS::SdfPath at = path.GetParentPath(); !at.IsEmpty() && (at != PXR_NS::SdfPath::AbsoluteRootPath()); at = at.GetParentPath()) {
+        const PXR_NS::UsdPrim ancestor = stage->GetPrimAtPath(at);
+        if (ancestor) {
+            return ancestor.HasPayload() && !ancestor.IsLoaded();
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Why the prim at path on stage cannot be a target, or empty when it can. Never loads a payload to
+ * find it.
+ **/
+std::string
+describeUnusableTarget(const PXR_NS::UsdStageRefPtr& stage,
+                       const PXR_NS::SdfPath& path)
+{
+    const QString name = QString::fromStdString(path.GetString());
+    const PXR_NS::UsdPrim prim = stage ? stage->GetPrimAtPath(path) : PXR_NS::UsdPrim();
+    QString reason;
+
+    if (!prim) {
+        if (stage && mayBeInUnloadedPayload(stage, path)) {
+            reason = EffectInstance::tr("Target Prim %1 is not in the scene; it may be inside an unloaded payload.").arg(name);
+        } else {
+            reason = EffectInstance::tr("Target Prim %1 is not in the scene.").arg(name);
+        }
+    } else if (!prim.IsActive()) {
+        reason = EffectInstance::tr("Target Prim %1 is inactive.").arg(name);
+    } else if (!prim.IsA<PXR_NS::UsdGeomXformable>()) {
+        reason = EffectInstance::tr("Target Prim %1 cannot hold a transform.").arg(name);
+    }
+    if (reason.isEmpty()) {
+        return std::string();
+    }
+
+    return (reason + QLatin1Char(' ') + EffectInstance::tr("The scene is passed through unchanged.")).toStdString();
+}
+} // anonymous namespace
+
+struct USDConstraint::Knobs {
+    KnobChoiceWPtr type;
+    PrimSelector primPattern;
+    KnobChoiceWPtr targetSource;
+    KnobStringWPtr targetPrim;
+    KnobBoolWPtr hideTarget;
+
+    KnobBoolWPtr position;
+    KnobBoolWPtr rotation;
+    KnobBoolWPtr scale;
+    KnobBoolWPtr shear;
+    KnobBoolWPtr maintainOffset;
+    KnobDoubleWPtr referenceFrame;
+    KnobDoubleWPtr targetOffset;
+    KnobBoolWPtr relativeOffset;
+    KnobChoiceWPtr offsetMethod;
+    KnobDoubleWPtr offsetFrame;
+    KnobBoolWPtr integerFrames;
+    KnobDoubleWPtr offsetTime;
+
+    KnobDoubleWPtr targetPosition;
+    KnobChoiceWPtr lookAtAxis;
+    KnobChoiceWPtr lookUpAxis;
+    KnobChoiceWPtr upVectorMode;
+    KnobDoubleWPtr upVector;
+    KnobChoiceWPtr upSource;
+    KnobStringWPtr upPrim;
+    KnobDoubleWPtr twist;
+
+    KnobChoiceWPtr parametrization;
+    KnobStringWPtr distanceAttribute;
+    KnobDoubleWPtr pathPosition;
+    KnobChoiceWPtr lookAtMode;
+    KnobStringWPtr directionAttribute;
+    KnobChoiceWPtr lookAtSource;
+    KnobStringWPtr lookAtPrim;
+    KnobChoiceWPtr lookUpMode;
+    KnobStringWPtr upAttribute;
+    KnobDoubleWPtr roll;
+};
+
+USDConstraint::USDConstraint(NodePtr node)
+    : NativeEffectBase(node)
+    , _knobs(new Knobs())
+{
+}
+
+USDConstraint::~USDConstraint()
+{
+}
+
+const NodeSpec*
+USDConstraint::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+void
+USDConstraint::initializeKnobs()
+{
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+    Knobs& k = *_knobs;
+
+    const auto makeChoice = [this, &page](const char* name,
+                                          const QString& label,
+                                          const QString& tooltip,
+                                          const std::vector<Option>& options,
+                                          int defaultIndex) {
+        KnobChoicePtr knob = createKnob<KnobChoice>(label);
+        knob->setName(name);
+        knob->setHintToolTip(tooltip);
+        knob->populateChoices(makeOptions(options));
+        knob->setDefaultValue(defaultIndex);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    const auto makeBool = [this, &page](const char* name,
+                                        const QString& label,
+                                        const QString& tooltip,
+                                        bool defaultValue) {
+        KnobBoolPtr knob = createKnob<KnobBool>(label);
+        knob->setName(name);
+        knob->setHintToolTip(tooltip);
+        knob->setDefaultValue(defaultValue);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    const auto makeDouble = [this, &page](const char* name,
+                                          const QString& label,
+                                          const QString& tooltip,
+                                          int dimensions,
+                                          const std::vector<double>& defaults,
+                                          bool animatable) {
+        KnobDoublePtr knob = createKnob<KnobDouble>(label, dimensions);
+        knob->setName(name);
+        knob->setHintToolTip(tooltip);
+        for (int d = 0; d < dimensions; ++d) {
+            knob->setDefaultValue((d < (int)defaults.size()) ? defaults[d] : 0., d);
+        }
+        knob->setAnimationEnabled(animatable);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    const auto makePrimPath = [this, &page](const char* name,
+                                            const QString& label,
+                                            const QString& tooltip) {
+        KnobStringPtr knob = createKnob<KnobString>(label);
+        knob->setName(name);
+        knob->setHintToolTip(tooltip);
+        knob->setAnimationEnabled(false);
+        knob->setPrimPathHint(KnobString::ePrimPathHintPath);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    const auto makeString = [this, &page](const char* name,
+                                          const QString& label,
+                                          const QString& tooltip) {
+        KnobStringPtr knob = createKnob<KnobString>(label);
+        knob->setName(name);
+        knob->setHintToolTip(tooltip);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+
+        return knob;
+    };
+
+    k.type = makeChoice(kUSDConstraintParamType, tr("Type"),
+                        tr("How the matched prims are attached to the target."),
+                        {
+                            { "parent", "Parent", "The prims follow the target as if they were parented to it." },
+                            { "aim", "Aim", "The prims turn to look at the target." },
+                            { "followPath", "Follow Path", "The prims move along a BasisCurves target." },
+                        },
+                        (int)eTypeParent);
+
+    k.primPattern.create(this, page, kUSDConstraintParamPrimPattern, tr("Prim Pattern"),
+                         tr("The prims to constrain. Only prims that can hold a transform match."));
+
+    k.targetSource = makeChoice(kUSDConstraintParamTargetSource, tr("Target Source"),
+                                tr("Where the target comes from."),
+                                {
+                                    { "firstInput", "First Input", "Target Prim is read from the Scene input." },
+                                    { "secondInput", "Second Input", "Target Prim is read from the Target input, whose world "
+                                                                     "space is taken to be the Scene input's." },
+                                    { "position", "Position", "The target is Target Position, a point in world space. Aim "
+                                                              "only." },
+                                },
+                                (int)eTargetSourceFirstInput);
+
+    k.targetPrim = makePrimPath(kUSDConstraintParamTargetPrim, tr("Target Prim"),
+                                tr("The prim the matched prims are attached to, such as /World/Rig/Hand. Its world "
+                                   "transform is read at every frame; a prim inside an unloaded payload is not loaded to "
+                                   "find it."));
+
+    k.hideTarget = makeBool(kUSDConstraintParamHideTarget, tr("Hide Target"),
+                            tr("Makes the target prim invisible in the output when it comes from the First Input."),
+                            false);
+
+    k.position = makeBool(kUSDConstraintParamPosition, tr("Position"),
+                          tr("The prims take their position from the target. Off, they keep their own."), true);
+    k.rotation = makeBool(kUSDConstraintParamRotation, tr("Rotation"),
+                          tr("The prims take their rotation from the target. Off, they keep their own."), true);
+    k.scale = makeBool(kUSDConstraintParamScale, tr("Scale"),
+                       tr("The prims take their scale from the target. Off, they keep their own."), true);
+    k.shear = makeBool(kUSDConstraintParamShear, tr("Shear"),
+                       tr("The prims take their shear from the target. Off, they keep their own."), true);
+
+    k.maintainOffset = makeBool(kUSDConstraintParamMaintainOffset, tr("Maintain Offset"),
+                                tr("Keeps each prim where it is at Reference Frame and moves it with the target from "
+                                   "there, rather than snapping it onto the target. Changing Type sets it to the Type's "
+                                   "default: on for Parent, off for Follow Path."),
+                                true);
+
+    double firstFrame = 1., lastFrame = 1.;
+    AppInstancePtr app = getApp();
+    if (app && app->getProject()) {
+        app->getProject()->getFrameRange(&firstFrame, &lastFrame);
+    }
+    k.referenceFrame = makeDouble(kUSDConstraintParamReferenceFrame, tr("Reference Frame"),
+                                  tr("The frame Maintain Offset measures each prim's offset from the target at. A frame "
+                                     "outside the project range is read from the scene all the same."),
+                                  1, { firstFrame }, false);
+
+    k.targetOffset = makeDouble(kUSDConstraintParamTargetOffset, tr("Target Offset"),
+                                tr("A translation in the target's own space applied to the target before the prims "
+                                   "follow it."),
+                                3, { 0., 0., 0. }, true);
+
+    k.relativeOffset = makeBool(kUSDConstraintParamRelativeOffset, tr("Relative Offset"),
+                                tr("Reads the target at a shifted time, so the prims lag behind or lead it."), false);
+    k.offsetMethod = makeChoice(kUSDConstraintParamOffsetMethod, tr("Offset Method"),
+                                tr("How the time shift of Relative Offset is given."),
+                                {
+                                    { "byFrame", "By Frame", "The shift is Offset Frame, in frames." },
+                                    { "byTime", "By Time", "The shift is Offset Time, in seconds." },
+                                },
+                                (int)eOffsetMethodByFrame);
+    k.offsetFrame = makeDouble(kUSDConstraintParamOffsetFrame, tr("Offset Frame"),
+                               tr("Frames added to the current frame to read the target at: negative lags behind it, "
+                                  "positive leads it."),
+                               1, { 0. }, true);
+    k.integerFrames = makeBool(kUSDConstraintParamIntegerFrames, tr("Integer Frames"),
+                               tr("Rounds Offset Frame to a whole number of frames."), true);
+    k.offsetTime = makeDouble(kUSDConstraintParamOffsetTime, tr("Offset Time"),
+                              tr("Seconds added to the current time to read the target at: negative lags behind it, "
+                                 "positive leads it."),
+                              1, { 0. }, true);
+
+    k.targetPosition = makeDouble(kUSDConstraintParamTargetPosition, tr("Target Position"),
+                                  tr("The point in world space the prims look at when Target Source is Position."),
+                                  3, { 0., 0., 0. }, true);
+    k.lookAtAxis = makeChoice(kUSDConstraintParamLookAtAxis, tr("Look At Axis"),
+                              tr("The prim's axis that is turned towards the target."),
+                              axisOptions(), (int)SceneConstraintMath::eAxisNegativeZ);
+    k.lookUpAxis = makeChoice(kUSDConstraintParamLookUpAxis, tr("Look Up Axis"),
+                              tr("The prim's axis that is turned towards the up vector. It must not lie on the line of "
+                                 "Look At Axis."),
+                              axisOptions(), (int)SceneConstraintMath::eAxisPositiveY);
+    k.upVectorMode = makeChoice(kUSDConstraintParamUpVectorMode, tr("Up Vector Mode"),
+                                tr("The direction Look Up Axis is turned towards."),
+                                {
+                                    { "xAxis", "X Axis", "The world X axis." },
+                                    { "yAxis", "Y Axis", "The world Y axis." },
+                                    { "zAxis", "Z Axis", "The world Z axis." },
+                                    { "fromPrimitive", "From Primitive", "From the prim towards Up Prim's origin." },
+                                    { "custom", "Custom", "Up Vector, in world space." },
+                                },
+                                (int)eUpVectorModeYAxis);
+    k.upVector = makeDouble(kUSDConstraintParamUpVector, tr("Up Vector"),
+                            tr("The up direction in world space when the up mode is Custom."),
+                            3, { 0., 1., 0. }, true);
+    k.upSource = makeChoice(kUSDConstraintParamUpSource, tr("Up Source"),
+                            tr("Which input Up Prim is read from."),
+                            inputSourceOptions(), (int)eInputSourceFirstInput);
+    k.upPrim = makePrimPath(kUSDConstraintParamUpPrim, tr("Up Prim"),
+                            tr("The prim whose origin the prims' Look Up Axis is turned towards when the up mode is "
+                               "From Primitive."));
+    k.twist = makeDouble(kUSDConstraintParamTwist, tr("Twist"),
+                         tr("A turn about the look-at direction, in degrees."),
+                         1, { 0. }, true);
+
+    k.parametrization = makeChoice(kUSDConstraintParamParametrization, tr("Parametrization"),
+                                   tr("How Path Position places the prims along the curve."),
+                                   {
+                                       { "normalizedDistance", "Normalized Distance", "0 is the curve's start and 1 its end, "
+                                                                                      "evenly by length." },
+                                       { "normalizedKnots", "Normalized Knots", "0 is the first point and 1 the last, "
+                                                                                "evenly by point." },
+                                       { "distanceFromStart", "Distance From Start", "A length along the curve from its "
+                                                                                     "start." },
+                                       { "distanceFromEnd", "Distance From End", "A length along the curve back from its "
+                                                                                 "end." },
+                                       { "distancePointAttribute", "Distance Point Attribute", "A value of Distance "
+                                                                                               "Attribute, searched "
+                                                                                               "along the curve." },
+                                   },
+                                   (int)eParametrizationNormalizedDistance);
+    k.distanceAttribute = makeString(kUSDConstraintParamDistanceAttribute, tr("Distance Attribute"),
+                                     tr("The primvar of the curve whose values Path Position is searched in: a float "
+                                        "primvar, or the X of a float3 one."));
+    k.pathPosition = makeDouble(kUSDConstraintParamPathPosition, tr("Path Position"),
+                                tr("Where along the curve the prims sit, in the units Parametrization gives."),
+                                1, { 0. }, true);
+    k.lookAtMode = makeChoice(kUSDConstraintParamLookAtMode, tr("Look At Mode"),
+                              tr("Which way Look At Axis points as the prims move along the curve."),
+                              {
+                                  { "none", "None", "The prims keep their own rotation." },
+                                  { "alongPath", "Along Path", "Along the curve's direction of travel." },
+                                  { "directionAttribute", "Direction Attribute From Path", "Along Direction Attribute, a "
+                                                                                           "vector primvar of the "
+                                                                                           "curve." },
+                                  { "fromPrimitive", "From Primitive", "Towards Look At Prim's origin." },
+                              },
+                              (int)eLookAtModeAlongPath);
+    k.directionAttribute = makeString(kUSDConstraintParamDirectionAttribute, tr("Direction Attribute"),
+                                      tr("The vector primvar of the curve Look At Axis follows."));
+    k.lookAtSource = makeChoice(kUSDConstraintParamLookAtSource, tr("Look At Source"),
+                                tr("Which input Look At Prim is read from."),
+                                inputSourceOptions(), (int)eInputSourceFirstInput);
+    k.lookAtPrim = makePrimPath(kUSDConstraintParamLookAtPrim, tr("Look At Prim"),
+                                tr("The prim whose origin Look At Axis points at when Look At Mode is From Primitive."));
+    k.lookUpMode = makeChoice(kUSDConstraintParamLookUpMode, tr("Look Up Mode"),
+                              tr("The direction Look Up Axis is turned towards as the prims move along the curve."),
+                              {
+                                  { "upAttribute", "Up Attribute From Path", "Up Attribute, a vector primvar of the "
+                                                                             "curve." },
+                                  { "alongPath", "Along Path", "The curve's direction of travel." },
+                                  { "xAxis", "X Axis", "The world X axis." },
+                                  { "yAxis", "Y Axis", "The world Y axis." },
+                                  { "zAxis", "Z Axis", "The world Z axis." },
+                                  { "fromPrimitive", "From Primitive", "From the prim towards Up Prim's origin." },
+                                  { "custom", "Custom", "Up Vector, in world space." },
+                              },
+                              (int)eLookUpModeYAxis);
+    k.upAttribute = makeString(kUSDConstraintParamUpAttribute, tr("Up Attribute"),
+                               tr("The vector primvar of the curve Look Up Axis is turned towards."));
+    k.roll = makeDouble(kUSDConstraintParamRoll, tr("Roll"),
+                        tr("A turn about the direction of travel, in degrees, to bank the prims."),
+                        1, { 0. }, true);
+
+    refreshKnobVisibility();
+} // USDConstraint::initializeKnobs
+
+USDConstraint::TypeEnum
+USDConstraint::getType() const
+{
+    KnobChoicePtr type = _knobs->type.lock();
+    const int value = type ? type->getValue() : (int)eTypeParent;
+
+    if ((value == (int)eTypeAim) || (value == (int)eTypeFollowPath)) {
+        return (TypeEnum)value;
+    }
+
+    return eTypeParent;
+}
+
+std::string
+USDConstraint::getBaseOpName() const
+{
+    return kOpPrefix + getScriptName_mt_safe();
+}
+
+void
+USDConstraint::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    // The op name is the node's name: the layer must be authored again under the new one.
+    invalidateSceneLayer();
+    NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
+    }
+}
+
+void
+USDConstraint::appendNodeContentHash(ContentHasher& h) const
+{
+    h.appendString(getBaseOpName());
+}
+
+void
+USDConstraint::onKnobsLoaded()
+{
+    refreshKnobVisibility();
+}
+
+void
+USDConstraint::refreshKnobVisibility()
+{
+    const Knobs& k = *_knobs;
+    const auto choiceOf = [](const KnobChoiceWPtr& knob) {
+        KnobChoicePtr locked = knob.lock();
+
+        return locked ? locked->getValue() : 0;
+    };
+    const auto boolOf = [](const KnobBoolWPtr& knob) {
+        KnobBoolPtr locked = knob.lock();
+
+        return locked && locked->getValue();
+    };
+    const auto show = [](const auto& knob,
+                         bool visible) {
+        auto locked = knob.lock();
+        if (locked) {
+            locked->setSecret(!visible);
+        }
+    };
+
+    const TypeEnum type = getType();
+    const bool parent = (type == eTypeParent);
+    const bool aim = (type == eTypeAim);
+    const bool followPath = (type == eTypeFollowPath);
+    const int targetSource = choiceOf(k.targetSource);
+    const bool fromPosition = (targetSource == (int)eTargetSourcePosition);
+    const bool maintainOffset = boolOf(k.maintainOffset);
+    const bool relativeOffset = boolOf(k.relativeOffset);
+    const bool byFrame = (choiceOf(k.offsetMethod) == (int)eOffsetMethodByFrame);
+    const int upVectorMode = choiceOf(k.upVectorMode);
+    const int lookAtMode = choiceOf(k.lookAtMode);
+    const int lookUpMode = choiceOf(k.lookUpMode);
+    const bool upFromPrimitive = (aim && (upVectorMode == (int)eUpVectorModeFromPrimitive)) || (followPath && (lookUpMode == (int)eLookUpModeFromPrimitive));
+    const bool upCustom = (aim && (upVectorMode == (int)eUpVectorModeCustom)) || (followPath && (lookUpMode == (int)eLookUpModeCustom));
+
+    show(k.targetPrim, !fromPosition);
+    show(k.hideTarget, !fromPosition);
+
+    show(k.position, parent);
+    show(k.rotation, parent);
+    show(k.scale, parent);
+    show(k.shear, parent);
+    show(k.maintainOffset, parent || followPath);
+    show(k.referenceFrame, (parent || followPath) && maintainOffset);
+    show(k.targetOffset, (parent || aim) && !fromPosition);
+    show(k.relativeOffset, parent);
+    show(k.offsetMethod, parent && relativeOffset);
+    show(k.offsetFrame, parent && relativeOffset && byFrame);
+    show(k.integerFrames, parent && relativeOffset && byFrame);
+    show(k.offsetTime, parent && relativeOffset && !byFrame);
+
+    show(k.targetPosition, aim && fromPosition);
+    show(k.lookAtAxis, aim || followPath);
+    show(k.lookUpAxis, aim || followPath);
+    show(k.upVectorMode, aim);
+    show(k.upVector, upCustom);
+    show(k.upSource, upFromPrimitive);
+    show(k.upPrim, upFromPrimitive);
+    show(k.twist, aim);
+
+    show(k.parametrization, followPath);
+    show(k.distanceAttribute, followPath && (choiceOf(k.parametrization) == (int)eParametrizationDistancePointAttribute));
+    show(k.pathPosition, followPath);
+    show(k.lookAtMode, followPath);
+    show(k.directionAttribute, followPath && (lookAtMode == (int)eLookAtModeDirectionAttribute));
+    show(k.lookAtSource, followPath && (lookAtMode == (int)eLookAtModeFromPrimitive));
+    show(k.lookAtPrim, followPath && (lookAtMode == (int)eLookAtModeFromPrimitive));
+    show(k.lookUpMode, followPath);
+    show(k.upAttribute, followPath && (lookUpMode == (int)eLookUpModeUpAttribute));
+    show(k.roll, followPath);
+} // USDConstraint::refreshKnobVisibility
+
+bool
+USDConstraint::knobChanged(KnobI* k,
+                           ValueChangedReasonEnum reason,
+                           ViewSpec /*view*/,
+                           double /*time*/,
+                           bool /*originatedFromMainThread*/)
+{
+    const Knobs& knobs = *_knobs;
+    const auto is = [k](const auto& knob) {
+        return k == knob.lock().get();
+    };
+
+    if (is(knobs.type)) {
+        refreshKnobVisibility();
+        const bool edited = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonNatronInternalEdited);
+        NodePtr node = getNode();
+        AppInstancePtr app = getApp();
+        const bool loading = !node || !node->isNodeCreated() || (app && app->getProject() && app->getProject()->isLoadingProject());
+        KnobBoolPtr maintainOffset = knobs.maintainOffset.lock();
+        // A project or preset keeps the value it saved; only an edit of Type resets it.
+        if (edited && !loading && maintainOffset) {
+            const bool wanted = (getType() == eTypeParent);
+            if (maintainOffset->getValue() != wanted) {
+                // Merged into the Type edit's command, so one undo restores both.
+                setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOn);
+                maintainOffset->setValueFromPlugin(wanted, ViewSpec::all(), 0);
+                setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
+            }
+        }
+
+        return true;
+    }
+    if (is(knobs.targetSource) || is(knobs.maintainOffset) || is(knobs.relativeOffset) || is(knobs.offsetMethod) || is(knobs.upVectorMode)
+        || is(knobs.parametrization) || is(knobs.lookAtMode) || is(knobs.lookUpMode)) {
+        refreshKnobVisibility();
+
+        return true;
+    }
+
+    return false;
+}
+
+StatusEnum
+USDConstraint::renderScene(const SceneRenderActionArgs& args,
+                           ScenePayload* outputScene,
+                           std::string* errorMessage)
+{
+    switch (getType()) {
+    case eTypeParent:
+        return renderParent(args, outputScene, errorMessage);
+    case eTypeAim:
+        *errorMessage = tr("The Aim type is not implemented yet.").toStdString();
+        break;
+    case eTypeFollowPath:
+        *errorMessage = tr("The Follow Path type is not implemented yet.").toStdString();
+        break;
+    }
+    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+    return eStatusFailed;
+}
+
+StatusEnum
+USDConstraint::renderParent(const SceneRenderActionArgs& args,
+                            ScenePayload* outputScene,
+                            std::string* errorMessage)
+{
+    // Taken before any knob is read, so that an edit landing during the reads moves the key
+    // emitSceneLayer() takes past this one and the matrices read are not memoized under it.
+    SceneLayerMemo::Key layerKey;
+    if (!getSceneLayerKey(SceneLayerReads(), &layerKey, errorMessage)) {
+        return eStatusFailed;
+    }
+    const auto fail = [this, errorMessage]() {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    };
+
+    const Knobs& k = *_knobs;
+    KnobChoicePtr targetSourceKnob = k.targetSource.lock();
+    KnobStringPtr targetPrimKnob = k.targetPrim.lock();
+    KnobBoolPtr hideTargetKnob = k.hideTarget.lock();
+    KnobBoolPtr positionKnob = k.position.lock();
+    KnobBoolPtr rotationKnob = k.rotation.lock();
+    KnobBoolPtr scaleKnob = k.scale.lock();
+    KnobBoolPtr shearKnob = k.shear.lock();
+    KnobBoolPtr maintainOffsetKnob = k.maintainOffset.lock();
+    KnobDoublePtr referenceFrameKnob = k.referenceFrame.lock();
+    KnobDoublePtr targetOffsetKnob = k.targetOffset.lock();
+    KnobBoolPtr relativeOffsetKnob = k.relativeOffset.lock();
+    KnobChoicePtr offsetMethodKnob = k.offsetMethod.lock();
+    KnobDoublePtr offsetFrameKnob = k.offsetFrame.lock();
+    KnobBoolPtr integerFramesKnob = k.integerFrames.lock();
+    KnobDoublePtr offsetTimeKnob = k.offsetTime.lock();
+    if (!targetSourceKnob || !targetPrimKnob || !hideTargetKnob || !positionKnob || !rotationKnob || !scaleKnob || !shearKnob || !maintainOffsetKnob || !referenceFrameKnob
+        || !targetOffsetKnob || !relativeOffsetKnob || !offsetMethodKnob || !offsetFrameKnob || !integerFramesKnob || !offsetTimeKnob) {
+        *errorMessage = tr("The node is being destroyed").toStdString();
+
+        return eStatusFailed;
+    }
+
+    const ScenePayload upstream = args.getInputScene(kUSDConstraintInputScene);
+    const std::string pattern = k.primPattern.getExpression();
+    if (!PrimSelector::validate(pattern, errorMessage)) {
+        return fail();
+    }
+    const int targetSource = targetSourceKnob->getValue();
+    if (targetSource == (int)eTargetSourcePosition) {
+        *errorMessage = tr("Target Source Position is only for the Aim type: Parent follows a target prim.").toStdString();
+
+        return fail();
+    }
+    const bool fromSecondInput = (targetSource == (int)eTargetSourceSecondInput);
+    if (fromSecondInput && !getInput(kUSDConstraintInputTarget)) {
+        *errorMessage = tr("Target Source is Second Input but the Target input is not connected").toStdString();
+
+        return fail();
+    }
+
+    if (upstream.isEmpty() || PrimSelector::isBlank(pattern)) {
+        *outputScene = upstream;
+        clearPersistentMessage(false);
+
+        return eStatusOK;
+    }
+
+    const std::string targetPrimValue = targetPrimKnob->getValue();
+    if (targetPrimValue.empty()) {
+        *outputScene = upstream;
+        setPersistentMessage(eMessageTypeWarning, tr("Target Prim is empty, so nothing is constrained and the scene is passed through unchanged.").toStdString());
+
+        return eStatusOK;
+    }
+    PXR_NS::SdfPath targetPath;
+    if (!SceneNodeAuthoring::getPrimPath(targetPrimKnob, &targetPath, errorMessage)) {
+        return fail();
+    }
+
+    SceneQueryPool::Lease lease;
+    SceneNodeAuthoring::PatternMatches found;
+    const SceneNodeAuthoring::PatternFilter xformable = [](const PXR_NS::UsdPrim& prim) {
+        return prim.IsA<PXR_NS::UsdGeomXformable>();
+    };
+    if (!SceneNodeAuthoring::matchPattern(&_patternMatches, upstream, pattern, args.context, 0, xformable, &lease, &found, errorMessage)) {
+        return fail();
+    }
+    const std::vector<PXR_NS::SdfPath> matches = found.paths;
+    if (matches.empty()) {
+        *outputScene = upstream;
+        setPersistentMessage(eMessageTypeWarning,
+                             SceneNodeAuthoring::describeNoMatch(pattern, found,
+                                                                 tr("only prims that can hold a transform match, and the scene is "
+                                                                    "passed through unchanged")
+                                                                     .toStdString()));
+
+        return eStatusOK;
+    }
+
+    if (!lease.isValid()) {
+        lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+    }
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        if (errorMessage->empty()) {
+            *errorMessage = tr("USD could not compose the input scene.").toStdString();
+        }
+
+        return fail();
+    }
+
+    const ScenePayload targetScene = fromSecondInput ? args.getInputScene(kUSDConstraintInputTarget) : upstream;
+    SceneQueryPool::Lease targetLease;
+    PXR_NS::UsdStageRefPtr targetStage = stage;
+    if (fromSecondInput) {
+        if (!targetScene.isEmpty()) {
+            targetLease = SceneQueryPool::instance().borrow(targetScene, args.getInputContext(kUSDConstraintInputTarget).loadSet, errorMessage);
+            targetStage = targetLease.getStage();
+            if (!targetStage) {
+                if (errorMessage->empty()) {
+                    *errorMessage = tr("USD could not compose the Target input's scene.").toStdString();
+                }
+
+                return fail();
+            }
+        } else {
+            targetStage = PXR_NS::UsdStageRefPtr();
+        }
+    }
+    const std::string unusable = describeUnusableTarget(targetStage, targetPath);
+    if (!unusable.empty()) {
+        *outputScene = upstream;
+        setPersistentMessage(eMessageTypeWarning, unusable);
+
+        return eStatusOK;
+    }
+    if (!fromSecondInput) {
+        for (const PXR_NS::SdfPath& match : matches) {
+            if (targetPath.HasPrefix(match)) {
+                *errorMessage = tr("Target Prim %1 is the matched prim %2 or lies under it, so the constraint would move its own target.")
+                                    .arg(QString::fromStdString(targetPath.GetString()), QString::fromStdString(match.GetString()))
+                                    .toStdString();
+
+                return fail();
+            }
+        }
+    }
+    const PXR_NS::UsdPrim targetPrim = targetStage->GetPrimAtPath(targetPath);
+
+    const std::string baseOpName = getBaseOpName();
+    std::vector<PXR_NS::UsdPrim> sources;
+    std::vector<PXR_NS::TfToken> opNames;
+    for (const PXR_NS::SdfPath& path : matches) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        sources.push_back(prim);
+        opNames.push_back(PXR_NS::TfToken(SceneNodeAuthoring::getFreeOpName(prim, baseOpName)));
+    }
+
+    SceneConstraintMath::ParentComponents components;
+    components.position = positionKnob->getValue();
+    components.rotation = rotationKnob->getValue();
+    components.scale = scaleKnob->getValue();
+    components.shear = shearKnob->getValue();
+    const bool allComponents = components.position && components.rotation && components.scale && components.shear;
+    const bool maintainOffset = maintainOffsetKnob->getValue();
+    const bool relativeOffset = relativeOffsetKnob->getValue();
+    const bool byFrame = (offsetMethodKnob->getValue() == (int)eOffsetMethodByFrame);
+    const bool integerFrames = integerFramesKnob->getValue();
+    const double fps = layerKey.framesPerSecond;
+    // A target in the Target input is not in the output, so there is nothing to hide.
+    const bool hideTarget = hideTargetKnob->getValue() && !fromSecondInput;
+
+    // The frame the target is read at for frame.
+    const auto targetFrameAt = [&](double frame) {
+        if (!relativeOffset) {
+            return frame;
+        }
+        if (byFrame) {
+            const double shift = offsetFrameKnob->getValueAtTime(frame);
+
+            return frame + (integerFrames ? std::round(shift) : shift);
+        }
+
+        return frame + offsetTimeKnob->getValueAtTime(frame) * fps;
+    };
+    const auto targetOffsetAt = [&](double frame) {
+        return PXR_NS::GfVec3d(targetOffsetKnob->getValueAtTime(frame, 0),
+                               targetOffsetKnob->getValueAtTime(frame, 1),
+                               targetOffsetKnob->getValueAtTime(frame, 2));
+    };
+    const auto sourceTime = [&](double frame) {
+        return PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(upstream, frame, fps));
+    };
+    const auto targetTime = [&](double frame) {
+        return PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(targetScene, frame, fps));
+    };
+
+    // The source's own world matrix is only read where some component is kept from it.
+    bool varying = relativeOffset || SceneNodeAuthoring::isAnimated(targetOffsetKnob);
+    if (!varying) {
+        PXR_NS::UsdGeomXformCache probe;
+        varying = worldMightVary(&probe, targetPrim);
+    }
+    if (!varying && !allComponents) {
+        PXR_NS::UsdGeomXformCache probe;
+        for (const PXR_NS::UsdPrim& prim : sources) {
+            if (worldMightVary(&probe, prim)) {
+                varying = true;
+                break;
+            }
+        }
+    }
+
+    SceneLayerEdit range;
+    range.firstFrame = layerKey.firstFrame;
+    range.lastFrame = layerKey.lastFrame;
+    std::vector<double> frames = SceneNodeAuthoring::getSampleFrames(range);
+    if (!varying) {
+        frames.resize(1);
+    }
+
+    std::vector<PXR_NS::GfMatrix4d> offsets(sources.size(), PXR_NS::GfMatrix4d(1.));
+    if (maintainOffset) {
+        const double referenceFrame = referenceFrameKnob->getValue();
+        PXR_NS::UsdGeomXformCache sourceCache(sourceTime(referenceFrame));
+        PXR_NS::UsdGeomXformCache targetCache(targetTime(targetFrameAt(referenceFrame)));
+        const PXR_NS::GfMatrix4d targetWorld = targetCache.GetLocalToWorldTransform(targetPrim);
+        const PXR_NS::GfVec3d targetOffset = targetOffsetAt(referenceFrame);
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            offsets[i] = SceneConstraintMath::maintainOffset(sourceCache.GetLocalToWorldTransform(sources[i]), targetWorld, targetOffset);
+        }
+    }
+
+    // matrices[i][f]: match i at frames[f].
+    std::vector<std::vector<PXR_NS::GfMatrix4d>> matrices(sources.size());
+    std::vector<std::string> singular;
+    std::vector<bool> isSingular(sources.size(), false);
+    for (double frame : frames) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+        PXR_NS::UsdGeomXformCache targetCache(targetTime(targetFrameAt(frame)));
+        const PXR_NS::GfMatrix4d targetWorld = targetCache.GetLocalToWorldTransform(targetPrim);
+        const PXR_NS::GfVec3d targetOffset = targetOffsetAt(frame);
+        PXR_NS::UsdGeomXformCache sourceCache(sourceTime(frame));
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            PXR_NS::GfMatrix4d sourceWorld(1.);
+            if (allComponents) {
+                matrices[i].push_back(SceneConstraintMath::parentWorld(sourceWorld, targetWorld, components, offsets[i], targetOffset));
+                continue;
+            }
+            sourceWorld = sourceCache.GetLocalToWorldTransform(sources[i]);
+            SceneConstraintMath::Components parts;
+            // A singular source has no rotation to keep: the frame keeps the source as it is.
+            if (!SceneConstraintMath::decompose(sourceWorld, &parts)) {
+                matrices[i].push_back(sourceWorld);
+                if (!isSingular[i]) {
+                    isSingular[i] = true;
+                    singular.push_back(matches[i].GetString());
+                }
+                continue;
+            }
+            matrices[i].push_back(SceneConstraintMath::parentWorld(sourceWorld, targetWorld, components, offsets[i], targetOffset));
+        }
+    }
+    lease.release();
+    targetLease.release();
+
+    ContentHasher facts;
+    SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
+    facts.appendBool(varying);
+    facts.appendBool(hideTarget);
+    facts.appendString(targetPath.GetString());
+    facts.appendU64(frames.size());
+    for (double frame : frames) {
+        facts.appendDouble(frame);
+    }
+    facts.appendU64(matches.size());
+    for (std::size_t i = 0; i < matches.size(); ++i) {
+        facts.appendString(matches[i].GetString());
+        facts.appendString(opNames[i].GetString());
+        for (const PXR_NS::GfMatrix4d& matrix : matrices[i]) {
+            facts.appendBytes(matrix.data(), 16 * sizeof(double));
+        }
+    }
+    SceneLayerReads reads;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = facts.finalize();
+    reads.frameRange = varying;
+    reads.valuesRead = true;
+    reads.valuesReadUnder = layerKey;
+    reads.lineage = true;
+
+    const double firstSample = frames.front();
+    SceneLayerMemo::AuthorFunc author = [this, matches, opNames, matrices, varying, firstSample, hideTarget, targetPath](const SceneLayerEdit& edit,
+                                                                                                                         std::string* error) {
+        PXR_NS::UsdStageRefPtr layerStage = SceneNodeAuthoring::openLayerStage(edit, error);
+        if (!layerStage) {
+            if (error->empty()) {
+                *error = tr("USD could not open the node's layer.").toStdString();
+            }
+
+            return false;
+        }
+        for (std::size_t i = 0; i < matches.size(); ++i) {
+            const PXR_NS::SdfPath& path = matches[i];
+            const PXR_NS::TfToken& opName = opNames[i];
+            const std::vector<PXR_NS::GfMatrix4d>& values = matrices[i];
+            PXR_NS::UsdPrim prim = layerStage->OverridePrim(path);
+            if (!prim) {
+                *error = tr("USD could not author over %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+                return false;
+            }
+            const auto matrixAt = [&values, firstSample](double frame) {
+                const long long index = std::llround(frame - firstSample);
+
+                return values[(std::size_t)std::clamp<long long>(index, 0, (long long)values.size() - 1)];
+            };
+            const PXR_NS::UsdAttribute op = prim.CreateAttribute(opName, PXR_NS::SdfValueTypeNames->Matrix4d, false);
+            if (!SceneNodeAuthoring::authorValue(op, edit, varying, matrixAt)) {
+                *error = tr("USD could not author the transform of %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+                return false;
+            }
+            PXR_NS::VtTokenArray opOrder;
+            opOrder.push_back(PXR_NS::UsdGeomXformOpTypes->resetXformStack);
+            opOrder.push_back(opName);
+            const PXR_NS::UsdAttribute orderAttr = prim.CreateAttribute(PXR_NS::UsdGeomTokens->xformOpOrder, PXR_NS::SdfValueTypeNames->TokenArray, false, PXR_NS::SdfVariabilityUniform);
+            if (!orderAttr || !orderAttr.Set(opOrder)) {
+                *error = tr("USD could not author the op order of %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+                return false;
+            }
+        }
+
+        if (hideTarget) {
+            const PXR_NS::UsdGeomImageable target(layerStage->OverridePrim(targetPath));
+            if (!target || !target.CreateVisibilityAttr().Set(PXR_NS::UsdGeomTokens->invisible)) {
+                *error = tr("USD could not hide %1.").arg(QString::fromStdString(targetPath.GetString())).toStdString();
+
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail();
+    }
+
+    std::string warnings = SceneNodeAuthoring::describeReferenceWarnings(found);
+    if (!singular.empty()) {
+        QStringList names;
+        for (const std::string& name : singular) {
+            names.push_back(QString::fromStdString(name));
+        }
+        const std::string note = tr("These prims have a transform that cannot be split into position, rotation, scale and shear on some "
+                                    "frames, which keep the prim's own transform: %1")
+                                     .arg(names.join(QString::fromUtf8(", ")))
+                                     .toStdString();
+        warnings = warnings.empty() ? note : (warnings + "\n" + note);
+    }
+    if (warnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, warnings);
+    }
+
+    return eStatusOK;
+} // USDConstraint::renderParent
+
+NATRON_NAMESPACE_EXIT

@@ -107,6 +107,24 @@ frame that shows it starts.
 
 The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
 
+Storm, Cycles and MoonRay renders are exposed by the render camera's exposure
+attributes: `exposure`, in stops, and the `exposure:time`, `exposure:iso`,
+`exposure:fStop` and `exposure:responsivity` terms. The light is multiplied by
+`responsivity * time * (iso / 100) * 2^exposure / fStop^2`, read at each frame,
+so an `exposure` of -1 halves it. A camera that authors none of them leaves the
+render as it is.
+
+- Exposed: the colour of `rgba`, a visible dome included, the layers of
+  `lpe:` expressions, light groups and light passes (such as
+  `cycles:emission`, `cycles:diffuse_direct` or MoonRay's `beauty_aux`), and the
+  colour of deep samples.
+- Not exposed: alpha, depth, normals, ids, Cryptomatte, primvars, albedo and the
+  Cycles `_color` passes, ambient occlusion, shadow, and any layer whose AOV the
+  node does not know by name.
+- Natron Utility ignores the camera's exposure.
+
+The depth of field `fStop` and the shutter do not change the exposure.
+
 Viewing a USDRender shows the overlays of the nodes whose images are projected or
 textured onto its geometry (see USDProject3D) where the render camera sees them, with
 the same fit mode and at the same time as the render. A part that other geometry hides

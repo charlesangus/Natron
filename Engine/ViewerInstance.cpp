@@ -5668,7 +5668,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                     if (!it->cachedData) {
                         std::size_t size = cachedFrameParams->getStorageInfo().numComponents * cachedFrameParams->getStorageInfo().dataTypeSize * cachedFrameParams->getStorageInfo().bounds.area();
                         QString s = tr("Failed to allocate a texture of %1.").arg( printAsRAM(size) );
-                        Dialogs::errorDialog( tr("Out of memory").toStdString(), s.toStdString() );
+                        Notifications::error(tr("Out of memory").toStdString(), s.toStdString());
 
                         return eViewerRenderRetCodeFail;
                     }

@@ -1,11 +1,11 @@
 [
   {
     "name": "cycles",
-    "version": "624bebc41026",
+    "version": "d7dbc04a2f66",
     "kind": "archive",
-    "url": "https://github.com/charlesangus/cycles/archive/624bebc410261bc9b19ed81536f2663eb9fdc805.tar.gz",
-    "asset": "cycles-624bebc41026.tar.gz",
-    "sha256": "a02c7ffa026c94fe72b442d7763564e643bfab203945fc7737452b132e999229",
+    "url": "https://github.com/charlesangus/cycles/archive/d7dbc04a2f66c998ba2b6d3801819d6fddfce597.tar.gz",
+    "asset": "cycles-d7dbc04a2f66.tar.gz",
+    "sha256": "6b6053a01a5b68a6a5f222b7f93a72114e187cebed3a4d13aad61944df390ebe",
     "extract": {
       "strip": 1
     }
@@ -31,10 +31,10 @@
   },
   {
     "name": "openmoonray",
-    "version": "4428a7afa7af",
+    "version": "b201deb2423d",
     "kind": "git",
     "repo": "https://github.com/charlesangus/openmoonray.git",
-    "commit": "4428a7afa7af30b05bebfec718d86d82f1597326",
+    "commit": "b201deb2423db46e2660fd7a6ebc9e8456958b15",
     "allowed_origins": [
       "https://github.com/charlesangus/",
       "https://github.com/dreamworksanimation/"
@@ -56,15 +56,15 @@
       "arras/arras4_core": "9d549db57912ab16bf5764baa3cfa09e56623bc5",
       "moonray/scene_rdl2": "d3da03498c261993b50dc2a084f5931b7bfc17dd",
       "moonray/mcrt_denoise": "0050e726309a533e7964bd05380430e6b06cce7a",
-      "moonray/moonray": "0df78aece2f5392fb7e8a63e43933aca2ca2dffb",
+      "moonray/moonray": "d9dd91a4e340d3331615f14f53ae8fa2c23837be",
       "moonray/moonshine": "a3c8667298a23df7d6efed128cb475484de66c8e",
       "moonray/moonray_arras/mcrt_messages": "930c1381e15935e94475b62ca76f70ac1fe99307",
       "moonray/moonray_arras/mcrt_dataio": "fe9dc636443901506cea5323b29c2a6c30b2de52",
       "moonray/moonray_arras/mcrt_computation": "c87e479b7011162066f9b1a12f0020e1c664bb52",
       "moonray/hydra/hdMoonray": "00cbf3d1548dc5f681f013ed44e115b7f3d0c73a"
     },
-    "asset": "openmoonray-4428a7afa7af.tar.gz",
-    "sha256": "726045b609618faa3761b4eba0846f732d0013780ba7c10dbe70d4d2814303c8"
+    "asset": "openmoonray-b201deb2423d.tar.gz",
+    "sha256": "e3382640c9d1f80f210d98c62856fba04ff0745766201b99a97b569f3e16fc66"
   },
   {
     "name": "ccache-storage-http",

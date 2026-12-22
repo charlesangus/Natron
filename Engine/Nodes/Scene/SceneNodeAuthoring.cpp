@@ -117,8 +117,8 @@ setSceneKnobSecret(const KnobIPtr& knob,
 }
 
 void
-SceneTransformKnobs::create(KnobHolder* holder,
-                            const KnobPagePtr& page)
+SceneTransformKnobs::createIn(KnobHolder* holder,
+                              const std::function<void(const KnobIPtr&)>& add)
 {
     KnobDoublePtr translateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Translate"), 3);
     translateKnob->setName(kSceneParamTranslate);
@@ -126,7 +126,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         translateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(translateKnob);
+    add(translateKnob);
     translate = translateKnob;
 
     KnobDoublePtr rotateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Rotate"), 3);
@@ -135,7 +135,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         rotateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(rotateKnob);
+    add(rotateKnob);
     rotate = rotateKnob;
 
     KnobDoublePtr scaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Scale"), 3);
@@ -144,14 +144,14 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         scaleKnob->setDefaultValue(1., d);
     }
-    page->addKnob(scaleKnob);
+    add(scaleKnob);
     scale = scaleKnob;
 
     KnobDoublePtr uniformScaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Uniform Scale"));
     uniformScaleKnob->setName(kSceneParamUniformScale);
     uniformScaleKnob->setHintToolTip(EffectInstance::tr("Scale along every axis, multiplied into the scale."));
     uniformScaleKnob->setDefaultValue(1.);
-    page->addKnob(uniformScaleKnob);
+    add(uniformScaleKnob);
     uniformScale = uniformScaleKnob;
 
     KnobChoicePtr rotateOrderKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Rotate Order"));
@@ -170,9 +170,23 @@ SceneTransformKnobs::create(KnobHolder* holder,
     }
     rotateOrderKnob->setDefaultValue((int)eSceneRotateOrderXYZ);
     rotateOrderKnob->setAnimationEnabled(false);
-    page->addKnob(rotateOrderKnob);
+    add(rotateOrderKnob);
     rotateOrder = rotateOrderKnob;
-} // SceneTransformKnobs::create
+} // SceneTransformKnobs::createIn
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobPagePtr& page)
+{
+    createIn(holder, [&page](const KnobIPtr& knob) { page->addKnob(knob); });
+}
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobGroupPtr& group)
+{
+    createIn(holder, [&group](const KnobIPtr& knob) { group->addKnob(knob); });
+}
 
 void
 SceneTransformKnobs::setSecret(bool secret) const
@@ -2343,6 +2357,21 @@ getCollectionBindingNames(const PXR_NS::UsdPrim& prim)
     return names;
 }
 
+void
+overrideCollectionMode(const PXR_NS::UsdPrim& prim,
+                       SceneCollectionSpec* spec)
+{
+    spec->writeMode = false;
+    if (!prim || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(spec->name)) {
+        return;
+    }
+    PXR_NS::TfToken mode;
+    if (const PXR_NS::UsdAttribute attribute = PXR_NS::UsdCollectionAPI(prim, PXR_NS::TfToken(spec->name)).GetModeAttr()) {
+        attribute.Get(&mode);
+    }
+    spec->writeMode = (mode == (spec->expressionMode ? PXR_NS::UsdTokens->relationship : PXR_NS::UsdTokens->expression));
+}
+
 bool
 authorCollection(const PXR_NS::UsdPrim& prim,
                  const SceneCollectionSpec& spec,
@@ -2381,6 +2410,9 @@ authorCollection(const PXR_NS::UsdPrim& prim,
     const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(prim, PXR_NS::TfToken(spec.name));
     const PXR_NS::TfToken rule = spec.expansionRule.IsEmpty() ? PXR_NS::UsdTokens->expandPrims : spec.expansionRule;
     bool authored = collection && collection.CreateExpansionRuleAttr(PXR_NS::VtValue(rule));
+    if (authored && spec.writeMode) {
+        authored = bool(collection.CreateModeAttr(PXR_NS::VtValue(spec.expressionMode ? PXR_NS::UsdTokens->expression : PXR_NS::UsdTokens->relationship)));
+    }
     if (authored && spec.expressionMode) {
         authored = collection.CreateIncludesRel().SetTargets(PXR_NS::SdfPathVector())
             && collection.CreateExcludesRel().SetTargets(PXR_NS::SdfPathVector())
@@ -3182,6 +3214,21 @@ connectOpacityToAlpha(PXR_NS::UsdShadeShader surface,
     return alpha && opacity && opacityMode
         && opacity.ConnectToSource(alpha)
         && opacityMode.Set(PXR_NS::TfToken("presence"));
+}
+
+std::string
+getFreeOpName(const PXR_NS::UsdPrim& prim,
+              const std::string& base)
+{
+    if (!prim || !prim.HasAttribute(PXR_NS::TfToken(base))) {
+        return base;
+    }
+    for (int i = 2;; ++i) {
+        const std::string candidate = base + "_" + std::to_string(i);
+        if (!prim.HasAttribute(PXR_NS::TfToken(candidate))) {
+            return candidate;
+        }
+    }
 }
 
 } // namespace SceneNodeAuthoring

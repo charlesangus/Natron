@@ -53,23 +53,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const char* const kOpPrefix = "xformOp:transform:";
 
-// The op name the node authors on prim: base, or base_2, base_3, ... if prim has an attribute of
-// that name already.
-std::string
-getFreeOpName(const PXR_NS::UsdPrim& prim,
-              const std::string& base)
-{
-    if (!prim || !prim.HasAttribute(PXR_NS::TfToken(base))) {
-        return base;
-    }
-    for (int i = 2;; ++i) {
-        const std::string candidate = base + "_" + std::to_string(i);
-        if (!prim.HasAttribute(PXR_NS::TfToken(candidate))) {
-            return candidate;
-        }
-    }
-}
-
 /**
  * @brief Whether order, the op order spec authors, is an Append-mode USDEditTransform's: it ends with
  * an op of this node's naming that spec's layer authors too, after the order the node saw, and
@@ -750,7 +733,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
             }
             for (const PXR_NS::SdfPath& path : matches) {
                 const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
-                opNames.push_back(PXR_NS::TfToken(getFreeOpName(prim, baseOpName)));
+                opNames.push_back(PXR_NS::TfToken(SceneNodeAuthoring::getFreeOpName(prim, baseOpName)));
                 baseOrders.push_back(getAppendBaseOrder(prim));
             }
         }

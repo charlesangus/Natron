@@ -1579,6 +1579,11 @@ ParticleSolverEnd::solveFrameOnGpu(const FrameSolve& solve,
             if (recorded == eParticleGpuAborted) {
                 return eFrameSolveStopped;
             }
+            if (recorded == eParticleGpuDeclined) {
+                const NodePtr node = step.effect->getNode();
+
+                return decline(eMessageTypeInfo, (node ? node->getFullyQualifiedName() : std::string("the body")) + ": " + error);
+            }
             if (recorded != eParticleGpuDone) {
                 return refuse(error);
             }

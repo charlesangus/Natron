@@ -690,15 +690,19 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
 {
     // Taken before any knob is read, so that an edit landing during the reads moves the key
     // emitSceneLayer() takes past this one and the matrices read are not memoized under it.
-    SceneLayerMemo::Key layerKey;
-    if (!getSceneLayerKey(SceneLayerReads(), &layerKey, errorMessage)) {
-        return eStatusFailed;
-    }
     const auto fail = [this, errorMessage]() {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     };
+    SceneLayerMemo::Key layerKey;
+    if (!getSceneLayerKey(SceneLayerReads(), &layerKey, errorMessage)) {
+        if (errorMessage->empty()) {
+            *errorMessage = tr("Could not key the node's layer.").toStdString();
+        }
+
+        return fail();
+    }
 
     const Knobs& k = *_knobs;
     KnobChoicePtr targetSourceKnob = k.targetSource.lock();
@@ -1324,8 +1328,10 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         }
 
         if (hideTarget) {
-            const PXR_NS::UsdGeomImageable hidden(layerStage->OverridePrim(targetPath));
-            if (!hidden || !hidden.CreateVisibilityAttr().Set(PXR_NS::UsdGeomTokens->invisible)) {
+            // The layer stage holds a typeless over, so a UsdGeomImageable on it would test false.
+            const PXR_NS::UsdPrim hidden = layerStage->OverridePrim(targetPath);
+            const PXR_NS::UsdAttribute visibility = hidden ? hidden.CreateAttribute(PXR_NS::UsdGeomTokens->visibility, PXR_NS::SdfValueTypeNames->Token, false) : PXR_NS::UsdAttribute();
+            if (!visibility || !visibility.Set(PXR_NS::UsdGeomTokens->invisible)) {
                 *error = tr("USD could not hide %1.").arg(QString::fromStdString(targetPath.GetString())).toStdString();
 
                 return false;
@@ -1338,6 +1344,9 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
         if (aborted()) {
             return eStatusFailed;
+        }
+        if (errorMessage->empty()) {
+            *errorMessage = tr("USD could not author the node's layer.").toStdString();
         }
 
         return fail();

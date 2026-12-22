@@ -49,6 +49,7 @@ NATRON_NAMESPACE_ENTER
 #define kCurveNetNodeParamExtendLeft "extendLeft"
 #define kCurveNetNodeParamExtendRight "extendRight"
 #define kCurveNetNodeParamDefaultValue "defaultValue"
+#define kCurveNetNodeParamUseDefaultValue "useDefaultValue"
 
 // The choices of curveRange, in order.
 enum class CurveNetRangeMode {
@@ -113,13 +114,29 @@ public:
     virtual ~CurveNetNode();
 
     /**
+     * @brief Which form of the Curve page a node has.
+     *  - Generator: the range, the sample rate, and the interpolation, extend modes and default
+     *    value of the curves the node makes.
+     *  - Operator: no range or rate, which each curve keeps from its input; Interpolation, Extend
+     *    Left and Extend Right each start with From Input, their default, and Default Value
+     *    applies only when Use Default Value is on.
+     **/
+    enum class CurvePageKind {
+        Generator,
+        Operator,
+    };
+
+    /**
      * @brief Adds the Curve page and its attributes to layout. A layout without it cooks the
      * project range at the project frame rate, with CurveNetCookSettings' other defaults.
      **/
-    static void addCurvePage(NetworkNodeLayout* layout);
+    static void addCurvePage(NetworkNodeLayout* layout,
+                             CurvePageKind kind = CurvePageKind::Generator);
 
     /**
-     * @brief Resolves the settings of a cook. False, with *error (may be null) set, for a range
+     * @brief Resolves the settings of a cook. The fromInput flags are set for what an Operator
+     * Curve page leaves at From Input and cleared for a Generator page, and an Operator page's
+     * range is the project's. False, with *error (may be null) set, for a range
      * that ends before it starts, a sample rate or project frame rate that is not positive, a
      * value that is not finite, more samples than can be numbered exactly, or a failing
      * expression. Main thread.

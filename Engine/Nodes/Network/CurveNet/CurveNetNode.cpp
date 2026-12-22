@@ -61,7 +61,11 @@ const char* const kCurvePageAttributes[] = {
     kCurveNetNodeParamExtendLeft,
     kCurveNetNodeParamExtendRight,
     kCurveNetNodeParamDefaultValue,
+    kCurveNetNodeParamUseDefaultValue,
 };
+
+const std::vector<std::string> kInterpolationChoices = { "hold", "linear", "cubic" };
+const std::vector<std::string> kExtendChoices = { "hold", "defaultValue", "cycle", "mirror", "slope" };
 
 void
 setError(std::string* error,
@@ -125,11 +129,32 @@ choiceAttribute(const std::string& name,
     return attribute;
 }
 
+// The choices of an Operator Curve page knob: From Input, then those of the Generator page.
+std::vector<std::string>
+withFromInput(const std::vector<std::string>& ids)
+{
+    std::vector<std::string> ret = { "fromInput" };
+
+    ret.insert(ret.end(), ids.begin(), ids.end());
+
+    return ret;
+}
+
+NetworkAttribute
+operatorExtendAttribute(const std::string& name,
+                        const std::string& where)
+{
+    return choiceAttribute(name, withFromInput(kExtendChoices), 0,
+                           "What the curves return " + where + ". From Input keeps each input curve's own, Hold repeats "
+                                                               "the nearest sample, Default Value returns the curve's default value, Cycle repeats the "
+                                                               "curve, Mirror repeats it back and forth, and Slope continues in a straight line.");
+}
+
 NetworkAttribute
 extendAttribute(const std::string& name,
                 const std::string& where)
 {
-    return choiceAttribute(name, { "hold", "defaultValue", "cycle", "mirror", "slope" }, (int)CurveNetExtend::Hold,
+    return choiceAttribute(name, kExtendChoices, (int)CurveNetExtend::Hold,
                            "What the curves return " + where + ". Hold repeats the nearest sample, Default Value returns the "
                                                                "Default Value below, Cycle repeats the curve, Mirror repeats it back and forth, and Slope "
                                                                "continues in a straight line.");
@@ -303,9 +328,28 @@ CurveNetNode::quitBackgroundWork(bool blocking)
 }
 
 void
-CurveNetNode::addCurvePage(NetworkNodeLayout* layout)
+CurveNetNode::addCurvePage(NetworkNodeLayout* layout,
+                           CurvePageKind kind)
 {
     layout->pages.push_back(kCurveNetNodePage);
+
+    if (kind == CurvePageKind::Operator) {
+        layout->attributes.push_back(choiceAttribute(kCurveNetNodeParamInterpolation, withFromInput(kInterpolationChoices), 0,
+                                                     "How the curves are read between two samples. From Input keeps each input "
+                                                     "curve's own."));
+        layout->attributes.push_back(operatorExtendAttribute(kCurveNetNodeParamExtendLeft, "before the first sample"));
+        layout->attributes.push_back(operatorExtendAttribute(kCurveNetNodeParamExtendRight, "after the last sample"));
+        NetworkAttribute useDefault = pageAttribute(kCurveNetNodeParamUseDefaultValue, NetworkKnobKind::Bool,
+                                                    "Give the curves Default Value as their default value, instead of each "
+                                                    "input curve's own.");
+        useDefault.defaults = { 0. };
+        layout->attributes.push_back(useDefault);
+        layout->attributes.push_back(numberAttribute(kCurveNetNodeParamDefaultValue, 0., -1., 1.,
+                                                     "The value outside the samples where the extend is Default Value, and of a "
+                                                     "curve without samples, when Use Default Value is on."));
+
+        return;
+    }
 
     layout->attributes.push_back(choiceAttribute(kCurveNetNodeParamRange, { "projectRange", "custom" }, (int)CurveNetRangeMode::ProjectRange,
                                                  "The frames the curves are computed over: the project's frame range, or Start to End."));
@@ -321,7 +365,7 @@ CurveNetNode::addCurvePage(NetworkNodeLayout* layout)
     layout->attributes.push_back(numberAttribute(kCurveNetNodeParamSampleRate, 24., 1., 240.,
                                                  "The number of samples per second, when Override Sample Rate is on. Frames are "
                                                  "converted to seconds with the project's frame rate."));
-    layout->attributes.push_back(choiceAttribute(kCurveNetNodeParamInterpolation, { "hold", "linear", "cubic" }, (int)CurveNetInterpolation::Linear,
+    layout->attributes.push_back(choiceAttribute(kCurveNetNodeParamInterpolation, kInterpolationChoices, (int)CurveNetInterpolation::Linear,
                                                  "How the curves are read between two samples."));
     layout->attributes.push_back(extendAttribute(kCurveNetNodeParamExtendLeft, "before the first sample"));
     layout->attributes.push_back(extendAttribute(kCurveNetNodeParamExtendRight, "after the last sample"));
@@ -396,6 +440,40 @@ CurveNetNode::resolveCookSettings(CurveNetCookSettings* settings,
         ret.interpolation = choiceOf(interpolation, CurveNetInterpolation::Cubic);
         ret.extendLeft = choiceOf(extendLeft, CurveNetExtend::Slope);
         ret.extendRight = choiceOf(extendRight, CurveNetExtend::Slope);
+        ret.interpolationFromInput = false;
+        ret.extendLeftFromInput = false;
+        ret.extendRightFromInput = false;
+        ret.defaultValueFromInput = false;
+    } else if (findAttribute(kCurveNetNodeParamUseDefaultValue)) {
+        double interpolation = 0., extendLeft = 0., extendRight = 0., useDefault = 0.;
+        const std::pair<const char*, double*> reads[] = {
+            { kCurveNetNodeParamInterpolation, &interpolation },
+            { kCurveNetNodeParamExtendLeft, &extendLeft },
+            { kCurveNetNodeParamExtendRight, &extendRight },
+            { kCurveNetNodeParamUseDefaultValue, &useDefault },
+        };
+        for (const std::pair<const char*, double*>& read : reads) {
+            if (!readValue(read.first, read.second, error)) {
+                return false;
+            }
+        }
+        if ((useDefault != 0.) && !readValue(kCurveNetNodeParamDefaultValue, &ret.defaultValue, error)) {
+            return false;
+        }
+        // Choice 0 is From Input, and the others are the Generator page's, one further on.
+        ret.interpolationFromInput = (int)interpolation <= 0;
+        ret.extendLeftFromInput = (int)extendLeft <= 0;
+        ret.extendRightFromInput = (int)extendRight <= 0;
+        ret.defaultValueFromInput = (useDefault == 0.);
+        if (!ret.interpolationFromInput) {
+            ret.interpolation = choiceOf(interpolation - 1., CurveNetInterpolation::Cubic);
+        }
+        if (!ret.extendLeftFromInput) {
+            ret.extendLeft = choiceOf(extendLeft - 1., CurveNetExtend::Slope);
+        }
+        if (!ret.extendRightFromInput) {
+            ret.extendRight = choiceOf(extendRight - 1., CurveNetExtend::Slope);
+        }
     }
 
     if (!std::isfinite(ret.startFrame) || !std::isfinite(ret.endFrame)) {
@@ -452,7 +530,7 @@ void
 CurveNetNode::initializeKnobs()
 {
     NetworkNode::initializeKnobs();
-    if (findAttribute(kCurveNetNodeParamRange)) {
+    if (findAttribute(kCurveNetNodeParamInterpolation)) {
         for (const char* attribute : kCurvePageAttributes) {
             disableAnimation(attribute);
         }
@@ -480,7 +558,7 @@ CurveNetNode::knobChanged(KnobI* k,
     if (QThread::currentThread() != qApp->thread()) {
         return handled;
     }
-    if ((k == getAttributeKnob(kCurveNetNodeParamRange).get()) || (k == getAttributeKnob(kCurveNetNodeParamOverrideSampleRate).get())) {
+    if ((k == getAttributeKnob(kCurveNetNodeParamRange).get()) || (k == getAttributeKnob(kCurveNetNodeParamOverrideSampleRate).get()) || (k == getAttributeKnob(kCurveNetNodeParamUseDefaultValue).get())) {
         refreshCurvePageEnabled();
 
         return true;
@@ -618,6 +696,9 @@ CurveNetNode::refreshCurvePageEnabled()
     }
     if (readValue(kCurveNetNodeParamOverrideSampleRate, &value, nullptr)) {
         setAttributeEnabled(kCurveNetNodeParamSampleRate, value != 0.);
+    }
+    if (readValue(kCurveNetNodeParamUseDefaultValue, &value, nullptr)) {
+        setAttributeEnabled(kCurveNetNodeParamDefaultValue, value != 0.);
     }
 }
 

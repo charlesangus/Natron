@@ -92,6 +92,14 @@ double sampleSeconds(const CurveNetCookContext& context,
 int cookThreadCount(std::size_t curves);
 
 /**
+ * @brief Calls work(c) once for every c below count on cookThreadCount(count) threads of the
+ * global pool, the caller's included, as cookCurves() does, and returns once every call has
+ * returned, rethrowing the first exception one threw.
+ **/
+void forEachCurve(std::size_t count,
+                  const std::function<void(std::size_t)>& work);
+
+/**
  * @brief Fills samples (already sampleCount() long) of the curve at index curve. Returns false
  * when it stopped because the cook was cancelled, or with *error set. It is called from the calling
  * thread and from global pool threads, for different curves, and must poll context.isCancelled()

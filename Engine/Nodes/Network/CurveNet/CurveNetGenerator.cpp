@@ -232,6 +232,18 @@ cookThreadCount(std::size_t curves)
     return static_cast<int>(std::max<std::size_t>(1, std::min<std::size_t>(curves, static_cast<std::size_t>(std::max(1, threads)))));
 }
 
+void
+forEachCurve(std::size_t count,
+             const std::function<void(std::size_t)>& work)
+{
+    const int threads = cookThreadCount(count);
+    const PoolSlotRelease slot((threads > 1) && callerIsPoolThread());
+
+    parallelForOnGlobalPool(static_cast<int>(count), threads, [&work](int index) {
+        work(static_cast<std::size_t>(index));
+    });
+}
+
 bool
 cookCurves(const CurveNetCookContext& context,
            const std::vector<std::string>& names,
@@ -249,8 +261,7 @@ cookCurves(const CurveNetCookContext& context,
     std::exception_ptr thrown;
     std::mutex thrownMutex;
 
-    const auto work = [&](int index) {
-        const std::size_t c = static_cast<std::size_t>(index);
+    const auto work = [&](std::size_t c) {
         if (stop.load()) {
             return;
         }
@@ -283,11 +294,7 @@ cookCurves(const CurveNetCookContext& context,
         }
     };
 
-    const int threads = cookThreadCount(count);
-    {
-        const PoolSlotRelease slot((threads > 1) && callerIsPoolThread());
-        parallelForOnGlobalPool(static_cast<int>(count), threads, work);
-    }
+    forEachCurve(count, work);
     if (thrown) {
         std::rethrow_exception(thrown);
     }

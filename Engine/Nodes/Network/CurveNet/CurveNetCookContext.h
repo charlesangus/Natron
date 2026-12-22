@@ -64,6 +64,13 @@ struct CurveNetCookSettings {
     CurveNetExtend extendLeft = CurveNetExtend::Hold;
     CurveNetExtend extendRight = CurveNetExtend::Hold;
     double defaultValue = 0.;
+
+    /// For an operator's Curve page: true keeps each input curve's own setting, false sets the
+    /// one above. The settings of nodes that make their curves (describeCurve()) ignore them.
+    bool interpolationFromInput = true;
+    bool extendLeftFromInput = true;
+    bool extendRightFromInput = true;
+    bool defaultValueFromInput = true;
 };
 
 /**

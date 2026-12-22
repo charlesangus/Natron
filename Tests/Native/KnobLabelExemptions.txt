@@ -227,6 +227,7 @@ Threshold hostUnPremultBy reason: the host adds this knob to every colour node, 
 ToneEqualizer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 ToneEqualizer hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
 Transform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+USDDiffWrite filename reason: the name is the OFX file parameter name (kOfxImageEffectFileParamName in ofxImageEffect.h), shared with OFX readers and writers
 USDLightLink addAfter1 reason: the number at the end of the script name is the rule row's, which the label sets apart with a space
 USDLightLink enable1 reason: the knob repeats once per rule row, so its script name ends in the row number, and the label leaves the number to the row's own group
 USDLightLink excludes1 reason: the knob repeats once per rule row, so its script name ends in the row number, and the label leaves the number to the row's own group

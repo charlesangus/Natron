@@ -32,7 +32,7 @@ SUBMENUS = [
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
     ("Edit", ["USDCollection", "USDConfigurePrim", "USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
     ("Render", ["USDRender", "USDRenderSettings"]),
-    ("IO", ["USDRead", "USDWrite"]),
+    ("IO", ["USDRead", "USDWrite", "USDDiffWrite"]),
 ]
 DISPLAY_TITLES = {"IO": "I/O"}
 GLYPHS = {

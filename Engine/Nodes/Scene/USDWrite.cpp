@@ -51,6 +51,7 @@
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/USDWriteFiles.h"
+#include "Engine/Nodes/Scene/USDWriterKnobs.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
@@ -65,17 +66,6 @@ namespace {
 const int kExportCheckDelayMs = 150;
 // How often the open settings panel reads the node's hash.
 const int kPanelPollMs = 500;
-
-void
-setSecretAndDisabled(const KnobIPtr& knob,
-                     bool secret)
-{
-    if (!knob) {
-        return;
-    }
-    knob->setSecret(secret);
-    knob->setAllDimensionsEnabled(!secret);
-}
 
 /**
  * @brief Gives an evaluateScene() run outside a render the abort info its nodes poll between
@@ -268,71 +258,25 @@ USDWrite::initializeKnobs()
     page->addKnob(saveCollisions);
     _saveCollisions = saveCollisions;
 
-    KnobChoicePtr pathMode = createKnob<KnobChoice>(tr("Asset Paths"));
-    pathMode->setName(kUSDWriteParamPathMode);
-    pathMode->setHintToolTip(tr("How the file refers to other files: the sublayers it reads in Layered mode, and the "
-                                "textures and other assets of the scene."));
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("relative", tr("Relative").toStdString(),
-                                       tr("Relative to the written file's directory, so the files can move together. A path "
-                                          "that cannot be made relative is written absolute.")
-                                           .toStdString()));
-        options.push_back(ChoiceOption("absolute", tr("Absolute").toStdString(),
-                                       tr("Absolute, so the written file can move on its own.").toStdString()));
-        pathMode->populateChoices(options);
-    }
-    pathMode->setDefaultValue(ePathModeRelative);
-    pathMode->setAnimationEnabled(false);
-    page->addKnob(pathMode);
-    _pathMode = pathMode;
+    _pathMode = UsdWriterKnobs::createPathMode(this, page, kUSDWriteParamPathMode,
+                                               tr("How the file refers to other files: the sublayers it reads in Layered mode, and the "
+                                                  "textures and other assets of the scene."));
 
-    KnobBoolPtr exportLiveTextures = createKnob<KnobBool>(tr("Export Live Textures"));
-    exportLiveTextures->setName(kUSDWriteParamExportLiveTextures);
-    exportLiveTextures->setHintToolTip(tr("Renders the images a USDPreviewSurface's image inputs feed the scene to OpenEXR files in "
-                                          "<file name>_textures beside the file, one per frame for an image that changes over "
-                                          "time, and points the materials at them. Off, the file names the images as only this "
-                                          "Natron session can read them."));
-    exportLiveTextures->setDefaultValue(true);
-    exportLiveTextures->setAnimationEnabled(false);
-    page->addKnob(exportLiveTextures);
-    _exportLiveTextures = exportLiveTextures;
+    _exportLiveTextures = UsdWriterKnobs::createExportLiveTextures(this, page, kUSDWriteParamExportLiveTextures,
+                                                                   tr("Renders the images a USDPreviewSurface's image inputs feed the scene to OpenEXR files in "
+                                                                      "<file name>_textures beside the file, one per frame for an image that changes over "
+                                                                      "time, and points the materials at them. Off, the file names the images as only this "
+                                                                      "Natron session can read them."));
 
-    KnobChoicePtr frameRange = createKnob<KnobChoice>(tr("Frame Range"));
-    frameRange->setName(kUSDWriteParamFrameRange);
-    frameRange->setHintToolTip(tr("The frames whose time samples are written. Samples outside it are dropped, with samples "
-                                  "added at its ends so the animation over it is unchanged."));
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("project", tr("Project").toStdString(),
-                                       tr("The project's frame range.").toStdString()));
-        options.push_back(ChoiceOption("manual", tr("Manual").toStdString(),
-                                       tr("First Frame to Last Frame.").toStdString()));
-        frameRange->populateChoices(options);
-    }
-    frameRange->setDefaultValue(eFrameRangeProject);
-    frameRange->setAnimationEnabled(false);
-    page->addKnob(frameRange);
-    _frameRange = frameRange;
-
-    KnobIntPtr firstFrame = createKnob<KnobInt>(tr("First Frame"));
-    firstFrame->setName(kUSDWriteParamFirstFrame);
-    firstFrame->setHintToolTip(tr("The first frame to write, when the frame range is Manual."));
-    firstFrame->setDefaultValue(0);
-    firstFrame->setAnimationEnabled(false);
-    firstFrame->disableSlider();
-    firstFrame->setAddNewLine(false);
-    page->addKnob(firstFrame);
-    _firstFrame = firstFrame;
-
-    KnobIntPtr lastFrame = createKnob<KnobInt>(tr("Last Frame"));
-    lastFrame->setName(kUSDWriteParamLastFrame);
-    lastFrame->setHintToolTip(tr("The last frame to write, when the frame range is Manual."));
-    lastFrame->setDefaultValue(0);
-    lastFrame->setAnimationEnabled(false);
-    lastFrame->disableSlider();
-    page->addKnob(lastFrame);
-    _lastFrame = lastFrame;
+    UsdWriterKnobs::FrameRangeSpec rangeSpec;
+    rangeSpec.frameRangeName = kUSDWriteParamFrameRange;
+    rangeSpec.firstFrameName = kUSDWriteParamFirstFrame;
+    rangeSpec.lastFrameName = kUSDWriteParamLastFrame;
+    rangeSpec.frameRangeToolTip = tr("The frames whose time samples are written. Samples outside it are dropped, with samples "
+                                     "added at its ends so the animation over it is unchanged.");
+    rangeSpec.firstFrameToolTip = tr("The first frame to write, when the frame range is Manual.");
+    rangeSpec.lastFrameToolTip = tr("The last frame to write, when the frame range is Manual.");
+    _range = UsdWriterKnobs::createFrameRange(this, page, rangeSpec);
 
     KnobPagePtr previewPage = createKnob<KnobPage>(tr("Preview"));
     KnobExportPreviewPtr preview = createKnob<KnobExportPreview>(tr("Preview"));
@@ -345,25 +289,13 @@ USDWrite::initializeKnobs()
     });
     previewPage->addKnob(preview);
     _preview = preview;
-
-    refreshFrameRangeKnobs();
 } // USDWrite::initializeKnobs
 
 void
 USDWrite::onKnobsLoaded()
 {
-    refreshFrameRangeKnobs();
+    UsdWriterKnobs::refresh(_range);
     scheduleExportCheck();
-}
-
-void
-USDWrite::refreshFrameRangeKnobs()
-{
-    KnobChoicePtr frameRange = _frameRange.lock();
-    const bool manual = frameRange && (frameRange->getValue() == eFrameRangeManual);
-
-    setSecretAndDisabled(_firstFrame.lock(), !manual);
-    setSecretAndDisabled(_lastFrame.lock(), !manual);
 }
 
 bool
@@ -376,54 +308,28 @@ USDWrite::knobChanged(KnobI* k,
     if (reason == eValueChangedReasonTimeChanged) {
         return false;
     }
-    KnobChoicePtr frameRange = _frameRange.lock();
-    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), frameRange, _firstFrame.lock(), _lastFrame.lock() };
+    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), _range.frameRange.lock(), _range.firstFrame.lock(), _range.lastFrame.lock() };
     const bool readByPlan = std::any_of(std::begin(planned), std::end(planned), [k](const KnobIPtr& knob) {
         return knob && (knob.get() == k);
     });
     if (readByPlan) {
         scheduleExportCheck();
     }
-    if (!frameRange || (k != frameRange.get())) {
-        return readByPlan;
-    }
-    KnobIntPtr firstFrame = _firstFrame.lock();
-    KnobIntPtr lastFrame = _lastFrame.lock();
-    // Switching to Manual starts from the project's range rather than from 0 to 0.
-    if ((frameRange->getValue() == eFrameRangeManual) && firstFrame && lastFrame && (firstFrame->getValue() == 0) && (lastFrame->getValue() == 0)) {
-        double first = 0.;
-        double last = 0.;
-        getApp()->getFrameRange(&first, &last);
-        firstFrame->setValue((int)std::floor(first));
-        lastFrame->setValue((int)std::floor(last));
-    }
-    refreshFrameRangeKnobs();
 
-    return true;
+    return UsdWriterKnobs::onKnobChanged(_range, k, getApp()) || readByPlan;
 }
 
 void
 USDWrite::getFrameRange(double* first,
                         double* last)
 {
-    KnobChoicePtr frameRange = _frameRange.lock();
-    KnobIntPtr firstFrame = _firstFrame.lock();
-    KnobIntPtr lastFrame = _lastFrame.lock();
-
-    if (frameRange && (frameRange->getValue() == eFrameRangeManual) && firstFrame && lastFrame) {
-        *first = firstFrame->getValue();
-        *last = lastFrame->getValue();
-    } else {
-        getApp()->getFrameRange(first, last);
-    }
+    UsdWriterKnobs::getFrameRange(_range, getApp(), first, last);
 }
 
 bool
 USDWrite::dependsOnProjectFrameRange() const
 {
-    KnobChoicePtr frameRange = _frameRange.lock();
-
-    return !frameRange || (frameRange->getValue() != eFrameRangeManual);
+    return UsdWriterKnobs::dependsOnProjectFrameRange(_range);
 }
 
 StatusEnum

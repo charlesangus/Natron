@@ -39,6 +39,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/KnobExportPreview.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/USDWriterKnobs.h"
 
 class QTimer;
 
@@ -181,8 +182,6 @@ private:
     virtual void onSettingsPanelOpened() OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
-    void refreshFrameRangeKnobs();
-
     /**
      * @brief Fills *settings from the controls and the project for a write of [firstFrame,
      * lastFrame], returning why File names nothing USDWrite can write, or an empty string.
@@ -228,9 +227,7 @@ private:
     KnobBoolWPtr _exportLiveTextures;
     KnobBoolWPtr _stripLayersAboveBreaks;
     KnobChoiceWPtr _saveCollisions;
-    KnobChoiceWPtr _frameRange;
-    KnobIntWPtr _firstFrame;
-    KnobIntWPtr _lastFrame;
+    UsdWriterKnobs::FrameRangeKnobs _range;
     KnobExportPreviewWPtr _preview;
     std::atomic<U64> _writeCount;
 

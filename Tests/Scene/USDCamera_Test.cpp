@@ -571,6 +571,70 @@ TEST_F(USDCameraTest, TheFileKnobLeavesReloadToTheReloadButton)
     EXPECT_EQ(camera->getKnobByName(kUSDCameraParamReload), file->getReloadButton());
 }
 
+namespace {
+std::vector<std::string>
+childNames(const KnobIPtr& container)
+{
+    std::vector<KnobIPtr> children;
+    if (KnobPage* page = dynamic_cast<KnobPage*>(container.get())) {
+        children = page->getChildren();
+    } else if (KnobGroup* group = dynamic_cast<KnobGroup*>(container.get())) {
+        children = group->getChildren();
+    }
+    std::vector<std::string> names;
+    for (const KnobIPtr& child : children) {
+        names.push_back(child->getName());
+    }
+
+    return names;
+}
+
+struct GroupSpec {
+    const char* name;
+    const char* label;
+    bool opened;
+    std::vector<std::string> children;
+};
+} // namespace
+
+TEST_F(USDCameraTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+
+    struct PageSpec {
+        const char* name;
+        // Empty for the Controls page, found through the prim path it holds.
+        std::vector<std::string> children;
+        std::vector<GroupSpec> groups;
+    };
+    const std::vector<PageSpec> pages = {
+        { "", { kSceneParamPrimPath, kUSDCameraGroupFile, kUSDCameraGroupTransform }, { { kUSDCameraGroupFile, "File", true, { kUSDCameraParamReadFromFile, kUSDCameraParamFile, kUSDCameraParamReload, kUSDCameraParamCameraPrim, kUSDCameraParamFrameOffset } }, { kUSDCameraGroupTransform, "Transform", true, { kUSDCameraParamEditTransform, kSceneParamTranslate, kSceneParamRotate, kSceneParamScale, kSceneParamUniformScale, kSceneParamRotateOrder } } } },
+        { kUSDCameraPageLens, { kUSDCameraParamEditLens, kUSDCameraParamProjection, kUSDCameraParamFocalLength, kUSDCameraGroupAperture, kUSDCameraGroupDepthOfField, kUSDCameraGroupClipping }, { { kUSDCameraGroupAperture, "Aperture", true, { kUSDCameraParamHorizontalAperture, kUSDCameraParamVerticalAperture, kUSDCameraParamHorizontalApertureOffset, kUSDCameraParamVerticalApertureOffset } }, { kUSDCameraGroupDepthOfField, "Depth Of Field", true, { kUSDCameraParamFStop, kUSDCameraParamFocusDistance } }, { kUSDCameraGroupClipping, "Clipping", false, { kUSDCameraParamEditClipping, kUSDCameraParamNear, kUSDCameraParamFar } } } },
+        { kUSDCameraPageShutterAndExposure, { kUSDCameraGroupShutter, kUSDCameraGroupExposure }, { { kUSDCameraGroupShutter, "Shutter", true, { kUSDCameraParamEditShutter, kUSDCameraParamShutter, kUSDCameraParamShutterPosition, kUSDCameraParamShutterOpen, kUSDCameraParamShutterClose } }, { kUSDCameraGroupExposure, "Exposure", true, { kUSDCameraParamEditExposure, kUSDCameraParamExposure, kUSDCameraParamExposureTime, kUSDCameraParamExposureIso, kUSDCameraParamExposureFStop, kUSDCameraParamExposureResponsivity } } } },
+    };
+    for (const PageSpec& spec : pages) {
+        KnobIPtr page = std::string(spec.name).empty() ? camera->getKnobByName(kSceneParamPrimPath)->getParentKnob() : camera->getKnobByName(spec.name);
+        ASSERT_TRUE(bool(page)) << spec.name;
+        ASSERT_TRUE(dynamic_cast<KnobPage*>(page.get()) != NULL) << spec.name;
+        EXPECT_EQ(spec.children, childNames(page)) << spec.name;
+        for (const GroupSpec& groupSpec : spec.groups) {
+            KnobIPtr groupKnob = camera->getKnobByName(groupSpec.name);
+            ASSERT_TRUE(bool(groupKnob)) << groupSpec.name;
+            KnobGroup* group = dynamic_cast<KnobGroup*>(groupKnob.get());
+            ASSERT_TRUE(group != NULL) << groupSpec.name;
+            EXPECT_EQ(std::string(groupSpec.label), group->getLabel()) << groupSpec.name;
+            EXPECT_EQ(groupSpec.opened, group->getDefaultValue(0)) << groupSpec.name;
+            EXPECT_EQ(groupSpec.children, childNames(groupKnob)) << groupSpec.name;
+            for (const std::string& childName : groupSpec.children) {
+                KnobIPtr child = camera->getKnobByName(childName);
+                ASSERT_TRUE(bool(child)) << childName;
+                EXPECT_EQ(groupKnob, child->getParentKnob()) << childName;
+            }
+        }
+    }
+}
+
 TEST_F(USDCameraTest, TheKnobsShowTheFilesValuesUntilAGroupIsEdited)
 {
     NodePtr camera = createFileCamera(kTrackedCamera);

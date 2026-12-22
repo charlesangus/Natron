@@ -41,6 +41,15 @@
 
 #define PLUGINID_NATRON_USDCAMERA "USDCamera"
 
+#define kUSDCameraPageLens "lensPage"
+#define kUSDCameraPageShutterAndExposure "shutterAndExposurePage"
+#define kUSDCameraGroupFile "fileGroup"
+#define kUSDCameraGroupTransform "transformGroup"
+#define kUSDCameraGroupAperture "apertureGroup"
+#define kUSDCameraGroupDepthOfField "depthOfFieldGroup"
+#define kUSDCameraGroupClipping "clippingGroup"
+#define kUSDCameraGroupShutter "shutterGroup"
+#define kUSDCameraGroupExposure "exposureGroup"
 #define kUSDCameraParamProjection "projection"
 #define kUSDCameraParamFocalLength "focalLength"
 #define kUSDCameraParamHorizontalAperture "horizontalAperture"

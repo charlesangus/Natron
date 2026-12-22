@@ -215,3 +215,4 @@ Every node task in this phase and the next two does the same set of things. It c
 - 2026-12-22 — P4 committed 93a6022b1a.
 - 2026-12-22 — P5 committed 31b202a223 (first implementer hit its turn cap; a second finished T6-T8).
 - 2026-12-22 — P6 committed d36519e8ee (21 icons, toolbar categories Generators/Filters/Time/Combine/Kernels, GUI scripts curve_operators_workflow and curve_kernel_graph_workflow). Gate 4 build green for P1-P3.
+- 2026-12-23 — Curve Output node (kernel_CurveOutput, V only) and title-bar tile icons in a033efb834/392fa26104. Gate 10 (run 51134904091) green: ctest 1556/0, 5 GUI scripts pass. UAT staged as build/appimages/Natron-m488-curve-operators.

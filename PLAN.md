@@ -1043,6 +1043,7 @@ future core work has solid ground to build on.
 | M979 | GeoSolverEnd Reports A Cache-Served Frame As Kept | todo |  |  |  |  |  | [M979-geosolverend-cache-served-frame-kept.md](PLAN/MILESTONES/M979-geosolverend-cache-served-frame-kept.md) |
 | M982 | Three-Way Merge Of Project User Pages | todo |  |  |  |  |  | [M982-three-way-merge-project-user-pages.md](PLAN/MILESTONES/M982-three-way-merge-project-user-pages.md) |
 | M983 | Viewer Float Slowdown | todo |  |  |  |  |  | [M983-viewer-float-slowdown.md](PLAN/MILESTONES/M983-viewer-float-slowdown.md) |
+| M984 | Paint Sources In Every Material Node | todo |  |  |  |  |  | [M984-paint-sources-in-every-material-node.md](PLAN/MILESTONES/M984-paint-sources-in-every-material-node.md) |
 
 # Epics
 

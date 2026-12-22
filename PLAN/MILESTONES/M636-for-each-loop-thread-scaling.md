@@ -28,13 +28,13 @@ The geometry For-Each loop barely scales with threads. M402 - Geometry Loops' be
 
 ## Phase 636.2: Parallelise
 
-- [ ] M636.P2.T1 — Parallelise the dominant serial stages from the profile
+- [x] M636.P2.T1 — Parallelise the dominant serial stages from the profile
   - files: per T1, likely `Engine/Geo/GeoMerge.cpp` (`merge`), `GeoForEachPieces.cpp` (`partition`), `GeoForEachEnd.cpp`; `Tests/Native/GeoForEach_Test.cpp`
   - approach: for merge, size the output from piece counts first, then copy pieces into their offsets in parallel. For partition, a parallel histogram then scatter. Remove any lock T1 found on the per-piece path. Keep piece order. Add a test that the parallel result equals the single-threaded result exactly.
   - verify: the equality test passes; `ctest -R "GeoForEach|GeoMerge"` green; the bench at 4 threads is at least 2x the 1-thread speed on the dev host
   - size: L
 
-- [ ] M636.P2.T2 — Remove the per-piece pull overhead that still contends
+- [x] M636.P2.T2 — Remove the per-piece pull overhead that still contends
   - files: `Engine/EffectInstanceRenderGeometry.cpp`, `Engine/Nodes/Loop/GeoForEach{Begin,End}.{h,cpp}`, `Engine/Nodes/Loop/GeoForEachPieces.cpp`, `Tests/Native/GeoForEach_Test.cpp`
   - approach: profile.md's "After the first fix" table: evaluate minus render minus cache grows 136 → 807 ms from 1 to 4 threads. Find the shared locks and repeated per-cook work on that path (render-args copy, identity and frames-needed caches, knob mutexes, pairing, per-piece context names) and compute them once per cook or per helper thread. Then reduce allocations in extract.
   - verify: `GeoForEach|GeoMerge` tests green; the bench at 4 threads is at least 2x the same build's 1-thread speed
@@ -51,3 +51,4 @@ The geometry For-Each loop barely scales with threads. M402 - Geometry Loops' be
 - 2026-12-21 — Gate g3 (run 50852131235 attempt 2, e26ce3c5bf): bench 602 / 283 / 222 ms at 1 / 2 / 4 threads, so 2.71x scaling (target 2x met) and 6.8x faster than the baseline at 4 threads. ctest: only the new GeoForEachTest.EditsBetweenCooksAreSeen fails, at its Fetch Input step; fix in progress. GUI bench A/B base is branch bench/m636-base (04dd349461: main plus the bench timing only).
 - 2026-12-21 — PR #750 review round 1 (Claude; Codex quota spent): 2 major, 1 minor, 2 nit, all being fixed. Majors: a body node feeding several consumers recooked per consumer, because one-use contexts skip the cache (fix: a per-iteration memo); feedback loops lost their caching although out of scope (fix: back to the cached names, as on main). Needs a full gate and a new bench afterwards.
 - 2026-12-21 VM bench (RTX 3060 VM, 19 cores; .local/vast/runs/cloud-gpu-20261222T005107Z). PiecesBench, 10000 pieces: base ~1.9 s at 1, 2, 4 and 5 threads (flat, worse at 5); after 1.1 / 0.6 / 0.45 / 0.37 s. GUI gate preset A/B shows no regression: drag_move_50 and pan at 3000 nodes are within noise over 3 reps. paste_1000 over_budget fails on base too. After crashed in frame_step on comp-3000 in 3 of 10 runs; base crashed in 0 of 10. The cause is the project autosave serializing a node whose effect is null while it is created or destroyed (Node::isOpenFXNode via Project::autoSave_imp). That code is unchanged from main; M636 only shifted the timing. Fixed in 4212c47976: toSerialization skips nodes with no effect, and effect pointer writes take effectPointerMutex. Gate g5, then a 10x frame_step VM rerun to confirm.
+- 2026-12-22 Merged as #750 (28a7f65200). VM rerun after the autosave fix: frame_step crashed 0 of 10 on this branch, 2 of 10 on main.

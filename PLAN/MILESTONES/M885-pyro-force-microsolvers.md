@@ -47,7 +47,7 @@ Adds four microsolvers:
     - Results equal round-1 force-volume output for the same inputs (recorded constants).
     - GPU matches CPU.
   - size: M
-- [ ] M885.P1.T3 — PyroVortexConfine
+- [x] M885.P1.T3 — PyroVortexConfine
   - files: `Engine/Geo/Pyro/PyroVortex.{h,cpp}`, `Engine/Gpu/Kernels/pyro_vortex.{slang,cmake}` (new), `PyroVortexConfine.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroForceNodes_Test.cpp`
   - approach:
     - Compute vorticity w on the staggered lattice at voxel centres, then N = ∇|w|/|∇|w||, then f = ε·h·(N×w) scattered to faces. Two kernels, flushed between them.
@@ -59,7 +59,7 @@ Adds four microsolvers:
     - GPU matches CPU within 1e-5.
   - size: L
 
-- [ ] M885.P1.T4 — GUI check: forces move the smoke
+- [x] M885.P1.T4 — GUI check: forces move the smoke
   - files: `Tests/gui/m885_pyro_forces.py` (new; follow `Tests/gui/m884_pyro_cache.py`)
   - approach: GeoPrimitive → PyroSource → VolumeRasterizeAttributes ("density temperature") → PyroSolver, with PyroBuoyancy → PyroWind chained on the solver's Forces input. Solve 24 frames; check the output bounds grow upward and drift +x versus frame 1, and save a frame-24 screenshot.
   - verify: passes in a remote `--gui Tests/gui/m885_pyro_forces.py` gate.
@@ -71,3 +71,4 @@ Adds four microsolvers:
 - 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.
 - 2026-12-22 — Freshness check at claim: T4 added (the gate names `m885_pyro_forces.py`, which no task created). Round-1 force code was deleted from `PyroSolver.cpp` in M884 (00ec7326b6), so "round-1 output" references come from the pre-M884 tree (`git show 53e1fad727^:Engine/Nodes/Pyro/PyroSolver.cpp`, plus the M883 steps in `Engine/Geo/Pyro/PyroForces.*`). From M884: wind uses `PyroMicrosolverStep::prepareGpu` for the velocity background, and `PyroSolver::stepperFrom` must set the velocity background from the `vel` grid before `setActiveTiles` for an exact resume with wind. The test helper `PyroMicrosolverTestSupport.h` has a push microsolver to copy the node pattern from.
 - 2026-12-22 — P1.T1+T2 (16a217a7ed, unbuilt): "Buoyancy Lift" in the verify means Buoyancy Scale. Compute Range finds the downstream PyroSolver and reads its resident frame (`PyroSolver::computeFieldRange` made public). FieldForce: Mode defaults to Absolute (round-1 default), new Scale (1) and Volumes (empty = every vector volume) controls. "Equals round-1 output" is checked by proportionality and no-force baselines; constants can be recorded after a green run. `PyroSolver::getSideInputConversionCount()` added for the once-per-series test; a Sparse sim whose tiles grow converts a static volume again (documented).
+- 2026-12-22 — P1.T3+T4 (7c8109da51, unbuilt): the two vortex kernels are separated by a compute barrier, not a flush (a flush would free the curl scratch and stall every substep). Amount defaults to 0.5. The guide is unweighted |w| named `<scriptName>_guide`, written even at Amount 0; PyroSolver does not yet add guide fields to its output (M887). The GUI script reads `natronSceneFramedBounds` after `frameScene` and checks the top rises and the x centre drifts; it does not check the bottom, since the source keeps emitting there.

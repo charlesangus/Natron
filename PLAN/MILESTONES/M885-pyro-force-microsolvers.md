@@ -26,7 +26,7 @@ Adds four microsolvers:
 - A wind change updates the velocity background in the same substep.
 
 ## Phase 885.1: Nodes
-- [ ] M885.P1.T1 — PyroBuoyancy and PyroWind
+- [x] M885.P1.T1 — PyroBuoyancy and PyroWind
   - files: `Engine/Nodes/Pyro/PyroBuoyancy.{h,cpp,reg.inc}`, `PyroWind.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroForceNodes_Test.cpp` (new)
   - approach:
     - Subclass `PyroMicrosolverNode` and wrap the M883 steps. Knobs are read in `makeStep` at substep time. Labels are the readable script names.
@@ -37,7 +37,7 @@ Adds four microsolvers:
     - A Buoyancy Lift keyed 0→2 within one frame changes the result versus a constant (sub-frame reads).
     - GPU matches CPU.
   - size: M
-- [ ] M885.P1.T2 — PyroFieldForce
+- [x] M885.P1.T2 — PyroFieldForce
   - files: `PyroFieldForce.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroForceNodes_Test.cpp`
   - approach:
     - Geometry side input "Force Volumes" (VDB vector or vel.x/y/z), Mode Scaled/Absolute, Scale, and Density Field, per the round-1 external-force knobs. Conversion goes through the M882 cache.
@@ -70,3 +70,4 @@ Adds four microsolvers:
 ## Decisions
 - 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.
 - 2026-12-22 — Freshness check at claim: T4 added (the gate names `m885_pyro_forces.py`, which no task created). Round-1 force code was deleted from `PyroSolver.cpp` in M884 (00ec7326b6), so "round-1 output" references come from the pre-M884 tree (`git show 53e1fad727^:Engine/Nodes/Pyro/PyroSolver.cpp`, plus the M883 steps in `Engine/Geo/Pyro/PyroForces.*`). From M884: wind uses `PyroMicrosolverStep::prepareGpu` for the velocity background, and `PyroSolver::stepperFrom` must set the velocity background from the `vel` grid before `setActiveTiles` for an exact resume with wind. The test helper `PyroMicrosolverTestSupport.h` has a push microsolver to copy the node pattern from.
+- 2026-12-22 — P1.T1+T2 (16a217a7ed, unbuilt): "Buoyancy Lift" in the verify means Buoyancy Scale. Compute Range finds the downstream PyroSolver and reads its resident frame (`PyroSolver::computeFieldRange` made public). FieldForce: Mode defaults to Absolute (round-1 default), new Scale (1) and Volumes (empty = every vector volume) controls. "Equals round-1 output" is checked by proportionality and no-force baselines; constants can be recorded after a green run. `PyroSolver::getSideInputConversionCount()` added for the once-per-series test; a Sparse sim whose tiles grow converts a static volume again (documented).

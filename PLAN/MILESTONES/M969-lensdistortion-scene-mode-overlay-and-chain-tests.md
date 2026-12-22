@@ -42,7 +42,7 @@ Today (F34 tree): `canOfferInverseWarp` (~l.1546) calls `renderModel` but tests 
 
 ## Phase 969.2: GUI check
 
-- [ ] M969.P2.T1 — Overlay through a scene-mode LensDistortion in the GUI script
+- [x] M969.P2.T1 — Overlay through a scene-mode LensDistortion in the GUI script
   - files: Tests/gui/m498_lens_from_scene.py (new section `overlay`)
   - approach: add a Roto (or CornerPin handle) above LensDistortion1 with Model Source = Scene, following m435_overlays_through_warps.py's `roto-lens` section. Check that the drawn point moves as the knob-mode overlay does for the same K1, then change the camera's K1 and check the overlay follows without a manual refresh. Section only, no screenshot.
   - verify: the script passes in the remote gate
@@ -54,3 +54,4 @@ Today (F34 tree): `canOfferInverseWarp` (~l.1546) calls `renderModel` but tests 
 - 2026-12-21 — **Chain error (user):** option A. A Model Source = Scene LensDistortion whose scene lens fails to resolve leaves the warp chain, so the render fails exactly as it does unchained; the error stays on LensDistortion. Rejected: carrying the error down the chain (B) and keeping black (C).
 - 2026-12-21 — **P1.T1 done** (b19a1d6886, milestone/m969-lensdistortion-scene-chain-tests): six cases. `PassThroughSceneLensChainsAsTheSource` is expected to fail until P1.T2: a pass-through scene lens offers an inverse warp built on an invalid model, which writes NaN; P1.T2 also makes a pass-through lens leave the chain or offer an identity map.
 - 2026-12-21 — **P1.T2 done** (873c591d30): in scene mode `canOfferInverseWarp` offers a step only for a resolved model; errors, pass-through and map-only lenses decline. A pass-through lens declines rather than offering an identity step (unchained it already passes its Source through), so Transforms around it no longer fold into one chain. Knob mode is unchanged.
+- 2026-12-21 — **P2.T1 done** (e777996281): `overlay` section in `m498_lens_from_scene.py` compares the CornerPin handle drawn through the scene-mode lens with a Knobs-mode twin, then follows a camera K1 edit without a refresh.

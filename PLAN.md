@@ -1042,6 +1042,7 @@ future core work has solid ground to build on.
 | M981 | Icons For CardProject25D And Cryptomatte | todo |  |  |  |  |  | [M981-icons-for-cardproject25d-and-cryptomatte.md](PLAN/MILESTONES/M981-icons-for-cardproject25d-and-cryptomatte.md) |
 | M979 | GeoSolverEnd Reports A Cache-Served Frame As Kept | todo |  |  |  |  |  | [M979-geosolverend-cache-served-frame-kept.md](PLAN/MILESTONES/M979-geosolverend-cache-served-frame-kept.md) |
 | M982 | Three-Way Merge Of Project User Pages | todo |  |  |  |  |  | [M982-three-way-merge-project-user-pages.md](PLAN/MILESTONES/M982-three-way-merge-project-user-pages.md) |
+| M983 | Viewer Float Slowdown | todo |  |  |  |  |  | [M983-viewer-float-slowdown.md](PLAN/MILESTONES/M983-viewer-float-slowdown.md) |
 
 # Epics
 

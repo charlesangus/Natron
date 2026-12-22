@@ -490,14 +490,19 @@ private:
     struct FrameNotes {
         std::vector<std::string> notes;
         bool warning = false;
-        // The guide fields the frame's microsolver steps wrote, output after Export Fields.
-        std::vector<std::string> guides;
     };
 
-    // Outputs the exported fields of solved frame @p frame of @p solved, never null, and posts
-    // @p notes with the missing export fields, or clears the message posted when there are neither.
+    // The guide fields the Forces chain's Export Guide Field toggles name at @p frame. They come from
+    // the knobs, which the solve hash covers, so a frame read back from the cache or a checkpoint
+    // outputs the same guides as one just solved.
+    std::vector<std::string> guideFieldsAt(int frame,
+                                           ViewIdx view) const WARN_UNUSED_RETURN;
+
+    // Outputs the exported fields and guides of solved frame @p frame of @p solved, never null, and
+    // posts @p notes with the missing export fields, or clears the message posted when there are neither.
     StatusEnum outputFrame(const GeoDetailConstPtr& solved,
                            int frame,
+                           ViewIdx view,
                            const FrameNotes& notes,
                            GeoDetailConstPtr* outputDetail);
 

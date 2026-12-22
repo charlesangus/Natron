@@ -2,15 +2,17 @@
 smoke and adds its guide to the solver's output.
 
 Graph: GeoPrimitive sphere -> PyroSource -> VolumeRasterizeAttributes (density temperature) -> PyroSolver, with
-PyroBuoyancy -> PyroDisturb on Forces, then the solver into a VolumeVisualize with Guides Only on, shown in Viewer1.
-Solved on the CPU: it is deterministic and needs no device. The bounds compared are those of the geometry the 3D view
-draws (natronGeoBounds), so of what VolumeVisualize draws for its Group.
+PyroBuoyancy -> PyroDisturb on Forces, then the solver into a VolumeVisualize with Guides Only on and into a VDBConvert
+meshing the density at ISOVALUE, each shown in Viewer1 in turn. Solved on the CPU: it is deterministic and needs no
+device. The bounds compared are those of the geometry the 3D view draws (natronGeoBounds).
 
 Checks at frame LAST_FRAME:
   - the output holds <PyroDisturb script name>_guide: a Group matching nothing draws nothing, and that Group draws a
     slice in Plane mode;
-  - the bounds of the density box with Disturb's Amount at 0 differ from those with it on.
-Screenshots: m887_pyro_shape_density.png and m887_pyro_shape_guide.png.
+  - the isosurface of the density, which follows the smoke's values rather than its active tiles, moves by more than
+    half a voxel when Disturb's Amount goes to 0.
+Screenshots, each taken after framing the scene: m887_pyro_shape_density.png (a Plane slice of the density) and
+m887_pyro_shape_guide.png (a Plane slice of the guide).
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m887_pyro_shape.py
 """
@@ -35,6 +37,8 @@ DISTURB_AMOUNT = 8.0
 MODE_PLANE = 0
 MODE_BOUNDS = 3
 AXIS_Z = 2
+CONVERT_TO_POLYGONS = 0
+ISOVALUE = 0.1
 NO_GRID = "noSuchGrid"
 # The smoke starts 1 across, so a guide slice through it is far wider than this.
 MIN_EXTENT = 0.3
@@ -43,6 +47,7 @@ FLAT = 1e-6
 try:
     import faulthandler
 
+    from PySide6.QtCore import QMetaObject
     from PySide6.QtWidgets import QApplication, QWidget
 
     import guitest as gt
@@ -94,6 +99,11 @@ try:
     mode.setValue(MODE_BOUNDS)
     param(visualize, "planeAxis").setValue(AXIS_Z)
     param(visualize, "planeOffset").setValue(0.5)
+    iso = make("VDBConvert", 200, 400)
+    require(iso.connectInput(0, solver), "connect the PyroSolver into the VDBConvert")
+    param(iso, "group").setValue("density")
+    param(iso, "convertTo").setValue(CONVERT_TO_POLYGONS)
+    param(iso, "fogIsovalue").setValue(ISOVALUE)
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -158,6 +168,21 @@ try:
         report("NOTE %s: bounds %r, error %r" % (label, prop("natronGeoBounds"), prop("natronSceneError")))
         return ok
 
+    def framed_bounds():
+        v = view()
+        value = v.property("natronSceneFramedBounds") if v is not None else None
+        if not value or len(value) != 6:
+            return None
+        return [float(x) for x in value]
+
+    def frame_scene(label):
+        # The view frames itself only on the first geometry it gets, so every shot frames what it shows.
+        view().setProperty("natronSceneFramedBounds", None)
+        QMetaObject.invokeMethod(view(), "frameScene")
+        ok = yield ("until", lambda: framed_bounds() is not None and not prop("natronSceneError"), POLL_TIMEOUT_S)
+        check(ok, "the 3D view frames %s (%r)" % (label, prop("natronSceneError")))
+        yield ("sleep", SETTLE_MS)
+
     def steps():
         section("viewer")
         require(viewer.connectInput(0, visualize), "connect the Viewer to the VolumeVisualize")
@@ -171,10 +196,10 @@ try:
         for frame in range(1, LAST_FRAME + 1):
             yield from show(frame)
         report("NOTE frames 1 to %d solved in %.2f s" % (LAST_FRAME, time.monotonic() - started))
-        yield ("sleep", SETTLE_MS)
-        disturbed = bounds()
-        require(solid(disturbed), "the disturbed density has bounds at frame %d" % LAST_FRAME)
-        report("NOTE disturbed density bounds %r" % disturbed)
+        mode.setValue(MODE_PLANE)
+        ok = yield from settle("a slice of the density", flat_slice)
+        check(ok, "VolumeVisualize draws a slice of the disturbed density")
+        yield from frame_scene("the density slice")
         shot("m887_pyro_shape_density.png")
 
         section("guide")
@@ -187,18 +212,21 @@ try:
         check(ok, "the PyroSolver output holds %s: VolumeVisualize draws a slice of it" % guide)
         message = visualize.getPersistentMessage() or ""
         check(message == "", "VolumeVisualize leaves no warning on the guide (got %r)" % message)
-        yield ("sleep", SETTLE_MS)
+        yield from frame_scene("the guide slice")
         shot("m887_pyro_shape_guide.png")
 
         section("amount 0")
-        group.setValue("density")
-        mode.setValue(MODE_BOUNDS)
-        ok = yield from settle("the density box again", lambda b: b == disturbed)
-        check(ok, "the density box comes back to its disturbed bounds")
+        require(viewer.connectInput(0, iso), "connect the Viewer to the VDBConvert")
+        ok = yield from settle("the density isosurface", solid)
+        require(ok, "VDBConvert meshes the disturbed density at %g" % ISOVALUE)
+        disturbed = bounds()
         amount.setValue(0.0)
         ok = yield from settle("Amount 0", lambda b: solid(b) and b != disturbed)
-        check(ok, "the density bounds with Amount at 0 (%r) differ from those with it at %g (%r)"
-              % (bounds(), DISTURB_AMOUNT, disturbed))
+        undisturbed = bounds()
+        moved = max(abs(a - b) for a, b in zip(disturbed, undisturbed)) if ok else 0.0
+        check(moved > 0.5 * VOXEL_SIZE,
+              "the density isosurface with Amount at 0 (%r) is more than half a voxel from the one with it at %g (%r)"
+              % (undisturbed, DISTURB_AMOUNT, disturbed))
         faulthandler.cancel_dump_traceback_later()
 
     run(steps())

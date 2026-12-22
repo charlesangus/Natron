@@ -25,20 +25,24 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
@@ -56,6 +60,7 @@
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
@@ -154,7 +159,7 @@ sameVelocity(const SparseTileField& a,
     return true;
 }
 
-// The M883 pass the step of @p force wraps, run on @p field as the solver would at @p sub.
+// The PyroShape pass the step of @p force wraps, run on @p field as the solver would at @p sub.
 void
 applyOracle(SparseTileField& field,
             PyroShapeForceKind force,
@@ -249,10 +254,71 @@ volumeNamesOf(const GeoDetail& detail)
     return names;
 }
 
+// The names of the VDB primitives of @p detail, in primitive order.
+std::vector<std::string>
+volumeNamesInOrder(const GeoDetail& detail)
+{
+    std::vector<std::string> names;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (detail.primitiveType(prim) == eGeoPrimitiveVDB) {
+            names.push_back(std::string(geoVDBName(detail, prim)));
+        }
+    });
+
+    return names;
+}
+
 } // namespace
 
 #ifdef NATRON_HAVE_GPU
 namespace {
+
+// sqrt(sum (a - b)^2 / sum a^2) over the voxels active in either field: of scalar fields @p aName
+// of @p a and @p bName of @p b, or of the velocity's three axes when the names are empty. Infinite
+// when a field lacks its scalar field.
+double
+relativeRms(const SparseTileField& a,
+            const std::string& aName,
+            const SparseTileField& b,
+            const std::string& bName)
+{
+    const bool velocity = aName.empty();
+    const int fa = velocity ? -1 : a.scalarFieldIndex(aName);
+    const int fb = velocity ? -1 : b.scalarFieldIndex(bName);
+    if (!velocity && ((fa < 0) || (fb < 0))) {
+        return std::numeric_limits<double>::infinity();
+    }
+    std::unordered_set<SparseTileCoord, SparseTileCoordHash> tiles;
+    for (const SparseTileField* f : { &a, &b }) {
+        for (const SparseTileCoord& c : (velocity ? f->velocityTopology() : f->topology()).coords()) {
+            (void)tiles.insert(c);
+        }
+    }
+    double difference = 0.;
+    double reference = 0.;
+    for (const SparseTileCoord& c : tiles) {
+        for (int z = 0; z < kSparseTileDim; ++z) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int x = 0; x < kSparseTileDim; ++x) {
+                    const int i = c.x * kSparseTileDim + x;
+                    const int j = c.y * kSparseTileDim + y;
+                    const int k = c.z * kSparseTileDim + z;
+                    for (int axis = 0; axis < (velocity ? 3 : 1); ++axis) {
+                        const double va = velocity ? a.velocityValue(axis, i, j, k) : a.scalarValue(fa, i, j, k);
+                        const double vb = velocity ? b.velocityValue(axis, i, j, k) : b.scalarValue(fb, i, j, k);
+                        difference += (va - vb) * (va - vb);
+                        reference += va * va;
+                    }
+                }
+            }
+        }
+    }
+    if (reference <= 0.) {
+        return (difference > 0.) ? std::numeric_limits<double>::infinity() : 0.;
+    }
+
+    return std::sqrt(difference / reference);
+}
 
 // Installs a forced GPU context for its lifetime: the application's own may refuse the device, as
 // Auto ignores CPU-type ones.
@@ -580,10 +646,15 @@ protected:
         return detail;
     }
 
+    // The solved fields of @p node at @p time, with the scalar field @p extra read too when named.
     SparseTileField fieldAt(const NodePtr& node,
-                            double time)
+                            double time,
+                            const std::string& extra = std::string())
     {
         SparseTileField field = pyroMakeField(kVoxel, 1.);
+        if (!extra.empty()) {
+            (void)field.addScalarField(extra, 0.f);
+        }
         const GeoDetailConstPtr detail = detailAt(node, time);
         std::string error;
         if (detail) {
@@ -778,9 +849,12 @@ TEST_P(PyroShapeNodesByForceTest, TheSolverOutputsTheGuideAfterTheExportFields)
     const GeoDetailConstPtr with = detailAt(node, 3.);
     ASSERT_TRUE(with != NULL);
     EXPECT_EQ(6u, pyro->getSolvedFrameCount()) << "the guide toggle solves again";
-    const std::set<std::string> names = volumeNamesOf(*with);
-    EXPECT_EQ(1u, names.count(guide)) << messageOf(node);
-    EXPECT_EQ(1u, names.count(kPyroDensityField));
+    const std::vector<std::string> names = volumeNamesInOrder(*with);
+    ASSERT_FALSE(names.empty()) << messageOf(node);
+    EXPECT_EQ(guide, names.back()) << messageOf(node);
+    const auto density = std::find(names.begin(), names.end(), std::string(kPyroDensityField));
+    EXPECT_TRUE(density != names.end());
+    EXPECT_EQ(1, std::count(names.begin(), names.end(), guide));
 }
 
 TEST_P(PyroShapeNodesByForceTest, TwoEqualSolvesGiveTheSameResult)
@@ -819,6 +893,10 @@ TEST_P(PyroShapeNodesByForceTest, TheForceChangesTheSolve)
     EXPECT_TRUE((a.meanX != b.meanX) || (a.meanY != b.meanY) || (a.mass != b.mass)) << pluginID();
 }
 
+// The parity bounds scale with what they guard: the velocity must agree ten times closer than
+// the force moves it, so a force skipped on the device fails, and the guide, a pointwise function
+// of the fields it reads, may drift no more than ten times the density does, so a wrong guide
+// kernel fails.
 TEST_P(PyroShapeNodesByForceTest, TheForceMatchesOnTheGpuAndTheCpu)
 {
 #ifdef NATRON_HAVE_GPU
@@ -832,19 +910,32 @@ TEST_P(PyroShapeNodesByForceTest, TheForceMatchesOnTheGpuAndTheCpu)
     ASSERT_TRUE(source != NULL);
     NodePtr cpuShape;
     NodePtr gpuShape;
+    NodePtr zeroShape;
     NodePtr onCpu = shapedSolver(source, pluginID(), &cpuShape);
     NodePtr onGpu = shapedSolver(source, pluginID(), &gpuShape);
-    ASSERT_TRUE(onCpu && onGpu && cpuShape && gpuShape);
-    setBool(cpuShape, kPyroShapeParamExportGuideField, true);
-    setBool(gpuShape, kPyroShapeParamExportGuideField, true);
+    NodePtr unforced = shapedSolver(source, pluginID(), &zeroShape);
+    ASSERT_TRUE(onCpu && onGpu && unforced && cpuShape && gpuShape && zeroShape);
+    for (const NodePtr& shape : { cpuShape, gpuShape, zeroShape }) {
+        setBool(shape, kPyroShapeParamExportGuideField, true);
+    }
+    setDouble(zeroShape, kPyroShapeParamAmount, 0.);
     setChoice(onGpu, kPyroSolverParamUseGpu, (int)ePyroUseGpuOn);
 
-    const Moments cpu = momentsOf(fieldAt(onCpu, 6.));
+    const std::string cpuGuide = cpuShape->getScriptName_mt_safe() + "_guide";
+    const std::string guide = gpuShape->getScriptName_mt_safe() + "_guide";
+    const SparseTileField cpuField = fieldAt(onCpu, 6., cpuGuide);
+    appPTR->removeAllCacheEntriesForHolder(onCpu.get(), true);
     const GeoDetailConstPtr gpuDetail = detailAt(onGpu, 6.);
     ASSERT_TRUE(gpuDetail != NULL);
+    EXPECT_EQ(1u, volumeNamesOf(*gpuDetail).count(guide));
     SparseTileField gpuField = pyroMakeField(kVoxel, 1.);
+    (void)gpuField.addScalarField(guide, 0.f);
     std::string error;
     ASSERT_TRUE(sparseTileImportFromDetail(gpuField, *gpuDetail, &error)) << error;
+    appPTR->removeAllCacheEntriesForHolder(onGpu.get(), true);
+    const SparseTileField unforcedField = fieldAt(unforced, 6.);
+
+    const Moments cpu = momentsOf(cpuField);
     const Moments onDevice = momentsOf(gpuField);
     EXPECT_GT(solver(onGpu)->getGpuSolvedFrameCount(), 0u) << messageOf(onGpu);
     EXPECT_EQ(0u, solver(onCpu)->getGpuSolvedFrameCount());
@@ -852,11 +943,23 @@ TEST_P(PyroShapeNodesByForceTest, TheForceMatchesOnTheGpuAndTheCpu)
     EXPECT_NEAR(cpu.mass, onDevice.mass, 1e-3 * cpu.mass);
     EXPECT_NEAR(cpu.meanX, onDevice.meanX, 1e-3);
     EXPECT_NEAR(cpu.meanY, onDevice.meanY, 1e-3);
-    EXPECT_EQ(1u, volumeNamesOf(*gpuDetail).count(gpuShape->getScriptName_mt_safe() + "_guide"));
+
+    const double forceEffect = relativeRms(cpuField, std::string(), unforcedField, std::string());
+    const double velocityParity = relativeRms(cpuField, std::string(), gpuField, std::string());
+    EXPECT_GT(forceEffect, 0.) << pluginID();
+    EXPECT_LT(velocityParity, 0.1 * forceEffect) << pluginID();
+
+    SparseTileField noGuide = pyroMakeField(kVoxel, 1.);
+    (void)noGuide.addScalarField(cpuGuide, 0.f);
+    EXPECT_NEAR(1., relativeRms(cpuField, cpuGuide, noGuide, cpuGuide), 1e-9) << "the guide is not zero everywhere";
+    const double densityParity = relativeRms(cpuField, kPyroDensityField, gpuField, kPyroDensityField);
+    const double guideParity = relativeRms(cpuField, cpuGuide, gpuField, guide);
+    EXPECT_LT(guideParity, std::max(1e-2, 10. * densityParity)) << pluginID() << ", density " << densityParity;
 
     // The resident state may hold device buffers, which must not outlive the context.
-    solver(onCpu)->resetSimulation();
-    solver(onGpu)->resetSimulation();
+    for (const NodePtr& node : { onCpu, onGpu, unforced }) {
+        solver(node)->resetSimulation();
+    }
 #endif
 }
 
@@ -893,6 +996,47 @@ TEST_F(PyroShapeNodesTest, TheVortexConfineGuideReachesTheOutputToo)
     const GeoDetailConstPtr detail = detailAt(node, 3.);
     ASSERT_TRUE(detail != NULL);
     EXPECT_EQ(1u, volumeNamesOf(*detail).count(vortex->getScriptName_mt_safe() + "_guide")) << messageOf(node);
+}
+
+TEST_F(PyroShapeNodesTest, AFrameReadFromACheckpointOutputsItsGuide)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr shape;
+    NodePtr node = shapedSolver(source, PLUGINID_NATRON_PYRODISTURB, &shape);
+    ASSERT_TRUE(node && shape);
+    setBool(shape, kPyroShapeParamExportGuideField, true);
+    setBool(node, kPyroSolverParamSaveCheckpoints, true);
+    KnobPathPtr folder = std::dynamic_pointer_cast<KnobPath>(node->getKnobByName(kPyroSolverParamCheckpointFolder));
+    ASSERT_TRUE(folder != NULL);
+    folder->setValue(dir.path().toStdString());
+    setInt(node, kPyroSolverParamCheckpointInterval, 3);
+    setInt(node, kPyroSolverParamCheckpointTrailLength, 0);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    const std::string guide = shape->getScriptName_mt_safe() + "_guide";
+
+    const GeoDetailConstPtr solved = detailAt(node, 3.);
+    ASSERT_TRUE(solved != NULL);
+    EXPECT_EQ(1u, volumeNamesOf(*solved).count(guide)) << messageOf(node);
+    ASSERT_EQ(3u, pyro->getSolvedFrameCount());
+
+    pyro->forgetSolvedFrames();
+    ASSERT_FALSE(pyro->getResidentFrame(nullptr));
+    appPTR->removeAllCacheEntriesForHolder(node.get(), true);
+    const GeoDetailConstPtr loaded = detailAt(node, 3.);
+    ASSERT_TRUE(loaded != NULL);
+    EXPECT_EQ(3u, pyro->getSolvedFrameCount()) << "frame 3 should be read from its checkpoint";
+    EXPECT_EQ(1u, volumeNamesOf(*loaded).count(guide)) << messageOf(node);
+
+    // Shown again from the frames kept, the loaded frame still outputs its guide.
+    appPTR->removeAllCacheEntriesForHolder(node.get(), true);
+    const GeoDetailConstPtr again = detailAt(node, 3.);
+    ASSERT_TRUE(again != NULL);
+    EXPECT_EQ(3u, pyro->getSolvedFrameCount());
+    EXPECT_EQ(1u, volumeNamesOf(*again).count(guide)) << messageOf(node);
 }
 
 TEST_F(PyroShapeNodesTest, AGuideTheExportFieldsAlsoNameIsOutputOnce)

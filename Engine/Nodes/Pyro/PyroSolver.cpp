@@ -2240,14 +2240,36 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
     return std::make_shared<const GeoDetail>(builder.finish());
 }
 
+std::vector<std::string>
+PyroSolver::guideFieldsAt(int frame,
+                          ViewIdx view) const
+{
+    std::vector<std::string> guides;
+    const NodePtr node = getNode();
+    std::vector<PyroChainedMicrosolver> chain;
+    std::string chainError;
+    if (!node || !pyroCollectMicrosolvers(node->getInput(kForcesInput), (double)frame, &chain, &chainError)) {
+        return guides;
+    }
+    for (const PyroChainedMicrosolver& chained : chain) {
+        const std::string guide = chained.effect->guideFieldAt((double)frame, view);
+        if (!guide.empty() && (std::find(guides.begin(), guides.end(), guide) == guides.end())) {
+            guides.push_back(guide);
+        }
+    }
+
+    return guides;
+}
+
 StatusEnum
 PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
                         int frame,
+                        ViewIdx view,
                         const FrameNotes& notes,
                         GeoDetailConstPtr* outputDetail)
 {
     std::string missing;
-    *outputDetail = exportOutput(solved, frame, notes.guides, &missing);
+    *outputDetail = exportOutput(solved, frame, guideFieldsAt(frame, view), &missing);
     if (!*outputDetail) {
         *outputDetail = std::make_shared<const GeoDetail>();
     }
@@ -2266,7 +2288,7 @@ PyroSolver::rememberNotes(const GeoSimSeries& series,
                           const FrameNotes& notes)
 {
     std::lock_guard<std::mutex> lock(_frameNotesMutex);
-    if (notes.notes.empty() && notes.guides.empty()) {
+    if (notes.notes.empty()) {
         const auto found = _frameNotes.find(series);
         if (found != _frameNotes.end()) {
             found->second.erase(frame);
@@ -3054,7 +3076,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         return kept;
     };
     const auto showKept = [&](const GeoDetailConstPtr& kept) {
-        const StatusEnum status = outputFrame(kept, frame, notesOf(series, frame), outputDetail);
+        const StatusEnum status = outputFrame(kept, frame, args.view, notesOf(series, frame), outputDetail);
         if (status == eStatusOK) {
             (void)commitOutput(series, resetGeneration, frame, true);
         }
@@ -3248,7 +3270,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
 
         PyroStepStats stats;
         std::vector<std::string> stepNotes;
-        std::vector<std::string> guides;
         const double secondsPerFrame = (step.framesPerSecond > 0.) ? step.timeScale / step.framesPerSecond : 0.;
         bool chainRan = false;
         bool chainMoves = false;
@@ -3299,11 +3320,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                         const std::string named = name + ": " + note;
                         if (!note.empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {
                             stepNotes.push_back(named);
-                        }
-                        for (const std::string& guide : made->guideFields()) {
-                            if (std::find(guides.begin(), guides.end(), guide) == guides.end()) {
-                                guides.push_back(guide);
-                            }
                         }
                     }
                     steps.push_back(made);
@@ -3440,7 +3456,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         state->stepNotes = std::move(stepNotes);
         state->stepWarning = expansionLost;
-        shown.guides = std::move(guides);
         postNotes();
         // Before the frame is kept, from when another render may show it.
         rememberNotes(series, h, shown);
@@ -3481,7 +3496,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetailConstPtr solved = state->output;
     keepResident(std::move(state));
 
-    return outputFrame(solved, frame, shown, outputDetail);
+    return outputFrame(solved, frame, args.view, shown, outputDetail);
 } // PyroSolver::renderGeometry
 
 NATRON_NAMESPACE_EXIT

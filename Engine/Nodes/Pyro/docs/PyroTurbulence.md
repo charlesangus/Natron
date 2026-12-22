@@ -10,9 +10,9 @@ Two PyroTurbulence nodes with the same **Seed** draw exactly the same noise, so 
 
 - **Amount** is the push, in world units per second squared. 0, the default, turns it off.
 - **Scale** is the size of the largest swirls, in world units. 0.4 by default.
-- **Roughness** is how strong each finer octave or block layer is next to the one before: 0 keeps only the first, 1 weighs them all the same. 0.5 by default.
-- **Pulse Length** is the seconds the noise takes to change: continuous noise drifts by one noise cell, and block noise draws new values. 1 by default.
-- **Max Octaves** is how many octaves, or block layers, from coarse to fine. Block layers smaller than a voxel are left out. 3 by default.
+- **Roughness** is how strong each finer octave is next to the one before: 0 keeps only the first, 1 weighs them all the same. 0.5 by default.
+- **Pulse Length** is the seconds the noise takes to drift by one noise cell. 1 by default.
+- **Max Octaves** is how many octaves of noise, from coarse to fine. 3 by default.
 - **Seed** picks another noise pattern of the same look. 1 by default.
 - **Threshold Field** is the scalar field that weighs the turbulence voxel by voxel through Threshold Range. A field the solve does not hold leaves it at full strength, and the solver says so. density by default.
 - **Threshold Range** is, with Use As Range on, the pair of Threshold Field values mapped to no and to full turbulence, clamped between. With it off, the turbulence is full wherever the field is above the first value and none elsewhere. (0, 1) by default.

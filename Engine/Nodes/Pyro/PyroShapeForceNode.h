@@ -47,17 +47,15 @@
 #define kPyroShapeParamThresholdField "thresholdField"
 #define kPyroShapeParamThresholdRange "thresholdRange"
 #define kPyroShapeParamUseAsRange "useAsRange"
-#define kPyroShapeParamUseControlField "useControlField"
-#define kPyroShapeParamControlField "controlField"
-#define kPyroShapeParamControlRange "controlRange"
-#define kPyroShapeParamComputeControlRange "computeControlRange"
-#define kPyroShapeParamRemapControlField "remapControlField"
-#define kPyroShapeParamControlRamp "controlRamp"
-#define kPyroShapeParamExportGuideField "exportGuideField"
+#define kPyroShapeParamUseControlField kPyroMicrosolverParamUseControlField
+#define kPyroShapeParamControlField kPyroMicrosolverParamControlField
+#define kPyroShapeParamControlRange kPyroMicrosolverParamControlRange
+#define kPyroShapeParamComputeControlRange kPyroMicrosolverParamComputeControlRange
+#define kPyroShapeParamRemapControlField kPyroMicrosolverParamRemapControlField
+#define kPyroShapeParamControlRamp kPyroMicrosolverParamControlRamp
+#define kPyroShapeParamExportGuideField kPyroMicrosolverParamExportGuideField
 
 NATRON_NAMESPACE_ENTER
-
-class ContentHasher;
 
 /**
  * @brief The base of PyroDisturb, PyroTurbulence and PyroShred: the knobs of one shaping force and
@@ -76,9 +74,6 @@ public:
     PyroShapeSettings readSettings(double time,
                                    ViewIdx view) const WARN_UNUSED_RETURN;
 
-    /** @brief The field Export Guide Field writes: the script name followed by "_guide". */
-    std::string guideFieldName() const WARN_UNUSED_RETURN;
-
 protected:
     PyroShapeForceNode(NodePtr node,
                        PyroShapeForceKind force);
@@ -86,10 +81,6 @@ protected:
     virtual ~PyroShapeForceNode();
 
 private:
-    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
-
-    virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
-
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     virtual bool knobChanged(KnobI* k,
@@ -105,8 +96,6 @@ private:
 
     void refreshEnabledKnobs();
 
-    void computeControlRange();
-
     PyroShapeForceKind _force;
     KnobDoubleWPtr _amount;
     KnobChoiceWPtr _mode;
@@ -120,13 +109,6 @@ private:
     KnobStringWPtr _thresholdField;
     KnobDoubleWPtr _thresholdRange;
     KnobBoolWPtr _useAsRange;
-    KnobBoolWPtr _useControlField;
-    KnobStringWPtr _controlField;
-    KnobDoubleWPtr _controlRange;
-    KnobButtonWPtr _computeControlRange;
-    KnobBoolWPtr _remapControlField;
-    KnobParametricWPtr _controlRamp;
-    KnobBoolWPtr _exportGuideField;
 };
 
 NATRON_NAMESPACE_EXIT

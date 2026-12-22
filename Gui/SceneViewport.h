@@ -300,7 +300,8 @@ public:
      **/
     bool setScene(const ScenePayload& payload, double frame, double framesPerSecond, std::string* error);
 
-    void setFrame(double frame, double framesPerSecond);
+    // True when the stage editor would author something else at the frame.
+    bool setFrame(double frame, double framesPerSecond);
 
     // Shows nothing. Keeps the stage and the engine for the next scene.
     void clearScene();

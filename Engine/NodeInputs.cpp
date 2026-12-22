@@ -2692,7 +2692,7 @@ Node::appendOwnContextReads(RenderContextReadSet* reads) const
 RenderContextReadSetConstPtr
 Node::getMemoizedContextReads(U64 generation) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::shared_lock<std::shared_mutex> l(_imp->contextReadsMutex);
 
     if (_imp->contextReadsGeneration != generation) {
         return RenderContextReadSetConstPtr();
@@ -2705,7 +2705,7 @@ void
 Node::setMemoizedContextReads(U64 generation,
                               const RenderContextReadSetConstPtr& reads) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::lock_guard<std::shared_mutex> l(_imp->contextReadsMutex);
 
     _imp->contextReadsGeneration = generation;
     _imp->contextReads = reads;

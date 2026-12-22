@@ -69,6 +69,9 @@ nodeToSerialization(const NodePtr& node)
     Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
 
     node->toSerialization(serialization.get());
+    if (serialization->pluginID.empty()) {
+        return Serialization::NodeSerializationPtr();
+    }
 
     return serialization;
 }
@@ -139,7 +142,12 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
     assert(serialization);
     *serialization = Serialization::NodeSerialization();
 
-    EffectInstancePtr effect = getEffectInstance();
+    // Saving runs off the main thread, so it can meet a node still being created or already torn
+    // down. Such a node is left with an empty serialization, which callers drop.
+    const EffectInstancePtr effect = getEffectInstance();
+    if (!effect) {
+        return;
+    }
 
     // A placeholder writes back the node it stands in for. Only what the user can change on the
     // placeholder itself comes from the live node: its names and its connections.
@@ -163,7 +171,7 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
         return;
     }
 
-    if (isOpenFXNode()) {
+    if (effect->isOpenFX()) {
         OfxEffectInstance* ofxEffect = dynamic_cast<OfxEffectInstance*>(effect.get());
         assert(ofxEffect);
         if (ofxEffect) {
@@ -234,13 +242,15 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
         serialization->viewerBars = viewer->getViewerBars();
     }
 
-    NodeGroup* isGroupNode = isEffectGroup();
+    NodeGroup* isGroupNode = dynamic_cast<NodeGroup*>(effect.get());
     if (isGroupNode) {
         NodesList groupNodes;
         isGroupNode->getActiveNodes(&groupNodes);
         for (NodesList::const_iterator it = groupNodes.begin(); it != groupNodes.end(); ++it) {
             if ((*it)->isPartOfProject()) {
-                serialization->children.push_back(nodeToSerialization(*it));
+                if (Serialization::NodeSerializationPtr child = nodeToSerialization(*it)) {
+                    serialization->children.push_back(child);
+                }
             }
         }
     }
@@ -257,7 +267,9 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
         for (NodesList::const_iterator it = multiInstanceChildren.begin(); it != multiInstanceChildren.end(); ++it) {
             assert((*it)->getParentMultiInstance());
             if ((*it)->isActivated()) {
-                serialization->children.push_back(nodeToSerialization(*it));
+                if (Serialization::NodeSerializationPtr child = nodeToSerialization(*it)) {
+                    serialization->children.push_back(child);
+                }
             }
         }
     }
@@ -273,7 +285,9 @@ NodeCollection::nodesToSerialization(Serialization::NodeCollectionSerialization*
     getActiveNodes(&nodes);
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         if (!(*it)->getParentMultiInstance() && (*it)->isPartOfProject()) {
-            serialization->nodes.push_back(nodeToSerialization(*it));
+            if (Serialization::NodeSerializationPtr child = nodeToSerialization(*it)) {
+                serialization->nodes.push_back(child);
+            }
         }
     }
 }

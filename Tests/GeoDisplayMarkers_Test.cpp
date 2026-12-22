@@ -266,12 +266,14 @@ protected:
         _payload = ScenePayload().withGeometry(_layer);
     }
 
-    // What a view's sync does: stages the display's layer over the geometry and lets it edit it.
+    // What a view's sync does: stages the display's layer over the geometry, lets it read ahead
+    // what its edit needs and then edit it.
     void sync()
     {
         std::string error;
         _stage.sync(_display.stagedPayload(_payload, &error));
         ASSERT_TRUE(error.empty()) << error;
+        _display.prepareSharedEdits(_stage);
         _display.editStage(_stage, nullptr);
     }
 

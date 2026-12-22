@@ -161,10 +161,14 @@ public:
 
     void prepareEdits() override;
 
+    void prepareSharedEdits(const SceneStage& stage) override;
+
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
 
     bool hasPendingEdits() const override;
+
+    bool setTimeCode(double timeCode) override;
 
     bool showsGuidePurpose() const override;
 
@@ -283,9 +287,14 @@ public:
     int getSdfSurfaceCount() const;
     int getSdfPendingCount() const;
 
+    // The same for USD volumes of the stage whose fields are level sets.
+    int getLevelSetSurfaceCount() const;
+    int getLevelSetPendingCount() const;
+
     /**
-     * @brief Called on a meshing thread when an isosurface is ready, which the next editStage()
-     * authors. Clearing it waits for a call in progress.
+     * @brief Called on a reading or meshing thread when an isosurface is ready, which the next
+     * editStage() authors, or when a USD level set needs another editStage(). Clearing it waits
+     * for a call in progress.
      **/
     void setMeshListener(const std::function<void()>& listener);
 
@@ -329,6 +338,11 @@ private:
     // stagedPayload() for the viewer geometry and its display layer alone.
     ScenePayload stagedGeometryPayload(const ScenePayload& payload,
                                        std::string* error);
+
+    bool editGeometry(SceneStage& stage,
+                      bool* renderChanged);
+
+    bool hasGeometryEdits() const;
 
     struct Implementation;
 

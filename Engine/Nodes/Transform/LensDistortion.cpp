@@ -1324,8 +1324,10 @@ LensDistortion::postSceneMessage(MessageTypeEnum type,
             node->clearPersistentMessage(false);
         }
     }
-    if (!message.empty()) {
-        setPersistentMessage(type, message);
+    // A post made while the identity rule asks its metadata question is dropped; recording it as
+    // posted would make the render that follows skip the very message it should show.
+    if (!message.empty() && !setPersistentMessage(type, message)) {
+        _postedSceneMessage.clear();
     }
 }
 
@@ -1398,11 +1400,23 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
                                       ViewIdx view,
                                       RectD* rod)
 {
+    regionOfDefinition(time, scale, view, nullptr, rod);
+
+    return eStatusOK;
+}
+
+void
+LensDistortion::regionOfDefinition(double time,
+                                   const RenderScale& scale,
+                                   ViewIdx view,
+                                   const LensModels::Model* model,
+                                   RectD* rod)
+{
     EffectInstancePtr source = getInput(kLensDistortionInputSource);
     if (!source) {
         rod->clear();
 
-        return eStatusOK;
+        return;
     }
 
     Geometry geometry;
@@ -1424,7 +1438,9 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
         // Where the edges of the Source land, in lens pixels; a scene lens that cannot be used
         // maps nothing, which leaves the output format.
         RenderLens lens;
-        if (!renderModel(time, view, geometry, &lens)) {
+        if (model) {
+            lens.model = *model;
+        } else if (!renderModel(time, view, geometry, &lens)) {
             lens = RenderLens();
         }
         const RectD sourceLens(sourceRoD.x1 / par, sourceRoD.y1, sourceRoD.x2 / par, sourceRoD.y2);
@@ -1476,9 +1492,7 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
             rod->merge(sourceRoD);
         }
     }
-
-    return eStatusOK;
-} // LensDistortion::getRegionOfDefinition
+} // LensDistortion::regionOfDefinition
 
 void
 LensDistortion::getRegionsOfInterest(double time,
@@ -1544,12 +1558,13 @@ LensDistortion::canOfferInverseWarp(double time,
         return false;
     }
     if (modelFromScene(time, view)) {
-        // A chain step evaluates a model.
+        // A chain step evaluates a model. A lens that is mapped, cannot be resolved or passes the
+        // Source through is no step: the error stays what an unchained render fails with, and a
+        // pass-through node is left to route() so the chain reads what the node outputs.
         LensDistortion* const self = const_cast<LensDistortion*>(this);
         Geometry geometry;
         self->getGeometry(time, view, false, &geometry);
-        RenderLens lens;
-        if (self->renderModel(time, view, geometry, &lens) && lens.mapped) {
+        if (self->sceneModel(time, view, geometry).status != SceneLensSource::Resolved::eStatusModel) {
             return false;
         }
     }
@@ -1564,30 +1579,76 @@ InverseWarpMapConstPtr
 LensDistortion::getInverseWarpMap(double time,
                                   ViewIdx view,
                                   const RenderScale& scale,
-                                  bool /*draftRender*/,
-                                  const RectD& /*window*/)
+                                  bool draftRender,
+                                  const RectD& window)
 {
-    Settings settings;
-    readSettings(time, view, &settings);
+    // A scene lens that passes the Source through still renders, with no model to map through.
+    if (modelFromScene(time, view)) {
+        const InverseWarpChain::MapFactory factory = getInverseWarpMapFactory(time, view, scale, draftRender);
+
+        return factory ? factory(window) : InverseWarpMapConstPtr();
+    }
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
-    // A scene lens that cannot be used gives no map, so a chain through it reads no source; the
-    // error stays posted on the node.
     RenderLens lens;
     if (!renderModel(time, view, geometry, &lens) || lens.mapped) {
         return InverseWarpMapConstPtr();
     }
-    const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
-    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
-    const double par = metadata ? metadata->getPixelAspectRatio(-1) : geometry.par;
     RectD rod;
     bool isProjectFormat = false;
     if (getRegionOfDefinition_public(getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
         rod.clear();
     }
+
+    return inverseWarpMap(time, view, scale, geometry, lens.model, rod);
+}
+
+InverseWarpChain::MapFactory
+LensDistortion::getInverseWarpMapFactory(double time,
+                                         ViewIdx view,
+                                         const RenderScale& scale,
+                                         bool draftRender)
+{
+    if (!modelFromScene(time, view)) {
+        return EffectInstance::getInverseWarpMapFactory(time, view, scale, draftRender);
+    }
+    // Resolving the scene again when the chain is prepared could give another status than the one
+    // the step was offered on, and a chain with no map there renders black instead of failing as an
+    // unchained render does, so the map and its crop are built on the model resolved here.
+    Geometry geometry;
+    getGeometry(time, view, false, &geometry);
+    const SceneLensSource::Resolved resolved = sceneModel(time, view, geometry);
+    if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
+        return InverseWarpChain::MapFactory();
+    }
+    const std::weak_ptr<LensDistortion> provider = std::dynamic_pointer_cast<LensDistortion>(shared_from_this());
+    const LensModels::Model model = resolved.model;
+    RectD rod;
+    regionOfDefinition(time, scale, view, &model, &rod);
+
+    return InverseWarpChain::MapFactory([provider, time, view, scale, geometry, model, rod](const RectD& /*window*/) {
+        const std::shared_ptr<LensDistortion> effect = provider.lock();
+
+        return effect ? effect->inverseWarpMap(time, view, scale, geometry, model, rod) : InverseWarpMapConstPtr();
+    });
+}
+
+InverseWarpMapConstPtr
+LensDistortion::inverseWarpMap(double time,
+                               ViewIdx view,
+                               const RenderScale& scale,
+                               const Geometry& geometry,
+                               const LensModels::Model& model,
+                               const RectD& rod)
+{
+    Settings settings;
+    readSettings(time, view, &settings);
+    const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
+    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    const double par = metadata ? metadata->getPixelAspectRatio(-1) : geometry.par;
     const RectI crop = rod.isNull() ? RectI() : rod.toPixelEnclosing(scale, par);
 
-    return std::make_shared<const LensInverseWarpMap>(scale, par, lens.model, inverse, geometry.par / geometry.sourcePar, crop, settings.edgeMode);
+    return std::make_shared<const LensInverseWarpMap>(scale, par, model, inverse, geometry.par / geometry.sourcePar, crop, settings.edgeMode);
 }
 
 bool

@@ -31,6 +31,8 @@ import os
 import sys
 import traceback
 
+import shiboken6
+
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 30.0
@@ -212,14 +214,18 @@ try:
     # Kept alive while used: a widget wrapper dropped early can delete the widget under it.
     combo_holder = []
 
+    def combo_gone(w):
+        return not shiboken6.isValid(w)
+
     def type_combo():
         """The Type ComboBox of the constraint's open panel, found by its entries."""
+        del combo_holder[:]
         panel = panel_of(constraint)
-        if panel is None:
+        if panel is None or combo_gone(panel):
             return None, []
         for w in panel.findChildren(QWidget):
             try:
-                if class_name(w) != "ComboBox" or not w.isVisible():
+                if combo_gone(w) or class_name(w) != "ComboBox" or not w.isVisible():
                     continue
                 items = [str(i) for i in (w.property("natronItems") or [])]
             except RuntimeError:
@@ -233,7 +239,15 @@ try:
         """Picks label in the Type menu as a user would, so the edit goes through the undo stack."""
         combo, items = type_combo()
         require(combo is not None, "the panel has the Type menu")
-        QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, items.index(label)))
+        index = items.index(label)
+        try:
+            QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, index))
+        except RuntimeError:
+            # Changing Type rebuilds the panel, so the combo can be destroyed inside its own
+            # slot; the caller verifies the edit landed through the Type value and undo state.
+            if not combo_gone(combo):
+                raise
+        del combo_holder[:]
         QApplication.processEvents()
 
     def edit_menu_action(prefix):

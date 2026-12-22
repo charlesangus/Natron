@@ -1378,6 +1378,12 @@ ViewerInstance::initializeKnobs()
                                                                  "Turning it off brings the draw states back and unloads nothing."));
     k.renderEverything = renderEverything;
 
+    KnobBoolPtr enableRenderRegion = createViewerKnob<KnobBool>(this, page, tr("Enable Render Region"), kViewerParamEnableRenderRegion,
+                                                                tr("Shows the render region over the 3D view while it looks through the camera of "
+                                                                   "the active USDRenderSettings node. The region is that node's Data Window: dragging "
+                                                                   "it or its handles edits the knob, and editing the knob moves it."));
+    k.enableRenderRegion = enableRenderRegion;
+
     KnobBoolPtr refinementPaused = createViewerKnob<KnobBool>(this, page, tr("Refinement Paused"), kViewerParamRefinementPaused,
                                                               tr("Holds a progressive renderer's refinement of the 3D view at its "
                                                                  "current samples; off continues from them. Edits wait until it is off."));

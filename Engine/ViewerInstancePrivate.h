@@ -709,6 +709,7 @@ public:
         KnobBoolWPtr enableDownscale;
         KnobChoiceWPtr downscaleLevel;
         KnobBoolWPtr renderEverything;
+        KnobBoolWPtr enableRenderRegion;
         KnobIntWPtr maxSamples; // 0: the render delegate's own count
         KnobBoolWPtr refinementPaused;
         KnobBoolWPtr polygonBudget;

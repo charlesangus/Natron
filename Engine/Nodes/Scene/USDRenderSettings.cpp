@@ -134,7 +134,8 @@ USDRenderSettings::initializeKnobs()
     dataWindow->setName(kUSDRenderSettingsParamDataWindow);
     dataWindow->setHintToolTip(tr("The part of the image to render, as xmin, ymin, xmax and ymax in normalized device "
                                   "coordinates of the format: (0, 0) is its bottom left corner and (1, 1) its top right "
-                                  "(dataWindowNDC). Values outside 0 to 1 render overscan."));
+                                  "(dataWindowNDC). USDRender renders only this part, as a crop inside the full format. Values "
+                                  "outside 0 to 1 render overscan. Fractional edges round outward to whole pixels."));
     dataWindow->setDefaultValue(0., 0);
     dataWindow->setDefaultValue(0., 1);
     dataWindow->setDefaultValue(1., 2);
@@ -503,6 +504,7 @@ USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     if (result.unsearched > 0) {
         options.push_back(makeSceneUnsearchedOption(result.unsearched, job->hasNoViewer()));
     }
+    const std::string chosenBefore = getChosenCameraPath();
     // Repopulating an unchanged menu would move the hash and come back here.
     const std::vector<ChoiceOption> current = camera->getEntries_mt_safe();
     bool same = current.size() == options.size();
@@ -516,6 +518,11 @@ USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     // it is when nothing was chosen.
     if (!options.empty() && !isSceneUnsearchedOption(options[0].id) && isSceneUnsearchedOption(camera->getActiveEntry().id)) {
         camera->setValue(0);
+    } else if (getChosenCameraPath() != chosenBefore) {
+        // An unchosen menu's active entry follows the index onto the first camera listed, which
+        // changes no value: without a value change the scene already shown keeps the prim
+        // authored with no camera.
+        camera->setActiveEntryAndNotify(camera->getActiveEntry(), eValueChangedReasonPluginEdited);
     }
 
     return true;

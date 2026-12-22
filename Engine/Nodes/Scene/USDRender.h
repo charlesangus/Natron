@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -480,10 +481,12 @@ private:
         // Natron Utility's overscan in pixels, 0 for another renderer, and its device setting.
         int overscan = 0;
         std::string utilityDevice;
+        // The prim's dataWindowNDC: xmin, ymin, xmax, ymax.
+        std::array<float, 4> dataWindow = { { 0.f, 0.f, 1.f, 1.f } };
 
         bool operator==(const SettingsSummary& other) const
         {
-            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice);
+            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice) && (dataWindow == other.dataWindow);
         }
     };
 

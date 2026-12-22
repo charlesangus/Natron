@@ -249,6 +249,14 @@ The prim's `resolution` and `pixelAspectRatio` set the output format, and its
 - `adjustPixelAspectRatio` is not supported. The node renders with
   `expandAperture` and shows a warning.
 
+The prim's Data Window (`dataWindowNDC`) limits the render to that part of
+the frame. The output's region of definition is the window in pixels, inside
+the full format, which stays the output format. Values outside 0 to 1 render
+overscan, so the region of definition then grows past the format. Fractional
+edges round outward to whole pixels, and an empty or inverted window shows the
+error "Data Window is empty". A windowed render equals a crop of the full
+render.
+
 If the scene has no active prim and Settings Prim is Stage Default, the scene's
 first camera renders the project's format, and the node shows a warning that
 says so. The renderer is then the Renderer knob's choice, or Natron Utility on

@@ -35,8 +35,30 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   - Adjust Pixel Aspect Ratio: keeps the aperture and changes the pixel aspect
     ratio. USDRender does not do this one. It renders with Expand Aperture
     instead and shows a warning.
-- Data Window (`dataWindow`): the part of the format to render, in normalized
-  coordinates (`dataWindowNDC`).
+- Data Window (`dataWindow`): the part of the format to render, as xmin, ymin,
+  xmax and ymax in normalized coordinates (`dataWindowNDC`), where (0, 0) is
+  the format's bottom left corner and (1, 1) its top right. USDRender renders
+  only that part. Its output covers the window inside the full format, which
+  stays the output format, so the result is a crop and not a reformat. Values
+  outside 0 to 1 render overscan, and the output then extends past the format.
+  Fractional edges round outward to whole pixels. A window that is empty or
+  inverted is an error, "Data Window is empty". The window is in the camera's
+  conformed frame, so a windowed render equals a crop of the full render.
+
+  The scene viewer shows and edits this window as its render region. Turn on
+  the Viewer's Render Region button (Alt+R, the "Toggle Render Region"
+  shortcut) and look through this node's camera: the window is drawn over the
+  view with handles, and the outside is dimmed. Dragging a handle or the
+  centre writes this knob once, on release, as one undoable edit, and editing
+  the knob moves the rectangle. A drag keeps the window on the frame; overscan
+  is set by typing it here, and a window already past the frame keeps its
+  reach. While a renderer other than Storm refines in the view, it renders
+  only the region; a region with no pixels in the view pauses it, and an empty
+  window shows "Data Window is empty". The region applies to the active
+  render settings (Make Active). It does nothing and its tooltip says why
+  while Storm renders the view, while the view looks through another camera,
+  with no USDRenderSettings node, or with none of them active. When the active
+  render settings come from a file, the region is shown but cannot be dragged.
 - Disable Motion Blur (`disableMotionBlur`): authored as the prim's
   `disableMotionBlur`. It also closes the render camera's shutter at the
   frame (`shutter:open` and `shutter:close` both 0), which Cycles, MoonRay and
@@ -61,8 +83,7 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   camera node placed after this node authors its own shutter, which wins. A viewer looking through another
   camera keeps that camera's shutter.
 - Disable Depth Of Field (`disableDepthOfField`): authored for renderers and
-  tools that read it. USDRender always renders the whole format and does not
-  read Data Window or Disable Depth Of Field.
+  tools that read it. USDRender does not read Disable Depth Of Field.
 - Transparent Background (`transparentBackground`, off by default): hides the
   dome light and the world background from the camera, so the background
   renders with zero alpha while the dome still lights the scene. It authors

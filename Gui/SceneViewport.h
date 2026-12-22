@@ -55,6 +55,8 @@
 #include "Engine/ScenePayload.h"
 
 #include "Gui/SceneHover.h"
+#include "Gui/SceneRenderRegion.h"
+#include "Gui/SceneRenderRegionEdit.h"
 #include "Gui/StaleCueLook.h"
 
 // Free of USD: the viewer tab includes it, and USD's headers need the full Python API. Everything
@@ -916,6 +918,36 @@ public:
     void setLookThroughCamera(const std::string& path);
 
     const std::string& getLookThroughCamera() const;
+
+    // The stage's active render settings prim as the render region shows it in a view.
+    struct RenderRegionView {
+        // Empty when the stage has no active render settings prim.
+        std::string primPath;
+        // The prim's camera; empty when it names none.
+        std::string cameraPath;
+        // Its data window, in the camera frame's 0-1 coordinates.
+        SceneRenderRegion::Rect dataWindow;
+        // Whether the view looks through the prim's camera.
+        bool lookingThrough = false;
+        // Where the rendered frame lands in the view, in bottom-up view pixels; set when
+        // lookingThrough.
+        SceneRenderRegion::FrameRect frame;
+        // Why the data window renders nothing ("Data Window is empty", as a final render reports
+        // it), empty when it has an area.
+        std::string dataWindowError;
+    };
+
+    /**
+     * @brief The active render settings prim and where its frame lands in a width x height view.
+     * False when the stage is busy (with busy set) or there is no stage.
+     **/
+    bool getRenderRegionView(int width, int height, RenderRegionView* view, bool* busy = nullptr) const;
+
+    /**
+     * @brief Enable Render Region: while on, a delegate other than Storm renders only the region,
+     * when the view looks through the active render settings prim's camera.
+     **/
+    void setRenderRegionEnabled(bool enabled);
 
     /**
      * @brief True once, when the camera looked through was in the stage and no longer is. Clears the
@@ -2053,6 +2085,12 @@ public:
     // Where moves of a locked camera's node are undone.
     void setUndoHistory(UndoHistory* history);
 
+    // Shows the render region, the active render settings prim's data window, and lets it be dragged.
+    void setRenderRegionEnabled(bool enabled);
+
+    // What the last paint found of the render region tool; inputs.enabled is the toggle.
+    const SceneRenderRegionEdit::Inputs& getRenderRegionInputs() const;
+
     void setViewMode(SceneViewportRenderer::ViewModeEnum mode);
 
     void setClipPlanes(const SceneViewportRenderer::ClipPlanes& planes);
@@ -2249,6 +2287,12 @@ Q_SIGNALS:
 
     void selectionChanged(const QStringList& paths);
 
+    // getRenderRegionInputs() changed, found by a paint (main thread).
+    void renderRegionStateChanged();
+
+    // The render region key was pressed: the toggle is the viewer's, so the owner flips it.
+    void renderRegionToggleRequested();
+
     void componentSelectionChanged();
 
     // A GeoComponentEnum.
@@ -2381,6 +2425,15 @@ private:
      * an edit holds the stage and it can't tell.
      **/
     bool beginHandleDrag(const QPoint& pos, bool* busy = nullptr);
+
+    // Reads the active render settings prim and its node for this paint, announcing any change.
+    void refreshRenderRegion();
+    void paintRenderRegion(QPainter& painter);
+    // Starts dragging the render region's handle under pos; false when none is there.
+    bool beginRegionDrag(const QPoint& pos);
+    void dragRegion(const QPoint& pos);
+    // Ends a region drag, writing where it got to as one undoable edit when commit is set.
+    void endRegionDrag(bool commit);
 
     void dragHandle(const QPoint& pos);
 

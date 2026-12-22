@@ -686,6 +686,8 @@ private Q_SLOTS:
 
     void onRenderEverythingButtonClicked(bool on);
 
+    void onRenderRegionButtonClicked(bool on);
+
     // Shows the 3D view's bars as the view kind and the user's bar flags ask, and the top bar's
     // progressive controls only for a progressive renderer.
     void refreshSceneRenderRow();

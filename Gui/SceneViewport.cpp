@@ -74,6 +74,7 @@
 #include <QOpenGLContext>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QSet>
 #include <QSignalBlocker>
@@ -184,6 +185,8 @@
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
 #include <pxr/usd/usdGeom/xformCache.h>
+#include <pxr/usd/usdRender/settings.h>
+#include <pxr/usd/usdRender/tokens.h>
 #include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
@@ -210,6 +213,7 @@
 #include "Gui/SceneGraphModel.h"
 #include "Gui/SceneGuides.h"
 #include "Gui/ScenePresentPacer.h"
+#include "Gui/SceneRenderRegionEdit.h"
 #include "Gui/SceneStageEditor.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneTransformWidget.h"
@@ -482,6 +486,7 @@ gradeFragmentShader(const std::string& displayFunction)
                          "uniform bool hasDepth;\n"
                          "uniform bool stretched;\n"
                          "uniform vec2 viewSize;\n"
+                         "uniform vec2 origin;\n"
                          "uniform float gain;\n"
                          "uniform float gamma;\n"
                          "uniform float backgroundLinear;\n"
@@ -503,8 +508,9 @@ gradeFragmentShader(const std::string& displayFunction)
               "}\n"
               "\n"
               "void main() {\n"
-              "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
-              "    vec2 uv = gl_FragCoord.xy / viewSize;\n"
+              "    vec2 at = gl_FragCoord.xy - origin;\n"
+              "    ivec2 p = ivec2(at);\n"
+              "    vec2 uv = at / viewSize;\n"
               "    vec4 c = finiteOnly(stretched ? texture(colorAov, uv) : texelFetch(colorAov, p, 0));\n"
               "    float a = clamp(c.a, 0.0, 1.0);\n"
               "    if ((a <= 0.0) && (max(max(c.r, c.g), c.b) <= 0.0)) {\n"
@@ -1953,6 +1959,8 @@ struct SceneViewportRenderer::Implementation {
     GLuint refineDepthTexture = 0;
     int refineWidth = 0;
     int refineHeight = 0;
+    // Enable Render Region, which crops the progressive render to the region where it applies.
+    bool renderRegionEnabled = false;
     // The frame in the texture. Kept alive, so that a later frame cannot have its address, and not
     // told apart by its serial, which starts over with each delegate.
     std::shared_ptr<const HydraRender::ProgressiveRender::Frame> uploadedFrame;
@@ -2613,6 +2621,24 @@ struct SceneViewportRenderer::Implementation {
 
         return camera;
     }
+
+    // getRenderRegionView() of stage, with stageMutex held.
+    void renderRegionView(const UsdStageRefPtr& stage,
+                          int width,
+                          int height,
+                          RenderRegionView* view) const;
+
+    /**
+     * @brief The window of a width x height view a progressive render covers: the render region's
+     * pixels while the region is on and the view looks through the active render settings prim's
+     * camera, else unset, for the whole view. False when the region is on and effective but none of
+     * its pixels are in the view, with *error set when that is because the data window is empty.
+     * Needs stageMutex.
+     **/
+    bool progressiveWindow(int width,
+                           int height,
+                           SceneRenderRegion::ViewWindow* window,
+                           std::string* error) const;
 
     // The camera looked through at the shown time, drawn from the override when there is one.
     // Needs stageMutex.
@@ -3770,9 +3796,10 @@ struct SceneViewportRenderer::Implementation {
 
     /**
      * Grades the texture color, and the window depth in the texture depth (0 for none) when it is
-     * of the view's size, onto fbo's width by height pixels. A stretched colour is of another size
-     * and writes no depth, leaving the grid and guides in front of it. Needs the GL context
-     * current; changes its program, vertex array and texture bindings.
+     * of the target's size, onto the width by height pixels of fbo whose lower-left one is at
+     * (originX, originY). A stretched colour is of another size and writes no depth, leaving the
+     * grid and guides in front of it. Needs the GL context current; changes its program, vertex
+     * array and texture bindings.
      **/
     void drawGrade(unsigned int fbo,
                    int width,
@@ -3782,7 +3809,9 @@ struct SceneViewportRenderer::Implementation {
                    bool stretched,
                    const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
                    double gain,
-                   double gamma)
+                   double gamma,
+                   int originX = 0,
+                   int originY = 0)
     {
         ensureGrade(processor);
         if (!gradeProgram || !color) {
@@ -3790,10 +3819,11 @@ struct SceneViewportRenderer::Implementation {
         }
 
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glViewport(0, 0, width, height);
+        glViewport(originX, originY, width, height);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glDisable(GL_SCISSOR_TEST);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(originX, originY, width, height);
         glDisable(GL_CULL_FACE);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_ALPHA_TEST);
@@ -3819,6 +3849,7 @@ struct SceneViewportRenderer::Implementation {
         glUniform1i(glGetUniformLocation(gradeProgram, "hasDepth"), depth ? 1 : 0);
         glUniform1i(glGetUniformLocation(gradeProgram, "stretched"), stretched ? 1 : 0);
         glUniform2f(glGetUniformLocation(gradeProgram, "viewSize"), (GLfloat)width, (GLfloat)height);
+        glUniform2f(glGetUniformLocation(gradeProgram, "origin"), (GLfloat)originX, (GLfloat)originY);
         glUniform1f(glGetUniformLocation(gradeProgram, "gain"), (GLfloat)gain);
         glUniform1f(glGetUniformLocation(gradeProgram, "gamma"), (GLfloat)gamma);
         glUniform1f(glGetUniformLocation(gradeProgram, "backgroundLinear"), kBackgroundLinear);
@@ -3863,6 +3894,7 @@ struct SceneViewportRenderer::Implementation {
         glBindTexture(GL_TEXTURE_2D, 0);
         glUseProgram(0);
         glDisable(GL_BLEND);
+        glDisable(GL_SCISSOR_TEST);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
         glDisable(GL_DEPTH_TEST);
@@ -8760,6 +8792,155 @@ SceneViewportRenderer::getLookThroughCamera() const
     return _imp->lookThrough;
 }
 
+namespace {
+// How a final render conforms the camera's window to the image, as USDRender does.
+CameraUtilConformWindowPolicy
+renderConformPolicy(const TfToken& policy)
+{
+    if (policy == UsdRenderTokens->cropAperture) {
+        return CameraUtilCrop;
+    }
+    if (policy == UsdRenderTokens->adjustApertureWidth) {
+        return CameraUtilMatchVertically;
+    }
+    if (policy == UsdRenderTokens->adjustApertureHeight) {
+        return CameraUtilMatchHorizontally;
+    }
+
+    return CameraUtilFit;
+}
+
+HydraRender::PixelWindow
+toPixelWindow(const SceneRenderRegion::ViewWindow& window)
+{
+    HydraRender::PixelWindow out;
+    if (!window.isSet()) {
+        return out;
+    }
+    out.frameWidth = window.viewWidth;
+    out.frameHeight = window.viewHeight;
+    out.x1 = window.pixels.x0;
+    out.y1 = window.pixels.y0;
+    out.x2 = window.pixels.x1;
+    out.y2 = window.pixels.y1;
+
+    return out;
+}
+
+// Where a progressive frame lands in a width x height view, as it was placed when it rendered.
+SceneRenderRegion::PixelRect
+framePlacement(const HydraRender::ProgressiveRender::Frame& frame,
+               int width,
+               int height)
+{
+    SceneRenderRegion::ViewWindow window;
+    if (frame.window.isSet()) {
+        window.viewWidth = frame.window.frameWidth;
+        window.viewHeight = frame.window.frameHeight;
+        window.pixels.x0 = frame.window.x1;
+        window.pixels.y0 = frame.window.y1;
+        window.pixels.x1 = frame.window.x2;
+        window.pixels.y1 = frame.window.y2;
+    }
+
+    return SceneRenderRegion::compositeRect(window, width, height);
+}
+} // anon namespace
+
+void
+SceneViewportRenderer::Implementation::renderRegionView(const UsdStageRefPtr& stage,
+                                                        int width,
+                                                        int height,
+                                                        RenderRegionView* view) const
+{
+    *view = RenderRegionView();
+    const UsdRenderSettings prim = RenderSettingsPrim::activePrim(stage, std::string(), nullptr);
+    if (!prim) {
+        return;
+    }
+    const RenderSettingsPrim::StandardAttributes standard = RenderSettingsPrim::standardAttributes(prim);
+    view->primPath = prim.GetPath().GetString();
+    view->cameraPath = standard.camera.IsEmpty() ? std::string() : standard.camera.GetString();
+    view->dataWindow = { standard.dataWindowNDC[0], standard.dataWindowNDC[1], standard.dataWindowNDC[2], standard.dataWindowNDC[3] };
+    RenderSettingsPrim::PixelRect dataPixels;
+    if (RenderSettingsPrim::dataWindowPixels(standard.dataWindowNDC, standard.resolution, &dataPixels, &view->dataWindowError)) {
+        view->dataWindowError.clear();
+    }
+    view->lookingThrough = !view->cameraPath.empty() && (lookThrough == view->cameraPath);
+    if (!view->lookingThrough) {
+        return;
+    }
+    const UsdGeomCamera camera = lookThroughCamera();
+    if (!camera) {
+        view->lookingThrough = false;
+
+        return;
+    }
+    const GfCamera base = lookThroughGfCamera(camera);
+    GfCamera shown = base;
+    CameraUtilConformWindow(&shown, CameraUtilMatchVertically, double(std::max(width, 1)) / double(std::max(height, 1)));
+    GfCamera rendered = base;
+    const double imageAspect = double(std::max(standard.resolution[0], 1)) * double(standard.pixelAspectRatio) / double(std::max(standard.resolution[1], 1));
+    CameraUtilConformWindow(&rendered, renderConformPolicy(standard.aspectRatioConformPolicy), imageAspect);
+    view->frame = SceneRenderRegion::frameInViewport(width, height,
+                                                     rendered.GetHorizontalAperture(), rendered.GetVerticalAperture(),
+                                                     shown.GetHorizontalAperture(), shown.GetVerticalAperture());
+}
+
+bool
+SceneViewportRenderer::Implementation::progressiveWindow(int width,
+                                                         int height,
+                                                         SceneRenderRegion::ViewWindow* window,
+                                                         std::string* error) const
+{
+    *window = SceneRenderRegion::ViewWindow();
+    error->clear();
+    const UsdStageRefPtr stage = currentStage();
+    if (!renderRegionEnabled || !stage) {
+        return true;
+    }
+    RenderRegionView view;
+    renderRegionView(stage, width, height, &view);
+    if (view.primPath.empty() || !view.lookingThrough) {
+        return true;
+    }
+    if (!view.dataWindowError.empty()) {
+        *error = view.dataWindowError;
+
+        return false;
+    }
+
+    return SceneRenderRegion::viewWindow(width, height, view.frame, view.dataWindow, window);
+}
+
+bool
+SceneViewportRenderer::getRenderRegionView(int width,
+                                           int height,
+                                           RenderRegionView* view,
+                                           bool* busy) const
+{
+    *view = RenderRegionView();
+    std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        setBusy(busy);
+
+        return false;
+    }
+    const UsdStageRefPtr stage = _imp->currentStage();
+    if (!stage) {
+        return false;
+    }
+    _imp->renderRegionView(stage, width, height, view);
+
+    return true;
+}
+
+void
+SceneViewportRenderer::setRenderRegionEnabled(bool enabled)
+{
+    _imp->renderRegionEnabled = enabled;
+}
+
 bool
 SceneViewportRenderer::dropMissingLookThroughCamera()
 {
@@ -9922,8 +10103,21 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
     const GfFrustum& frustum = camera.frustum;
     const bool held = _imp->stageHeld;
-    HydraRender::ProgressiveRender::Status status;
+    SceneRenderRegion::ViewWindow region;
+    std::string regionError;
+    const bool regionVisible = _imp->progressiveWindow(width, height, &region, &regionError);
     if (!held) {
+        // A region with none of its pixels in the view leaves nothing to render. Its engine is
+        // paused, not dropped, so that bringing the region back resumes it instead of paying the
+        // delegate's startup and scene sync again.
+        progressive.setViewHidden(!regionVisible);
+    }
+    if (!held && !regionVisible) {
+        _imp->setRefineErrorCopy(regionError);
+        _imp->uploadedFrame.reset();
+    }
+    HydraRender::ProgressiveRender::Status status;
+    if (!held && regionVisible) {
         // The prim's settings for the renderer first, so that its engine is made under them; the
         // view's own sample cap applies over its samples.
         progressive.setSettings(_imp->sceneSettingsFor(_imp->rendererId));
@@ -9938,6 +10132,11 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         view.pixelAspect = camera.pixelAspect;
         view.width = width;
         view.height = height;
+        view.window = toPixelWindow(region);
+        if (view.window.isSet()) {
+            view.width = view.window.width();
+            view.height = view.window.height();
+        }
         view.time = UsdTimeCode(_imp->timeCode());
         view.showRender = _imp->showRender;
         view.showProxy = _imp->showProxy;
@@ -9953,8 +10152,11 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
             return eRenderStatusDone;
         }
     }
-    const std::shared_ptr<const HydraRender::ProgressiveRender::Frame> frame = held ? std::shared_ptr<const HydraRender::ProgressiveRender::Frame>() : progressive.getFrame();
-    if (frame && (frame->width > 0) && (frame->height > 0)) {
+    const std::shared_ptr<const HydraRender::ProgressiveRender::Frame> frame = (held || !regionVisible) ? std::shared_ptr<const HydraRender::ProgressiveRender::Frame>() : progressive.getFrame();
+    const SceneRenderRegion::PixelRect placed = frame ? framePlacement(*frame, width, height) : SceneRenderRegion::PixelRect();
+    const int placedWidth = placed.x1 - placed.x0;
+    const int placedHeight = placed.y1 - placed.y0;
+    if (frame && (frame->width > 0) && (frame->height > 0) && (placedWidth > 0) && (placedHeight > 0)) {
         const GLsizei frameWidth = frame->width;
         const GLsizei frameHeight = frame->height;
         if (!_imp->refineTexture) {
@@ -10026,9 +10228,9 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
             _imp->uploadPixels = frameWidth * frameHeight;
             _imp->uploadedFrame = frame;
         }
-        // A frame of another size, while the one of this size renders, is stretched to the view.
-        const bool stretched = (frameWidth != width) || (frameHeight != height);
-        _imp->drawGrade(fbo, width, height, _imp->refineTexture, stretched ? 0 : _imp->refineDepthTexture, stretched, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma);
+        // A frame of another size, while the one of this size renders, is stretched over its place.
+        const bool stretched = (frameWidth != placedWidth) || (frameHeight != placedHeight);
+        _imp->drawGrade(fbo, placedWidth, placedHeight, _imp->refineTexture, stretched ? 0 : _imp->refineDepthTexture, stretched, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma, placed.x0, placed.y0);
         _imp->drawnSamples = frame->samples;
     } else {
         _imp->drawnSamples = -1;
@@ -10040,7 +10242,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
     _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
-    if (held) {
+    if (held || !regionVisible) {
         return eRenderStatusDone;
     }
 
@@ -10066,9 +10268,15 @@ SceneViewportRenderer::pick(int x,
         // What is under the pixel and its window depth; a prim without one is behind everything.
         std::string path;
         double nearest = std::numeric_limits<double>::infinity();
-        if (frame && (frame->width > 0) && (frame->height > 0)) {
-            const int fx = (int)((x + 0.5) * frame->width / width);
-            const int fy = frame->height - 1 - (int)((y + 0.5) * frame->height / height);
+        const SceneRenderRegion::PixelRect placed = frame ? framePlacement(*frame, width, height) : SceneRenderRegion::PixelRect();
+        const int placedWidth = placed.x1 - placed.x0;
+        const int placedHeight = placed.y1 - placed.y0;
+        // y counts down from the top; the placement up from the bottom.
+        const int up = height - 1 - y;
+        const bool inside = (x >= placed.x0) && (x < placed.x1) && (up >= placed.y0) && (up < placed.y1);
+        if (frame && (frame->width > 0) && (frame->height > 0) && inside) {
+            const int fx = (int)((x - placed.x0 + 0.5) * frame->width / placedWidth);
+            const int fy = (int)((up - placed.y0 + 0.5) * frame->height / placedHeight);
             path = _imp->progressive->pick(*frame, fx, fy);
             const std::size_t pixel = (std::size_t)fy * (std::size_t)frame->width + (std::size_t)fx;
             if (!path.empty() && (pixel < frame->depth.size())) {
@@ -12836,6 +13044,26 @@ struct SceneViewport::Implementation {
     SceneViewport::SelectionActions selectionActions;
     std::function<NodePtr(const std::string&)> cameraNodeProvider;
     QPointer<UndoHistory> undoHistory;
+
+    // The render region: its toggle, what the last paint found, and a drag of it under way.
+    bool renderRegionEnabled = false;
+    SceneRenderRegionEdit::Inputs regionInputs;
+    // Set once a paint has found the inputs, so the first one is announced.
+    bool regionInputsKnown = false;
+    SceneRenderRegion::Rect regionShown { 0., 0., 1., 1. };
+    // In bottom-up device pixels.
+    SceneRenderRegion::FrameRect regionFrame;
+    // The USDRenderSettings node behind the active prim, found again only when the prim or the
+    // scene changes: the upstream walk costs too much for each paint.
+    NodeWPtr regionNode;
+    std::string regionNodePrim;
+    bool regionLookupValid = false;
+    bool regionSettingsUpstream = false;
+    SceneRenderRegion::HandleEnum regionHandle = SceneRenderRegion::eHandleNone;
+    SceneRenderRegion::Rect regionDragStart;
+    SceneRenderRegion::Point regionDragStartPixel;
+    SceneRenderRegion::Rect regionDragLast;
+    NodeWPtr regionDragNode;
 
     // Whether navigating through a stage camera moves its node, and why the last try could not.
     bool lockView = false;
@@ -16436,6 +16664,7 @@ SceneViewport::setScene(const ScenePayload& payload,
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     const bool newNode = viewed != _imp->sceneNode.lock();
     _imp->sceneNode = viewed;
+    _imp->regionLookupValid = false;
     requestSync(payload, QString(), keepsFrame);
     if (newNode && !payload.isEmpty()) {
         _imp->newNodeSerial = _imp->requestedSerial;
@@ -18579,6 +18808,218 @@ SceneViewport::setUndoHistory(UndoHistory* history)
     _imp->undoHistory = history;
 }
 
+namespace {
+// How near a handle, in logical pixels, a press grabs it.
+const double kRegionHandleTolerance = 8.;
+// Half a drawn handle's side, in logical pixels.
+const double kRegionHandleHalfSize = 3.5;
+// The smallest a dragged region gets on either axis, in the frame's 0-1 coordinates.
+const double kRegionMinSize = 0.01;
+
+bool
+sameRegionInputs(const SceneRenderRegionEdit::Inputs& a,
+                 const SceneRenderRegionEdit::Inputs& b)
+{
+    return (a.enabled == b.enabled) && (a.hasActivePrim == b.hasActivePrim) && (a.hasSettingsNodeUpstream == b.hasSettingsNodeUpstream) && (a.hasAuthoringNode == b.hasAuthoringNode) && (a.lookingThroughSettingsCamera == b.lookingThroughSettingsCamera) && (a.storm == b.storm);
+}
+
+// pos in widget pixels, as bottom-up device pixels.
+SceneRenderRegion::Point
+regionPixel(const QWidget* widget,
+            const QPoint& pos)
+{
+    const qreal dpr = widget->devicePixelRatio();
+    SceneRenderRegion::Point p;
+    p.x = (pos.x() + 0.5) * dpr;
+    p.y = widget->height() * dpr - (pos.y() + 0.5) * dpr;
+
+    return p;
+}
+} // anon namespace
+
+void
+SceneViewport::setRenderRegionEnabled(bool enabled)
+{
+    if (enabled == _imp->renderRegionEnabled) {
+        return;
+    }
+    if (!enabled) {
+        endRegionDrag(false);
+    }
+    _imp->renderRegionEnabled = enabled;
+    _imp->renderer.setRenderRegionEnabled(enabled);
+    update();
+}
+
+const SceneRenderRegionEdit::Inputs&
+SceneViewport::getRenderRegionInputs() const
+{
+    return _imp->regionInputs;
+}
+
+void
+SceneViewport::refreshRenderRegion()
+{
+    const qreal dpr = devicePixelRatio();
+    SceneViewportRenderer::RenderRegionView view;
+    bool busy = false;
+    if (!_imp->renderer.getRenderRegionView(int(width() * dpr), int(height() * dpr), &view, &busy)) {
+        if (busy && _imp->regionInputsKnown) {
+            return;
+        }
+        view = SceneViewportRenderer::RenderRegionView();
+    }
+    if (!_imp->regionLookupValid || (view.primPath != _imp->regionNodePrim)) {
+        const NodePtr viewed = _imp->sceneNode.lock();
+        const NodePtr found = SceneRenderRegionEdit::findSettingsNode(viewed, view.primPath);
+        _imp->regionNode = found;
+        _imp->regionSettingsUpstream = found || SceneRenderRegionEdit::hasSettingsNodeUpstream(viewed);
+        _imp->regionNodePrim = view.primPath;
+        _imp->regionLookupValid = true;
+    }
+    const NodePtr node = _imp->regionNode.lock();
+    SceneRenderRegionEdit::Inputs inputs;
+    inputs.enabled = _imp->renderRegionEnabled;
+    inputs.hasActivePrim = !view.primPath.empty();
+    inputs.hasSettingsNodeUpstream = _imp->regionSettingsUpstream;
+    inputs.hasAuthoringNode = bool(node);
+    inputs.lookingThroughSettingsCamera = view.lookingThrough;
+    inputs.storm = (_imp->renderer.getActiveRendererId() == kRenderDelegateStormId);
+    // A default FrameRect is a unit rectangle, not an empty one: only a view looking through the
+    // settings camera has a frame the region is placed in.
+    _imp->regionFrame = view.lookingThrough ? view.frame : SceneRenderRegion::FrameRect { 0., 0., 0., 0. };
+    const SceneRenderRegion::FrameRect& published = _imp->regionFrame;
+    setProperty("natronSceneRenderRegionLookingThrough", view.lookingThrough);
+    setProperty("natronSceneRenderRegionFrame",
+                ((published.width > 0.) && (published.height > 0.))
+                    ? QVariantList { published.x, published.y, published.width, published.height }
+                    : QVariantList());
+    if (_imp->regionHandle != SceneRenderRegion::eHandleNone) {
+        _imp->regionShown = _imp->regionDragLast;
+    } else if (!node || !SceneRenderRegionEdit::readDataWindow(node, &_imp->regionShown)) {
+        _imp->regionShown = view.dataWindow;
+    }
+    if (_imp->regionInputsKnown && sameRegionInputs(inputs, _imp->regionInputs)) {
+        return;
+    }
+    _imp->regionInputs = inputs;
+    _imp->regionInputsKnown = true;
+    if ((_imp->regionHandle != SceneRenderRegion::eHandleNone) && !SceneRenderRegionEdit::isEditable(SceneRenderRegionEdit::state(inputs))) {
+        endRegionDrag(false);
+    }
+    Q_EMIT renderRegionStateChanged();
+}
+
+void
+SceneViewport::paintRenderRegion(QPainter& painter)
+{
+    const SceneRenderRegionEdit::StateEnum state = SceneRenderRegionEdit::state(_imp->regionInputs);
+    const SceneRenderRegion::FrameRect& frame = _imp->regionFrame;
+    if (!SceneRenderRegionEdit::drawsRegion(state) || !(frame.width > 0.) || !(frame.height > 0.)) {
+        return;
+    }
+    const qreal dpr = devicePixelRatio();
+    const double viewHeight = height() * dpr;
+    const SceneRenderRegion::Rect px = SceneRenderRegion::ndcToPixelRect(frame, _imp->regionShown);
+    const QRectF region(px.xmin / dpr, (viewHeight - px.ymax) / dpr, (px.xmax - px.xmin) / dpr, (px.ymax - px.ymin) / dpr);
+    const bool live = (state != SceneRenderRegionEdit::eStateStorm);
+
+    painter.save();
+    if (live) {
+        QPainterPath outside;
+        outside.addRect(QRectF(rect()));
+        QPainterPath inside;
+        inside.addRect(region);
+        painter.fillPath(outside.subtracted(inside), QColor(0, 0, 0, 110));
+    }
+    const Qt::PenStyle style = SceneRenderRegionEdit::isEditable(state) ? Qt::SolidLine : Qt::DashLine;
+    painter.setPen(QPen(live ? QColor(230, 230, 230) : QColor(150, 150, 150, 140), 1., style));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(region);
+    if (SceneRenderRegionEdit::isEditable(state)) {
+        static const SceneRenderRegion::HandleEnum kHandles[] = {
+            SceneRenderRegion::eHandleBody, SceneRenderRegion::eHandleLeft, SceneRenderRegion::eHandleRight,
+            SceneRenderRegion::eHandleBottom, SceneRenderRegion::eHandleTop, SceneRenderRegion::eHandleBottomLeft,
+            SceneRenderRegion::eHandleBottomRight, SceneRenderRegion::eHandleTopLeft, SceneRenderRegion::eHandleTopRight
+        };
+        painter.setPen(QPen(QColor(20, 20, 20), 1.));
+        for (const SceneRenderRegion::HandleEnum handle : kHandles) {
+            const SceneRenderRegion::Point at = SceneRenderRegion::ndcToPixel(frame, SceneRenderRegion::handlePosition(_imp->regionShown, handle));
+            const QPointF centre(at.x / dpr, (viewHeight - at.y) / dpr);
+            painter.setBrush((handle == _imp->regionHandle) ? QColor(240, 170, 80) : QColor(230, 230, 230));
+            painter.drawRect(QRectF(centre.x() - kRegionHandleHalfSize, centre.y() - kRegionHandleHalfSize, 2. * kRegionHandleHalfSize, 2. * kRegionHandleHalfSize));
+        }
+    }
+    painter.restore();
+}
+
+bool
+SceneViewport::beginRegionDrag(const QPoint& pos)
+{
+    if (!SceneRenderRegionEdit::isEditable(SceneRenderRegionEdit::state(_imp->regionInputs))) {
+        return false;
+    }
+    const NodePtr node = _imp->regionNode.lock();
+    SceneRenderRegion::Rect start;
+    if (!node || !SceneRenderRegionEdit::readDataWindow(node, &start)) {
+        return false;
+    }
+    const SceneRenderRegion::FrameRect& frame = _imp->regionFrame;
+    const SceneRenderRegion::Point pixel = regionPixel(this, pos);
+    const double tolerance = kRegionHandleTolerance * devicePixelRatio();
+    SceneRenderRegion::HandleEnum handle = SceneRenderRegion::hitTest(frame, start, pixel, tolerance);
+    if (handle == SceneRenderRegion::eHandleBody) {
+        // Only the centre handle moves the region, so a click inside it still selects.
+        const SceneRenderRegion::Point centre = SceneRenderRegion::ndcToPixel(frame, SceneRenderRegion::handlePosition(start, handle));
+        const double dx = pixel.x - centre.x;
+        const double dy = pixel.y - centre.y;
+        if ((dx * dx + dy * dy) > tolerance * tolerance) {
+            handle = SceneRenderRegion::eHandleNone;
+        }
+    }
+    if (handle == SceneRenderRegion::eHandleNone) {
+        return false;
+    }
+    _imp->regionHandle = handle;
+    _imp->regionDragStart = start;
+    _imp->regionDragLast = start;
+    _imp->regionDragStartPixel = pixel;
+    _imp->regionDragNode = node;
+    update();
+
+    return true;
+}
+
+void
+SceneViewport::dragRegion(const QPoint& pos)
+{
+    if (_imp->regionHandle == SceneRenderRegion::eHandleNone) {
+        return;
+    }
+    const SceneRenderRegion::Rect& start = _imp->regionDragStart;
+    // An overscan region keeps its reach; any other stays on the frame.
+    const SceneRenderRegion::Rect bounds { std::min(0., start.xmin), std::min(0., start.ymin), std::max(1., start.xmax), std::max(1., start.ymax) };
+    _imp->regionDragLast = SceneRenderRegion::drag(_imp->regionFrame, start, _imp->regionHandle, _imp->regionDragStartPixel,
+                                                   regionPixel(this, pos), kRegionMinSize, bounds);
+    update();
+}
+
+void
+SceneViewport::endRegionDrag(bool commit)
+{
+    if (_imp->regionHandle == SceneRenderRegion::eHandleNone) {
+        return;
+    }
+    const NodePtr node = _imp->regionDragNode.lock();
+    const SceneRenderRegion::Rect region = _imp->regionDragLast;
+    _imp->regionHandle = SceneRenderRegion::eHandleNone;
+    _imp->regionDragNode.reset();
+    if (commit && node) {
+        SceneRenderRegionEdit::writeDataWindow(node, region, _imp->undoHistory.data());
+    }
+    update();
+}
+
 void
 SceneViewport::fallBackToFreeView()
 {
@@ -19820,6 +20261,10 @@ SceneViewport::paintGL()
             setProperty("natronSceneHoverBox", hoverBox);
         }
     }
+    refreshRenderRegion();
+    if (_imp->error.isEmpty() && rendererError.isEmpty() && !isComposing() && _imp->renderer.hasScene()) {
+        paintRenderRegion(painter);
+    }
     QStringList hudLines;
     if (!_imp->error.isEmpty() || !rendererError.isEmpty()) {
         painter.setPen(QColor(230, 90, 80));
@@ -19969,6 +20414,11 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
 
         return;
     }
+    if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld && !queued && beginRegionDrag(e->position().toPoint())) {
+        e->accept();
+
+        return;
+    }
     // Ctrl alone may be down: it asks for increments, and a press that misses every handle still
     // goes on as the Ctrl binding it is.
     if ((e->button() == Qt::LeftButton) && ((e->modifiers() & ~Qt::ControlModifier) == Qt::NoModifier) && !_imp->spaceHeld) {
@@ -20054,6 +20504,16 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
         return;
     }
 
+    if (_imp->regionHandle != SceneRenderRegion::eHandleNone) {
+        if (!(e->buttons() & Qt::LeftButton)) {
+            endRegionDrag(true);
+        } else {
+            dragRegion(pos);
+        }
+        e->accept();
+
+        return;
+    }
     if (_imp->geoDisplay->setPointer(true, e->position().x(), e->position().y())) {
         update();
     }
@@ -20127,6 +20587,15 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     if (_imp->overlayPenHeld) {
         _imp->overlayPenHeld = false;
         offerOverlayPen(SceneOverlayPenEvent::eKindRelease, e->position().toPoint(), e->timestamp());
+        e->accept();
+
+        return;
+    }
+    if (_imp->regionHandle != SceneRenderRegion::eHandleNone) {
+        if (e->button() == Qt::LeftButton) {
+            dragRegion(e->position().toPoint());
+            endRegionDrag(true);
+        }
         e->accept();
 
         return;
@@ -21019,6 +21488,18 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
             setSnap(!settings->getViewer3DSnap());
         }
+        e->accept();
+
+        return;
+    }
+    if ((e->key() == Qt::Key_Escape) && (_imp->regionHandle != SceneRenderRegion::eHandleNone)) {
+        endRegionDrag(false);
+        e->accept();
+
+        return;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DRenderRegion, e->modifiers(), e->key())) {
+        Q_EMIT renderRegionToggleRequested();
         e->accept();
 
         return;

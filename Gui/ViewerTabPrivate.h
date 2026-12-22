@@ -135,6 +135,7 @@ struct ViewerTabPrivate
     SpinBox* maxSamplesBox;
     Button* refinementPausedButton;
     Button* renderEverythingButton;
+    Button* renderRegionButton;
     Label* refineSamplesLabel;
     // Which bars the user shows, saved with the viewer; the 2D flags apply while it shows an image.
     Serialization::ViewerBarsSerialization bars;

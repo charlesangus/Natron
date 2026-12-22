@@ -131,6 +131,7 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamDownscaleLevel,
     kViewerParamMaxSamples,
     kViewerParamRenderEverything,
+    kViewerParamEnableRenderRegion,
     kViewerParamRefinementPaused,
     kViewerParamApplyCameraExposure,
     kViewerParamPolygonBudget,
@@ -962,6 +963,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->maxSamplesBox = _imp->sceneTopBar->getMaxSamplesBox();
     _imp->refinementPausedButton = _imp->sceneTopBar->getRefinementPausedButton();
     _imp->renderEverythingButton = _imp->sceneTopBar->getRenderEverythingButton();
+    _imp->renderRegionButton = _imp->sceneTopBar->getRenderRegionButton();
     _imp->refineSamplesLabel = _imp->sceneTopBar->getRefineSamplesLabel();
     _imp->sceneTopBar->hide();
     // The first switch to the 3D view shows the bar: its style sheet polish is done
@@ -970,6 +972,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect(_imp->maxSamplesBox, SIGNAL(valueChanged(double)), this, SLOT(onMaxSamplesBoxChanged(double)));
     QObject::connect(_imp->refinementPausedButton, SIGNAL(clicked(bool)), this, SLOT(onRefinementPausedButtonClicked(bool)));
     QObject::connect(_imp->renderEverythingButton, SIGNAL(clicked(bool)), this, SLOT(onRenderEverythingButtonClicked(bool)));
+    QObject::connect(_imp->renderRegionButton, SIGNAL(clicked(bool)), this, SLOT(onRenderRegionButtonClicked(bool)));
 
     // Before the GL viewer, whose context menu holds them too.
     const struct
@@ -1715,6 +1718,9 @@ ViewerTab::createSceneViewport()
     if (Gui* gui = getGui()) {
         _imp->sceneViewport->setUndoHistory(gui->getUndoHistory());
     }
+    QObject::connect(_imp->sceneViewport, &SceneViewport::renderRegionToggleRequested, this, [this]() {
+        onRenderRegionButtonClicked(!_imp->viewerValue<bool>(kViewerParamEnableRenderRegion, false));
+    });
     {
         // Called on the viewport's load thread, and not once the viewport is destroyed.
         const std::weak_ptr<EffectInstance> viewer = _imp->viewerNode->shared_from_this();
@@ -2060,7 +2066,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamEnableRenderRegion) || isMarkerKnob(name)
                || (name == kViewerParamSdfAdaptivity) || (name == kViewerParamVisualisers) || (name == kViewerParamShowVisualisers)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
@@ -2192,6 +2198,7 @@ ViewerTab::refreshSceneRenderFromKnobs()
     const int maxSamples = _imp->viewerValue<int>(kViewerParamMaxSamples, 0);
     const bool paused = _imp->viewerValue<bool>(kViewerParamRefinementPaused, false);
     const bool everything = _imp->viewerValue<bool>(kViewerParamRenderEverything, false);
+    const bool region = _imp->viewerValue<bool>(kViewerParamEnableRenderRegion, false);
     GeoDisplayOptions geoOptions;
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
@@ -2214,10 +2221,13 @@ ViewerTab::refreshSceneRenderFromKnobs()
         _imp->refinementPausedButton->setChecked(paused);
         _imp->refinementPausedButton->setDown(paused);
     }
+    _imp->renderRegionButton->setChecked(region);
+    _imp->renderRegionButton->setDown(region);
     if (_imp->sceneViewport) {
         _imp->sceneViewport->setMaxSamples(maxSamples);
         _imp->sceneViewport->setRefinementPaused(paused);
         _imp->sceneViewport->setRenderEverything(everything);
+        _imp->sceneViewport->setRenderRegionEnabled(region);
         _imp->sceneViewport->setGeoDisplayOptions(geoOptions);
     }
 }
@@ -2243,6 +2253,15 @@ ViewerTab::onRenderEverythingButtonClicked(bool on)
 {
     editViewerKnobs(tr("Render Everything"), [this, on]() {
         _imp->setViewerValue<bool>(kViewerParamRenderEverything, on);
+    });
+    refreshSceneRenderFromKnobs();
+}
+
+void
+ViewerTab::onRenderRegionButtonClicked(bool on)
+{
+    editViewerKnobs(tr("Enable Render Region"), [this, on]() {
+        _imp->setViewerValue<bool>(kViewerParamEnableRenderRegion, on);
     });
     refreshSceneRenderFromKnobs();
 }

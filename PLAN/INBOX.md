@@ -318,3 +318,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T08:40:00Z — change-request
 - refs: none
 - From natron-executor-5: follow-up found while building M720 - Level-Set Isosurface Display. `serviceStageLoads` in `Gui/SceneViewport.cpp` syncs an evaluated payload load without passing it through the scene stage editor, so GeoDisplay's guide layer (and M720's level-set layer) drop out of the viewer until the next `syncScene`. Pre-existing; candidate milestone "Payload Loads Keep Viewer Editor Layers": route the load commit through the editor and add a viewport test that a guide survives a payload load.
+
+### 2026-12-22T09:40:00Z — change-request
+- refs: none
+- From natron-executor-5: flakes passed on retry in gate run 50928360210 (M778 - USDLight Full Schema): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (122 s, failed then passed) and `USDRenderMoonRayDeepTest`; also `USDRenderMoonRayDeepTest` on retry in M486 - Channel Network Core's gate run for 72fae565c1. For the current gate-flakes milestone.

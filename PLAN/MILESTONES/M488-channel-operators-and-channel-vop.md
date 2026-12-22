@@ -12,6 +12,7 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Decisions
 
+- 2026-12-22 — Curve Kernel Graph ends in a Write Attribute named V; the shared Output node has no V port (implementer). The graph's own user knobs aren't read as parameters; it is creatable only inside a curve network.
 - 2026-12-22 — Merge keeps its spec's Align and Rate Match (PM): combining curves onto one frame is the point of Merge; the user's own-range rule is for single-input operators. Rename's knobs are `renameFrom`/`renameTo` (`from` is a Python keyword); combining nodes sit in the Combine category; Layer Mix has a Layer Count (0-7, default 1) (implementer).
 - 2026-12-22 — Stretch/Resample defaults (implementer): Resample Method Linear, Resample's Method New Rate Same Time Range, Cycle Length 360 behind the Correct For Cycles toggle; Constant Area scales values by new rate over old so the area over time is kept.
 - 2026-12-22 — Stretch and Resample name their own method knob `resampleMethod` (Resample Method), since the Curve page already has `interpolation`; Resample's Cycle Length is a value range used to unwrap wrapping values, not a time (PM).
@@ -138,49 +139,49 @@ Every node task in this phase and the next two does the same set of things. It c
 
 ## Phase 488.5: Curve Kernels
 
-- [ ] M488.P5.T1 — Let the scheduler cook any curve cookable, not only `CurveNetNode`
+- [x] M488.P5.T1 — Let the scheduler cook any curve cookable, not only `CurveNetNode`
   - files: new `Engine/Nodes/Network/CurveNet/CurveNetCookable.h`, `Engine/Nodes/Network/CurveNet/CurveNetNode.{h,cpp}`, `Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.{h,cpp}` (`Job::node` ~102, `curveNetNodeOf` ~345, `quitCooksOf` ~1056), `Gui/CurveNetEditorContext.cpp`, `Tests/Network/CurveNetCookScheduler_Test.cpp`
   - approach: This is a pure refactor. `CurveNetCookable` declares `resolveCookSettings`, `passesFirstInputThrough`, `cook`, `dependsOnProjectFrameRange` and the cook-contract doc, moved from `CurveNetNode.h`. `CurveNetNode` implements it, and the scheduler and GUI cast to it. Make `CurveNetNode::sampleKnob` a public static, so a builder can sample knobs.
   - verify: every existing `CurveNet*` test passes unchanged; `CurveNetCookScheduler.CooksNonNodeCookable` (a test-only cookable).
   - size: M
 
-- [ ] M488.P5.T2 — Record the knob behind each generated parameter
+- [x] M488.P5.T2 — Record the knob behind each generated parameter
   - files: `Engine/Nodes/Network/Kernel/KernelCodegen.{h,cpp}` (`KernelGenResult`, ~839 and ~876), `Tests/Network/KernelCodegen_Test.cpp`
   - approach: `KernelGenResult` gains `std::map<std::string, KnobIWPtr> parameterKnobs`, filled wherever `nodeParameters[name]` is set from a time-varying knob. This is additive: the geometry cook ignores it. It lets a curve cook sample the knob at every sample instead of using the value at `options.time`.
   - verify: `KernelCodegen.ParameterKnobsNameAnimatedKnobs`; all `KernelCodegen*`, `KernelCodegenGroup*` and `GeoKernelGraph*` pass.
   - size: M
 
-- [ ] M488.P5.T3 — The curve kernel context, binding and run
+- [x] M488.P5.T3 — The curve kernel context, binding and run
   - files: new `Engine/Nodes/Network/CurveNet/CurveKernelBinding.{h,cpp}`, new `Engine/Nodes/Network/CurveNet/CurveKernelCook.{h,cpp}`, new `Tests/Network/CurveKernelBinding_Test.cpp`
   - approach: `CurveKernelBinding : KernelBinding` (`Engine/Kernel/KernelBinding.h`). Its builtins are `I` (sample index), `C` (curve index), `Frame`, `Time` (seconds, as `CurveNetGenerator::sampleSeconds`), plus `NumSamples` and `NumCurves` (planner). Its one attribute is `V` (float, read and write); `@opinput1_V` reads input 1's curve of the same name at the sample's frame, or the default when there is none. It also offers `ch`, `chf`, `chi`, `chv` and `chramp` over per-sample parameter tables, and `curveSample(input, curve, index)`, `curveSampleAt(input, curve, frame)` and `curveName()` (planner), checking literals at compile time through `checkLiteralArgument`. `CurveKernelContext : KernelContext` (`KernelContext.h`) has 2 inputs and standard attribute `V`. `CurveKernelCook` compiles with a cache keyed on source and parameter kinds, as `GeoKernelCook::compile` does (`GeoKernelCook.h`). It runs through `kernelRun` (`KernelRunner.h:170`) with one item per scoped curve and `beginItem` returning the sample count. Output descriptions come from the input (P1.T1). Before the run it samples every `parameterKnobs` entry with `CurveNetNode::sampleKnob`. Runs are CPU only. If M952 - Kernel Function Catalogue is on the branch by then, add every builtin and function to `Engine/Kernel/KernelCatalogue.json`.
   - verify: `CurveKernelBinding.VTimesTwo`, `.BuiltinsPerSample`, `.OpInput1ByName`, `.CurveSampleReadsNeighbours`, `.AnimatedChPerSample`, `.UnknownAttributeCompileError`, `.ThreadCountIndependent`.
   - size: L
 
-- [ ] M488.P5.T4 — `curve_Wrangle`
+- [x] M488.P5.T4 — `curve_Wrangle`
   - files: per the phase note, `CurveNetWrangle` (category "Kernels")
   - approach: A `CurveNetNode`. `snippet` (Snippet, multi-line kernel code; call `setAsKernelCode("curve")` if M954 - Kernel Code Editor And Highlighting is on the branch), `scope`, `createParameters` (Create Parameters button, mirroring `GeoWrangle::createParameters`, `GeoWrangle.h:137`), user parameters read by `ch`, and inputs `in` and `in1`. Compile errors are the cook error with "line L, column C". Cooks with P5.T3.
   - verify: `CurveNetWrangle.VTimesTwoEqualsMathMultiplyBitwise` (against P4.T3's Math, the acceptance item), `.CompileErrorReported`, `.CreateParametersAddsKnobs`, `.ScopeLimitsCurves`.
   - size: M
 
-- [ ] M488.P5.T5 — `curve_Expression`
+- [x] M488.P5.T5 — `curve_Expression`
   - files: per the phase note, `CurveNetExpression` (category "Kernels")
   - approach: `curvesPerExpression` (Curves Per Expression, 1), `expressionCount` (Expression Count, 1-6, default 1), `expression1` … `expression6` (default `@V`). Curve c takes expression ((c / curvesPerExpression) mod expressionCount) + 1. Each expression is wrapped as `@V = <expr>;` and compiled once through P5.T3. This follows the recorded answer to question 3; if the user picks Python, re-plan this task only.
   - verify: `CurveNetExpression.RoundRobin`, `.MatchesWrangle`, `.BadExpressionErrorNamesIndex`.
   - size: M
 
-- [ ] M488.P5.T6 — Let a curve network host a curve kernel graph
+- [x] M488.P5.T6 — Let a curve network host a curve kernel graph
   - files: `Engine/Nodes/Network/NetworkBuilder.{h,cpp}` (`registerBuilderPlugin`, `acceptsPlugin` ~118, `refusesNewNode` ~268-304), `Tests/Network/CurveNetwork_Test.cpp`
   - approach: `registerBuilderPlugin` gains `hostTargets`, the targets of the graphs the builder may sit in, kept apart from the targets it builds for. `CurveKernelGraph` builds for `kKernelTarget` and is hosted in `kCurveNetTarget`. Every other builder keeps the rule at `NetworkBuilder.cpp:302`, so the "cannot be created inside another one" refusal stays for them.
   - verify: `CurveNetwork.AcceptsCurveKernelGraph`, `.StillRefusesNestedCurveNetwork`; `KernelGroup*` and `KernelContextNodes*` pass.
   - size: M
 
-- [ ] M488.P5.T7 — `curve_KernelGraph`
+- [x] M488.P5.T7 — `curve_KernelGraph`
   - files: new `Engine/Nodes/Network/CurveNet/CurveKernelGraph.{h,cpp}`, `Engine/AppManager.cpp` (register beside ~2338 with P5.T6's host target), new `Engine/Nodes/Network/CurveNet/docs/CurveKernelGraph.md` plus `Engine/CMakeLists.txt` alias, new `Tests/Network/CurveKernelGraph_Test.cpp`
   - approach: It is `NetworkBuilder + NetworkPorts + KernelContextProvider + CurveNetCookable`, mirroring `GeoKernelGraph` (`GeoKernelGraph.h:92`) and `KernelGroup`'s ports (`KernelGroup.h:158`). Curve ports are `in` and `in1`, and the output is `out`. `populateNewGraph` creates Input 0, Input 1 and Output. `resolveCookSettings` and `cook` call `generateKernelCode` (`KernelCodegen.h`) with `CurveKernelContext`, then P5.T3. Messages go on inner nodes, as `GeoKernelGraph::InnerMessage` does. It has `scope`, a `viewCode` button and the operator Curve page. Edits to inner nodes move its hash (`appendExtraHashSources`).
   - verify: `CurveKernelGraph.ReadMultiplyWriteEqualsWrangle` (bitwise), `.AnimatedParameterPerSample`, `.InnerErrorOnNode`, `.EditInsideRecooks`, `.SaveLoadRoundTrip`.
   - size: L
 
-- [ ] M488.P5.T8 — View Code for any kernel graph
+- [x] M488.P5.T8 — View Code for any kernel graph
   - files: `Engine/Nodes/Network/Kernel/KernelContext.h` (new `KernelCodeSource` interface carrying `CodeSnapshot`), `Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp}`, `Engine/Nodes/Network/CurveNet/CurveKernelGraph.{h,cpp}`, `Gui/KernelCodeDialog.cpp` (~243), `Gui/KnobGuiButton.cpp` (~259)
   - approach: Move `CodeSnapshot` and `getCodeSnapshot()` to an interface that both graphs implement. The GUI casts to the interface instead of `GeoKernelGraph`. Only the cast changes in the GUI.
   - verify: `Tests/gui/geo_kernel_graph_workflow.py` passes unchanged; the P6.T3 script checks View Code on a curve graph.
@@ -211,3 +212,4 @@ Every node task in this phase and the next two does the same set of things. It c
 - 2026-12-22 — P3.T1 and P3.T3 committed c25609c461.
 - 2026-12-22 — P3.T2 committed 72141d0bab.
 - 2026-12-22 — P4 committed 93a6022b1a.
+- 2026-12-22 — P5 committed 31b202a223 (first implementer hit its turn cap; a second finished T6-T8).

@@ -686,7 +686,7 @@ future core work has solid ground to build on.
 | M587 | Physics Drop Layout | todo | M404, M418, M520 |  | E27 | | | [M587-physics-drop-layout.md](PLAN/MILESTONES/M587-physics-drop-layout.md) |
 | M588 | Light Linker Drag And Drop Panel | todo | M567 |  | E27 | | | [M588-light-linker-drag-and-drop-panel.md](PLAN/MILESTONES/M588-light-linker-drag-and-drop-panel.md) |
 | M589 | Scene Graph Restructure Commands | todo | M575 |  | E27 | | | [M589-scene-graph-restructure-commands.md](PLAN/MILESTONES/M589-scene-graph-restructure-commands.md) |
-| M590 | Non-Modal Notifications | doing | - | natron-executor-1 | E10 | | | [M590-non-modal-notifications.md](PLAN/MILESTONES/M590-non-modal-notifications.md) |
+| M590 | Non-Modal Notifications | doing | - | natron-executor-1 | E10 | | response | [M590-non-modal-notifications.md](PLAN/MILESTONES/M590-non-modal-notifications.md) |
 | M591 | Native EdgeClamp | done | M238 | | E3 | F39 | | [M591-native-edgeclamp.md](PLAN/MILESTONES/M591-native-edgeclamp.md) |
 | M592 | Native EdgeSmear | done | M238 | | E3 | F39 | | [M592-native-edgesmear.md](PLAN/MILESTONES/M592-native-edgesmear.md) |
 | M593 | Native EdgePushVector | done | M238 | | E3 | F39 | | [M593-native-edgepushvector.md](PLAN/MILESTONES/M593-native-edgepushvector.md) |
@@ -1138,6 +1138,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M590 - Non-Modal Notifications, Messages panel (natron-executor-1, 2026-12-22):** screenshot from gate run 50943321164 sent in chat: a dockable Messages tab beside the node graph lists every notification of the session (severity strip, title, message, repeat count, time) with a severity filter, text filter, Clear and Show Error Log; the bell's Clear All and a toast's close keep entries here. OK?
 
 - **M635 - Layered Flatten Clipping And Groups, the Photoshop fixture (natron-executor-5, 2026-12-21):** the P4 PSD (group opacity, hidden base, clips inside an isolated group, clip onto a group) has to be saved by Photoshop. Steps sent: `build/m635/p4-photoshop-fixture.md`. Implementation goes ahead with the public P1 to P3 files; P4 joins the test when the file arrives.
 

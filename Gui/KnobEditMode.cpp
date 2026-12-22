@@ -1374,7 +1374,7 @@ KnobEditMode::addKnob(const QString& entryId,
     std::string error;
     KnobIPtr knob = createUserKnob(holder, spec, &error);
     if (!knob) {
-        Dialogs::errorDialog(tr("Add parameter").toStdString(), error);
+        Notifications::error(tr("Add parameter").toStdString(), error);
 
         return KnobIPtr();
     }
@@ -1428,7 +1428,7 @@ KnobEditMode::moveKnob(const KnobIPtr& knob,
     spec.index = index;
     std::string error;
     if (!applySpec(holder, knob, spec, &error)) {
-        Dialogs::errorDialog(tr("Move parameter").toStdString(), error);
+        Notifications::error(tr("Move parameter").toStdString(), error);
 
         return false;
     }
@@ -1499,7 +1499,7 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
             knob = source->createDuplicateOnHolder(holder, page, group, (page || group) ? index : -1, true, name,
                                                    source->getLabel(), source->getHintToolTip(), true, true);
         } catch (const std::exception& e) {
-            Dialogs::errorDialog(tr("Add parameter").toStdString(), e.what());
+            Notifications::error(tr("Add parameter").toStdString(), e.what());
             reported = true;
         }
         if (!knob && !reported) {
@@ -1680,7 +1680,7 @@ KnobEditMode::pasteClipboard()
     const std::list<KnobIPtr> created = pasteUserKnobs(holder, text, parent, index, &error);
     if (created.empty()) {
         if (!error.empty()) {
-            Dialogs::errorDialog(tr("Paste parameters").toStdString(), error);
+            Notifications::error(tr("Paste parameters").toStdString(), error);
         }
 
         return;
@@ -1705,7 +1705,7 @@ KnobEditMode::duplicateSelection()
     const std::list<KnobIPtr> created = pasteUserKnobs(holder, text, parent, index, &error);
     if (created.empty()) {
         if (!error.empty()) {
-            Dialogs::errorDialog(tr("Duplicate parameter").toStdString(), error);
+            Notifications::error(tr("Duplicate parameter").toStdString(), error);
         }
 
         return;

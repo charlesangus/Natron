@@ -2876,7 +2876,7 @@ getOrCreateFromCacheInternal(const ImageKey& key,
             const CacheEntryStorageInfo& info = params->getStorageInfo();
             std::size_t size = info.dataTypeSize * info.numComponents * info.bounds.area();
             ss << printAsRAM(size).toStdString();
-            Dialogs::errorDialog( QCoreApplication::translate("EffectInstance", "Out of memory").toStdString(), ss.str() );
+            Notifications::error(QCoreApplication::translate("EffectInstance", "Out of memory").toStdString(), ss.str());
 
             return;
         }

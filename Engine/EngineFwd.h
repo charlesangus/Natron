@@ -159,6 +159,8 @@ class FrameRenderContext;
 class FramebufferConfig;
 class GLRendererID;
 class GPUContextPool;
+class NotificationCenter;
+struct NotificationAction;
 class GpuContext;
 class GenericAccess;
 class GenericSchedulerThread;

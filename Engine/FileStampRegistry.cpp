@@ -218,6 +218,36 @@ FileStampRegistry::stamp(const std::string& path)
     return entry(path).stamp;
 }
 
+U64
+FileStampRegistry::stamp(const std::string& path,
+                         FileIdentity* identity)
+{
+    const Entry recorded = entry(path);
+
+    if (identity) {
+        *identity = recorded.identity;
+    }
+
+    return recorded.stamp;
+}
+
+bool
+FileStampRegistry::recordedStamp(const std::string& path,
+                                 U64* stamp)
+{
+    std::lock_guard<std::mutex> k(_mutex);
+    const std::map<std::string, Entry>::const_iterator it = _entries.find(path);
+
+    if (it == _entries.end()) {
+        return false;
+    }
+    if (stamp) {
+        *stamp = it->second.stamp;
+    }
+
+    return true;
+}
+
 FileIdentity
 FileStampRegistry::identity(const std::string& path)
 {

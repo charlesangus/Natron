@@ -3497,6 +3497,12 @@ AppManager::getErrorLog_mt_safe(std::list<LogEntry>* entries) const
     *entries = _imp->errorLog;
 }
 
+NotificationCenter&
+AppManager::getNotificationCenter() const
+{
+    return *_imp->notificationCenter;
+}
+
 void
 AppManager::writeToErrorLog_mt_safe(const QString& context,
                                     const QDateTime& date,
@@ -4395,6 +4401,57 @@ GPUContextPool*
 AppManager::getGPUContextPool() const
 {
     return _imp->renderingContextPool.get();
+}
+
+static void
+postNotification(NotificationSeverityEnum severity,
+                 const char* consolePrefix,
+                 const std::string& title,
+                 const std::string& message,
+                 const std::vector<NotificationAction>& actions,
+                 bool useHtml,
+                 bool writeToErrorLog)
+{
+    if (appPTR->isBackground() || !appPTR->getTopLevelInstance()) {
+        std::cout << consolePrefix << ": " << title << ": " << message << std::endl;
+    }
+    appPTR->getNotificationCenter().post(severity, QString::fromStdString(title), QString::fromStdString(message), actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, actions, useHtml, writeToErrorLog);
 }
 
 void

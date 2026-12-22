@@ -219,6 +219,7 @@ class NodeViewerContext;
 class PanelWidget;
 class PreferencesPanel;
 class PortNodeGui;
+class MessagesPanel;
 class ProgressPanel;
 class SceneGraphPanel;
 class GeoSpreadsheetPanel;

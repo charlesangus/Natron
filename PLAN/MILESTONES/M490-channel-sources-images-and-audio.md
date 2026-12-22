@@ -1,17 +1,21 @@
-# M490 - Curve Sources From Images And Audio
+# M490 - Curve Sources From Images
 
-Two more curve sources for F32 - Curve Networks. **Image Sample** (`curve_ImageSample`) renders an image node named by path at each sample frame of its range, through the normal render path (`renderNodeImageOverWindow()`, `Engine/NodeColorSampler.h`). It turns either one pixel, or a region's mean, minimum or maximum, into one curve per layer channel, or into one luminance curve. Its cook can be cancelled and reports progress. A cook that the user cancels keeps the previous set published and cached. **Audio File** (`curve_AudioFile`) decodes WAV and FLAC into one curve per audio channel at the file's sample rate. With Resample on, it reduces the audio to an envelope at the Curve page's rate. The curve editor draws the decoded waveform under the node's curves. Natron plays no audio, so scrubbing stays silent. M486 supplies the pieces: `CurveNetNode` (cook contract, `sampleKnob()`), `CurveNetCookScheduler` (background cooks, the cancel flag, progress), Fetch's node scoping and cycle search (`CurveNetFetch.cpp:298-490`, `643-680`), `CurveNetSampleSet` (min/max summaries for dense curves), and `CurveNetCurveGui` (band plots).
+Two more curve sources for F32 - Curve Networks. **Image Sample** (`curve_ImageSample`) renders an image node named by path at each sample frame of its range, through the normal render path (`renderNodeImageOverWindow()`, `Engine/NodeColorSampler.h`). It turns either one pixel, or a region's mean, minimum or maximum, into one curve per layer channel, or into one luminance curve. Its cook can be cancelled and reports progress. A cook that the user cancels keeps the previous set published and cached. Audio File is deferred until the fork has FFmpeg support (user, 2026-12-22). M486 supplies the pieces: `CurveNetNode` (cook contract, `sampleKnob()`), `CurveNetCookScheduler` (background cooks, the cancel flag, progress), Fetch's node scoping and cycle search (`CurveNetFetch.cpp:298-490`, `643-680`), `CurveNetSampleSet` (min/max summaries for dense curves), and `CurveNetCurveGui` (band plots).
 
 ## Scope
+
+**Out:**
+- Audio File (`curve_AudioFile`): deferred until the fork has FFmpeg support (user, 2026-12-22); filed as a follow-up.
 
 **Edge cases:**
 - An Image Sample whose input depends on a knob the same network drives: a cycle, refused.
 
 **Assumptions:**
-- Unconfirmed: audio decode uses the bundled FFmpeg (M75 - Native Read's), not a new library.
+- Wrong as written: the fork has no FFmpeg (`tools/ci/local/fetch-assets.sh` leaves it out); hence the Audio File deferral.
 
 ## Decisions
 
+- 2026-12-22 — Audio File is deferred until the fork has FFmpeg support (user). This milestone ships Image Sample only; Audio File is a follow-up.
 - 2026-12-21 — Renamed Channel Network to Curve Network (user). Natron's channels are image channels. Types are `CurveNet*`, the port type is `curves`, plugin ids are `curve_*`, and the nodes go in the Other menu's curve network tab menu.
 - 2026-12-22 — The Scope assumption above is refuted (planner). The fork bundles no FFmpeg: `tools/ci/local/fetch-assets.sh:693-694` says "FFmpeg is deliberately absent (ASWF ships none)", and Native Read excludes OIIO's ffmpeg reader (`Engine/Nodes/IO/OiioReadSupport.cpp:925`). The decoder library is a user decision. P3.T1 is written for the recommended option, vendored `dr_wav` and `dr_flac`, and waits for that answer.
 - 2026-12-22 — The image source is named by a node path (planner, pending user confirmation). The `source` text knob is resolved by Fetch's scoping rules: the enclosing group first, then outward, `app.` for project-only. The Curve Network container keeps "no image input" (`CurveNetwork.h`).
@@ -21,8 +25,6 @@ Two more curve sources for F32 - Curve Networks. **Image Sample** (`curve_ImageS
 - 2026-12-22 — User cancel is generic to the scheduler (planner). Any curve node cook running past 500 ms gets a Progress panel task with Cancel (`AppInstance::progressStart/progressUpdate`, `AppInstance.h:369-388`). No modal dialog is used, so the UI stays usable.
 - 2026-12-22 — Image Sample runs its renders on a thread of their own, as `geoRunOnOwnThread()` does (`Engine/Geo/GeoImageSampler.h:124-128`) (planner). This leaves the pool thread's render state alone. The cook thread polls the cancel flag and calls `AbortableRenderInfo::setAborted()`, and it gives its pool slot back while it waits (`QThreadPool::releaseThread/reserveThread`).
 - 2026-12-22 — Driving networks of the source are cooked first (planner). After M487 - Curve Export And curveNet(), renders wait for driven values (M487.P2.T6). An Image Sample whose source graph reads knobs that another network drives declares those driving nodes as cook dependencies, and the scheduler cooks them first as it does inputs. Its render then never waits on a cook from inside a cook.
-- 2026-12-22 — Audio File curve layout (planner). With Resample off, the curves sit at the file's rate from `startFrame` over the file's length, and the Curve page's range and rate are disabled. With Resample on, they use the Curve page's range and rate. Each sample is the `envelope` (RMS by default, also Peak or Mean) of the audio in the box window of one output sample centred on it. Curve names: `mono` for one channel, `left`/`right` for two, `ch1`…`chN` otherwise; `mixDown` gives a single `mono` curve. Renaming is M488 - Curve Operators' Rename.
-- 2026-12-22 — The decoded clip is cached and never re-read unprompted (planner). A process-wide byte-budgeted cache holds decoded clips as audio-rate `CurveNetSampleSet`s, which carry min/max summaries for the waveform. The key is path, size, mtime and the Reload generation, captured on the main thread at load, file edit and Reload. A fresh launch therefore reads the file as it is on disk, and an edit in place needs Reload.
 - 2026-12-22 — The GUI never decodes (planner). The waveform comes from the decode cache only, so nothing is drawn until the first cook has decoded the file.
 
 ## Phase 490.1: Scheduler Support For Long Cooks
@@ -91,45 +93,11 @@ Two more curve sources for F32 - Curve Networks. **Image Sample** (`curve_ImageS
   - verify: the GUI script at 1920x1080 drags the pixel handle and the region corner, then checks the knob values. One screenshot per mode, as separate files.
   - size: M
 
-## Phase 490.3: Audio File
-
-- [ ] M490.P3.T1 — Vendor the WAV and FLAC decoders (needs the user's library answer)
-  - files: new `libs/dr_libs/{dr_wav.h,dr_flac.h,LICENSE,CMakeLists.txt}`, `libs/CMakeLists.txt`, new `Engine/Nodes/Network/CurveNet/CurveNetAudioDecode.{h,cpp}`, new `Tests/Network/CurveNetAudioDecode_Test.cpp`, new tiny FLAC fixture under `Tests/fixtures/curvenet/` (a few KB, LFS budget)
-  - approach: Pin an upstream `dr_libs` release and record its URL and commit in `libs/dr_libs/README`. Define the `*_IMPLEMENTATION` macros in one TU. `decodeAudio(path, cancelled, progress, CurveNetAudioClip* out, std::string* error)` decodes PCM 8/16/24/32-bit, float 32/64 and WAVE_FORMAT_EXTENSIBLE WAV, and 8-24-bit FLAC, into per-channel doubles in [-1, 1] with the file's rate. It works in blocks of 4096 frames, polling cancel between blocks. Errors are "cannot open", "not a WAV or FLAC file" and "unsupported sample format <x>". Generate the WAV fixtures in the test, and encode the FLAC fixture once on the dev host. No other formats.
-  - verify: `CurveNetAudioDecode.WavPcm16Exact`, `.WavPcm24Exact`, `.WavFloat32Exact`, `.WavExtensible`, `.FlacMatchesWav`, `.TruncatedFileErrors`, `.CancelStops`.
-  - size: M
-
-- [ ] M490.P3.T2 — Decoded-clip cache
-  - files: new `Engine/Nodes/Network/CurveNet/CurveNetAudioCache.{h,cpp}`, new `Tests/Network/CurveNetAudioCache_Test.cpp`
-  - approach: This is a process-wide, byte-budgeted LRU (follow `CurveNetCache.h`'s locking style). The key is `{path, size, mtimeNs, reloadGeneration}` and the value is `CurveNetSampleSetConstPtr` holding the clip at audio rate, frame 0, one curve per audio channel, so the min/max summaries come for free. `find(key)` works from any thread and never decodes. `getOrDecode(key, cancelled, …)` runs on a worker only; concurrent callers for one key share a single decode, and a cancelled decode caches nothing. `statFile(path)` gives the key fields and runs on the main thread.
-  - verify: `CurveNetAudioCache.SharedDecodeOnce`, `.CancelledDecodeNotCached`, `.EvictsOverBudget`, `.MtimeChangeMisses`.
-  - size: M
-
-- [ ] M490.P3.T3 — `curve_AudioFile` node
-  - files: new `Engine/Nodes/Network/CurveNet/CurveNetAudioFile.{h,cpp}`, `Engine/AppManager.cpp` (registration beside the others), new `Tests/Network/CurveNetAudioFile_Test.cpp`
-  - approach: Add knobs on the Audio page:
-    - `file` (File, input file knob, filters `*.wav *.flac`).
-    - `reload` (Reload, button).
-    - `startFrame` (Start Frame, double, default 1).
-    - `mixDown` (Mix Down, bool, off).
-    - `resample` (Resample, bool, off).
-    - `envelope` (Envelope: `rms`, `peak`, `mean`; default `rms`, enabled with Resample).
-
-    None of them is animatable. On the main thread, `file` edits, `reload` and load capture the cache key, which is published immutably and folded in `appendNodeContentHash()`; `reload` bumps the generation. `dependsOnProjectFrameRange()` is true only with Resample on and the Curve page set to project range, and the Curve page range and rate are disabled unless Resample is on (`setAttributeEnabled`). For the cook, call `getOrDecode`. With Resample off, each curve copies the clip at its rate from `startFrame`; interpolation, extend modes and default value come from the Curve page. With Resample on, each output sample reduces the window `[t - h/2, t + h/2)` with `h = 1/sampleRate` seconds, where audio outside the file reads 0. Work over curves with `CurveNetGenerator::cookCurves`. Report progress from the decode and then from the resample. Name curves as in Decisions.
-  - verify: `CurveNetAudioFile.NoResampleSampleExact`, `.ResampleRmsMatchesClosedForm` (a test-written sine with a linear amplitude ramp, where RMS = A(t)/sqrt(2), within 1e-6 at 24 fps), `.PeakAndMean`, `.StartFrameShifts`, `.MixDownMono`, `.ReloadRecooks`, `.MissingFileErrors`, `.RangeKnobsDisabledWithoutResample`.
-  - size: L
-
-- [ ] M490.P3.T4 — Waveform under the Audio File's curves
-  - files: `Gui/CurveNetCurveGui.{h,cpp}`, `Gui/CurveNetEditorContext.{h,cpp}`, `Tests/CurveNetCurveGui_Test.cpp`
-  - approach: Add `CurveNetCurveGui::setBackdrop(CurveNetSampleSetConstPtr, curveName)`. `drawCurve` first draws the backdrop's bands and lines with the existing `drawGeometry()` path, in the curve's colour mixed toward the background (as the dimmed path, `CurveNetCurveGui.h:179`), and then draws the curve itself. The backdrop geometry is cached per view as the curve's own is. Only with Resample on, `CurveNetEditorContext::showCurves` asks an Audio File node for its published cache key, calls `CurveNetAudioCache::find`, and gives each curve the matching channel shifted to `startFrame`; with Mix Down it gets the clip's first channel. It never decodes, and draws no backdrop on a miss. Do not touch `CurveWidget` (M487 owns it).
-  - verify: GuiTests `CurveNetCurveGui.AudioBackdropDrawnBeforeCurve`, `.NoBackdropOnCacheMiss`, `.BackdropFollowsStartFrame`.
-  - size: M
-
 ## Phase 490.4: Docs And End To End
 
-- [ ] M490.P4.T1 — Docs, icons and menus for Image Sample and Audio File
-  - files: new `Engine/Nodes/Network/CurveNet/docs/CurveNetImageSample.md`, `docs/CurveNetAudioFile.md`, `Engine/CMakeLists.txt` (~230 list, ~297-300 aliases `curve_ImageSample.md`, `curve_AudioFile.md`), new `tools/icons/src/CurveNetImageSample.svg`, `CurveNetAudioFile.svg`, `Gui/Resources/Images/NativeNodes/CurveNetImageSample.png`, `CurveNetAudioFile.png`, `Gui/GuiResources.qrc`, `Gui/Resources/TabTabTab/tabtabtab_natron.py`, `Gui/Resources/Icons/SOURCES.txt`, `Tests/Network/CurveNetDocs_Test.cpp` if it lists nodes
-  - approach: Mirror `CurveNetFetch.md`'s sections: what it does, Knobs (every knob with its default), Errors (quote each string verbatim from P2/P3), Cycles (Image Sample), Cancelling, Files and Reload (Audio File). Never name other applications. Draw the icons in the style of the M486 icons, and put both nodes in the network's tab menu.
+- [ ] M490.P4.T1 — Docs, icon and menu for Image Sample
+  - files: new `Engine/Nodes/Network/CurveNet/docs/CurveNetImageSample.md`, `Engine/CMakeLists.txt` (~230 list, ~297-300 aliases `curve_ImageSample.md`), new `tools/icons/src/CurveNetImageSample.svg`, `Gui/Resources/Images/NativeNodes/CurveNetImageSample.png`, `Gui/GuiResources.qrc`, `Gui/Resources/TabTabTab/tabtabtab_natron.py`, `Gui/Resources/Icons/SOURCES.txt`, `Tests/Network/CurveNetDocs_Test.cpp` if it lists nodes
+  - approach: Mirror `CurveNetFetch.md`'s sections: what it does, Knobs (every knob with its default), Errors (quote each string verbatim from P2), Cycles, Cancelling. Never name other applications. Draw the icon in the style of the M486 icons, and put the node in the network's tab menu.
   - verify: `CurveNetDocs*` passes; `Tests/gui/node_icons_present.py` and `Tests/gui/curve_network_toolbar.py` pass with the new nodes.
   - size: M
 
@@ -139,10 +107,4 @@ Two more curve sources for F32 - Curve Networks. **Image Sample** (`curve_ImageS
   - verify: passes in the gate with explicit `--gui Tests/gui/curve_image_sample.py`; four screenshots.
   - size: M
 
-- [ ] M490.P4.T3 — Audio File end-to-end GUI script
-  - files: new `Tests/gui/curve_audio_file.py`
-  - approach: Under the harness at 1920x1080, write a 1 s stereo 48 kHz WAV under `build/` with Python's `wave` module (a ramped sine). Load it in an Audio File node. Check the curve names and the values at five frames against the formula. Turn Resample on at 24 fps and check RMS against the closed form. Screenshot the curve editor with the waveform under the envelope. Change `startFrame` and check that the plot moves. Rewrite the file, check that nothing changes until Reload, then press Reload and check that the values follow. Save and reload the project, and check that the curves come back. Take one screenshot per state.
-  - verify: passes in the gate with explicit `--gui Tests/gui/curve_audio_file.py`; three screenshots.
-  - size: M
-
-**Verification gate:** One build per phase, with the full ctest. At the end, PR CI must be green, including debug asserts (local builds define NDEBUG). In `Tests`, `CurveNet*:HashInvariants*:LazyHash*:HashPluginSweep*:NodeColorSampler*` must pass. In `GuiTests`, `CurveNetCurveGui*:CurveNetworkUndo*` must pass. GUI scripts run with explicit `--gui`: `Tests/gui/curve_image_sample.py`, `Tests/gui/curve_image_sample_handles.py`, `Tests/gui/curve_audio_file.py`, `Tests/gui/curve_network_workflow.py`, `Tests/gui/curve_net_view.py`, `Tests/gui/node_icons_present.py`, `Tests/gui/curve_network_toolbar.py`. P4.T2 needs M487 - Curve Export And curveNet() merged into the Feature branch. The screenshots from P2.T6, P4.T2 and P4.T3 go one file each into F32's collected UAT.
+**Verification gate:** One build per phase, with the full ctest. At the end, PR CI must be green, including debug asserts (local builds define NDEBUG). In `Tests`, `CurveNet*:HashInvariants*:LazyHash*:HashPluginSweep*:NodeColorSampler*` must pass. In `GuiTests`, `CurveNetCurveGui*:CurveNetworkUndo*` must pass. GUI scripts run with explicit `--gui`: `Tests/gui/curve_image_sample.py`, `Tests/gui/curve_image_sample_handles.py`, `Tests/gui/curve_network_workflow.py`, `Tests/gui/curve_net_view.py`, `Tests/gui/node_icons_present.py`, `Tests/gui/curve_network_toolbar.py`. P4.T2 needs M487 - Curve Export And curveNet() merged into the Feature branch. The screenshots from P2.T6 and P4.T2 go one file each into F32's collected UAT.

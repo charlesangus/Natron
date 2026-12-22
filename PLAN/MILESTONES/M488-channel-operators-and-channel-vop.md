@@ -12,6 +12,10 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Decisions
 
+- 2026-12-22 — Operators keep each input curve's own range and sample rate (user); their Curve page hides range and rate, and interpolation and extend default to From Input.
+- 2026-12-22 — Multi-input nodes have a fixed 8 input ports, 2 or 3 shown, the rest revealed through Show Port (user).
+- 2026-12-22 — The Curve Expression node uses the kernel language, compiled once through the Curve Wrangle path (user).
+- 2026-12-22 — M488 runs before M487 - Curve Export And curveNet() (PM): both touch `CurveNetNode` and `CurveNetCookScheduler`, and M487 is waiting on M590 - Non-Modal Notifications's files. M487 merges F32 in after M488 lands.
 - 2026-12-14 — (user) Kernel graph containers are `<Context>KernelGraph`: `ParticleKernelGraph` (not PopVOP), `ImageKernelGraph`, `CurveKernelGraph`. Inner nodes use plain names (Read Attribute, Write Attribute, Read From Input, Context, Code, Select, Group, If, For Loop, While Loop). Decided in M482 - Geometry VOP Node.
 - 2026-12-21 — (user) Channel Network is renamed Curve Network: Natron's channels are image channels. A network curve is a "curve" everywhere: `CurveWrangle`, `CurveKernelGraph`, plugin ids `curve_*`.
 - 2026-12-22 — (planner) The reference list was checked during elaboration. These controls are left out on purpose: Time Slice, Unload, Graph Color and Graph Color Step (they have no meaning in a network that cooks its whole range into a cache); every "Use Current Frame", "Relative to Current Frame" and "Current Time Slice" choice (a cook may not read the timeline's frame, `CurveNetNode.h` cook contract); Export Prefix (M487 - Curve Export And curveNet() adds it to every node's Curve page).

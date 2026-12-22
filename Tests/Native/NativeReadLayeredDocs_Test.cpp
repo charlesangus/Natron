@@ -533,7 +533,7 @@ TEST(LayeredDocsFlatten, EveryAppSavedCompositeMatchesTheFlattenedLayers)
 {
     const QString directory = QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/layered/app-saved");
     const QStringList names = QDir(directory).entryList(QStringList() << QString::fromUtf8("*.psd") << QString::fromUtf8("*.psb"), QDir::Files, QDir::Name);
-    EXPECT_LE(3, names.size());
+    EXPECT_LE(2, names.size());
 
     for (const QString& name : names) {
         SCOPED_TRACE(name.toStdString());

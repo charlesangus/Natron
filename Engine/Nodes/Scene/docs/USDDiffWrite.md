@@ -64,8 +64,10 @@ the difference, not the nodes that made it.
   descendants under it. The scene then no longer shares that instance's
   prototype, and the node warns naming each instance it opened up. An instance
   Layer and Base share unchanged gets no opinion.
-- Stage metadata (up axis, meters per unit, time codes per second, default prim,
-  render settings prim) is written from Layer where it differs from Base. It
+- The file always carries Layer's up axis and meters per unit, since its
+  opinions are expressed in those units. Other stage metadata (time codes per
+  second, default prim, render settings prim) is written from Layer where it
+  differs from Base. It
   takes effect only when the file is the root layer of a stage; sublayered, USD
   ignores it.
 - Time samples are compared at the sample times either scene authors inside the

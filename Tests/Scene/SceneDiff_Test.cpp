@@ -646,7 +646,8 @@ TEST(SceneDiffStages, IdenticalStagesGiveAnEmptyDiff)
     EXPECT_TRUE(delta.diff.empty()) << describe(delta.diff);
     EXPECT_TRUE(delta.warnings.empty()) << joined(delta.warnings);
     EXPECT_TRUE(delta.delta->GetRootPrims().empty()) << exported(delta.delta);
-    EXPECT_FALSE(delta.delta->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis));
+    EXPECT_TRUE(delta.delta->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis));
+    EXPECT_TRUE(delta.delta->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->metersPerUnit));
 
     SceneStageDiff same;
     ASSERT_TRUE(SceneOps::diffStages(delta.base, delta.base, rangeOf(1., 3.), std::function<bool()>(), &same));

@@ -4735,10 +4735,17 @@ authorDelta(const PXR_NS::UsdStageRefPtr& base,
     writer.warnings = warnings;
     writer.aborted = &aborted;
 
+    // The delta's opinions are expressed in Layer's units, so a reader needs its up axis and
+    // meters per unit even when Base's match.
+    const SceneMetadata layerMetadata = readLayerMetadata(PXR_NS::SdfLayerRefPtr(layerStage->GetRootLayer()), SceneMetadata());
     if (!diff.stageFields.empty()) {
         const SceneMetadata baseMetadata = readLayerMetadata(PXR_NS::SdfLayerRefPtr(base->GetRootLayer()), SceneMetadata());
-        writeRootMetadata(layer, readLayerMetadata(PXR_NS::SdfLayerRefPtr(layerStage->GetRootLayer()), SceneMetadata()), &baseMetadata);
+        writeRootMetadata(layer, layerMetadata, &baseMetadata);
     }
+    const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
+    layer->SetField(rootPath, PXR_NS::UsdGeomTokens->upAxis,
+                    (layerMetadata.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
+    layer->SetField(rootPath, PXR_NS::UsdGeomTokens->metersPerUnit, layerMetadata.metersPerUnit);
 
     ComposedCopy::Copier copier(layer);
     PXR_NS::SdfChangeBlock changeBlock;

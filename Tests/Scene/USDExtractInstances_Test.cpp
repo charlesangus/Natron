@@ -386,7 +386,7 @@ TEST_F(USDExtractInstancesTest, EnabledKnobsFollowTypePrototypeAndFreezeExtracti
 
 TEST_F(USDExtractInstancesTest, TheNamedInstancesBecomePrims)
 {
-    NodePtr node = extract(readUsda(kScene), "/World/inst[0 2]");
+    NodePtr node = extract(readUsda(kScene), "/World/inst<0 2>");
     ASSERT_TRUE(bool(node));
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
@@ -400,7 +400,7 @@ TEST_F(USDExtractInstancesTest, TheNamedInstancesBecomePrims)
 
 TEST_F(USDExtractInstancesTest, SourceModeChoosesHowTheSourceIsRemoved)
 {
-    NodePtr node = extract(readUsda(kScene), "/World/inst[1]");
+    NodePtr node = extract(readUsda(kScene), "/World/inst<1>");
     ASSERT_TRUE(bool(node));
     const PXR_NS::SdfPath path("/World/inst");
 
@@ -439,7 +439,7 @@ TEST_F(USDExtractInstancesTest, APlainPathOrPatternExtractsWholeInstancers)
 
 TEST_F(USDExtractInstancesTest, ExtractedPrimsGoWhereTheKnobsSay)
 {
-    NodePtr node = extract(readUsda(kScene), "/World/inst[2]");
+    NodePtr node = extract(readUsda(kScene), "/World/inst<2>");
     ASSERT_TRUE(bool(node));
     setString(node, kUSDExtractInstancesParamPrimPath, "/World/Heroes");
     setString(node, kUSDExtractInstancesParamPrimName, "ball");
@@ -457,7 +457,7 @@ TEST_F(USDExtractInstancesTest, ExtractedPrimsGoWhereTheKnobsSay)
 
 TEST_F(USDExtractInstancesTest, BadInputIsAnError)
 {
-    NodePtr node = extract(readUsda(kScene), "/World[0]");
+    NodePtr node = extract(readUsda(kScene), "/World<0>");
     ASSERT_TRUE(bool(node));
     EXPECT_TRUE(contains(errorOf(node), "/World is not a point instancer"));
 
@@ -486,7 +486,7 @@ TEST_F(USDExtractInstancesTest, ExtractingNothingPassesTheInputThrough)
 
     EXPECT_TRUE(evaluate(node).isSameStack(upstream));
     EXPECT_EQ(kNoMessage, messageOf(node));
-    for (const char* instances : { "/World/inst[7]", "/Nowhere", "/World/B*" }) {
+    for (const char* instances : { "/World/inst<7>", "/Nowhere", "/World/B*" }) {
         setString(node, kUSDExtractInstancesParamInstances, instances);
         EXPECT_TRUE(evaluate(node).isSameStack(upstream)) << instances;
         EXPECT_EQ((int)eMessageTypeWarning, messageOf(node).first) << instances;
@@ -496,7 +496,7 @@ TEST_F(USDExtractInstancesTest, ExtractingNothingPassesTheInputThrough)
 
 TEST_F(USDExtractInstancesTest, AMissingInstanceIsAWarningBesideTheExtractedOnes)
 {
-    NodePtr node = extract(readUsda(kScene), "/World/inst[1 7]");
+    NodePtr node = extract(readUsda(kScene), "/World/inst<1 7>");
     ASSERT_TRUE(bool(node));
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
@@ -512,7 +512,7 @@ TEST_F(USDExtractInstancesTest, AnUnloadedInstancerIsNotSeenUntilItsPayloadLoads
                                     "def Xform \"Lib\"\n{\n    def PointInstancer \"inst\"\n    {\n        rel prototypes = </Lib/Ball>\n"
                                     "        int[] protoIndices = [0, 0]\n        point3f[] positions = [(0, 0, 0), (1, 0, 0)]\n    }\n"
                                     "    def Sphere \"Ball\"\n    {\n    }\n}\n"),
-                           "/World/Lazy/inst[1]");
+                           "/World/Lazy/inst<1>");
     ASSERT_TRUE(bool(node));
     const SceneLoadSetPtr unloaded = std::make_shared<const SceneLoadSet>(std::vector<SceneLoadSet::Entry>({ { "/World/Lazy", SceneLoadSet::eRuleNone } }));
     const SceneLoadReachPtr reach = std::make_shared<SceneLoadReach>();
@@ -529,14 +529,14 @@ TEST_F(USDExtractInstancesTest, AnUnloadedInstancerIsNotSeenUntilItsPayloadLoads
 
 TEST_F(USDExtractInstancesTest, AnUnchangedInputIsReadOnce)
 {
-    NodePtr node = extract(readUsda(kScene), "/World/inst[1]");
+    NodePtr node = extract(readUsda(kScene), "/World/inst<1>");
     ASSERT_TRUE(bool(node));
 
     const U64 first = evaluate(node).getContentHash();
     EXPECT_EQ(first, evaluate(node).getContentHash());
     EXPECT_EQ(1u, readCountOf(node));
 
-    setString(node, kUSDExtractInstancesParamInstances, "/World/inst[2]");
+    setString(node, kUSDExtractInstancesParamInstances, "/World/inst<2>");
     EXPECT_NE(first, evaluate(node).getContentHash());
     EXPECT_EQ(2u, readCountOf(node));
 }
@@ -641,7 +641,7 @@ TEST_F(USDExtractInstancesTest, TogglesReachTheExtractedPrims)
 
 TEST_F(USDExtractInstancesTest, AnExistingPrimitiveReplacesTheInstances)
 {
-    NodePtr node = extract(readUsda(std::string(kScene) + "def Sphere \"Hero\"\n{\n    double radius = 3\n}\n"), "/World/inst[1]");
+    NodePtr node = extract(readUsda(std::string(kScene) + "def Sphere \"Hero\"\n{\n    double radius = 3\n}\n"), "/World/inst<1>");
     ASSERT_TRUE(bool(node));
     setChoice(node, kUSDExtractInstancesParamPrototype, "fromExistingPrimitives");
     EXPECT_TRUE(contains(errorOf(node), "Prototype Prim is empty"));

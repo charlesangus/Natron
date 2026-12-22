@@ -1763,7 +1763,7 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                     prim.resetsXformStack = destination.singular;
                     prim.element = instance.index;
                     if (destination.parentExists && stage->GetPrimAtPath(prim.path)) {
-                        return fail(EffectInstance::tr("The input already has a prim at %1, where %2[%3] would be extracted. Change Prim Path or "
+                        return fail(EffectInstance::tr("The input already has a prim at %1, where %2<%3> would be extracted. Change Prim Path or "
                                                        "Prim Name.")
                                         .arg(toQString(prim.path), toQString(selection.path), QString::number(instance.number)),
                                     errorMessage);
@@ -1771,7 +1771,7 @@ readPointInstances(const PXR_NS::UsdStageRefPtr& stage,
                     if (selections.size() > 1) {
                         const auto owner = owners.emplace(prim.path, std::make_pair(s, instance.number));
                         if (!owner.second) {
-                            return fail(EffectInstance::tr("%1[%2] and %3[%4] would both be extracted to %5. Extract them with separate nodes that "
+                            return fail(EffectInstance::tr("%1<%2> and %3<%4> would both be extracted to %5. Extract them with separate nodes that "
                                                            "differ in Prim Path or Prim Name%6.")
                                             .arg(toQString(selections[owner.first->second.first].path), QString::number(owner.first->second.second),
                                                  toQString(selection.path), QString::number(instance.number), toQString(prim.path),

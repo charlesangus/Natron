@@ -97,8 +97,8 @@ public:
         .label = "USDExtractInstances",
         .description = "Turn single instances into prims that can be edited on their own. Each extracted prim references the "
                        "prototype of its instance and sits where the instance was, and the instance is hidden or deactivated. "
-                       "Name point instances by the path of their instancer and their index, such as /World/inst[3], "
-                       "/World/inst[0 2-5] or /World/inst[*], and native instances by their own paths. A prim of your choice "
+                       "Name point instances by the path of their instancer and their index, such as /World/inst<3>, "
+                       "/World/inst<0 2-5> or /World/inst<*>, and native instances by their own paths. A prim of your choice "
                        "can take the place of the instances instead.",
         .grouping = PLUGIN_GROUP_USD_EDIT,
         .majorVersion = 1,

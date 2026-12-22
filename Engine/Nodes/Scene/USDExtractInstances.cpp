@@ -175,8 +175,8 @@ USDExtractInstances::initializeKnobs()
                       tr("The kind of instances to extract."));
     _instances.create(this, page, kUSDExtractInstancesParamInstances, tr("Instances"),
                       tr("The instances to extract. For point instances, write the path of the instancer, then their indices in "
-                         "brackets: /World/inst[3] is one instance, /World/inst[0 2-5] several, and /World/inst[*] every one. The "
-                         "first instance is 0. An instancer without brackets gives all of its instances. For native instances, "
+                         "angle brackets: /World/inst<3> is one instance, /World/inst<0 2-5> several, and /World/inst<*> every one. The "
+                         "first instance is 0. An instancer without angle brackets gives all of its instances. For native instances, "
                          "write the paths of the instanceable prims, or a pattern such as /World/tree*; other prims are "
                          "skipped with a warning."));
     _primPath = addString(tr("Prim Path"), kUSDExtractInstancesParamPrimPath, "/extracted", KnobString::ePrimPathHintPath,

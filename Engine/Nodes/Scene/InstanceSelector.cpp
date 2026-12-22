@@ -202,7 +202,7 @@ readIndex(const std::string& text,
     return *pos > begin;
 }
 
-// Adds what the brackets of path hold, text from begin to end, to entry.
+// Adds what the <...> of path holds, text from begin to end, to entry.
 bool
 readIndexList(const std::string& text,
               std::size_t begin,
@@ -239,18 +239,18 @@ readIndexList(const std::string& text,
             valid = readIndex(text, itemEnd, &pos, &range.last, &tooLarge);
         }
         if (!valid || (pos != itemEnd)) {
-            return fail(EffectInstance::tr("\"%1\" in %2[...] is not an instance: write an index such as 3, a range such as 2-5 "
+            return fail(EffectInstance::tr("\"%1\" in %2<...> is not an instance: write an index such as 3, a range such as 2-5 "
                                            "without spaces, or * for every instance.")
                             .arg(QString::fromStdString(text.substr(itemBegin, itemEnd - itemBegin)), QString::fromStdString(entry->path)),
                         errorMessage);
         }
         if (tooLarge) {
-            return fail(EffectInstance::tr("\"%1\" in %2[...] is too large to be an instance index.")
+            return fail(EffectInstance::tr("\"%1\" in %2<...> is too large to be an instance index.")
                             .arg(QString::fromStdString(text.substr(itemBegin, itemEnd - itemBegin)), QString::fromStdString(entry->path)),
                         errorMessage);
         }
         if (range.last < range.first) {
-            return fail(EffectInstance::tr("The range %1-%2 in %3[...] runs backwards: write %2-%1.")
+            return fail(EffectInstance::tr("The range %1-%2 in %3<...> runs backwards: write %2-%1.")
                             .arg(QString::number(range.first), QString::number(range.last), QString::fromStdString(entry->path)),
                         errorMessage);
         }
@@ -261,7 +261,7 @@ readIndexList(const std::string& text,
         }
     }
     if (!any) {
-        return fail(EffectInstance::tr("%1[] names no instance: write an index such as %1[0], or %1[*] for every instance.")
+        return fail(EffectInstance::tr("%1<> names no instance: write an index such as %1<0>, or %1<*> for every instance.")
                         .arg(QString::fromStdString(entry->path)),
                     errorMessage);
     }
@@ -514,9 +514,9 @@ InstanceSelector::split(const std::string& text,
     entries->clear();
 
     const auto failJoined = [errorMessage](const std::string& path) {
-        return fail(EffectInstance::tr("%1[...] is joined to a set operator (+, &, -, ~ or parentheses), which cannot select instances. "
+        return fail(EffectInstance::tr("%1<...> is joined to a set operator (+, &, -, ~ or parentheses), which cannot select instances. "
                                        "Separate it from the rest with a space, and put the rest in parentheses, as in "
-                                       "(/World/* - /World/Box) %1[0].")
+                                       "(/World/* - /World/Box) %1<0>.")
                         .arg(QString::fromStdString(path)),
                     errorMessage);
     };
@@ -555,42 +555,43 @@ InstanceSelector::split(const std::string& text,
                 pos = skipPredicate(text, pos);
                 continue;
             }
-            if (text[pos] != '[') {
+            // A character class such as [0-3] holds a - that is no set operator.
+            if (text[pos] == '[') {
+                const std::size_t close = text.find(']', pos + 1);
+                pos = (close == std::string::npos) ? text.size() : close + 1;
+                continue;
+            }
+            if (text[pos] != '<') {
                 ++pos;
                 continue;
             }
             const std::size_t open = pos;
-            const std::size_t close = text.find(']', open + 1);
-            const bool literal = isLiteralPrimPath(text, begin, open);
+            const std::string path = text.substr(begin, open - begin);
+            if (!isLiteralPrimPath(text, begin, open)) {
+                return fail(EffectInstance::tr("\"%1<\" cannot select instances: write the path of a point instancer, with no wildcard, "
+                                               "bracket or property, before the <, as in /World/inst<0>.")
+                                .arg(QString::fromStdString(path)),
+                            errorMessage);
+            }
+            const std::size_t close = text.find('>', open + 1);
             if (close == std::string::npos) {
-                if (literal) {
-                    return fail(EffectInstance::tr("The [ after %1 is never closed: write %1[0] to select an instance.")
-                                    .arg(QString::fromStdString(text.substr(begin, open - begin))),
-                                errorMessage);
-                }
-                pos = text.size();
-                continue;
+                return fail(EffectInstance::tr("The < after %1 is never closed: write %1<0> to select an instance.")
+                                .arg(QString::fromStdString(path)),
+                            errorMessage);
             }
             pos = close + 1;
-            const bool holdsIndices = std::all_of(text.begin() + open + 1, text.begin() + close, [](char held) {
-                return isSpace(held) || isDigit(held) || (held == '-') || (held == '*') || (held == ',');
-            });
-            if (!literal || !holdsIndices) {
-                continue;
-            }
-            const std::string path = text.substr(begin, open - begin);
-            if ((pos < text.size()) && (text[pos] == '[')) {
-                return fail(EffectInstance::tr("%1[...][...] cannot be read: only one [...] can follow a path, and an instance inside "
+            if ((pos < text.size()) && !isSpace(text[pos]) && !isSetOperator(text[pos])) {
+                return fail(EffectInstance::tr("%1<...> cannot be followed by more text: an entry ends at its >, and an instance inside "
                                                "an instance cannot be selected.")
                                 .arg(QString::fromStdString(path)),
                             errorMessage);
             }
-            if ((pos < text.size()) && !isSpace(text[pos]) && !isSetOperator(text[pos])) {
-                continue;
-            }
+            const bool holdsIndices = std::all_of(text.begin() + open + 1, text.begin() + close, [](char held) {
+                return isSpace(held) || isDigit(held) || (held == '-') || (held == '*') || (held == ',');
+            });
             const std::string spaced = withoutCommas(text.substr(open + 1, close - open - 1));
-            if (!spaced.empty() && (text.find(',', open + 1) < close)) {
-                return fail(EffectInstance::tr("%1 separates its instances with commas. Use spaces instead: %2[%3].")
+            if (holdsIndices && !spaced.empty() && (text.find(',', open + 1) < close)) {
+                return fail(EffectInstance::tr("%1 separates its instances with commas. Use spaces instead: %2<%3>.")
                                 .arg(QString::fromStdString(text.substr(begin, pos - begin)), QString::fromStdString(path), QString::fromStdString(spaced)),
                             errorMessage);
             }
@@ -603,7 +604,7 @@ InstanceSelector::split(const std::string& text,
                 entries->back().path = path;
             }
             // Commas alone name no instance, just as spaces do.
-            if (!readIndexList(text, spaced.empty() ? close : open + 1, close, &(*entries)[added.first->second], errorMessage)) {
+            if (!readIndexList(text, (holdsIndices && spaced.empty()) ? close : open + 1, close, &(*entries)[added.first->second], errorMessage)) {
                 return false;
             }
             plain.append(text, copied, begin - copied);
@@ -636,7 +637,7 @@ std::string
 InstanceSelector::format(const Entry& entry)
 {
     if (entry.all) {
-        return entry.path + "[*]";
+        return entry.path + "<*>";
     }
     if (entry.ranges.empty()) {
         return std::string();
@@ -644,7 +645,7 @@ InstanceSelector::format(const Entry& entry)
     std::vector<IndexRange> ranges = entry.ranges;
     normalizeRanges(&ranges);
 
-    return entry.path + '[' + formatRanges(ranges, ranges.size()) + ']';
+    return entry.path + '<' + formatRanges(ranges, ranges.size()) + '>';
 }
 
 std::int64_t
@@ -707,8 +708,8 @@ InstanceSelector::resolve(const PXR_NS::UsdStageRefPtr& stage,
                     errorMessage);
     }
     if (!isInstancer) {
-        return fail(EffectInstance::tr("%1 is not a point instancer, so %1[...] selects no instance. To match several prim names, "
-                                       "use a wildcard such as %1*.")
+        return fail(EffectInstance::tr("%1 is not a point instancer, so %1<...> selects no instance. To select the prim itself, "
+                                       "leave out the <...>.")
                         .arg(path),
                     errorMessage);
     }
@@ -859,7 +860,7 @@ InstanceSelector::resolveOverTime(const PXR_NS::UsdStageRefPtr& stage,
         selection->warnings.clear();
         if (!entry.all) {
             selection->warnings.push_back(EffectInstance::tr("%1 has no instances at the first frame, where indices are looked up, so none "
-                                                             "is selected. Use %1[*] for all the instances that appear later.")
+                                                             "is selected. Use %1<*> for all the instances that appear later.")
                                               .arg(path)
                                               .toStdString());
         }

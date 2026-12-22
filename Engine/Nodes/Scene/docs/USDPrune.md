@@ -3,10 +3,11 @@
 Removes the prims of its scene input that Prim Pattern names, by authoring an
 opinion over them in its own layer; nothing the input authors is deleted. The
 pattern is a list of absolute prim paths separated by spaces, whose names may use
-`*` (any run of characters) and `?` (any one character): `/World/Geo/*` names
-every child of `/World/Geo`. Indices in square brackets after the path of a point
-instancer name single instances of it: `/World/Trees[1 3 5-7]`. The node does not
-touch colour.
+`*` (any run of characters), `?` (any one character) and `[...]` (one character of
+a set, such as `[0-3]`): `/World/Geo/*` names every child of `/World/Geo`, and
+`/World/Box[0-3]` names Box0 to Box3. Indices in angle brackets after the path of
+a point instancer name single instances of it: `/World/Trees<1 3 5-7>`. The node
+does not touch colour.
 
 Mode sets how the matches are removed:
 
@@ -18,16 +19,14 @@ Mode sets how the matches are removed:
   later node can match them and author them visible again.
 
 Instance entries can stand in the pattern beside prim paths:
-`/World/Box /World/Trees[2]` prunes the box and one instance.
+`/World/Box /World/Trees<2>` prunes the box and one instance.
 
-- The brackets hold indices, ranges such as `5-7` and `*` for every instance,
-  separated by spaces. Commas, an empty `[]` and a second `[...]` after the first
+- The angle brackets hold indices, ranges such as `5-7` and `*` for every
+  instance, separated by spaces. Commas, an empty `<>` and anything after the `>`
   are errors.
-- Brackets name instances only directly after a literal absolute path. Anywhere
-  else, such as after a name with a wildcard or holding anything but digits, `-`,
-  `*` and spaces, they keep their meaning in a path expression. After a literal
-  path, `/World/Box[0-3]` is an instance entry, not the prims Box0 to Box3. An
-  instance entry cannot be joined to a set operator.
+- The `<` has to follow a literal absolute path: a path with a wildcard, square
+  brackets or a property before it is an error. An instance entry cannot be
+  joined to a set operator.
 - The path has to be a point instancer's; the path of any other prim is an error,
   and so is a path inside a native instance. Instances that share an id are pruned
   together, with a warning.

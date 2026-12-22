@@ -162,7 +162,7 @@ struct Extraction {
  * With several frames, what varies between them is sampled at each, and the rest is read at the
  * first. With only one, everything is read there and authored as defaults.
  *
- * Indices are looked up at the first frame and the instances then followed by id. [*] is every
+ * Indices are looked up at the first frame and the instances then followed by id. <*> is every
  * instance any of frames has. An extracted prim is numbered with the index of its instance at the
  * first frame; an instance born later takes the next number, since the indices of the dead are used
  * again. The prim is invisible wherever its instance does not exist or is not drawn.

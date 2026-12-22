@@ -40,9 +40,13 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Selections of single instances of point instancers, as text: entries separated by spaces,
- * each a literal absolute prim path followed by [...]. The brackets hold instance indices (/World/inst[3]),
- * inclusive ranges (/World/inst[0 2-5]) or * for every instance. An index is the instance's position
- * in the instancer's protoIndices.
+ * each a literal absolute prim path followed by <...>. The angle brackets hold instance indices
+ * (/World/inst<3>), inclusive ranges (/World/inst<0 2-5>) or * for every instance. An index is the
+ * instance's position in the instancer's protoIndices.
+ *
+ * Angle brackets because no USD path or path expression holds < or > outside a {...} predicate, so
+ * an entry is never a pattern that already means something: [...] matches one character of a
+ * name, as in /World/Box[0-3].
  *
  * Indices stay in sorted ranges throughout, so selecting a whole instancer costs nothing per
  * instance.
@@ -74,20 +78,20 @@ public:
      * PrimSelector: text itself when it holds no instance entry. Entries naming the same instancer
      * are merged into one, so each path is in entries once, in the order first named.
      *
-     * Only a literal absolute path ending in brackets that hold nothing but digits, spaces, - and *
-     * is an instance entry. /World/Box[ab], /World/B*[2] and /World/Box[0-3]/Geo stay in the plain
-     * expression, where brackets match one character of a name.
+     * Every <...> outside a {...} predicate is an instance entry, and [...] is left to the plain
+     * expression, where it matches one character of a name.
      *
-     * Returns false with *errorMessage set for brackets that hold no valid index, an entry followed
-     * by more brackets, an entry whose indices commas separate, and an entry joined to a set operator. Whether plainExpression parses is
-     * left to PrimSelector.
+     * Returns false with *errorMessage set for a < after anything but a literal absolute prim path, a
+     * < never closed, angle brackets that hold no valid index, an entry followed by more text, an
+     * entry whose indices commas separate, and an entry joined to a set operator. Whether
+     * plainExpression parses is left to PrimSelector.
      **/
     static bool split(const std::string& text,
                       std::string* plainExpression,
                       std::vector<Entry>* entries,
                       std::string* errorMessage);
 
-    // The shortest text selecting what entry does, such as /World/inst[0 2-5]. Empty when entry
+    // The shortest text selecting what entry does, such as /World/inst<0 2-5>. Empty when entry
     // selects nothing.
     static std::string format(const Entry& entry);
 
@@ -156,7 +160,7 @@ public:
      * what resolve() gives at times.front(), with warnings that hold for all of times.
      *
      * An index names the instance at that position at times.front(), whose id is then followed. The
-     * instances of [*], and the unselected ones, are those each time has, so instances born later
+     * instances of <*>, and the unselected ones, are those each time has, so instances born later
      * are among them. With keepPerTime false, ids->perTime stays empty and only ids->all is filled.
      *
      * Returns false as resolve() does, for any of times, and with *errorMessage empty when aborted

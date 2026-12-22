@@ -15,28 +15,27 @@ Type says what the instances are:
 ## Instances
 
 For point instances, write the path of the instancer and then the indices of its
-instances in square brackets. Entries are separated by spaces.
+instances in angle brackets. Entries are separated by spaces.
 
-- `/World/inst[3]` is one instance. `/World/inst[0 2 5-7]` is several. A range such
-  as `5-7` includes both ends. `/World/inst[*]` is every instance.
-- A path with no brackets, or a pattern such as `/World/inst*` that matches point
+- `/World/inst<3>` is one instance. `/World/inst<0 2 5-7>` is several. A range such
+  as `5-7` includes both ends. `/World/inst<*>` is every instance.
+- A path with no angle brackets, or a pattern such as `/World/inst*` that matches point
   instancers, gives every instance of each match.
 - The first instance is 0. An index is the position of the instance in the
   instancer's `protoIndices`, at the first frame of the project's frame range. The
   node turns it into the instance's id there, the element of `ids` at that position,
   or the index itself when the instancer has no `ids`. It then follows that id at
   every frame, so an instance stays the same one when others come and go.
-- `[*]` also takes the instances that appear at later frames of the project's frame
+- `<*>` also takes the instances that appear at later frames of the project's frame
   range.
-- Brackets name instances only directly after a literal absolute path, and only when
-  they hold digits, `-`, `*` and spaces. `/World/Box[0-3]` is therefore an instance
-  entry, and an error unless Box is a point instancer. Brackets after a name with a
-  wildcard, or holding anything else, keep their meaning in a path expression.
-  Commas, an empty `[]`, a second `[...]` after the first, and an entry joined to a
-  set operator are errors.
+- The `<` has to follow a literal absolute path, without wildcards, square brackets
+  or a property; the prim there has to be a point instancer. Square brackets have
+  their pattern meaning: `/World/inst[0-3]` matches the instancers inst0 to inst3
+  and gives every instance of each. Commas, an empty `<>`, anything after the `>`,
+  and an entry joined to a set operator are errors.
 - Instances that share an id are removed together, so all of them are extracted.
   The node warns about it.
-- Nested selections such as `/path[2][7]` are not supported. Extract the outer
+- Nested selections such as `/path<2><7>` are not supported. Extract the outer
   instance first. The instancer inside it is then a real prim, which a second
   USDExtractInstances or a USDPrune reaches by its path.
 

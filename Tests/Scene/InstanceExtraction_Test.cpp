@@ -363,7 +363,7 @@ TEST(InstanceExtraction, InstancersCompetingForAPathAreAnError)
 
     f.settings.flatten = true;
     const std::string error = f.errorOf({ entryOf("/a"), entryOf("/b") });
-    EXPECT_TRUE(contains(error, "/a[0] and /b[0] would both be extracted to /extracted/instance_0")) << error;
+    EXPECT_TRUE(contains(error, "/a<0> and /b<0> would both be extracted to /extracted/instance_0")) << error;
     EXPECT_TRUE(contains(error, "Flatten Hierarchy")) << error;
 }
 
@@ -436,10 +436,10 @@ TEST(InstanceExtraction, InstancesThatAreNotDrawnAreSkippedWithAWarning)
     for (const std::string& warning : f.extraction.warnings) {
         warnings += warning + "\n";
     }
-    EXPECT_TRUE(contains(warnings, "Already hidden or inactive, so not extracted: /inst[0-1].")) << warnings;
-    EXPECT_TRUE(contains(warnings, "prototype being inactive: /inst[3].")) << warnings;
-    EXPECT_TRUE(contains(warnings, "prototype's path: /inst[4].")) << warnings;
-    EXPECT_TRUE(contains(warnings, "out of range: /inst[5].")) << warnings;
+    EXPECT_TRUE(contains(warnings, "Already hidden or inactive, so not extracted: /inst<0-1>.")) << warnings;
+    EXPECT_TRUE(contains(warnings, "prototype being inactive: /inst<3>.")) << warnings;
+    EXPECT_TRUE(contains(warnings, "prototype's path: /inst<4>.")) << warnings;
+    EXPECT_TRUE(contains(warnings, "out of range: /inst<5>.")) << warnings;
 }
 
 TEST(InstanceExtraction, NothingIsExtractedFromAHiddenInstancerOrMissingIndices)
@@ -700,7 +700,7 @@ TEST(InstanceExtraction, AnimatedInvisibleIdsHideTheExtractedPrims)
     EXPECT_FALSE(bool(f.prim("/extracted/inst/instance_1")));
     EXPECT_EQ(std::vector<bool>({ true, true, true, false }), drawnAt(f, "/extracted/inst/instance_2"));
     ASSERT_EQ(1u, f.extraction.warnings.size());
-    EXPECT_EQ("Already hidden or inactive, so not extracted: /World/inst[1].", f.extraction.warnings.front());
+    EXPECT_EQ("Already hidden or inactive, so not extracted: /World/inst<1>.", f.extraction.warnings.front());
     for (double frame : kFourFrames) {
         EXPECT_EQ(Mask({ false, false, false }), PXR_NS::UsdGeomPointInstancer(f.prim("/World/inst")).ComputeMaskAtTime(PXR_NS::UsdTimeCode(frame)));
     }
@@ -724,7 +724,7 @@ TEST(InstanceExtraction, SwitchingPrototypesKeepsTheFirstWithAWarning)
 
     EXPECT_EQ("Sphere", f.prim("/extracted/inst/instance_0").GetTypeName().GetString());
     ASSERT_EQ(1u, f.extraction.warnings.size());
-    EXPECT_EQ("Drawn with another prototype at some frames, but extracted with the one they have first: /World/inst[0].", f.extraction.warnings.front());
+    EXPECT_EQ("Drawn with another prototype at some frames, but extracted with the one they have first: /World/inst<0>.", f.extraction.warnings.front());
 }
 
 TEST(InstanceExtraction, MovingAncestorsAndPrototypesAreFollowed)

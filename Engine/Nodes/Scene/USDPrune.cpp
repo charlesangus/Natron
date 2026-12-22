@@ -521,9 +521,9 @@ USDPrune::initializeKnobs()
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
     _primPattern.create(this, page, kUSDPruneParamPrimPattern, tr("Prim Pattern"),
-                        tr("The prims to remove, or with Prune Unselected on, the prims to keep. Indices in square brackets after "
+                        tr("The prims to remove, or with Prune Unselected on, the prims to keep. Indices in angle brackets after "
                            "the path of a point instancer name single instances of it, separated by spaces: "
-                           "/World/Trees[1 3 5-7], or /World/Trees[*] for every instance. The path has to be written in "
+                           "/World/Trees<1 3 5-7>, or /World/Trees<*> for every instance. The path has to be written in "
                            "full, without wildcards. An index counts from 0 at the first frame of the project's frame "
                            "range, and names the same instance at every other frame."));
 

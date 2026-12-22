@@ -3,7 +3,7 @@ and the Scene Graph panel.
 
 Graph: USDRead of Tests/fixtures/point-instancer-six.usda (/World/inst, six cubes in a row, each its
 own displayColor: 0 red, 1 green, 2 blue, 3 yellow, 4 magenta, 5 cyan) into USDExtractInstances
-(Instances /World/inst[0 2]) into USDPrune (/World/inst[4], Hide) into Viewer1. Guides and the grid
+(Instances /World/inst<0 2>) into USDPrune (/World/inst<4>, Hide) into Viewer1. Guides and the grid
 are hidden and the view draws unshaded, so a cube's colour on screen says whether it is drawn.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
@@ -33,9 +33,9 @@ TYPE_POINT = 0
 PROTOTYPE_EXISTING = 1
 PROTOTYPE_INSTANCES = 0
 
-INSTANCES = "/World/inst[0 2]"
-PRUNE_PATTERN = "/World/inst[4]"
-NOT_AN_INSTANCER = "/World/Marker[1]"
+INSTANCES = "/World/inst<0 2>"
+PRUNE_PATTERN = "/World/inst<4>"
+NOT_AN_INSTANCER = "/World/Marker<1>"
 EXTRACTED = "/extracted"
 MOVED = "/moved"
 COLOURS = ["red", "green", "blue", "yellow", "magenta", "cyan"]

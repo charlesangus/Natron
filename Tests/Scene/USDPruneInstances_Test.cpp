@@ -355,7 +355,7 @@ private:
 
 TEST_F(USDPruneInstancesTest, DeactivateRemovesTheNamedInstances)
 {
-    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/inst[1 3]", kDeactivate);
+    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/inst<1 3>", kDeactivate);
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Mask({ true, false, true, false, true }), maskAt(stage));
@@ -366,7 +366,7 @@ TEST_F(USDPruneInstancesTest, DeactivateRemovesTheNamedInstances)
 
 TEST_F(USDPruneInstancesTest, HideAddsToWhatTheInputHides)
 {
-    NodePtr node = prune(readUsda(sceneOf(std::string(kFive) + "        int64[] invisibleIds = [0]\n")), "/World/inst[1 3]", kHide);
+    NodePtr node = prune(readUsda(sceneOf(std::string(kFive) + "        int64[] invisibleIds = [0]\n")), "/World/inst<1 3>", kHide);
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 0, 1, 3 }), invisibleAt(stage));
@@ -377,7 +377,7 @@ TEST_F(USDPruneInstancesTest, HideAddsToWhatTheInputHides)
 TEST_F(USDPruneInstancesTest, HideAddsToEveryFrameOfAnAnimatedInput)
 {
     setProjectRange(1, 3);
-    NodePtr node = prune(readUsda(sceneOf(std::string(kFive) + "        int64[] invisibleIds.timeSamples = { 1: [0], 3: [4] }\n")), "/World/inst[1]", kHide);
+    NodePtr node = prune(readUsda(sceneOf(std::string(kFive) + "        int64[] invisibleIds.timeSamples = { 1: [0], 3: [4] }\n")), "/World/inst<1>", kHide);
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 0, 1 }), invisibleAt(stage, 1.));
@@ -388,10 +388,10 @@ TEST_F(USDPruneInstancesTest, HideAddsToEveryFrameOfAnAnimatedInput)
 TEST_F(USDPruneInstancesTest, IndicesBecomeTheAuthoredIds)
 {
     NodePtr input = readUsda(sceneOf(std::string(kFive) + "        int64[] ids = [10, 11, 12, 13, 14]\n"));
-    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/inst[1]", kDeactivate));
+    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/inst<1>", kDeactivate));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 11 }), inactiveIds(stage));
-    stage = composed(prune(input, "/World/inst[1]", kHide));
+    stage = composed(prune(input, "/World/inst<1>", kHide));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 11 }), invisibleAt(stage));
 }
@@ -399,12 +399,12 @@ TEST_F(USDPruneInstancesTest, IndicesBecomeTheAuthoredIds)
 TEST_F(USDPruneInstancesTest, PrimsAndInstancesArePrunedTogether)
 {
     NodePtr input = readUsda(sceneOf(kFive));
-    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/Box /World/inst[2]", kDeactivate));
+    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/Box /World/inst<2>", kDeactivate));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Texts({ "/World/Box" }), inactivePrims(stage));
     EXPECT_EQ(Mask({ true, true, false, true, true }), maskAt(stage));
 
-    stage = composed(prune(input, "/World/inst[2] /World/Box", kHide));
+    stage = composed(prune(input, "/World/inst<2> /World/Box", kHide));
     ASSERT_TRUE(bool(stage));
     EXPECT_FALSE(isVisible(stage, "/World/Box"));
     EXPECT_TRUE(isVisible(stage, "/World/inst"));
@@ -415,19 +415,19 @@ TEST_F(USDPruneInstancesTest, AStarPrunesInstancesBornLater)
 {
     setProjectRange(1, 3);
     NodePtr input = readUsda(sceneOf(kBorn));
-    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/inst[*]", kHide));
+    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/inst<*>", kHide));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 5, 6 }), invisibleAt(stage, 1.));
     EXPECT_EQ(Ids({ 5, 6, 7 }), invisibleAt(stage, 2.));
     EXPECT_EQ(Ids({ 5, 6, 7 }), invisibleAt(stage, 3.));
 
-    stage = composed(prune(input, "/World/inst[*]", kDeactivate));
+    stage = composed(prune(input, "/World/inst<*>", kDeactivate));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 5, 6, 7 }), inactiveIds(stage));
     EXPECT_EQ(Mask({ false, false, false }), maskAt(stage, 2.));
 
     // An index names the instance of the first frame only.
-    stage = composed(prune(input, "/World/inst[1]", kDeactivate));
+    stage = composed(prune(input, "/World/inst<1>", kDeactivate));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Mask({ true, false, true }), maskAt(stage, 2.));
 }
@@ -435,7 +435,7 @@ TEST_F(USDPruneInstancesTest, AStarPrunesInstancesBornLater)
 TEST_F(USDPruneInstancesTest, TheLayerFollowsTheProjectRange)
 {
     setProjectRange(1, 1);
-    NodePtr node = prune(readUsda(sceneOf(kBorn)), "/World/inst[*]", kDeactivate);
+    NodePtr node = prune(readUsda(sceneOf(kBorn)), "/World/inst<*>", kDeactivate);
     PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 5, 6 }), inactiveIds(stage));
@@ -448,13 +448,13 @@ TEST_F(USDPruneInstancesTest, TheLayerFollowsTheProjectRange)
 
 TEST_F(USDPruneInstancesTest, TheLayerFollowsWhatTheInputHides)
 {
-    NodePtr first = prune(readUsda(sceneOf(kFive)), "/World/inst[0]", kHide);
-    NodePtr second = prune(first, "/World/inst[1]", kHide);
+    NodePtr first = prune(readUsda(sceneOf(kFive)), "/World/inst<0>", kHide);
+    NodePtr second = prune(first, "/World/inst<1>", kHide);
     PXR_NS::UsdStageRefPtr stage = composed(second);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 0, 1 }), invisibleAt(stage));
 
-    setString(first, kUSDPruneParamPrimPattern, "/World/inst[4]");
+    setString(first, kUSDPruneParamPrimPattern, "/World/inst<4>");
     stage = composed(second);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 1, 4 }), invisibleAt(stage));
@@ -462,28 +462,46 @@ TEST_F(USDPruneInstancesTest, TheLayerFollowsWhatTheInputHides)
 
 TEST_F(USDPruneInstancesTest, BadEntriesAreErrors)
 {
-    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/Box[0]", kDeactivate);
-    EXPECT_EQ("/World/Box is not a point instancer, so /World/Box[...] selects no instance. To match several prim names, use a wildcard such as /World/Box*.",
+    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/Box<0>", kDeactivate);
+    EXPECT_EQ("/World/Box is not a point instancer, so /World/Box<...> selects no instance. To select the prim itself, leave out the <...>.",
               errorOf(node));
-    setString(node, kUSDPruneParamPrimPattern, "/World/inst[1,3]");
-    EXPECT_EQ("/World/inst[1,3] separates its instances with commas. Use spaces instead: /World/inst[1 3].", errorOf(node));
-    setString(node, kUSDPruneParamPrimPattern, "/World/* - /World/inst[1]");
+    setString(node, kUSDPruneParamPrimPattern, "/World/inst<1,3>");
+    EXPECT_EQ("/World/inst<1,3> separates its instances with commas. Use spaces instead: /World/inst<1 3>.", errorOf(node));
+    setString(node, kUSDPruneParamPrimPattern, "/World/* - /World/inst<1>");
     EXPECT_NE(std::string::npos, errorOf(node).find("joined to a set operator"));
 
-    setString(node, kUSDPruneParamPrimPattern, "/World/inst[1]");
+    setString(node, kUSDPruneParamPrimPattern, "/World/inst<1>");
     EXPECT_EQ(Mask({ true, false, true, true, true }), maskAt(composed(node)));
     EXPECT_EQ(kNoMessage, messageOf(node));
+}
+
+TEST_F(USDPruneInstancesTest, SquareBracketsMatchPrimNames)
+{
+    std::string boxes;
+    for (int i = 0; i < 5; ++i) {
+        boxes += "    def Mesh \"Box" + std::to_string(i) + "\"\n    {\n    }\n";
+    }
+    NodePtr input = readUsda("def Xform \"World\"\n{\n" + boxes + "}\n");
+    NodePtr node = prune(input, "/World/Box[0-3]", kDeactivate);
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Texts({ "/World/Box0", "/World/Box1", "/World/Box2", "/World/Box3" }), inactivePrims(stage));
+    EXPECT_EQ(kNoMessage, messageOf(node));
+
+    stage = composed(prune(input, "/World/Box[13] /World/Box4", kDeactivate));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(Texts({ "/World/Box1", "/World/Box3", "/World/Box4" }), inactivePrims(stage));
 }
 
 TEST_F(USDPruneInstancesTest, SelectingNothingPassesTheInputThroughWithAWarning)
 {
     NodePtr input = readUsda(sceneOf(kFive));
     const ScenePayload upstream = evaluate(input);
-    NodePtr node = prune(input, "/World/inst[9]", kDeactivate);
+    NodePtr node = prune(input, "/World/inst<9>", kDeactivate);
     EXPECT_TRUE(evaluate(node).isSameStack(upstream));
     EXPECT_EQ(warning("/World/inst does not have these instances: 9. Its instances are numbered 0 to 4.\nThe scene is passed through unchanged."), messageOf(node));
 
-    setString(node, kUSDPruneParamPrimPattern, "/World/Nowhere /World/none[*]");
+    setString(node, kUSDPruneParamPrimPattern, "/World/Nowhere /World/none<*>");
     EXPECT_TRUE(evaluate(node).isSameStack(upstream));
     EXPECT_EQ(warning("The prim pattern \"/World/Nowhere\" matches no prim; the scene is passed through unchanged.\n"
                       "No loaded prim is at /World/none, so none of its instances is selected."),
@@ -492,7 +510,7 @@ TEST_F(USDPruneInstancesTest, SelectingNothingPassesTheInputThroughWithAWarning)
 
 TEST_F(USDPruneInstancesTest, WhatSelectsNothingBesideAPrunedInstanceIsAWarning)
 {
-    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/Nowhere /World/inst[1 9]", kDeactivate);
+    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/Nowhere /World/inst<1 9>", kDeactivate);
     const std::pair<int, std::string> expected = warning("The prim pattern \"/World/Nowhere\" matches no prim; only the instances are pruned.\n"
                                                          "/World/inst does not have these instances: 9. Its instances are numbered 0 to 4.");
     const ScenePayload rendered = evaluate(node);
@@ -510,7 +528,7 @@ TEST_F(USDPruneInstancesTest, AnUnloadedInstancerIsNoMatchUntilItsPayloadLoads)
 {
     NodePtr node = prune(readUsda("def Xform \"World\"\n{\n    def \"Lazy\" (\n        prepend payload = </Lib>\n    )\n    {\n    }\n}\n"
                                   "def Xform \"Lib\"\n{\n    def PointInstancer \"inst\"\n    {\n        int[] protoIndices = [0, 0]\n    }\n}\n"),
-                         "/World/Lazy/inst[1]", kDeactivate);
+                         "/World/Lazy/inst<1>", kDeactivate);
     const SceneLoadSetPtr unloaded = std::make_shared<const SceneLoadSet>(std::vector<SceneLoadSet::Entry>({ { "/World/Lazy", SceneLoadSet::eRuleNone } }));
     const SceneLoadReachPtr reach = std::make_shared<SceneLoadReach>();
     evaluate(node, SceneEvaluationContext(SceneEvaluationContext::makeId(), unloaded, reach));
@@ -529,7 +547,7 @@ TEST_F(USDPruneInstancesTest, AnUnloadedInstancerIsNoMatchUntilItsPayloadLoads)
 TEST_F(USDPruneInstancesTest, IsolatingKeepsTheInstanceItsInstancerAndItsPrototypes)
 {
     NodePtr input = readUsda(sceneOf(kFive));
-    NodePtr node = prune(input, "/World/inst[2]", kDeactivate, true);
+    NodePtr node = prune(input, "/World/inst<2>", kDeactivate, true);
     PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Mask({ false, false, true, false, false }), maskAt(stage));
@@ -541,7 +559,7 @@ TEST_F(USDPruneInstancesTest, IsolatingKeepsTheInstanceItsInstancerAndItsPrototy
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Texts({ "/World/Box", "/World/Key", "/World/Protos/Unused" }), inactivePrims(stage));
 
-    stage = composed(prune(input, "/World/inst[2]", kHide, true));
+    stage = composed(prune(input, "/World/inst<2>", kHide, true));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 0, 1, 3, 4 }), invisibleAt(stage));
     EXPECT_FALSE(isVisible(stage, "/World/Box"));
@@ -553,13 +571,13 @@ TEST_F(USDPruneInstancesTest, IsolatingKeepsTheInstanceItsInstancerAndItsPrototy
 TEST_F(USDPruneInstancesTest, IsolatingUnitesPrimsAndInstances)
 {
     NodePtr input = readUsda(sceneOf(kFive));
-    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/Box /World/inst[2]", kDeactivate, true));
+    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/Box /World/inst<2>", kDeactivate, true));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Mask({ false, false, true, false, false }), maskAt(stage));
     EXPECT_EQ(Texts({ "/World/Protos/Unused" }), inactivePrims(stage));
 
     // A plain match keeps the instancer with all its instances.
-    for (const char* pattern : { "/World/inst /World/inst[2]", "/World /World/inst[2]", "/World/inst[*]" }) {
+    for (const char* pattern : { "/World/inst /World/inst<2>", "/World /World/inst<2>", "/World/inst<*>" }) {
         stage = composed(prune(input, pattern, kDeactivate, true));
         ASSERT_TRUE(bool(stage));
         EXPECT_EQ(Mask(), maskAt(stage)) << pattern;
@@ -571,12 +589,12 @@ TEST_F(USDPruneInstancesTest, IsolatingPrunesInstancesBornLater)
 {
     setProjectRange(1, 3);
     NodePtr input = readUsda(sceneOf(kBorn));
-    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/inst[0]", kHide, true));
+    PXR_NS::UsdStageRefPtr stage = composed(prune(input, "/World/inst<0>", kHide, true));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 6 }), invisibleAt(stage, 1.));
     EXPECT_EQ(Ids({ 6, 7 }), invisibleAt(stage, 2.));
 
-    stage = composed(prune(input, "/World/inst[0]", kDeactivate, true));
+    stage = composed(prune(input, "/World/inst<0>", kDeactivate, true));
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids({ 6, 7 }), inactiveIds(stage));
 }
@@ -584,7 +602,7 @@ TEST_F(USDPruneInstancesTest, IsolatingPrunesInstancesBornLater)
 TEST_F(USDPruneInstancesTest, APlainMatchKeepsAnInstancerWholeWhateverTheProjectRange)
 {
     setProjectRange(1, 1);
-    NodePtr node = prune(readUsda(sceneOf(kBorn)), "/World/Box /World/inst /World/inst[0 1]", kDeactivate, true);
+    NodePtr node = prune(readUsda(sceneOf(kBorn)), "/World/Box /World/inst /World/inst<0 1>", kDeactivate, true);
     PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Ids(), inactiveIds(stage));
@@ -598,7 +616,7 @@ TEST_F(USDPruneInstancesTest, APlainMatchKeepsAnInstancerWholeWhateverTheProject
 
 TEST_F(USDPruneInstancesTest, IsolatingAnInstanceTheInstancerLacksKeepsNothingOfIt)
 {
-    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/inst[9]", kDeactivate, true);
+    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/inst<9>", kDeactivate, true);
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Texts({ "/World/Box", "/World/Protos", "/World/inst" }), inactivePrims(stage));
@@ -607,7 +625,7 @@ TEST_F(USDPruneInstancesTest, IsolatingAnInstanceTheInstancerLacksKeepsNothingOf
 
 TEST_F(USDPruneInstancesTest, ASecondIsolateOfTheSameInputGivesTheSameLayer)
 {
-    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/Box /World/inst[2]", kDeactivate, true);
+    NodePtr node = prune(readUsda(sceneOf(kFive)), "/World/Box /World/inst<2>", kDeactivate, true);
     const ScenePayload rendered = evaluate(node);
     const U64 queries = std::dynamic_pointer_cast<USDPrune>(node->getEffectInstance())->getPatternQueryCount();
     const ScenePayload viewed = evaluate(node, SceneEvaluationContext(SceneEvaluationContext::makeId(), SceneLoadSetPtr()));
@@ -617,7 +635,7 @@ TEST_F(USDPruneInstancesTest, ASecondIsolateOfTheSameInputGivesTheSameLayer)
 
 TEST_F(USDPruneInstancesTest, IsolatingFollowsAKeptPrototypesOwnPrototypes)
 {
-    NodePtr node = prune(readUsda(nestedScene("</World/Far/Leaf>")), "/World/outer[1]", kDeactivate, true);
+    NodePtr node = prune(readUsda(nestedScene("</World/Far/Leaf>")), "/World/outer<1>", kDeactivate, true);
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Texts({ "/World/Box", "/World/Far/Spare" }), inactivePrims(stage));
@@ -631,7 +649,7 @@ TEST_F(USDPruneInstancesTest, IsolatingFollowsThreeLevels)
     const std::string extra = "    def Scope \"Deep\"\n    {\n        def Scope \"Holder\"\n        {\n"
         + instancerBody("innermost", "</World/Far/Leaf>", "            ")
         + "        }\n        def Sphere \"Spare\"\n        {\n        }\n    }\n";
-    NodePtr node = prune(readUsda(nestedScene("</World/Deep/Holder>", extra)), "/World/outer[0]", kDeactivate, true);
+    NodePtr node = prune(readUsda(nestedScene("</World/Deep/Holder>", extra)), "/World/outer<0>", kDeactivate, true);
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Texts({ "/World/Box", "/World/Deep/Spare", "/World/Far/Spare" }), inactivePrims(stage));
@@ -642,7 +660,7 @@ TEST_F(USDPruneInstancesTest, IsolatingEndsOnAPrototypeCycle)
     const std::string extra = "    def Scope \"Loop\"\n    {\n"
         + instancerBody("again", "</World/Protos/Holder>", "        ")
         + "    }\n";
-    NodePtr node = prune(readUsda(nestedScene("</World/Loop>", extra)), "/World/outer[0]", kDeactivate, true);
+    NodePtr node = prune(readUsda(nestedScene("</World/Loop>", extra)), "/World/outer<0>", kDeactivate, true);
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Texts({ "/World/Box", "/World/Far" }), inactivePrims(stage));
@@ -654,7 +672,7 @@ TEST_F(USDPruneInstancesTest, IsolatingEndsOnAnInstancerDrawingItselfOrItsParent
     const std::string self = "def Xform \"World\"\n{\n    def Xform \"Sub\"\n    {\n" + instancerBody("up", "</World/Sub/up>", "        ") + "    }\n" + rest;
     const std::string parent = "def Xform \"World\"\n{\n    def Xform \"Sub\"\n    {\n" + instancerBody("up", "</World/Sub>", "        ") + "    }\n" + rest;
     for (const std::string& scene : { self, parent }) {
-        NodePtr node = prune(readUsda(scene), "/World/Sub/up[0]", kDeactivate, true);
+        NodePtr node = prune(readUsda(scene), "/World/Sub/up<0>", kDeactivate, true);
         const PXR_NS::UsdStageRefPtr stage = composed(node);
         ASSERT_TRUE(bool(stage));
         EXPECT_EQ(Texts({ "/World/Box", "/World/Far" }), inactivePrims(stage));
@@ -667,7 +685,7 @@ TEST_F(USDPruneInstancesTest, IsolatingNoticesAChangedNestedPrototypesRelationsh
 {
     NodePtr toLeaf = readUsda(nestedScene("</World/Far/Leaf>"));
     NodePtr toSpare = readUsda(nestedScene("</World/Far/Spare>"));
-    NodePtr node = prune(toLeaf, "/World/outer[1]", kDeactivate, true);
+    NodePtr node = prune(toLeaf, "/World/outer<1>", kDeactivate, true);
     PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
     EXPECT_EQ(Texts({ "/World/Box", "/World/Far/Spare" }), inactivePrims(stage));

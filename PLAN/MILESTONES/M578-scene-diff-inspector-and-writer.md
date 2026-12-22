@@ -84,6 +84,8 @@ Shows and publishes the difference between two scenes. A `USDDiffWrite` node tak
   - verify: the Decisions entry lists each USDLayerWriter and USDWrite control with its knob or reason, and nothing In is missing.
   - size: M
 
+- 2026-12-22: Merged into the F38 branch as 9f7f1f87bb (PR #760) after merging F38 twice (M567 light linking; then M958/M577/main). PR CI green after reruns: MoonRay abort/deep-fog flakes and a release Tests link OOM, all filed to the inbox under M906/M908.
+
 ## Phase 578.3: Inspector compare mode
 
 - [x] M578.P3.T1 — Compare To controls and the B stage

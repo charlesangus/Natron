@@ -23,7 +23,7 @@ Adds the `PyroDisturb`, `PyroTurbulence` and `PyroShred` microsolvers, each with
 - Two nodes of one type with the same seed give identical noise. The doc says to change the seed.
 
 ## Phase 887.1: Nodes
-- [ ] M887.P1.T1 — PyroDisturb and PyroTurbulence
+- [x] M887.P1.T1 — PyroDisturb and PyroTurbulence
   - files: `Engine/Nodes/Pyro/PyroDisturb.{h,cpp,reg.inc}`, `PyroTurbulence.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroShapeNodes_Test.cpp` (new)
   - approach:
     - Wrap the M883 steps. Noise time is absolute (`PyroSolver.cpp:4627-4631`).
@@ -33,7 +33,7 @@ Adds the `PyroDisturb`, `PyroTurbulence` and `PyroShred` microsolvers, each with
     - The control field masks the effect.
     - GPU matches CPU.
   - size: M
-- [ ] M887.P1.T2 — PyroShred and guide export
+- [x] M887.P1.T2 — PyroShred and guide export
   - files: `PyroShred.{h,cpp,reg.inc}` (new), `PyroSolver.cpp` (append guide fields to the output in `exportOutput` `:3204`), docs, `Tests/Native/PyroShapeNodes_Test.cpp`
   - approach:
     - The solver collects `guideFields()` from the frame's steps and exports them after Export Fields.
@@ -44,7 +44,7 @@ Adds the `PyroDisturb`, `PyroTurbulence` and `PyroShred` microsolvers, each with
     - GPU matches CPU.
   - size: M
 
-- [ ] M887.P1.T3 — GUI check
+- [x] M887.P1.T3 — GUI check
   - files: `Tests/gui/m887_pyro_shape.py` (new)
   - approach: build PyroSource → PyroSolver with PyroBuoyancy → PyroDisturb (Export Guide Field on) on Forces, view the solver output in VolumeVisualize (M891 landed), save a screenshot; follow `Tests/gui/m885_pyro_forces.py` and `m886_pyro_fire.py`.
   - verify: passes under Xvfb in the remote gate; the output lists `<scriptName>_guide`; with Disturb's amount at 0 the framed bounds differ from amount on.
@@ -55,3 +55,4 @@ Adds the `PyroDisturb`, `PyroTurbulence` and `PyroShred` microsolvers, each with
 ## Decisions
 - 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.
 - 2026-12-22 — Freshness check at claim: M883 steps, M884 solver (Forces input, `startsMotion`), M885 guide naming (`<scriptName>_guide`, guide name in the hash) and M891 VolumeVisualize are all on `feature/f35-pyro` (fa032e51c6). PyroSolver does not yet export guide fields, so T2 owns it for every microsolver, including PyroVortexConfine. Added T3 for the gate's GUI script.
+- 2026-12-22 — P1.T1-T3 (c62cceab0d, unbuilt): shared base `PyroShapeForceNode`; `PyroMicrosolverInputs` gained `secondsPerFrame` for absolute noise time. Knob-map departures: Seed added to Disturb and Shred (the same-seed edge case needs a changeable seed on every node); Threshold Range defaults follow round 1; Shred has no Scale (round 1); Hourglass stays on PyroSolver (map recommendation). PyroSolver adds every microsolver's guide fields (PyroVortexConfine's included) after Export Fields, deduplicated. Known gap: a checkpoint-loaded frame carries no guide until re-solved.

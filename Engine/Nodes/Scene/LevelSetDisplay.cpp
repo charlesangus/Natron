@@ -381,6 +381,7 @@ LevelSetDisplay::prepare(const UsdStageRefPtr& stage,
     std::sort(paths.begin(), paths.end());
     SdfPath::RemoveDescendentPaths(&paths);
     const bool full = !sameScan || (!paths.empty() && paths.front().IsAbsoluteRootPath());
+    const std::set<SdfPath> before = paths.empty() ? std::set<SdfPath>() : _imp->candidates;
     if (full) {
         _imp->candidates.clear();
         _imp->addCandidates(stage->GetPseudoRoot(), layer);
@@ -399,7 +400,10 @@ LevelSetDisplay::prepare(const UsdStageRefPtr& stage,
     _imp->scanned = true;
     _imp->scanStage = UsdStageWeakPtr(stage);
     _imp->scanLayer = layer;
-    if (full || !paths.empty()) {
+    // A resync that leaves the volumes as they were owes no edit: one made later than an edit
+    // marked the display dirty as it came, and one made earlier, such as the owner authoring
+    // prims of its own just before edit(), left a stage that edit() then read.
+    if (!sameScan || (!paths.empty() && (_imp->candidates != before))) {
         _imp->dirty = true;
     }
 }
@@ -438,8 +442,8 @@ LevelSetDisplay::edit(const UsdStageRefPtr& stage,
     const double time = _imp->timeCode;
     const double adaptivity = _imp->adaptivity;
     if (_imp->resyncPending()) {
-        // What prepare() found may be stale: the edit after the next prepare() catches up.
-        _imp->dirty = true;
+        // What prepare() found may be stale. Only the next prepare() can tell, and it asks for
+        // an edit when the volumes changed: the sync it takes is all this owes.
         _imp->loader.notify();
     }
 

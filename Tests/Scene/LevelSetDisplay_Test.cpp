@@ -534,10 +534,32 @@ TEST(LevelSetDisplayTest, VolumesAreFoundByPrepareNotEdit)
     EXPECT_TRUE(display.hasPendingEdits());
     display.edit(stage, layer);
     EXPECT_EQ(TfToken("Volume"), stage->GetPrimAtPath(SdfPath("/added")).GetTypeName());
+    display.prepare(stage, layer);
     EXPECT_TRUE(display.hasPendingEdits());
     ASSERT_TRUE(settle(display, stage, layer));
     EXPECT_EQ(2, display.getSurfaceCount());
     EXPECT_EQ(TfToken("Mesh"), stage->GetPrimAtPath(SdfPath("/added")).GetTypeName());
+}
+
+TEST(LevelSetDisplayTest, PrimsAddedWithoutVolumesOweNoEdit)
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    stage->DefinePrim(SdfPath("/geometry"), TfToken("Xform"));
+    LevelSetDisplay display;
+    const SdfLayerHandle layer = stage->GetSessionLayer();
+    display.prepare(stage, layer);
+    EXPECT_TRUE(display.hasPendingEdits());
+    EXPECT_FALSE(display.edit(stage, layer));
+    EXPECT_FALSE(display.hasPendingEdits());
+
+    // As a 3D view's own guides are authored, in the same sync, just before the display edits.
+    stage->DefinePrim(SdfPath("/guides/points"), TfToken("Points"));
+    EXPECT_TRUE(display.hasPendingEdits());
+    EXPECT_FALSE(display.edit(stage, layer));
+    EXPECT_FALSE(display.hasPendingEdits());
+    display.prepare(stage, layer);
+    EXPECT_FALSE(display.hasPendingEdits());
+    EXPECT_EQ(0, display.getSurfaceCount());
 }
 
 TEST(LevelSetDisplayTest, RefusedLayerKeepsWhatWasAuthored)

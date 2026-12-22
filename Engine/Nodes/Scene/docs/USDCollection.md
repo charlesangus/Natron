@@ -12,7 +12,8 @@ namespaces, such as `render:shadowCasters`, is allowed. A blank name authors
 nothing: the scene passes through unchanged and the node sets a warning. A name
 that is not a valid namespaced identifier, or that clashes with the collection
 schema's own attributes (`includes`, `excludes`, `expansionRule`,
-`includeRoot`, `membershipExpression`), sets a node error and authors nothing.
+`includeRoot`, `membershipExpression`, `mode`), sets a node error and authors
+nothing.
 
 Prim Path is the prim the collection is authored on. When the input scene lacks
 it, Create Prim If Missing (on by default) defines it as a typeless prim,
@@ -20,7 +21,10 @@ together with any missing ancestors; off, a missing prim sets a node error.
 
 A collection of the same name already on the prim is replaced: its includes,
 expansion rule, include-root flag and membership expression all come from this
-node. Its excludes are replaced only while Add Exclusions is on.
+node. Its excludes are replaced only while Add Exclusions is on. When the
+collection has a `mode` that would make USD ignore what this node writes, the
+node writes the mode that fits: `expression` with Pattern Is Path Expression on,
+`relationship` with it off. Otherwise it leaves the mode alone.
 
 Expansion Rule sets which prims below the included ones are members:
 

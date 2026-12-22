@@ -38,6 +38,7 @@
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/EngineFwd.h"
+#include "Engine/UndoKnobRef.h"
 #include "Serialization/KnobSerialization.h"
 #include "Serialization/SerializationFwd.h"
 
@@ -88,6 +89,11 @@ struct RepeatedKnobSpec {
  * to the label without a space, matching the group's script name, and each knob
  * is named after its group (groupStem, n, then the knob's stem with a capital), so its label may omit
  * the group's name.
+ *
+ * rowButtons gives each block an Add After and a Remove button after its knobs, named from the stems
+ * addAfter and remove as any other knob of the block is, so no knob may use those stems. A node with
+ * two repeats gives one of them a buttonStem, which makes them <buttonStem>AddAfter and
+ * <buttonStem>Remove.
  **/
 struct RepeatedBlockSpec {
     std::string countName;
@@ -100,6 +106,8 @@ struct RepeatedBlockSpec {
     std::string groupLabel;
     bool groupLabelShowsIndex = true;
     bool knobNamesCarryGroup = false;
+    bool rowButtons = false;
+    std::string buttonStem;
     std::vector<RepeatedKnobSpec> knobs;
 };
 
@@ -118,6 +126,25 @@ struct RepeatedBlockSpec {
  * count change made while the application records undo is recorded with every block's state
  * before and after, so undoing it brings deleted blocks back with their values, animation and
  * expressions.
+ *
+ * With RepeatedBlockSpec::rowButtons, Add After inserts a block of defaults below its own and Remove
+ * deletes its own, one undo step each. The blocks below keep their knobs: what moves from one
+ * numbered knob to the next is its value, animation, expressions, driver, enabled and secret state,
+ * two-way links, aliases and one-way links, and the group's open state. A knob's own defaults stay
+ * with its number. For the user:
+ *  - The text of an expression never changes. After an insertion above row 3, an expression reading
+ *    amount3, in the row or elsewhere, reads what was row 2; one reading a row that is gone is invalid
+ *    until that row exists again.
+ *  - A parameter linked to a row, or exposing it on a group, follows the row to its new number.
+ *  - Add After is disabled at the count's maximum and Remove at its minimum. A minimum of 0 lets the
+ *    last row be removed, and the count knob then brings rows back.
+ *  - Both do nothing while the count is animated, has an expression or a driver, follows another
+ *    parameter one-way, or shares its value with a parameter other than an alias. Something else then
+ *    decides the count, or, for linked nodes, the other node would resize without moving its rows.
+ *
+ * A press reaches the node as one change of the count knob, sent once the blocks are in place. The
+ * knobs written on the way there still report their own changes: a node that reacts to those with
+ * work the count change repeats can skip them while isMovingBlocks().
  *
  * The object must live as long as its holder, as a member of the node. Block knobs are created
  * and deleted on the main thread only; getKnob() may be called from any thread.
@@ -175,29 +202,113 @@ public:
 
     /**
      * @brief For the node's knobChanged(): follows a change of the count knob, and returns whether
-     * k is the count knob.
+     * k is the count knob. Also handles a press of a row button, for which it returns false: the
+     * node has then already been told through the count knob.
      **/
     bool onKnobChanged(KnobI* k);
 
+    // Whether blocks are being written by a button press, an undo or a redo.
+    bool isMovingBlocks() const;
+
+    // A knob of a block, by position so that it moves with the block, or any other knob.
+    struct KnobRef {
+        int block = -1;
+        int knob = -1;
+        UndoKnobRef other;
+
+        bool operator==(const KnobRef& ref) const;
+    };
+
+    struct BlockState {
+        // By position in the spec; an entry without a type name stands for a knob that was gone.
+        std::vector<Serialization::KnobSerialization> knobs;
+        bool groupOpen = true;
+        bool groupSecret = false;
+        bool groupEnabled = true;
+
+        // The knobs take their own defaults instead of the values held here.
+        bool useDefaults = false;
+    };
+
+    struct LinkMember {
+        KnobRef knob;
+        int dimension = 0;
+        bool linked = true;
+        bool nodeLink = false;
+
+        bool operator==(const LinkMember&) const = default;
+    };
+
+    struct AliasLink {
+        KnobRef alias;
+        KnobRef master;
+
+        bool operator==(const AliasLink&) const = default;
+    };
+
+    struct OneWayLink {
+        KnobRef slave;
+        int dimension = 0;
+        KnobRef master;
+        int masterDimension = 0;
+        bool persistenceIgnored = false;
+
+        bool operator==(const OneWayLink&) const = default;
+    };
+
     struct State {
         int count = 0;
-        std::vector<Serialization::KnobSerialization> knobs;
+        std::vector<BlockState> blocks;
+
+        // Two-way link groups, without their aliases.
+        std::vector<std::vector<LinkMember>> linkGroups;
+        std::vector<AliasLink> aliases;
+        std::vector<OneWayLink> oneWayLinks;
     };
 
     State captureState() const;
 
-    // Sets the count knob and the blocks to state; blocks created past it hold defaults.
+    // Sets the blocks to state, then the count knob.
     void applyState(const State& state);
 
 private:
     struct Block {
         KnobGroupWPtr group;
         std::vector<KnobIWPtr> knobs;
+        KnobButtonWPtr addAfter;
+        KnobButtonWPtr remove;
     };
 
     KnobIntPtr createCount(KnobHolder* holder);
 
     void createBlock(int block);
+
+    KnobButtonPtr createRowButton(int block,
+                                  const KnobGroupPtr& group,
+                                  bool addsRow);
+
+    void refreshRowButtons();
+
+    // The block (from 1) whose button k is, or 0.
+    int blockOfRowButton(const KnobI* k,
+                         bool* addsRow) const;
+
+    // Whether something other than the user's own edits decides the count.
+    bool isCountDriven() const;
+
+    void onRowButtonPressed(int block,
+                            bool addsRow,
+                            const std::string& text);
+
+    KnobIPtr resolve(const KnobRef& ref) const;
+
+    void captureLinks(State* state) const;
+
+    void dropLinks(const State& current,
+                   const State& wanted) const;
+
+    void restoreLinks(const State& current,
+                      const State& wanted) const;
 
     void deleteLastBlock();
 

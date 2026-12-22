@@ -51,19 +51,24 @@ PrimSelector::createDetached(KnobHolder* holder,
     KnobStringPtr knob = AppManager::createKnob<KnobString>(holder, label);
 
     knob->setName(scriptName);
-    knob->setHintToolTip(purpose + QLatin1Char(' ')
-                         + EffectInstance::tr("A USD path expression: absolute prim paths separated by spaces, whose names may "
-                                              "use * (any run of characters) and ? (any one character), such as /World/Geo/*; "
-                                              "// matches at any depth (/World//*, //*Light*); {isa:Mesh} and the other USD "
-                                              "predicates filter by prim; + or a space unites, & intersects, - subtracts and "
-                                              "~ complements, with parentheses for grouping. /World.collection:name names the "
-                                              "members of the collection name on /World, and %name those of the first collection "
-                                              "called name in the scene."));
+    knob->setHintToolTip(purpose + QLatin1Char(' ') + getSyntaxToolTip());
     knob->setAnimationEnabled(false);
     knob->setPrimPathHint(KnobString::ePrimPathHintPattern);
     _knob = knob;
 
     return knob;
+}
+
+QString
+PrimSelector::getSyntaxToolTip()
+{
+    return EffectInstance::tr("A USD path expression: absolute prim paths separated by spaces, whose names may "
+                              "use * (any run of characters) and ? (any one character), such as /World/Geo/*; "
+                              "// matches at any depth (/World//*, //*Light*); {isa:Mesh} and the other USD "
+                              "predicates filter by prim; + or a space unites, & intersects, - subtracts and "
+                              "~ complements, with parentheses for grouping. /World.collection:name names the "
+                              "members of the collection name on /World, and %name those of the first collection "
+                              "called name in the scene.");
 }
 
 KnobStringPtr

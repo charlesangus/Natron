@@ -121,6 +121,31 @@ targetsOf(const PXR_NS::UsdRelationship& rel)
 }
 
 typedef std::vector<std::string> Paths;
+
+// The prims collection holds, by its membership query.
+Paths
+membersOf(const PXR_NS::UsdCollectionAPI& collection,
+          const PXR_NS::UsdStageRefPtr& stage)
+{
+    Paths result;
+
+    for (const PXR_NS::SdfPath& path : PXR_NS::UsdComputeIncludedPathsFromCollection(collection.ComputeMembershipQuery(), stage)) {
+        result.push_back(path.GetString());
+    }
+    std::sort(result.begin(), result.end());
+
+    return result;
+}
+
+// kWorld with a collection geo on /World, whose attributes body gives.
+std::string
+worldWithGeo(const std::string& body)
+{
+    return "def Xform \"World\" (\n    prepend apiSchemas = [\"CollectionAPI:geo\"]\n)\n{\n" + body
+        + "    def Sphere \"geoA\"\n    {\n    }\n"
+          "    def Cube \"geoB\"\n    {\n    }\n"
+          "}\n";
+}
 } // anonymous namespace
 
 class USDCollectionTest
@@ -380,6 +405,58 @@ TEST_F(USDCollectionTest, AnUpstreamCollectionOfTheSameNameIsReplaced)
     EXPECT_TRUE(targetsOf(geo.GetExcludesRel()).empty());
     const std::set<PXR_NS::SdfPath> members = PXR_NS::UsdComputeIncludedPathsFromCollection(geo.ComputeMembershipQuery(), stage);
     EXPECT_EQ(std::set<PXR_NS::SdfPath>({ PXR_NS::SdfPath("/World/geoB") }), members);
+}
+
+TEST_F(USDCollectionTest, IncludesReplaceACollectionInExpressionMode)
+{
+    NodePtr node = collection(readUsda(worldWithGeo("    uniform token collection:geo:mode = \"expression\"\n"
+                                                    "    uniform pathExpression collection:geo:membershipExpression = \"/World/geoA\"\n")),
+                              "geo", "/World", "/World/geoB");
+    ASSERT_TRUE(node != nullptr);
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdCollectionAPI geo = composed(node, "/World", "geo", &stage);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_EQ(Paths({ "/World/geoB" }), membersOf(geo, stage));
+    EXPECT_FALSE(geo.IsInExpressionMode());
+
+    setBool(node, kUSDCollectionParamPatternIsPathExpression, true);
+    geo = composed(node, "/World", "geo", &stage);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_EQ(Paths({ "/World/geoB" }), membersOf(geo, stage));
+    EXPECT_TRUE(geo.IsInExpressionMode());
+}
+
+TEST_F(USDCollectionTest, AnExpressionReplacesACollectionInRelationshipMode)
+{
+    NodePtr node = collection(readUsda(worldWithGeo("    uniform token collection:geo:mode = \"relationship\"\n"
+                                                    "    rel collection:geo:includes = </World/geoA>\n")),
+                              "geo", "/World", "/World/geoB");
+    ASSERT_TRUE(node != nullptr);
+    setBool(node, kUSDCollectionParamPatternIsPathExpression, true);
+
+    PXR_NS::UsdStageRefPtr stage;
+    const PXR_NS::UsdCollectionAPI geo = composed(node, "/World", "geo", &stage);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_EQ(Paths({ "/World/geoB" }), membersOf(geo, stage));
+}
+
+TEST_F(USDCollectionTest, NoModeIsWrittenWhereTheInputHasNone)
+{
+    for (const char* body : { "", "    uniform pathExpression collection:geo:membershipExpression = \"/World/geoA\"\n" }) {
+        SCOPED_TRACE(body);
+        NodePtr node = collection(readUsda(worldWithGeo(body)), "geo", "/World", "/World/geoB");
+        ASSERT_TRUE(node != nullptr);
+        for (const bool expression : { false, true }) {
+            SCOPED_TRACE(expression);
+            setBool(node, kUSDCollectionParamPatternIsPathExpression, expression);
+            PXR_NS::UsdStageRefPtr stage;
+            const PXR_NS::UsdCollectionAPI geo = composed(node, "/World", "geo", &stage);
+            ASSERT_TRUE(bool(geo));
+            EXPECT_EQ(Paths({ "/World/geoB" }), membersOf(geo, stage));
+            EXPECT_FALSE(geo.GetModeAttr().HasAuthoredValue());
+        }
+    }
 }
 
 TEST_F(USDCollectionTest, ExcludesBecomeTheExcludesTargets)

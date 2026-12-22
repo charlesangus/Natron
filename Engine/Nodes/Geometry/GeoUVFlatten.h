@@ -36,6 +36,7 @@
 #include "Engine/Geo/GeoUVFlattenSolver.h"
 #include "Engine/Geo/GeoUVPack.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOUVFLATTEN "GeoUVFlatten"
@@ -84,7 +85,7 @@ struct GeoUVFlattenAlignmentSpec {
 };
 
 struct GeoUVFlattenParams {
-    // A primitive group pattern; empty flattens every polygon.
+    // A group pattern read as primitives (see geoSelectGroupAs()); empty flattens every polygon.
     std::string group;
     std::string uvAttribute = "uv";
     GeoUVFlattenMethodEnum method = eGeoUVFlattenMethodSCP;
@@ -214,7 +215,7 @@ private:
                                   ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _uvAttribute;
     KnobChoiceWPtr _flatteningMethod;
     KnobBoolWPtr _preserveSeams;

@@ -280,11 +280,13 @@ pointUV(const GeoDetail& d,
     return { (double)uv->get<float>((std::size_t)point, 0), (double)uv->get<float>((std::size_t)point, 1) };
 }
 
+// Writes on points, with the group read as points.
 GeoUVProjectParams
 onPoints()
 {
     GeoUVProjectParams params;
-    params.groupAttribType = eGeoUVProjectGroupAttribTypePoints;
+    params.attributeClass = eGeoAttribClassPoint;
+    params.groupType = eGeoSelectionClassPoints;
 
     return params;
 }
@@ -671,14 +673,14 @@ TEST(GeoUVProject, MalformedGroupFails)
     EXPECT_FALSE(error.empty());
 }
 
-TEST(GeoUVProject, PointTypeWritesEachPointOnceWithTheUVOfItsVertices)
+TEST(GeoUVProject, PointClassWritesEachPointOnceWithTheUVOfItsVertices)
 {
     const GeoDetail grid = xyGrid(4, 0., 2., 0., 2.);
     GeoUVProjectParams params;
     params.transform.translate = { 1., 1., 0. };
     params.transform.scale = { 2., 2., 1. };
     const GeoDetail onVertices = project(grid, params);
-    params.groupAttribType = eGeoUVProjectGroupAttribTypePoints;
+    params.attributeClass = eGeoAttribClassPoint;
     const GeoDetail onPointsOut = project(grid, params);
 
     EXPECT_EQ(nullptr, onPointsOut.findAttribute(eGeoAttribClassVertex, "uv"));
@@ -701,7 +703,7 @@ TEST(GeoUVProject, PointTypeWritesEachPointOnceWithTheUVOfItsVertices)
     });
 }
 
-TEST(GeoUVProject, PointTypeReplacesTheVertexAttributeAndSeedsThePointsNotWritten)
+TEST(GeoUVProject, PointClassReplacesTheVertexAttributeAndSeedsThePointsNotWritten)
 {
     const GeoDetail grid = xyGrid(4, 0., 1., 0., 1.);
     GeoUVProjectParams params;
@@ -726,7 +728,7 @@ TEST(GeoUVProject, PointTypeReplacesTheVertexAttributeAndSeedsThePointsNotWritte
     });
 }
 
-TEST(GeoUVProject, VertexTypeReplacesThePointAttribute)
+TEST(GeoUVProject, VertexClassReplacesThePointAttribute)
 {
     const GeoDetail grid = xyGrid(2, 0., 1., 0., 1.);
     const GeoDetail points = project(grid, onPoints());
@@ -738,7 +740,7 @@ TEST(GeoUVProject, VertexTypeReplacesThePointAttribute)
     });
 }
 
-TEST(GeoUVProject, PointTypeWritesScatteredPointsADisplaceCanSample)
+TEST(GeoUVProject, PointClassWritesScatteredPointsADisplaceCanSample)
 {
     GeoScatterParams scatterParams;
     scatterParams.count = 200;
@@ -769,7 +771,7 @@ TEST(GeoUVProject, PointTypeWritesScatteredPointsADisplaceCanSample)
     EXPECT_TRUE(displaceGeometry(displaced, displaceParams, &image, &error)) << error;
 }
 
-TEST(GeoUVProject, PointGroupWritesOnlyThosePoints)
+TEST(GeoUVProject, PointGroupOnScatteredPointsWritesOnlyThosePoints)
 {
     GeoDetailBuilder b;
     const GeoOffset first = b.appendPoints(4);
@@ -781,7 +783,9 @@ TEST(GeoUVProject, PointGroupWritesOnlyThosePoints)
     chosen.add(first + 3);
     const GeoDetail input = b.finish();
 
-    GeoUVProjectParams params = onPoints();
+    // Guessed from the group: a point group reads as points.
+    GeoUVProjectParams params;
+    params.attributeClass = eGeoAttribClassPoint;
     params.group = "chosen";
     const GeoDetail out = project(input, params);
     for (int i = 0; i < 4; ++i) {
@@ -796,9 +800,109 @@ TEST(GeoUVProject, PointGroupWritesOnlyThosePoints)
     }
 
     params.group = "1-2";
+    params.groupType = eGeoSelectionClassPoints;
     const GeoDetail numbered = project(input, params);
     EXPECT_EQ(0., pointUV(numbered, first)[0]);
     EXPECT_NEAR(0.6, pointUV(numbered, first + 1)[0], 1e-6);
     EXPECT_NEAR(0.7, pointUV(numbered, first + 2)[0], 1e-6);
     EXPECT_EQ(0., pointUV(numbered, first + 3)[0]);
+}
+
+TEST(GeoUVProject, PointClassWritesFreePointsOnlyWithAnEmptyGroup)
+{
+    GeoDetailBuilder b { xyGrid(1, 0., 1., 0., 1.) };
+    const GeoOffset free = b.appendPoints(1);
+    b.setPointPosition(free, 0.25, -0.25, 0.);
+    const GeoDetail input = b.finish();
+
+    GeoUVProjectParams params;
+    params.attributeClass = eGeoAttribClassPoint;
+    const GeoDetail all = project(input, params);
+    EXPECT_NEAR(0.75, pointUV(all, free)[0], 1e-6);
+    EXPECT_NEAR(0.25, pointUV(all, free)[1], 1e-6);
+
+    params.group = "left";
+    params.uRange = { 1., 0. };
+    const GeoDetail grouped = project(all, params);
+    EXPECT_NEAR(0.75, pointUV(grouped, free)[0], 1e-6);
+}
+
+TEST(GeoUVProject, PrimitiveGroupSkipsFreePoints)
+{
+    GeoDetailBuilder b { xyGrid(4, 0., 1., 0., 1.) };
+    const GeoOffset free = b.appendPoints(1);
+    b.setPointPosition(free, 0.25, -0.25, 0.);
+    const GeoDetail input = b.finish();
+
+    GeoUVProjectParams params;
+    params.attributeClass = eGeoAttribClassPoint;
+    params.group = "left";
+    params.groupType = eGeoSelectionClassPrimitives;
+    const GeoDetail out = project(input, params);
+    EXPECT_EQ(0., pointUV(out, free)[0]);
+    EXPECT_EQ(0., pointUV(out, free)[1]);
+    EXPECT_NEAR(0.5, pointUV(out, 0)[0], 1e-6);
+    EXPECT_NEAR(0.5, pointUV(out, 0)[1], 1e-6);
+}
+
+TEST(GeoUVProject, PointGroupWritesTheVerticesOnThosePointsForTheVertexClass)
+{
+    GeoDetailBuilder b { xyGrid(1, 0., 1., 0., 1.) };
+    GeoElementGroup& chosen = b.addGroup(eGeoAttribClassPoint, "chosen");
+    chosen.add(0);
+    const GeoDetail input = b.finish();
+
+    GeoUVProjectParams params;
+    params.group = "chosen";
+    params.groupType = eGeoSelectionClassPoints;
+    const GeoDetail out = project(input, params);
+    const GeoAttribute* uv = out.findAttribute(eGeoAttribClassVertex, "uv");
+    ASSERT_NE(nullptr, uv);
+    int written = 0;
+    out.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) {
+        if (out.vertexPoint(vertex) == 0) {
+            ++written;
+            EXPECT_NEAR(0.5, uv->get<float>((std::size_t)vertex, 0), 1e-6);
+        } else {
+            EXPECT_EQ(0.f, uv->get<float>((std::size_t)vertex, 0));
+        }
+    });
+    EXPECT_EQ(1, written);
+}
+
+TEST(GeoUVProject, PartlySelectedPolygonKeepsItsSeamFix)
+{
+    // A cylinder whose quads straddle the seam at -Z: the vertex on the far side of the seam
+    // takes u above 1 when the whole quad is unwrapped, and must keep it when only it is selected.
+    const GeoDetail tube = cylinder(8, 1);
+    GeoUVProjectParams params;
+    params.projection = eGeoUVProjectionCylindrical;
+    const GeoDetail whole = project(tube, params);
+    const GeoAttribute* wholeUV = whole.findAttribute(eGeoAttribClassVertex, "uv");
+    ASSERT_NE(nullptr, wholeUV);
+
+    GeoOffset chosenPoint = -1;
+    whole.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) {
+        if ((chosenPoint < 0) && (wholeUV->get<float>((std::size_t)vertex, 0) > 1.f)) {
+            chosenPoint = whole.vertexPoint(vertex);
+        }
+    });
+    ASSERT_GE(chosenPoint, 0);
+
+    params.group = std::to_string(chosenPoint);
+    params.groupType = eGeoSelectionClassPoints;
+    const GeoDetail partial = project(tube, params);
+    const GeoAttribute* partialUV = partial.findAttribute(eGeoAttribClassVertex, "uv");
+    ASSERT_NE(nullptr, partialUV);
+    int written = 0;
+    partial.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) {
+        if (partial.vertexPoint(vertex) != chosenPoint) {
+            EXPECT_EQ(0.f, partialUV->get<float>((std::size_t)vertex, 0));
+
+            return;
+        }
+        ++written;
+        EXPECT_NEAR(wholeUV->get<float>((std::size_t)vertex, 0), partialUV->get<float>((std::size_t)vertex, 0), 1e-6);
+    });
+    EXPECT_GT(written, 0);
 }

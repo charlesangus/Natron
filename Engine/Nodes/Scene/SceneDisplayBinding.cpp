@@ -35,6 +35,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
@@ -292,7 +293,7 @@ findGeometryTargets(const std::vector<std::shared_ptr<const GeoUsdConvert>>& con
     for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
         const GeoDetail& detail = *convert->detail();
         GeoElementMask mask;
-        if (!geoSelectElements(detail, eGeoAttribClassPrimitive, group, &mask, error)) {
+        if (!geoSelectGroupAs(detail, group, eGeoSelectionClassPrimitives, &mask, error)) {
             return false;
         }
         const bool uv = hasFaceUv(detail);

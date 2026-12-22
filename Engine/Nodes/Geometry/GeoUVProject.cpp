@@ -44,6 +44,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Format.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoPage.h"
@@ -303,16 +304,43 @@ primitiveTakesUVs(const GeoDetail& d,
     return (type == eGeoPrimitivePolygon) || (type == eGeoPrimitivePolyline);
 }
 
-// The class-appropriate selection: primitives for the vertex type, points for the point type.
+const GeoGroupSelectionRules&
+uvProjectGroupRules()
+{
+    static const GeoGroupSelectionRules rules { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives };
+
+    return rules;
+}
+
+// The elements whose uv is written, as a mask over params.attributeClass: the selected points, or
+// the selected vertices of polygons and polylines.
 bool
 selectForProjection(const GeoDetail& d,
                     const GeoUVProjectParams& params,
                     GeoElementMask* selected,
                     std::string* errorMessage)
 {
-    const bool onPoints = (params.groupAttribType == eGeoUVProjectGroupAttribTypePoints);
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(d, params.group, params.groupType, uvProjectGroupRules(), &selection, errorMessage)) {
+        return false;
+    }
+    if (params.attributeClass == eGeoAttribClassPoint) {
+        *selected = selection.points(d);
 
-    return geoSelectElements(d, onPoints ? eGeoAttribClassPoint : eGeoAttribClassPrimitive, params.group, selected, errorMessage);
+        return true;
+    }
+    *selected = selection.vertices(d);
+    d.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+        if (primitiveTakesUVs(d, primitive)) {
+            return;
+        }
+        const GeoVertexRange range = d.primitiveVertices(primitive);
+        for (GeoOffset i = 0; i < range.count; ++i) {
+            (*selected)[(std::size_t)(range.start + i)] = 0;
+        }
+    });
+
+    return true;
 }
 
 // The vertex attribute to write uv into. An existing vertex attribute of two or more numeric
@@ -470,7 +498,7 @@ projectGeoUVs(GeoDetailBuilder& detail,
         return false;
     }
     const Projector projector(params, toLocal);
-    const bool onPoints = (params.groupAttribType == eGeoUVProjectGroupAttribTypePoints);
+    const bool onPoints = (params.attributeClass == eGeoAttribClassPoint);
 
     // Element offsets and their uv; every element is computed on its own, so the work splits
     // across threads without locks and only the attribute writes stay serial.
@@ -535,11 +563,20 @@ projectGeoUVs(GeoDetailBuilder& detail,
         } else {
             std::vector<GeoOffset> primitives;
             std::vector<std::size_t> firstElement;
+            // A partly selected polygon is still unwrapped whole, so the vertices written match
+            // those a full selection would give them; the others are skipped when writing.
             d.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
-                if (!selected[(std::size_t)primitive] || !primitiveTakesUVs(d, primitive)) {
+                if (!primitiveTakesUVs(d, primitive)) {
                     return;
                 }
                 const GeoVertexRange range = d.primitiveVertices(primitive);
+                bool any = false;
+                for (GeoOffset i = 0; (i < range.count) && !any; ++i) {
+                    any = selected[(std::size_t)(range.start + i)] != 0;
+                }
+                if (!any) {
+                    return;
+                }
                 primitives.push_back(primitive);
                 firstElement.push_back(elements.size());
                 for (GeoOffset i = 0; i < range.count; ++i) {
@@ -569,6 +606,9 @@ projectGeoUVs(GeoDetailBuilder& detail,
     std::vector<double> value(attribute->desc().tupleSize);
     for (std::size_t i = 0; i < elements.size(); ++i) {
         const std::size_t offset = (std::size_t)elements[i];
+        if (!selected[offset]) {
+            continue;
+        }
         geoReadNumeric(*attribute, offset, std::span<double>(value));
         value[0] = uvs[i][0];
         value[1] = uvs[i][1];
@@ -600,19 +640,16 @@ geoUVProjectInitialize(const GeoDetail& detail,
         }
         any = true;
     };
-    if (params.groupAttribType == eGeoUVProjectGroupAttribTypePoints) {
+    if (params.attributeClass == eGeoAttribClassPoint) {
         detail.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
             if (selected[(std::size_t)point]) {
                 include(point);
             }
         });
     } else {
-        detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
-            if (selected[(std::size_t)primitive] && primitiveTakesUVs(detail, primitive)) {
-                const GeoVertexRange range = detail.primitiveVertices(primitive);
-                for (GeoOffset k = 0; k < range.count; ++k) {
-                    include(detail.vertexPoint(range.start + k));
-                }
+        detail.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) {
+            if (selected[(std::size_t)vertex]) {
+                include(detail.vertexPoint(vertex));
             }
         });
     }
@@ -771,28 +808,32 @@ GeoUVProject::initializeKnobs()
     };
 
     _uvAttribute = createString(tr("UV Attribute"), kGeoUVProjectParamUVAttribute,
-                                tr("The attribute the texture coordinates are written to, of the class Group/Attrib "
-                                   "Type sets. An existing one keeps its other components; one of that name of the "
-                                   "other class is replaced by it."),
+                                tr("The attribute the texture coordinates are written to, of the Attribute Class. An "
+                                   "existing one keeps its other components; one of that name of the other class is "
+                                   "replaced by it."),
                                 "uv");
-    _group = createString(tr("Group"), kGeoUVProjectParamGroup,
-                          tr("The elements that get texture coordinates, as a group pattern: group names, element "
-                             "numbers, @attribute comparisons, ! and ^. Empty selects every element. Anything outside "
-                             "the selection keeps its uv."),
-                          std::string());
-    _groupAttribType = createChoice(tr("Group/Attrib Type"), kGeoUVProjectParamGroupAttribType,
-                                    tr("The class the Group selects, and the class the uv is written on."),
-                                    { ChoiceOption("points", tr("Points").toStdString(),
-                                                   tr("The Group selects points, and uv is written on them, including "
-                                                      "points no primitive uses. A point shared by faces on either side of "
-                                                      "a seam gets one uv, so the round projections smear across it.")
-                                                       .toStdString()),
-                                      ChoiceOption("vertices", tr("Vertices").toStdString(),
-                                                   tr("The Group selects primitives, and uv is written on the vertices of "
-                                                      "the selected polygons and polylines, so Fix Boundary Seams can give "
-                                                      "each face its own side of the seam.")
-                                                       .toStdString()) },
-                                    (int)eGeoUVProjectGroupAttribTypeVertices);
+    _group.declare(this, page, kGeoUVProjectParamGroup, kGeoUVProjectParamGroupType, uvProjectGroupRules(),
+                   tr("The elements that get texture coordinates, read as points or vertices by the Attribute Class. Points "
+                      "no primitive uses are written only when selected as points. Anything outside the selection keeps its uv."));
+    _attributeClass = createChoice(tr("Attribute Class"), kGeoUVProjectParamAttributeClass,
+                                   tr("Whether the texture coordinates are written on vertices or on points."),
+                                   { ChoiceOption("vertex", tr("Vertex").toStdString(),
+                                                  tr("On the vertices the Group selects of polygons and polylines: those of "
+                                                     "the selected primitives, or on the selected points. With an empty Group, "
+                                                     "on every such vertex. Fix Boundary Seams can give each face its own side "
+                                                     "of the seam. A point attribute of the same name is removed, its values "
+                                                     "kept on the vertices outside the Group.")
+                                                      .toStdString()),
+                                     ChoiceOption("point", tr("Point").toStdString(),
+                                                  tr("On the points the Group selects: the selected points, or the points the "
+                                                     "selected primitives use. With an empty Group, on every point, including "
+                                                     "points no primitive uses, such as a scattered point cloud. A point shared "
+                                                     "by faces on either side of a seam gets one uv, so the round projections "
+                                                     "smear across it. A vertex attribute of the same name is removed; when the "
+                                                     "point attribute is new, the points not written take the value of their "
+                                                     "first vertex.")
+                                                      .toStdString()) },
+                                   0);
     _projection = createChoice(tr("Projection"), kGeoUVProjectParamProjection,
                                tr("The projection geometry the points are mapped onto, placed by the transform. "
                                   "Connecting the Camera input switches it to Camera."),
@@ -950,8 +991,8 @@ GeoUVProject::updateEnabled()
     const bool round = (value == (int)eGeoUVProjectionPolar) || (value == (int)eGeoUVProjectionCylindrical)
         || (value == (int)eGeoUVProjectionToroidal);
     const bool poles = round || (value == (int)eGeoUVProjectionPlasticWrap);
-    const KnobChoicePtr type = _groupAttribType.lock();
-    const bool onVertices = !type || (type->getValue() == (int)eGeoUVProjectGroupAttribTypeVertices);
+    const KnobChoicePtr attributeClass = _attributeClass.lock();
+    const bool onVertices = !attributeClass || (attributeClass->getValue() == 0);
     const KnobBoolPtr fixPoles = _fixPoles.lock();
     const KnobBoolPtr useFrameHold = _useFrameHold.lock();
     auto enable = [](const KnobIPtr& knob,
@@ -1007,7 +1048,7 @@ GeoUVProject::knobChanged(KnobI* k,
 
         return true;
     }
-    for (const KnobIPtr& knob : { KnobIPtr(_projection.lock()), KnobIPtr(_groupAttribType.lock()), KnobIPtr(_fixPoles.lock()),
+    for (const KnobIPtr& knob : { KnobIPtr(_projection.lock()), KnobIPtr(_attributeClass.lock()), KnobIPtr(_fixPoles.lock()),
                                   KnobIPtr(_useFrameHold.lock()) }) {
         if (knob && (k == knob.get())) {
             updateEnabled();
@@ -1193,8 +1234,9 @@ GeoUVProject::readParams(double time,
         }
     };
     p.uvAttribute = text(_uvAttribute, p.uvAttribute);
-    p.group = text(_group, p.group);
-    p.groupAttribType = (GeoUVProjectGroupAttribTypeEnum)choice(_groupAttribType, (int)p.groupAttribType, 2);
+    p.group = _group.pattern(time, view);
+    p.groupType = _group.type(time, view);
+    p.attributeClass = (choice(_attributeClass, 0, 2) == 1) ? eGeoAttribClassPoint : eGeoAttribClassVertex;
     p.projection = (GeoUVProjectionEnum)choice(_projection, (int)p.projection, (int)eGeoUVProjectionCamera + 1);
     number(_innerRadius, &p.innerRadius, 1);
     p.transform.transformOrder = (GeoTransformOrderEnum)choice(_transformOrder, (int)p.transform.transformOrder, 6);

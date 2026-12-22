@@ -47,6 +47,7 @@
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -317,7 +318,7 @@ GeoPaintMeshSource::create(const GeoDetailConstPtr& detail,
     const GeoDetail& d = *detail;
 
     GeoElementMask mask;
-    if (!geoSelectElements(d, eGeoAttribClassPrimitive, group, &mask, error)) {
+    if (!geoSelectGroupAs(d, group, eGeoSelectionClassPrimitives, &mask, error)) {
         return false;
     }
     auto isSelected = [&mask](std::size_t offset) {

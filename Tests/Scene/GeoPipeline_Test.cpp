@@ -788,13 +788,13 @@ TEST_F(GeoPipelineTest, TheSpreadsheetListsTheUVsGeoUVProjectWrites)
     EXPECT_GT(source.rowCount(eGeoAttribClassVertex), 0);
 }
 
-// With Group/Attrib Type on Points, the spreadsheet lists the uv on the points, and none on the vertices.
+// With Attribute Class on Point, the spreadsheet lists the uv on the points, and none on the vertices.
 TEST_F(GeoPipelineTest, TheSpreadsheetListsGeoUVProjectPointUVsOnThePoints)
 {
     const NodePtr card = make(PLUGINID_NATRON_GEOPRIMITIVE);
     const NodePtr project = card ? after(card, PLUGINID_NATRON_GEOUVPROJECT) : NodePtr();
     ASSERT_TRUE(project != nullptr);
-    setChoice(project, kGeoUVProjectParamGroupAttribType, "points");
+    setChoice(project, kGeoUVProjectParamAttributeClass, "point");
 
     const GeoDetailConstPtr detail = pull(project);
     ASSERT_TRUE(detail != nullptr);
@@ -815,7 +815,7 @@ TEST_F(GeoPipelineTest, TheSpreadsheetListsGeoUVProjectPointUVsOnThePoints)
     EXPECT_EQ((std::int64_t)detail->pointCount(), source.rowCount(eGeoAttribClassPoint));
 }
 
-// GeoScatter makes points with no primitives; GeoUVProject on Points still gives each one a uv,
+// GeoScatter makes points with no primitives; GeoUVProject on Point still gives each one a uv,
 // which GeoDisplace samples its Image input at.
 TEST_F(GeoPipelineTest, GeoUVProjectWritesPointUVsOnScatteredPointsForGeoDisplace)
 {
@@ -828,7 +828,7 @@ TEST_F(GeoPipelineTest, GeoUVProjectWritesPointUVsOnScatteredPointsForGeoDisplac
     ASSERT_TRUE(constant != nullptr);
     setInt(scatter, kGeoScatterParamCount, 50);
     setBool(scatter, kGeoScatterParamTransferN, true);
-    setChoice(project, kGeoUVProjectParamGroupAttribType, "points");
+    setChoice(project, kGeoUVProjectParamAttributeClass, "point");
     wire(constant, displace, 1);
 
     const GeoDetailConstPtr points = pull(project);

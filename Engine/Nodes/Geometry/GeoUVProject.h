@@ -29,19 +29,23 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOUVPROJECT "GeoUVProject"
 
 #define kGeoUVProjectParamUVAttribute "UVAttribute"
 #define kGeoUVProjectParamGroup "group"
-#define kGeoUVProjectParamGroupAttribType "groupAttribType"
+#define kGeoUVProjectParamGroupType "groupType"
+#define kGeoUVProjectParamAttributeClass "attributeClass"
 #define kGeoUVProjectParamProjection "projection"
 #define kGeoUVProjectParamInnerRadius "innerRadius"
 #define kGeoUVProjectParamTransformOrder "transformOrder"
@@ -74,12 +78,6 @@ enum GeoUVProjectionEnum {
     eGeoUVProjectionCamera,
 };
 
-/** @brief The class the Group selects, which is also the class the uv is written on. */
-enum GeoUVProjectGroupAttribTypeEnum {
-    eGeoUVProjectGroupAttribTypePoints = 0,
-    eGeoUVProjectGroupAttribTypeVertices,
-};
-
 enum GeoUVProjectInitializeMethodEnum {
     // Translate to the bounds' centre and scale each axis to the bounds' size along it.
     eGeoUVProjectInitializeBoundingBox = 0,
@@ -100,10 +98,12 @@ struct GeoUVProjectTransform {
 
 struct GeoUVProjectParams {
     std::string uvAttribute = "uv";
-    // A group pattern over primitives for the vertex type, over points for the point type; empty
-    // selects every element.
+    // A group pattern (see geoResolveGroupSelection()); empty selects every element of attributeClass.
     std::string group;
-    GeoUVProjectGroupAttribTypeEnum groupAttribType = eGeoUVProjectGroupAttribTypeVertices;
+    // Points or primitives; nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
+    // Vertex or point: where the uv is written.
+    GeoAttribClassEnum attributeClass = eGeoAttribClassVertex;
     GeoUVProjectionEnum projection = eGeoUVProjectionOrthographic;
     // The torus's hole radius; its outer radius is 0.5.
     double innerRadius = 0.2;
@@ -128,13 +128,16 @@ GeoMatrix4 geoUVProjectMatrix(const GeoUVProjectTransform& transform);
 
 /**
  * @brief Writes the attribute params.uvAttribute (float32 x3, w = 0, unless one with two or more
- * numeric components exists, whose first two are overwritten) on the elements params.group
- * selects. The vertex type reads the group over primitives and writes the vertices of the
- * selected polygons and polylines; other primitives keep their vertices' uv. The point type reads
- * it over points and writes the selected points, including those no primitive uses. Writing
- * vertices, a point attribute of the name is removed, its values seeding the vertices not
- * written; writing points, a vertex attribute of the name, which would shadow the point one, is
- * removed, and a point not written takes the value its lowest-numbered vertex had.
+ * numeric components exists, whose first two are overwritten) of class params.attributeClass on the
+ * elements params.group selects (see geoResolveGroupSelection(), read as points or primitives).
+ * An empty group selects every element of the attribute class: every live point, including those
+ * no primitive uses, or every vertex of the polygons and polylines. Point group: the selected
+ * points, or for the vertex class the vertices on them. Primitive group: the points those
+ * primitives use, or their vertices; points no primitive uses are never selected. Vertices of
+ * primitives other than polygons and polylines are never written. Writing vertices, a point
+ * attribute of the name is removed, its values seeding the vertices not written; writing points,
+ * a vertex attribute of the name, which would shadow the point one, is removed, and a point not
+ * written takes the value its lowest-numbered vertex had.
  *
  * Each projection maps a point, taken into the projection geometry's own space by the inverse
  * of geoUVProjectMatrix(), to a place 0 to 1 across that geometry:
@@ -151,11 +154,12 @@ GeoMatrix4 geoUVProjectMatrix(const GeoUVProjectTransform& transform);
  * The place then goes to uv through the U and V Ranges, (s - range[0]) / (range[1] - range[0]),
  * and is turned by angle about (0.5, 0.5).
  *
- * Fix Boundary Seams, on the vertex type, unwraps a polygon's longitudes (and the Toroidal tube
+ * Fix Boundary Seams, on the vertex class, unwraps a polygon's longitudes (and the Toroidal tube
  * angle) so its vertices never jump across the seam, the polygon's lowest value staying in
- * 0 to 1. Fix Poles gives a vertex within poleRadius of a pole, where the longitude (or for Plastic
- * Wrap both coordinates) is undefined, the mean of its polygon's nearest neighbours not at the
- * pole on either side; on the point type, of the points it shares an edge with.
+ * 0 to 1; a polygon only partly selected is unwrapped whole and only its selected vertices are
+ * written. Fix Poles gives a vertex within poleRadius of a pole, where the longitude (or for
+ * Plastic Wrap both coordinates) is undefined, the mean of its polygon's nearest neighbours not
+ * at the pole on either side; on the point class, of the points it shares an edge with.
  *
  * Fails, with *errorMessage set, for a malformed group pattern, an empty attribute name, an empty
  * U or V Range or a singular transform.
@@ -165,8 +169,8 @@ bool projectGeoUVs(GeoDetailBuilder& detail,
                    std::string* errorMessage);
 
 /**
- * @brief The transform that fits the projection geometry to the bounds of the points params.group
- * selects (those of the selected primitives for the vertex type): translate to the centre and
+ * @brief The transform that fits the projection geometry to the bounds of the points whose uv
+ * projectGeoUVs() writes (for the vertex class, the points of the vertices it writes): translate to the centre and
  * scale by method, with no rotation and the pivot at the origin, the translate allowing for
  * params.transform.transformOrder, which it keeps along with the rotate order. A flat side gets
  * scale 1. Fails, with *errorMessage set, for a malformed pattern or when it selects no point.
@@ -206,7 +210,7 @@ public:
         .inputs = kInputs,
         .geoGroupKnob = kGeoUVProjectParamGroup,
         .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
-        .geoGroupTypeKnob = kGeoUVProjectParamGroupAttribType,
+        .geoGroupTypeKnob = kGeoUVProjectParamGroupType,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -250,8 +254,8 @@ private:
     bool initializeTransform(std::string* errorMessage);
 
     KnobStringWPtr _uvAttribute;
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupAttribType;
+    GeoGroupKnobs _group;
+    KnobChoiceWPtr _attributeClass;
     KnobChoiceWPtr _projection;
     KnobDoubleWPtr _innerRadius;
     KnobChoiceWPtr _transformOrder;

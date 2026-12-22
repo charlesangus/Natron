@@ -48,6 +48,7 @@
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoUVFlattenSolver.h"
 #include "Engine/Geo/GeoUVIslands.h"
 #include "Engine/KnobTypes.h"
@@ -434,7 +435,7 @@ layoutGeoUVs(GeoDetailBuilder& detail,
         return fail("There is no point or vertex attribute " + uvName + " with two or more numeric components.");
     }
     GeoElementMask inGroup;
-    if (!geoSelectElements(d, eGeoAttribClassPrimitive, params.islands.group, &inGroup, &error)) {
+    if (!geoSelectGroupAs(d, params.islands.group, eGeoSelectionClassPrimitives, &inGroup, &error)) {
         return fail(error);
     }
     Units units;
@@ -469,7 +470,7 @@ layoutGeoUVs(GeoDetailBuilder& detail,
                         + " with two or more numeric components.");
         }
         GeoElementMask targetMask;
-        if (!geoSelectElements(*targetGeometry, eGeoAttribClassPrimitive, params.targets.group, &targetMask, &error)) {
+        if (!geoSelectGroupAs(*targetGeometry, params.targets.group, eGeoSelectionClassPrimitives, &targetMask, &error)) {
             return fail(error);
         }
         Units targets;
@@ -833,10 +834,9 @@ GeoUVLayout::initializeKnobs()
                                    "layout would give a point more than one uv: islands cut apart by the Separator Edges, "
                                    "islands meeting at a point, or an island sharing points with polygons that stay."),
                                 "uv");
-    _group = createString(tr("Group"), kGeoUVLayoutParamGroup,
-                          tr("The polygons to pack, as a primitive group pattern. Empty packs every polygon. The "
-                             "islands of the other polygons stay where they are, and can be avoided or stacked on."),
-                          std::string());
+    _group.declare(this, page, kGeoUVLayoutParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The polygons to pack. The islands of the other polygons stay where they are, and can be avoided "
+                      "or stacked on."));
     _separatorEdges = createString(tr("Separator Edges"), kGeoUVLayoutParamSeparatorEdges,
                                    tr("Edges the islands are cut along, as an edge pattern, instead of where the uv "
                                       "breaks. Empty finds the islands from uv connectivity."),
@@ -971,10 +971,8 @@ GeoUVLayout::initializeKnobs()
                               tr("The first tile filled."), 1001, 1001);
     _targetUVAttribute = createString(tr("Target UV Attribute"), kGeoUVLayoutParamTargetUVAttribute,
                                       tr("The uv attribute of the Targets input whose islands are packed into."), "uv");
-    _targetGroup = createString(tr("Target Group"), kGeoUVLayoutParamTargetGroup,
-                                tr("The polygons of the Targets input to take islands from, as a primitive group "
-                                   "pattern. Empty takes every polygon."),
-                                std::string());
+    _targetGroup.declare(this, page, kGeoUVLayoutParamTargetGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                         tr("The polygons of the Targets input to take islands from."));
     _targetSeparatorEdges = createString(tr("Target Separator Edges"), kGeoUVLayoutParamTargetSeparatorEdges,
                                          tr("Edges of the Targets input its islands are cut along, instead of where its "
                                             "uv breaks."),
@@ -1042,7 +1040,7 @@ GeoUVLayout::updateEnabled()
     for (const KnobIPtr& knob : { KnobIPtr(_tileSize.lock()), KnobIPtr(_columns.lock()), KnobIPtr(_startingUdim.lock()) }) {
         enable(knob, packInto == (int)eGeoUVPackTargetUDIM);
     }
-    for (const KnobIPtr& knob : { KnobIPtr(_targetUVAttribute.lock()), KnobIPtr(_targetGroup.lock()),
+    for (const KnobIPtr& knob : { KnobIPtr(_targetUVAttribute.lock()), KnobIPtr(_targetGroup.groupKnob()),
                                   KnobIPtr(_targetSeparatorEdges.lock()), KnobIPtr(_targetIslandAttribute.lock()) }) {
         enable(knob, packInto == (int)eGeoUVPackTargetIslands);
     }
@@ -1187,7 +1185,7 @@ GeoUVLayout::readParams(double time,
         return knob ? knob->getValueAtTime(time, 0, view) : fallback;
     };
     p.islands.uvAttribute = text(_uvAttribute, p.islands.uvAttribute);
-    p.islands.group = text(_group, p.islands.group);
+    p.islands.group = _group.pattern(time, view);
     p.islands.separatorEdges = text(_separatorEdges, p.islands.separatorEdges);
     p.islands.islandAttribute = text(_islandAttribute, p.islands.islandAttribute);
     p.targetAttribute = text(_targetAttribute, p.targetAttribute);
@@ -1244,7 +1242,7 @@ GeoUVLayout::readParams(double time,
     p.pack.columns = integer(_columns, p.pack.columns);
     p.pack.startingUdim = integer(_startingUdim, p.pack.startingUdim);
     p.targets.uvAttribute = text(_targetUVAttribute, p.targets.uvAttribute);
-    p.targets.group = text(_targetGroup, p.targets.group);
+    p.targets.group = _targetGroup.pattern(time, view);
     p.targets.separatorEdges = text(_targetSeparatorEdges, p.targets.separatorEdges);
     p.targets.islandAttribute = text(_targetIslandAttribute, p.targets.islandAttribute);
     p.pack.stackIdentical = toggle(_stackIdenticalIslands, p.pack.stackIdentical);

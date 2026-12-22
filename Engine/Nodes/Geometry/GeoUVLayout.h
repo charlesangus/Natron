@@ -35,6 +35,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoUVPack.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOUVLAYOUT "GeoUVLayout"
@@ -98,7 +99,7 @@ enum GeoUVLayoutAxisAlignmentEnum {
 /** @brief Where the islands are found in the main or the target geometry. */
 struct GeoUVLayoutIslandSource {
     std::string uvAttribute = "uv";
-    // A primitive group pattern; empty for every polygon.
+    // A group pattern read as primitives (see geoSelectGroupAs()); empty for every polygon.
     std::string group;
     // An edge pattern; not empty, islands are cut along these edges instead of by uv.
     std::string separatorEdges;
@@ -228,7 +229,7 @@ private:
     void updateEnabled();
 
     KnobStringWPtr _uvAttribute;
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _separatorEdges;
     KnobStringWPtr _islandAttribute;
     KnobStringWPtr _targetAttribute;
@@ -261,7 +262,7 @@ private:
     KnobIntWPtr _columns;
     KnobIntWPtr _startingUdim;
     KnobStringWPtr _targetUVAttribute;
-    KnobStringWPtr _targetGroup;
+    GeoGroupKnobs _targetGroup;
     KnobStringWPtr _targetSeparatorEdges;
     KnobStringWPtr _targetIslandAttribute;
     KnobBoolWPtr _stackIdenticalIslands;

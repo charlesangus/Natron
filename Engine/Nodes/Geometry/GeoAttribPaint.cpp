@@ -49,6 +49,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoFileFormat.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -313,7 +314,7 @@ paintableMask(const GeoDetail& detail,
         return mask;
     }
     std::string error;
-    if (!geoSelectElements(detail, eGeoAttribClassPoint, group, &mask, &error)) {
+    if (!geoSelectGroupAs(detail, group, eGeoSelectionClassPoints, &mask, &error)) {
         // A pattern that no longer parses paints nothing rather than everything.
         mask.assign((std::size_t)detail.pointMap().offsetSize(), 0);
     }
@@ -502,15 +503,8 @@ GeoAttribPaint::initializeKnobs()
     };
 
     page = createKnob<KnobPage>(tr("Main").toStdString());
-    {
-        KnobStringPtr knob = createKnob<KnobString>(tr("Group").toStdString());
-        knob->setDefaultValue(std::string());
-        finish(knob, kGeoAttribPaintParamGroup,
-               tr("The points new strokes may paint, as a point group pattern: point numbers (\"0-10\"), group names, "
-                  "\"*\" or \"@attr op value\" comparisons. Empty paints every point. Each stroke keeps the pattern it "
-                  "was painted with."));
-        _group = knob;
-    }
+    _group.declare(this, page, kGeoAttribPaintParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points new strokes may paint. Each stroke keeps the pattern it was painted with."));
     {
         KnobBoolPtr knob = createBool(tr("Display Group"), kGeoAttribPaintParamDisplayGroup,
                                       tr("While painting, shows the points Group leaves out in red."), false);
@@ -2302,7 +2296,7 @@ GeoAttribPaint::getViewerDisplayDetail(const GeoDetailConstPtr& output) const
     }
     const KnobChoicePtr choice = _attribute.lock();
     const KnobBoolPtr displayGroup = _displayGroup.lock();
-    const KnobStringPtr group = _group.lock();
+    const KnobStringPtr group = _group.groupKnob();
     if (!choice || !displayGroup || !group) {
         return output;
     }

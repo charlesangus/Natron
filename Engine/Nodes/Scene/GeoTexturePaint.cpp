@@ -166,17 +166,9 @@ GeoTexturePaint::throughViewPluginId() const
 void
 GeoTexturePaint::initializeSourceKnobs(const KnobPagePtr& page)
 {
-    KnobStringPtr group = createKnob<KnobString>(tr("Group"));
-    group->setName(kGeoTexturePaintParamGroup);
-    group->setHintToolTip(tr("The primitives to paint on: primitive numbers and ranges (0-10, 0-20:2), group names or "
-                             "globs, * for everything, @attribute comparisons (@P.x<0), and the prefixes ! (everything "
-                             "the term does not select) and ^ (remove the term's primitives). Blank means every "
-                             "primitive. Every selected primitive must be a polygon with uv. All of them share one "
-                             "UDIM texture set, so their UV layouts should not overlap.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoTexturePaintParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The primitives to paint on. Every selected primitive must be a polygon with uv. All of them share "
+                      "one UDIM texture set, so their UV layouts should not overlap."));
 }
 
 void
@@ -192,7 +184,7 @@ GeoTexturePaint::initializeBasePaths(const std::string& /*name*/)
 std::string
 GeoTexturePaint::getGroup() const
 {
-    const KnobStringPtr group = _group.lock();
+    const KnobStringPtr group = _group.groupKnob();
 
     return group ? group->getValue() : std::string();
 }
@@ -226,7 +218,7 @@ GeoTexturePaint::getPrimPatternExpression() const
 std::vector<KnobIPtr>
 GeoTexturePaint::getSourceKnobs() const
 {
-    return { _group.lock() };
+    return { _group.groupKnob() };
 }
 
 std::string
@@ -294,7 +286,7 @@ GeoTexturePaint::getBaseKey(int tile,
         hasher.appendI64(inputNb);
         hasher.appendU64(input ? input->getHashValue() : 0);
     }
-    const KnobStringPtr group = _group.lock();
+    const KnobStringPtr group = _group.groupKnob();
     hasher.appendU64(group ? group->getContentHash() : 0);
     hasher.appendI64(tile);
     hasher.appendI64(getTileResolution());

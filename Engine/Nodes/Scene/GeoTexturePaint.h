@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -203,7 +204,7 @@ private:
                      std::vector<float>* rgba,
                      std::string* error) const WARN_UNUSED_RETURN;
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     // One base is written at a time, so two threads never write the same file.
     std::mutex _baseMutex;
     // The bases that have no file, by key, with the warning each was made with.

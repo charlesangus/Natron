@@ -49,6 +49,7 @@
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoUVIslands.h"
@@ -628,7 +629,7 @@ flattenGeoUVs(GeoDetailBuilder& detail,
     }
     const GeoDetail& d = detail.detail();
     GeoElementMask primitives;
-    if (!geoSelectElements(d, eGeoAttribClassPrimitive, params.group, &primitives, &error)) {
+    if (!geoSelectGroupAs(d, params.group, eGeoSelectionClassPrimitives, &primitives, &error)) {
         return fail(error);
     }
     std::vector<GeoUV> existingUV;
@@ -842,10 +843,8 @@ GeoUVFlatten::initializeKnobs()
         return knob;
     };
 
-    _group = createString(tr("Group"), kGeoUVFlattenParamGroup,
-                          tr("The polygons to flatten, as a primitive group pattern. Empty flattens every polygon. "
-                             "Other primitives, and polygons outside the group, keep their uv."),
-                          std::string());
+    _group.declare(this, page, kGeoUVFlattenParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The polygons to flatten. Other primitives, and polygons outside the group, keep their uv."));
     _uvAttribute = createString(tr("UV Attribute"), kGeoUVFlattenParamUVAttribute,
                                 tr("The vertex attribute the texture coordinates are written to. An existing one keeps "
                                    "its other components; a point attribute of the name is replaced by a vertex one."),
@@ -1106,7 +1105,7 @@ GeoUVFlatten::readParams(double time,
 
         return true;
     };
-    p.group = text(_group, p.group);
+    p.group = _group.pattern(time, view);
     p.uvAttribute = trimmed(text(_uvAttribute, p.uvAttribute));
     if (const KnobChoicePtr method = _flatteningMethod.lock()) {
         p.method = (method->getValueAtTime(time, 0, view) == (int)eGeoUVFlattenMethodABF) ? eGeoUVFlattenMethodABF : eGeoUVFlattenMethodSCP;

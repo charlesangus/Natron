@@ -661,7 +661,7 @@ future core work has solid ground to build on.
 | M562 | USDEditPrim Relationship Knobs | done | - | natron-executor-6 | E27 | F38 | | [M562-usdeditprim-relationship-knobs.md](PLAN/MILESTONES/M562-usdeditprim-relationship-knobs.md) |
 | M563 | USDSetAttribute Tweak Modes | done | M777 | natron-executor-1 | E27 | F38 | | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
 | M564 | USDConfigurePrim Node | done | M449 | natron-executor-1 | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
-| M565 | USDConfigureLayer Node | doing | M449 | natron-executor-3 | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
+| M565 | USDConfigureLayer Node | done | M449 | natron-executor-3 | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
 | M566 | USDCollection Node | done | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
 | M567 | USD Light Linking | doing | M562, M566 | natron-executor-5 | E27 | F38 | response | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
 | M568 | USD Render Geometry Settings | done | M494 | natron-executor-7 | E27 | F26 | | [M568-usd-render-geometry-settings.md](PLAN/MILESTONES/M568-usd-render-geometry-settings.md) |

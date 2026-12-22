@@ -42,25 +42,25 @@ How metadata is derived today: `SceneOps::readLayerMetadata` (`Engine/Nodes/Scen
 
 ## Phase 565.1: Live layer
 
-- [ ] M565.P1.T1 — Emit a metadata layer from USDConfigureLayer
+- [x] M565.P1.T1 — Emit a metadata layer from USDConfigureLayer
   - files: `Engine/Nodes/Scene/USDConfigureLayer.cpp`, `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}` (a helper `authorExplicitLayerMetadata`), `Tests/Scene/SceneLayerRegion_Test.cpp` or `Tests/Scene/ConfigureLayerLive_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: in `renderScene`, after collecting the toggled fields into `SceneLayerRegionSettings` as today, if any of upAxis, metersPerUnit, defaultPrim, timeCodesPerSecond, renderSettingsPrimPath, start/end time, framesPerSecond, comment or custom data is toggled, call `emitSceneLayer` with an author function that runs `authorLayerMetadata(edit)` and then authors the explicit fields (`SetField` for upAxis/metersPerUnit/renderSettingsPrimPath, `SetDefaultPrim`, `SetTimeCodesPerSecond`, `SetFramesPerSecond`, `SetStartTimeCode`, `SetEndTimeCode`, `SetDocumentation`, `SetCustomLayerData`). Hash the explicit values and `appendUpstreamMetadata` into the facts digest; frame range off. Emit the layer before the region operation (`claimPreceding`/`openRegion`/`setOpenRegionSettings`) so it joins the region. Leave the region settings as they are.
   - verify: gtest on in-memory payloads: Sphere -> ConfigureLayer(upAxis Z, metersPerUnit 0.01, defaultPrim) gives `output.getMetadata()` of Z, 0.01, the default prim, while the project's own values are still authored by the layers upstream; an untoggled field keeps the upstream value; a node with no live field emits no layer (payload unchanged, same stack hash); a second ConfigureLayer downstream overriding only `metersPerUnit` leaves the first's `upAxis`.
   - size: L
 
-- [ ] M565.P1.T4 — Explicit metadata survives the nodes downstream (runs before P1.T2)
+- [x] M565.P1.T4 — Explicit metadata survives the nodes downstream (runs before P1.T2)
   - files: `Engine/Nodes/Scene/ScenePayloadImpl.h`, `Engine/Nodes/Scene/SceneOps.{h,cpp}`, `Engine/Nodes/Scene/SceneNodeAuthoring.cpp`, `Engine/Nodes/Scene/SceneReparentNode.cpp`, `Tests/Scene/ConfigureLayerLive_Test.cpp`, `Tests/Scene/SceneUpAxis_Test.cpp`
   - approach: record a ConfigureLayer's explicit fields on its stack entry, accumulate them in the payload in `appendRaw`, and overlay `upAxis`, `metersPerUnit` and `timeCodesPerSecond` on the payload's metadata. Ordinary layers keep authoring the project's values, so a graph with no ConfigureLayer is unchanged. Carry the set through strip, merge and reparent, but not through material grafts, and compare it before `SceneLayerMemo` reuses an identical layer.
   - verify: explicit Z, 0.5 and 48 survive a prune, a set-attribute, a reparent and a layer break; an explicit value equal to the project's stays when the project changes; merges follow the Edge cases rule; an uncorrected USDRead then a prune still gives the project's values.
   - size: L
 
-- [ ] M565.P1.T2 — USDWrite follows the live metadata
+- [x] M565.P1.T2 — USDWrite follows the live metadata
   - files: `Engine/Nodes/Scene/USDWrite.cpp`, `Tests/Scene/USDWrite_Test.cpp`
   - approach: add `SceneOps::getExplicitMetadata(payload)` and never scan layers. After each `authorStageMetadata` call in `USDWriteFiles.cpp`, author the explicit start and end time, frames per second, comment and custom data (by name) from it, then let `authorRegionMetadata` run, so a region landing in the root file still wins. Explicit start and end never feed the range that clips samples. The region writer stores the Comment with `SetDocumentation`, as the live layer does.
   - verify: tests: a graph with explicit upAxis Z, a comment and a start time of 10 writes those on the root file; the project's values appear when no node sets them; with a region landing in the root, the region's value wins and matches the live payload; an M448 break above the node still writes the metadata on the root.
   - size: M
 
-- [ ] M565.P1.T3 — Warnings against the project, and checks
+- [x] M565.P1.T3 — Warnings against the project, and checks
   - files: `Engine/Nodes/Scene/USDConfigureLayer.cpp`, `Tests/Scene/ConfigureLayerLive_Test.cpp`
   - approach: compose one persistent message: Up Axis or Meters Per Unit differing from the project's ("nothing is converted"), a Default Prim missing from the composed scene (query through the input's borrowed stage; no payload loading), Start after End; `Meters Per Unit <= 0` and bad Stage Variable rows are errors. Clear the message when none apply.
   - verify: gtest on the message text for each case and for a clean configuration; the Default Prim check does not load an unloaded payload (a payload-only default prim warns "not found in the loaded scene").
@@ -68,7 +68,7 @@ How metadata is derived today: `SceneOps::readLayerMetadata` (`Engine/Nodes/Scen
 
 ## Phase 565.2: Stage Variables
 
-- [ ] M565.P2.T1 — Stage Variables table, live and written
+- [x] M565.P2.T1 — Stage Variables table, live and written
   - files: `Engine/Nodes/Scene/USDConfigureLayer.{h,cpp}`, `Engine/Nodes/Scene/SceneOps.{h,cpp}` (`SceneLayerRegionSettings` gains `expressionVariables`), `Engine/Nodes/Scene/USDWrite.cpp`, `Tests/Scene/ConfigureLayerLive_Test.cpp`, `Tests/Scene/USDWrite_Test.cpp`
   - approach: check the pxr version for `SdfFieldKeys->ExpressionVariables` first; if the build lacks it, stop and report (Stage Variables move to Out). Add a `stageVariables` table knob (the M449 `KnobLayerCustomData` row type, label "Stage Variables"), parse rows with the shared custom-data parser into a `VtDictionary`, author it on the live layer (`layer->SetExpressionVariables`) and carry it in the region settings so USDWrite writes it on the region's file.
   - verify: gtest: a String row and an Integer row land in the layer's `GetExpressionVariables()`; the written root file carries them; an invalid row names itself in the error.
@@ -76,19 +76,19 @@ How metadata is derived today: `SceneOps::readLayerMetadata` (`Engine/Nodes/Scen
 
 ## Phase 565.3: Audit, docs, GUI
 
-- [ ] M565.P3.T1 — Params-to-knob audit
+- [x] M565.P3.T1 — Params-to-knob audit
   - files: `Tests/Scene/ConfigureLayerLive_Test.cpp`
   - approach: a table of every Solaris Configure Layer control (In, M449-owned and Out, as in Scope) against the built node's knobs: each In or M449-owned control has a knob with its documented script name and (except Save Path and Applies To) a companion toggle; each Out control has none. Failure names the control.
   - verify: the audit test passes.
   - size: M
 
-- [ ] M565.P3.T2 — Docs
+- [x] M565.P3.T2 — Docs
   - files: `Engine/Nodes/Scene/docs/USDConfigureLayer.md`, `Engine/Nodes/Scene/docs/USDWrite.md`
   - approach: extend M449's page with the live effect, the precedence rule, the project-warning, Stage Variables and the tooltip on Time Codes Per Second; add a paragraph to the USDWrite page saying explicit layer metadata wins over the project-derived values and how a region in the root file interacts. No mention of other applications.
   - verify: a reviewer checks the precedence text against the tests in P1.T1 and P1.T2.
   - size: M
 
-- [ ] M565.P3.T3 — Xvfb GUI script
+- [x] M565.P3.T3 — Xvfb GUI script
   - files: `Tests/gui/usd_configurelayer_live.py`
   - approach: under Xvfb at 1920x1080 build Sphere -> USDConfigureLayer -> USDWrite from Python, toggle Up Axis (by editing it) and Meters Per Unit, assert the viewer-side `SceneMetadata`/stage root fields and the warning text, render USDWrite and read the file's root metadata back, then save and reload the project and assert the toggles survive. Screenshot of the node's page with the warning.
   - verify: the script passes in the remote `--gui` gate; the user OKs the screenshot (one file).
@@ -109,3 +109,4 @@ How metadata is derived today: `SceneOps::readLayerMetadata` (`Engine/Nodes/Scen
 - 2026-12-21 — P2.T1 is at 0408120a3d, P3.T2 at 805022e1c9, P3.T3 at 908a0f425b, and P3.T1 at 4d6779c527. None is compiled yet. Gate g1 was cancelled as stale; g2 (fast, ctest, two GUI scripts) is run 50841337808 on 4d6779c527.
 - 2026-12-21 — Added to P2.T1's scope: USDWrite keeps variable expressions in asset paths as authored, because both USD helpers it uses evaluate them first. Stage Variable names must match `[A-Za-z_][A-Za-z0-9_]*`, and Float is an error. Expressions in USDReference's File knob and in reload tracking go to follow-up M977 - Stage Variable Paths In USDReference.
 - 2026-12-21 — Gate g2 failed to compile (a missing include in `USDWrite_Test.cpp`, fixed at 34f5f2f932). Gate g3 (run 50854077006 on 34f5f2f932): build and both GUI scripts passed; one ctest failed because it expected colon names in the layer's Custom Data to nest. They are kept whole, as M449 - USD Layer Save Paths wrote them; the test and the docs were corrected at df62ae4c68, and PR #746's CI runs the corrected test. The task boxes are checked when it is green.
+- 2026-12-22 — Merged into F38 - Scene Authoring And Lighting as 2e47482db0 (PR #746). PR CI run 50906926213 green on ca55f94334: debug and release builds, all tests (retry flakes filed for M906 - Gate Flakes Round 2), after one rerun of the release build whose link ran out of memory. GUI gate g4 (run 50867131889) passed both scripts (49 and 61 checks). Review: Codex round 1 (5 findings, 4 fixed, 1 declined with a test), Claude round 2 on the fixes (none). The panel screenshot was sent in chat; its sign-off is collected at the Feature's UAT.

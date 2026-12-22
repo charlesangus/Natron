@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — MoonRay abort test in M578 - Scene Diff Inspector And Writer PR CI (second run)
+- type: change-request
+- refs: M906, M908
+- from: natron-executor-3
+- body: PR #760 CI run 51050833271 (debug ctest, 83bd12ae55, after merging feature/f38-scene-authoring-and-lighting): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (2.298 s after the abort vs 1 s) and failed again on the in-job retry (1.042 s); every other test passed. M578 touches no MoonRay code. Failed jobs re-run. Evidence for M908 - MoonRay First Pass Blocks Cancel and M906 - Gate Flakes Round 2.
+
 ### 2026-12-22 — PR CI flakes and link OOM in M885 - Pyro Force Microsolvers
 - type: change-request
 - refs: M906, M916

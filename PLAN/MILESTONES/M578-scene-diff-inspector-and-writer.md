@@ -52,13 +52,13 @@ Shows and publishes the difference between two scenes. A `USDDiffWrite` node tak
 
 ## Phase 578.1: Diff core
 
-- [ ] M578.P1.T1 — Diff one prim against another
+- [x] M578.P1.T1 — Diff one prim against another
   - files: `Engine/Nodes/Scene/SceneOps.{h,cpp}` (`ScenePrimDiff`, `diffPrim`), `Tests/Scene/SceneDiff_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: `diffPrim(stageA, pathA, stageB, pathB, times, ScenePrimDiff*)` compares presence, type, specifier, active, metadata fields and each property's default, samples at `times` (union with the authored sample times inside the range), interpolation, relationship targets and connections. The result is a pxr-free list of `{name, kind: added|removed|changed, field}` entries, so the GUI can use it too.
   - verify: gtest on in-memory stages: an attribute changed in default only, in one sample only, and outside the range (not reported); an added and a removed property; a retargeted relationship; a type change; identical prims give an empty diff.
   - size: M
 
-- [ ] M578.P1.T2 — Diff two stages and author the delta layer
+- [x] M578.P1.T2 — Diff two stages and author the delta layer
   - files: `Engine/Nodes/Scene/SceneOps.{h,cpp}` (`diffStages`, `authorDelta`), `Tests/Scene/SceneDiff_Test.cpp`
   - approach: walk both composed stages together in path order (instance proxies included, abort checked per prim) using `diffPrim`. `authorDelta(baseStage, layerStage, diffs, times, SdfLayer*, warnings*)` writes the Edge-cases opinions: `def` subtrees for Layer-only prims, `active = false` for Base-only prims, blocks for removed attributes, empty targets for removed relationships, `primOrder`, de-instancing for changes inside instances, and differing stage metadata.
   - verify: gtest round trip on five fixtures (added prim tree, removed prim, changed and animated attributes, a change inside an instance, reordered children): compose Base's layers plus the delta, `diffStages` against Layer gives no differences over the range; the removed-metadata case returns its warning.
@@ -66,19 +66,19 @@ Shows and publishes the difference between two scenes. A `USDDiffWrite` node tak
 
 ## Phase 578.2: USDDiffWrite
 
-- [ ] M578.P2.T1 — `USDDiffWrite` node
+- [x] M578.P2.T1 — `USDDiffWrite` node
   - files: `Engine/Nodes/Scene/USDDiffWrite.{h,cpp,reg.inc}` (new), `Engine/CMakeLists.txt`, `Gui/Resources/Images/` (icon), `Tests/Scene/USDDiffWrite_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: an output node like USDWrite with two scene inputs, Base (0) and Layer (1), and output = Layer. Knobs `file` ("File"), `frameRange` ("Frame Range"), `firstFrame`, `lastFrame`, `assetPaths` ("Asset Paths") and `exportLiveTextures` ("Export Live Textures") reuse USDWrite's helpers for the range, asset path rewriting, live texture export and reload-in-place. Writing borrows both inputs with `SceneLoadSet::everything()`, runs `diffStages` and `authorDelta` into an anonymous layer, and exports it. Errors and warnings are set as USDWrite sets them. It registers in the USD I/O submenu (its `PLUGIN_GROUP_USD_*` macro from M520 - USD Toolbar Category And Submenus).
   - verify: gtest: USDRead(model) as Base and the same read through USDSetAttribute and USDPrune as Layer write a file holding only the attribute `over` and the `active = false`; sublayering it over the model file reproduces Layer; an empty File errors; an abort mid-write leaves an existing file untouched.
   - size: L
 
-- [ ] M578.P2.T2 — Doc page and GUI check
+- [x] M578.P2.T2 — Doc page and GUI check
   - files: `Engine/Nodes/Scene/docs/USDDiffWrite.md` (new), `Tests/gui/scene_diff_write.py` (new)
   - approach: write the doc in USDWrite.md's style, covering inputs, every knob, the delta rules from Edge cases (deactivated removals, blocks, flattened arcs, de-instancing) and errors, with no reference-app names. The script builds the graph, renders the node from the GUI and reads the written file back with a USDRead.
   - verify: the Xvfb script at 1920x1080 renders, the read-back stage has the expected `over`, and the node shows the "same inputs" warning when both inputs are connected to one node.
   - size: M
 
-- [ ] M578.P2.T3 — Params→knob audit
+- [x] M578.P2.T3 — Params→knob audit
   - files: `Engine/Nodes/Scene/docs/USDDiffWrite.md`, `Engine/Nodes/Scene/USDDiffWrite.cpp`
   - approach: check every In and Out control in `## Scope` against the node's knobs, inputs and doc. Labels must be the readable script names. Fix any gap, and record the audit table in this milestone's `## Decisions`.
   - verify: the Decisions entry lists each USDLayerWriter and USDWrite control with its knob or reason, and nothing In is missing.
@@ -86,13 +86,13 @@ Shows and publishes the difference between two scenes. A `USDDiffWrite` node tak
 
 ## Phase 578.3: Inspector compare mode
 
-- [ ] M578.P3.T1 — Compare To controls and the B stage
+- [x] M578.P3.T1 — Compare To controls and the B stage
   - files: `Gui/ScenePrimInspector.{h,cpp}`, `Gui/SceneGraphPanel.cpp`, `Tests/gui/scene_inspector_compare.py` (new)
   - approach: a Compare To row above the tabs (`sceneGraphInspectorCompareNode`, a scene-node chooser with None; `sceneGraphInspectorComparePath`, empty meaning the selected path). With a node chosen, the panel creates a `SceneNodeStageSource` for it, hands it the shown stage's load rules through `requestLoadRules`, and keeps it in step as the user loads or unloads on A. The inspector read then gets both sources. The other compare behaviour in Edge cases applies.
   - verify: Xvfb script: choosing a second node creates its source, and loading a payload on A loads it on B (checked through `natronSceneGraph*` properties); deleting B turns compare mode off with the status message.
   - size: M
 
-- [ ] M578.P3.T2 — A and B columns with differences marked
+- [x] M578.P3.T2 — A and B columns with differences marked
   - files: `Gui/ScenePrimInspector.cpp`, `Tests/gui/scene_inspector_compare.py`
   - approach: in compare mode, Attributes, Relationships and Metadata read both prims (one lock call per row per side) and show Value A and Value B, keeping Authored By for each. `diffPrim` at the current frame marks the differing rows (a bar in the first column, the row tinted). A Differences Only toggle (`sceneGraphInspectorDifferencesOnly`) hides equal rows. The other tabs show A with a note that they don't compare.
   - verify: Xvfb script: comparing USDSphere1 with USDSphere1 → USDSetAttribute(radius) marks only `radius`, and Differences Only leaves one row; a B prim missing reads "no prim" on every row; a screenshot of the compare view at 1920x1080 goes to the user.
@@ -119,3 +119,4 @@ Shows and publishes the difference between two scenes. A `USDDiffWrite` node tak
   | Export Live Textures | In | KnobBool `exportLiveTextures`, default on | Export Live Textures | OK |
   | USDWrite exportMode, stripLayersAboveBreaks, saveCollisions, preview | not listed In (Layered/collision/preview modes) | none | n/a | OK, absent |
 - 2026-12-22 — USDDiffWrite's File knob is `filename` (label File), as USDWrite's, because the command-line renderer looks for that name. The written file takes Layer's time codes per second and the project's frames per second, as USDWrite does. Its doc page is not in the bundled node help, as USDWrite's is not (PM).
+- 2026-12-22 — All tasks done on milestone/m578-scene-diff-inspector-and-writer: P1.T1 45448a10c0, P1.T2 e4df4dcca1, P2.T1 2218cc56f6, P2.T2 5f292e3902, P2.T3 audit (no gaps), P3.T1 3b67328b5b, P3.T2 95fe748061; gate fixes 323682e7e0 (USDDiffWrite test held a knob deleted by its type change; File label exemption like USDWrite). Gate 50973873893 on 323682e7e0: ctest 1533/1533, scene_diff_write 31/0, scene_inspector_compare 59/0, usd_toolbar_menu 58/0. Compare-mode column fit 4637ec8294 (long arrays pushed Value B off-screen), gate 50989894793. Cancel Loads for B deferred to M980 - Cancel Loads In Inspector Compare Mode.

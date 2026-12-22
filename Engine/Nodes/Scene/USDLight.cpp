@@ -203,6 +203,17 @@ void
 USDLight::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+    KnobPagePtr shapingAndShadowPage = createKnob<KnobPage>(tr("Shaping And Shadow"));
+    shapingAndShadowPage->setName(kUSDLightPageShapingAndShadow);
+
+    const auto makeGroup = [this](const KnobPagePtr& parent, const QString& label, const char* name, bool opened) {
+        KnobGroupPtr group = createKnob<KnobGroup>(label);
+        group->setName(name);
+        group->setDefaultValue(opened);
+        parent->addKnob(group);
+
+        return group;
+    };
 
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Light"), tr("The path of the light prim the node authors."));
 
@@ -249,24 +260,32 @@ USDLight::initializeKnobs()
     page->addKnob(normalize);
     _normalize = normalize;
 
+    KnobGroupPtr shapeGroup = makeGroup(page, tr("Shape"), kUSDLightGroupShape, true);
+    shapeGroup->setHintToolTip(tr("The size and form of the light, and for a dome its environment and portals. Only the "
+                                  "inputs of the chosen Light Type are shown."));
+    KnobGroupPtr colorTemperatureGroup = makeGroup(page, tr("Color Temperature"), kUSDLightGroupColorTemperature, true);
+    KnobGroupPtr contributionGroup = makeGroup(page, tr("Contribution"), kUSDLightGroupContribution, false);
+    contributionGroup->setHintToolTip(tr("How much the light adds to diffuse and specular reflection, and whether the camera sees it."));
+    KnobGroupPtr transformGroup = makeGroup(page, tr("Transform"), kUSDLightGroupTransform, true);
+
     KnobDoublePtr diffuse = makeScalarKnob(this, tr("Diffuse"), kUSDLightParamDiffuse,
                                            tr("Multiplies the light's effect on diffuse reflection (inputs:diffuse)."), 1.);
     diffuse->setDisplayMinimum(0.);
     diffuse->setDisplayMaximum(2.);
-    page->addKnob(diffuse);
+    contributionGroup->addKnob(diffuse);
     _diffuse = diffuse;
     KnobDoublePtr specular = makeScalarKnob(this, tr("Specular"), kUSDLightParamSpecular,
                                             tr("Multiplies the light's effect on specular reflection (inputs:specular)."), 1.);
     specular->setDisplayMinimum(0.);
     specular->setDisplayMaximum(2.);
-    page->addKnob(specular);
+    contributionGroup->addKnob(specular);
     _specular = specular;
 
     KnobBoolPtr enableColorTemperature = makeBoolKnob(this, tr("Enable Color Temperature"), kUSDLightParamEnableColorTemperature,
                                                       tr("Multiplies the light's colour by the colour of a blackbody at Color Temperature "
                                                          "(inputs:enableColorTemperature)."),
                                                       false);
-    page->addKnob(enableColorTemperature);
+    colorTemperatureGroup->addKnob(enableColorTemperature);
     _enableColorTemperature = enableColorTemperature;
     KnobDoublePtr colorTemperature = makeScalarKnob(this, tr("Color Temperature"), kUSDLightParamColorTemperature,
                                                     tr("The blackbody temperature, in kelvin, that tints the light (inputs:colorTemperature). "
@@ -274,7 +293,7 @@ USDLight::initializeKnobs()
                                                     6500.);
     colorTemperature->setDisplayMinimum(1000.);
     colorTemperature->setDisplayMaximum(10000.);
-    page->addKnob(colorTemperature);
+    colorTemperatureGroup->addKnob(colorTemperature);
     _colorTemperature = colorTemperature;
 
     KnobChoicePtr visibleInRender = createKnob<KnobChoice>(tr("Visible In Render"));
@@ -293,43 +312,43 @@ USDLight::initializeKnobs()
     }
     visibleInRender->setDefaultValue((int)eVisibleInRenderDefault);
     visibleInRender->setAnimationEnabled(false);
-    page->addKnob(visibleInRender);
+    contributionGroup->addKnob(visibleInRender);
     _visibleInRender = visibleInRender;
 
     KnobDoublePtr angle = makeScalarKnob(this, tr("Angle"), kUSDLightParamAngle,
                                          tr("The angular diameter of a distant light, in degrees (inputs:angle)."), 0.53);
-    page->addKnob(angle);
+    shapeGroup->addKnob(angle);
     _angle = angle;
     KnobDoublePtr radius = makeScalarKnob(this, tr("Radius"), kUSDLightParamRadius, QString(), 0.5);
-    page->addKnob(radius);
+    shapeGroup->addKnob(radius);
     _radius = radius;
     KnobDoublePtr length = makeScalarKnob(this, tr("Length"), kUSDLightParamLength,
                                           tr("The length of a cylinder light along its X axis, in scene units (inputs:length)."), 1.);
-    page->addKnob(length);
+    shapeGroup->addKnob(length);
     _length = length;
     KnobBoolPtr treatAsPoint = makeBoolKnob(this, tr("Treat As Point"), kUSDLightParamTreatAsPoint,
                                             tr("A hint that renderers which benefit from non-area lighting may treat the sphere light as a point, "
                                                "effectively a zero-radius sphere; renderers that only support area lights can disregard it (treatAsPoint)."),
                                             false);
-    page->addKnob(treatAsPoint);
+    shapeGroup->addKnob(treatAsPoint);
     _treatAsPoint = treatAsPoint;
     KnobBoolPtr treatAsLine = makeBoolKnob(this, tr("Treat As Line"), kUSDLightParamTreatAsLine,
                                            tr("A hint that renderers which benefit from non-area lighting may treat the cylinder light as a line, "
                                               "effectively a zero-radius cylinder; renderers that only support area lights can disregard it (treatAsLine)."),
                                            false);
-    page->addKnob(treatAsLine);
+    shapeGroup->addKnob(treatAsLine);
     _treatAsLine = treatAsLine;
     KnobDoublePtr width = makeScalarKnob(this, tr("Width"), kUSDLightParamWidth, QString(), 1.);
-    page->addKnob(width);
+    shapeGroup->addKnob(width);
     _width = width;
     KnobDoublePtr height = makeScalarKnob(this, tr("Height"), kUSDLightParamHeight, QString(), 1.);
-    page->addKnob(height);
+    shapeGroup->addKnob(height);
     _height = height;
 
     KnobFilePtr textureFile = createKnob<KnobFile>(tr("Texture File"));
     textureFile->setName(kUSDLightParamTextureFile);
     textureFile->setAnimationEnabled(false);
-    page->addKnob(textureFile);
+    shapeGroup->addKnob(textureFile);
     _textureFile = textureFile;
 
     KnobChoicePtr textureFormat = createKnob<KnobChoice>(tr("Texture Format"));
@@ -346,14 +365,14 @@ USDLight::initializeKnobs()
     }
     textureFormat->setDefaultValue(0);
     textureFormat->setAnimationEnabled(false);
-    page->addKnob(textureFormat);
+    shapeGroup->addKnob(textureFormat);
     _textureFormat = textureFormat;
 
     KnobDoublePtr guideRadius = makeScalarKnob(this, tr("Guide Radius"), kUSDLightParamGuideRadius,
                                                tr("The radius of the sphere a viewer draws the dome light as, in scene units (guideRadius). "
                                                   "It does not change how the dome lights the scene."),
                                                100000.);
-    page->addKnob(guideRadius);
+    shapeGroup->addKnob(guideRadius);
     _guideRadius = guideRadius;
 
     KnobChoicePtr poleAxis = createKnob<KnobChoice>(tr("Pole Axis"));
@@ -369,20 +388,19 @@ USDLight::initializeKnobs()
     }
     poleAxis->setDefaultValue((int)ePoleAxisScene);
     poleAxis->setAnimationEnabled(false);
-    page->addKnob(poleAxis);
+    shapeGroup->addKnob(poleAxis);
     _poleAxis = poleAxis;
 
-    _portals.create(this, page, kUSDLightParamPortals, tr("Portals"),
-                    tr("The portal lights the dome's light enters the scene through (the portals relationship). Plain paths are "
-                       "authored as given, for portals other nodes author; a pattern is matched against this node's own light. "
-                       "A match that is not a PortalLight is left out, with a warning."));
+    shapeGroup->addKnob(_portals.createDetached(this, kUSDLightParamPortals, tr("Portals"),
+                                                tr("The portal lights the dome's light enters the scene through (the portals "
+                                                   "relationship). Plain paths are authored as given, for portals other nodes "
+                                                   "author; a pattern is matched against this node's own light. A match that is "
+                                                   "not a PortalLight is left out, with a warning.")));
 
-    _transform.create(this, page);
+    _transform.create(this, transformGroup);
 
-    KnobGroupPtr shaping = createKnob<KnobGroup>(tr("Shaping"));
-    shaping->setName(kUSDLightParamShapingGroup);
+    KnobGroupPtr shaping = makeGroup(shapingAndShadowPage, tr("Shaping"), kUSDLightParamShapingGroup, true);
     shaping->setHintToolTip(tr("Narrows the light into a spotlight or an IES profile (ShapingAPI). Area lights only."));
-    page->addKnob(shaping);
     _shapingGroup = shaping;
 
     KnobBoolPtr enableShaping = makeBoolKnob(this, tr("Enable Shaping"), kUSDLightParamEnableShaping,
@@ -443,11 +461,9 @@ USDLight::initializeKnobs()
     (void)shaping->addKnob(iesNormalize);
     _shapingIESNormalize = iesNormalize;
 
-    KnobGroupPtr shadow = createKnob<KnobGroup>(tr("Shadow"));
-    shadow->setName(kUSDLightParamShadowGroup);
+    KnobGroupPtr shadow = makeGroup(shapingAndShadowPage, tr("Shadow"), kUSDLightParamShadowGroup, true);
     shadow->setHintToolTip(tr("The shadows the light casts (ShadowAPI). Only the inputs whose toggle is on are authored, and ShadowAPI "
                               "is applied only once one is."));
-    page->addKnob(shadow);
 
     KnobBoolPtr shadowEnable = makeBoolKnob(this, tr("Shadow Enable"), kUSDLightParamShadowEnable,
                                             tr("Whether the light casts shadows (inputs:shadow:enable)."), true);

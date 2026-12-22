@@ -7,9 +7,16 @@ Enable Shaping on (Cone Angle 50, Cone Softness 0.3) pointing down at the card.
 
 Checks:
   - the view renders with Storm;
-  - for each type, the knobs of the other types are hidden and its own are shown, and the Shaping
-    group is hidden for Distant, Dome and Portal and shown for the other four; Color Temperature
-    shows once Enable Color Temperature is on;
+  - the panel has the Controls and Shaping And Shadow tabs, in that order, and the Shape, Color
+    Temperature, Transform, Shaping and Shadow groups start open and Contribution closed;
+  - for each type, the knobs of the other types are hidden and its own are shown, the Shape, Color
+    Temperature, Contribution, Transform and Shadow groups are shown, and the Shaping group is hidden
+    for Distant, Dome and Portal and shown for the other four; Color Temperature shows once Enable
+    Color Temperature is on;
+  - a Sphere's Controls tab fits the panel without scrolling, its groups in their starting state, and
+    so does the shaped sphere's Shaping And Shadow tab; a panel made short does report a scroll
+    range, so the measure can fail;
+  - closing Contribution hides Visible In Render and opening it shows it;
   - the viewer draws a "portalLight" guide for the portal whose four edges and four inward ticks are
     guide-coloured and whose middle is not;
   - the spotlight's cone: the four lines joining its origin to the cone circle are guide-coloured,
@@ -18,10 +25,12 @@ Checks:
 
 Screenshots for sign-off, each a full screen plus the panel crop (_panel) or a view crop (_view):
 m778_panel_distant, m778_panel_sphere, m778_panel_rect, m778_panel_disk, m778_panel_cylinder,
-m778_panel_dome, m778_panel_portal (the Controls page of each), m778_panel_sphere_shaping and
-m778_panel_sphere_shadow (the shaped sphere with its Shaping and Shadow groups open),
-m778_guides (the whole scene view), m778_guide_portal and m778_guide_cone (the portal and the cone,
-cropped and enlarged).
+m778_panel_dome, m778_panel_portal (the Controls tab of each, its groups as they start, so Shape
+shows that type's inputs), m778_panel_dome_contribution (the dome's Controls tab with Contribution
+open too, for Visible In Render), m778_panel_dome_shaping_and_shadow (the dome's second tab, Shadow
+alone), m778_panel_sphere_controls (the shaped sphere's Controls tab with every group open) and
+m778_panel_sphere_shaping_and_shadow (its Shaping And Shadow tab), m778_guides (the whole scene
+view), m778_guide_portal and m778_guide_cone (the portal and the cone, cropped and enlarged).
 
 Mouse and key events are sent to the SceneViewport (synthesized window-system events do not reach
 Natron's widgets under Xvfb). Run through Tests/gui/run-gui-test.sh, at 1920x1080. Screenshots and
@@ -69,7 +78,11 @@ TYPE_KNOBS = {
     "portals": [DOME],
 }
 EVERY_TYPE_KNOBS = ["color", "intensity", "exposure", "normalize", "diffuse", "specular", "enableColorTemperature",
-                    "visibleInRender"]
+                    "visibleInRender", "shapeGroup", "colorTemperatureGroup", "contributionGroup", "transformGroup",
+                    "shadow"]
+TABS = ("Controls", "Shaping And Shadow")
+OPEN_GROUPS = ("shapeGroup", "colorTemperatureGroup", "transformGroup", "shaping", "shadow")
+CLOSED_GROUPS = ("contributionGroup",)
 SHAPEABLE = [SPHERE, RECT, DISK, CYLINDER]
 
 try:
@@ -291,28 +304,59 @@ try:
             report("NOTE the %s panel did not open (attempt %d)" % (node.getLabel(), attempt + 1))
         return False
 
-    def panel_scroll_area(panel):
-        """The scroll area around the whole panel: the page's ancestors, since the tab pages are not
-        scroll areas."""
-        for tabs in panel.findChildren(QTabWidget):
-            if tabs.isVisible() and tabs.currentWidget() is not None:
-                w = tabs.currentWidget()
-                while w is not None and not isinstance(w, QScrollArea):
-                    w = w.parentWidget()
-                if w is not None:
-                    held.append(w)
-                    return w
-        areas = [a for a in panel.findChildren(QScrollArea) if a.isVisible()]
-        return max(areas, key=lambda a: a.height()) if areas else None
+    def tab_widget(panel):
+        tabs = [t for t in panel.findChildren(QTabWidget) if t.count() > 0]
+        return tabs[0] if tabs else None
 
-    def panel_shot(node, name, scroll=None):
-        """A full-screen shot and a crop of node's panel; scroll is a scroll bar position fraction."""
+    def tab_names(panel):
+        tabs = tab_widget(panel)
+        if tabs is None:
+            return []
+        return [tabs.tabText(i).replace("&", "") for i in range(tabs.count())]
+
+    def show_tab(panel, name):
+        tabs = tab_widget(panel)
+        if tabs is None:
+            return False
+        for i in range(tabs.count()):
+            if tabs.tabText(i).replace("&", "") == name:
+                tabs.setCurrentIndex(i)
+                QApplication.processEvents()
+                return True
+        return False
+
+    def enclosing_scroll_area(panel):
+        # Node panels build plain tab pages: the scrolling belongs to the area holding the panel.
+        w = panel.parentWidget()
+        while w is not None:
+            if isinstance(w, QScrollArea):
+                held.append(w)
+                return w
+            w = w.parentWidget()
+        return None
+
+    def scroll_range(panel):
+        area = enclosing_scroll_area(panel)
+        if area is None or not area.isVisible():
+            return None
+        return area.verticalScrollBar().maximum()
+
+    def label_shown(panel, text):
+        for w in panel.findChildren(QLabel):
+            try:
+                if w.isVisible() and w.width() > 0 and text in w.text():
+                    return True
+            except RuntimeError:
+                continue
+        return False
+
+    def panel_shot(node, name):
+        """A full-screen shot and a crop of node's panel, scrolled to its top."""
         panel = panel_of(node)
         require(panel is not None, "%s's panel is open for %s" % (node.getLabel(), name))
-        area = panel_scroll_area(panel)
-        if area is not None and scroll is not None:
-            bar = area.verticalScrollBar()
-            bar.setValue(int(bar.minimum() + (bar.maximum() - bar.minimum()) * scroll))
+        area = enclosing_scroll_area(panel)
+        if area is not None:
+            area.verticalScrollBar().setValue(0)
         QApplication.processEvents()
         gt.shot(name + ".png")
         screen = QGuiApplication.primaryScreen().grabWindow(0)
@@ -331,7 +375,6 @@ try:
         want = light_type in SHAPEABLE
         check(param(node, "shaping").getIsVisible() == want,
               "%s light: the Shaping group is %s" % (name, "shown" if want else "hidden"))
-        check(param(node, "shadow").getIsVisible(), "%s light: the Shadow group is shown" % name)
         check(not param(node, "colorTemperature").getIsVisible(),
               "%s light: Color Temperature is hidden while Enable Color Temperature is off" % name)
 
@@ -349,34 +392,80 @@ try:
         check(v.property("natronSceneRenderer") == STORM_ID, "the scene view renders with Storm (%r)"
               % (v.property("natronSceneRenderer"),))
         check(not v.property("natronSceneRendererError"), "no renderer error (%r)" % (v.property("natronSceneRendererError"),))
-        for node in lights:
-            for group in ("shaping", "shadow"):
-                param(node, group).setOpened(False)
 
         gt.section("panels")
+        for group in OPEN_GROUPS:
+            check(param(sphere, group).getIsOpened(), "%s starts open" % group)
+        for group in CLOSED_GROUPS:
+            check(not param(sphere, group).getIsOpened(), "%s starts closed" % group)
+
         for node, light_type in [(distant, DISTANT), (sphere, SPHERE), (rect, RECT), (disk, DISK),
                                  (cylinder, CYLINDER), (dome, DOME), (portal, PORTAL)]:
             check_type_knobs(node, light_type)
             ok = yield from open_panel(node)
             require(ok, "open the %s light's panel" % TYPE_NAMES[light_type])
+            panel = panel_of(node)
+            ok = yield ("until", lambda: tab_widget(panel) is not None and "Controls" in tab_names(panel), PANEL_TIMEOUT_S)
+            require(ok, "the %s light's panel shows its tabs" % TYPE_NAMES[light_type])
+            require(show_tab(panel, "Controls"), "switch to the Controls tab")
             yield ("sleep", SETTLE_MS)
-            panel_shot(node, "m778_panel_" + TYPE_NAMES[light_type], 0.0)
+            if light_type == SPHERE:
+                names = tab_names(panel)
+                indexes = [names.index(n) if n in names else -1 for n in TABS]
+                check(all(i >= 0 for i in indexes) and indexes == sorted(indexes),
+                      "the tabs %r are present in order (panel tabs %r)" % (TABS, names))
+                ok = yield ("until", lambda: scroll_range(panel) == 0, PANEL_TIMEOUT_S)
+                check(ok, "a Sphere's Controls tab fits without scrolling (scroll range %r)" % scroll_range(panel))
 
-        for group in ("shaping", "shadow"):
-            param(spot, group).setOpened(True)
+                # Control: the fit measure must report overflow once the content no longer fits.
+                area = enclosing_scroll_area(panel)
+                require(area is not None, "the panel sits in a scroll area")
+                full_height = area.maximumHeight()
+                area.setMaximumHeight(150)
+                ok = yield ("until", lambda: (scroll_range(panel) or 0) > 0, PANEL_TIMEOUT_S)
+                check(ok, "a short panel reports a scroll range (got %r)" % scroll_range(panel))
+                area.setMaximumHeight(full_height)
+                ok = yield ("until", lambda: scroll_range(panel) == 0, PANEL_TIMEOUT_S)
+                check(ok, "the Controls tab fits again once restored (scroll range %r)" % scroll_range(panel))
+
+                check(not label_shown(panel, "Visible In Render"), "the closed Contribution group hides Visible In Render")
+                param(node, "contributionGroup").setOpened(True)
+                ok = yield ("until", lambda: label_shown(panel, "Visible In Render"), PANEL_TIMEOUT_S)
+                check(ok, "opening Contribution shows Visible In Render")
+                param(node, "contributionGroup").setOpened(False)
+                ok = yield ("until", lambda: not label_shown(panel, "Visible In Render"), PANEL_TIMEOUT_S)
+                check(ok, "closing Contribution hides Visible In Render again")
+                yield ("sleep", SETTLE_MS)
+            panel_shot(node, "m778_panel_" + TYPE_NAMES[light_type])
+            if light_type == DOME:
+                param(node, "contributionGroup").setOpened(True)
+                yield ("sleep", SETTLE_MS)
+                panel_shot(node, "m778_panel_dome_contribution")
+                param(node, "contributionGroup").setOpened(False)
+                require(show_tab(panel, "Shaping And Shadow"), "switch the dome's panel to the Shaping And Shadow tab")
+                yield ("sleep", SETTLE_MS)
+                panel_shot(node, "m778_panel_dome_shaping_and_shadow")
+
         ok = yield from open_panel(spot)
         require(ok, "open the shaped sphere's panel")
-        yield ("sleep", SETTLE_MS)
+        panel = panel_of(spot)
+        ok = yield ("until", lambda: tab_widget(panel) is not None and "Controls" in tab_names(panel), PANEL_TIMEOUT_S)
+        require(ok, "the shaped sphere's panel shows its tabs")
         check(param(spot, "enableShaping").getValue() is True, "the shaped sphere has Enable Shaping on")
         check_type_knobs(spot, SPHERE)
-        panel_shot(spot, "m778_panel_sphere_shaping", 0.5)
-        panel_shot(spot, "m778_panel_sphere_shadow", 1.0)
+        require(show_tab(panel, "Controls"), "switch to the Controls tab")
+        param(spot, "contributionGroup").setOpened(True)
         param(spot, "enableColorTemperature").setValue(True)
         yield ("sleep", SETTLE_MS)
         check(param(spot, "colorTemperature").getIsVisible(), "Color Temperature shows once Enable Color Temperature is on")
+        panel_shot(spot, "m778_panel_sphere_controls")
         param(spot, "enableColorTemperature").setValue(False)
-        for group in ("shaping", "shadow"):
-            param(spot, group).setOpened(False)
+        param(spot, "contributionGroup").setOpened(False)
+        require(show_tab(panel, "Shaping And Shadow"), "switch to the Shaping And Shadow tab")
+        ok = yield ("until", lambda: scroll_range(panel) == 0, PANEL_TIMEOUT_S)
+        check(ok, "the shaped sphere's Shaping And Shadow tab fits without scrolling (scroll range %r)" % scroll_range(panel))
+        yield ("sleep", SETTLE_MS)
+        panel_shot(spot, "m778_panel_sphere_shaping_and_shadow")
         gt.close_all_panels()
 
         gt.section("guides")

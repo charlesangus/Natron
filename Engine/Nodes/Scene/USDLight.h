@@ -65,6 +65,12 @@
 #define kUSDLightParamPoleAxis "poleAxis"
 #define kUSDLightParamPortals "portals"
 
+#define kUSDLightPageShapingAndShadow "shapingAndShadowPage"
+#define kUSDLightGroupShape "shapeGroup"
+#define kUSDLightGroupColorTemperature "colorTemperatureGroup"
+#define kUSDLightGroupContribution "contributionGroup"
+#define kUSDLightGroupTransform "transformGroup"
+
 #define kUSDLightParamShapingGroup "shaping"
 #define kUSDLightParamEnableShaping "enableShaping"
 #define kUSDLightParamShapingConeAngle "shapingConeAngle"

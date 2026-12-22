@@ -479,6 +479,111 @@ TEST_F(USDLightTest, SwitchingTypeShowsOnlyThatTypesKnobs)
     }
 }
 
+namespace {
+std::vector<KnobIPtr>
+childrenOf(const KnobIPtr& container)
+{
+    if (KnobPage* page = dynamic_cast<KnobPage*>(container.get())) {
+        return page->getChildren();
+    }
+    if (KnobGroup* group = dynamic_cast<KnobGroup*>(container.get())) {
+        return group->getChildren();
+    }
+
+    return std::vector<KnobIPtr>();
+}
+
+std::vector<std::string>
+childNames(const KnobIPtr& container)
+{
+    std::vector<std::string> names;
+    for (const KnobIPtr& child : childrenOf(container)) {
+        names.push_back(child->getName());
+    }
+
+    return names;
+}
+
+struct GroupSpec {
+    const char* name;
+    const char* label;
+    bool opened;
+    std::vector<std::string> children;
+};
+} // namespace
+
+TEST_F(USDLightTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bool(light));
+
+    struct PageSpec {
+        const char* name;
+        // Empty for the Controls page, found through the prim path it holds.
+        std::vector<std::string> children;
+        std::vector<GroupSpec> groups;
+    };
+    const std::vector<PageSpec> pages = {
+        { "",
+          { kSceneParamPrimPath, kUSDLightParamType, kUSDLightParamColor, kUSDLightParamIntensity, kUSDLightParamExposure, kUSDLightParamNormalize,
+            kUSDLightGroupShape, kUSDLightGroupColorTemperature, kUSDLightGroupContribution, kUSDLightGroupTransform },
+          { { kUSDLightGroupShape, "Shape", true, { kUSDLightParamAngle, kUSDLightParamRadius, kUSDLightParamLength, kUSDLightParamTreatAsPoint, kUSDLightParamTreatAsLine, kUSDLightParamWidth, kUSDLightParamHeight, kUSDLightParamTextureFile, kUSDLightParamTextureFormat, kUSDLightParamGuideRadius, kUSDLightParamPoleAxis, kUSDLightParamPortals } },
+            { kUSDLightGroupColorTemperature, "Color Temperature", true, { kUSDLightParamEnableColorTemperature, kUSDLightParamColorTemperature } },
+            { kUSDLightGroupContribution, "Contribution", false, { kUSDLightParamDiffuse, kUSDLightParamSpecular, kUSDLightParamVisibleInRender } },
+            { kUSDLightGroupTransform, "Transform", true, { kSceneParamTranslate, kSceneParamRotate, kSceneParamScale, kSceneParamUniformScale, kSceneParamRotateOrder } } } },
+        { kUSDLightPageShapingAndShadow,
+          { kUSDLightParamShapingGroup, kUSDLightParamShadowGroup },
+          { { kUSDLightParamShapingGroup, "Shaping", true, { kUSDLightParamEnableShaping, kUSDLightParamShapingConeAngle, kUSDLightParamShapingConeSoftness, kUSDLightParamShapingFocus, kUSDLightParamShapingFocusTint, kUSDLightParamShapingIESFile, kUSDLightParamShapingIESAngleScale, kUSDLightParamShapingIESNormalize } },
+            { kUSDLightParamShadowGroup, "Shadow", true, { kUSDLightParamShadowEnable "Authored", kUSDLightParamShadowEnable, kUSDLightParamShadowColor "Authored", kUSDLightParamShadowColor, kUSDLightParamShadowDistance "Authored", kUSDLightParamShadowDistance, kUSDLightParamShadowFalloff "Authored", kUSDLightParamShadowFalloff, kUSDLightParamShadowFalloffGamma "Authored", kUSDLightParamShadowFalloffGamma } } } },
+    };
+    for (const PageSpec& spec : pages) {
+        KnobIPtr page = std::string(spec.name).empty() ? light->getKnobByName(kSceneParamPrimPath)->getParentKnob() : light->getKnobByName(spec.name);
+        ASSERT_TRUE(bool(page)) << spec.name;
+        ASSERT_TRUE(dynamic_cast<KnobPage*>(page.get()) != NULL) << spec.name;
+        EXPECT_EQ(spec.children, childNames(page)) << spec.name;
+        for (const GroupSpec& groupSpec : spec.groups) {
+            KnobIPtr groupKnob = light->getKnobByName(groupSpec.name);
+            ASSERT_TRUE(bool(groupKnob)) << groupSpec.name;
+            KnobGroup* group = dynamic_cast<KnobGroup*>(groupKnob.get());
+            ASSERT_TRUE(group != NULL) << groupSpec.name;
+            EXPECT_EQ(std::string(groupSpec.label), group->getLabel()) << groupSpec.name;
+            EXPECT_EQ(groupSpec.opened, group->getDefaultValue(0)) << groupSpec.name;
+            EXPECT_EQ(groupSpec.children, childNames(groupKnob)) << groupSpec.name;
+        }
+    }
+}
+
+TEST_F(USDLightTest, EveryShownGroupShowsAKnobOnEveryType)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bool(light));
+
+    const char* const groups[] = {
+        kUSDLightGroupShape,
+        kUSDLightGroupColorTemperature,
+        kUSDLightGroupContribution,
+        kUSDLightGroupTransform,
+        kUSDLightParamShapingGroup,
+        kUSDLightParamShadowGroup,
+    };
+    for (const char* id : { "distant", "sphere", "rect", "disk", "cylinder", "dome", "portal" }) {
+        setType(light, id);
+        for (const char* name : groups) {
+            SCOPED_TRACE(std::string(id) + " " + name);
+            const KnobIPtr group = light->getKnobByName(name);
+            ASSERT_TRUE(bool(group));
+            if (group->getIsSecret()) {
+                continue;
+            }
+            bool shown = false;
+            for (const KnobIPtr& child : childrenOf(group)) {
+                shown = shown || !child->getIsSecret();
+            }
+            EXPECT_TRUE(shown);
+        }
+    }
+}
+
 TEST_F(USDLightTest, DiffuseSpecularAndColorTemperatureOnEveryType)
 {
     NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));

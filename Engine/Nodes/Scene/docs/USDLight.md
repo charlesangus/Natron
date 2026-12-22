@@ -20,6 +20,19 @@ The transform knobs, animation and prim path rules are those of USDCamera. Every
 knob can be animated, as time samples, except the choices (Light Type, Visible In Render,
 Texture Format, Pole Axis), Enable Shaping and the files (Texture File, IES File).
 
+## Panel
+
+The Controls tab holds Prim Path, Light Type, Color, Intensity, Exposure and Normalize,
+then four groups:
+
+- **Shape** (open): the size and form inputs of the chosen Light Type, listed in the
+  table above.
+- **Color Temperature** (open): Enable Color Temperature and Color Temperature.
+- **Contribution** (closed): Diffuse, Specular and Visible In Render.
+- **Transform** (open): Translate, Rotate, Scale, Uniform Scale and Rotate Order.
+
+The Shaping And Shadow tab holds the Shaping and Shadow groups, both open.
+
 ## Inputs on every type
 
 - Color, Intensity, Exposure and Normalize are `inputs:color`, `inputs:intensity`,
@@ -87,7 +100,7 @@ of its own. MoonRay has no portal light; USDRender warns that it ignores one.
 
 ## Shaping
 
-The Shaping group is hidden for Distant, Dome and Portal. Enable Shaping (default off)
+The Shaping group, on the Shaping And Shadow tab, is hidden for Distant, Dome and Portal. Enable Shaping (default off)
 applies `ShapingAPI`; while it is off nothing in the group is authored, whatever the
 hidden values hold.
 

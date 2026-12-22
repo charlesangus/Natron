@@ -221,6 +221,22 @@ struct SubSample {
     }
 };
 
+// The part of a frame an image holds, in the frame's pixels counted from its lower-left corner,
+// the bottom row first as Natron's images: x1, y1 its first pixel, x2, y2 one past its last. It may
+// reach past the frame on any side. Unset, with no frame size, the image is the whole frame.
+struct PixelWindow {
+    int frameWidth = 0;
+    int frameHeight = 0;
+    int x1 = 0;
+    int y1 = 0;
+    int x2 = 0;
+    int y2 = 0;
+
+    bool isSet() const { return (frameWidth > 0) && (frameHeight > 0); }
+    int width() const { return x2 - x1; }
+    int height() const { return y2 - y1; }
+};
+
 struct Request {
     // Whose stage and engine render it. A request of the owner's last render with the same stack,
     // time, camera, size, headlight and purposes, and no barrier write since, reuses that render, so the
@@ -302,6 +318,11 @@ struct Request {
     int overscanBottom = 0;
     int overscanRight = 0;
     int overscanTop = 0;
+    // Set, the width x height pixels are this part of the frame the frustum frames, which is the
+    // whole frame still, as without one: the delegate renders the whole frame's projection and keeps
+    // only these pixels, so they match that frame's. The overscan fields are then ignored, a window
+    // reaching past the frame rendering past it as overscan does. width and height are its size.
+    PixelWindow window;
     // Whether someone waits to see the render, as a viewer does: Natron Utility then keeps its GPU submissions
     // short rather than sized for throughput.
     bool interactive = false;
@@ -392,8 +413,16 @@ CyclesFrameCheck checkCyclesFrame(const PXR_NS::VtDictionary& stats,
                                   bool remade) WARN_UNUSED_RETURN;
 
 // The framing request's engine renders under: its width by height pixels, the frustum framing the
-// part within its overscan.
+// part within its overscan, or, with a window, the window's pixels of the frame the frustum frames.
 PXR_NS::CameraUtilFraming framing(const Request& request) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The framing of an image of window's pixels of its frame: a data window of
+ * window.width() x window.height() pixels and a display window of the whole frame, placed so that
+ * each pixel of the image is the frame's pixel there, as rendering the frame and cropping it gives.
+ * The whole image's framing when window has no area.
+ **/
+PXR_NS::CameraUtilFraming windowFraming(const PixelWindow& window) WARN_UNUSED_RETURN;
 
 // The AOVs, width x height pixels each, the bottom row first as Natron's images.
 struct Result {

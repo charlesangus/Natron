@@ -5295,8 +5295,28 @@ namespace {
 } // anon namespace
 
 CameraUtilFraming
+windowFraming(const PixelWindow& window)
+{
+    const GfRect2i data(GfVec2i(0, 0), window.width(), window.height());
+
+    if (!window.isSet() || (window.width() <= 0) || (window.height() <= 0)) {
+        return CameraUtilFraming(data);
+    }
+    // The framing's pixels run down from the image's top row, which is the frame's row y2 - 1.
+    const float left = static_cast<float>(-window.x1);
+    const float top = static_cast<float>(window.y2 - window.frameHeight);
+    const float right = static_cast<float>(window.frameWidth - window.x1);
+    const float bottom = static_cast<float>(window.y2);
+
+    return CameraUtilFraming(GfRange2f(GfVec2f(left, top), GfVec2f(right, bottom)), data);
+}
+
+CameraUtilFraming
 framing(const Request& request)
 {
+    if (request.window.isSet()) {
+        return windowFraming(request.window);
+    }
     const GfRect2i data(GfVec2i(0, 0), request.width, request.height);
     const float left = static_cast<float>(request.overscanLeft);
     const float top = static_cast<float>(request.overscanTop);

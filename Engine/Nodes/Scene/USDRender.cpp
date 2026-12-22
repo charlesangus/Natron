@@ -2494,10 +2494,6 @@ struct USDRender::RenderSetup {
     // The settings prim's storm:samples and storm:motionBlur.
     int stormSamples = 1;
     bool stormMotionBlur = false;
-    // The settings prim's dataWindowNDC and resolution when it narrows the render to part of the frame.
-    bool windowed = false;
-    PXR_NS::GfVec4f dataWindow = PXR_NS::GfVec4f(0.f, 0.f, 1.f, 1.f);
-    PXR_NS::GfVec2i resolution = PXR_NS::GfVec2i(0, 0);
     // Kept apart from warning because a camera-only change reads it again on a kept setup.
     std::string shutterWarning;
 
@@ -2860,29 +2856,6 @@ USDRender::prepareRender(double time,
     return true;
 }
 
-namespace {
-// frustum, the full frame's, as the render of setup's data window sees it; unchanged without one.
-bool
-narrowToSetupWindow(bool windowed,
-                    const PXR_NS::GfVec4f& dataWindow,
-                    const PXR_NS::GfVec2i& resolution,
-                    PXR_NS::GfFrustum* frustum,
-                    std::string* error)
-{
-    if (!windowed) {
-        return true;
-    }
-    RenderSettingsPrim::PixelRect rect;
-    PXR_NS::GfFrustum narrowed;
-    if (!RenderSettingsPrim::narrowToDataWindow(*frustum, dataWindow, resolution, &rect, &narrowed, error)) {
-        return false;
-    }
-    *frustum = narrowed;
-
-    return true;
-}
-} // namespace
-
 bool
 USDRender::readSetupCamera(ActiveSettings* active,
                            RenderSetup* setup,
@@ -2905,9 +2878,6 @@ USDRender::readSetupCamera(ActiveSettings* active,
     if (!HydraRender::cameraFrustum(stage, cameraPath, active->time, aspect, fit, &setup->request.frustum, error)) {
         return false;
     }
-    if (!narrowToSetupWindow(setup->windowed, setup->dataWindow, setup->resolution, &setup->request.frustum, error)) {
-        return false;
-    }
     const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
     double shutterOpen = 0.;
     double shutterClose = 0.;
@@ -2923,9 +2893,6 @@ USDRender::readSetupCamera(ActiveSettings* active,
             const double t = shutter[0] + (shutter[1] - shutter[0]) * i / (kCameraMotionSamples - 1);
             PXR_NS::GfFrustum frustum;
             if (!HydraRender::cameraFrustum(stage, cameraPath, PXR_NS::UsdTimeCode(active->time.GetValue() + t), aspect, fit, &frustum, error)) {
-                return false;
-            }
-            if (!narrowToSetupWindow(setup->windowed, setup->dataWindow, setup->resolution, &frustum, error)) {
                 return false;
             }
             setup->request.cameraMotion.push_back(std::make_pair(t, frustum));
@@ -2980,9 +2947,6 @@ USDRender::readSetupSubSamples(const ActiveSettings& active,
         if ((entry.timeOffset == 0.) || (i + 1 < schedule.size())) {
             sub.frustum = setup->request.frustum;
         } else if (!HydraRender::cameraFrustum(active.stage, setup->cameraPath, sub.time, setup->cameraAspect, setup->fit, &sub.frustum, error)) {
-            return false;
-        }
-        if ((entry.timeOffset != 0.) && (i + 1 == schedule.size()) && !narrowToSetupWindow(setup->windowed, setup->dataWindow, setup->resolution, &sub.frustum, error)) {
             return false;
         }
         subSamples.push_back(sub);
@@ -3076,7 +3040,7 @@ USDRender::readRenderSetup(double time,
     setup->request.overscanBottom = shown.y1 - setup->pixels.y1;
     setup->request.overscanRight = setup->pixels.x2 - shown.x2;
     setup->request.overscanTop = setup->pixels.y2 - shown.y2;
-    setup->windowed = false;
+    setup->request.window = HydraRender::PixelWindow();
     if (active.prim && (active.standard.dataWindowNDC != PXR_NS::GfVec4f(0.f, 0.f, 1.f, 1.f))) {
         // The window is the whole render, overscan included, so the renderer's own overscan is not added.
         RenderSettingsPrim::PixelRect window;
@@ -3084,13 +3048,18 @@ USDRender::readRenderSetup(double time,
         if (!RenderSettingsPrim::dataWindowPixels(active.standard.dataWindowNDC, active.standard.resolution, &window, &windowError)) {
             return failWith(windowError);
         }
-        setup->windowed = true;
-        setup->dataWindow = active.standard.dataWindowNDC;
-        setup->resolution = active.standard.resolution;
         setup->pixels = windowCanonical(window, par).toPixelEnclosing(level, par);
         if (setup->pixels.isNull()) {
             return failWith(tr("The Data Window is empty.").toStdString());
         }
+        // The camera frames the whole frame, and the framing keeps the window's pixels of it.
+        HydraRender::PixelWindow& pixelWindow = setup->request.window;
+        pixelWindow.frameWidth = shown.width();
+        pixelWindow.frameHeight = shown.height();
+        pixelWindow.x1 = setup->pixels.x1 - shown.x1;
+        pixelWindow.y1 = setup->pixels.y1 - shown.y1;
+        pixelWindow.x2 = setup->pixels.x2 - shown.x1;
+        pixelWindow.y2 = setup->pixels.y2 - shown.y1;
         setup->request.overscanLeft = 0;
         setup->request.overscanBottom = 0;
         setup->request.overscanRight = 0;

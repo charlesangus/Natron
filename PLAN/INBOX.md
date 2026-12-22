@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flake in M969 - LensDistortion Scene Mode Overlay And Chain Tests gate 1
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+
+Gate 1 (run 50932403760, fast, e777996281): `GeoWrangleGpuTest` segfaulted on shard 1 and passed on retry. M969 changes LensDistortion chaining and its tests, nothing in geometry wrangles. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-22 — MoonRay abort tests fail on the F38 branch
 - type: change-request
 - refs: M906

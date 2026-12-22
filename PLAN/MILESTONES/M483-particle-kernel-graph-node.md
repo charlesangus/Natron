@@ -89,3 +89,4 @@ Acceptance sketch:
 - 2026-12-20 — Review round 1 (PR #737, Codex): 3 findings, all fixed in 7db970994a. Major: record regenerated code from the real attributes and silently compiled a new plan mid-record. Record now uses only a finished compile of the same program; otherwise it returns a new `eParticleGpuDeclined`, which the solver reports as the usual "Ran on the CPU" note **without** the refuse latch (a failure latch would keep every graph that reads a missing attribute on the CPU for good). Test `ParticleSolverGpuGraphTest.AGraphReadingAMissingAttributeWaitsForItsCompile`.
 - 2026-12-20 — Gate 9 (run 50597054096, 7db970994a): 1509/1509 (NatronUtilityRasterPart4 retry), 4 GUI scripts green. UAT staged: build/appimages/Natron-m483-particle-kernel-graph-node.{AppImage,md}.
 - 2026-12-21 — (user) UAT approved. Main merged in (84670f0bd4), PR #737 marked ready for its final PR CI.
+- 2026-12-22 — Merged to main as a7513106c6 (PR #737) after PR CI run 50966287487.

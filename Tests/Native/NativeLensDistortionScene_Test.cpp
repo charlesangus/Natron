@@ -1158,6 +1158,10 @@ TEST_F(NativeLensDistortionSceneChainTest, ASceneLensChainBuildsItsMapOnTheModel
     const RectD window = WarpChainSampling::canonicalOf(RectI(0, 0, kParitySourceWidth, kParitySourceHeight));
     const InverseWarpChain::MapFactory factory = scene->getEffectInstance()->getInverseWarpMapFactory(kTime, ViewIdx(0), RenderScale::identity, false);
     ASSERT_TRUE(bool(factory));
+    const InverseWarpMapConstPtr resolved = WarpChainSampling::offeredMap(scene, kTime, window);
+    ASSERT_TRUE(bool(resolved));
+    std::vector<uint32_t> resolvedWords;
+    ASSERT_NE(0u, resolved->packGpu(&resolvedWords));
 
     // The camera is gone by the time the chain is prepared: the scene now passes the Source through.
     ASSERT_TRUE(setKnobValue(scene, kLensDistortionParamCameraPath, std::string("/World/NoSuchCamera")));
@@ -1168,6 +1172,13 @@ TEST_F(NativeLensDistortionSceneChainTest, ASceneLensChainBuildsItsMapOnTheModel
     const InverseWarpMapConstPtr expected = WarpChainSampling::offeredMap(knobs, kTime, window);
     ASSERT_TRUE(bool(offered));
     ASSERT_TRUE(bool(expected));
+    // Words 1 to 4 are the crop, which a pass-through scene would have made the Source's region.
+    std::vector<uint32_t> offeredWords;
+    ASSERT_NE(0u, offered->packGpu(&offeredWords));
+    ASSERT_TRUE((offeredWords.size() > 4) && (resolvedWords.size() > 4));
+    for (std::size_t i = 1; i <= 4; ++i) {
+        EXPECT_EQ(resolvedWords[i], offeredWords[i]) << i;
+    }
     std::vector<double> ax, ay, bx, by;
     for (int y = 4; y < kParitySourceHeight; y += 8) {
         for (int x = 4; x < kParitySourceWidth; x += 8) {

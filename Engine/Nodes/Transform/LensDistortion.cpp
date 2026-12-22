@@ -1400,11 +1400,23 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
                                       ViewIdx view,
                                       RectD* rod)
 {
+    regionOfDefinition(time, scale, view, nullptr, rod);
+
+    return eStatusOK;
+}
+
+void
+LensDistortion::regionOfDefinition(double time,
+                                   const RenderScale& scale,
+                                   ViewIdx view,
+                                   const LensModels::Model* model,
+                                   RectD* rod)
+{
     EffectInstancePtr source = getInput(kLensDistortionInputSource);
     if (!source) {
         rod->clear();
 
-        return eStatusOK;
+        return;
     }
 
     Geometry geometry;
@@ -1426,7 +1438,9 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
         // Where the edges of the Source land, in lens pixels; a scene lens that cannot be used
         // maps nothing, which leaves the output format.
         RenderLens lens;
-        if (!renderModel(time, view, geometry, &lens)) {
+        if (model) {
+            lens.model = *model;
+        } else if (!renderModel(time, view, geometry, &lens)) {
             lens = RenderLens();
         }
         const RectD sourceLens(sourceRoD.x1 / par, sourceRoD.y1, sourceRoD.x2 / par, sourceRoD.y2);
@@ -1478,9 +1492,7 @@ LensDistortion::getRegionOfDefinition(U64 /*hash*/,
             rod->merge(sourceRoD);
         }
     }
-
-    return eStatusOK;
-} // LensDistortion::getRegionOfDefinition
+} // LensDistortion::regionOfDefinition
 
 void
 LensDistortion::getRegionsOfInterest(double time,
@@ -1582,8 +1594,13 @@ LensDistortion::getInverseWarpMap(double time,
     if (!renderModel(time, view, geometry, &lens) || lens.mapped) {
         return InverseWarpMapConstPtr();
     }
+    RectD rod;
+    bool isProjectFormat = false;
+    if (getRegionOfDefinition_public(getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
+        rod.clear();
+    }
 
-    return inverseWarpMap(time, view, scale, geometry, lens.model);
+    return inverseWarpMap(time, view, scale, geometry, lens.model, rod);
 }
 
 InverseWarpChain::MapFactory
@@ -1595,9 +1612,9 @@ LensDistortion::getInverseWarpMapFactory(double time,
     if (!modelFromScene(time, view)) {
         return EffectInstance::getInverseWarpMapFactory(time, view, scale, draftRender);
     }
-    // The scene is evaluated again when the chain is prepared, which can give another status
-    // than the one the step was offered on, and a chain with no map there renders black instead
-    // of failing as an unchained render does: the map is built on the model resolved now.
+    // Resolving the scene again when the chain is prepared could give another status than the one
+    // the step was offered on, and a chain with no map there renders black instead of failing as an
+    // unchained render does, so the map and its crop are built on the model resolved here.
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
     const SceneLensSource::Resolved resolved = sceneModel(time, view, geometry);
@@ -1606,11 +1623,13 @@ LensDistortion::getInverseWarpMapFactory(double time,
     }
     const std::weak_ptr<LensDistortion> provider = std::dynamic_pointer_cast<LensDistortion>(shared_from_this());
     const LensModels::Model model = resolved.model;
+    RectD rod;
+    regionOfDefinition(time, scale, view, &model, &rod);
 
-    return InverseWarpChain::MapFactory([provider, time, view, scale, geometry, model](const RectD& /*window*/) {
+    return InverseWarpChain::MapFactory([provider, time, view, scale, geometry, model, rod](const RectD& /*window*/) {
         const std::shared_ptr<LensDistortion> effect = provider.lock();
 
-        return effect ? effect->inverseWarpMap(time, view, scale, geometry, model) : InverseWarpMapConstPtr();
+        return effect ? effect->inverseWarpMap(time, view, scale, geometry, model, rod) : InverseWarpMapConstPtr();
     });
 }
 
@@ -1619,18 +1638,14 @@ LensDistortion::inverseWarpMap(double time,
                                ViewIdx view,
                                const RenderScale& scale,
                                const Geometry& geometry,
-                               const LensModels::Model& model)
+                               const LensModels::Model& model,
+                               const RectD& rod)
 {
     Settings settings;
     readSettings(time, view, &settings);
     const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
     const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
     const double par = metadata ? metadata->getPixelAspectRatio(-1) : geometry.par;
-    RectD rod;
-    bool isProjectFormat = false;
-    if (getRegionOfDefinition_public(getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
-        rod.clear();
-    }
     const RectI crop = rod.isNull() ? RectI() : rod.toPixelEnclosing(scale, par);
 
     return std::make_shared<const LensInverseWarpMap>(scale, par, model, inverse, geometry.par / geometry.sourcePar, crop, settings.edgeMode);

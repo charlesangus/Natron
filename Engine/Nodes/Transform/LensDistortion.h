@@ -364,8 +364,10 @@ private:
     // maps are not loaded. False when the scene's lens cannot be used.
     bool renderModel(double time, ViewIdx view, const Geometry& geometry, RenderLens* lens) WARN_UNUSED_RETURN;
 
-    // getInverseWarpMap() of model over geometry.
-    InverseWarpMapConstPtr inverseWarpMap(double time, ViewIdx view, const RenderScale& scale, const Geometry& geometry, const LensModels::Model& model) WARN_UNUSED_RETURN;
+    InverseWarpMapConstPtr inverseWarpMap(double time, ViewIdx view, const RenderScale& scale, const Geometry& geometry, const LensModels::Model& model, const RectD& rod) WARN_UNUSED_RETURN;
+
+    // getRegionOfDefinition() through model when given, so that it does not read the scene again.
+    void regionOfDefinition(double time, const RenderScale& scale, ViewIdx view, const LensModels::Model* model, RectD* rod);
 
     // Loads the map renders read under direction, and posts the outcome on the node. False when it
     // cannot be read, or when the render was aborted. Not for the main thread.

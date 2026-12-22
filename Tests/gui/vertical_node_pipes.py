@@ -6,7 +6,10 @@ nodes), and checks, for both Pipe Shape choices, that each pipe starts and ends 
 that a Bezier pipe leaves and enters along the connectors' directions and runs through the Dot
 without a kink, and that a Straight pipe is a single line. Also checks that a
 vertical node draws no pipe for an unconnected input or output while a classic one still does, and
-that a pipe between two classic nodes stays a plain line.
+that a pipe between two classic nodes stays a plain line. Drags pipes from a vertical node's output
+and input connectors and checks, while each is held, that it is a curve leaving its connector
+along the connector's direction under Bezier (entering a hovered target connector along that
+connector's direction) and a straight line under Straight, ending at the cursor either way.
 Shots the graph with Bezier and with Straight pipes, one file each.
 """
 
@@ -27,11 +30,16 @@ PIPE_SHAPE_BEZIER = 1
 PIPE_SHAPE_IDS = ["straight", "bezier"]
 MOVE_TO, LINE_TO, CURVE_TO, CURVE_DATA = 0, 1, 2, 3
 FRAME = (-150.0, -150.0, 1350.0, 650.0)
+DRAG_CENTRE = (800.0, 300.0)
+DRAG_STEPS = 6
+# Where a held pipe's free end is taken, from the connector it is pulled from: clear of every node.
+OUTPUT_PULL = (80.0, 120.0)
+INPUT_PULL = (-120.0, -60.0)
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QPointF, QRectF, Qt
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, QRectF, Qt
+    from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtWidgets import QApplication
 
     import guitest as gt
@@ -78,6 +86,9 @@ try:
                                        Q_ARG(str, node.getScriptName()), Q_ARG(int, input_nb))
         require(bool(got), "%s has connector %d" % (node.getScriptName(), input_nb))
         return QPointF(got[0], got[1]), QPointF(got[2], got[3])
+
+    def same_node(a, b):
+        return a is not None and b is not None and a.getScriptName() == b.getScriptName()
 
     def dist(a, b):
         return math.hypot(a.x() - b.x(), a.y() - b.y())
@@ -209,6 +220,53 @@ try:
         view.viewport().update()
         QApplication.processEvents()
 
+    def send_mouse(etype, scene_pos, button, buttons):
+        view = graph_view()
+        p = view.mapFromScene(scene_pos)
+        QApplication.sendEvent(view.viewport(), QMouseEvent(etype, QPointF(p), button, buttons, Qt.NoModifier))
+        QApplication.processEvents()
+
+    def press(pos):
+        send_mouse(QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+
+    def move(start, end):
+        for i in range(1, DRAG_STEPS + 1):
+            f = i / float(DRAG_STEPS)
+            send_mouse(QEvent.MouseMove, start + (end - start) * f, Qt.NoButton, Qt.LeftButton)
+
+    def release(pos):
+        send_mouse(QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+
+    def check_held(label, node, input_nb, cursor, bezier):
+        """node's edge input_nb (-1 for its output), held at cursor, runs from its connector to the cursor."""
+        _, visible, _, elements = edge(node, input_nb)
+        check(visible, "%s is drawn" % label)
+        check_shape(label, elements, bezier)
+        if not elements:
+            return
+        start, c1, c2, end = ends(elements)
+        from_output = input_nb < 0
+        free, free_control = (end, c2) if from_output else (start, c1)
+        check(dist(free, cursor) <= TOLERANCE, "%s ends at the cursor %s (got %s)" % (label, fmt(cursor), fmt(free)))
+        if not bezier:
+            return
+        connector = anchor(node, input_nb)
+        if from_output:
+            check_vertical_end(label, start, c1, connector, True, True)
+        else:
+            check_vertical_end(label, end, c2, connector, True, False)
+        if free_control is not None:
+            facing = QPointF(-connector[1].x(), -connector[1].y())
+            check(along(free_control - free, facing), "%s reaches the cursor as it would a connector facing its own %s (control %s)"
+                  % (label, fmt(facing), fmt(free_control - free)))
+
+    def drag_frame():
+        view = graph_view()
+        view.resetTransform()
+        view.centerOn(QPointF(*DRAG_CENTRE))
+        view.viewport().update()
+        QApplication.processEvents()
+
     def save_view(name):
         QApplication.processEvents()
         vp = graph_view().viewport()
@@ -314,6 +372,44 @@ try:
         set_pref("pipeShape", PIPE_SHAPE_BEZIER)
         yield ("sleep", SETTLE_MS)
         check_pipes(nodes, True)
+
+        section("drag")
+        for bezier in (True, False):
+            mode = "Bezier" if bezier else "Straight"
+            set_pref("pipeShape", PIPE_SHAPE_BEZIER if bezier else PIPE_SHAPE_STRAIGHT)
+            drag_frame()
+            yield ("sleep", SETTLE_MS)
+
+            out = anchor(lone, -1)[0]
+            cursor = out + QPointF(*OUTPUT_PULL)
+            press(out)
+            move(out, cursor)
+            check_held("%s pipe held from an output connector" % mode, lone, -1, cursor, bezier)
+            target, target_dir = anchor(transform, 0)
+            move(cursor, target)
+            label = "%s pipe held over an input connector" % mode
+            _, _, _, elements = edge(lone, -1)
+            check_shape(label, elements, bezier)
+            if bezier and elements:
+                start, c1, c2, end = ends(elements)
+                check_vertical_end(label, end, c2, (target, target_dir), True, False)
+            move(target, cursor)
+            release(cursor)
+            yield ("sleep", SETTLE_MS)
+            check(same_node(transform.getInput(0), bend), "%s: the held output pipe let go on empty space changes nothing" % mode)
+            check(not edge(lone, -1)[0], "%s: the output pipe let go on empty space leaves only the connector" % mode)
+
+            port = anchor(lone, 0)[0]
+            cursor = port + QPointF(*INPUT_PULL)
+            press(port)
+            move(port, cursor)
+            check_held("%s pipe held from an input connector" % mode, lone, 0, cursor, bezier)
+            release(cursor)
+            yield ("sleep", SETTLE_MS)
+            check(lone.getInput(0) is None, "%s: the held input pipe let go on empty space connects nothing" % mode)
+            check(not edge(lone, 0)[0], "%s: the input pipe let go on empty space leaves only the connector" % mode)
+        set_pref("pipeShape", PIPE_SHAPE_BEZIER)
+        yield ("sleep", SETTLE_MS)
 
     run(steps())
 except Exception:

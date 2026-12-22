@@ -52,6 +52,7 @@ enum EdgeConnectorHighlightEnum {
     eEdgeConnectorHighlightDimmed
 };
 
+struct ConnectorAnchor;
 struct EdgePrivate;
 class Edge
     : public QGraphicsLineItem
@@ -152,9 +153,14 @@ public:
 
     bool hasSource() const;
 
-    void dragSource(const QPointF & src);
+    /**
+     * @brief Moves the source end of the drawn edge to src while a gesture carries it. target, in
+     * item coordinates, is the connector the end would connect to if dropped there, if any.
+     **/
+    void dragSource(const QPointF& src, const ConnectorAnchor* target = NULL);
 
-    void dragDest(const QPointF & dst);
+    // As dragSource(), for the destination end.
+    void dragDest(const QPointF& dst, const ConnectorAnchor* target = NULL);
 
     // Left to the end of an open node refresh batch on the graph of the node owning the edge.
     void initLine();
@@ -252,6 +258,13 @@ private:
     void relayDotNeighbourPipes();
 
     void dropPipe();
+
+    /**
+     * @brief Draws the carried edge as the curve it becomes once connected, when the Pipe Shape is
+     * Bezier and its fixed end or target is not a classic node; false, leaving the edge alone,
+     * otherwise. freeEnd is where the moved end is, in item coordinates.
+     **/
+    bool layDraggedPipe(bool movesDest, const QPointF& freeEnd, const ConnectorAnchor* target);
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *options, QWidget *parent = 0) OVERRIDE FINAL;
 

@@ -783,6 +783,26 @@ NodeGui::invalidateGraphNavigator()
     }
 }
 
+// The node's own grouping decides first; any other node whose declared output is geometry (a
+// volume, a particle or loop node filed under a non-geometry menu) is drawn as geometry too. The
+// declared kind, not the resolved one, so a node keeps its style whatever is connected to it.
+static Settings::NodeFamilyEnum
+nodeFamilyOf(const NodePtr& node,
+             const EffectInstancePtr& effect)
+{
+    switch (node->getNodeCategory()) {
+    case eNodeCategoryUsd3D:
+        return Settings::eNodeFamilyUsd;
+    case eNodeCategoryNative3D:
+    case eNodeCategoryVDB:
+        return Settings::eNodeFamilyGeometry;
+    default:
+        break;
+    }
+
+    return effect->getOutputDataKind() == eDataKindGeometry ? Settings::eNodeFamilyGeometry : Settings::eNodeFamilyImage;
+}
+
 NodeGui::StyleEnum
 NodeGui::styleFor(const NodePtr& node)
 {
@@ -803,7 +823,7 @@ NodeGui::styleFor(const NodePtr& node)
         // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
         return dynamic_cast<MissingPluginNode*>(effect.get()) ? eStylePorts : eStyleClassic;
     }
-    switch (appPTR->getCurrentSettings()->getNodeStyle(node->getNodeCategory())) {
+    switch (appPTR->getCurrentSettings()->getNodeStyle(nodeFamilyOf(node, effect))) {
     case Settings::eNodeStyleVertical:
         return eStyleVertical;
     case Settings::eNodeStyleClassic:

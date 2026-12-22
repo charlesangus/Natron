@@ -701,6 +701,12 @@ private:
      **/
     bool beginConnectorDrag(const QPoint& viewportPos);
 
+    /**
+     * @brief Moves arrow's destination end, or else its source end, to viewportPos while a gesture
+     * carries it, shaped towards the connector a drop there would connect it to.
+     **/
+    void dragArrowEnd(Edge* arrow, bool movesDest, const QPoint& viewportPos);
+
     // The scene distance from which a press takes hold of a port, which hovering names.
     double connectorPressReach() const;
 

@@ -787,13 +787,32 @@ NodeGraph::dragPickedUpArrowToCursor()
     if (!arrow) {
         return;
     }
-    QPointF cursorScene = mapToScene(_imp->_lastMousePos.x(), _imp->_lastMousePos.y());
-    if (_imp->_pickedUpArrowEnd == ePickUpEndDestination) {
-        arrow->dragDest(arrow->mapFromScene(cursorScene));
-    } else {
-        arrow->dragSource(arrow->mapFromScene(cursorScene));
-    }
+    dragArrowEnd(arrow, _imp->_pickedUpArrowEnd == ePickUpEndDestination, _imp->_lastMousePos);
     update();
+}
+
+void
+NodeGraph::dragArrowEnd(Edge* arrow,
+                        bool movesDest,
+                        const QPoint& viewportPos)
+{
+    const QPointF freeEnd = arrow->mapFromScene(mapToScene(viewportPos));
+    NodeGuiPtr target;
+    ConnectorHit hit;
+    ConnectorAnchor targetAnchor;
+    const ConnectorAnchor* towards = NULL;
+    // connectorTakingDrop() expects an input's edge carried by its source end and an output's stub
+    // by its destination end; a picked-up pipe carried by its other end has no target.
+    if ((movesDest == arrow->isOutputEdge()) && connectorTakingDrop(arrow, viewportPos, &target, &hit)) {
+        const ConnectorLayout* layout = target->getConnectorLayout();
+        targetAnchor = (hit.kind == eConnectorKindInput) ? layout->inputAnchor(hit.inputNb, arrow) : layout->outputAnchor(hit.outputName, arrow);
+        towards = &targetAnchor;
+    }
+    if (movesDest) {
+        arrow->dragDest(freeEnd, towards);
+    } else {
+        arrow->dragSource(freeEnd, towards);
+    }
 }
 
 // The arrow's connection is never changed while it is held, whichever end is carried, only its
@@ -1716,9 +1735,13 @@ NodeGraph::updatePortPipePreview()
     const QPointF anchorPoint = preview->mapFromScene(anchorPos);
     const QPointF start = fromOutput ? anchorPoint : cursor;
     const QPointF end = fromOutput ? cursor : anchorPoint;
-    const double reach = std::max(std::abs(end.x() - start.x()) / 2., (double)TO_DPIX(40));
     QPainterPath path(start);
-    path.cubicTo(start + QPointF(reach, 0.), end - QPointF(reach, 0.), end);
+    if (appPTR->getCurrentSettings()->getPipeShape() == Settings::ePipeShapeBezier) {
+        const double reach = std::max(std::abs(end.x() - start.x()) / 2., (double)TO_DPIX(40));
+        path.cubicTo(start + QPointF(reach, 0.), end - QPointF(reach, 0.), end);
+    } else {
+        path.lineTo(end);
+    }
     QPen pen(QColor(color.r, color.g, color.b));
     // As wide as the pipe it becomes. A Python script can store a Pipe Width under the knob minimum.
     pen.setWidthF(std::max(1, appPTR->getCurrentSettings()->getPipeWidth()));

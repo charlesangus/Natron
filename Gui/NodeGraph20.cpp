@@ -1180,12 +1180,7 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
     ///Apply actions
     switch (_imp->_evtState) {
     case eEventStateDraggingArrow: {
-        QPointF np = _imp->_arrowSelected->mapFromScene(newPos);
-        if ( _imp->_arrowSelected->isOutputEdge() ) {
-            _imp->_arrowSelected->dragDest(np);
-        } else {
-            _imp->_arrowSelected->dragSource(np);
-        }
+        dragArrowEnd(_imp->_arrowSelected, _imp->_arrowSelected->isOutputEdge(), e->pos());
         checkAndStartAutoScrollTimer(newPos);
         mustUpdate = true;
         if (_imp->cursorSet) {

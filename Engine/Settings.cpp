@@ -1797,7 +1797,7 @@ Settings::initializeKnobsNodeGraph()
         } families[] = {
             { &_imageNodeStyle, "imageNodeStyle", tr("Image Node Style"), tr("image nodes, and every node that is neither a USD nor a geometry node") },
             { &_usdNodeStyle, "usdNodeStyle", tr("USD Node Style"), tr("USD nodes") },
-            { &_geometryNodeStyle, "geometryNodeStyle", tr("Geometry Node Style"), tr("geometry nodes") },
+            { &_geometryNodeStyle, "geometryNodeStyle", tr("Geometry Node Style"), tr("geometry nodes: meshes, curves, points, volumes, particles and the loops and solvers that work on them") },
         };
         for (const auto& family : families) {
             *family.knob = AppManager::createKnob<KnobChoice>(this, family.label);
@@ -2259,7 +2259,7 @@ Settings::setDefaultValues()
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
     _pipeShape->setDefaultValue((int)ePipeShapeBezier);
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
-    _usdNodeStyle->setDefaultValue((int)eNodeStyleClassic);
+    _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
@@ -4256,13 +4256,14 @@ Settings::getPipeShape() const
 }
 
 Settings::NodeStyleEnum
-Settings::getNodeStyle(NodeCategoryEnum category) const
+Settings::getNodeStyle(NodeFamilyEnum family) const
 {
-    switch (category) {
-    case eNodeCategoryUsd3D:
+    switch (family) {
+    case eNodeFamilyUsd:
         return (NodeStyleEnum)_usdNodeStyle->getValue();
-    case eNodeCategoryNative3D:
+    case eNodeFamilyGeometry:
         return (NodeStyleEnum)_geometryNodeStyle->getValue();
+    case eNodeFamilyImage:
     default:
         return (NodeStyleEnum)_imageNodeStyle->getValue();
     }

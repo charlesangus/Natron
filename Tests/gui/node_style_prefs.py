@@ -1,8 +1,9 @@
 """The per-family node style preferences restyle open graphs live.
 
-Builds an image pair (Constant -> Merge), a USD pair (USDCamera -> USDMerge) and a geometry pair
-(GeoPrimitive -> GeoSubdivide) in the main graph, and a USDMaterialBuilder holding two shader
-nodes. Checks that each of imageNodeStyle, usdNodeStyle and geometryNodeStyle offers exactly
+Builds an image pair (Constant -> Merge) with a LoopBegin, a USD pair (USDCamera -> USDMerge) and a
+geometry pair (GeoPrimitive -> GeoSubdivide) in the main graph, plus the native geometry nodes filed
+outside the Geometry menu (a VDB node, a geometry loop and the particle solver), and a
+USDMaterialBuilder holding two shader nodes. Checks that each of imageNodeStyle, usdNodeStyle and geometryNodeStyle offers exactly
 Classic and Vertical, that they sit with Pipe Shape in one group of the Node Graph page, and what
 Pipe Shape's label and tooltip say. Switches each style preference through Classic and Vertical,
 and after each switch checks every node's item style, that positions and the selection are kept,
@@ -22,11 +23,14 @@ SETTLE_MS = 400
 POSITION_TOLERANCE = 0.5
 STYLES = ("classic", "vertical")
 PREFS = ("imageNodeStyle", "usdNodeStyle", "geometryNodeStyle")
-DEFAULTS = {"imageNodeStyle": 0, "usdNodeStyle": 0, "geometryNodeStyle": 1}
+DEFAULTS = {"imageNodeStyle": 0, "usdNodeStyle": 1, "geometryNodeStyle": 1}
 GROUP = ("pipeShape",) + PREFS
 SEPARATOR = "nodeStylesSeparator"
 PRIVATE_NAMES = ("Nuke", "Houdini", "Higx")
 SHADER = "cycles_math"
+# Native geometry nodes whose menu is VDB, Loop or Particles rather than Geometry.
+GEOMETRY_OUTSIDE_MENU = ("VDBFromPolygons", "GeoForEachBegin", "GeoForEachEnd", "GeoSolverBegin",
+                         "ParticleSolverBegin", "ParticleSolverEnd", "ParticleEmit")
 
 try:
     import NatronEngine
@@ -152,16 +156,18 @@ try:
         primitive = make("GeoPrimitive", 800, -250)
         subdivide = make("GeoSubdivide", 800, 0)
         builder = make(sg.BUILDER, 1200, 0)
+        loop_begin = make("LoopBegin", 0, 250)
+        outside_menu = [make(plugin_id, 400 + 200 * i, 250) for i, plugin_id in enumerate(GEOMETRY_OUTSIDE_MENU)]
         require(merge.connectInput(0, constant), "connect Constant to Merge's B")
         require(usd_merge.connectInput(0, camera), "connect USDCamera to USDMerge")
         require(subdivide.connectInput(0, primitive), "connect GeoPrimitive to GeoSubdivide")
         families = {
-            "imageNodeStyle": [constant, merge],
+            "imageNodeStyle": [constant, merge, loop_begin],
             "usdNodeStyle": [camera, usd_merge],
-            "geometryNodeStyle": [primitive, subdivide],
+            "geometryNodeStyle": [primitive, subdivide] + outside_menu,
         }
         links = [(merge, 0, constant), (usd_merge, 0, camera), (subdivide, 0, primitive)]
-        everyone = [constant, merge, camera, usd_merge, primitive, subdivide, builder]
+        everyone = [constant, merge, camera, usd_merge, primitive, subdivide, builder, loop_begin] + outside_menu
 
         shaders = [make(SHADER, -200, 0, builder), make(SHADER, 200, 0, builder)]
         inner = yield from pg.show_builder(app, builder)

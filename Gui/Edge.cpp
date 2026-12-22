@@ -157,6 +157,9 @@ struct EdgePrivate
     bool isPipe;
     // A pipe between two port lists, coloured by the type classes of its ports and without bend point.
     bool pipeTyped;
+    // The pipe follows a carried end and stands for the connection it would make, so it has no
+    // bend point yet.
+    bool pipeCarried;
     QPainterPath pipe;
     mutable QList<QPolygonF> pipePolygons;
     mutable bool pipePolygonsValid;
@@ -207,6 +210,7 @@ struct EdgePrivate
         , middlePoint()
         , isPipe(false)
         , pipeTyped(false)
+        , pipeCarried(false)
         , pipe()
         , pipePolygons()
         , pipePolygonsValid(false)
@@ -415,7 +419,7 @@ Edge::selectionColorWithAlpha(int alpha)
 bool
 Edge::isBendPointVisible() const
 {
-    return _imp->paintBendPoint && !_imp->pipeTyped;
+    return _imp->paintBendPoint && !_imp->pipeTyped && !_imp->pipeCarried;
 }
 
 bool
@@ -816,6 +820,23 @@ layClassicPipeEnd(const NodeGuiPtr& node,
     *point = isDot ? (anchor.point + *tangent * (anchor.outline.width() / 2.)) : rectExit(anchor.outline, *tangent);
 }
 
+// The curve of a bezier pipe from start to end, leaving and entering along the tangents, each
+// pointing from its end towards the other's side.
+static void
+appendPipeCurve(QPainterPath* path,
+                const QPointF& start,
+                const QPointF& startTangent,
+                const QPointF& end,
+                const QPointF& endTangent)
+{
+    const QPointF chord = end - start;
+    const double minReach = TO_DPIX(40);
+    const double startReach = std::max(std::abs(QPointF::dotProduct(chord, startTangent)) / 2., minReach);
+    const double endReach = std::max(std::abs(QPointF::dotProduct(chord, endTangent)) / 2., minReach);
+
+    path->cubicTo(start + startTangent * startReach, end + endTangent * endReach, end);
+}
+
 bool
 Edge::buildPipe(const NodeGuiPtr& source,
                 const NodeGuiPtr& dest)
@@ -866,17 +887,14 @@ Edge::buildPipe(const NodeGuiPtr& source,
     prepareGeometryChange();
     QPainterPath path(start);
     if (bezier) {
-        const QPointF chord = curveEnd - start;
-        const double minReach = TO_DPIX(40);
-        const double startReach = std::max(std::abs(QPointF::dotProduct(chord, startTangent)) / 2., minReach);
-        const double endReach = std::max(std::abs(QPointF::dotProduct(chord, endTangent)) / 2., minReach);
-        path.cubicTo(start + startTangent * startReach, curveEnd + endTangent * endReach, curveEnd);
+        appendPipeCurve(&path, start, startTangent, curveEnd, endTangent);
     } else {
         path.lineTo(curveEnd);
     }
     _imp->pipe = path;
     _imp->pipePolygonsValid = false;
     _imp->isPipe = true;
+    _imp->pipeCarried = false;
     _imp->pipeTyped = typed;
     setLine(QLineF(end, start));
     _imp->middlePoint = _imp->pipe.pointAtPercent(0.5);
@@ -979,6 +997,7 @@ Edge::dropPipe()
     }
     prepareGeometryChange();
     _imp->isPipe = false;
+    _imp->pipeCarried = false;
     _imp->pipeTyped = false;
     _imp->pipe = QPainterPath();
     _imp->pipePolygonsValid = false;
@@ -1694,8 +1713,77 @@ pickNearestEdgeCandidate(const QPointF& scenePos,
     return nearestIndex;
 }
 
+bool
+Edge::layDraggedPipe(bool movesDest,
+                     const QPointF& freeEnd,
+                     const ConnectorAnchor* target)
+{
+    if (appPTR->getCurrentSettings()->getPipeShape() != Settings::ePipeShapeBezier) {
+        return false;
+    }
+    const NodeGuiPtr fixed = movesDest ? _imp->source.lock() : _imp->dest.lock();
+    ConnectorLayout* layout = fixed ? fixed->getConnectorLayout() : NULL;
+    if (!layout) {
+        return false;
+    }
+    const bool fixedClassic = dynamic_cast<RadialLayout*>(layout) != 0;
+    if (fixedClassic && !target) {
+        return false;
+    }
+
+    const double sc = scale();
+    const QPointF freePoint = target ? target->point : freeEnd;
+    std::string outputName;
+    const NodeGuiPtr dest = _imp->dest.lock();
+    PortListLayout* destPorts = dest ? dynamic_cast<PortListLayout*>(dest->getConnectorLayout()) : NULL;
+    if (movesDest && destPorts && dynamic_cast<PortListLayout*>(layout)) {
+        outputName = destPorts->outputNameForInput(_imp->inputNb);
+    }
+    const ConnectorAnchor anchor = movesDest ? layout->outputAnchor(outputName, this) : layout->inputAnchor(_imp->inputNb, this);
+    QPointF fixedPoint = anchor.point;
+    QPointF fixedTangent = anchor.tangent;
+    if (fixedClassic) {
+        layClassicPipeEnd(fixed, anchor, movesDest, freePoint, true, this, &fixedPoint, &fixedTangent);
+    }
+    // Away from a connector, the free end comes in as the pipe would at a connector facing the
+    // fixed one.
+    const QPointF freeTangent = target ? target->tangent : -fixedTangent;
+    const QPointF start = movesDest ? fixedPoint : freePoint;
+    const QPointF startTangent = movesDest ? fixedTangent : freeTangent;
+    const QPointF end = movesDest ? freePoint : fixedPoint;
+    const QPointF endTangent = movesDest ? freeTangent : fixedTangent;
+
+    // A classic destination is entered through an arrowhead, as its pipes are. A free end is never
+    // one: a target is a body connector, and away from one the pipe must end at the cursor.
+    QPolygonF head;
+    QPointF curveEnd = end;
+    if (!movesDest && fixedClassic) {
+        const QPointF tip = end + endTangent * (ARROW_OFFSET * sc);
+        layArrowHead(tip, std::atan2(endTangent.y(), endTangent.x()), pen().widthF(), sc, &head);
+        curveEnd = (head[1] + head[2]) / 2.;
+    }
+
+    prepareGeometryChange();
+    QPainterPath path(start);
+    appendPipeCurve(&path, start, startTangent, curveEnd, endTangent);
+    _imp->pipe = path;
+    _imp->pipePolygonsValid = false;
+    _imp->isPipe = true;
+    _imp->pipeCarried = true;
+    _imp->pipeTyped = false;
+    _imp->pipeConverts = false;
+    _imp->pipeArray = false;
+    _imp->middlePoint = path.pointAtPercent(0.5);
+    _imp->arrowHead = head;
+    _imp->nubRect = QRectF();
+    _imp->ringRect = QRectF();
+
+    return true;
+} // Edge::layDraggedPipe
+
 void
-Edge::dragSource(const QPointF & src)
+Edge::dragSource(const QPointF& src,
+                 const ConnectorAnchor* target)
 {
     dropPipe();
     setLine( QLineF(line().p1(), src) );
@@ -1715,11 +1803,13 @@ Edge::dragSource(const QPointF & src)
         //qDebug() << pos;
         _imp->label->setPos(pos);
     }
+    layDraggedPipe(false, src, target);
     reportGeometryToGraph(this);
 }
 
 void
-Edge::dragDest(const QPointF & dst)
+Edge::dragDest(const QPointF& dst,
+               const ConnectorAnchor* target)
 {
     dropPipe();
     setLine( QLineF( dst, line().p2() ) );
@@ -1738,6 +1828,7 @@ Edge::dragDest(const QPointF & dst)
         QPointF pos(((dst.x() + line().p2().x()) / 2.) - 5, ((dst.y() + line().p2().y()) / 2.) - 5);
         _imp->label->setPos(pos);
     }
+    layDraggedPipe(true, dst, target);
     reportGeometryToGraph(this);
 }
 

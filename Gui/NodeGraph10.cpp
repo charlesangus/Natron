@@ -898,7 +898,7 @@ NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
         }
         showCarriedEdge(arrow);
         if (!arrow->isOutputEdge()) {
-            arrow->dragSource(arrow->mapFromScene(mapToScene(viewportPos)));
+            dragArrowEnd(arrow, false, viewportPos);
         }
     }
     _imp->_arrowSelected = arrow;

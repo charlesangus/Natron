@@ -293,6 +293,8 @@ try:
         return [src, deep, crop], None
 
     def build_kind_scene():
+        # The golden shows USD nodes in the classic style.
+        set_case_pref("usdNodeStyle", NODE_STYLE_CLASSIC)
         cube = create("USDCube", "cube", 0, 0)
         merge = create("USDMerge", "sceneMerge", 0, ROW_STEP)
         connect(merge, 0, cube)

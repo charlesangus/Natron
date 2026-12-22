@@ -686,7 +686,7 @@ future core work has solid ground to build on.
 | M587 | Physics Drop Layout | todo | M404, M418, M520 |  | E27 | | | [M587-physics-drop-layout.md](PLAN/MILESTONES/M587-physics-drop-layout.md) |
 | M588 | Light Linker Drag And Drop Panel | todo | M567 |  | E27 | | | [M588-light-linker-drag-and-drop-panel.md](PLAN/MILESTONES/M588-light-linker-drag-and-drop-panel.md) |
 | M589 | Scene Graph Restructure Commands | todo | M575 |  | E27 | | | [M589-scene-graph-restructure-commands.md](PLAN/MILESTONES/M589-scene-graph-restructure-commands.md) |
-| M590 | Non-Modal Notifications | doing | - | natron-executor-1 | E10 | | | [M590-non-modal-notifications.md](PLAN/MILESTONES/M590-non-modal-notifications.md) |
+| M590 | Non-Modal Notifications | doing | - | natron-executor-1 | E10 | | response | [M590-non-modal-notifications.md](PLAN/MILESTONES/M590-non-modal-notifications.md) |
 | M591 | Native EdgeClamp | done | M238 | | E3 | F39 | | [M591-native-edgeclamp.md](PLAN/MILESTONES/M591-native-edgeclamp.md) |
 | M592 | Native EdgeSmear | done | M238 | | E3 | F39 | | [M592-native-edgesmear.md](PLAN/MILESTONES/M592-native-edgesmear.md) |
 | M593 | Native EdgePushVector | done | M238 | | E3 | F39 | | [M593-native-edgepushvector.md](PLAN/MILESTONES/M593-native-edgepushvector.md) |
@@ -1137,6 +1137,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M590 - Non-Modal Notifications, floating toasts (natron-executor-1, 2026-12-22):** five screenshots from gate run 50922032680 sent in chat: frameless cards bottom-right with coloured edges, a stack, action buttons, the bell's history as floating cards with a Clear All / Show Error Log pill, and load warnings. OK, or more changes?
 
 - **M635 - Layered Flatten Clipping And Groups, design and fixtures (natron-executor-5, 2026-12-21):** design sent (`.local/tmp/m635/flatten-design.md`). (1) PSD ground truth for group opacity over overlapping children, a hidden base, clipping inside an isolated group and clipping onto a group: no corpus covers them. (a) someone with Photoshop saves the 64x64 P4 file from the design (recommended), (b) a Photopea-saved PSD, or (c) psd-tools' composite as the reference, labelled as such. (2) Krita fixtures K1/K2 need Krita, which this host cannot download (kde.org unreachable): your desktop, the GPU host or a cloud VM, or build them in Krita from the design. (3) A clipping run whose PSD base is a layer we cannot draw (text, shape, adjustment): leave the clipped layers out of the flatten (recommended) instead of drawing them unclipped?
 

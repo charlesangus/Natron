@@ -543,6 +543,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DPatternSelect "geoPatternSelect"
 #define kShortcutDescActionViewer3DPatternSelect "Select by Pattern"
 
+#define kShortcutIDActionViewer3DRenderRegion "toggleRenderRegion"
+#define kShortcutDescActionViewer3DRenderRegion "Toggle Render Region"
+
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
 

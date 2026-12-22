@@ -449,6 +449,7 @@ TEST_F(ViewerKnobsTest, KnobEditsLeaveHashesUnchanged)
     knobOf<KnobInt>(node, kViewerParamMaxSamples)->setValue(64);
     knobOf<KnobBool>(node, kViewerParamRefinementPaused)->setValue(true);
     knobOf<KnobBool>(node, kViewerParamMapSiblingOverlays)->setValue(false);
+    knobOf<KnobBool>(node, kViewerParamEnableRenderRegion)->setValue(true);
 
     EXPECT_EQ(viewerHash, node->getHashValue());
     EXPECT_EQ(dotHash, dot->getHashValue());
@@ -478,6 +479,8 @@ TEST_F(ViewerKnobsTest, RenderRequestedOnlyByProcessingKnobs)
     knobOf<KnobBool>(node, kViewerParamRefinementPaused)->setValue(true);
     // Overlays are drawn over the frame, so mapping them only redraws.
     knobOf<KnobBool>(node, kViewerParamMapSiblingOverlays)->setValue(false);
+    // The render region edits the render settings node's knob, never the viewer's render.
+    knobOf<KnobBool>(node, kViewerParamEnableRenderRegion)->setValue(true);
     EXPECT_EQ(start, viewer->getKnobRenderRequestCount());
 
     knobOf<KnobBool>(node, kViewerParamFullFrame)->setValue(true);
@@ -1079,4 +1082,40 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsSurviveSaveAndLoad)
     EXPECT_EQ(int(ViewerInstance::eBudgetBoxesBoxShaded), knobOf<KnobChoice>(loaded, kViewerParamBudgetBoxes)->getValue());
     EXPECT_DOUBLE_EQ(20000000., knobOf<KnobDouble>(loadedOther, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(loadedOther, kViewerParamCullDistance)->getValue());
+}
+
+TEST_F(ViewerKnobsTest, EnableRenderRegionDefaultsOffAndSurvivesSaveAndLoad)
+{
+    ProjectPtr project = getApp()->getProject();
+    NodePtr node = createViewer();
+    NodePtr other = createViewer();
+    ASSERT_TRUE(bool(node) && bool(other));
+    const std::string name = node->getScriptName();
+    const std::string otherName = other->getScriptName();
+    KnobBoolPtr enable = knobOf<KnobBool>(node, kViewerParamEnableRenderRegion);
+    ASSERT_TRUE(bool(enable));
+
+    EXPECT_EQ(std::string("Enable Render Region"), enable->getLabel());
+    EXPECT_FALSE(enable->getValue());
+    EXPECT_FALSE(enable->isAnimationEnabled());
+
+    enable->setValue(true);
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("viewer-render-region.ntp");
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, 0));
+
+    project->reset(false, true);
+    node.reset();
+    other.reset();
+    enable.reset();
+
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+    NodePtr loaded = project->getNodeByName(name);
+    NodePtr loadedOther = project->getNodeByName(otherName);
+    ASSERT_TRUE(bool(loaded) && bool(loadedOther));
+    EXPECT_TRUE(knobOf<KnobBool>(loaded, kViewerParamEnableRenderRegion)->getValue());
+    EXPECT_FALSE(knobOf<KnobBool>(loadedOther, kViewerParamEnableRenderRegion)->getValue());
 }

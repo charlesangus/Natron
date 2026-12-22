@@ -39,6 +39,7 @@
 #include "Gui/GuiDensity.h"
 #include "Gui/Label.h"
 #include "Gui/SceneBarCommon.h"
+#include "Gui/SceneRenderRegionEdit.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
 
@@ -123,6 +124,15 @@ SceneTopBar::SceneTopBar(QWidget* parent)
                                                                          NATRON_NAMESPACE::WhiteSpaceNormal));
     layout->addWidget(_renderEverything);
 
+    _renderRegion = new Button(tr("Render Region"), this);
+    _renderRegion->setObjectName(QString::fromUtf8(kViewerParamEnableRenderRegion));
+    _renderRegion->setFocusPolicy(Qt::NoFocus);
+    _renderRegion->setCheckable(true);
+    _renderRegion->setChecked(false);
+    _renderRegion->setDown(false);
+    QObject::connect(_renderRegion, &Button::toggled, this, [this]() { refreshRenderRegionButton(); });
+    layout->addWidget(_renderRegion);
+
     _refineSamples = new Label(QString(), this);
     _refineSamples->setObjectName(QString::fromUtf8("refineSamples"));
     _refineSamples->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("The samples per pixel of the frame shown, against the cap."),
@@ -139,6 +149,7 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _toolOptions->hide();
 
     setActive(false, false);
+    refreshRenderRegionButton();
 }
 
 void
@@ -153,8 +164,28 @@ SceneTopBar::setViewport(SceneViewport* viewport)
     _viewport = viewport;
     if (_viewport) {
         QObject::connect(_viewport, &SceneViewport::displayStateChanged, this, [this]() { refreshView(); });
+        QObject::connect(_viewport, &SceneViewport::renderRegionStateChanged, this, [this]() { refreshRenderRegionButton(); });
     }
     refreshView();
+    refreshRenderRegionButton();
+}
+
+void
+SceneTopBar::refreshRenderRegionButton()
+{
+    SceneRenderRegionEdit::Inputs inputs;
+    if (_viewport) {
+        inputs = _viewport->getRenderRegionInputs();
+    }
+    inputs.enabled = _renderRegion->isChecked();
+    const QString why = SceneRenderRegionEdit::reason(inputs);
+    QString tip = tr("Shows the render region, the active USDRenderSettings node's Data Window, while looking "
+                     "through its camera. Drag the handles to change it; the outside is dimmed.");
+    if (!why.isEmpty()) {
+        tip += QString::fromUtf8("\n\n") + why;
+    }
+    _renderRegion->setEnabled(_viewport && (SceneRenderRegionEdit::isAvailable(inputs) || inputs.enabled));
+    _renderRegion->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tip, NATRON_NAMESPACE::WhiteSpaceNormal));
 }
 
 void
@@ -203,6 +234,12 @@ Button*
 SceneTopBar::getRenderEverythingButton() const
 {
     return _renderEverything;
+}
+
+Button*
+SceneTopBar::getRenderRegionButton() const
+{
+    return _renderRegion;
 }
 
 Label*

@@ -43,6 +43,29 @@ namespace {
     }
 } // namespace
 
+FrameRect
+frameInViewport(double viewportWidth,
+                double viewportHeight,
+                double frameWidth,
+                double frameHeight,
+                double viewWidth,
+                double viewHeight)
+{
+    FrameRect f;
+    if (!(viewWidth > 0.) || !(viewHeight > 0.)) {
+        f.x = 0.;
+        f.y = 0.;
+        f.width = viewportWidth;
+        f.height = viewportHeight;
+        return f;
+    }
+    f.width = viewportWidth * frameWidth / viewWidth;
+    f.height = viewportHeight * frameHeight / viewHeight;
+    f.x = (viewportWidth - f.width) * 0.5;
+    f.y = (viewportHeight - f.height) * 0.5;
+    return f;
+}
+
 Point
 ndcToPixel(const FrameRect& frame, const Point& ndc)
 {

@@ -68,6 +68,7 @@ public:
     SpinBox* getMaxSamplesBox() const;
     Button* getRefinementPausedButton() const;
     Button* getRenderEverythingButton() const;
+    Button* getRenderRegionButton() const;
     Label* getRefineSamplesLabel() const;
 
     /**
@@ -94,6 +95,9 @@ private:
 
     void refreshToolOptions();
     void refreshView();
+    // Enabled while the tool can be used or is on, so it can always be turned off; the tooltip
+    // says why it is disabled or read-only.
+    void refreshRenderRegionButton();
 
     QPointer<SceneViewport> _viewport;
     QToolButton* _menus[3];
@@ -101,6 +105,7 @@ private:
     SpinBox* _maxSamples;
     Button* _refinementPaused;
     Button* _renderEverything;
+    Button* _renderRegion;
     Label* _refineSamples;
     QWidget* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;

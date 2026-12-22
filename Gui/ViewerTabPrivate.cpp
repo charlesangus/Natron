@@ -71,6 +71,7 @@ ViewerTabPrivate::ViewerTabPrivate(ViewerTab* publicInterface,
     , maxSamplesBox(NULL)
     , refinementPausedButton(NULL)
     , renderEverythingButton(NULL)
+    , renderRegionButton(NULL)
     , refineSamplesLabel(NULL)
     , bars()
     , toggleToolBarAction(NULL)

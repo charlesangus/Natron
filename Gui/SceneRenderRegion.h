@@ -70,6 +70,19 @@ enum HandleEnum {
     eHandleTopRight
 };
 
+/**
+ * @brief Where the frame lands in a viewport of viewportWidth x viewportHeight pixels, when the
+ * frame's screen window is frameWidth x frameHeight and the viewport shows a window of viewWidth x
+ * viewHeight in the same units, both centred alike: two conformed windows of one camera keep its
+ * aperture offset as their centre. A frame of the same size as the view fills the viewport.
+ **/
+FrameRect frameInViewport(double viewportWidth,
+                          double viewportHeight,
+                          double frameWidth,
+                          double frameHeight,
+                          double viewWidth,
+                          double viewHeight);
+
 Point ndcToPixel(const FrameRect& frame, const Point& ndc);
 Point pixelToNdc(const FrameRect& frame, const Point& pixel);
 

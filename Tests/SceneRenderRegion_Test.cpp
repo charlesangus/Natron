@@ -207,3 +207,24 @@ TEST(SceneRenderRegionTest, NdcPixelRoundTrip)
     EXPECT_NEAR(region.xmax, back.xmax, 1e-12);
     EXPECT_NEAR(region.ymax, back.ymax, 1e-12);
 }
+
+TEST(SceneRenderRegionTest, FrameInViewportCentresTheConformedFrame)
+{
+    // A frame half as wide as the view and as tall.
+    const FrameRect f = frameInViewport(800., 400., 18., 24., 36., 24.);
+    EXPECT_DOUBLE_EQ(200., f.x);
+    EXPECT_DOUBLE_EQ(0., f.y);
+    EXPECT_DOUBLE_EQ(400., f.width);
+    EXPECT_DOUBLE_EQ(400., f.height);
+
+    const FrameRect same = frameInViewport(800., 400., 36., 24., 36., 24.);
+    EXPECT_DOUBLE_EQ(0., same.x);
+    EXPECT_DOUBLE_EQ(0., same.y);
+    EXPECT_DOUBLE_EQ(800., same.width);
+    EXPECT_DOUBLE_EQ(400., same.height);
+
+    // An empty view window fills the viewport rather than dividing by zero.
+    const FrameRect empty = frameInViewport(800., 400., 18., 24., 0., 24.);
+    EXPECT_DOUBLE_EQ(800., empty.width);
+    EXPECT_DOUBLE_EQ(400., empty.height);
+}

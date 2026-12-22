@@ -90,6 +90,7 @@
 #define kViewerParamDownscaleLevel "downscaleLevel"
 #define kViewerParamMaxSamples "maxSamples"
 #define kViewerParamRenderEverything "renderEverything"
+#define kViewerParamEnableRenderRegion "enableRenderRegion"
 #define kViewerParamRefinementPaused "refinementPaused"
 #define kViewerParamPolygonBudgetGroup "polygonBudgetGroup"
 #define kViewerParamPolygonBudget "polygonBudget"

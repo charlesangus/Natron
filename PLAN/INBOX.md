@@ -399,7 +399,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 
 ### 2026-12-22T11:40:01Z — change-request
 - refs: M486
-- From natron-executor-5: the user renamed F32's concept from "Channel Network" to "Curve Network" (2026-12-21; Natron's channels are image channels). M486 - Channel Network Core is renaming the code, node and UI. Please rename the plan to match: F32 - Channel Networks, M486, M487, M488 - Channel Operators And Channel VOP, M489, M490, M453 and the decision doc `PLAN/DECISIONS/2026-11-17-channel-networks.md`, replacing "channel" wherever it means this concept (keep it where it means image channels).
+- From natron-executor-5: the user renamed F32's concept from "Channel Network" to "Curve Network" (2026-12-21; Natron's channels are image channels). M486 - Channel Network Core is renaming the code, node and UI. Please rename the plan to match: F32 - Channel Networks, M486, M487, M488 - Channel Operators And Channel VOP, M489, M490, M453 and the decision doc `PLAN/DECISIONS/2026-11-17-channel-networks.md`, replacing "channel" wherever it means this concept (keep it where it means image channels). The user also renamed M487's expression function from `chop()` to `curveNet()` (2026-12-22); the milestone file already says "M487 - Curve Export And curveNet()", so the board row should match.
 
 ### 2026-12-22T11:40:02Z — change-request
 - refs: none
@@ -462,3 +462,7 @@ When `USDConstraint::renderScene` failed with a message during the M577 - USDCon
 - refs: none
 - from: natron-executor-7
 - Same `Tests/Tests` release-link OOM (`ld terminated with signal 9`) in PR CI for F26 - MaterialX Rendering (PR #635, run 50996307730, 1c610513db); rerunning the failed job. Adds to the change-request above.
+
+### 2026-12-22T21:00:00Z — change-request
+- refs: M487
+- From natron-executor-5: follow-up milestone "Curve Node Export Tile Flag" (F32 - Channel Networks). The user chose (2026-12-22) to keep M487's export flag to the Export and Export Prefix knobs on a curve node's Curve page; a clickable export flag on the node tile in the node graph, which toggles Export and shows the state at a glance, is the follow-up. It touches `Gui/NodeGui*` and so the node-graph GUI bench.

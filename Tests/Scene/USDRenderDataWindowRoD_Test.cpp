@@ -119,9 +119,9 @@ TEST_F(USDRenderDataWindowRoDTest, CentredHalfWindowIsHalfTheFormatAndTheFormatS
     EXPECT_DOUBLE_EQ(150., rod.x2);
     EXPECT_DOUBLE_EQ(75., rod.y2);
 
-    NodeMetadata metadata;
-    ASSERT_EQ(eStatusOK, render->getPreferredMetadataAt(1., ViewIdx(0), metadata));
-    const RectI format = metadata.getOutputFormat();
+    NodeMetadataConstPtr metadata = render->getMetadata(1., ViewIdx(0));
+    ASSERT_TRUE(metadata != nullptr);
+    const RectI format = metadata->getOutputFormat();
     EXPECT_EQ(0, format.x1);
     EXPECT_EQ(0, format.y1);
     EXPECT_EQ(kWidth, format.x2);

@@ -86,7 +86,7 @@ const double kOverscan[4] = { -0.1, 0., 1.1, 1. };
 const RectI kOverscanPixels(-10, 0, 106, kHeight);
 
 /**
- * Storm is held to its golden tolerance: GL rasterises the narrowed frustum's edges with its own
+ * Storm is held to its golden tolerance: GL rasterises the cropped camera framing's edges with its own
  * rounding, so a pixel differs when a channel is off by more than kStormChannelTolerance, at most
  * kStormDifferingFraction of them may, and the mean colour difference stays below
  * kStormMeanTolerance.

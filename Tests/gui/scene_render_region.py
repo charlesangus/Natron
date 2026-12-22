@@ -50,6 +50,9 @@ TOLERANCE = 0.02
 KNOB = "enableRenderRegion"
 STORM_TIP = "Storm renders the whole view"
 NO_SETTINGS_TIP = "Add a USDRenderSettings node to set a render region"
+# USDRead's Initial Draw menu index for Geometry: a new USDRead boxes its top-level prims, and a boxed
+# /World leaves the cube out of both the Storm view and the Cycles render.
+INITIAL_DRAW_GEOMETRY = 3
 
 try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
@@ -63,6 +66,7 @@ try:
 
     read = app.createNode("USDRead")
     require(read is not None, "create USDRead", plugin_problem("USDRead"))
+    read.getParam("initialDraw").setValue(INITIAL_DRAW_GEOMETRY)
     read.getParam("filename").setValue(os.path.join(FIXTURES, "scene-render-region.usda"))
     settings = app.createNode("USDRenderSettings")
     require(settings is not None, "create USDRenderSettings", plugin_problem("USDRenderSettings"))

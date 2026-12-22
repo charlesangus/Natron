@@ -33,6 +33,7 @@
 #include <QThread>
 
 #include "Engine/AppInstance.h"
+#include "Engine/Curve.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -139,6 +140,7 @@ struct ValueSource {
     KnobIPtr knob;
     int dimension = 0;
     bool hasExpression = false;
+    bool driven = false;
     bool variesOverTime = false;
 };
 
@@ -153,6 +155,7 @@ findValueSource(const KnobIPtr& knob,
     for (;;) {
         const KnobHelper* helper = dynamic_cast<const KnobHelper*>(source.knob.get());
         if (helper && helper->getDriver(source.dimension)) {
+            source.driven = true;
             source.variesOverTime = true;
 
             return source;
@@ -195,6 +198,10 @@ readChecked(const KnobIPtr& knob,
     if (source.hasExpression && !source.knob->isExpressionValid(source.dimension, nullptr)) {
         // The state is the expression's, not this read's: a kept result returns without looking at
         // it, so a failure at another frame still shows. Evaluating again settles this frame.
+        // Clearing is safe from a worker, even on another node's knob: the results are only a
+        // cache, cleared under its write lock, and the generation it moves makes any evaluation
+        // already running drop its result instead of storing it. A render thread reading at the
+        // same time computes its value again; nothing else changes.
         source.knob->clearExpressionsResults(source.dimension);
         result = read();
         std::string reason;
@@ -235,6 +242,19 @@ public:
         }
 
         return _bool->getValueAtTime(frame, dimension, ViewIdx(0)) ? 1. : 0.;
+    }
+
+    // What valueAt() returns for a value read from the knob's curve.
+    double fromCurve(double value) const
+    {
+        if (_double) {
+            return value;
+        }
+        if (_int) {
+            return (double)(int)value;
+        }
+
+        return (bool)value ? 1. : 0.;
     }
 
 private:
@@ -541,6 +561,25 @@ ChannelNode::sampleKnob(const ChannelCookContext& context,
     const std::size_t count = source.variesOverTime ? context.sampleCount() : 1;
 
     values->values.assign(count, 0.);
+    // Read once under the curve's lock, so that an edit during the cook cannot mix old and new
+    // keys. Only an undriven, unexpressed, unlinked curve is read this way: anything else decides
+    // the value elsewhere.
+    std::shared_ptr<const Curve> curve;
+    if (source.variesOverTime && !source.driven && !source.hasExpression && (source.knob == knob)) {
+        if (const CurvePtr live = knob->getCurve(ViewIdx(0), dimension)) {
+            curve = live->makeLockedCopy();
+        }
+    }
+    if (curve && (curve->getKeyFramesCount() > 0)) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (context.isCancelled()) {
+                return false;
+            }
+            values->values[i] = numeric.fromCurve(curve->getValueAt(context.sampleFrame(i)));
+        }
+
+        return true;
+    }
     for (std::size_t i = 0; i < count; ++i) {
         // One expression can take longer than all the rest of a cook.
         if (context.isCancelled()) {

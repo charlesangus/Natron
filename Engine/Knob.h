@@ -63,11 +63,6 @@ NATRON_NAMESPACE_ENTER
 class ContentHasher;
 
 /**
- * @brief KnobI is deliberately not a QObject: knobs are created in large
- * numbers and must stay lightweight and copyable. This companion class
- * carries the signals a knob needs to emit on its behalf.
- **/
-/**
  * @brief Why KnobHolder::onReadDependenciesChanged() is called.
  **/
 enum KnobReadDependencyChangeEnum {
@@ -84,6 +79,11 @@ enum KnobReadDependencyChangeEnum {
     eKnobReadDependencyRefreshed
 };
 
+/**
+ * @brief KnobI is deliberately not a QObject: knobs are created in large
+ * numbers and must stay lightweight and copyable. This companion class
+ * carries the signals a knob needs to emit on its behalf.
+ **/
 class KnobSignalSlotHandler
     : public QObject
 {

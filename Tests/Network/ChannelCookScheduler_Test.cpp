@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -79,13 +80,21 @@ public:
         _changed.notify_all();
     }
 
+    // Lets the cook started as number go on, and holds the others still held.
+    void release(int number)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _released.insert(number);
+        _changed.notify_all();
+    }
+
     void enter(const ChannelCookContext& context)
     {
         std::unique_lock<std::mutex> lock(_mutex);
         ++_running;
         const int number = ++_started;
         _changed.notify_all();
-        while ((number <= _held) && !context.isCancelled()) {
+        while ((number <= _held) && (_released.count(number) == 0) && !context.isCancelled()) {
             // Cancelling only sets a flag, so it is polled.
             _changed.wait_for(lock, std::chrono::milliseconds(1));
         }
@@ -124,6 +133,7 @@ private:
     mutable std::mutex _mutex;
     std::condition_variable _changed;
     int _held = 0;
+    std::set<int> _released;
     int _started = 0;
     int _running = 0;
     int _cancelled = 0;
@@ -543,6 +553,50 @@ TEST_F(ChannelCookSchedulerTest, EditDuringCookDiscarded)
     ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
     EXPECT_EQ(2, gate->started());
     EXPECT_EQ(1., firstSample(node));
+}
+
+TEST_F(ChannelCookSchedulerTest, AlternatingHashStillShowsCooks)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    gate->hold(1000);
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(waitUntil([&]() { return gate->running() == 1; }));
+
+    // Each edit brings back a hash cooked for before. The first four of those cancel the running
+    // cook; from then on it is left running.
+    for (int edit = 1; edit <= 5; ++edit) {
+        gainOf(node)->setValue((edit % 2) ? 2. : 1.);
+        ASSERT_TRUE(pumpUntil([&]() { return (gate->started() == edit + 1) && (gate->cancelled() == edit); })) << edit;
+    }
+    gainOf(node)->setValue(1.);
+    for (int i = 0; i < 50; ++i) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    ASSERT_EQ(6, gate->started());
+    ASSERT_EQ(5, gate->cancelled());
+
+    // Finished for a hash that has moved on, it is shown while the next cook runs.
+    gate->release(6);
+    ASSERT_TRUE(pumpUntil([&]() { return gate->started() == 7; }));
+    EXPECT_EQ(2., firstSample(node));
+    EXPECT_TRUE(scheduler().published(node).cooking);
+
+    // The restarts still count, so another edit leaves this cook running too.
+    gainOf(node)->setValue(2.);
+    for (int i = 0; i < 50; ++i) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    EXPECT_EQ(7, gate->started());
+    EXPECT_EQ(5, gate->cancelled());
+
+    gate->open();
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && (firstSample(node) == 2.); }));
+    EXPECT_EQ(8, gate->started());
+    EXPECT_EQ(5, gate->cancelled());
 }
 
 TEST_F(ChannelCookSchedulerTest, UnchangedHashDoesNotRecook)

@@ -419,6 +419,28 @@ TEST_F(ChannelFetch, ConvertsIntBoolAndChoice)
     EXPECT_EQ(std::vector<double>(10, 1.), set.channel(2).samples());
 }
 
+TEST_F(ChannelFetch, AnimatedIntAndBoolMatchTheirKnobs)
+{
+    const NATRON_NAMESPACE::EffectInstancePtr effect = move->getEffectInstance();
+    const KnobIntPtr count = effect->createIntKnob("count", "Count", 1);
+    const KnobBoolPtr enabled = effect->createBoolKnob("enabled", "Enabled");
+    ASSERT_TRUE(count && enabled);
+    count->setValueAtTime(1., -3, ViewSpec::all(), 0);
+    count->setValueAtTime(10., 8, ViewSpec::all(), 0);
+    enabled->setValueAtTime(1., false, ViewSpec::all(), 0);
+    enabled->setValueAtTime(10., true, ViewSpec::all(), 0);
+
+    setKnobs(fetch, "Move.count Move.enabled");
+    ChannelSampleSet set;
+    std::string error;
+    ASSERT_TRUE(cook(fetch, &set, &error)) << error;
+    ASSERT_EQ(2u, set.channelCount());
+    for (int frame = 1; frame <= 10; ++frame) {
+        EXPECT_EQ((double)count->getValueAtTime(frame, 0, ViewIdx(0)), set.channel(0).samples()[frame - 1]) << frame;
+        EXPECT_EQ(enabled->getValueAtTime(frame, 0, ViewIdx(0)) ? 1. : 0., set.channel(1).samples()[frame - 1]) << frame;
+    }
+}
+
 TEST_F(ChannelFetch, KeyEditRekeys)
 {
     const KnobDoublePtr rotate = number(move, kTransformNodeParamRotate);

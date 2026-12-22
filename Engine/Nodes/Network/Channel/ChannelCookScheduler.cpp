@@ -287,6 +287,7 @@ struct Task {
     U64 marks = 0;
     U64 pass = 0; //< the last refresh that wanted it
     bool retired = false;
+    bool leftRunning = false; //< kept for a hash it no longer matches
 };
 
 typedef std::shared_ptr<Task> TaskPtr;
@@ -512,15 +513,19 @@ ChannelCookScheduler::Implementation::collectFinished()
             record->task.reset();
         }
         if (job.outcome == Outcome::Cooked) {
-            if (record) {
-                record->restarts = 0;
-            }
             if (!marked) {
                 cache->insert(task->key, job.result);
                 if (record) {
                     record->set = job.result;
                     record->setKey = task->key;
+                    record->restarts = 0;
                 }
+            } else if (record && task->leftRunning) {
+                // Edits that keep coming would otherwise show nothing at all. It may be older than
+                // the hash, so it is shown but never found again by one, and the restarts still
+                // count: the next cook is left running at once rather than cancelled.
+                record->set = job.result;
+                record->setKey = 0;
             }
         } else if ((job.outcome == Outcome::Failed) && record) {
             noteFailure(record, task->key, job.error, marked);
@@ -647,6 +652,7 @@ ChannelCookScheduler::Implementation::resolveChannelNode(const NodePtr& node,
     }
     if (join || leaveRunning) {
         record->task->pass = pass;
+        record->task->leftRunning = record->task->leftRunning || leaveRunning;
         result.kind = join ? Resolved::eCooking : Resolved::eBlocked;
         result.task = join ? record->task : TaskPtr();
 

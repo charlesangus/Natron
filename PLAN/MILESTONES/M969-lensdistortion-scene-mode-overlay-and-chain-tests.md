@@ -49,6 +49,8 @@ Today (F34 tree): `canOfferInverseWarp` (~l.1546) calls `renderModel` but tests 
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/m132_lens_distortion.py Tests/gui/m435_overlays_through_warps.py Tests/gui/m498_lens_from_scene.py"` green, and the user's pick of the chain-error option recorded in `## Decisions`.
+- 2026-12-22 — **Review (Claude; Codex out of quota for round 2):** round 1 had 1 major, 2 minor and 1 nit, all fixed (2381453331). The major one: a chained scene lens now builds its map from the model it was offered on, through the new `EffectInstance::getInverseWarpMapFactory`. `setPersistentMessage` now returns false when it drops a message. Gate 4 found that Scene-mode `getInverseWarpMap` built a map on an invalid model for a pass-through lens; it now returns null unless the lens resolves (5e5e64a98d). Round 2 had 1 minor and 2 nits, all fixed (e96420c3a5): the factory now captures the crop together with the model.
+- 2026-12-22 — **Done:** gate 6 (run 51004522280) green: ctest 1521/1521 (EdgePolicyMatrix passed only on retry), m132 127/0, m435 198/0, m498 72/0. PR #758 squash-merged into feature/f34-scene-lens-distortion (a625c36224).
 
 ## Decisions
 - 2026-12-21 — **Chain error (user):** option A. A Model Source = Scene LensDistortion whose scene lens fails to resolve leaves the warp chain, so the render fails exactly as it does unchained; the error stays on LensDistortion. Rejected: carrying the error down the chain (B) and keeping black (C).

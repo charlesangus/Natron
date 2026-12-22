@@ -359,3 +359,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T11:40:02Z — change-request
 - refs: none
 - From natron-executor-5: test failure on a branch based on main 510484031a: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed and still failed on rerun (Tests/Scene/USDRenderMoonRay_Test.cpp:3764, worst 0.125 vs bound 0.01) in gate run 50940740961 (M720 - Level-Set Isosurface Display). This is one of the tests M958 - MoonRay Deep Fog Test Flakes fixes; it should stop once M958 lands.
+
+### 2026-12-22T12:30:00Z — change-request
+- refs: none
+- From natron-executor-5: test failures in gate run 50949486552 (M576 - Point Instance Extract And Prune, acb34283cd, based on F50): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed (120 s) and failed again on rerun; `NatronUtilityRasterPart4` passed only on retry. Neither touches M576's files; the same two have flaked on other branches today (gate 50928360210).

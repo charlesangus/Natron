@@ -11,7 +11,7 @@ session through the Viewer and is the variant the GUI gate runs. See README.md.
 import os
 import sys
 
-BG2_MODE_CAMERA = 1
+BG2_PROJECTION_CAMERA = 1
 TILE_RESOLUTION_1K = 0
 FRAME_RANGE_MANUAL = 1
 BAKE_SIZE = 1024
@@ -84,7 +84,7 @@ def build(app):
     paint = make("USDTexturePaint", "Paint", 1260, 60)
     knob(paint, "tileResolution").setValue(TILE_RESOLUTION_1K)
     knob(paint, "bakeOutputPath").setValue(PAINT_PATH)
-    knob(paint, "bg2Mode").setValue(BG2_MODE_CAMERA)
+    knob(paint, "bg2Projection").setValue(BG2_PROJECTION_CAMERA)
     knob(paint, "bg2CameraPath").setValue("/" + camera.getScriptName())
     colour = knob(paint, "strokeColor")
     for dim, value in enumerate((0.9, 0.1, 0.1)):

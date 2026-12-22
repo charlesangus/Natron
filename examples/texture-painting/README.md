@@ -28,7 +28,7 @@ screenshots the graph and the 3D view (`example-graph-and-3d.png` in `$NATRON_GU
 2. Projection
    - `USDCamera1` "Projection camera": 3 units in front of the sphere, looking at it.
    - `CheckerBoard2` "Projection source image": a large cyan and yellow checker. It is on Paint's Bg2 input,
-     which has Bg2 Mode set to Camera and Bg2 Camera Path `/USDCamera1`.
+     which has Bg2 Projection set to Camera and Bg2 Camera Path `/USDCamera1`.
    - `USDMerge1` "Scene (sphere + camera)": puts the sphere and the camera in one scene, so Paint can see both.
 3. Paint
    - `USDTexturePaint1` "Paint": paints on the sphere's UVs into one 1K tile (UDIM 1001). Bake Output Path
@@ -60,5 +60,5 @@ screenshots the graph and the 3D view (`example-graph-and-3d.png` in `$NATRON_GU
    surface under the brush: the projection is baked into the strokes you paint, not over the whole sphere.
 4. Moving `USDCamera1` (translate or rotate) and painting again reveals the image from the new place. Earlier
    strokes keep the projection they were painted with.
-5. To try the other mode, set Paint's Bg2 Mode to Screen: the image sits in the view, with handles in the
+5. To try the other projection, set Paint's Bg2 Projection to Viewport: the image sits in the view, with handles in the
    Viewer to move, scale and rotate it before painting.

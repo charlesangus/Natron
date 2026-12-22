@@ -22914,6 +22914,8 @@ SceneViewport::paintOverlay(QPainter& painter)
     drawPaintOverlays(painter, _imp->renderer.getViewPose(w, h, &pose), pose);
     if (_imp->attribPaintActive()) {
         _imp->attribPaint->drawOverlay(painter, _imp->attribPaintView(this), _imp->cursorPos, _imp->cursorInside, _imp->attribPaintDisplayed());
+    } else if (_imp->attribPaint) {
+        _imp->attribPaint->publishInactive();
     }
     if (!_imp->transformMessage.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));

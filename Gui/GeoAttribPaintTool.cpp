@@ -404,6 +404,8 @@ GeoAttribPaintTool::setTarget(const NodePtr& node)
         _disabledConnection = QObject::connect(node.get(), &Node::disabledKnobToggled, this, [this](bool disabled) {
             onDisabledToggled(disabled);
         });
+    } else {
+        publishInactive();
     }
     if (_view) {
         _view->update();
@@ -655,6 +657,19 @@ GeoAttribPaintTool::wheel(double steps,
     }
 
     return true;
+}
+
+void
+GeoAttribPaintTool::publishInactive()
+{
+    if (!_view) {
+        return;
+    }
+    _view->setProperty("natronGeoAttribPaintTarget", QString());
+    _view->setProperty("natronGeoAttribPaintCursor", QVariant());
+    _view->setProperty("natronGeoAttribPaintPath", 0);
+    _view->setProperty("natronGeoAttribPaintHud", QString());
+    _view->setProperty("natronGeoAttribPaintMessage", QString());
 }
 
 void

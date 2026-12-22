@@ -139,6 +139,12 @@ public:
                      bool cursorInside,
                      const GeoDetailConstPtr& displayed);
 
+    /**
+     * @brief Publishes that the view paints no node and draws no brush, for when it does not
+     * call drawOverlay().
+     **/
+    void publishInactive();
+
 protected:
     bool eventFilter(QObject* watched, QEvent* e) override;
 

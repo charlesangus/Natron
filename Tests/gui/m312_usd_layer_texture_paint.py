@@ -54,8 +54,8 @@ try:
 
     # Software GL reports a few MB free, under the automatic budget's headroom, so that budget would
     # load no texture and the paint would read its texture's transparent fallback.
-    budget = NatronEngine.natron.getSettings().getParam("gpuTextureBudget")
-    require(budget is not None, "Preferences have a gpuTextureBudget parameter")
+    budget = NatronEngine.natron.getSettings().getParam("GPUTextureBudget")
+    require(budget is not None, "Preferences have a GPUTextureBudget parameter")
     original_budget = budget.getValue()
     budget.setValue(TEXTURE_BUDGET_MB)
 

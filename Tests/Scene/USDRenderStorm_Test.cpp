@@ -3416,10 +3416,10 @@ private:
     class FixedTextureBudget {
     public:
         explicit FixedTextureBudget(int megabytes)
-            : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("gpuTextureBudget"))
+            : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("GPUTextureBudget"))
             , _previous(_knob ? _knob->getValue() : 0)
         {
-            EXPECT_TRUE(_knob != nullptr) << "the settings have no gpuTextureBudget";
+            EXPECT_TRUE(_knob != nullptr) << "the settings have no GPUTextureBudget";
             if (_knob) {
                 _knob->setValue(megabytes);
             }

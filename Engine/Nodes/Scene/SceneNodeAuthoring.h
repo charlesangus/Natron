@@ -726,6 +726,13 @@ std::string describeNoMatch(const std::string& pattern,
  **/
 std::string describeReferenceWarnings(const PatternMatches& matches);
 
+/**
+ * @brief The op name to author on prim: base, or base_2, base_3, ... if prim has an attribute of
+ * that name already.
+ **/
+std::string getFreeOpName(const PXR_NS::UsdPrim& prim,
+                          const std::string& base);
+
 } // namespace SceneNodeAuthoring
 
 NATRON_NAMESPACE_EXIT

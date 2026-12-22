@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-22 — retry flake in M885 - Pyro Force Microsolvers gate 5
+- type: change-request
+- refs: M906
+- from: natron-executor-8
+
+Gate 5 (run 51011559265, fast, d3f2cf6269): `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed on shard 1 (93 s) and passed on retry. M885 changes no USD render or GPU memory code. Second USDRenderNodeTest retry in two days (M884 gate 4 hit `AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover`). Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-22 — retry flake: EdgePolicyMatrixTest (again)
 - type: change-request
 - refs: M906

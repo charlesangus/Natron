@@ -381,7 +381,7 @@ TEST_F(CurveNetworkTest, CreatesOneOutput)
     EXPECT_EQ(std::vector<std::string>({ kCurveNetTarget }), network->getTargets());
     std::list<std::string> grouping;
     network->getPluginGrouping(&grouping);
-    EXPECT_EQ(std::list<std::string>({ PLUGIN_GROUP_TIME }), grouping);
+    EXPECT_EQ(std::list<std::string>({ PLUGIN_GROUP_OTHER }), grouping);
 
     network->populateNewGraph();
     EXPECT_EQ(1u, network->getNodes().size());

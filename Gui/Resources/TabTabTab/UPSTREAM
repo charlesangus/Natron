@@ -70,6 +70,11 @@ Local patches:
   system expose what the popup covered while the choice runs, so the host
   can repaint it in the same frame as the choice's result rather than in a
   frame of its own.
+- patches/0007-launch-initial-text.patch — tabtabtab_nuke_core.py's
+  launch() takes initial_text (default None) and TabTabTabWidget gains
+  prefill(text): when given, the next show opens with that text in the
+  input in place of the query the last choice left, so a host can open
+  the popup empty. Without it, behaviour is unchanged.
 - tests/test_host_hooks.py is a new test file, added by Natron (not from
   upstream), covering set_main_window_finder(), _find_main_window(),
   set_row_metrics(), _row_height() and _visible_rows().

@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBTRANSFER "GeoAttribTransfer"
@@ -58,7 +59,7 @@ enum GeoAttribTransferKernelEnum {
 };
 
 struct GeoAttribTransferParams {
-    // Group patterns (see geoSelectElements()). Read over points for point attributes and over
+    // Group patterns (see geoSelectGroupAs()). Read over points for point attributes and over
     // primitives for primitive and vertex attributes on the source; over each attribute's own
     // class on the destination. Empty selects every element.
     std::string destinationGroup;
@@ -118,14 +119,17 @@ public:
                        "proximity. Points take a blend of their nearest source points; primitives and "
                        "vertices take the values of the closest part of the Source's surface. A distance "
                        "threshold limits the reach, with an optional soft edge.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribTransfer.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
         .geoGroupKnob = kGeoAttribTransferParamDestinationGroup,
         .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
+        // Source only lends its attributes; Destination is the geometry that gets them.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -154,8 +158,8 @@ private:
                                        ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _destinationGroup;
-    KnobStringWPtr _sourceGroup;
+    GeoGroupKnobs _destinationGroup;
+    GeoGroupKnobs _sourceGroup;
     KnobStringWPtr _pointAttributes;
     KnobStringWPtr _vertexAttributes;
     KnobStringWPtr _primitiveAttributes;

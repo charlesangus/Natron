@@ -39,6 +39,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -68,6 +69,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
@@ -78,6 +80,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Tests/Scene/CyclesTestUtils.h"
 #include "Tests/Scene/MoonRayTestProcesses.h"
 #include "Tests/TestWatchdog.h"
@@ -536,6 +539,7 @@ protected:
         EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
         _stage.reset();
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, std::map<std::string, PXR_NS::VtValue>());
         BaseTest::TearDown();
         _watchdog.stop();
     }
@@ -833,6 +837,64 @@ protected:
             << "the headlight stays with Render Everything on";
         // Less the engines the worker makes again when a delegate is slow to show a restart.
         EXPECT_EQ(builds + (_render->getStatus().unseenRemakes - remakesBefore), HydraRender::getEngineBuildCount());
+    }
+
+    /**
+     * The view's headlight on, off, on and off again over the near cube lit by the red key alone.
+     * Each frame with it off is lit red by the key, not merely dimmer than the headlit one: a
+     * delegate that left the stage's lights out after the headlight would show black. Each frame
+     * with it on is lit white, unless the delegate has no light to put at the camera and renders
+     * the stage's lights anyway.
+     **/
+    void checkHeadlightToggles(const char* renderer)
+    {
+        ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), renderer));
+        if (std::string(renderer) == kMoonRayRendererId) {
+            // MoonRay's pixel samples 8.
+            _render->setMaxSamples(64);
+        }
+        sync(withKey(_base));
+        const int c = kSize / 2;
+        const auto centre = [c](const ProgressiveRender::Frame& frame, int channel) {
+            return meanOver(frame, c - 2, c + 2, c - 2, c + 2, channel, std::function<bool(int, int)>());
+        };
+        const std::shared_ptr<const ProgressiveRender::Frame> keyOnly = lastWhenDone(0);
+        ASSERT_TRUE(bool(keyOnly));
+        const float keyRed = centre(*keyOnly, 0);
+        ASSERT_GT(keyRed, 0.02f) << "the key light does not light the near cube";
+        ASSERT_LT(centre(*keyOnly, 1), 0.1f * keyRed) << "something other than the red key lights the near cube";
+
+        ProgressiveRender::View lit = _view;
+        lit.headlight = true;
+        for (int round = 0; round < 2; ++round) {
+            std::size_t mark = publishedCount();
+            _render->setView(lit);
+            const std::shared_ptr<const ProgressiveRender::Frame> on = lastWhenDone(mark);
+            ASSERT_TRUE(bool(on));
+            const ProgressiveRender::Status onStatus = _render->getStatus();
+            ASSERT_TRUE(onStatus.headlightAsked);
+            const float onRed = centre(*on, 0);
+            const float onGreen = centre(*on, 1);
+            if (onStatus.headlight) {
+                EXPECT_GT(onGreen, 0.01f) << "round " << round << ": the light on the near cube is not the white headlight";
+            } else {
+                EXPECT_GT(onRed, 0.5f * keyRed) << "round " << round << ": the key does not light the near cube";
+            }
+
+            mark = publishedCount();
+            _render->setView(_view);
+            const std::shared_ptr<const ProgressiveRender::Frame> off = lastWhenDone(mark);
+            ASSERT_TRUE(bool(off));
+            EXPECT_FALSE(_render->getStatus().headlightAsked);
+            EXPECT_FALSE(_render->getStatus().headlight);
+            const float offRed = centre(*off, 0);
+            const float offGreen = centre(*off, 1);
+            std::printf("[          ] round %d, the near cube's red and green: %g %g by the key, %g %g headlight on, %g %g headlight off\n",
+                        round, keyRed, centre(*keyOnly, 1), onRed, onGreen, offRed, offGreen);
+            EXPECT_GT(offRed, 0.02f) << "round " << round << ": the near cube is unlit with the headlight off";
+            EXPECT_GT(offRed, 0.5f * keyRed) << "round " << round << ": the key light does not light the near cube after the headlight";
+            EXPECT_LT(offGreen, 0.1f * offRed) << "round " << round << ": the headlight stays with it off";
+        }
     }
 
     // Waits for the render to finish from the mark-th frame on, and gives its last frame's prims.
@@ -1241,6 +1303,80 @@ TEST_F(ProgressiveRenderTest, ARenderEndedWhileItsWorkerAsksForThreadsEndsItsWor
     gate->changed.notify_all();
     ender.join();
     EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+}
+
+// A render destroyed while its worker waits for a busy reaper, before making its engine, ends its
+// worker promptly: quitting ends that wait, which would otherwise last as long as the reaper's
+// teardown, a second or more for an aborted Cycles engine.
+TEST_F(ProgressiveRenderTest, ARenderEndedWhileItsWorkerWaitsForTheReaperEndsPromptly)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    // Stands in for an aborted engine: the reaper holds it until the test lets it go.
+    class HeldItem : public EngineReaper::Item {
+    public:
+        explicit HeldItem(const std::shared_future<void>& release)
+            : _release(release)
+        {
+        }
+
+        ~HeldItem() override
+        {
+            _release.wait();
+        }
+
+    private:
+        std::shared_future<void> _release;
+    };
+    // Lets the item go however the test ends, or the reaper would never go idle.
+    struct Release {
+        std::promise<void> promise;
+        bool done = false;
+
+        void now()
+        {
+            if (!done) {
+                done = true;
+                promise.set_value();
+            }
+        }
+
+        ~Release()
+        {
+            now();
+        }
+    } release;
+    const std::shared_future<void> released = release.promise.get_future().share();
+
+    ASSERT_TRUE(HydraRender::waitForReapedEngines(30000));
+    static const int owner = 0;
+    std::unique_ptr<EngineReaper::Item> held(new HeldItem(released));
+    ASSERT_TRUE(EngineReaper::instance().reap(&held, &owner));
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+
+    ASSERT_TRUE(start());
+    const std::chrono::steady_clock::time_point waitEnd = std::chrono::steady_clock::now() + kTimeout;
+    while ((HydraRender::getReaperWaiterCount() == 0) && (std::chrono::steady_clock::now() < waitEnd)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GT(HydraRender::getReaperWaiterCount(), 0) << "the worker never waited for the reaper";
+    EXPECT_FALSE(EngineReaper::instance().isIdle());
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the worker made its engine while the reaper was busy";
+
+    _listened = nullptr;
+    const std::chrono::steady_clock::time_point ended = std::chrono::steady_clock::now();
+    _render.reset();
+    EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+    const long long ms = millisecondsSince(ended);
+    std::printf("[ QUIT     ] the worker ended %lld ms after its render, the reaper still busy\n", ms);
+    EXPECT_LT(ms, 400) << "the worker waited for the reaper after its render ended";
+    EXPECT_EQ(0, HydraRender::getReaperWaiterCount());
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the worker made its engine after its render ended";
+    EXPECT_FALSE(EngineReaper::instance().isIdle());
+
+    release.now();
+    EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
 }
 
 // Ten edits while the render refines restart it once, and no frame of the scene before them is
@@ -1770,6 +1906,32 @@ TEST_F(ProgressiveRenderTest, AHeadlightStandsInForHiddenLightsOnMoonRay)
         return;
     }
     checkHeadlight(kMoonRayRendererId);
+}
+
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnCycles)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    checkHeadlightToggles(kRenderDelegateCyclesId);
+}
+
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnMoonRay)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    checkHeadlightToggles(kMoonRayRendererId);
+}
+
+// Direct light alone, one sample a pixel on the CPU: the key's distant light needs no more.
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnNatronUtility)
+{
+    RenderDelegates::Delegate utility;
+    ASSERT_TRUE(RenderDelegates::find(kRenderDelegateUtilityId, &utility)) << "Natron Utility is not registered";
+    ASSERT_TRUE(utility.available) << utility.error;
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu)) } });
+    checkHeadlightToggles(kRenderDelegateUtilityId);
 }
 
 namespace {

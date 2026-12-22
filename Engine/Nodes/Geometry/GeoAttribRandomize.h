@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBRANDOMIZE "GeoAttribRandomize"
@@ -47,7 +48,7 @@
 #define kGeoAttribRandomizeParamMean "mean"
 #define kGeoAttribRandomizeParamDeviation "deviation"
 #define kGeoAttribRandomizeParamSeed "seed"
-#define kGeoAttribRandomizeParamIdAttribute "idAttribute"
+#define kGeoAttribRandomizeParamIdAttribute "IDAttribute"
 
 NATRON_NAMESPACE_ENTER
 
@@ -59,7 +60,7 @@ enum GeoAttribRandomizeDistributionEnum {
 };
 
 struct GeoAttribRandomizeParams {
-    // Read over the elements of attributeClass (see geoSelectElements()); empty selects all.
+    // Read over the elements of attributeClass (see geoSelectGroupAs()); empty selects all.
     std::string group;
     GeoAttribClassEnum attributeClass = eGeoAttribClassPoint;
     // A missing attribute is created as float32: `dimensions` components for Uniform and
@@ -118,9 +119,10 @@ public:
         .description = "Fill an attribute with random values: uniform or normal numbers, unit "
                        "directions, or unit quaternions. Elements with an id attribute keep their "
                        "values when other elements are added or removed.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribRandomize.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -154,7 +156,7 @@ private:
                                         ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _attributeClass;
     KnobStringWPtr _attribute;
     KnobIntWPtr _dimensions;

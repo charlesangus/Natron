@@ -79,6 +79,7 @@
         <file>Resources/Icons/lucide/arrow-right-to-line.svg</file>
         <file>Resources/Icons/lucide/arrow-right.svg</file>
         <file>Resources/Icons/lucide/arrow-up.svg</file>
+        <file>Resources/Icons/lucide/bell.svg</file>
         <file>Resources/Icons/lucide/blend.svg</file>
         <file>Resources/Icons/lucide/bold.svg</file>
         <file>Resources/Icons/lucide/box.svg</file>
@@ -205,6 +206,7 @@
         <file>Resources/Icons/natron/deep-clamp.svg</file>
         <file>Resources/Icons/natron/deep-color-lookup.svg</file>
         <file>Resources/Icons/natron/deep-color-matrix.svg</file>
+        <file>Resources/Icons/natron/deep-compact.svg</file>
         <file>Resources/Icons/natron/deep-constant.svg</file>
         <file>Resources/Icons/natron/deep-copy-bbox.svg</file>
         <file>Resources/Icons/natron/deep-crop.svg</file>
@@ -276,6 +278,13 @@
         <file>Resources/Icons/natron/link-cursor.svg</file>
         <file>Resources/Icons/natron/link-mult-cursor.svg</file>
         <file>Resources/Icons/natron/look-through.svg</file>
+        <file>Resources/Icons/natron/kernel-arithmetic.svg</file>
+        <file>Resources/Icons/natron/kernel-constant.svg</file>
+        <file>Resources/Icons/natron/kernel-context.svg</file>
+        <file>Resources/Icons/natron/kernel-logic.svg</file>
+        <file>Resources/Icons/natron/kernel-noise.svg</file>
+        <file>Resources/Icons/natron/kernel-trigonometry.svg</file>
+        <file>Resources/Icons/natron/kernel-vector.svg</file>
         <file>Resources/Icons/natron/loop.svg</file>
         <file>Resources/Icons/natron/marker-break.svg</file>
         <file>Resources/Icons/natron/marker-c.svg</file>
@@ -289,6 +298,22 @@
         <file>Resources/Icons/natron/normals.svg</file>
         <file>Resources/Icons/natron/open-close-curve.svg</file>
         <file>Resources/Icons/natron/out-point.svg</file>
+        <file>Resources/Icons/natron/particle-attract.svg</file>
+        <file>Resources/Icons/natron/particle-axis-force.svg</file>
+        <file>Resources/Icons/natron/particle-collide.svg</file>
+        <file>Resources/Icons/natron/particle-drag.svg</file>
+        <file>Resources/Icons/natron/particle-emit.svg</file>
+        <file>Resources/Icons/natron/particle-emit-image.svg</file>
+        <file>Resources/Icons/natron/particle-force.svg</file>
+        <file>Resources/Icons/natron/particle-group.svg</file>
+        <file>Resources/Icons/natron/particle-interact.svg</file>
+        <file>Resources/Icons/natron/particle-kill.svg</file>
+        <file>Resources/Icons/natron/particle-solver.svg</file>
+        <file>Resources/Icons/natron/particle-noise.svg</file>
+        <file>Resources/Icons/natron/particle-render.svg</file>
+        <file>Resources/Icons/natron/particle-speed-limit.svg</file>
+        <file>Resources/Icons/natron/particle-wind.svg</file>
+        <file>Resources/Icons/natron/particle-wrangle.svg</file>
         <file>Resources/Icons/natron/pick-edges.svg</file>
         <file>Resources/Icons/natron/pick-points.svg</file>
         <file>Resources/Icons/natron/pick-primitives.svg</file>
@@ -316,6 +341,7 @@
         <file>Resources/Icons/natron/select-feather.svg</file>
         <file>Resources/Icons/natron/select-points.svg</file>
         <file>Resources/Icons/natron/show-grid.svg</file>
+        <file>Resources/Icons/natron/show-visualisers.svg</file>
         <file>Resources/Icons/natron/smooth-s.svg</file>
         <file>Resources/Icons/natron/snap.svg</file>
         <file>Resources/Icons/natron/tint-backfaces.svg</file>

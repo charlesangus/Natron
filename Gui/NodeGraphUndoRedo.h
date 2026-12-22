@@ -179,6 +179,13 @@ public:
                    const NodeGuiPtr & newSrc,
                    QUndoCommand *parent = 0);
 
+    ConnectCommand(NodeGraph* graph,
+                   const NodeGuiPtr& dst,
+                   int inputNb,
+                   const NodeGuiPtr& oldSrc,
+                   const NodeGuiPtr& newSrc,
+                   QUndoCommand* parent = 0);
+
     virtual void undo();
     virtual void redo();
 
@@ -214,6 +221,11 @@ public:
     virtual void undo() OVERRIDE;
     virtual void redo() OVERRIDE;
 
+    int getInputNb() const
+    {
+        return _inputNb;
+    }
+
 private:
     void apply(const NodeGuiWPtr& src,
                const std::string& output);
@@ -228,7 +240,8 @@ private:
 /*
  * @brief Connects attribute of a network node to output newOutput of newSrc, first showing the
  * attribute as a port when it is not one. Undo disconnects it, and hides it again when it was
- * hidden.
+ * hidden. setInput() moves the connection to another input of the node in place, leaving the
+ * attribute shown, so that the command still undoes to the state from before it first connected.
  */
 class PortPromoteConnectCommand
     : public QUndoCommand {
@@ -247,6 +260,12 @@ public:
     virtual void undo() OVERRIDE;
     virtual void redo() OVERRIDE;
 
+    /*
+     * @brief Called while the command is done: moves the connection to input inputNb. Returns
+     * false, leaving the connection where it was, when the node refuses it.
+     */
+    bool setInput(int inputNb);
+
 private:
     NodeGraph* _graph;
     NodeGuiWPtr _dst;
@@ -260,9 +279,10 @@ private:
 
 /*
  * @brief Connects a fixed end, an output or an input of one node, to a port of another node, the
- * other side of the connection, through PortConnectCommand. setPort() moves the connection to
- * another port of that node in place, so that the command still undoes to the state from before
- * it first connected.
+ * other side of the connection, through PortConnectCommand. An input that already has a source
+ * gets it back on undo, and when setPort() moves the connection away. setPort() moves the
+ * connection to another port of that node in place, so that the command still undoes to the state
+ * from before it first connected.
  */
 class PortWireCommand
     : public QUndoCommand {
@@ -281,7 +301,11 @@ public:
     virtual void undo() OVERRIDE;
     virtual void redo() OVERRIDE;
 
-    void setPort(const ConnectorHit& port);
+    /*
+     * @brief Moves the connection to port. Returns false, leaving the connection where it was,
+     * when the port is refused.
+     */
+    bool setPort(const ConnectorHit& port);
 
     const ConnectorHit& getPort() const
     {
@@ -298,6 +322,41 @@ private:
     NodeGuiWPtr _other;
     ConnectorHit _port;
     std::unique_ptr<PortConnectCommand> _connect;
+    bool _done;
+};
+
+/*
+ * @brief Connects the output of source to input inputNb of dst through ConnectCommand. An input
+ * that already has a source gets it back on undo, and when setInput() moves the connection away.
+ * setInput() moves the connection to another input of dst in place, so that the command still
+ * undoes to the state from before it first connected. A first connection dst refuses makes the
+ * command obsolete.
+ */
+class ClassicWireCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(ClassicWireCommand)
+
+public:
+    ClassicWireCommand(NodeGraph* graph,
+                       const NodeGuiPtr& source,
+                       const NodeGuiPtr& dst,
+                       int inputNb,
+                       QUndoCommand* parent = 0);
+
+    virtual ~ClassicWireCommand() OVERRIDE;
+
+    virtual void undo() OVERRIDE;
+    virtual void redo() OVERRIDE;
+
+    // Returns false, back on the input it held, when dst refuses inputNb.
+    bool setInput(int inputNb);
+
+private:
+    NodeGraph* _graph;
+    NodeGuiWPtr _source;
+    NodeGuiWPtr _dst;
+    int _inputNb;
+    std::unique_ptr<ConnectCommand> _connect;
     bool _done;
 };
 
@@ -552,6 +611,33 @@ private:
 
     NodeGuiWPtr _node;
     QString _oldName, _newName;
+};
+
+/**
+ * @brief Moves the template display flag of one node collection to a node, or clears it, so the set and
+ * the clears on the other nodes undo together.
+ **/
+class TemplateDisplayUndoRedoCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(TemplateDisplayUndoRedoCommand)
+
+public:
+    /**
+     * @param newTemplate The node to flag, or null to leave the collection without a template node.
+     * @param previous The nodes of the collection flagged before the command.
+     **/
+    TemplateDisplayUndoRedoCommand(const NodeCollectionPtr& group,
+                                   const NodePtr& newTemplate,
+                                   const NodesList& previous);
+
+    virtual ~TemplateDisplayUndoRedoCommand();
+    virtual void undo();
+    virtual void redo();
+
+private:
+    NodeCollectionWPtr _group;
+    NodeWPtr _newTemplate;
+    std::list<NodeWPtr> _previous;
 };
 
 struct ExtractedOutput

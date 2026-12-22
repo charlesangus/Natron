@@ -44,9 +44,11 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/OverlayWarpBench.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectMerge.h"
 #include "Engine/ProjectTemplate.h"
+#include "Engine/PyNotify.h"
 #include "Engine/PyParameter.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/Settings.h"
@@ -234,7 +236,8 @@ App::createNodeInCollection(const QString& pluginID,
 
 std::list<Effect*>
 App::createLoopPair(const QString& kind,
-                    Group* group) const
+                    Group* group,
+                    Effect* source) const
 {
     std::list<Effect*> created;
     const LoopPairKind* pair = findLoopPairKind(kind.toStdString());
@@ -246,12 +249,17 @@ App::createLoopPair(const QString& kind,
     if (!collection) {
         return created;
     }
-    LoopPairNodes nodes = NATRON_NAMESPACE::createLoopPair(app, *pair, [&app, &collection](CreateNodeArgs& args) {
+    const NodePtr sourceNode = source ? source->getInternalNode() : NodePtr();
+    const auto makeArgs = [&app, &collection](CreateNodeArgs& args) {
         makeCreateNodeArgs(app, QString(), -1, collection, NodeCreationPropertyMap(), false, &args);
-    });
+    };
+    LoopPairNodes nodes = NATRON_NAMESPACE::createLoopPair(app, *pair, makeArgs, sourceNode);
     if (nodes.begin && nodes.end) {
         created.push_back(new Effect(nodes.begin));
         created.push_back(new Effect(nodes.end));
+        for (const NodePtr& node : nodes.built) {
+            created.push_back(new Effect(node));
+        }
     }
 
     return created;
@@ -305,6 +313,18 @@ bool
 App::waitForReloads(int timeoutMs)
 {
     return SceneWriteBarrier::waitForAsyncWrites(timeoutMs);
+}
+
+bool
+App::runOverlayWarpBench(bool full)
+{
+    // The chains render their map inputs on other threads, which may need the Python lock.
+    PythonGILUnlocker pgl;
+    OverlayWarpBench::Options options;
+
+    options.full = full;
+
+    return OverlayWarpBench::run(getInternalApp(), options).empty();
 }
 
 int
@@ -516,6 +536,14 @@ void
 App::writeToScriptEditor(const QString& message)
 {
     getInternalApp()->appendToScriptEditor( message.toStdString() );
+}
+
+void
+App::notify(const QString& severity,
+            const QString& title,
+            const QString& message)
+{
+    notifyFromPython(severity, title, message, nullptr);
 }
 
 void

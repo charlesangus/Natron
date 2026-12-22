@@ -40,8 +40,10 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/ImageLocker.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/Knob.h" // for KnobHolder
 #include "Engine/NodeMetadata.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/RectD.h"
@@ -51,6 +53,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewportSelection.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -88,6 +91,8 @@
 #define kReaderParamNameOriginalFrameRange "originalFrameRange"
 
 NATRON_NAMESPACE_ENTER
+
+class ContentHasher;
 
 /**
  * @brief Which layer/channel knob, if any, the host creates on a node's main page, and
@@ -692,12 +697,66 @@ public:
     virtual bool isInputOptional(int inputNb) const WARN_UNUSED_RETURN = 0;
 
     /**
+     * @brief The input carrying the stream the node modifies, which it passes through while
+     * disabled (Node::getPreferredInput()), or -1 to leave that to the input labels.
+     **/
+    virtual int getMainInput() const WARN_UNUSED_RETURN
+    {
+        return -1;
+    }
+
+    /**
      * @brief Is inputNb a mask ? In which case the effect will have an additional mask parameter.
      **/
     virtual bool isInputMask(int /*inputNb*/) const WARN_UNUSED_RETURN
     {
         return false;
     };
+
+    /**
+     * @brief Whether this node stands for an input of the NodeGroup that contains it: the group
+     * gains an input for it, and graph walks step from it to what feeds that input of the group.
+     **/
+    virtual bool isGroupInputConnector() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: whether the group's input it stands for is optional.
+     **/
+    virtual bool isGroupInputOptional() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: whether the group's input it stands for is a mask.
+     **/
+    virtual bool isGroupInputMask() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: the key ordering the group's inputs, lowest first, or -1
+     * for none, in which case the input comes after all keyed ones, in activation order. It must be
+     * persisted with the node: a project restores a group's nodes in name order, not input order.
+     **/
+    virtual int getGroupInputOrder() const WARN_UNUSED_RETURN
+    {
+        return -1;
+    }
+
+    /**
+     * @brief Stores the key getGroupInputOrder() returns. The group assigns one to a connector that
+     * has none, or whose key another of its inputs already holds. A connector that keeps no key
+     * ignores it. A change made after activation must call
+     * NodeCollection::notifyInputOrderChanged().
+     **/
+    virtual void setGroupInputOrder(int /*order*/)
+    {
+    }
 
     /**
      * @brief Is the input a roto brush ?
@@ -1215,7 +1274,6 @@ public:
                                                    const NodePtr& treeRoot,
                                                    int visitsCount,
                                                    const NodeFrameRequestPtr& nodeRequest,
-                                                   const OSGLContextPtr& glContext,
                                                    int textureIndex,
                                                    const TimeLine* timeline,
                                                    bool isAnalysis,
@@ -1327,9 +1385,9 @@ public:
 
     /**
      * @brief Runs the request pass from each of roots in turn against request, which may already hold a pass's
-     * entries: an entry reached again has its final RoI grown to the union of the regions requested from it, as the
-     * planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it each region
-     * the pass added to an entry, in the order the pass added them. Not MT-safe on request: run it on a map no
+     * entries: an entry reached again has its final pixel RoI grown to the bounding box of the regions requested from
+     * it, as the planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it
+     * each level-0 pixel region the pass added to an entry, in the order the pass added them. Not MT-safe on request: run it on a map no
      * other thread reads. Implem is in ParallelRenderArgs.cpp
      **/
     static StatusEnum extendRequestPass(const std::vector<RequestPassRoot>& roots,
@@ -1444,8 +1502,8 @@ public:
     /**
      * @brief Refreshes what the GUI shows of this node's metadata at time, the timeline's current
      * frame: the bit-depth, pixel aspect ratio and frame rate warnings, then
-     * onCurrentFrameMetadataChanged() when that frame's answer differs from the last one shown,
-     * or always with force, which a change of the node's hash or inputs sets. No render reads
+     * onCurrentFrameMetadataChanged() when that frame's answer or the node's metadata revision
+     * (see Node::onMetadataChangedUnderSameHash()) differs from the last one shown, or always with force, which a change of the node's hash or inputs sets. No render reads
      * what this sets. Main thread only.
      **/
     void refreshCurrentFrameMetadata(double time, bool force);
@@ -1716,6 +1774,12 @@ public:
     virtual void notifyValueQueued() OVERRIDE FINAL;
     virtual double getCurrentTime() const OVERRIDE WARN_UNUSED_RETURN;
     virtual ViewIdx getCurrentView() const OVERRIDE WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The time the innermost ActionTimeViewScope on the calling thread set; false outside
+     * one, when getCurrentTime() falls back to the render's or the timeline's time.
+     **/
+    bool getActionScopeTime(double* time) const WARN_UNUSED_RETURN;
     virtual bool getCanTransform() const
     {
         return false;
@@ -1734,14 +1798,16 @@ public:
 
     bool getThreadLocalRegionsOfInterests(RoIMap & roiMap) const;
 
+    /**
+     * @brief The calling thread's render context if a render already created it, else null. Never creates one.
+     **/
     OSGLContextPtr getThreadLocalOpenGLContext() const;
 
     /**
-     * @brief The OpenGL context a render of this effect uses on the calling thread: the thread's own context inside a
-     * RenderScheduler task, since a frame's tasks run concurrently on several threads, and the context attached to
-     * the frame otherwise.
+     * @brief The OpenGL context a render uses on the calling thread: the thread's own context, created on first use,
+     * or null when there is none to give.
      **/
-    static OSGLContextPtr getRenderGLContext(const ParallelRenderArgsPtr& frameArgs);
+    static OSGLContextPtr getRenderGLContext();
 
     void getThreadLocalInputImages(InputImagesMap* images) const;
 
@@ -2137,6 +2203,37 @@ protected:
         return getTransform(time, renderScale, draftRender, view, inputToTransform, transform);
     }
 
+    /**
+     * @brief Maps an overlay point between input inputNb and the output, in canonical coordinates
+     * at scale 1. On entry *out holds a seed for numeric inverses. The default maps through
+     * prepareOverlayMap.
+     **/
+    virtual OverlayPointMap::Result mapOverlayPoint(double time,
+                                                    ViewIdx view,
+                                                    int inputNb,
+                                                    OverlayPointMap::Direction direction,
+                                                    const Point& in,
+                                                    Point* out) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The map mapOverlayPoint applies at time and view, with every knob read, image fetch
+     * and model built up front, so that mapping a point through it touches nothing else and is safe
+     * from several threads. Null when the node has none, and then the point goes to
+     * mapOverlayPoint. The default answers the draft-mode getOverlayTransform matrix, and the
+     * identity for an input the matrix does not apply to or a node with no matrix, so a node
+     * overriding mapOverlayPoint overrides this too.
+     **/
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether mapOverlayPoint is the identity, a matrix or a non-linear map. The default
+     * answers matrix when getOverlayTransform gives one in draft mode.
+     **/
+    virtual OverlayPointMap::Kind overlayMapKind(double time,
+                                                 ViewIdx view) WARN_UNUSED_RETURN;
+
 public:
 
 
@@ -2153,6 +2250,35 @@ public:
                                           ViewIdx view,
                                           EffectInstancePtr* inputToTransform,
                                           Transform::Matrix3x3* transform) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief mapOverlayPoint, with a disabled node mapping every point to itself. The seed, when
+     * given, starts numeric inverses; otherwise they start at in.
+     **/
+    OverlayPointMap::Result mapOverlayPoint_public(double time,
+                                                   ViewIdx view,
+                                                   int inputNb,
+                                                   OverlayPointMap::Direction direction,
+                                                   const Point& in,
+                                                   Point* out,
+                                                   const Point* seed = 0) WARN_UNUSED_RETURN;
+    OverlayPointMap::Kind overlayMapKind_public(double time,
+                                                ViewIdx view) WARN_UNUSED_RETURN;
+
+    // prepareOverlayMap, with a disabled node mapping every point to itself.
+    OverlayPointMap::PreparedLegConstPtr prepareOverlayMap_public(double time,
+                                                                  ViewIdx view,
+                                                                  int inputNb) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The canonical forward matrix getOverlayTransform gives at scale 1 in draft mode when
+     * it applies to input inputNb. The pixel matrix is converted with the input's pixel aspect ratio
+     * on the source side and the output's on the destination side.
+     **/
+    bool getOverlayCanonicalMatrix(double time,
+                                   ViewIdx view,
+                                   int inputNb,
+                                   Transform::Matrix3x3* forward) WARN_UNUSED_RETURN;
 
     // getSceneInputContext() for a caller that maps a context through this node outside evaluateScene().
     SceneEvaluationContext getSceneInputContext_public(int inputNb,
@@ -2473,6 +2599,112 @@ public:
         return std::nullopt;
     }
 
+    /**
+     * @brief Whether this kind of node can ever offer an inverse warp map, cached by the node as
+     * getCanTransform() is.
+     **/
+    virtual bool getCanInverseWarp() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief Whether this node offers its inverse warp to a consumer downstream at time and view,
+     * decided from its knobs only, before any window is known. A node that masks or mixes its
+     * output declines, since the chain skips its render. When it offers, *inputNb is the input
+     * its map samples.
+     **/
+    virtual bool canOfferInverseWarp(double /*time*/,
+                                     ViewIdx /*view*/,
+                                     bool /*draftRender*/,
+                                     int* /*inputNb*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief The map canOfferInverseWarp() offered, covering window, a canonical region of this
+     * node's output, at scale. Null when it has none.
+     **/
+    virtual InverseWarpMapConstPtr getInverseWarpMap(double /*time*/,
+                                                     ViewIdx /*view*/,
+                                                     const RenderScale& /*scale*/,
+                                                     bool /*draftRender*/,
+                                                     const RectD& /*window*/) WARN_UNUSED_RETURN
+    {
+        return InverseWarpMapConstPtr();
+    }
+
+    /**
+     * @brief Whether this node samples inputNb through an InverseWarpChain, and so lets
+     * tryConcatenateTransforms() go through upstream map providers on that input.
+     **/
+    virtual bool acceptsInverseWarpChain(int /*inputNb*/,
+                                         double /*time*/,
+                                         ViewIdx /*view*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief The InverseWarpChain::GpuStep bit of the maps getInverseWarpMap() builds.
+     **/
+    virtual unsigned getInverseWarpGpuStep() const WARN_UNUSED_RETURN
+    {
+        return InverseWarpChain::eGpuStepUnsupported;
+    }
+
+    /**
+     * @brief The radius, in source pixels before the chain's stretch, of the filter this node
+     * samples a chain on inputNb with; transformInputRois() grows each map's pullback by it.
+     **/
+    virtual double getInverseWarpChainFilterSupport(int /*inputNb*/,
+                                                    double /*time*/,
+                                                    ViewIdx /*view*/) const WARN_UNUSED_RETURN
+    {
+        return 0.;
+    }
+
+    /**
+     * @brief The chain the current render concatenated on inputNb, from the thread's transform
+     * redirections; null outside a render or when the input concatenated matrices only.
+     **/
+    InverseWarpChainConstPtr getConcatenatedWarpChain(int inputNb) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief getConcatenatedWarpChain() prepared over this node's region of interest on inputNb
+     * for renderWindow, a canonical region of its output, as transformInputRois() prepares it.
+     * Null when the input concatenated no map. With no such region, every map gives no source.
+     * Every call of one render whose region of interest is the same, and the request pass's
+     * transformInputRois() over it, share one prepared chain, whatever thread they are on.
+     * A chain with an error (InverseWarpChain::hasError()) is posted as the node's
+     * persistent error, which the consumer's render then fails with; a later call without one
+     * withdraws it.
+     **/
+    InverseWarpChainConstPtr getPreparedWarpChain(int inputNb,
+                                                  double time,
+                                                  ViewIdx view,
+                                                  const RenderScale& scale,
+                                                  const RectD& renderWindow) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief getPreparedWarpChain() for chain, the warpChain of inputNb's InputMatrix, which a
+     * GPU render takes from its frame's request rather than the thread's redirections.
+     **/
+    InverseWarpChainConstPtr getPreparedWarpChain(const InverseWarpChainConstPtr& chain,
+                                                  int inputNb,
+                                                  double time,
+                                                  ViewIdx view,
+                                                  const RenderScale& scale,
+                                                  const RectD& renderWindow) WARN_UNUSED_RETURN;
+
+private:
+    /**
+     * @brief Posts chain's error as the node's persistent error, or, with none, withdraws the one
+     * an earlier call posted.
+     **/
+    void postWarpChainError(const InverseWarpChainConstPtr& chain);
+
 protected:
     /**
      * @brief Can be derived to indicate for each input node what is the frame range(s) (which can be discontinuous)
@@ -2559,7 +2791,8 @@ public:
                                      double par = 1.,
                                      std::map<int, EffectInstancePtr>* reroutesMap = nullptr);
 
-    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel) WARN_UNUSED_RETURN;
+    // bypassCache neither reads nor fills the actions cache, for a hash that is never asked for again.
+    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel, bool bypassCache = false) WARN_UNUSED_RETURN;
 
     void getFrameRange_public(U64 hash, double *first, double *last, bool bypasscache = false);
 
@@ -3142,6 +3375,13 @@ public:
          **/
         bool isAllocatedOnTheFly;
 
+        // The cached image a render completes. The render writes into a private fullscaleImage instead, so the
+        // entry only ever shows finished pixels: they are pasted into it once the render has succeeded.
+        ImagePtr cacheEntry;
+
+        // fullscaleImage was made for the cache but is not in it yet: it goes in once the render has succeeded.
+        bool publishOnSuccess;
+
         LayerToRender()
             : fullscaleImage()
             , downscaleImage()
@@ -3149,6 +3389,8 @@ public:
             , tmpImage()
             , originalCachedImage(0)
             , isAllocatedOnTheFly(false)
+            , cacheEntry()
+            , publishOnSuccess(false)
         {
         }
     };
@@ -3419,6 +3661,18 @@ public:
     }
 
     /**
+     * @brief Whether a press at pos lands on something this overlay draws and its current tool
+     * would pick (a point, a tangent handle, a shape) without making anything new. An overlay drawn
+     * while another node holds its viewer slot is offered a press that slot's holder declined only
+     * where this is true: a drawing tool would otherwise take every press on empty space.
+     **/
+    virtual bool onOverlayPressPicksDrawnItem(double /*time*/,
+                                              const QPointF& /*pos*/) WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief The keyboard modifiers held at a pen press in the viewer. An overlay that tracks
      * modifiers from key events matches its state to these, since a key release can be lost.
      **/
@@ -3445,12 +3699,41 @@ public:
     bool onOverlayFocusLost_public(double time, const RenderScale & renderScale, ViewIdx view) WARN_UNUSED_RETURN;
 
     /**
-     * @brief Rebuilds the overlay draw list with buildOverlay() and returns it. The list is kept
-     * for the pen's handle hit-tests until the next rebuild. Main thread only.
+     * @brief Returns the overlay draw list, rebuilding it with buildOverlay() unless the node caches
+     * its list (isOverlayDrawListCached()) and the content version, time, view, render scale,
+     * viewer, passive state, zoom bucket and appendOverlayDrawListSignature() are those of the last
+     * build. The list is kept for the pen's handle hit-tests
+     * until the next rebuild. Main thread only.
      **/
     const OverlayDrawList& buildOverlay_public(double time, const RenderScale& renderScale, ViewIdx view);
 
     const OverlayDrawList& getOverlayDrawList() const;
+
+    /**
+     * @brief Rebuilds and returns the hover list, drawn over the main list and never cached, with
+     * buildOverlayHover(). Main thread only.
+     **/
+    const OverlayDrawList& buildOverlayHover_public(double time, const RenderScale& renderScale, ViewIdx view);
+
+    /**
+     * @brief Marks the cached overlay draw list out of date. Knob changes do this on their own;
+     * nodes call it when anything else they draw changes (selection, hover, tool, drag state).
+     * Any thread.
+     **/
+    void invalidateOverlayDrawList();
+
+    unsigned long long getOverlayContentVersion() const;
+
+    /**
+     * @brief How many times buildOverlay() has been called, for tests.
+     **/
+    unsigned long long getOverlayBuildCount() const;
+
+    /**
+     * @brief The zoom bucket of a pixel scale: lists cached in one bucket are reused for zooms that
+     * differ by less than an eighth of an octave.
+     **/
+    static int overlayZoomBucket(double pixelScale);
 
     /**
      * @brief The hovered and pressed handles and the node's overlay colour, as the viewer draws
@@ -3537,8 +3820,8 @@ public:
     virtual bool isDoingInteractAction() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onInteractViewportSelectionCleared() {}
 
-    virtual void onInteractViewportSelectionUpdated(const RectD& /*rectangle*/,
-                                                    bool /*onRelease*/) {}
+    virtual void onInteractViewportSelectionUpdated(const ViewportSelection& /*selection*/,
+                                                    bool /*onRelease*/) { }
 
     void setDoingInteractAction(bool doing);
 
@@ -3603,6 +3886,17 @@ public:
      * @brief Return true to have the viewer draw the list buildOverlay() fills.
      **/
     virtual bool hasOverlayDrawList() const
+    {
+        return false;
+    }
+
+    /**
+     * @brief Return true when buildOverlay() draws only from the knobs, the time, the view, the
+     * render scale, what appendOverlayDrawListSignature() digests and state the node reports
+     * through invalidateOverlayDrawList(), so that the list can be reused until one of them changes. Sizes in screen pixels belong in the list's
+     * screen-sized primitives, since the list is reused across zooms within a bucket.
+     **/
+    virtual bool isOverlayDrawListCached() const
     {
         return false;
     }
@@ -3906,11 +4200,12 @@ public:
                                   const RenderScale & scale,
                                   InputMatrixMap* inputTransforms);
 
-
     static void transformInputRois(const EffectInstance* self,
                                    const InputMatrixMapPtr& inputTransforms,
+                                   double time,
+                                   ViewIdx view,
                                    double par,
-                                   const RenderScale & scale,
+                                   const RenderScale& scale,
                                    RoIMap* inputRois,
                                    std::map<int, EffectInstancePtr>* reroutesMap);
     struct RenderArgs
@@ -4190,12 +4485,37 @@ protected:
     /**
      * @brief Fills list, which arrives empty, with what to draw over the viewer. Called on the
      * main thread for each viewer redraw while the overlay shows; it must not render or change
-     * knobs. Only called when hasOverlayDrawList() returns true.
+     * knobs. Only called when hasOverlayDrawList() returns true. The list is drawn before
+     * drawOverlay(), so that raw OpenGL drawing there lands over it.
      **/
     virtual void buildOverlay(double /*time*/,
                               const RenderScale& /*renderScale*/,
                               ViewIdx /*view*/,
                               OverlayDrawList* /*list*/)
+    {
+    }
+
+    /**
+     * @brief Appends to hasher what a cached buildOverlay() reads that neither a knob of this
+     * node nor invalidateOverlayDrawList() reports, such as items owned outside the knobs or
+     * the interact's own state. Called right before each buildOverlay(), on every redraw of a
+     * cached list, so it must cost far less than the build.
+     **/
+    virtual void appendOverlayDrawListSignature(double /*time*/,
+                                                ViewIdx /*view*/,
+                                                ContentHasher* /*hasher*/)
+    {
+    }
+
+    /**
+     * @brief Fills list, which arrives empty, with drawing that follows the pen's hover, rebuilt
+     * on every redraw so that hovering does not invalidate the main list. Only called when
+     * hasOverlayDrawList() returns true.
+     **/
+    virtual void buildOverlayHover(double /*time*/,
+                                   const RenderScale& /*renderScale*/,
+                                   ViewIdx /*view*/,
+                                   OverlayDrawList* /*list*/)
     {
     }
 
@@ -4337,6 +4657,13 @@ private:
     RenderRoIRetCode evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
                                                 GeoDetailConstPtr* outputDetail,
                                                 std::string* errorMessage) WARN_UNUSED_RETURN;
+    // evaluateGeometryUnrecorded() once frameArgs, with the context the output is rendered under,
+    // are installed. actionCaches is false when this answer is not asked for again.
+    RenderRoIRetCode evaluateGeometryUnderArgs(const EvaluateGeometryArgs& args,
+                                               const ParallelRenderArgsPtr& frameArgs,
+                                               bool actionCaches,
+                                               GeoDetailConstPtr* outputDetail,
+                                               std::string* errorMessage) WARN_UNUSED_RETURN;
 
     bool onOverlayDrawListPenDown(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenMotion(double time, ViewIdx view, const QPointF& pos);
@@ -4442,6 +4769,7 @@ private:
                                          RoIMap* inputRois_p, //!< output, only set if optionalBoundsParam != NULL
                                          RectD* optionalBounds_p); //!< output, only set if optionalBoundsParam != NULL
 
+    // With unpublished, an image made for the cache stays out of it, for renderRoI() to publish once rendered.
     bool allocateImageLayer(const ImageKey& key,
                             const RectD& rod,
                             const RectI& downscaleImageBounds,
@@ -4456,7 +4784,8 @@ private:
                             StorageModeEnum storage,
                             bool createInCache,
                             ImagePtr* fullScaleImage,
-                            ImagePtr* downscaleImage);
+                            ImagePtr* downscaleImage,
+                            bool unpublished = false);
 
     virtual void onSignificantEvaluateAboutToBeCalled(KnobI* knob) OVERRIDE FINAL;
 
@@ -4503,6 +4832,16 @@ public:
  * It is used to build a new instance of an effect. Basically it should just call the constructor.
  **/
 typedef EffectInstance* (*EffectBuilder)(NodePtr);
+
+/**
+ * @brief Whether effect is a group input connector (EffectInstance::isGroupInputConnector()),
+ * the stock Input node or any other. Null is none.
+ **/
+inline bool
+actsAsGroupInput(const EffectInstance* effect)
+{
+    return effect && effect->isGroupInputConnector();
+}
 
 NATRON_NAMESPACE_EXIT
 

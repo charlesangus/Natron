@@ -171,6 +171,10 @@ struct LiveTextureSource {
     NodeWPtr node;
     // The node whose layer authors the texture, which warns when it cannot be rendered.
     NodeWPtr consumer;
+    // The consumer's input the image is connected to, -1 when not known.
+    int inputNb = -1;
+    // The consumer's fully qualified script name, as SceneNodeAuthoring::markLiveTexture authors it.
+    std::string consumerName;
     // The source's fully qualified script name and the layer read, as the URI names them.
     std::string nodeName;
     std::string layer;
@@ -227,12 +231,12 @@ public:
 
     /**
      * @brief Renders the texture of every source in sources at frame that the store lacks, and
-     * waits for them: each on a thread of its own, so a caller in the middle of a render (USDRender)
-     * keeps its render state. Renders nothing on the main thread, which must never wait on a render.
+     * waits for them: all at once, each on a thread of its own, so a caller in the middle of a render
+     * (USDRender) keeps its render state. Renders nothing on the main thread, which must never wait on a render.
      * A texture that cannot be rendered, there or elsewhere, stays missing, which every renderer
      * shows as kLiveTextureMissingColour, and its consumer gets a warning. Returns how many it could not render.
      *
-     * Once aborted, called on the calling thread only, returns true, the texture being rendered is
+     * Once aborted, called on the calling thread only, returns true, the textures being rendered are
      * stopped and prepare() returns without the rest: what it did not finish is not a failure and
      * warns no one, and a later prepare() renders it.
      **/

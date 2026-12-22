@@ -101,6 +101,8 @@ makeTable()
         entry(UtilityAov::CryptoObject, "CryptoObject", UtilityAovPattern::TwoDigits, filtered, HdFormatFloat32Vec4, noVec4),
         entry(UtilityAov::CryptoMaterial, "CryptoMaterial", UtilityAovPattern::TwoDigits, filtered, HdFormatFloat32Vec4, noVec4),
         entry(UtilityAov::CryptoAsset, "CryptoAsset", UtilityAovPattern::TwoDigits, filtered, HdFormatFloat32Vec4, noVec4),
+        // Not a plane of the film: the deep samples of every pixel, which UtilityDeepBuffer keeps in bins of their own.
+        entry(UtilityAov::Deep, "deep", exact, filtered, HdFormatFloat32Vec4, noVec4),
     };
 
     return table;

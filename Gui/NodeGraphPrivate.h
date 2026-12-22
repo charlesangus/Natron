@@ -60,6 +60,7 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Gui/ConnectorCycle.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/NodeGraphItemGrid.h"
 #include "Gui/NodeGraphPickUp.h"
@@ -415,19 +416,15 @@ public:
     // The folded port node listing the ports the dragged pipe can reach.
     NodeGuiWPtr _revealedPortNode;
 
-    // After a shift-drop created a node, the connection moves among the ports of that node that can
-    // take it until the user confirms or cancels. The wire is a part of entry, which must stay the
-    // undo history's newest entry while the cycle lasts.
-    struct PortCycle {
-        NodeGuiWPtr created;
-        std::vector<ConnectorHit> ports;
-        std::size_t current = 0;
-        PortWireCommand* wire = nullptr;
-        const QUndoCommand* entry = nullptr;
-        NodeGuiWPtr liftedNode;
-        int liftedInput = -1;
-    };
-    std::optional<PortCycle> _portCycle;
+    // After a gesture created a node, the connection moves among that node's connectors that can
+    // take it until the user confirms or cancels.
+    ConnectorCycle _connectorCycle { _publicInterface };
+    // Ends the cycle as soon as the undo history changes under it.
+    QMetaObject::Connection _connectorCycleHistoryConnection;
+    // While the plain Tab menu's choice runs with one node selected; and the node it created that
+    // recorded a cycle, which starts once the choice's undo entry is closed.
+    bool _tabCreationCycleArmed = false;
+    NodeGuiWPtr _tabCreationCycleNode;
     // The edge a click at the cursor would pick up, highlighted while no button is down. Held by
     // node and input number (-1 for the output stub), like the picked-up arrow.
     NodeGuiWPtr _hoverEdgeNode;

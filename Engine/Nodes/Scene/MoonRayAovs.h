@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -36,6 +37,8 @@
 #include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/value.h>
 
+#include "Engine/DeepCompaction.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -44,6 +47,7 @@ PXR_NAMESPACE_CLOSE_SCOPE
 
 // hdMoonray's HdRendererPlugin type name.
 #define kMoonRayRendererId "HdMoonrayRendererPlugin"
+#define kMoonRayDeepZToleranceKey "moonray:sceneVariable:deep_z_tolerance"
 
 NATRON_NAMESPACE_ENTER
 
@@ -71,6 +75,13 @@ const PXR_NS::TfToken& normalAov();
 
 // A cameraDepth value as depth.Z holds it: +inf where nothing was hit.
 float cameraDepth(float value) WARN_UNUSED_RETURN;
+
+/**
+ * @brief How the host compacts a deep frame rendered with settings: point samples within half of
+ * deep_z_tolerance of each other merge, whichever way they face, and Deep Max Samples, Deep Alpha
+ * Cull and Deep Occlusion Cutoff apply as sent, each at DeepCompaction::Settings' default when not sent.
+ **/
+DeepCompaction::Settings deepCompaction(const std::map<std::string, PXR_NS::VtValue>& settings) WARN_UNUSED_RETURN;
 
 /**
  * @brief The cores the Arras session leaves free so that MoonRay renders on threadBudget threads of

@@ -53,9 +53,10 @@ public:
         .description = "Read geometry from a Wavefront OBJ file: its points, polygons and polylines, "
                        "with texture coordinates (uv) and normals (N) on the vertices, its groups "
                        "as primitive groups and its object names in the primitive attribute name.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_IO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoImportOBJ.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
     };

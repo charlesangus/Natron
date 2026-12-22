@@ -28,8 +28,8 @@ and lights:
 - Sampling: a grid of samples a pixel, weighed by a pixel filter, and motion
   blur of the camera, of transforms (instances included) and of deforming
   meshes within the shutter.
-- Subdivision: subdivision-surface meshes refine to the Subdiv Level setting,
-  or to a mesh's own `natron:subdivLevel`.
+- Subdivision: with Subdivision Surfaces on, meshes are diced into triangles
+  to a target edge length in pixels (see Subdivision surfaces).
 - Projection: the frame looks through the camera, as a spherical lat-long, as
   a cylindrical band, or bakes one mesh's surface into a UV tile (UV Unwrap),
   and Overscan grows the frame beyond the format. A bake takes only the
@@ -107,8 +107,75 @@ frame that shows it starts.
 
 The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
 
+Storm, Cycles and MoonRay renders are exposed by the render camera's exposure
+attributes: `exposure`, in stops, and the `exposure:time`, `exposure:iso`,
+`exposure:fStop` and `exposure:responsivity` terms. The light is multiplied by
+`responsivity * time * (iso / 100) * 2^exposure / fStop^2`, read at each frame,
+so an `exposure` of -1 halves it. A camera that authors none of them leaves the
+render as it is.
+
+- Exposed: the colour of `rgba`, a visible dome included, the layers of
+  `lpe:` expressions, light groups and light passes (such as
+  `cycles:emission`, `cycles:diffuse_direct` or MoonRay's `beauty_aux`), and the
+  colour of deep samples.
+- Not exposed: alpha, depth, normals, ids, Cryptomatte, primvars, albedo and the
+  Cycles `_color` passes, ambient occlusion, shadow, and any layer whose AOV the
+  node does not know by name.
+- Natron Utility ignores the camera's exposure.
+
+The depth of field `fStop` and the shutter do not change the exposure.
+
+Viewing a USDRender shows the overlays of the nodes whose images are projected or
+textured onto its geometry (see USDProject3D) where the render camera sees them, with
+the same fit mode and at the same time as the render. A part that other geometry hides
+from the camera is drawn at 30% opacity; every mesh of the scene can hide it, as it hides
+the image in the render. The placement comes from the scene, not the renderer, so it is
+the same for every delegate. A drag on a handle follows the camera ray under the pen onto
+the surface and back to the node's image.
+
 ## Controls
 
+- Output (`outputKind`): Image, the default, or Deep.
+  - Image is the flat render, with the layers described above.
+  - Deep outputs every surface a camera ray meets as the samples of a deep
+    image, so that the render can be merged in depth with other deep images or
+    flattened with DeepToImage. The output has R, G, B and A, premultiplied by
+    the sample's alpha, and one layer for each AOV the prim's RenderVars declare,
+    named as the flat layer is (`N.X`, `primId.id`). A layer's channels are
+    per-sample values, and an id is the one of the contributor that covered most
+    of the sample. A layer the renderer gives no deep values for is 0.
+  - Natron Utility, Cycles and MoonRay render deep data. With another renderer
+    chosen, the node is an error that names it.
+  - MoonRay records every surface and every stretch of volume along the
+    camera ray; a volume's samples run from Z to a ZBack behind it. MoonRay
+    first merges neighbouring volume stretches of similar density, merging
+    more at a lower Volume Compression Res (`moonrayVolumeCompressionRes`,
+    default 10). Its deep
+    output is the final frame only, sent once the last pass is done, and it is
+    never denoised. Natron first splits each volume sample at the depths of
+    the surfaces inside it, then compacts each pixel's samples: surface
+    samples within half of Deep Z Tolerance (`moonrayDeepZTolerance`) of each
+    other merge, while volume samples stay apart; Deep Max Samples
+    (`moonrayDeepMaxSamples`) caps how many a pixel keeps, merging the two
+    neighbours closest in depth until it fits; Deep Alpha Cull
+    (`moonrayDeepAlphaCull`) drops samples whose alpha is below it; and Deep
+    Occlusion Cutoff (`moonrayDeepOcclusionCutoff`) drops the samples behind
+    those that, surfaces and volumes alike, have built up that much alpha.
+    The defaults of Deep Max Samples, Deep Alpha Cull and Deep Occlusion
+    Cutoff, 0, 0 and 1, leave the samples as they are; Deep Z Tolerance
+    still merges surface samples at its default of 0.1.
+  - Deep output takes the same camera, resolution and renderer settings as the
+    flat one; the renderer's deep settings choose how its samples are merged.
+    Cycles' deep output is described under Deep output with Cycles.
+- Deep Content (`deepContent`): Full, the default, or Opacity Only. Shown when
+  Output is Deep.
+  - Full has the colour, alpha and AOV layers described under Output.
+  - Opacity Only has the alpha and the depth of each sample (A, Z and ZBack)
+    and no colour or AOV layer. It is what a holdout or a deep merge of the
+    render's coverage needs, and Natron Utility then keeps no colour or AOV
+    values in its per-pixel bins, so the frame takes less memory. The alpha is
+    the same as Full's. A renderer that gives more than that has the rest
+    dropped.
 - Settings Prim (`settingsPrim`): the RenderSettings prim to render with.
   - Stage Default, the default, uses the prim the stage's
     `renderSettingsPrimPath` names: the last USDRenderSettings upstream with
@@ -136,8 +203,20 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
   Final Samples waits for every frame's final samples.
 
 None of these three changes the rendered image, so editing them does not
-restart a render. They are greyed out when the renderer is Storm, which renders
-in one pass.
+restart a render. They are greyed out when the renderer is Storm, which shows
+each frame only once it is finished.
+
+Storm renders each frame in the passes its render settings ask for: the
+prim's `storm:samples` and `storm:motionBlur`, which USDRenderSettings authors
+from Samples and Motion Blur on its Storm tab. Samples is the one count for
+anti-aliasing and motion blur: each pass samples its pixels at its own place
+and, with Motion Blur, at its own time within the render camera's shutter. The
+last pass, or with Motion Blur the pass nearest the frame, gives the depth,
+primId and other AOVs. A prim without them renders one pass with no motion
+blur. With Motion Blur on and the camera's shutter closed (Shutter Close not
+after Shutter Open), the passes only smooth edges and the node warns of it,
+unless the render settings disable motion blur (`disableMotionBlur`). Changing
+either setting renders the frame again.
 
 The renderer is chosen in this order:
 
@@ -152,7 +231,13 @@ settings. Attributes in other renderers' namespaces are ignored.
 The prim's `resolution` and `pixelAspectRatio` set the output format, and its
 `camera` relationship sets the camera.
 
-- If the prim names no camera, the scene's first camera is used.
+- If the prim names no camera, the render fails and the node shows the error
+  "The render settings prim at <path> names no camera to render through." No
+  other camera is used in its place.
+- A RenderProduct's own `camera` relationship wins over the prim's when it
+  has a target. A product that authors none, or one with no target, renders
+  through the prim's camera, so it fails only when the prim names none too.
+- A UV Unwrap bake of Natron Utility needs no camera and bakes without one.
 - If the prim names a camera the scene does not have, the node shows an error
   that names the camera.
 
@@ -212,18 +297,49 @@ Caches and Clear Per-Node Cache, by Cache > Free GPU Memory, and, least recently
 rendered first, when the nodes' renderers hold more than 2 GB of GPU memory
 together. A released node rebuilds them at its next render.
 
+## Deep output with Cycles
+
+Cycles' deep output is never denoised. With Use Denoise on
+(`cyclesUseDenoise`), the flat render is denoised but the deep samples keep
+the noise of the samples rendered, so a flattened deep render matches the
+flat render only with Use Denoise off. Give a deep render enough samples to
+be clean without the denoiser.
+
+A camera ray passes straight through a surface that is only partly present,
+such as a UsdPreviewSurface with `opacityMode` set to `presence`, and the
+deep output holds a sample for that surface and for each one behind it. A
+refracting or transmissive surface bends the ray instead, including a
+UsdPreviewSurface whose opacity is below 1 with the default `opacityMode`,
+`transparent`. The deep output then holds one sample per pixel at that
+surface, and what is seen through it is part of that sample's colour.
+
+Natron splits each volume sample at the depths of the surfaces inside it, then
+compacts each pixel's samples with the Deep settings on USDRenderSettings, as
+it does MoonRay's. Deep Merge Distance (`cyclesDeepMergeDistance`) merges only
+surface samples there; volume samples merge only to fit Deep Max Samples.
+
+Cycles splits a volume into deep samples by how its opacity builds up along
+the ray: a thin or faint volume gives one or two samples, a deep, dense one
+more. Volume Compression (`cyclesVolumeCompression`), 0 to 10, sets how far
+the samples may stray from the volume's true opacity before neighbouring ones
+merge: 0 keeps every piece Cycles traces, each step up doubles the error
+allowed, and 10 gives one sample per stretch of volume. The default is 4.
+Half of Deep Working Samples caps the samples a volume can keep; past it, the
+neighbours whose merge loses least merge.
+
 ## Subdivision surfaces
 
-Cycles and MoonRay render a mesh as a subdivision surface when their
-Subdivision Surfaces setting is on (`cyclesSubdivisionSurfaces`,
-`moonraySubdivisionSurfaces` on USDRenderSettings). It is off by default, and
-every mesh then renders as its polygons. USD's default subdivision scheme is
-Catmull-Clark, so with the setting on, every mesh that does not author a
-`subdivisionScheme` of `none` is smoothed. The viewer's refine level has no
-effect on either renderer.
+Natron Utility, Cycles and MoonRay render a mesh as a subdivision surface when
+their Subdivision Surfaces setting is on (`natronUtilitySubdivisionSurfaces`,
+`cyclesSubdivisionSurfaces`, `moonraySubdivisionSurfaces` on
+USDRenderSettings). It is off by default, and every mesh then renders as its
+polygons. USD's default subdivision scheme is Catmull-Clark, so with the
+setting on, every mesh that does not author a `subdivisionScheme` of `none` is
+smoothed. The viewer's refine level has no effect on any of the three.
 
 - `catmullClark`: a Catmull-Clark surface.
 - `loop`: rendered as Catmull-Clark, with a warning that names the mesh.
+  Natron Utility dices Loop natively, as triangles, and does not convert it.
 - `bilinear`: subdivided linearly, which keeps the mesh's shape.
 - `none`: never subdivided.
 
@@ -233,6 +349,25 @@ interpolation rules are passed to the renderer.
 
 How finely a surface is diced into micropolygons:
 
+- Natron Utility: Dicing Rate (`natronUtilityDicingRate`) is the length a
+  diced triangle's edge aims for, in pixels with Adaptive Space
+  (`natronUtilityAdaptiveSpace`) at Pixel, its default, or in scene units at
+  Object. Close geometry is therefore diced finer and distant geometry
+  coarser, and the cost follows how much of the image a mesh covers, not the
+  size of its cage. Max Subdivision Level (`natronUtilityMaxSubdivisionLevel`)
+  caps the splitting. Dicing Camera (`natronUtilityDicingCamera`) names the
+  camera prim meshes are diced as seen from; empty uses the render camera.
+  Geometry outside that camera's view or behind it is diced at Off-screen
+  Dicing Scale (`natronUtilityOffscreenDicingScale`) times the rate, at its
+  distance, so reflections and shadows still see it; this setting is Utility's
+  alone. A render with no camera, such as UV Unwrap, dices in Object space.
+  Max Subdiv Triangles (`natronUtilityMaxSubdivTriangles`) is a budget for the
+  whole scene, each instanced mesh counted once: a scene that would exceed it
+  is diced uniformly coarser until it fits, and the render warns once. A
+  mesh's constant primvar `primvars:natron:dicingRate` multiplies Dicing Rate
+  for that mesh: 2 dices it twice as coarse. Moving the viewer's camera
+  re-dices only the meshes whose edge rates change, and the viewer does not
+  wait for it.
 - Cycles: Dicing Rate (`cyclesDicingRate`, 1 by default) is the size of a
   micropolygon edge, in pixels with Adaptive Space (`cyclesAdaptiveSpace`) at
   Pixel, its default, or in scene units at Object. Max Subdivision Level

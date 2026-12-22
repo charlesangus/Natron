@@ -111,7 +111,7 @@ NodeGraph::portPipeEnd(const QString& scriptName,
         if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
             continue;
         }
-        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        const NetworkPorts* network = networkPortsOf(node);
         if (!network) {
             return QVariantList();
         }
@@ -127,6 +127,18 @@ NodeGraph::portPipeEnd(const QString& scriptName,
     }
 
     return QVariantList();
+}
+
+bool
+NodeGraph::isNodeTemplateRingShown(const QString& scriptName) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        if (gui->getNode() && (QString::fromStdString(gui->getNode()->getScriptName()) == scriptName)) {
+            return gui->isTemplateRingShown();
+        }
+    }
+
+    return false;
 }
 
 NodesGuiList
@@ -575,7 +587,7 @@ NodeGraph::showMenu(const QPoint & pos)
                     if (!node) {
                         return;
                     }
-                    if (node->getInput(inputNb)) {
+                    if (node->getRealInput(inputNb)) {
                         getGui()->statusBar()->showMessage(tr("Cannot hide %1: it is connected. Disconnect it first.").arg(QString::fromUtf8(attribute.c_str())),
                                                            kHidePortRefusedTimeoutMs);
 
@@ -750,6 +762,17 @@ NodeGraph::showMenu(const QPoint & pos)
             viewMenu->addAction(openNodePanelAction);
         }
     }
+
+    QAction* templateDisplay = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphTemplateDisplay,
+                                                      kShortcutDescActionGraphTemplateDisplay, viewMenu);
+    templateDisplay->setObjectName(QString::fromUtf8("templateDisplay"));
+    templateDisplay->setCheckable(true);
+    const bool templateEligible = (selectedNodes.size() == 1) && selectedNodes.front()->getNode()
+        && selectedNodes.front()->getNode()->hasTemplateDisplayKnob();
+    templateDisplay->setEnabled(templateEligible);
+    templateDisplay->setChecked(templateEligible && selectedNodes.front()->getNode()->isTemplateDisplayEnabled());
+    QObject::connect(templateDisplay, SIGNAL(triggered()), this, SLOT(toggleTemplateDisplayForSelection()));
+    viewMenu->addAction(templateDisplay);
 
     QAction* hideInputs = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs,
                                                  kShortcutDescActionGraphHideInputs, viewMenu);

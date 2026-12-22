@@ -47,9 +47,23 @@ enum SceneDrawOriginEnum {
     eSceneDrawOriginDefault
 };
 
-/** @brief "bbox", "passThrough", "geometry", "loadAndDraw" or "hide". */
+/**
+ * @brief "bbox", "passThrough", "geometry", "geometryLoad", "hide", "geometryForced" or
+ * "geometryLoadForced".
+ **/
 const char* sceneDrawStateName(SceneDrawStateEnum state);
 bool sceneDrawStateFromName(const std::string& name, SceneDrawStateEnum* state);
+
+// Every draw state, in enum order.
+const std::vector<SceneDrawStateEnum>& sceneDrawStateList();
+// Whether the state draws the geometry below its row: Full, LoadAll or a forced one of them.
+bool sceneDrawStateIsGeometry(SceneDrawStateEnum state);
+// Whether the state loads every payload below its row: LoadAll or LoadAllForced.
+bool sceneDrawStateLoadsPayloads(SceneDrawStateEnum state);
+// Whether the viewer's polygon budget leaves what the state draws alone.
+bool sceneDrawStateIsForced(SceneDrawStateEnum state);
+// The state a forced state draws and loads as, which is the state itself for any other.
+SceneDrawStateEnum sceneDrawStateUnforced(SceneDrawStateEnum state);
 
 struct SceneDrawResolved {
     SceneDrawStateEnum state;
@@ -101,8 +115,8 @@ struct SceneDrawDelta {
  * wins. A Pass Through row's unset children are boxes. BBox and Hide stop everything below, and what is
  * set below is remembered.
  *
- * Load + Draw loads what it draws. A BBox or Hide row below it stays out of the load, and so does
- * a Pass Through row's subtree, whose unset children are boxes the model cannot name: the Pass Through row
+ * Geometry (Load Payloads) and Geometry (Load, Forced) load what they draw. A BBox or Hide row below
+ * one stays out of the load, and so does a Pass Through row's subtree, whose unset children are boxes the model cannot name: the Pass Through row
  * loads on its own and the rows drawn below it load by their own requests.
  */
 // One row's edit in SceneDrawStates::editRows().
@@ -180,6 +194,8 @@ public:
     bool getSetState(const std::string& path, SceneDrawStateEnum* state) const;
     SceneDrawResolved resolve(const std::string& path) const;
     std::size_t storedCount() const;
+    // The set and policy rows whose own state is forced.
+    std::size_t forcedCount() const;
     // Every load the rows ask for as they stand, in path order; visits every stored row.
     std::vector<SceneDrawLoadRequest> wantedLoads() const;
     /**
@@ -196,6 +212,14 @@ public:
 
     /** @brief Every state set by the viewer, effective or remembered, in path order. */
     std::vector<std::pair<std::string, Stored>> getSetStates() const;
+
+    /**
+     * @brief The rows, set or policy, whose state is forced or not where the nearest row above them
+     * is the other way; a row with none above is not forced. A prim is forced when the nearest of
+     * these at or above it is true. Visits every stored row.
+     **/
+    typedef std::map<std::string, bool, PathLess> ForcedRows;
+    ForcedRows forcedRows() const;
     /** @brief Puts states in place of every state set by the viewer, as one edit. */
     SceneDrawDelta replaceSetStates(const std::vector<std::pair<std::string, Stored>>& states);
     /**
@@ -241,17 +265,22 @@ private:
     // switchAncestors: whether a set switches the ancestors that would stop it to Pass Through.
     std::string rootOf(const SceneDrawRowEdit& edit, bool switchAncestors) const;
     void applyRowEdit(const SceneDrawRowEdit& edit, bool switchAncestors);
+    // Set or erase a viewer state, keeping _forcedSet.
+    void putState(const std::string& path, const Stored& stored);
+    void eraseState(const std::string& path);
     SceneDrawDelta applyEdit(const std::string& root, const std::vector<std::string>& retryLoads, const Effects& before, std::size_t visited) const;
     // Makes change, which edits only the subtrees of roots, and returns the delta over them.
     SceneDrawDelta editUnder(std::vector<std::string> roots, const std::vector<std::string>& retryLoads, const std::function<void()>& change);
 
     std::map<std::string, Stored, PathLess> _states;
     PolicyStates _policy;
+    std::size_t _forcedSet = 0;
+    std::size_t _forcedPolicy = 0;
 };
 
 /**
  * @brief Adds one prim a draw rule decides to *policy, over what earlier rules put there: a later
- * rule wins on the same path, and a later Geometry or Load + Draw switches to Pass Through the ancestors
+ * rule wins on the same path, and a later geometry state switches to Pass Through the ancestors
  * that would block it, as setting it in the viewer does.
  **/
 void sceneAddDrawRuleMatch(const std::string& path,

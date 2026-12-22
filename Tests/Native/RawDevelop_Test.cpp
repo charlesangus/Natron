@@ -139,11 +139,11 @@ TEST_F(RawDevelopTest, BuildsTheSixNodesInOrderInABackdrop)
     EXPECT_EQ((int)eRawDemosaicXTransMarkesteijn1, chain.demosaic->getEffectInstance()->getKnobByNameAndType<KnobChoice>(kRawDemosaicParamXTransMethod)->getValue());
 }
 
-// The developRawDenoise preference puts DenoiseProfiled where darktable's pipe runs its denoise
+// The developRAWDenoise preference puts DenoiseProfiled where darktable's pipe runs its denoise
 // (profiled): on camera RGB, after the demosaic and before the input colour profile.
 TEST_F(RawDevelopTest, DenoisePreferenceInsertsDenoiseProfiledAfterTheDemosaic)
 {
-    KnobBoolPtr preference = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRawDenoise");
+    KnobBoolPtr preference = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRAWDenoise");
     ASSERT_TRUE(bool(preference));
     EXPECT_FALSE(preference->getDefaultValue(0));
     EXPECT_FALSE(appPTR->getCurrentSettings()->isDevelopRawDenoiseEnabled());
@@ -296,12 +296,12 @@ protected:
 
     static void setNeural(bool neural)
     {
-        appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("developRawDemosaic")->setValue(neural ? 1 : 0);
+        appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("developRAWDemosaic")->setValue(neural ? 1 : 0);
     }
 
     static void setDenoise(bool denoise)
     {
-        appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRawDenoise")->setValue(denoise);
+        appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRAWDenoise")->setValue(denoise);
     }
 
     // The plug-in in the demosaic slot of the chain built under a Read of fixture.
@@ -349,7 +349,7 @@ protected:
 
 TEST_F(RawDevelopDemosaicTest, ThePreferenceIsClassicByDefault)
 {
-    KnobChoicePtr preference = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("developRawDemosaic");
+    KnobChoicePtr preference = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("developRAWDemosaic");
     ASSERT_TRUE(bool(preference));
     EXPECT_EQ("Develop RAW Demosaic", preference->getLabel());
     EXPECT_EQ(0, preference->getDefaultValue(0));

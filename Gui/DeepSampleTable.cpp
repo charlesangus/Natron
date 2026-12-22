@@ -35,6 +35,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QColor>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHideEvent>
@@ -53,6 +54,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Deep/DeepSample.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -236,6 +238,17 @@ DeepSampleTable::rebuild()
     if (!_table || !_status) {
         return;
     }
+    // Cell and header text follow the application text colour setting, like knob labels.
+    double textR, textG, textB;
+    appPTR->getCurrentSettings()->getTextColor(&textR, &textG, &textB);
+    QColor textColor;
+    textColor.setRgbF(qBound(0., textR, 1.), qBound(0., textG, 1.), qBound(0., textB, 1.));
+    const QString sheet = QString::fromUtf8("QTableWidget { color: %1; } QHeaderView::section { color: %1; }")
+                              .arg(textColor.name());
+    if (_table->styleSheet() != sheet) {
+        _table->setStyleSheet(sheet);
+    }
+
     KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(getKnob());
     const QString text = knob ? QString::fromUtf8(knob->getValue().c_str()) : QString();
     const QStringList lines = text.split(QLatin1Char('\n'));

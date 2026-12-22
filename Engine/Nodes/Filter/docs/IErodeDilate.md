@@ -41,7 +41,7 @@ share has the same name.
 - **Region.** The region of interest grows by the sum of the stages' largest radii, since a tile's Map is not known
   when it is requested. The Map is read over the render window when one stage runs, and over the window grown by
   the later stages' radii when more do. The region of definition grows by the largest dilating radius unless
-  Expand RoD is off. A tile whose Map gives radius 0 throughout is a pass-through copy.
+  Expand ROD is off. A tile whose Map gives radius 0 throughout is a pass-through copy.
 - **Measured exceptions.** A white Map with the square shape at a whole Size matches ErodeDilate bit for bit,
   except for ErodeDilate's own quirk on lines of length halfWidth + 2, and the sign of a zero.
 

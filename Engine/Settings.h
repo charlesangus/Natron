@@ -394,11 +394,11 @@ public:
     // "AI" pane
     bool isAiEnabled() const;
 
-    // The aiDevice choice, or NATRON_AI_DEVICE when that names one of its entries.
+    // The AIDevice choice, or NATRON_AI_DEVICE when that names one of its entries.
     AiDeviceEnum getAiDevice() const;
 
     /**
-     * @brief env, when it is the id of an aiDevice entry (auto, cpu, cuda, migraphx, rocm,
+     * @brief env, when it is the id of an AIDevice entry (auto, cpu, cuda, migraphx, rocm,
      * openvino; any case), else setting.
      **/
     static AiDeviceEnum resolveAiDevice(AiDeviceEnum setting, const char* env);
@@ -411,7 +411,7 @@ public:
     std::string getAiOrtLibraryPath() const;
 
     /**
-     * @brief Re-reads the ONNX Runtime the AI nodes would use into the read-only aiDetectedProviders
+     * @brief Re-reads the ONNX Runtime the AI nodes would use into the read-only AIDetectedProviders
      * line. Loads the library if AI is enabled and nothing has loaded it yet.
      **/
     void refreshAiDetectedProviders();
@@ -547,6 +547,14 @@ public:
 
     void getPythonGroupsSearchPaths(std::list<std::string>* templates) const;
     void appendPythonGroupsPath(const std::string& path);
+
+    // The Asset Gallery's library folders, as entered.
+    void getAssetGalleryPaths(std::list<std::string>* paths) const;
+    // False when the folder, compared by canonical path, is already listed.
+    bool appendAssetGalleryPath(const std::string& path);
+    // Removes every entry naming the folder; false when none does.
+    bool removeAssetGalleryPath(const std::string& path);
+    KnobPathPtr getAssetGalleryPathsKnob() const;
 
     std::string getOnProjectCreatedCB();
     std::string getDefaultOnProjectLoadedCB();
@@ -855,6 +863,7 @@ private:
     KnobPathPtr _extraPluginPaths;
     KnobBoolPtr _useStdOFXPluginsLocation;
     KnobPathPtr _templatesPluginPaths;
+    KnobPathPtr _assetGalleryPaths;
     KnobBoolPtr _preferBundledPlugins;
     KnobBoolPtr _loadBundledPlugins;
 

@@ -362,21 +362,17 @@ namespace {
             });
         }
 
-        static void splitVariables(const std::list<KnobSerialization>& all,
-                                   std::list<KnobSerialization>* knobs,
-                                   std::list<KnobSerialization>* variables)
-        {
-            for (const KnobSerialization& knob : all) {
-                (knob.isUserKnob ? variables : knobs)->push_back(knob);
-            }
-        }
-
         void emitProjectChanges()
         {
-            std::list<KnobSerialization> knobsBefore, knobsAfter, variablesBefore, variablesAfter;
-            splitVariables(_a.project.projectKnobs, &knobsBefore, &variablesBefore);
-            splitVariables(_b.project.projectKnobs, &knobsAfter, &variablesAfter);
-            emitKnobChanges(std::nullopt, knobsBefore, knobsAfter);
+            emitKnobChanges(std::nullopt, _a.project.projectKnobs, _b.project.projectKnobs);
+            // The page order is applied as given, including the Variables page's place in it.
+            const std::list<GroupKnobSerialization> pagesBefore = projectUserPagesWithoutVariablesGroup(_a.project.userPages);
+            const std::list<GroupKnobSerialization> pagesAfter = projectUserPagesWithoutVariablesGroup(_b.project.userPages);
+            if (!(pagesBefore == pagesAfter) || (_a.project.pagesOrder != _b.project.pagesOrder)) {
+                _ops.push_back(SetUserKnobsOp { std::nullopt, pagesAfter, _b.project.pagesOrder });
+            }
+            const std::list<KnobSerialization> variablesBefore = projectVariables(_a.project);
+            const std::list<KnobSerialization> variablesAfter = projectVariables(_b.project);
             SetProjectDataOp data;
             if (!(variablesBefore == variablesAfter)) {
                 data.variables = variablesAfter;

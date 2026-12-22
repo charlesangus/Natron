@@ -1317,7 +1317,6 @@ RotoDrawableItem::renderMaskFromStroke(const ImageLayerDesc& components,
                                                !frameInvariant,
                                                time,
                                                view,
-                                               /*pixelAspect=*/1.,
                                                /*draftMode=*/false,
                                                /*fullScaleWithDownscaleInputs=*/false));
 
@@ -1428,7 +1427,7 @@ RotoDrawableItem::renderMaskFromStroke(const ImageLayerDesc& components,
         std::size_t size = params->getStorageInfo().bounds.area() * params->getStorageInfo().numComponents * params->getStorageInfo().dataTypeSize;
         ss << printAsRAM( size ).toStdString();
         if (!gReportingMaskAllocationFailure.exchange(true)) {
-            Dialogs::errorDialog(tr("Out of memory").toStdString(), ss.str());
+            Notifications::error(tr("Out of memory").toStdString(), ss.str());
             gReportingMaskAllocationFailure = false;
         } else {
             qDebug() << "Out of memory:" << ss.str().c_str();

@@ -33,6 +33,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOCARVE "GeoCarve"
@@ -100,9 +101,10 @@ public:
         .id = PLUGINID_NATRON_GEOCARVE,
         .label = "GeoCarve",
         .description = "Keep or remove the part of each curve between two U values, and split curves at break points.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCarve.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -138,7 +140,7 @@ private:
 
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _useFirstU;
     KnobDoubleWPtr _firstU;
     KnobBoolWPtr _useSecondU;

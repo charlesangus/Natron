@@ -141,8 +141,8 @@ BezierCP::fromSerialization(const Serialization::BezierCPSerialization& serializ
         link->trackName = serialization.trackLinkTrack;
         link->frozenX = serialization.trackFrozenX;
         link->frozenY = serialization.trackFrozenY;
-        _imp->trackLink = link;
-        _imp->guiTrackLink = link;
+        _imp->setTrackLink(&_imp->trackLink, link);
+        _imp->setTrackLink(&_imp->guiTrackLink, link);
         _imp->trackOffsets.x = serialization.trackOffsetX;
         _imp->trackOffsets.y = serialization.trackOffsetY;
         _imp->trackOffsets.leftX = serialization.trackOffsetLeftX;
@@ -151,8 +151,8 @@ BezierCP::fromSerialization(const Serialization::BezierCPSerialization& serializ
         _imp->trackOffsets.rightY = serialization.trackOffsetRightY;
         _imp->guiTrackOffsets = _imp->trackOffsets;
     } else {
-        _imp->trackLink.reset();
-        _imp->guiTrackLink.reset();
+        _imp->setTrackLink(&_imp->trackLink, BezierCPTrackLinkConstPtr());
+        _imp->setTrackLink(&_imp->guiTrackLink, BezierCPTrackLinkConstPtr());
     }
 }
 

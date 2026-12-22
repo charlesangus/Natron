@@ -50,6 +50,9 @@
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/ViewerInstance.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -91,7 +94,12 @@ GeoSolverEnd::nodeSpec() const
 bool
 GeoSolverEnd::isGeoSolverEnd(const NodePtr& node)
 {
-    return node && (node->getPluginID() == PLUGINID_NATRON_GEOSOLVEREND);
+    if (!node) {
+        return false;
+    }
+    const std::string id = node->getPluginID();
+
+    return (id == PLUGINID_NATRON_GEOSOLVEREND) || (id == PLUGINID_NATRON_PARTICLESOLVEREND);
 }
 
 std::shared_ptr<GeoSolverEnd>
@@ -168,7 +176,7 @@ GeoSolverEnd::initializeKnobs()
     startFrame->setName(kGeoSolverEndParamStartFrame);
     startFrame->setAnimationEnabled(false);
     startFrame->setHintToolTip(tr("The frame the simulation starts at. Up to it the output is the input of the Prev Frame "
-                                  "GeoSolverBegin; the frame after is its first solved frame.")
+                                  "solver begin node; the frame after is its first solved frame.")
                                    .toStdString());
     startFrame->setDefaultValue(1);
     page->addKnob(startFrame);
@@ -184,6 +192,8 @@ GeoSolverEnd::initializeKnobs()
     substeps->setDefaultValue(1);
     page->addKnob(substeps);
     _substeps = substeps;
+
+    initializeSolverKnobs(page);
 
     KnobButtonPtr resetSimulation = createKnob<KnobButton>(tr("Reset Simulation").toStdString());
     resetSimulation->setName(kGeoSolverEndParamResetSimulation);
@@ -249,6 +259,22 @@ GeoSolverEnd::initializeKnobs()
                                     .toStdString());
     page->addKnob(drivenKnobs);
 } // GeoSolverEnd::initializeKnobs
+
+void
+GeoSolverEnd::initializeSolverKnobs(const KnobPagePtr& /*page*/)
+{
+}
+
+StatusEnum
+GeoSolverEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
+                            double /*frames*/,
+                            GeoDetailConstPtr* result,
+                            std::string* /*errorMessage*/)
+{
+    *result = bodyOutput;
+
+    return eStatusOK;
+}
 
 bool
 GeoSolverEnd::knobChanged(KnobI* k,
@@ -330,6 +356,36 @@ GeoSolverEnd::getBlockPreviewContext(const RenderContextPtr& base,
     const int frame = std::max(s.startFrame + 1, (int)std::floor(time));
 
     return substepContext(base ? base : RenderContext::empty(), getLoopName(), s.startFrame, frame, s.substeps - 1, s.substeps, GeoDetailConstPtr());
+}
+
+RenderContextPtr
+GeoSolverEnd::getBlockStatePreviewContext(const RenderContextPtr& base,
+                                          double time,
+                                          ViewIdx view,
+                                          std::vector<std::shared_ptr<const void>>* held) const
+{
+    const Settings s = readSettings();
+    const int frame = (int)std::floor(time);
+    const NodePtr node = getNode();
+    if (!node || (frame <= s.startFrame)) {
+        return base;
+    }
+    // The series this node renders under the context the viewer shows it under, with its hash as
+    // it is now: an edit or a reset gives a series that has kept nothing yet.
+    GeoSimSeries series;
+    series.hash = getHash();
+    series.contextKey = restrictContextToNode(base, node, NULL);
+    series.view = (int)view;
+    const GeoDetailConstPtr previous = _simCache->find(series, frame - 1);
+    if (!previous) {
+        return base;
+    }
+    if (held) {
+        held->push_back(previous);
+    }
+
+    // The first substep is the one that starts from the frame before, as the solve runs it.
+    return substepContext(base ? base : RenderContext::empty(), getLoopName(), s.startFrame, frame, 0, s.substeps, previous);
 }
 
 std::map<int, bool>
@@ -422,9 +478,33 @@ GeoSolverEnd::notifyKeptFramesChanged(int frame) const
 }
 
 void
+GeoSolverEnd::refreshViewersOfTheBody() const
+{
+    if (!appPTR || appPTR->isBackground() || !qApp) {
+        return;
+    }
+    const NodeWPtr weakNode = getNode();
+    // Queued even on the main thread: a walk solving there must not restart a render under it.
+    QMetaObject::invokeMethod(qApp, [weakNode]() {
+        const NodePtr node = weakNode.lock();
+        if (!node || !node->isActivated()) {
+            return;
+        }
+        std::list<ViewerInstance*> viewers;
+        ViewerInstance::appendViewersShowingBodyOf(node.get(), &viewers);
+        for (ViewerInstance* viewer : viewers) {
+            // A viewer playing renders every frame anew, and restarting it would stop the playback.
+            if (!viewer->isDoingSequentialRender()) {
+                viewer->renderCurrentFrame(true);
+            }
+        } }, Qt::QueuedConnection);
+}
+
+void
 GeoSolverEnd::resetSimulation()
 {
     _simCache->clear();
+    onSimulationReset();
     notifyKeptFramesChanged(0);
     // The output at every frame changes, though no knob that is hashed did.
     ++_resetGeneration;
@@ -516,6 +596,36 @@ GeoSolverEnd::postMessage(MessageTypeEnum type,
     QMutexLocker k(&_messageMutex);
 
     refreshLoopMessage(getNode(), type, message, &_posted);
+}
+
+void
+GeoSolverEnd::setSolveNote(MessageTypeEnum type,
+                           const std::string& note)
+{
+    QMutexLocker k(&_messageMutex);
+
+    _noteType = type;
+    _note = note;
+}
+
+void
+GeoSolverEnd::postSolveNote()
+{
+    MessageTypeEnum type = eMessageTypeInfo;
+    std::string note;
+    {
+        QMutexLocker k(&_messageMutex);
+        type = _noteType;
+        note = _note;
+    }
+    postMessage(type, note);
+}
+
+GeoSolverEnd::FrameSolveEnum
+GeoSolverEnd::solveFrameElsewhere(const FrameSolve& /*solve*/,
+                                  GeoDetailConstPtr* /*result*/)
+{
+    return eFrameSolveDeclined;
 }
 
 StatusEnum
@@ -631,39 +741,39 @@ GeoSolverEnd::abortCooksStaleAfterEdit()
 }
 
 StatusEnum
-GeoSolverEnd::solveFrame(const LoopEndCooks::Scope& running,
-                         const EffectInstancePtr& body,
-                         const GeoRenderActionArgs& args,
-                         const RenderContextPtr& base,
-                         const std::string& loopName,
-                         const Settings& s,
-                         int frame,
-                         const GeoDetailConstPtr& previous,
-                         GeoDetailConstPtr* result,
-                         std::string* errorMessage)
+GeoSolverEnd::cookFrame(const FrameSolve& solve,
+                        const std::function<RenderContextPtr(int substep, const GeoDetailConstPtr& before)>& contextOf,
+                        GeoDetailConstPtr* result,
+                        std::string* errorMessage)
 {
     // Held across each cook: the published result before is only findable while it lives.
-    GeoDetailConstPtr current = previous;
+    GeoDetailConstPtr current = solve.previous;
 
-    for (int k = 0; k < s.substeps; ++k) {
-        const RenderContextPtr context = substepContext(base, loopName, s.startFrame, frame, k, s.substeps, current);
-        const double time = (double)(frame - 1) + (double)(k + 1) / (double)s.substeps;
+    for (int k = 0; k < solve.substeps; ++k) {
+        const RenderContextPtr context = contextOf(k, current);
         GeoDetailConstPtr next;
         std::string stepError;
-        const RenderRoIRetCode code = body->evaluateGeometry(EvaluateGeometryArgs(time, args.view, args.byPassCache, context), &next, &stepError);
+        const auto failStep = [&]() {
+            const QString what = (solve.substeps > 1) ? tr("frame %1, substep %2 failed: %3").arg(solve.frame).arg(k + 1).arg(QString::fromUtf8(stepError.c_str()))
+                                                      : tr("frame %1 failed: %2").arg(solve.frame).arg(QString::fromUtf8(stepError.c_str()));
+
+            return fail(what.toStdString(), errorMessage);
+        };
+        const RenderRoIRetCode code = solve.body->evaluateGeometry(EvaluateGeometryArgs(solve.substepTime(k), solve.view, solve.byPassCache, context), &next, &stepError);
         if (code == eRenderRoIRetCodeAborted) {
             return eStatusFailed;
         }
         if ((code != eRenderRoIRetCodeOk) || !next) {
-            const QString what = (s.substeps > 1) ? tr("frame %1, substep %2 failed: %3").arg(frame).arg(k + 1).arg(QString::fromUtf8(stepError.c_str()))
-                                                  : tr("frame %1 failed: %2").arg(frame).arg(QString::fromUtf8(stepError.c_str()));
-
-            return fail(what.toStdString(), errorMessage);
+            return failStep();
         }
-        current = next;
+        GeoDetailConstPtr finished;
+        if ((finishSubstep(next, 1. / (double)solve.substeps, &finished, &stepError) != eStatusOK) || !finished) {
+            return failStep();
+        }
+        current = finished;
         // A superseded render is aborted here as well as by an edit: the render thread it holds
         // is where the newer request, a kept frame say, is queued.
-        if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
+        if (solve.stopped()) {
             return eStatusFailed;
         }
     }
@@ -711,6 +821,9 @@ public:
         if (_unreportedFrame) {
             _effect->notifyKeptFramesChanged(*_unreportedFrame);
         }
+        if (_solvedAny) {
+            _effect->refreshViewersOfTheBody();
+        }
         if (!_held) {
             return;
         }
@@ -747,6 +860,7 @@ public:
     {
         const Clock::time_point now = Clock::now();
 
+        _solvedAny = true;
         _unreportedFrame = frame;
         if (!_mainThread && ((now - _lastReport) < kReportInterval)) {
             return true;
@@ -787,6 +901,7 @@ private:
     bool _registered = false;
     Clock::time_point _lastReport = Clock::now();
     std::optional<int> _unreportedFrame;
+    bool _solvedAny = false;
 };
 
 StatusEnum
@@ -813,7 +928,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
     }
     if (!startBegin) {
-        return fail(tr("no GeoSolverBegin of this solver is set to Prev Frame: there is nothing to start the simulation from.").toStdString(), errorMessage);
+        return fail(tr("no begin node of this solver is set to Prev Frame: there is nothing to start the simulation from.").toStdString(), errorMessage);
     }
     const EffectInstancePtr source = startBegin->getInput(0);
     // Failed, or eStatusOK with *detail set; an abort posts no error.
@@ -847,7 +962,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         if (evaluateSource((frame < s.startFrame) ? args.time : (double)s.startFrame, outputDetail) != eStatusOK) {
             return eStatusFailed;
         }
-        postMessage(eMessageTypeInfo, std::string());
+        postSolveNote();
         {
             QMutexLocker locker(&_outputMutex);
             _outputKept = false;
@@ -875,7 +990,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     // A frame kept is shown without waiting for a walk of the series to another one.
     *outputDetail = _simCache->find(series, frame);
     if (*outputDetail) {
-        postMessage(eMessageTypeInfo, std::string());
+        postSolveNote();
         recordOutput(series, frame, true);
 
         return eStatusOK;
@@ -888,7 +1003,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
         *outputDetail = _simCache->find(series, frame);
         if (*outputDetail) {
-            postMessage(eMessageTypeInfo, std::string());
+            postSolveNote();
             recordOutput(series, frame, true);
 
             return eStatusOK;
@@ -897,7 +1012,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
 
     *outputDetail = _simCache->find(series, frame);
     if (*outputDetail) {
-        postMessage(eMessageTypeInfo, std::string());
+        postSolveNote();
         recordOutput(series, frame, true);
 
         return eStatusOK;
@@ -928,11 +1043,37 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     if (total > 2) {
         progress.start(tr("Solving frames %1 to %2 of %3").arg(from + 1).arg(frame).arg(QString::fromUtf8(getScriptName_mt_safe().c_str())).toStdString());
     }
+    FrameSolve solve;
+    solve.body = body;
+    solve.view = args.view;
+    solve.byPassCache = args.byPassCache;
+    solve.substeps = s.substeps;
+    solve.stopped = [&]() {
+        return running.editedSinceStart() || aborted() || abortIfSuperseded();
+    };
     for (int h = from + 1; h <= frame; ++h) {
+        const auto contextOf = [&, h](int substep, const GeoDetailConstPtr& before) {
+            return substepContext(base, loopName, s.startFrame, h, substep, s.substeps, before);
+        };
+        const GeoDetailConstPtr before = previous;
+        solve.frame = h;
+        solve.previous = before;
+        solve.context = [contextOf, before](int substep) {
+            return contextOf(substep, before);
+        };
         GeoDetailConstPtr result;
-        const StatusEnum status = solveFrame(running, body, args, base, loopName, s, h, previous, &result, errorMessage);
-        if (status != eStatusOK) {
-            return status;
+        const FrameSolveEnum elsewhere = solveFrameElsewhere(solve, &result);
+        if (elsewhere == eFrameSolveStopped) {
+            return eStatusFailed;
+        }
+        if ((elsewhere != eFrameSolveDone) || !result) {
+            result.reset();
+            const StatusEnum cooked = cookFrame(solve, contextOf, &result, errorMessage);
+            if (cooked != eStatusOK) {
+                onFrameCookFailed();
+
+                return cooked;
+            }
         }
         ++_solvedFrames;
         _simCache->insert(series, h, result);
@@ -946,7 +1087,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
             return endCancelledRender(errorMessage);
         }
     }
-    postMessage(eMessageTypeInfo, std::string());
+    postSolveNote();
     *outputDetail = previous;
 
     return eStatusOK;

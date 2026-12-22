@@ -167,6 +167,25 @@ geoVDBIsFogVolume(const openvdb::GridBase& grid)
     return grid.getGridClass() == openvdb::GRID_FOG_VOLUME;
 }
 
+bool
+geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
+                              const std::vector<std::size_t>& primitives)
+{
+    bool surface = false;
+    for (std::size_t offset : primitives) {
+        const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
+        if (!grid || !grid->grid()) {
+            continue;
+        }
+        if (geoVDBIsFogVolume(*grid->grid())) {
+            return false;
+        }
+        surface = surface || geoVDBDisplaysAsSurface(*grid->grid());
+    }
+
+    return surface;
+}
+
 double
 geoVDBDisplayAdaptivity(const openvdb::GridBase& grid,
                         double adaptivity)

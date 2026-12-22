@@ -33,6 +33,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOCONVERT "GeoConvert"
@@ -53,7 +54,7 @@ enum GeoConvertDirectionEnum {
 
 /** @brief What GeoConvert does; the defaults are the knobs' defaults. */
 struct GeoConvertParams {
-    // A primitive group pattern (see geoSelectElements()); empty for every primitive.
+    // A primitive group pattern (see geoSelectGroupAs()); empty for every primitive.
     std::string group;
     GeoConvertDirectionEnum direction = eGeoConvertBezierToPolyline;
     GeoCurveSampling sampling;
@@ -81,9 +82,10 @@ public:
         .label = "GeoConvert",
         .description = "Convert Bezier curves to polylines of points on the curve, by segments per span or by "
                        "segment length. Attributes are kept and interpolated.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoConvert.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -119,7 +121,7 @@ private:
 
     void updateVisibility();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _convert;
     KnobChoiceWPtr _sampling;
     KnobIntWPtr _segmentsPerSpan;

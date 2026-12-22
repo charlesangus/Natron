@@ -496,6 +496,10 @@ Node::setNameInternal(const std::string& name,
 
     if (collection) {
         collection->notifyNodeNamesChanged(shared_from_this(), oldName);
+        if (!oldName.empty()) {
+            // A group labels its inputs, and a kernel group its unnamed ports, by their connectors' names.
+            collection->notifyNodeNameChanged(shared_from_this());
+        }
     }
 
     if (collection) {

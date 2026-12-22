@@ -55,6 +55,7 @@
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/AssetGalleryScan.h"
 #include "Engine/CacheRetention.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/GpuDeviceList.h"
@@ -140,7 +141,7 @@ ocioConfigPreferenceToolTip()
 {
     return Settings::tr("The OpenColorIO config new projects start with. Each project then keeps its own config, "
                         "set on the Color page of the project settings. "
-                        "When \"%1\" is selected, the \"Custom OpenColorIO config file for new projects\" parameter is used. "
+                        "When \"%1\" is selected, the \"Default OCIO Custom Config File\" parameter is used. "
                         "The %2 environment variable, when set, overrides the config of every project.")
         .arg(QString::fromUtf8(NATRON_CUSTOM_OCIO_CONFIG_NAME))
         .arg(QString::fromUtf8(NATRON_OCIO_ENV_VAR_NAME));
@@ -218,18 +219,18 @@ Settings::initializeKnobsGeneral()
 {
     _generalTab = AppManager::createKnob<KnobPage>( this, tr("General") );
 
-    _saveSettings = AppManager::createKnob<KnobBool>( this, tr("Save settings on change") );
+    _saveSettings = AppManager::createKnob<KnobBool>(this, tr("Save Settings"));
     _saveSettings->setName("saveSettings");
     _saveSettings->setDefaultValue(true);
     _saveSettings->setSecretByDefault(true);
     _generalTab->addKnob(_saveSettings);
 
-    _checkForUpdates = AppManager::createKnob<KnobBool>( this, tr("Always check for updates on start-up") );
+    _checkForUpdates = AppManager::createKnob<KnobBool>(this, tr("Check For Updates"));
     _checkForUpdates->setName("checkForUpdates");
     _checkForUpdates->setHintToolTip( tr("When checked, %1 will check for new updates on start-up of the application.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
     _generalTab->addKnob(_checkForUpdates);
 
-    _autoSaveDelay = AppManager::createKnob<KnobInt>( this, tr("Auto-save trigger delay") );
+    _autoSaveDelay = AppManager::createKnob<KnobInt>(this, tr("Auto Save Delay"));
     _autoSaveDelay->setName("autoSaveDelay");
     _autoSaveDelay->disableSlider();
     _autoSaveDelay->setMinimum(0);
@@ -239,15 +240,14 @@ Settings::initializeKnobsGeneral()
                                        " wait until it is done to actually auto-save.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
     _generalTab->addKnob(_autoSaveDelay);
 
-
-    _autoSaveUnSavedProjects = AppManager::createKnob<KnobBool>( this, tr("Enable Auto-save for unsaved projects") );
-    _autoSaveUnSavedProjects->setName("autoSaveUnSavedProjects");
+    _autoSaveUnSavedProjects = AppManager::createKnob<KnobBool>(this, tr("Enable Auto Save For Unsaved Projects"));
+    _autoSaveUnSavedProjects->setName("enableAutoSaveForUnsavedProjects");
     _autoSaveUnSavedProjects->setHintToolTip( tr("When activated %1 will auto-save projects that have never been "
                                                  "saved and will prompt you on startup if an auto-save of that unsaved project was found. "
                                                  "Disabling this will no longer save un-saved project.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
     _generalTab->addKnob(_autoSaveUnSavedProjects);
 
-    _saveVersions = AppManager::createKnob<KnobInt>( this, tr("Save versions") );
+    _saveVersions = AppManager::createKnob<KnobInt>(this, tr("Save Versions"));
     _saveVersions->setName("saveVersions");
     _saveVersions->disableSlider();
     _saveVersions->setMinimum(0);
@@ -260,7 +260,7 @@ Settings::initializeKnobsGeneral()
                                      "last saved), *.~2~ (third last saved)."));
     _generalTab->addKnob(_saveVersions);
 
-    _hostName = AppManager::createKnob<KnobChoice>( this, tr("Appear to plug-ins as") );
+    _hostName = AppManager::createKnob<KnobChoice>(this, tr("Plugin Host Name"));
     _hostName->setName("pluginHostName");
     _hostName->setHintToolTip( tr("%1 will appear with the name of the selected application to the OpenFX plug-ins. "
                                   "Changing it to the name of another application can help loading plugins which "
@@ -325,7 +325,7 @@ Settings::initializeKnobsGeneral()
     _hostName->setAddNewLine(false);
     _generalTab->addKnob(_hostName);
 
-    _customHostName = AppManager::createKnob<KnobString>( this, tr("Custom Host name") );
+    _customHostName = AppManager::createKnob<KnobString>(this, tr("Custom Host Name"));
     _customHostName->setName("customHostName");
     _customHostName->setHintToolTip( tr("This is the name of the OpenFX host (application) as it appears to the OpenFX plugins. "
                                         "Changing it to the name of another application can help loading some plugins which "
@@ -343,8 +343,8 @@ Settings::initializeKnobsThreading()
 {
     _threadingPage = AppManager::createKnob<KnobPage>( this, tr("Threading") );
 
-    _numberOfThreads = AppManager::createKnob<KnobInt>( this, tr("Number of render threads (0=\"guess\")") );
-    _numberOfThreads->setName("noRenderThreads");
+    _numberOfThreads = AppManager::createKnob<KnobInt>(this, tr("Render Threads"));
+    _numberOfThreads->setName("renderThreads");
 
     QString numberOfThreadsToolTip = tr("Controls how many threads %1 should use to render. \n"
                                         "-1: Disable multithreading totally (useful for debugging) \n"
@@ -355,19 +355,19 @@ Settings::initializeKnobsThreading()
     _numberOfThreads->setDisplayMinimum(-1);
     _threadingPage->addKnob(_numberOfThreads);
 
-    _numberOfParallelRenders = AppManager::createKnob<KnobInt>( this, tr("Number of parallel renders (0=\"guess\")") );
+    _numberOfParallelRenders = AppManager::createKnob<KnobInt>(this, tr("Parallel Renders"));
     _numberOfParallelRenders->setHintToolTip( tr("Controls the number of parallel frame that will be rendered at the same time by the renderer. "
                                                  "A value of 0 indicate that %1 should automatically determine "
                                                  "the best number of parallel renders to launch given your CPU activity. "
                                                  "Setting a value different than 0 should be done only if you know what you're doing and can lead "
                                                  "in some situations to worse performances. Overall to get the best performances you should have your "
                                                  "CPU at 100% activity without idle times.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
-    _numberOfParallelRenders->setName("nParallelRenders");
+    _numberOfParallelRenders->setName("parallelRenders");
     _numberOfParallelRenders->setMinimum(0);
     _numberOfParallelRenders->disableSlider();
     _threadingPage->addKnob(_numberOfParallelRenders);
 
-    _useThreadPool = AppManager::createKnob<KnobBool>( this, tr("Effects use the thread-pool") );
+    _useThreadPool = AppManager::createKnob<KnobBool>(this, tr("Use Thread Pool"));
     _useThreadPool->setName("useThreadPool");
     _useThreadPool->setHintToolTip( tr("When checked, all effects will use a global thread-pool to do their processing instead of launching "
                                        "their own threads. "
@@ -379,8 +379,8 @@ Settings::initializeKnobsThreading()
                                        "make sure to uncheck this option first otherwise it will crash %1.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
     _threadingPage->addKnob(_useThreadPool);
 
-    _nThreadsPerEffect = AppManager::createKnob<KnobInt>( this, tr("Max threads usable per effect (0=\"guess\")") );
-    _nThreadsPerEffect->setName("nThreadsPerEffect");
+    _nThreadsPerEffect = AppManager::createKnob<KnobInt>(this, tr("Threads Per Effect"));
+    _nThreadsPerEffect->setName("threadsPerEffect");
     _nThreadsPerEffect->setHintToolTip( tr("Controls how many threads a specific effect can use at most to do its processing. "
                                            "A high value will allow 1 effect to spawn lots of thread and might not be efficient because "
                                            "the time spent to launch all the threads might exceed the time spent actually processing. "
@@ -391,7 +391,7 @@ Settings::initializeKnobsThreading()
     _nThreadsPerEffect->disableSlider();
     _threadingPage->addKnob(_nThreadsPerEffect);
 
-    _queueRenders = AppManager::createKnob<KnobBool>( this, tr("Append new renders to queue") );
+    _queueRenders = AppManager::createKnob<KnobBool>(this, tr("Queue Renders"));
     _queueRenders->setHintToolTip( tr("When checked, renders will be queued in the Progress Panel and will start only when all "
                                       "other prior tasks are done.") );
     _queueRenders->setName("queueRenders");
@@ -403,7 +403,7 @@ Settings::initializeKnobsRendering()
 {
     _renderingPage = AppManager::createKnob<KnobPage>( this, tr("Rendering") );
 
-    _pluginUseImageCopyForSource = AppManager::createKnob<KnobBool>( this, tr("Copy input image before rendering any plug-in") );
+    _pluginUseImageCopyForSource = AppManager::createKnob<KnobBool>(this, tr("Copy Input Image"));
     _pluginUseImageCopyForSource->setName("copyInputImage");
     _pluginUseImageCopyForSource->setHintToolTip( tr("If checked, when before rendering any node, %1 will copy "
                                                      "the input image to a local temporary image. This is to work-around some plug-ins "
@@ -413,16 +413,15 @@ Settings::initializeKnobsRendering()
                                                      "image allocation and copy before rendering any plug-in.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
     _renderingPage->addKnob(_pluginUseImageCopyForSource);
 
-    _activateRGBSupport = AppManager::createKnob<KnobBool>( this, tr("RGB components support") );
+    _activateRGBSupport = AppManager::createKnob<KnobBool>(this, tr("RGB Support"));
     _activateRGBSupport->setHintToolTip( tr("When checked %1 is able to process images with only RGB components "
                                             "(support for images with RGBA and Alpha components is always enabled). "
                                             "Un-checking this option may prevent plugins that do not well support RGB components from crashing %1. "
                                             "Changing this option requires a restart of the application.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
-    _activateRGBSupport->setName("rgbSupport");
+    _activateRGBSupport->setName("RGBSupport");
     _renderingPage->addKnob(_activateRGBSupport);
 
-
-    _activateTransformConcatenationSupport = AppManager::createKnob<KnobBool>( this, tr("Transforms concatenation support") );
+    _activateTransformConcatenationSupport = AppManager::createKnob<KnobBool>(this, tr("Transform Cat Support"));
     _activateTransformConcatenationSupport->setHintToolTip( tr("When checked %1 is able to concatenate transform effects "
                                                                "when they are chained in the compositing tree. This yields better results and faster "
                                                                "render times because the image is only filtered once instead of as many times as there are "
@@ -437,8 +436,8 @@ Settings::initializeKnobsGPU()
 {
     _gpuPage = AppManager::createKnob<KnobPage>(this, tr("GPU"));
 
-    _gpuComputeMode = AppManager::createKnob<KnobChoice>(this, tr("GPU compute"));
-    _gpuComputeMode->setName("gpuComputeMode");
+    _gpuComputeMode = AppManager::createKnob<KnobChoice>(this, tr("GPU Compute Mode"));
+    _gpuComputeMode->setName("GPUComputeMode");
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption("off",
@@ -455,16 +454,16 @@ Settings::initializeKnobsGPU()
                                        "over this setting; force also accepts software devices. Changing this takes effect upon the next application launch."));
     _gpuPage->addKnob(_gpuComputeMode);
 
-    _gpuDevice = AppManager::createKnob<KnobChoice>(this, tr("GPU device"));
-    _gpuDevice->setName("gpuDevice");
+    _gpuDevice = AppManager::createKnob<KnobChoice>(this, tr("GPU Device"));
+    _gpuDevice->setName("GPUDevice");
     _gpuDevice->setHintToolTip(tr("The Vulkan device used for compute, and the device whose OpenGL renderer is used for GPU rendering. "
                                   "Automatic lets %1 choose. Changing this takes effect upon the next application launch.")
                                    .arg(QString::fromUtf8(NATRON_APPLICATION_NAME)));
     populateGpuDevices(std::vector<GpuDeviceSummary>());
     _gpuPage->addKnob(_gpuDevice);
 
-    _gpuMemoryBudgetMB = AppManager::createKnob<KnobInt>(this, tr("GPU memory budget (MB)"));
-    _gpuMemoryBudgetMB->setName("gpuMemoryBudgetMB");
+    _gpuMemoryBudgetMB = AppManager::createKnob<KnobInt>(this, tr("GPU Memory Budget MB"));
+    _gpuMemoryBudgetMB->setName("GPUMemoryBudgetMB");
     _gpuMemoryBudgetMB->setHintToolTip(tr("The most device memory, in megabytes, that compute may hold on the GPU. "
                                           "0 chooses automatically from what the device offers. Changing this takes effect upon the next application launch."));
     _gpuMemoryBudgetMB->setMinimum(0);
@@ -472,20 +471,21 @@ Settings::initializeKnobsGPU()
     _gpuPage->addKnob(_gpuMemoryBudgetMB);
 
     _gpuTextureBudget = AppManager::createKnob<KnobInt>(this, tr("GPU Texture Budget"));
-    _gpuTextureBudget->setName("gpuTextureBudget");
+    _gpuTextureBudget->setName("GPUTextureBudget");
     _gpuTextureBudget->setHintToolTip(tr("How much GPU memory the textures of the 3D viewers and renders may take together. "
                                          "A texture that does not fit is not loaded, and its material uses the texture's fallback value.\n"
-                                         "0 is automatic: textures load while the graphics card keeps a sixteenth of its memory free, and never less than 1024 MB "
-                                         "(1536 MB on a 24 GB card), whatever else takes up the rest. "
-                                         "Where the driver does not tell how much is free, the textures are kept within half the card's memory.\n"
+                                         "0 is automatic: textures load while the graphics card keeps a sixteenth of its memory free, and never more than 1024 MB, "
+                                         "whatever else takes up the rest. "
+                                         "Where the driver does not tell how much is free, the textures are kept within half the card's memory. "
+                                         "A software renderer gets 512 MB.\n"
                                          "Any other value is a fixed budget in megabytes for the textures alone: it does not look at what else is on the card.\n"
                                          "Changing this applies to the textures loaded from then on."));
     _gpuTextureBudget->setMinimum(0);
     _gpuTextureBudget->disableSlider();
     _gpuPage->addKnob(_gpuTextureBudget);
 
-    _gpuStatus = AppManager::createKnob<KnobString>(this, tr("GPU status"));
-    _gpuStatus->setName("gpuStatus");
+    _gpuStatus = AppManager::createKnob<KnobString>(this, tr("GPU Status"));
+    _gpuStatus->setName("GPUStatus");
     _gpuStatus->setHintToolTip(tr("The OpenGL renderer chosen at launch for GPU rendering, or why GPU rendering is disabled. "
                                   "It reflects the settings above as they were at launch; a change to them takes effect upon the next application launch."));
     _gpuStatus->setIsPersistent(false);
@@ -542,16 +542,16 @@ void
 Settings::initializeKnobsAi()
 {
     _aiPage = AppManager::createKnob<KnobPage>(this, tr("AI"));
-    _aiPage->setName("aiPage");
+    _aiPage->setName("AI");
 
     _aiEnabled = AppManager::createKnob<KnobBool>(this, tr("AI Enabled"));
-    _aiEnabled->setName("aiEnabled");
+    _aiEnabled->setName("AIEnabled");
     _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, ONNX Runtime is never loaded and the AI "
                                   "nodes report that AI is disabled in Preferences."));
     _aiPage->addKnob(_aiEnabled);
 
     _aiDevice = AppManager::createKnob<KnobChoice>(this, tr("AI Device"));
-    _aiDevice->setName("aiDevice");
+    _aiDevice->setName("AIDevice");
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceAuto], tr("Auto").toStdString(),
@@ -573,23 +573,23 @@ Settings::initializeKnobsAi()
                                  "cuda, migraphx, rocm or openvino) takes precedence over this setting."));
     _aiPage->addKnob(_aiDevice);
 
-    _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI GPU Index"));
-    _aiGpuIndex->setName("aiGpuIndex");
+    _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI Gpu Index"));
+    _aiGpuIndex->setName("AIGpuIndex");
     _aiGpuIndex->setHintToolTip(tr("The index, as the GPU's own driver counts them, of the GPU the AI nodes run on."));
     _aiGpuIndex->setMinimum(0);
     _aiGpuIndex->disableSlider();
     _aiPage->addKnob(_aiGpuIndex);
 
     _aiThreads = AppManager::createKnob<KnobInt>(this, tr("AI Threads"));
-    _aiThreads->setName("aiThreads");
+    _aiThreads->setName("AIThreads");
     _aiThreads->setHintToolTip(tr("The number of CPU threads ONNX Runtime uses for each inference on the CPU. 0 lets ONNX Runtime "
                                   "choose."));
     _aiThreads->setMinimum(0);
     _aiThreads->disableSlider();
     _aiPage->addKnob(_aiThreads);
 
-    _aiOrtLibraryPath = AppManager::createKnob<KnobPath>(this, tr("AI ORT Library Path"));
-    _aiOrtLibraryPath->setName("aiOrtLibraryPath");
+    _aiOrtLibraryPath = AppManager::createKnob<KnobPath>(this, tr("AI Ort Library Path"));
+    _aiOrtLibraryPath->setName("AIOrtLibraryPath");
     _aiOrtLibraryPath->setMultiPath(false);
     _aiOrtLibraryPath->setHintToolTip(tr("An ONNX Runtime library to use instead of the one %1 finds itself: the library file, or "
                                          "the directory of an unpacked ONNX Runtime release. When empty, %1 uses the one installed "
@@ -600,7 +600,7 @@ Settings::initializeKnobsAi()
     _aiPage->addKnob(_aiOrtLibraryPath);
 
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
-    _aiDetectedProviders->setName("aiDetectedProviders");
+    _aiDetectedProviders->setName("AIDetectedProviders");
     _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, or why the AI nodes "
                                             "cannot run."));
     _aiDetectedProviders->setIsPersistent(false);
@@ -609,7 +609,7 @@ Settings::initializeKnobsAi()
 
     // Edited from the AI Models page, as a JSON object from task name to model id.
     _aiDefaultModels = AppManager::createKnob<KnobString>(this, tr("AI Default Models"));
-    _aiDefaultModels->setName("aiDefaultModels");
+    _aiDefaultModels->setName("AIDefaultModels");
     _aiDefaultModels->setSecretByDefault(true);
     _aiPage->addKnob(_aiDefaultModels);
 }
@@ -639,13 +639,13 @@ Settings::initializeKnobsProjectSetup()
 {
     _projectsPage = AppManager::createKnob<KnobPage>( this, tr("Project Setup") );
 
-    _firstReadSetProjectFormat = AppManager::createKnob<KnobBool>( this, tr("First image read set project format") );
+    _firstReadSetProjectFormat = AppManager::createKnob<KnobBool>(this, tr("Auto Project Format"));
     _firstReadSetProjectFormat->setName("autoProjectFormat");
     _firstReadSetProjectFormat->setHintToolTip( tr("If checked, the project size is set to this of the first image or video read within the project.") );
     _projectsPage->addKnob(_firstReadSetProjectFormat);
 
-    _developRawOnRead = AppManager::createKnob<KnobBool>(this, tr("Develop RAW files on read"));
-    _developRawOnRead->setName("developRawOnRead");
+    _developRawOnRead = AppManager::createKnob<KnobBool>(this, tr("Develop RAW On Read"));
+    _developRawOnRead->setName("developRAWOnRead");
     _developRawOnRead->setHintToolTip(tr("If checked, creating a Read of a camera raw file in the interface (from the node menu, by "
                                          "dropping a file or opening one) also creates RawPrepare, RawTemperature, RawHighlights, "
                                          "RawDemosaic (or RawNeuralDenoise, see Develop RAW Demosaic), RawInputColor and RawColorCalibration below it, in a backdrop titled \"Develop RAW\". Loading a project "
@@ -653,7 +653,7 @@ Settings::initializeKnobsProjectSetup()
     _projectsPage->addKnob(_developRawOnRead);
 
     _developRawDemosaic = AppManager::createKnob<KnobChoice>(this, tr("Develop RAW Demosaic"));
-    _developRawDemosaic->setName("developRawDemosaic");
+    _developRawDemosaic->setName("developRAWDemosaic");
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption("classic",
@@ -671,25 +671,32 @@ Settings::initializeKnobsProjectSetup()
                                            "Bayer sensor; X-Trans files always get RawDemosaic."));
     _projectsPage->addKnob(_developRawDemosaic);
     _developRawDenoise = AppManager::createKnob<KnobBool>(this, tr("Develop RAW Denoise"));
-    _developRawDenoise->setName("developRawDenoise");
+    _developRawDenoise->setName("developRAWDenoise");
     _developRawDenoise->setHintToolTip(tr("If checked, the Develop RAW chain also has DenoiseProfiled between RawDemosaic and "
                                           "RawInputColor, where darktable runs its denoise (profiled), with the camera's noise "
                                           "profile found from the file. It is left out when Develop RAW Demosaic uses the neural "
                                           "denoise, which already denoises."));
     _projectsPage->addKnob(_developRawDenoise);
 
-    _autoPreviewEnabledForNewProjects = AppManager::createKnob<KnobBool>( this, tr("Auto-preview enabled by default for new projects") );
+    _autoPreviewEnabledForNewProjects = AppManager::createKnob<KnobBool>(this, tr("Enable Auto Preview New Projects"));
     _autoPreviewEnabledForNewProjects->setName("enableAutoPreviewNewProjects");
     _autoPreviewEnabledForNewProjects->setHintToolTip( tr("If checked, then when creating a new project, the Auto-preview option"
                                                           " is enabled.") );
     _projectsPage->addKnob(_autoPreviewEnabledForNewProjects);
 
-
-    _fixPathsOnProjectPathChanged = AppManager::createKnob<KnobBool>( this, tr("Auto fix relative file-paths") );
+    _fixPathsOnProjectPathChanged = AppManager::createKnob<KnobBool>(this, tr("Auto Fix Relative Paths"));
     _fixPathsOnProjectPathChanged->setHintToolTip( tr("If checked, when a project-path changes (either the name or the value pointed to), %1 checks all file-path parameters in the project and tries to fix them.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
     _fixPathsOnProjectPathChanged->setName("autoFixRelativePaths");
 
     _projectsPage->addKnob(_fixPathsOnProjectPathChanged);
+
+    _assetGalleryPaths = AppManager::createKnob<KnobPath>(this, tr("Asset Gallery Paths"));
+    _assetGalleryPaths->setName("assetGalleryPaths");
+    _assetGalleryPaths->setHintToolTip(tr("The library folders the Asset Gallery lists USD assets from. Each folder is searched "
+                                          "with its subfolders; a folder inside another listed folder is listed on its own. "
+                                          "Paths are absolute or start with ~."));
+    _assetGalleryPaths->setMultiPath(true);
+    _projectsPage->addKnob(_assetGalleryPaths);
 }
 
 void
@@ -714,7 +721,7 @@ Settings::initializeKnobsDocumentation()
 #endif
 
     /// used to store temp port for local webserver
-    _wwwServerPort = AppManager::createKnob<KnobInt>( this, tr("Documentation local port (0=auto)") );
+    _wwwServerPort = AppManager::createKnob<KnobInt>(this, tr("Webserver Port"));
     _wwwServerPort->setName("webserverPort");
     _wwwServerPort->setHintToolTip( tr("The port onto which the documentation server will listen to. A value of 0 indicate that the documentation should automatically find a port by itself.") );
     _documentationPage->addKnob(_wwwServerPort);
@@ -724,22 +731,22 @@ void
 Settings::initializeKnobsUserInterface()
 {
     _uiPage = AppManager::createKnob<KnobPage>( this, tr("User Interface") );
-    _uiPage->setName("userInterfacePage");
+    _uiPage->setName("userInterface");
 
-    _filedialogForWriters = AppManager::createKnob<KnobBool>( this, tr("Prompt with file dialog when creating Write node") );
+    _filedialogForWriters = AppManager::createKnob<KnobBool>(this, tr("Write Use Dialog"));
     _filedialogForWriters->setName("writeUseDialog");
     _filedialogForWriters->setDefaultValue(true);
     _filedialogForWriters->setHintToolTip( tr("When checked, opens-up a file dialog when creating a Write node") );
     _uiPage->addKnob(_filedialogForWriters);
 
-    _renderOnEditingFinished = AppManager::createKnob<KnobBool>( this, tr("Refresh viewer only when editing is finished") );
+    _renderOnEditingFinished = AppManager::createKnob<KnobBool>(this, tr("Render On Editing Finished"));
     _renderOnEditingFinished->setName("renderOnEditingFinished");
     _renderOnEditingFinished->setHintToolTip(tr("When checked, the viewer triggers a new render only when mouse is released when editing parameters, curves "
                                                 " or the timeline. This setting doesn't apply to roto splines editing. "
                                                 "The Interactive Updates action in the Render menu toggles it."));
     _uiPage->addKnob(_renderOnEditingFinished);
 
-    _maxPanelsOpened = AppManager::createKnob<KnobInt>( this, tr("Maximum number of open settings panels (0=\"unlimited\")") );
+    _maxPanelsOpened = AppManager::createKnob<KnobInt>(this, tr("Max Panels"));
     _maxPanelsOpened->setName("maxPanels");
     _maxPanelsOpened->setHintToolTip( tr("This property holds the maximum number of settings panels that can be "
                                          "held by the properties dock at the same time. "
@@ -749,7 +756,7 @@ Settings::initializeKnobsUserInterface()
     _maxPanelsOpened->setMaximum(99);
     _uiPage->addKnob(_maxPanelsOpened);
 
-    _useCursorPositionIncrements = AppManager::createKnob<KnobBool>( this, tr("Value increments based on cursor position") );
+    _useCursorPositionIncrements = AppManager::createKnob<KnobBool>(this, tr("Cursor Position Aware Fields"));
     _useCursorPositionIncrements->setName("cursorPositionAwareFields");
     _useCursorPositionIncrements->setHintToolTip( tr("When enabled, incrementing the value fields of parameters with the "
                                                      "mouse wheel or with arrow keys will increment the digits on the right "
@@ -759,7 +766,7 @@ Settings::initializeKnobsUserInterface()
                                                      "Shift (x10) or Control (/10) while incrementing.") );
     _uiPage->addKnob(_useCursorPositionIncrements);
 
-    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Color trackball feedback"));
+    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Feedback"));
     _colorTrackballFeedback->setName("colorTrackballFeedback");
     {
         std::vector<ChoiceOption> entries;
@@ -786,7 +793,7 @@ Settings::initializeKnobsUserInterface()
                                                "mode's graphic, on engage, on press or during a stroke."));
     _uiPage->addKnob(_colorTrackballFeedback);
 
-    _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color trackball wheel width"));
+    _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Wheel Width"));
     _colorTrackballWheelWidth->setName("colorTrackballWheelWidth");
     {
         std::vector<ChoiceOption> entries;
@@ -806,7 +813,7 @@ Settings::initializeKnobsUserInterface()
                                                  "The wheel is never shorter than the column of sliders beside it."));
     _uiPage->addKnob(_colorTrackballWheelWidth);
 
-    _defaultLayoutFile = AppManager::createKnob<KnobFile>( this, tr("Default layout file") );
+    _defaultLayoutFile = AppManager::createKnob<KnobFile>(this, tr("Default Layout"));
     _defaultLayoutFile->setName("defaultLayout");
     _defaultLayoutFile->setHintToolTip( tr("When set, %1 uses the given layout file "
                                            "as default layout for new projects. You can export/import a layout to/from a file "
@@ -825,15 +832,15 @@ void
 Settings::initializeKnobsColorManagement()
 {
     _ocioTab = AppManager::createKnob<KnobPage>( this, tr("Color Management") );
-    _ocioConfigKnob = AppManager::createKnob<KnobChoice>(this, tr("Default OpenColorIO config for new projects"));
-    _ocioConfigKnob->setName("ocioConfig");
+    _ocioConfigKnob = AppManager::createKnob<KnobChoice>(this, tr("Default OCIO Config"));
+    _ocioConfigKnob->setName("defaultOCIOConfig");
     _ocioConfigKnob->populateChoices(ProjectColorManagement::builtinConfigOptions());
     _ocioConfigKnob->setDefaultValueFromID(NATRON_DEFAULT_OCIO_CONFIG_NAME, 0);
     _ocioConfigKnob->setHintToolTip(ocioConfigPreferenceToolTip());
     _ocioTab->addKnob(_ocioConfigKnob);
 
-    _customOcioConfigFile = AppManager::createKnob<KnobFile>(this, tr("Custom OpenColorIO config file for new projects"));
-    _customOcioConfigFile->setName("ocioCustomConfigFile");
+    _customOcioConfigFile = AppManager::createKnob<KnobFile>(this, tr("Default OCIO Custom Config File"));
+    _customOcioConfigFile->setName("defaultOCIOCustomConfigFile");
     _customOcioConfigFile->setDefaultAllDimensionsEnabled(false);
     _customOcioConfigFile->setHintToolTip(customOcioConfigFilePreferenceToolTip());
     _ocioTab->addKnob(_customOcioConfigFile);
@@ -845,17 +852,17 @@ Settings::initializeKnobsAppearance()
     //////////////APPEARANCE TAB/////////////////
     _appearanceTab = AppManager::createKnob<KnobPage>( this, tr("Appearance") );
 
-    _systemFontChoice = AppManager::createKnob<KnobChoice>( this, tr("Font") );
+    _systemFontChoice = AppManager::createKnob<KnobChoice>(this, tr("System Font"));
     _systemFontChoice->setHintToolTip( tr("List of all fonts available on your system") );
     _systemFontChoice->setName("systemFont");
     _systemFontChoice->setAddNewLine(false);
     _appearanceTab->addKnob(_systemFontChoice);
 
-    _fontSize = AppManager::createKnob<KnobInt>( this, tr("Font size") );
+    _fontSize = AppManager::createKnob<KnobInt>(this, tr("Font Size"));
     _fontSize->setName("fontSize");
     _appearanceTab->addKnob(_fontSize);
 
-    _qssFile = AppManager::createKnob<KnobFile>( this, tr("Stylesheet file (.qss)") );
+    _qssFile = AppManager::createKnob<KnobFile>(this, tr("Stylesheet File"));
     _qssFile->setName("stylesheetFile");
     _qssFile->setHintToolTip( tr("When pointing to a valid .qss file, the stylesheet of the application will be set according to this file instead of the default "
                                  "stylesheet. You can adapt the default stylesheet that can be found in your distribution of %1.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
@@ -893,39 +900,38 @@ Settings::initializeKnobsGuiColors()
     _textColor->setSimplified(true);
     _guiColorsTab->addKnob(_textColor);
 
-    _altTextColor =  AppManager::createKnob<KnobColor>(this, tr("Unmodified text"), 3);
+    _altTextColor = AppManager::createKnob<KnobColor>(this, tr("Unmodified Text"), 3);
     _altTextColor->setName("unmodifiedText");
     _altTextColor->setSimplified(true);
     _guiColorsTab->addKnob(_altTextColor);
 
-    _timelinePlayheadColor =  AppManager::createKnob<KnobColor>(this, tr("Timeline playhead"), 3);
+    _timelinePlayheadColor = AppManager::createKnob<KnobColor>(this, tr("Timeline Playhead"), 3);
     _timelinePlayheadColor->setName("timelinePlayhead");
     _timelinePlayheadColor->setSimplified(true);
     _guiColorsTab->addKnob(_timelinePlayheadColor);
 
-
-    _timelineBGColor =  AppManager::createKnob<KnobColor>(this, tr("Timeline background"), 3);
-    _timelineBGColor->setName("timelineBG");
+    _timelineBGColor = AppManager::createKnob<KnobColor>(this, tr("Timeline Background"), 3);
+    _timelineBGColor->setName("timelineBackground");
     _timelineBGColor->setSimplified(true);
     _guiColorsTab->addKnob(_timelineBGColor);
 
-    _timelineBoundsColor =  AppManager::createKnob<KnobColor>(this, tr("Timeline bounds"), 3);
+    _timelineBoundsColor = AppManager::createKnob<KnobColor>(this, tr("Timeline Bound"), 3);
     _timelineBoundsColor->setName("timelineBound");
     _timelineBoundsColor->setSimplified(true);
     _guiColorsTab->addKnob(_timelineBoundsColor);
 
-    _cachedFrameColor =  AppManager::createKnob<KnobColor>(this, tr("Cached frame"), 3);
+    _cachedFrameColor = AppManager::createKnob<KnobColor>(this, tr("Cached Frame"), 3);
     _cachedFrameColor->setName("cachedFrame");
     _cachedFrameColor->setSimplified(true);
     _guiColorsTab->addKnob(_cachedFrameColor);
 
-    _diskCachedFrameColor =  AppManager::createKnob<KnobColor>(this, tr("Disk cached frame"), 3);
+    _diskCachedFrameColor = AppManager::createKnob<KnobColor>(this, tr("Disk Cached Frame"), 3);
     _diskCachedFrameColor->setName("diskCachedFrame");
     _diskCachedFrameColor->setSimplified(true);
     _guiColorsTab->addKnob(_diskCachedFrameColor);
 
-    _interpolatedColor =  AppManager::createKnob<KnobColor>(this, tr("Interpolated value"), 3);
-    _interpolatedColor->setName("interpValue");
+    _interpolatedColor = AppManager::createKnob<KnobColor>(this, tr("Interpolated Value"), 3);
+    _interpolatedColor->setName("interpolatedValue");
     _interpolatedColor->setSimplified(true);
     _guiColorsTab->addKnob(_interpolatedColor);
 
@@ -935,12 +941,12 @@ Settings::initializeKnobsGuiColors()
     _guiColorsTab->addKnob(_keyframeColor);
 
     _trackerKeyframeColor =  AppManager::createKnob<KnobColor>(this, tr("Track User Keyframes"), 3);
-    _trackerKeyframeColor->setName("trackUserKeyframe");
+    _trackerKeyframeColor->setName("trackUserKeyframes");
     _trackerKeyframeColor->setSimplified(true);
     _guiColorsTab->addKnob(_trackerKeyframeColor);
 
-    _exprColor =  AppManager::createKnob<KnobColor>(this, tr("Expression"), 3);
-    _exprColor->setName("exprColor");
+    _exprColor = AppManager::createKnob<KnobColor>(this, tr("Expression Color"), 3);
+    _exprColor->setName("expressionColor");
     _exprColor->setSimplified(true);
     _guiColorsTab->addKnob(_exprColor);
 
@@ -956,18 +962,18 @@ Settings::initializeKnobsCurveEditorColors()
     _curveEditorColorsTab = AppManager::createKnob<KnobPage>( this, tr("Curve Editor") );
     _appearanceTab->addKnob(_curveEditorColorsTab);
 
-    _curveEditorBGColor =  AppManager::createKnob<KnobColor>(this, tr("Background color"), 3);
-    _curveEditorBGColor->setName("curveEditorBG");
+    _curveEditorBGColor = AppManager::createKnob<KnobColor>(this, tr("Curve Editor Background"), 3);
+    _curveEditorBGColor->setName("curveEditorBackground");
     _curveEditorBGColor->setSimplified(true);
     _curveEditorColorsTab->addKnob(_curveEditorBGColor);
 
-    _gridColor =  AppManager::createKnob<KnobColor>(this, tr("Grid color"), 3);
-    _gridColor->setName("curveditorGrid");
+    _gridColor = AppManager::createKnob<KnobColor>(this, tr("Curve Editor Grid"), 3);
+    _gridColor->setName("curveEditorGrid");
     _gridColor->setSimplified(true);
     _curveEditorColorsTab->addKnob(_gridColor);
 
-    _curveEditorScaleColor =  AppManager::createKnob<KnobColor>(this, tr("Scale color"), 3);
-    _curveEditorScaleColor->setName("curveeditorScale");
+    _curveEditorScaleColor = AppManager::createKnob<KnobColor>(this, tr("Curve Editor Scale"), 3);
+    _curveEditorScaleColor->setName("curveEditorScale");
     _curveEditorScaleColor->setSimplified(true);
     _curveEditorColorsTab->addKnob(_curveEditorScaleColor);
 }
@@ -978,27 +984,27 @@ Settings::initializeKnobsDopeSheetColors()
     _dopeSheetEditorColorsTab = AppManager::createKnob<KnobPage>( this, tr("Dope Sheet") );
     _appearanceTab->addKnob(_dopeSheetEditorColorsTab);
 
-    _dopeSheetEditorBackgroundColor = AppManager::createKnob<KnobColor>(this, tr("Sheet background color"), 3);
+    _dopeSheetEditorBackgroundColor = AppManager::createKnob<KnobColor>(this, tr("Dopesheet Background"), 3);
     _dopeSheetEditorBackgroundColor->setName("dopesheetBackground");
     _dopeSheetEditorBackgroundColor->setSimplified(true);
     _dopeSheetEditorColorsTab->addKnob(_dopeSheetEditorBackgroundColor);
 
-    _dopeSheetEditorRootSectionBackgroundColor = AppManager::createKnob<KnobColor>(this, tr("Root section background color"), 4);
+    _dopeSheetEditorRootSectionBackgroundColor = AppManager::createKnob<KnobColor>(this, tr("Dopesheet Root Section Background"), 4);
     _dopeSheetEditorRootSectionBackgroundColor->setName("dopesheetRootSectionBackground");
     _dopeSheetEditorRootSectionBackgroundColor->setSimplified(true);
     _dopeSheetEditorColorsTab->addKnob(_dopeSheetEditorRootSectionBackgroundColor);
 
-    _dopeSheetEditorKnobSectionBackgroundColor = AppManager::createKnob<KnobColor>(this, tr("Knob section background color"), 4);
+    _dopeSheetEditorKnobSectionBackgroundColor = AppManager::createKnob<KnobColor>(this, tr("Dopesheet Knob Section Background"), 4);
     _dopeSheetEditorKnobSectionBackgroundColor->setName("dopesheetKnobSectionBackground");
     _dopeSheetEditorKnobSectionBackgroundColor->setSimplified(true);
     _dopeSheetEditorColorsTab->addKnob(_dopeSheetEditorKnobSectionBackgroundColor);
 
-    _dopeSheetEditorScaleColor = AppManager::createKnob<KnobColor>(this, tr("Sheet scale color"), 3);
+    _dopeSheetEditorScaleColor = AppManager::createKnob<KnobColor>(this, tr("Dopesheet Scale"), 3);
     _dopeSheetEditorScaleColor->setName("dopesheetScale");
     _dopeSheetEditorScaleColor->setSimplified(true);
     _dopeSheetEditorColorsTab->addKnob(_dopeSheetEditorScaleColor);
 
-    _dopeSheetEditorGridColor = AppManager::createKnob<KnobColor>(this, tr("Sheet grid color"), 3);
+    _dopeSheetEditorGridColor = AppManager::createKnob<KnobColor>(this, tr("Dopesheet Grid"), 3);
     _dopeSheetEditorGridColor->setName("dopesheetGrid");
     _dopeSheetEditorGridColor->setSimplified(true);
     _dopeSheetEditorColorsTab->addKnob(_dopeSheetEditorGridColor);
@@ -1010,162 +1016,160 @@ Settings::initializeKnobsNodeGraphColors()
     _nodegraphColorsTab = AppManager::createKnob<KnobPage>( this, tr("Node Graph") );
     _appearanceTab->addKnob(_nodegraphColorsTab);
 
-    _usePluginIconsInNodeGraph = AppManager::createKnob<KnobBool>( this, tr("Display plug-in icon on node-graph") );
+    _usePluginIconsInNodeGraph = AppManager::createKnob<KnobBool>(this, tr("Use Plugin Icons"));
     _usePluginIconsInNodeGraph->setName("usePluginIcons");
     _usePluginIconsInNodeGraph->setHintToolTip( tr("When checked, each node that has a plug-in icon will display it in the node-graph. "
                                                    "Changing this option will not affect already existing nodes, unless a restart of Natron is made.") );
     _usePluginIconsInNodeGraph->setAddNewLine(false);
     _nodegraphColorsTab->addKnob(_usePluginIconsInNodeGraph);
 
-    _useAntiAliasing = AppManager::createKnob<KnobBool>( this, tr("Anti-Aliasing") );
+    _useAntiAliasing = AppManager::createKnob<KnobBool>(this, tr("Anti Aliasing"));
     _useAntiAliasing->setName("antiAliasing");
     _useAntiAliasing->setHintToolTip( tr("When checked, the node graph will be painted using anti-aliasing. Unchecking it may increase performance. "
                                          " Changing this requires a restart of Natron") );
     _nodegraphColorsTab->addKnob(_useAntiAliasing);
 
-
-    _defaultNodeColor = AppManager::createKnob<KnobColor>(this, tr("Default node color"), 3);
+    _defaultNodeColor = AppManager::createKnob<KnobColor>(this, tr("Default Node Color"), 3);
     _defaultNodeColor->setName("defaultNodeColor");
     _defaultNodeColor->setSimplified(true);
     _defaultNodeColor->setHintToolTip( tr("The default color used for newly created nodes.") );
 
     _nodegraphColorsTab->addKnob(_defaultNodeColor);
 
-
-    _defaultBackdropColor =  AppManager::createKnob<KnobColor>(this, tr("Default backdrop color"), 3);
+    _defaultBackdropColor = AppManager::createKnob<KnobColor>(this, tr("Backdrop Color"), 3);
     _defaultBackdropColor->setName("backdropColor");
     _defaultBackdropColor->setSimplified(true);
     _defaultBackdropColor->setHintToolTip( tr("The default color used for newly created backdrop nodes.") );
     _nodegraphColorsTab->addKnob(_defaultBackdropColor);
 
-    _defaultReaderColor =  AppManager::createKnob<KnobColor>(this, tr(PLUGIN_GROUP_IMAGE_READERS), 3);
+    _defaultReaderColor = AppManager::createKnob<KnobColor>(this, tr("Reader Color"), 3);
     _defaultReaderColor->setName("readerColor");
     _defaultReaderColor->setSimplified(true);
     _defaultReaderColor->setHintToolTip( tr("The color used for newly created Reader nodes.") );
     _nodegraphColorsTab->addKnob(_defaultReaderColor);
 
-    _defaultWriterColor =  AppManager::createKnob<KnobColor>(this, tr(PLUGIN_GROUP_IMAGE_WRITERS), 3);
+    _defaultWriterColor = AppManager::createKnob<KnobColor>(this, tr("Writer Color"), 3);
     _defaultWriterColor->setName("writerColor");
     _defaultWriterColor->setSimplified(true);
     _defaultWriterColor->setHintToolTip( tr("The color used for newly created Writer nodes.") );
     _nodegraphColorsTab->addKnob(_defaultWriterColor);
 
-    _defaultGeneratorColor =  AppManager::createKnob<KnobColor>(this, tr("Generators"), 3);
+    _defaultGeneratorColor = AppManager::createKnob<KnobColor>(this, tr("Generator Color"), 3);
     _defaultGeneratorColor->setName("generatorColor");
     _defaultGeneratorColor->setSimplified(true);
     _defaultGeneratorColor->setHintToolTip( tr("The color used for newly created Generator nodes.") );
     _nodegraphColorsTab->addKnob(_defaultGeneratorColor);
 
-    _defaultColorGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Color group"), 3);
+    _defaultColorGroupColor = AppManager::createKnob<KnobColor>(this, tr("Color Nodes Color"), 3);
     _defaultColorGroupColor->setName("colorNodesColor");
     _defaultColorGroupColor->setSimplified(true);
     _defaultColorGroupColor->setHintToolTip( tr("The color used for newly created Color nodes.") );
     _nodegraphColorsTab->addKnob(_defaultColorGroupColor);
 
-    _defaultFilterGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Filter group"), 3);
+    _defaultFilterGroupColor = AppManager::createKnob<KnobColor>(this, tr("Filter Nodes Color"), 3);
     _defaultFilterGroupColor->setName("filterNodesColor");
     _defaultFilterGroupColor->setSimplified(true);
     _defaultFilterGroupColor->setHintToolTip( tr("The color used for newly created Filter nodes.") );
     _nodegraphColorsTab->addKnob(_defaultFilterGroupColor);
 
-    _defaultTransformGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Transform group"), 3);
+    _defaultTransformGroupColor = AppManager::createKnob<KnobColor>(this, tr("Transform Nodes Color"), 3);
     _defaultTransformGroupColor->setName("transformNodesColor");
     _defaultTransformGroupColor->setSimplified(true);
     _defaultTransformGroupColor->setHintToolTip( tr("The color used for newly created Transform nodes.") );
     _nodegraphColorsTab->addKnob(_defaultTransformGroupColor);
 
-    _defaultTimeGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Time group"), 3);
+    _defaultTimeGroupColor = AppManager::createKnob<KnobColor>(this, tr("Time Nodes Color"), 3);
     _defaultTimeGroupColor->setName("timeNodesColor");
     _defaultTimeGroupColor->setSimplified(true);
     _defaultTimeGroupColor->setHintToolTip( tr("The color used for newly created Time nodes.") );
     _nodegraphColorsTab->addKnob(_defaultTimeGroupColor);
 
-    _defaultDrawGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Draw group"), 3);
+    _defaultDrawGroupColor = AppManager::createKnob<KnobColor>(this, tr("Draw Nodes Color"), 3);
     _defaultDrawGroupColor->setName("drawNodesColor");
     _defaultDrawGroupColor->setSimplified(true);
     _defaultDrawGroupColor->setHintToolTip( tr("The color used for newly created Draw nodes.") );
     _nodegraphColorsTab->addKnob(_defaultDrawGroupColor);
 
-    _defaultKeyerGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Keyer group"), 3);
+    _defaultKeyerGroupColor = AppManager::createKnob<KnobColor>(this, tr("Keyer Nodes Color"), 3);
     _defaultKeyerGroupColor->setName("keyerNodesColor");
     _defaultKeyerGroupColor->setSimplified(true);
     _defaultKeyerGroupColor->setHintToolTip( tr("The color used for newly created Keyer nodes.") );
     _nodegraphColorsTab->addKnob(_defaultKeyerGroupColor);
 
-    _defaultChannelGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Channel group"), 3);
+    _defaultChannelGroupColor = AppManager::createKnob<KnobColor>(this, tr("Channel Nodes Color"), 3);
     _defaultChannelGroupColor->setName("channelNodesColor");
     _defaultChannelGroupColor->setSimplified(true);
     _defaultChannelGroupColor->setHintToolTip( tr("The color used for newly created Channel nodes.") );
     _nodegraphColorsTab->addKnob(_defaultChannelGroupColor);
 
-    _defaultMergeGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Merge group"), 3);
+    _defaultMergeGroupColor = AppManager::createKnob<KnobColor>(this, tr("Default Merge Color"), 3);
     _defaultMergeGroupColor->setName("defaultMergeColor");
     _defaultMergeGroupColor->setSimplified(true);
     _defaultMergeGroupColor->setHintToolTip( tr("The color used for newly created Merge nodes.") );
     _nodegraphColorsTab->addKnob(_defaultMergeGroupColor);
 
-    _defaultViewsGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Views group"), 3);
+    _defaultViewsGroupColor = AppManager::createKnob<KnobColor>(this, tr("Default Views Color"), 3);
     _defaultViewsGroupColor->setName("defaultViewsColor");
     _defaultViewsGroupColor->setSimplified(true);
     _defaultViewsGroupColor->setHintToolTip( tr("The color used for newly created Views nodes.") );
     _nodegraphColorsTab->addKnob(_defaultViewsGroupColor);
 
-    _defaultDeepGroupColor =  AppManager::createKnob<KnobColor>(this, tr("Deep group"), 3);
+    _defaultDeepGroupColor = AppManager::createKnob<KnobColor>(this, tr("Default Deep Color"), 3);
     _defaultDeepGroupColor->setName("defaultDeepColor");
     _defaultDeepGroupColor->setSimplified(true);
     _defaultDeepGroupColor->setHintToolTip( tr("The color used for newly created Deep nodes.") );
     _nodegraphColorsTab->addKnob(_defaultDeepGroupColor);
 
-    _defaultNative3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("Native 3D group"), 3);
+    _defaultNative3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("Native 3D Nodes Color"), 3);
     _defaultNative3DGroupColor->setName("native3DNodesColor");
     _defaultNative3DGroupColor->setSimplified(true);
     _defaultNative3DGroupColor->setHintToolTip(tr("The color used for newly created Native 3D nodes."));
     _nodegraphColorsTab->addKnob(_defaultNative3DGroupColor);
 
-    _defaultUsd3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("USD 3D group"), 3);
-    _defaultUsd3DGroupColor->setName("usd3DNodesColor");
+    _defaultUsd3DGroupColor = AppManager::createKnob<KnobColor>(this, tr("USD 3D Nodes Color"), 3);
+    _defaultUsd3DGroupColor->setName("USD3DNodesColor");
     _defaultUsd3DGroupColor->setSimplified(true);
     _defaultUsd3DGroupColor->setHintToolTip(tr("The color used for newly created USD 3D nodes."));
     _nodegraphColorsTab->addKnob(_defaultUsd3DGroupColor);
 
-    _defaultVDBGroupColor = AppManager::createKnob<KnobColor>(this, tr("VDB group"), 3);
+    _defaultVDBGroupColor = AppManager::createKnob<KnobColor>(this, tr("Vdb Nodes Color"), 3);
     _defaultVDBGroupColor->setName("vdbNodesColor");
     _defaultVDBGroupColor->setSimplified(true);
     _defaultVDBGroupColor->setHintToolTip(tr("The color used for newly created VDB nodes."));
     _nodegraphColorsTab->addKnob(_defaultVDBGroupColor);
 
-    _edgeDeepColor = AppManager::createKnob<KnobColor>(this, tr("Deep edges"), 3);
-    _edgeDeepColor->setName("edgeDeepColor");
+    _edgeDeepColor = AppManager::createKnob<KnobColor>(this, tr("Deep Edges"), 3);
+    _edgeDeepColor->setName("deepEdges");
     _edgeDeepColor->setSimplified(true);
     _edgeDeepColor->setHintToolTip(tr("The color used to tint node graph edges carrying Deep data, connected or not."));
     _nodegraphColorsTab->addKnob(_edgeDeepColor);
 
-    _edgeSceneColor = AppManager::createKnob<KnobColor>(this, tr("Scene edges"), 3);
-    _edgeSceneColor->setName("edgeSceneColor");
+    _edgeSceneColor = AppManager::createKnob<KnobColor>(this, tr("Scene Edges"), 3);
+    _edgeSceneColor->setName("sceneEdges");
     _edgeSceneColor->setSimplified(true);
     _edgeSceneColor->setHintToolTip(tr("The color used to tint node graph edges carrying Scene data, connected or not."));
     _nodegraphColorsTab->addKnob(_edgeSceneColor);
 
-    _edgeRawColor = AppManager::createKnob<KnobColor>(this, tr("Raw edges"), 3);
-    _edgeRawColor->setName("edgeRawColor");
+    _edgeRawColor = AppManager::createKnob<KnobColor>(this, tr("Raw Edges"), 3);
+    _edgeRawColor->setName("rawEdges");
     _edgeRawColor->setSimplified(true);
     _edgeRawColor->setHintToolTip(tr("The color used to tint node graph edges carrying camera Raw data, connected or not."));
     _nodegraphColorsTab->addKnob(_edgeRawColor);
 
-    _edgeVDBColor = AppManager::createKnob<KnobColor>(this, tr("VDB edges"), 3);
-    _edgeVDBColor->setName("edgeVDBColor");
+    _edgeVDBColor = AppManager::createKnob<KnobColor>(this, tr("VDB Edges"), 3);
+    _edgeVDBColor->setName("VDBEdges");
     _edgeVDBColor->setSimplified(true);
     _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
     _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
-    _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link lines"), 3);
+    _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link Line Color"), 3);
     _linkLineColor->setName("linkLineColor");
     _linkLineColor->setSimplified(true);
     _linkLineColor->setHintToolTip(tr("The color of the node graph lines between nodes whose parameters are linked, "
                                       "including the solid lines between Linked Nodes. Linked parameter names in settings panels take it too."));
     _nodegraphColorsTab->addKnob(_linkLineColor);
 
-    _expressionLineColor = AppManager::createKnob<KnobColor>(this, tr("Expression lines"), 3);
+    _expressionLineColor = AppManager::createKnob<KnobColor>(this, tr("Expression Line Color"), 3);
     _expressionLineColor->setName("expressionLineColor");
     _expressionLineColor->setSimplified(true);
     _expressionLineColor->setHintToolTip(tr("The color of the node graph arrows from a node to the node whose parameters "
@@ -1240,7 +1244,7 @@ Settings::initializeKnobsViewers()
 {
     _viewersTab = AppManager::createKnob<KnobPage>( this, tr("Viewer") );
 
-    _texturesMode = AppManager::createKnob<KnobChoice>( this, tr("Viewer textures bit depth") );
+    _texturesMode = AppManager::createKnob<KnobChoice>(this, tr("Textures Bit Depth"));
     _texturesMode->setName("texturesBitDepth");
     std::vector<ChoiceOption> textureModes;
     textureModes.push_back(ChoiceOption("8u",
@@ -1261,7 +1265,7 @@ Settings::initializeKnobsViewers()
                                       "Hover each option with the mouse for a detailed description.") );
     _viewersTab->addKnob(_texturesMode);
 
-    _powerOf2Tiling = AppManager::createKnob<KnobInt>( this, tr("Viewer tile size is 2 to the power of...") );
+    _powerOf2Tiling = AppManager::createKnob<KnobInt>(this, tr("Viewer Tiling"));
     _powerOf2Tiling->setName("viewerTiling");
     _powerOf2Tiling->setHintToolTip( tr("The dimension of the viewer tiles is 2^n by 2^n (i.e. 256 by 256 pixels for n=8). "
                                         "A high value means that the viewer renders large tiles, so that "
@@ -1274,18 +1278,18 @@ Settings::initializeKnobsViewers()
 
     _viewersTab->addKnob(_powerOf2Tiling);
 
-    _checkerboardTileSize = AppManager::createKnob<KnobInt>( this, tr("Checkerboard tile size (pixels)") );
+    _checkerboardTileSize = AppManager::createKnob<KnobInt>(this, tr("Checkerboard Tile Size"));
     _checkerboardTileSize->setName("checkerboardTileSize");
     _checkerboardTileSize->setMinimum(1);
     _checkerboardTileSize->setHintToolTip( tr("The size (in screen pixels) of one tile of the checkerboard.") );
     _viewersTab->addKnob(_checkerboardTileSize);
 
-    _checkerboardColor1 = AppManager::createKnob<KnobColor>(this, tr("Checkerboard color 1"), 4);
+    _checkerboardColor1 = AppManager::createKnob<KnobColor>(this, tr("Checkerboard Color1"), 4);
     _checkerboardColor1->setName("checkerboardColor1");
     _checkerboardColor1->setHintToolTip(tr("The first color used by the checkerboard."));
     _viewersTab->addKnob(_checkerboardColor1);
 
-    _checkerboardColor2 = AppManager::createKnob<KnobColor>(this, tr("Checkerboard color 2"), 4);
+    _checkerboardColor2 = AppManager::createKnob<KnobColor>(this, tr("Checkerboard Color2"), 4);
     _checkerboardColor2->setName("checkerboardColor2");
     _checkerboardColor2->setHintToolTip(tr("The second color used by the checkerboard."));
     _viewersTab->addKnob(_checkerboardColor2);
@@ -1330,8 +1334,7 @@ Settings::initializeKnobsViewers()
     _autoProxyWhenScrubbingTimeline->setAddNewLine(false);
     _viewersTab->addKnob(_autoProxyWhenScrubbingTimeline);
 
-
-    _autoProxyLevel = AppManager::createKnob<KnobChoice>( this, tr("Auto-proxy level") );
+    _autoProxyLevel = AppManager::createKnob<KnobChoice>(this, tr("Auto Proxy Level"));
     _autoProxyLevel->setName("autoProxyLevel");
     std::vector<ChoiceOption> autoProxyChoices;
     autoProxyChoices.push_back(ChoiceOption("2", "",""));
@@ -1355,7 +1358,7 @@ Settings::initializeKnobsViewers()
                                           "Renders are at a power of two of the full resolution."));
     _viewersTab->addKnob(_viewerMipRounding);
 
-    _zoomedOutDemosaic = AppManager::createKnob<KnobChoice>(this, tr("Zoomed-Out Demosaic"));
+    _zoomedOutDemosaic = AppManager::createKnob<KnobChoice>(this, tr("Zoomed Out Demosaic"));
     _zoomedOutDemosaic->setName("zoomedOutDemosaic");
     {
         std::vector<ChoiceOption> methods;
@@ -1367,14 +1370,14 @@ Settings::initializeKnobsViewers()
                                           "Fast skips the demosaic method, green equilibration, capture sharpening, the dual blend and colour smoothing."));
     _viewersTab->addKnob(_zoomedOutDemosaic);
 
-    _maximumNodeViewerUIOpened = AppManager::createKnob<KnobInt>( this, tr("Max. opened node viewer interface") );
+    _maximumNodeViewerUIOpened = AppManager::createKnob<KnobInt>(this, tr("Max Node Ui Opened"));
     _maximumNodeViewerUIOpened->setName("maxNodeUiOpened");
     _maximumNodeViewerUIOpened->setMinimum(1);
     _maximumNodeViewerUIOpened->disableSlider();
     _maximumNodeViewerUIOpened->setHintToolTip( tr("Controls the maximum amount of nodes that can have their interface showing up at the same time in the viewer") );
     _viewersTab->addKnob(_maximumNodeViewerUIOpened);
 
-    _viewerNumberKeys = AppManager::createKnob<KnobBool>( this, tr("Use number keys for the viewer") );
+    _viewerNumberKeys = AppManager::createKnob<KnobBool>(this, tr("Viewer Number Keys"));
     _viewerNumberKeys->setName("viewerNumberKeys");
     _viewerNumberKeys->setHintToolTip( tr("When enabled, the row of number keys on the keyboard "
                                     "is used for switching input (<key> connects input to A side, "
@@ -1583,7 +1586,7 @@ Settings::initializeKnobsViewers()
                                          "the 3D view's Display > Lighting menu."));
     _viewersTab->addKnob(_viewer3DLighting);
 
-    _sceneStandInMode = AppManager::createKnob<KnobChoice>(this, tr("Scene Stand-In Mode"));
+    _sceneStandInMode = AppManager::createKnob<KnobChoice>(this, tr("Scene Stand In Mode"));
     _sceneStandInMode->setName("sceneStandInMode");
     {
         std::vector<ChoiceOption> entries;
@@ -1607,7 +1610,7 @@ Settings::initializeKnobsViewers()
                                          "shown if the view has moved since."));
     _viewersTab->addKnob(_sceneStandInMode);
 
-    _sceneStandInBudget = AppManager::createKnob<KnobInt>(this, tr("Scene Stand-In Budget"));
+    _sceneStandInBudget = AppManager::createKnob<KnobInt>(this, tr("Scene Stand In Budget"));
     _sceneStandInBudget->setName("sceneStandInBudget");
     _sceneStandInBudget->setHintToolTip(tr("In milliseconds, how long a full frame of the 3D viewer may take before the During Interaction "
                                            "stand-in mode shows boxes while the view moves. A frame's time is from its start to the "
@@ -1617,7 +1620,7 @@ Settings::initializeKnobsViewers()
     _sceneStandInBudget->disableSlider();
     _viewersTab->addKnob(_sceneStandInBudget);
 
-    _sceneStandInBoxes = AppManager::createKnob<KnobChoice>(this, tr("Scene Stand-In Boxes"));
+    _sceneStandInBoxes = AppManager::createKnob<KnobChoice>(this, tr("Scene Stand In Boxes"));
     _sceneStandInBoxes->setName("sceneStandInBoxes");
     {
         std::vector<ChoiceOption> entries;
@@ -1634,7 +1637,7 @@ Settings::initializeKnobsViewers()
                                           "there are. A row hidden by its draw state has no box."));
     _viewersTab->addKnob(_sceneStandInBoxes);
 
-    _sceneStandInRefillDelay = AppManager::createKnob<KnobInt>(this, tr("Scene Stand-In Refill Delay"));
+    _sceneStandInRefillDelay = AppManager::createKnob<KnobInt>(this, tr("Scene Stand In Refill Delay"));
     _sceneStandInRefillDelay->setName("sceneStandInRefillDelay");
     _sceneStandInRefillDelay->setHintToolTip(tr("In milliseconds, how long the 3D viewer's view has to stay still after a move before the full "
                                                 "frame that replaces the stand-in boxes starts."));
@@ -1654,19 +1657,19 @@ Settings::initializeKnobsNodeGraph()
     _autoScroll->setHintToolTip( tr("When checked the node graph will auto scroll if you move a node outside the current graph view.") );
     _nodegraphTab->addKnob(_autoScroll);
 
-    _autoTurbo = AppManager::createKnob<KnobBool>( this, tr("Auto-turbo") );
+    _autoTurbo = AppManager::createKnob<KnobBool>(this, tr("Auto Turbo"));
     _autoTurbo->setName("autoTurbo");
     _autoTurbo->setHintToolTip( tr("When checked the Turbo-mode will be enabled automatically when playback is started and disabled "
                                    "when finished.") );
     _nodegraphTab->addKnob(_autoTurbo);
 
-    _snapNodesToConnections = AppManager::createKnob<KnobBool>( this, tr("Snap to node") );
+    _snapNodesToConnections = AppManager::createKnob<KnobBool>(this, tr("Enable Snap To Node"));
     _snapNodesToConnections->setName("enableSnapToNode");
     _snapNodesToConnections->setHintToolTip( tr("When moving nodes on the node graph, snap to positions where they are lined up "
                                                 "with the inputs and output nodes.") );
     _nodegraphTab->addKnob(_snapNodesToConnections);
 
-    _maxUndoSteps = AppManager::createKnob<KnobInt>(this, tr("Maximum undo steps"));
+    _maxUndoSteps = AppManager::createKnob<KnobInt>(this, tr("Max Undo Steps"));
     _maxUndoSteps->setName("maxUndoSteps");
     _maxUndoSteps->disableSlider();
     _maxUndoSteps->setMinimum(0);
@@ -1730,21 +1733,21 @@ Settings::initializeKnobsNodeGraph()
                                     "node; the nub also adds a connection to a node that already feeds others."));
     _nodegraphTab->addKnob(_outputStyle);
 
-    _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>( this, tr("Merge node connect to A input") );
+    _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>(this, tr("Merge Connect To A"));
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
     _useInputAForMergeAutoConnect->setHintToolTip( tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
                                                       "A and B, input A is be preferred "
                                                       "for auto-connection. When the node is disabled, B is always output, whether this is checked or not.") );
     _nodegraphTab->addKnob(_useInputAForMergeAutoConnect);
 
-    _showLinkLines = AppManager::createKnob<KnobBool>(this, tr("Show link lines"));
+    _showLinkLines = AppManager::createKnob<KnobBool>(this, tr("Show Link Lines"));
     _showLinkLines->setName("showLinkLines");
     _showLinkLines->setHintToolTip(tr("When checked, the node graph draws a dashed line between nodes whose parameters are linked, "
                                       "and a solid line between Linked Nodes. The \"Show Link Lines\" action of the node graph "
                                       "can still hide them for the session."));
     _nodegraphTab->addKnob(_showLinkLines);
 
-    _showExpressionLines = AppManager::createKnob<KnobBool>(this, tr("Show expression lines"));
+    _showExpressionLines = AppManager::createKnob<KnobBool>(this, tr("Show Expression Lines"));
     _showExpressionLines->setName("showExpressionLines");
     _showExpressionLines->setHintToolTip(tr("When checked, the node graph draws an arrow from a node to each node whose parameters "
                                             "its expressions read. The \"Show Link Lines\" action of the node graph can still "
@@ -1752,7 +1755,7 @@ Settings::initializeKnobsNodeGraph()
     _nodegraphTab->addKnob(_showExpressionLines);
 
     _showGpuRegions = AppManager::createKnob<KnobBool>(this, tr("Show GPU Regions"));
-    _showGpuRegions->setName("showGpuRegions");
+    _showGpuRegions->setName("showGPURegions");
     _showGpuRegions->setHintToolTip(tr("When checked, the node graph outlines the regions of the active viewer's last render "
                                        "that stay resident on the GPU, marks each pipe where a region ends with a red X and "
                                        "the reason, and fades nodes that computed no pixels in that render because their "
@@ -1765,7 +1768,7 @@ Settings::initializeKnobsNodeGraph()
     _tabMenuSeparator->setName("tabMenuSeparator");
     _nodegraphTab->addKnob(_tabMenuSeparator);
 
-    _tabMenuSearchModes = AppManager::createKnob<KnobChoice>(this, tr("Search modes (no / one / two leading spaces)"));
+    _tabMenuSearchModes = AppManager::createKnob<KnobChoice>(this, tr("Tab Menu Search Modes"));
     _tabMenuSearchModes->setName("tabMenuSearchModes");
     {
         // Each option ID is a list of tabtabtab mode names that the tab menu's Python adapter splits on ","
@@ -1801,7 +1804,7 @@ Settings::initializeKnobsNodeGraph()
                                            "because its letters are not adjacent."));
     _nodegraphTab->addKnob(_tabMenuSearchModes);
 
-    _tabMenuScroll = AppManager::createKnob<KnobBool>(this, tr("Scroll through all results"));
+    _tabMenuScroll = AppManager::createKnob<KnobBool>(this, tr("Tab Menu Scroll"));
     _tabMenuScroll->setName("tabMenuScroll");
     _tabMenuScroll->setHintToolTip(tr("When checked, the tab menu keeps more matches than fit in its window, and you can scroll "
                                       "or use the arrow keys to reach the rest. When unchecked, only the first screenful of "
@@ -1835,7 +1838,7 @@ Settings::initializeKnobsCaching()
                                              "The NATRON_CACHE_ADMISSION environment variable (all or priorityFloor) takes precedence over this setting."));
     _cachingTab->addKnob(_cacheAdmissionPolicy);
 
-    _maxRAMPercent = AppManager::createKnob<KnobInt>( this, tr("Maximum amount of RAM memory used for caching (% of total RAM)") );
+    _maxRAMPercent = AppManager::createKnob<KnobInt>(this, tr("Max RAM Percent"));
     _maxRAMPercent->setName("maxRAMPercent");
     _maxRAMPercent->disableSlider();
     _maxRAMPercent->setMinimum(0);
@@ -1859,21 +1862,19 @@ Settings::initializeKnobsCaching()
     _maxRAMLabel->setAsLabel();
     _cachingTab->addKnob(_maxRAMLabel);
 
-
-    _unreachableRAMPercent = AppManager::createKnob<KnobInt>( this, tr("System RAM to keep free (% of total RAM)") );
+    _unreachableRAMPercent = AppManager::createKnob<KnobInt>(this, tr("Unreachable RAM Percent"));
     _unreachableRAMPercent->setName("unreachableRAMPercent");
     _unreachableRAMPercent->disableSlider();
     _unreachableRAMPercent->setMinimum(0);
     _unreachableRAMPercent->setMaximum(90);
     _unreachableRAMPercent->setHintToolTip(tr("This determines how much RAM should be kept free for other applications "
-                                              "running on the same system. "
+                                              "running on the same system, as a percentage of the total RAM. "
                                               "When this limit is reached, the caches start recycling memory instead of growing. "
                                               //"A reasonable value should be set for it allowing the caches to stay in physical RAM " // users don't understand what swap is
                                               //"and avoid being swapped-out on disk. "
                                               "This value should reflect the amount of memory "
                                               "you want to keep available on your computer for other usage. "
-                                              "A low value may result in a massive slowdown and high disk usage.")
-                                           );
+                                              "A low value may result in a massive slowdown and high disk usage."));
     _unreachableRAMPercent->setAddNewLine(false);
     _cachingTab->addKnob(_unreachableRAMPercent);
     _unreachableRAMLabel = AppManager::createKnob<KnobString>( this, std::string() );
@@ -1882,7 +1883,7 @@ Settings::initializeKnobsCaching()
     _unreachableRAMLabel->setAsLabel();
     _cachingTab->addKnob(_unreachableRAMLabel);
 
-    _maxViewerDiskCacheGB = AppManager::createKnob<KnobInt>( this, tr("Maximum playback disk cache size (GiB)") );
+    _maxViewerDiskCacheGB = AppManager::createKnob<KnobInt>(this, tr("Max Viewer Disk Cache"));
     _maxViewerDiskCacheGB->setName("maxViewerDiskCache");
     _maxViewerDiskCacheGB->disableSlider();
     _maxViewerDiskCacheGB->setMinimum(0);
@@ -1890,7 +1891,7 @@ Settings::initializeKnobsCaching()
     _maxViewerDiskCacheGB->setHintToolTip( tr("The maximum size that may be used by the playback cache on disk (in GiB)") );
     _cachingTab->addKnob(_maxViewerDiskCacheGB);
 
-    _maxDiskCacheNodeGB = AppManager::createKnob<KnobInt>( this, tr("Maximum DiskCache node disk usage (GiB)") );
+    _maxDiskCacheNodeGB = AppManager::createKnob<KnobInt>(this, tr("Max Disk Cache Node"));
     _maxDiskCacheNodeGB->setName("maxDiskCacheNode");
     _maxDiskCacheNodeGB->disableSlider();
     _maxDiskCacheNodeGB->setMinimum(0);
@@ -1899,7 +1900,7 @@ Settings::initializeKnobsCaching()
                                            "Past it, an output is not kept on disk and a warning is logged once."));
     _cachingTab->addKnob(_maxDiskCacheNodeGB);
 
-    _maxGeometryCacheGB = AppManager::createKnob<KnobInt>(this, tr("Max Geometry Cache (GiB)"));
+    _maxGeometryCacheGB = AppManager::createKnob<KnobInt>(this, tr("Max Geometry Cache"));
     _maxGeometryCacheGB->setName("maxGeometryCache");
     _maxGeometryCacheGB->disableSlider();
     _maxGeometryCacheGB->setMinimum(0);
@@ -1909,7 +1910,7 @@ Settings::initializeKnobsCaching()
                                            "so that large geometry cannot evict them."));
     _cachingTab->addKnob(_maxGeometryCacheGB);
 
-    _diskCachePath = AppManager::createKnob<KnobPath>( this, tr("Disk cache path") );
+    _diskCachePath = AppManager::createKnob<KnobPath>(this, tr("Disk Cache Path"));
     _diskCachePath->setName("diskCachePath");
     _diskCachePath->setMultiPath(false);
 
@@ -1956,7 +1957,7 @@ Settings::initializeKnobsCaching()
 void
 Settings::initializeKnobsPlugins()
 {
-    _pluginsTab = AppManager::createKnob<KnobPage>( this, tr("Plug-ins") );
+    _pluginsTab = AppManager::createKnob<KnobPage>(this, tr("Plugins"));
     _pluginsTab->setName("plugins");
 
 #if defined(__linux__) || defined(__FreeBSD__)
@@ -1971,7 +1972,7 @@ Settings::initializeKnobsPlugins()
 
 #endif
 
-    _loadBundledPlugins = AppManager::createKnob<KnobBool>( this, tr("Use bundled plug-ins") );
+    _loadBundledPlugins = AppManager::createKnob<KnobBool>(this, tr("Use Bundled Plugins"));
     _loadBundledPlugins->setName("useBundledPlugins");
     _loadBundledPlugins->setHintToolTip( tr("When checked, %1 also uses the plug-ins bundled "
                                             "with the binary distribution.\n"
@@ -1979,34 +1980,36 @@ Settings::initializeKnobsPlugins()
                                             "found in the help for the \"Extra plug-ins search paths\" setting).").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
     _pluginsTab->addKnob(_loadBundledPlugins);
 
-    _preferBundledPlugins = AppManager::createKnob<KnobBool>( this, tr("Prefer bundled plug-ins over system-wide plug-ins") );
+    _preferBundledPlugins = AppManager::createKnob<KnobBool>(this, tr("Prefer Bundled Plugins"));
     _preferBundledPlugins->setName("preferBundledPlugins");
-    _preferBundledPlugins->setHintToolTip( tr("When checked, and if \"Use bundled plug-ins\" is also checked, plug-ins bundled with the %1 binary distribution will take precedence over system-wide plug-ins "
-                                              "if they have the same internal ID.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
+    _preferBundledPlugins->setHintToolTip(tr("When checked, and if \"Use Bundled Plugins\" is also checked, plug-ins bundled with the %1 binary distribution will take precedence over system-wide plug-ins "
+                                             "if they have the same internal ID.")
+                                              .arg(QString::fromUtf8(NATRON_APPLICATION_NAME)));
     _pluginsTab->addKnob(_preferBundledPlugins);
 
-    _useStdOFXPluginsLocation = AppManager::createKnob<KnobBool>( this, tr("Enable default OpenFX plugins location") );
-    _useStdOFXPluginsLocation->setName("useStdOFXPluginsLocation");
+    _useStdOFXPluginsLocation = AppManager::createKnob<KnobBool>(this, tr("Use Standard OFX Plugins Location"));
+    _useStdOFXPluginsLocation->setName("useStandardOFXPluginsLocation");
     _useStdOFXPluginsLocation->setHintToolTip( tr("When checked, %1 also uses the OpenFX plug-ins found in the default location (%2).").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).arg( QString::fromUtf8( searchPath.c_str() ) ) );
     _pluginsTab->addKnob(_useStdOFXPluginsLocation);
 
-    _extraPluginPaths = AppManager::createKnob<KnobPath>( this, tr("OpenFX plug-ins search path") );
+    _extraPluginPaths = AppManager::createKnob<KnobPath>(this, tr("Extra Plugins Search Paths"));
     _extraPluginPaths->setName("extraPluginsSearchPaths");
-    _extraPluginPaths->setHintToolTip( tr("Extra search paths where %1 should scan for OpenFX plug-ins. "
-                                          "Extra plug-ins search paths can also be specified using the OFX_PLUGIN_PATH environment variable.\n"
-                                          "The priority order for system-wide plug-ins, from high to low, is:\n"
-                                          "- plugins bundled with the binary distribution of %1 (if \"Prefer bundled plug-ins over "
-                                          "system-wide plug-ins\" is checked)\n"
-                                          "- plug-ins found in OFX_PLUGIN_PATH\n"
-                                          "- plug-ins found in %2 (if \"Enable default OpenFX plug-ins location\" is checked)\n"
-                                          "- plugins bundled with the binary distribution of %1 (if \"Prefer bundled plug-ins over "
-                                          "system-wide plug-ins\" is not checked)\n"
-                                          "Any change will take effect on the next launch of %1.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).arg( QString::fromUtf8( searchPath.c_str() ) ) );
+    _extraPluginPaths->setHintToolTip(tr("Extra search paths where %1 should scan for OpenFX plug-ins. "
+                                         "Extra plug-ins search paths can also be specified using the OFX_PLUGIN_PATH environment variable.\n"
+                                         "The priority order for system-wide plug-ins, from high to low, is:\n"
+                                         "- plugins bundled with the binary distribution of %1 (if \"Prefer Bundled Plugins\" "
+                                         "is checked)\n"
+                                         "- plug-ins found in OFX_PLUGIN_PATH\n"
+                                         "- plug-ins found in %2 (if \"Use Standard OFX Plugins Location\" is checked)\n"
+                                         "- plugins bundled with the binary distribution of %1 (if \"Prefer Bundled Plugins\" "
+                                         "is not checked)\n"
+                                         "Any change will take effect on the next launch of %1.")
+                                          .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
+                                          .arg(QString::fromUtf8(searchPath.c_str())));
     _extraPluginPaths->setMultiPath(true);
     _pluginsTab->addKnob(_extraPluginPaths);
 
-
-    _templatesPluginPaths = AppManager::createKnob<KnobPath>( this, tr("PyPlugs search path") );
+    _templatesPluginPaths = AppManager::createKnob<KnobPath>(this, tr("Group Plugins Search Path"));
     _templatesPluginPaths->setName("groupPluginsSearchPath");
     _templatesPluginPaths->setHintToolTip( tr("Search path where %1 should scan for Python group scripts (PyPlugs). "
                                               "The search paths for groups can also be specified using the "
@@ -2021,8 +2024,7 @@ Settings::initializeKnobsPython()
 {
     _pythonPage = AppManager::createKnob<KnobPage>( this, tr("Python") );
 
-
-    _onProjectCreated = AppManager::createKnob<KnobString>( this, tr("After project created") );
+    _onProjectCreated = AppManager::createKnob<KnobString>(this, tr("After Project Created"));
     _onProjectCreated->setName("afterProjectCreated");
     _onProjectCreated->setHintToolTip( tr("Callback called once a new project is created (this is never called "
                                           "when \"After project loaded\" is called.)\n"
@@ -2030,36 +2032,32 @@ Settings::initializeKnobsPython()
                                           "- app: points to the current application instance\n") );
     _pythonPage->addKnob(_onProjectCreated);
 
-
-    _defaultOnProjectLoaded = AppManager::createKnob<KnobString>( this, tr("Default after project loaded") );
-    _defaultOnProjectLoaded->setName("defOnProjectLoaded");
+    _defaultOnProjectLoaded = AppManager::createKnob<KnobString>(this, tr("Default After Project Loaded"));
+    _defaultOnProjectLoaded->setName("defaultAfterProjectLoaded");
     _defaultOnProjectLoaded->setHintToolTip( tr("The default afterProjectLoad callback that will be set for new projects.") );
     _pythonPage->addKnob(_defaultOnProjectLoaded);
 
-    _defaultOnProjectSave = AppManager::createKnob<KnobString>( this, tr("Default before project save") );
-    _defaultOnProjectSave->setName("defOnProjectSave");
+    _defaultOnProjectSave = AppManager::createKnob<KnobString>(this, tr("Default Before Project Save"));
+    _defaultOnProjectSave->setName("defaultBeforeProjectSave");
     _defaultOnProjectSave->setHintToolTip( tr("The default beforeProjectSave callback that will be set for new projects.") );
     _pythonPage->addKnob(_defaultOnProjectSave);
 
-
-    _defaultOnProjectClose = AppManager::createKnob<KnobString>( this, tr("Default before project close") );
-    _defaultOnProjectClose->setName("defOnProjectClose");
+    _defaultOnProjectClose = AppManager::createKnob<KnobString>(this, tr("Default Before Project Close"));
+    _defaultOnProjectClose->setName("defaultBeforeProjectClose");
     _defaultOnProjectClose->setHintToolTip( tr("The default beforeProjectClose callback that will be set for new projects.") );
     _pythonPage->addKnob(_defaultOnProjectClose);
 
-
-    _defaultOnNodeCreated = AppManager::createKnob<KnobString>( this, tr("Default after node created") );
-    _defaultOnNodeCreated->setName("defOnNodeCreated");
+    _defaultOnNodeCreated = AppManager::createKnob<KnobString>(this, tr("Default After Node Created"));
+    _defaultOnNodeCreated->setName("defaultAfterNodeCreated");
     _defaultOnNodeCreated->setHintToolTip( tr("The default afterNodeCreated callback that will be set for new projects.") );
     _pythonPage->addKnob(_defaultOnNodeCreated);
 
-
-    _defaultOnNodeDelete = AppManager::createKnob<KnobString>( this, tr("Default before node removal") );
-    _defaultOnNodeDelete->setName("defOnNodeDelete");
+    _defaultOnNodeDelete = AppManager::createKnob<KnobString>(this, tr("Default Before Node Removal"));
+    _defaultOnNodeDelete->setName("defaultBeforeNodeRemoval");
     _defaultOnNodeDelete->setHintToolTip( tr("The default beforeNodeRemoval callback that will be set for new projects.") );
     _pythonPage->addKnob(_defaultOnNodeDelete);
 
-    _loadPyPlugsFromPythonScript = AppManager::createKnob<KnobBool>( this, tr("Load PyPlugs in projects from .py if possible") );
+    _loadPyPlugsFromPythonScript = AppManager::createKnob<KnobBool>(this, tr("Load From Py File"));
     _loadPyPlugsFromPythonScript->setName("loadFromPyFile");
     _loadPyPlugsFromPythonScript->setHintToolTip( tr("When checked, if a project contains a PyPlug, it will try to first load the PyPlug "
                                                      "from the .py file. If the version of the PyPlug has changed Natron will ask you "
@@ -2070,7 +2068,7 @@ Settings::initializeKnobsPython()
     _loadPyPlugsFromPythonScript->setDefaultValue(true);
     _pythonPage->addKnob(_loadPyPlugsFromPythonScript);
 
-    _echoVariableDeclarationToPython = AppManager::createKnob<KnobBool>( this, tr("Print auto-declared variables in the Script Editor") );
+    _echoVariableDeclarationToPython = AppManager::createKnob<KnobBool>(this, tr("Print Auto Declared Vars"));
     _echoVariableDeclarationToPython->setName("printAutoDeclaredVars");
     _echoVariableDeclarationToPython->setHintToolTip( tr("When checked, %1 will print in the Script Editor all variables that are "
                                                          "automatically declared, such as the app variable or node attributes.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
@@ -2448,7 +2446,7 @@ Settings::warnChangedKnobs(const std::vector<KnobI*>& knobs)
                ( knobs[i] == _systemFontChoice.get() ) )
              && !didFontWarn ) {
             didFontWarn = true;
-            Dialogs::warningDialog(tr("Font change").toStdString(),
+            Notifications::warning(tr("Font change").toStdString(),
                                    tr("Changing the font requires a restart of %1.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         } else if ( knobs[i] == _texturesMode.get() ) {
             AppInstanceVec apps = appPTR->getAppInstances();
@@ -2466,8 +2464,8 @@ Settings::warnChangedKnobs(const std::vector<KnobI*>& knobs)
                     && !didOFXCacheWarn ) {
             didOFXCacheWarn = true;
             appPTR->clearPluginsLoadedCache(); // clear the cache for next restart
-            Dialogs::warningDialog( tr("OpenFX plugins path changed").toStdString(),
-                                    tr("The OpenFX plugins path change requires a restart of %1 to be effective.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).toStdString() );
+            Notifications::warning(tr("OpenFX plugins path changed").toStdString(),
+                                   tr("The OpenFX plugins path change requires a restart of %1 to be effective.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         }
     }
 } // Settings::warnChangedKnobs
@@ -2804,12 +2802,12 @@ Settings::tryLoadOpenColorIOConfig()
     if (isBuiltinOcioConfig(configFile)) {
         QString error;
         if (!loadBuiltinOcioConfig(configFile, &error)) {
-            Dialogs::errorDialog("OpenColorIO", tr("%1: %2").arg(configFile).arg(error).toStdString());
+            Notifications::error("OpenColorIO", tr("%1: %2").arg(configFile).arg(error).toStdString());
 
             return false;
         }
     } else if (!QFile::exists(configFile)) {
-        Dialogs::errorDialog("OpenColorIO", tr("%1: No such file.").arg(configFile).toStdString());
+        Notifications::error("OpenColorIO", tr("%1: No such file.").arg(configFile).toStdString());
 
         return false;
     }
@@ -2992,7 +2990,7 @@ Settings::onKnobValueChanged(KnobI* k,
     }
     if (ret) {
         if ( ( ( k == _hostName.get() ) || ( k == _customHostName.get() ) ) && !_restoringSettings ) {
-            Dialogs::warningDialog( tr("Host-name change").toStdString(), tr("Changing this requires a restart of %1 and clearing the OpenFX plug-ins load cache from the Cache menu.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).toStdString() );
+            Notifications::warning(tr("Host-name change").toStdString(), tr("Changing this requires a restart of %1 and clearing the OpenFX plug-ins load cache from the Cache menu.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         }
     }
 
@@ -4472,6 +4470,76 @@ Settings::appendPythonGroupsPath(const std::string& path)
     _templatesPluginPaths->appendPath(path);
     QSettings settings( QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME) );
     settings.setValue( QString::fromUtf8( _templatesPluginPaths->getName().c_str() ), QVariant( QString::fromUtf8( _templatesPluginPaths->getValue(0).c_str() ) ) );
+}
+
+namespace {
+
+QString
+canonicalAssetGalleryPath(const std::string& path)
+{
+    const QStringList canonical = AssetGalleryScan::canonicalRoots(QStringList(QString::fromUtf8(path.c_str())));
+
+    return canonical.isEmpty() ? QString() : canonical.front();
+}
+
+void
+persistPathKnob(const KnobPathPtr& knob)
+{
+    QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+    settings.setValue(QString::fromUtf8(knob->getName().c_str()), QVariant(QString::fromUtf8(knob->getValue(0).c_str())));
+}
+
+} // anon namespace
+
+void
+Settings::getAssetGalleryPaths(std::list<std::string>* paths) const
+{
+    _assetGalleryPaths->getPaths(paths);
+}
+
+bool
+Settings::appendAssetGalleryPath(const std::string& path)
+{
+    const QString canonical = canonicalAssetGalleryPath(path);
+    if (canonical.isEmpty()) {
+        return false;
+    }
+    std::list<std::string> existing;
+    _assetGalleryPaths->getPaths(&existing);
+    for (const std::string& other : existing) {
+        if (canonicalAssetGalleryPath(other) == canonical) {
+            return false;
+        }
+    }
+    _assetGalleryPaths->appendPath(QString::fromUtf8(path.c_str()).trimmed().toStdString());
+    persistPathKnob(_assetGalleryPaths);
+
+    return true;
+}
+
+bool
+Settings::removeAssetGalleryPath(const std::string& path)
+{
+    const QString canonical = canonicalAssetGalleryPath(path);
+    std::list<std::vector<std::string>> table;
+    _assetGalleryPaths->getTable(&table);
+    const std::size_t before = table.size();
+    table.remove_if([&](const std::vector<std::string>& row) {
+        return (row.size() == 2) && ((row[1] == path) || (!canonical.isEmpty() && (canonicalAssetGalleryPath(row[1]) == canonical)));
+    });
+    if (table.size() == before) {
+        return false;
+    }
+    _assetGalleryPaths->setTable(table);
+    persistPathKnob(_assetGalleryPaths);
+
+    return true;
+}
+
+KnobPathPtr
+Settings::getAssetGalleryPathsKnob() const
+{
+    return _assetGalleryPaths;
 }
 
 std::string

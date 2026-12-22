@@ -107,10 +107,12 @@ struct SetNodeUiOp {
 
 /**
  * @brief Replaces every user page of a node, with the user knobs it holds, and the order of all
- * its pages.
+ * its pages. Unset nodeId
+ * means the project: its user pages and page order, except the Variables group, which belongs to
+ * SetProjectDataOp.
  **/
 struct SetUserKnobsOp {
-    std::string nodeId;
+    std::optional<std::string> nodeId;
     std::list<GroupKnobSerialization> userPages;
     std::list<std::string> pagesOrder;
 };

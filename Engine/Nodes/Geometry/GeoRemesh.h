@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOREMESH "GeoRemesh"
@@ -42,8 +43,8 @@
 #define kGeoRemeshParamHardenByAngle "hardenByAngle"
 #define kGeoRemeshParamHardAngle "hardAngle"
 #define kGeoRemeshParamPreserveBoundary "preserveBoundary"
-#define kGeoRemeshParamUVSeams "uvSeams"
-#define kGeoRemeshParamUVAttribute "uvAttribute"
+#define kGeoRemeshParamUVSeams "UVSeams"
+#define kGeoRemeshParamUVAttribute "UVAttribute"
 #define kGeoRemeshParamIterations "iterations"
 #define kGeoRemeshParamSmoothing "smoothing"
 #define kGeoRemeshParamBoundaryDeviation "boundaryDeviation"
@@ -171,9 +172,10 @@ public:
         .description = "Rebuild polygons as nearly equilateral triangles of an even or curvature-adaptive size. Boundaries, "
                        "hard edges and uv seams are kept, and point, vertex and primitive attributes are re-sampled from "
                        "the input.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoRemesh.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -207,7 +209,7 @@ private:
                                ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _hardEdgesGroup;
     KnobStringWPtr _hardPointsGroup;
     KnobBoolWPtr _hardenByAngle;

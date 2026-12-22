@@ -451,7 +451,7 @@ GeoClean::clean(GeoDetailBuilder& builder,
                 std::string* error)
 {
     GeoElementMask mask(builder.detail().elementOffsetSize(eGeoAttribClassPrimitive), 0);
-    if (!geoSelectElements(builder.detail(), eGeoAttribClassPrimitive, params.group, &mask, error)) {
+    if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPrimitives, &mask, error)) {
         return false;
     }
     if (params.removeDegenerate) {
@@ -493,17 +493,9 @@ GeoClean::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoCleanParamGroup);
-    group->setHintToolTip(tr("The primitives to repair: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons, and the prefixes ! (everything the term does not "
-                             "select) and ^ (remove the term's elements). Blank means every primitive. Unused points are "
-                             "removed from the whole geometry whatever the group.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
+    _group.declare(this, page, kGeoCleanParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The primitives to repair. Unused points are removed from the whole geometry whatever the group."));
     GeoAttribOps::geoOpsAddSeparator(this, page, "groupSeparator");
-    _group = group;
 
     KnobBoolPtr degenerate = AppManager::createKnob<KnobBool>(this, tr("Remove Degenerate").toStdString());
     degenerate->setName(kGeoCleanParamRemoveDegenerate);
@@ -604,7 +596,7 @@ GeoClean::renderGeometry(const GeoRenderActionArgs& args,
                          std::string* errorMessage)
 {
     GeoCleanParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     p.removeDegenerate = valueAt<bool>(_removeDegenerate, p.removeDegenerate, args.time, args.view);
     p.degenerateTolerance = valueAt<double>(_degenerateTolerance, p.degenerateTolerance, args.time, args.view);
     p.removeUnusedPoints = valueAt<bool>(_removeUnusedPoints, p.removeUnusedPoints, args.time, args.view);

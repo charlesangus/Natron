@@ -29,8 +29,10 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <mutex>
 #include <set>
 #include <span>
 #include <string>
@@ -45,7 +47,11 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Curve.h"
+#include "Engine/Geo/GeoKernelGpuRunner.h"
 #include "Engine/GeoDetail.h"
+#ifdef NATRON_HAVE_GPU
+#include "Engine/GpuContext.h"
+#endif
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -72,16 +78,6 @@ isBlank(const std::string& s)
     return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); });
 }
 
-std::string
-trimmed(const std::string& s)
-{
-    const auto notSpace = [](unsigned char c) { return !std::isspace(c); };
-    const auto first = std::find_if(s.begin(), s.end(), notSpace);
-    const auto last = std::find_if(s.rbegin(), s.rend(), notSpace).base();
-
-    return first < last ? std::string(first, last) : std::string();
-}
-
 // "matrixSize" and "matrix_size" both read "Matrix Size".
 std::string
 readableLabel(const std::string& name)
@@ -103,30 +99,6 @@ readableLabel(const std::string& name)
     }
 
     return label;
-}
-
-std::string
-compileKey(const std::string& snippet,
-           GeoAttribClassEnum runOver,
-           const GeoKernelParameters& parameters)
-{
-    std::string key = std::to_string(int(runOver));
-    for (const auto& p : parameters) {
-        key += '\n';
-        key += p.first;
-        key += ':';
-        key += std::to_string(int(p.second.kind));
-    }
-    key += '\0';
-    key += snippet;
-
-    return key;
-}
-
-std::string
-compileErrorText(const KernelCompileError& error)
-{
-    return "line " + std::to_string(error.line) + ", column " + std::to_string(error.column) + ": " + error.message;
 }
 
 } // namespace
@@ -275,7 +247,7 @@ geoWrangleReadParameters(const KnobHolder& holder,
                 continue;
             }
             // A copy, so a curve edit during the render does not race the worker threads.
-            std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
+            std::shared_ptr<const Curve> copy = curve->makeLockedCopy();
             p.kind = GeoKernelParameterKind::eRamp;
             p.ramp = [copy](double x) { return copy->getValueAt(x); };
         } else if (KnobDoubleBase* number = dynamic_cast<KnobDoubleBase*>(knob.get())) {
@@ -337,6 +309,7 @@ GeoWrangle::initializeKnobs()
     runOver->populateChoices(options);
     runOver->setDefaultValue(0);
     runOver->setAnimationEnabled(false);
+    runOver->setSecret(runsOverPointsOnly());
     page->addKnob(runOver);
     _runOver = runOver;
 
@@ -355,6 +328,7 @@ GeoWrangle::initializeKnobs()
     snippet->setHintToolTip(tr("The geometry kernel language code to run. An empty snippet passes the input through.")
                                 .toStdString());
     snippet->setAnimationEnabled(false);
+    snippet->setDefaultValue(defaultSnippet());
     page->addKnob(snippet);
     _snippet = snippet;
 
@@ -380,7 +354,7 @@ GeoWrangle::knobChanged(KnobI* k,
 
         return true;
     }
-    _editGeneration.fetch_add(1, std::memory_order_relaxed);
+    _cook.noteEdit();
     if (k && (k == _snippet.lock().get())) {
         invalidateRenderContextReads();
     }
@@ -413,39 +387,42 @@ GeoWrangle::createParameters()
 GeoAttribClassEnum
 GeoWrangle::runOver() const
 {
+    if (runsOverPointsOnly()) {
+        return eGeoAttribClassPoint;
+    }
     KnobChoicePtr knob = _runOver.lock();
     const int index = knob ? knob->getValue() : 0;
 
     return index >= 0 && index < int(std::size(kRunOverClasses)) ? kRunOverClasses[index] : eGeoAttribClassPoint;
 }
 
-std::shared_ptr<const GeoWrangle::Compiled>
-GeoWrangle::compile(const std::string& snippet,
-                    GeoAttribClassEnum runOver,
-                    const GeoKernelParameters& parameters) const
+std::shared_ptr<const GeoKernelCook::Compiled>
+GeoWrangle::setupKernel(double time,
+                        ViewIdx view,
+                        KernelSetup* setup) const
 {
-    const std::string key = compileKey(snippet, runOver, parameters);
-    {
-        std::lock_guard<std::mutex> lock(_compiledLock);
-        if (_compiled && (_compiledKey == key)) {
-            return _compiled;
-        }
-    }
+    KnobStringPtr snippetKnob = _snippet.lock();
+    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
+    setup->blank = isBlank(snippet);
+    setup->runOver = runOver();
+    setup->parameters = geoWrangleReadParameters(*this, time, view);
 
-    std::shared_ptr<Compiled> compiled = std::make_shared<Compiled>();
-    if (geoWrangleCheckParameterNames(*this, snippet, parameters, &compiled->error)) {
-        const GeoKernelBinding binding(runOver, &parameters);
-        std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
-        if (kernelCompile(snippet, binding, *program, compiled->error)) {
-            compiled->program = std::move(program);
-        }
-    }
+    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, snippet, setup->runOver, setup->parameters);
+    setup->program = compiled->program;
+    setup->compileError = compiled->program ? std::string() : GeoKernelCook::compileErrorText(compiled->error);
 
-    std::lock_guard<std::mutex> lock(_compiledLock);
-    _compiledKey = key;
-    _compiled = compiled;
+    KnobStringPtr groupKnob = _group.lock();
+    GeoKernelCook::fillRunOptions(*this, time, setup->runOver, groupKnob ? groupKnob->getValue() : std::string(), setup->parameters, &setup->options);
 
     return compiled;
+}
+
+void
+GeoWrangle::kernelSetup(double time,
+                        ViewIdx view,
+                        KernelSetup* setup) const
+{
+    (void)setupKernel(time, view, setup);
 }
 
 Route
@@ -476,7 +453,7 @@ GeoWrangle::getPreferredMetadataAt(double time,
         return eStatusOK;
     }
     // @Frame and @Time change the output every frame with nothing animated.
-    const std::shared_ptr<const Compiled> compiled = compile(source, runOver(), geoWrangleReadParameters(*this, time, view));
+    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, source, runOver(), geoWrangleReadParameters(*this, time, view));
     if (compiled->program && geoKernelReadsTime(*compiled->program)) {
         metadata.setIsFrameVarying(true);
     }
@@ -489,15 +466,11 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
                            GeoDetailConstPtr* outputDetail,
                            std::string* errorMessage)
 {
-    KnobStringPtr snippetKnob = _snippet.lock();
-    KnobStringPtr groupKnob = _group.lock();
-    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
-    const GeoAttribClassEnum cls = runOver();
-    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, args.time, args.view);
-
-    const std::shared_ptr<const Compiled> compiled = compile(snippet, cls, parameters);
+    KernelSetup setup;
+    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = setupKernel(args.time, args.view, &setup);
+    const GeoAttribClassEnum cls = setup.runOver;
     if (!compiled->program) {
-        const std::string message = compileErrorText(compiled->error);
+        const std::string message = setup.compileError;
         setPersistentMessage(eMessageTypeError, message);
         *errorMessage = message;
 
@@ -509,56 +482,27 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetail empty;
     const std::array<const GeoDetail*, 2> inputs = { source ? source.get() : &empty, second.get() };
 
-    GeoKernelRunOptions options;
-    options.frame = args.time;
-    const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
-    options.time = fps > 0. ? args.time / fps : 0.;
-    {
-        // loop.dt is the frames a geometry solver substep covers; outside one a step is a frame.
-        double frames = 1.;
-        const RenderContextPtr context = getCurrentRenderContext();
-        const RenderContextValue* dt = context ? context->find(RenderContextName::loop("dt")) : NULL;
-        if (const double* value = dt ? std::get_if<double>(dt) : NULL) {
-            frames = *value;
-        }
-        options.timeInc = fps > 0. ? frames / fps : 0.;
-    }
-    options.group = cls == eGeoAttribClassDetail || !groupKnob ? std::string() : trimmed(groupKnob->getValue());
-    options.parameters = &parameters;
-    // The kernel polls from pool threads, where this node's abort state is not visible: they read
-    // the render's abort info, and the stop latched by the render thread, which also runs batches
-    // and can ask aborted(). An edit stops the run even when none of those exist.
     const ParallelRenderArgsPtr frameArgs = getFrameArgs();
-    const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
-    const QThread* const renderThread = QThread::currentThread();
-    const std::uint64_t generation = _editGeneration.load(std::memory_order_relaxed);
-    std::atomic<bool> stopped { false };
-    options.aborted = [this, render, renderThread, generation, &stopped]() {
-        if (stopped.load(std::memory_order_relaxed)) {
-            return true;
-        }
-        const bool stop = _editGeneration.load(std::memory_order_relaxed) != generation || (render && render->isAborted())
-            || (QThread::currentThread() == renderThread && aborted());
-        if (stop) {
-            stopped.store(true, std::memory_order_relaxed);
-        }
-
-        return stop;
-    };
-
-    GeoKernelRunResult result = geoKernelRun(*compiled->program, cls, std::span<const GeoDetail* const>(inputs), options);
-    if (result.status == KernelRunStatus::eAborted) {
+    GeoKernelCook::RunContext context;
+    context.render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    context.nodeAborted = [this]() { return aborted(); };
+    const GeoKernelCook::Outcome outcome = _cook.run(*compiled, cls, std::span<const GeoDetail* const>(inputs), setup.options, context);
+    if (outcome.status == GeoKernelCook::Status::eAborted) {
         return eStatusFailed;
     }
-    if (result.status == KernelRunStatus::eFailed) {
-        setPersistentMessage(eMessageTypeError, result.error);
-        *errorMessage = result.error;
+    if (outcome.status == GeoKernelCook::Status::eFailed) {
+        setPersistentMessage(eMessageTypeError, outcome.error);
+        *errorMessage = outcome.error;
 
         return eStatusFailed;
     }
 
-    clearPersistentMessage(false);
-    *outputDetail = std::make_shared<const GeoDetail>(std::move(result.detail));
+    if (outcome.fallback.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeInfo, "Ran on the CPU: " + outcome.fallback);
+    }
+    *outputDetail = outcome.detail;
 
     return eStatusOK;
 }

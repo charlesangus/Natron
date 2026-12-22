@@ -86,6 +86,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_COMPOSITION,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDExpandHierarchy.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

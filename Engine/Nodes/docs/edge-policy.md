@@ -68,7 +68,7 @@ A node that sets no `list.boundary` gets the `PassList` default, Zero.
 |---|---|---|---|---|---|---|
 | Blur | `fillBuffer`, default Zero (`Blur.cpp:219`, no `list.boundary`) | Dirichlet: `neumann = false`, `Blur.cpp:237-262` | `blur.slang` (FIR), `blur_lines.slang:248` (zero outside source), `:297-355` (line ends from `neumann`) | Zero | none | M136.P4.T1 |
 | EdgeDetect | Nearest, `EdgeDetect.cpp:939` | Neumann, `EdgeDetect.cpp:916-917` | `edgedetect.slang:252-253` (own clamped fill), `blur_lines` with `neumann` | Nearest, fixed | none | M136.P4.T2 |
-| ErodeDilate | `fillBuffer`, Zero; the min/max window clamps to the buffer, which is clipped to the RoD (`ErodeDilate.h:112-120`) | window clamp (`ErodeDilate.h:58-63`) | `morphology.slang:12-13, 114` (`paddedAt`, zero outside source), `:161-167` | Zero beyond the source, window clamped at the RoD; the RoD grows with `expandRoD` (`ErodeDilate.h:46, 94`). **CPU and GPU agree today**: `NativeErodeDilateGpu_Test.cpp:376` (`MatchesTheCpuRender`) checks them bit for bit with the source off the format origin. The knob help no longer names Neumann. | none | M136.P4.T3 |
+| ErodeDilate | `fillBuffer`, Zero; the min/max window clamps to the buffer, which is clipped to the RoD (`ErodeDilate.h:112-120`) | window clamp (`ErodeDilate.h:58-63`) | `morphology.slang:12-13, 114` (`paddedAt`, zero outside source), `:161-167` | Zero beyond the source, window clamped at the RoD; the RoD grows with `expandROD` (`ErodeDilate.h:46, 94`). **CPU and GPU agree today**: `NativeErodeDilateGpu_Test.cpp:376` (`MatchesTheCpuRender`) checks them bit for bit with the source off the format origin. The knob help no longer names Neumann. | none | M136.P4.T3 |
 | Sharpen | Nearest, `Sharpen.cpp:503` | Neumann, `Sharpen.cpp:471` (used at `:483-499`) | `sharpen.slang:62-79` (own clamped fill), then `recordSeparableBlur` / `recordLineBlur`, `Sharpen.cpp:424-442` | Nearest, fixed | none | M136.P4.T5 |
 | EdgeExtend | Nearest, `EdgeExtend.cpp:516` | Neumann, `EdgeExtend.cpp:511` | `edgeextend.slang:65-66, 116-117` (own clamped fills) | Nearest, fixed | none | M136.P4.T5 |
 | Bloom | Nearest, `Bloom.cpp:75` | `BloomKernels.cpp:162-169` (`resolveIndex`, nearest or zero), `plan->nearest` defaults true at `:224` | `bloom.slang:40` (nearest or zero reads past the valid pixels) | Nearest, fixed | none | M136.P4.T6 |
@@ -114,7 +114,7 @@ below each table is what it becomes.
 | Op mask (`list.opMask`) | `PassExecutor.cpp:1076` | `PassGpuIO::mask` (`PassExecutor.h:389-392`) | 0 outside, 1 everywhere when no mask is applied |
 | MaskMix stage, staged plan | `StagePlan.cpp:1268` | `pixelwrap.slang:128-134` | 0 outside |
 | MaskMix stage, resample executor | `ResampleExecutor.cpp:609` | same | 0 outside |
-| IWarp, IDistort, SplineWarp, VectorBlur masks | `IWarp.cpp:990`, `IDistort.cpp:703`, `SplineWarp.cpp:2060`, `VectorBlur.cpp:1103` | the node's kernel | 0 outside |
+| IWarp, IDistort, SplineWarp, VectorBlur masks | `IWarp.cpp:990`, `IDistort.cpp:703`, `SplineWarp.cpp:2272`, `VectorBlur.cpp:1103` | the node's kernel | 0 outside |
 | Mask-misses-window identity shortcut | `StagePlan.cpp:653` (`stageMaskMissesWindow`), used at `StagedImageEffect.cpp:825` | n/a | A non-inverted mask that does not reach the window leaves the source unchanged: sound only because the mask reads 0 there |
 | Divisor (the (un)premult-by channel, a channel of the node's own source) | `PassExecutor.cpp:517`, `StagePlan.cpp:1250` | `pixelwrap.slang:105` | 1 outside |
 
@@ -144,6 +144,7 @@ as a band on both CPU and GPU (2.4); under Black it reads as a black pixel does.
 |---|---|---|---|
 | IBlur, IErodeDilate, IDefocus, IWarp Map | `MapPlane` (`MapInput.cpp`: `at`, `tileRange`, `fill`), mode from `MapInput::read` | `iblur.slang`, `ierodedilate.slang`, `idefocus.slang` (`kMapEdgeBlack`), `iwarp.slang` (`kIWarpMapEdgeBlack`), each through `edgePixel` | Stretch: the nearest Map pixel, remapped. Black: `remap(0)`, as a black pixel inside it |
 | STMap, IDistort Map | as IWarp's Map | `stmap.slang` `warpMap` (`kWarpMapEdgeBlack`) | as above |
+| SplineWarp Map | as IWarp's Map | `splinewarp.slang` `splineWarpMapAt` (`kSplineWarpMapEdgeBlack`) | as above; the Map reads one pixel past the window for its gradient |
 | EdgeBlur Map | the edges of the matte over EdgeDetect's RoD, `EdgeBlur.cpp` | IBlur's kernel with the flag set | Black always: the Map is derived inside the node and has no edge of its own to repeat |
 | IDistort UV | `IDistort.cpp` `coordRow` (`readChannelRow` with the mode) | `stmap.slang` `idistort_main`, `uvAt` (`kWarpGpuUVEdgeBlack`, set in `WarpGpu.h`) | Stretch: the nearest UV pixel. Black: 0 |
 | STMap UV and UV alpha | `STMap.cpp` `UVPlane` | `stmap.slang` `stmap_main`, `uvAt`, `uvReadable` (`kWarpGpuUVEdgeBlack`) | Stretch: the nearest UV pixel, the alpha gate included. Black: `outside` |

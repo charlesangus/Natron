@@ -34,6 +34,7 @@
 #include <functional>
 #include <list>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,6 +45,7 @@
 #include <QFile>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QThreadPool>
@@ -55,12 +57,17 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CLArgs.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/IsolatedJob.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/ProcessHandler.h"
@@ -127,6 +134,143 @@ protected:
     {
         _pattern = (dir.path() + QString::fromUtf8("/isolation.####.exr")).toStdString();
         _writer->setOutputFilesForWriter(_pattern);
+    }
+
+    // Checker -> `depth` nested Groups, each fed through its Input, with the Write in the innermost one.
+    void buildGroupedGraph(const QTemporaryDir& dir,
+                           int depth)
+    {
+        _source = createNode(QString::fromUtf8(kCheckerBoardPluginID));
+        ASSERT_TRUE(bool(_source));
+        NodeCollectionPtr collection = getApp()->getProject();
+        NodePtr feed = _source;
+        for (int level = 0; level < depth; ++level) {
+            CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, collection);
+            groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+            groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+            NodePtr group = getApp()->createNode(groupArgs);
+            ASSERT_TRUE(group != nullptr);
+            _groups.push_back(group);
+            collection = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+            ASSERT_TRUE(collection != nullptr);
+            CreateNodeArgs inputArgs(PLUGINID_NATRON_INPUT, collection);
+            inputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+            NodePtr input = getApp()->createNode(inputArgs);
+            ASSERT_TRUE(input != nullptr);
+            ASSERT_TRUE(group->connectInput(feed, 0));
+            feed = input;
+        }
+        CreateNodeArgs writeArgs(PLUGINID_NATRON_WRITE, collection);
+        writeArgs.setProperty<int>(kCreateNodeArgsPropPluginVersion, PLUGIN_MAJOR_NATRON_WRITE, 0);
+        writeArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        _writer = getApp()->createNode(writeArgs);
+        ASSERT_TRUE(_writer != nullptr);
+        fileInWorkingSpace(_writer);
+        ASSERT_TRUE(_writer->connectInput(feed, 0));
+        setPattern(dir);
+    }
+
+    std::string expectedQualifiedWriterName() const
+    {
+        std::string name;
+        for (const NodePtr& group : _groups) {
+            name += group->getScriptName_mt_safe() + ".";
+        }
+
+        return name + _writer->getScriptName_mt_safe();
+    }
+
+    void expectBackgroundRenderNamesGroupedWriter(int depth)
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        buildGroupedGraph(tmp, depth);
+        ASSERT_TRUE(bool(_writer));
+        ASSERT_EQ((std::size_t)depth, _groups.size());
+
+        const std::string qualified = expectedQualifiedWriterName();
+        EXPECT_EQ(qualified, _writer->getFullyQualifiedName());
+        const QString log = backgroundRenderLog();
+        const QString expected = QString::fromUtf8(" -w %1 ").arg(QString::fromStdString(qualified));
+        EXPECT_TRUE(log.contains(expected)) << "expected \"" << expected.toStdString() << "\" in: " << log.toStdString();
+    }
+
+    // Resolves `-w <name> [<file>] <project> <first>-<last>` the way the render process does and renders the result.
+    void renderThroughCommandLine(const std::string& writerName,
+                                  const QString& overrideFilename,
+                                  int firstFrame,
+                                  int lastFrame)
+    {
+        QStringList args;
+        args << QString::fromUtf8("NatronRendererTest")
+             << QString::fromUtf8("-w") << QString::fromStdString(writerName);
+        if (!overrideFilename.isEmpty()) {
+            args << overrideFilename;
+        }
+        args << QString::fromUtf8("grouped-writer-test.ntpz")
+             << QString::fromUtf8("%1-%2").arg(firstFrame).arg(lastFrame);
+        CLArgs cl(args, true /*forceBackground*/);
+        ASSERT_FALSE(cl.getError().has_value());
+
+        std::list<AppInstance::RenderWork> works;
+        getApp()->getWritersWorkForCL(cl, works);
+        ASSERT_EQ((std::size_t)1, works.size());
+        EXPECT_EQ(dynamic_cast<OutputEffectInstance*>(_writer->getEffectInstance().get()), works.front().writer);
+        EXPECT_EQ(firstFrame, works.front().firstFrame);
+        EXPECT_EQ(lastFrame, works.front().lastFrame);
+
+        getApp()->startWritersRendering(eRenderModeBlocking, works);
+    }
+
+    // The message getWritersWorkForCL() rejects `-w <name>` with, or empty if it accepts it.
+    std::string commandLineRejection(const std::string& writerName)
+    {
+        QStringList args;
+        args << QString::fromUtf8("NatronRendererTest")
+             << QString::fromUtf8("-w") << QString::fromStdString(writerName)
+             << QString::fromUtf8("grouped-writer-test.ntpz")
+             << QString::fromUtf8("1");
+        CLArgs cl(args, true /*forceBackground*/);
+        EXPECT_FALSE(cl.getError().has_value());
+
+        std::list<AppInstance::RenderWork> works;
+        try {
+            getApp()->getWritersWorkForCL(cl, works);
+        } catch (const std::invalid_argument& e) {
+            return e.what();
+        }
+
+        return std::string();
+    }
+
+    // Saves the project for a render process and restarts a background render of the Write without launching
+    // it, returning the arguments the process would have been started with.
+    QString backgroundRenderLog()
+    {
+        OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(_writer->getEffectInstance().get());
+        EXPECT_TRUE(writerEffect != NULL);
+        if (!writerEffect) {
+            return QString();
+        }
+        QString savePath;
+        EXPECT_TRUE(getApp()->getProject()->saveForRenderProcess(&savePath));
+
+        // Without this the restart would launch the test executable as a render process.
+        ProcessHandler::setLaunchDisabledForTesting(true);
+        const bool restarted = getApp()->restartBackgroundRender(AppInstance::RenderWork(writerEffect, kFirstFrame, kLastFrame, 1, false), savePath);
+        ProcessHandlerPtr process = getApp()->getRenderProcess(writerEffect);
+        ProcessHandler::setLaunchDisabledForTesting(false);
+
+        EXPECT_TRUE(restarted);
+        EXPECT_TRUE(process != nullptr);
+        QString log;
+        if (process) {
+            log = process->getProcessLog();
+            Q_EMIT process->processFinished(0);
+        }
+        getApp()->releaseRenderSaveFile(savePath);
+
+        return log;
     }
 
     ::testing::AssertionResult readFrames(std::vector<FlatExrImage>* frames) const;
@@ -293,6 +437,7 @@ protected:
     NodePtr _source;
     NodePtr _grade;
     NodePtr _writer;
+    std::vector<NodePtr> _groups;
     std::string _pattern;
 };
 
@@ -987,4 +1132,100 @@ TEST_F(RenderIsolation, BackgroundRestartWithoutProjectFileFails)
     const QString missing = tmp.path() + QString::fromUtf8("/missing.ntp");
     EXPECT_FALSE(getApp()->restartBackgroundRender(AppInstance::RenderWork(writerEffect, kFirstFrame, kLastFrame, 1, false), missing));
     EXPECT_FALSE(getApp()->isRenderActiveOrQueued(writerEffect));
+}
+
+// The render process resolves the Write from the project root, so a Write inside a group must be
+// named by its group-qualified name.
+TEST_F(RenderIsolation, BackgroundRenderNamesAGroupedWriterByItsQualifiedName)
+{
+    expectBackgroundRenderNamesGroupedWriter(1);
+}
+
+TEST_F(RenderIsolation, BackgroundRenderNamesAWriterTwoGroupsDownByItsQualifiedName)
+{
+    expectBackgroundRenderNamesGroupedWriter(2);
+}
+
+TEST_F(RenderIsolation, BackgroundRenderNamesARootWriterByItsScriptName)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    buildGraph(tmp);
+    ASSERT_TRUE(bool(_writer));
+
+    const QString log = backgroundRenderLog();
+    const QString expected = QString::fromUtf8(" -w %1 ").arg(QString::fromStdString(_writer->getScriptName_mt_safe()));
+    EXPECT_TRUE(log.contains(expected)) << "expected \"" << expected.toStdString() << "\" in: " << log.toStdString();
+}
+
+TEST_F(RenderIsolation, CommandLineRendersAGroupedWriterWithItsOwnFile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    buildGroupedGraph(tmp, 1);
+    ASSERT_TRUE(bool(_writer));
+
+    renderThroughCommandLine(expectedQualifiedWriterName(), QString(), 1, 3);
+    for (int frame = 1; frame <= 3; ++frame) {
+        EXPECT_TRUE(QFile::exists(frameFile(frame))) << "frame " << frame << " was not written";
+    }
+}
+
+// The file override lands on the resolved Write, not on a root Write that has the same script name.
+TEST_F(RenderIsolation, CommandLineRendersAWriterTwoGroupsDownWithAFileOverride)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    buildGroupedGraph(tmp, 2);
+    ASSERT_TRUE(bool(_writer));
+    const std::string ownPattern = _pattern;
+
+    CreateNodeArgs decoyArgs(PLUGINID_NATRON_WRITE, getApp()->getProject());
+    decoyArgs.setProperty<int>(kCreateNodeArgsPropPluginVersion, PLUGIN_MAJOR_NATRON_WRITE, 0);
+    decoyArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr decoy = getApp()->createNode(decoyArgs);
+    ASSERT_TRUE(decoy != nullptr);
+    if (decoy->getScriptName_mt_safe() != _writer->getScriptName_mt_safe()) {
+        decoy->setScriptName(_writer->getScriptName_mt_safe());
+    }
+    ASSERT_EQ(_writer->getScriptName_mt_safe(), decoy->getScriptName_mt_safe());
+    const std::string decoyPattern = (tmp.path() + QString::fromUtf8("/decoy.####.exr")).toStdString();
+    decoy->setOutputFilesForWriter(decoyPattern);
+
+    const QString overridePattern = tmp.path() + QString::fromUtf8("/override.####.exr");
+    renderThroughCommandLine(expectedQualifiedWriterName(), overridePattern, 1, 3);
+
+    KnobOutputFile* knob = dynamic_cast<KnobOutputFile*>(_writer->getKnobByName("filename").get());
+    ASSERT_TRUE(knob != NULL);
+    EXPECT_EQ(overridePattern.toStdString(), knob->getValue());
+    for (int frame = 1; frame <= 3; ++frame) {
+        EXPECT_FALSE(QFile::exists(frameFile(frame))) << "frame " << frame << " was written to the Write's own file";
+    }
+    _pattern = overridePattern.toStdString();
+    for (int frame = 1; frame <= 3; ++frame) {
+        EXPECT_TRUE(QFile::exists(frameFile(frame))) << "frame " << frame << " was not written to the override";
+    }
+    _pattern = ownPattern;
+
+    KnobOutputFile* decoyKnob = dynamic_cast<KnobOutputFile*>(decoy->getKnobByName("filename").get());
+    ASSERT_TRUE(decoyKnob != NULL);
+    EXPECT_EQ(decoyPattern, decoyKnob->getValue()) << "the override reached the root Write of the same script name";
+}
+
+TEST_F(RenderIsolation, CommandLineRejectsAGroupAndAMissingWriterName)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    buildGroupedGraph(tmp, 2);
+    ASSERT_TRUE(bool(_writer));
+
+    const std::string groupName = _groups.front()->getScriptName_mt_safe() + "." + _groups.back()->getScriptName_mt_safe();
+    const std::string groupRejection = commandLineRejection(groupName);
+    EXPECT_NE(std::string::npos, groupRejection.find("is not an output node")) << groupRejection;
+
+    const std::string missingRejection = commandLineRejection(groupName + ".NoSuchWrite");
+    EXPECT_NE(std::string::npos, missingRejection.find("does not belong to the project file")) << missingRejection;
+
+    const std::string unqualifiedRejection = commandLineRejection(_writer->getScriptName_mt_safe());
+    EXPECT_NE(std::string::npos, unqualifiedRejection.find("does not belong to the project file")) << unqualifiedRejection;
 }

@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEORAY "GeoRay"
@@ -68,7 +69,7 @@ enum GeoRayDirectionFromEnum {
 };
 
 struct GeoRayParams {
-    // A point group pattern (see geoSelectElements()); empty selects every point.
+    // A point group pattern (see geoSelectGroupAs()); empty selects every point.
     std::string group;
     GeoRayMethodEnum method = eGeoRayMethodProjection;
     GeoRayDirectionFromEnum directionFrom = eGeoRayDirectionFromVector;
@@ -132,9 +133,10 @@ public:
         .description = "Move the points of the Geometry onto the surface of the Collision geometry, along rays "
                        "or to the closest surface point. Optionally records the hit distance, primitive and "
                        "parametric position, and imports collision attributes at the hit.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoRay.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -168,7 +170,7 @@ private:
                             ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _method;
     KnobChoiceWPtr _directionFrom;
     KnobDoubleWPtr _direction;

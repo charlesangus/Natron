@@ -10,7 +10,7 @@ Checks:
   - Point Markers and Normals each change what the view draws;
   - Point Numbers and Primitive Numbers paint labels (natronGeoLabels), within the per-frame cap;
   - scrubbing frames refreshes the viewer's geometry in place each frame (natronGeoRefreshes
-    rises) and resyncs no prim (natronGeoRefreshResyncs stays 0);
+    rises) and rebuilds no prim (natronGeoRefreshRebuilds stays 0);
   - selecting the sphere's prim maps it to its primitive numbers (natronGeoPick).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
@@ -182,16 +182,16 @@ try:
         set_knob("pointMarkers", True)
         yield settle()
         refreshes = int(prop("natronGeoRefreshes", 0))
-        resyncs = int(prop("natronGeoRefreshResyncs", 0))
-        report("NOTE before the scrub: %d refreshes, %d resyncs" % (refreshes, resyncs))
+        rebuilds = int(prop("natronGeoRefreshRebuilds", 0))
+        report("NOTE before the scrub: %d refreshes, %d rebuilds" % (refreshes, rebuilds))
         for frame in range(2, 11):
             seek(frame)
             ok = yield ("until", lambda: int(prop("natronGeoRefreshes", 0)) > refreshes, POLL_TIMEOUT_S)
             check(ok, "frame %d refreshes the viewer's geometry in place" % frame)
             refreshes = int(prop("natronGeoRefreshes", 0))
         yield settle()
-        check(int(prop("natronGeoRefreshResyncs", 0)) == 0,
-              "scrubbing resyncs no prim (%r)" % (prop("natronGeoRefreshResyncs"),))
+        check(int(prop("natronGeoRefreshRebuilds", 0)) == 0,
+              "scrubbing rebuilds no prim (%r)" % (prop("natronGeoRefreshRebuilds"),))
         check(not prop("natronSceneError"), "no error after the scrub (%r)" % (prop("natronSceneError"),))
         shot("m376-scrubbed-frame-10.png")
         set_knob("pointMarkers", False)

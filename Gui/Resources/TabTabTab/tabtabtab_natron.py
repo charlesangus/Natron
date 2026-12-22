@@ -98,6 +98,7 @@ _PLUGIN_ID_PROPERTY = "natronPluginID"
 _INPUT_KIND_PROPERTY = "natronInputKind"
 _PRIM_PATH_KNOB_PROPERTY = "natronPrimPathKnob"
 _INPUT_KINDS_PROPERTY = "natronInputKinds"
+_OUTPUT_KIND_PROPERTY = "natronOutputKind"
 _NETWORK_TARGETS_PROPERTY = "natronNetworkTargets"
 _SEARCH_ALIASES_PROPERTY = "natronSearchAliases"
 
@@ -141,6 +142,7 @@ def _filter_info(action):
         bool(_string_property(action, _PRIM_PATH_KNOB_PROPERTY)),
         plugin_id,
         targets,
+        _string_property(action, _OUTPUT_KIND_PROPERTY),
     )
 
 
@@ -150,13 +152,35 @@ def _accepts_info(info, context):
         if _NETWORK_KIND not in (context.get('inputKind'), context.get('selectedKind')):
             return False
     kind = context.get('inputKind')
-    if kind and input_kind not in (kind, _ANY_KIND):
+    # A node with no input cannot take the pipe; one that carries any kind
+    # can feed every other node type.
+    if kind and not input_kind:
+        return False
+    if kind and kind != _ANY_KIND and input_kind not in (kind, _ANY_KIND):
         return False
     selected = context.get('selectedKind')
     # A script's action declares no inputs, which must not read as a source
     # node's empty list: nothing says it cannot use the selection.
     if selected and has_plugin:
-        if selected not in input_kinds and _ANY_KIND not in input_kinds:
+        # A generator takes no input and so cannot reject the selection; it
+        # stays listed. A mask-only node has a first input, so it does not
+        # reach this and is still filtered by kind.
+        if input_kind and selected not in input_kinds and _ANY_KIND not in input_kinds:
+            return False
+    output = context.get('outputKind')
+    # An action with no output kind, a script's or a node type's without an
+    # output, has nothing to feed the held input.
+    if output and not info[6]:
+        return False
+    if output and output != _ANY_KIND and info[6] not in (output, _ANY_KIND):
+        return False
+    source = context.get('sourceKind')
+    # Unlike a selection, the held pipe's source must be wired to the new
+    # node, so a node with no input that takes it cannot be used.
+    if source and has_plugin:
+        if not input_kind:
+            return False
+        if source != _ANY_KIND and source not in input_kinds and _ANY_KIND not in input_kinds:
             return False
     if context.get('needsPrimPathKnob') and not has_prim_knob:
         return False
@@ -166,9 +190,14 @@ def _accepts_info(info, context):
 def _accepts(action, context):
     """Whether the node type of `action` fits a launch `context`: its first
     input takes context['inputKind'], one of its inputs other than masks
-    takes context['selectedKind'], and it declares a prim path knob when
-    context['needsPrimPathKnob'] says so. An action with no plug-in behind
-    it passes context['selectedKind'] as a menu command does."""
+    takes context['selectedKind'], its output gives context['outputKind']
+    (either side polymorphic passes), one of its inputs other than masks
+    takes context['sourceKind'] (a generator does not), and it declares a
+    prim path knob when context['needsPrimPathKnob'] says so. A generator, a plug-in node with no
+    input at all, is also accepted for context['selectedKind'] (only that one;
+    context['inputKind'] and the prim path knob still filter it). An action
+    with no plug-in behind it passes context['selectedKind'] as a menu command
+    does."""
     return _accepts_info(_filter_info(action), context)
 
 
@@ -571,9 +600,9 @@ class NatronPlugin(TabTabTabPlugin):
         if _is_network_context(context):
             return self._network_items(context)
         nodes, infos = _node_items()
-        # A launch with an input kind creates a node and fills it in once
-        # created, so a command has nothing to hand that node.
-        if context and context.get('inputKind'):
+        # A launch with an input or output kind creates a node and fills it
+        # in once created, so a command has nothing to hand that node.
+        if context and (context.get('inputKind') or context.get('outputKind')):
             commands = _NO_ITEMS
         else:
             commands = _command_items(self.main_window())
@@ -817,14 +846,16 @@ def _watch_target_key(popup):
     _target_watched_input = line_edit
 
 
-def launch(app, context=None):
+def launch(app, context=None, initial_text=None):
     """Open the tab menu for `app`, the GuiApp whose node graph has focus.
 
     `context`, when given, lists only the node types that fit it, see
     _accepts(): a dict with any of 'inputKind' (a kind name such as
-    "scene"), 'selectedKind' (the kind the selected nodes output) and
-    'needsPrimPathKnob'. Menu commands, and actions scripts added to the
-    nodes menu, stay listed unless 'inputKind' is set.
+    "scene"), 'outputKind' (the kind a held input takes), 'sourceKind' (the
+    kind the held input's source outputs), 'selectedKind' (the kind the
+    selected nodes output) and 'needsPrimPathKnob'. Menu
+    commands, and actions scripts added to the nodes menu, stay listed unless
+    'inputKind' or 'outputKind' is set.
 
     A network context lists instead the network nodes menu's node types
     supporting its current target, see _accepts_network(), and no command:
@@ -833,6 +864,9 @@ def launch(app, context=None):
     'networkKey' (what the current target is remembered for), and
     optionally 'networkPluginIds' (the only node types to list) and
     'networkUtilityNodes' (whether Backdrop, Dot and Input are listed too).
+
+    `initial_text`, when not None, is what the search field opens with, in
+    place of the text the last choice left; "" opens it empty.
     """
     window = _window_for(app)
     _plugin.set_app(app)
@@ -847,6 +881,7 @@ def launch(app, context=None):
         _plugin,
         space_mode_order=space_mode_order,
         scroll_enabled=scroll_enabled,
+        initial_text=initial_text,
     )
     # A popup the core has just made shows no label yet.
     popup = _live_popup()

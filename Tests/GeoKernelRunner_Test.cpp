@@ -41,6 +41,7 @@
 
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Generator/NoiseCore.h"
 
 NATRON_NAMESPACE_USING
 
@@ -442,4 +443,120 @@ TEST(GeoKernelRunnerTest, CurlNoiseReturnsADivergenceFreeVector)
         dxxSum += dxx[i];
     }
     EXPECT_LT(divSum, 0.05 * dxxSum);
+}
+
+namespace {
+
+struct FullNoiseCase {
+    const char* call;
+    int type;
+    unsigned seed;
+    int fractal;
+    int octaves;
+    float lacunarity;
+    float gain;
+    float weightedStrength;
+    int metric;
+    int output;
+    float jitter;
+    float smoothness;
+    int warp;
+    float warpAmount;
+    float warpFrequency;
+};
+
+// Each literal in a call parses to the same float as its field here, so the results match bit for bit.
+const FullNoiseCase kFullNoiseCases[] = {
+    { "fullnoise(p)", 0, 0, 1, 4, 2.f, 0.5f, 0.f, 0, 0, 1.f, 0.1f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 0, 7, 0)", 0, 7, 0, 4, 2.f, 0.5f, 0.f, 0, 0, 1.f, 0.1f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 1, 3, 1, 5, 2.5, 0.375)", 1, 3, 1, 5, 2.5f, 0.375f, 0.f, 0, 0, 1.f, 0.1f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 2, 0, 2, 3, 2, 0.5, 0.25)", 2, 0, 2, 3, 2.f, 0.5f, 0.25f, 0, 0, 1.f, 0.1f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 3, 11, 3, 3, 2, 0.5, 0, 1, 2, 0.75)", 3, 11, 3, 3, 2.f, 0.5f, 0.f, 1, 2, 0.75f, 0.1f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 3, 5, 4, 4, 2, 0.5, 0, 2, 5, 1, 0.25)", 3, 5, 4, 4, 2.f, 0.5f, 0.f, 2, 5, 1.f, 0.25f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 3, 1, 0, 1, 2, 0.5, 0, 0, 4, 0.5)", 3, 1, 0, 1, 2.f, 0.5f, 0.f, 0, 4, 0.5f, 0.1f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 4, 9, 0)", 4, 9, 0, 4, 2.f, 0.5f, 0.f, 0, 0, 1.f, 0.1f, 0, 0.5f, 1.f },
+    { "fullnoise(p, 0, 2, 1, 4, 2, 0.5, 0, 0, 0, 1, 0.1, 2, 0.625, 1.5)", 0, 2, 1, 4, 2.f, 0.5f, 0.f, 0, 0, 1.f, 0.1f, 2, 0.625f, 1.5f },
+    { "fullnoise(p, 1, 4, 3, 6, 2, 0.5, 0.5, 0, 0, 1, 0.1, 1, 0.25, 0.5)", 1, 4, 3, 6, 2.f, 0.5f, 0.5f, 0, 0, 1.f, 0.1f, 1, 0.25f, 0.5f },
+    // Out-of-range menus and octaves clamp to the last option and the octave limit.
+    { "fullnoise(p, 99, 0, 99, 99)", 4, 0, 4, 16, 2.f, 0.5f, 0.f, 0, 0, 1.f, 0.1f, 0, 0.5f, 1.f },
+};
+
+NoiseCore::NoiseParams
+paramsOf(const FullNoiseCase& c)
+{
+    NoiseCore::NoiseParams prm = NoiseCore::defaultNoiseParams();
+    prm.type = c.type;
+    prm.seed = c.seed;
+    prm.fractal = c.fractal;
+    prm.octaves = c.octaves;
+    prm.lacunarity = c.lacunarity;
+    prm.gain = c.gain;
+    prm.weightedStrength = c.weightedStrength;
+    prm.cellularMetric = c.metric;
+    prm.cellularOutput = c.output;
+    prm.jitter = c.jitter;
+    prm.smoothness = c.smoothness;
+    prm.warpType = c.warp;
+    prm.warpAmount = c.warpAmount;
+    prm.warpFrequency = c.warpFrequency;
+    return prm;
+}
+
+} // namespace
+
+TEST(GeoKernelRunnerTest, FullNoiseMatchesNoiseCore)
+{
+    const GeoDetail input = makePoints(kPage);
+    for (const FullNoiseCase& c : kFullNoiseCases) {
+        const std::string source = std::string("vector4 p = set(@P.x * 0.37 + 0.1, @P.y * 0.29 - 0.2, @P.z * 0.41, @P.x * 0.05);\n"
+                                               "v@q = set(p.x, p.y, p.z); f@w = p.w;\n"
+                                               "f@n = ")
+            + c.call + ";\nv@v = " + c.call + ";\n";
+        const GeoKernelRunResult result = run(input, source.c_str(), 2);
+        ASSERT_EQ(KernelRunStatus::eDone, result.status) << c.call << ": " << result.error;
+        const std::vector<float> qx = floatAttribute(result.detail, "q", 0);
+        const std::vector<float> qy = floatAttribute(result.detail, "q", 1);
+        const std::vector<float> qz = floatAttribute(result.detail, "q", 2);
+        const std::vector<float> qw = floatAttribute(result.detail, "w");
+        const std::vector<float> n = floatAttribute(result.detail, "n");
+        const std::vector<float> v[3] = { floatAttribute(result.detail, "v", 0), floatAttribute(result.detail, "v", 1),
+                                          floatAttribute(result.detail, "v", 2) };
+        ASSERT_EQ(std::size_t(kPage), n.size()) << c.call;
+        NoiseCore::NoiseParams prm = paramsOf(c);
+        std::size_t mismatches = 0;
+        float lo = n[0];
+        float hi = n[0];
+        for (std::size_t i = 0; i < n.size(); ++i) {
+            const noise4d::NoiseCoord at = noise4d::coordFromFloats(qx[i], qy[i], qz[i], qw[i]);
+            prm.seed = c.seed;
+            mismatches += n[i] != NoiseCore::noise4(prm, at);
+            for (unsigned k = 0; k < 3; ++k) {
+                prm.seed = c.seed + 0x632BE5ABu * k;
+                mismatches += v[k][i] != NoiseCore::noise4(prm, at);
+            }
+            lo = std::min(lo, n[i]);
+            hi = std::max(hi, n[i]);
+        }
+        EXPECT_EQ(0u, mismatches) << c.call;
+        EXPECT_EQ(n, v[0]) << c.call << ": the vector's first field is the float field";
+        EXPECT_NE(v[0], v[1]) << c.call << ": the vector's fields are independent";
+        EXPECT_GT(hi - lo, 0.1f) << c.call << " barely varies";
+    }
+}
+
+TEST(GeoKernelRunnerTest, FullNoiseTakesPerPointParameters)
+{
+    const GeoDetail input = makePoints(kPage);
+    const GeoKernelRunResult result = run(input,
+                                          "vector p = @P * 0.31 + {0.1, 0.2, 0.3};\n"
+                                          "int t = @ptnum % 5;\n"
+                                          "f@mixed = fullnoise(p, t, @ptnum % 3, 2);\n"
+                                          "if (t == 0) f@one = fullnoise(p, 0, @ptnum % 3, 2);\n"
+                                          "else if (t == 1) f@one = fullnoise(p, 1, @ptnum % 3, 2);\n"
+                                          "else if (t == 2) f@one = fullnoise(p, 2, @ptnum % 3, 2);\n"
+                                          "else if (t == 3) f@one = fullnoise(p, 3, @ptnum % 3, 2);\n"
+                                          "else f@one = fullnoise(p, 4, @ptnum % 3, 2);\n",
+                                          3);
+    ASSERT_EQ(KernelRunStatus::eDone, result.status) << result.error;
+    EXPECT_EQ(floatAttribute(result.detail, "one"), floatAttribute(result.detail, "mixed"));
 }

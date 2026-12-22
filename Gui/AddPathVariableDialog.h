@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <initializer_list>
 #include <string>
 
 #include <QDialog>
@@ -91,12 +92,13 @@ public:
      * created set to hasCreatedVariable(), or false when the dialog was cancelled. When created is
      * false, fileKnob is left to the caller to set. A value ending in '/' is a folder: the
      * dialog starts with that folder and the file path becomes [name]/. An empty value stays
-     * empty.
+     * empty. The dialog is a child of gui and closes, returning false, as soon as one of owners
+     * is destroyed (see execWhileOwnersAlive()).
      **/
     static bool runForFilePath(Gui* gui,
                                const ProjectPtr& project,
                                const KnobIPtr& fileKnob,
-                               QWidget* parent,
+                               std::initializer_list<QObject*> owners,
                                std::string* newFilePath,
                                bool* created);
 

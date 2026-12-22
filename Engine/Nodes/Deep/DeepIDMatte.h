@@ -36,10 +36,10 @@
 
 #define PLUGINID_NATRON_DEEPIDMATTE "DeepIDMatte"
 
-#define kDeepIDMatteParamIdChannel "idChannel"
-#define kDeepIDMatteParamUnpremultId "unpremultId"
-#define kDeepIDMatteParamIdPick "idPick"
-#define kDeepIDMatteParamId "id"
+#define kDeepIDMatteParamIdChannel "IDChannel"
+#define kDeepIDMatteParamUnpremultId "unpremultID"
+#define kDeepIDMatteParamIdPick "IDPick"
+#define kDeepIDMatteParamId "ID"
 #define kDeepIDMatteParamTolerance "tolerance"
 
 NATRON_NAMESPACE_ENTER

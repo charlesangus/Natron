@@ -353,12 +353,17 @@ public:
                        const NodeCreationPropertyMap& props = NodeCreationPropertyMap()) const;
     /**
      * @brief Creates a loop's begin and end nodes together, the end fed by the begin and placed
-     * below it, both selected, as one undo step. kind is one of "GeoForEach", "GeoSolver" and
-     * "Loop". Returns [begin, end], or an empty list when kind names no loop pair or a node could
-     * not be created. group is as for createNode().
+     * below it, or to its right for a kernel graph's "ForLoop" and "WhileLoop", all selected, as
+     * one undo step. kind is one of "GeoForEach", "GeoSolver", "Loop"
+     * and "ParticleSolver", or, in a kernel graph, "ForLoop" and "WhileLoop". A "ParticleSolver" also gets a ParticleEmit between its begin and end,
+     * with source on the emitter's Source, or a ParticleEmitImage and a 2D Space when source
+     * outputs an image. Returns [begin, end, then the nodes the kind built between them], or an
+     * empty list when kind names no loop pair or a node could not be created. group is as for
+     * createNode(); source must be in that group and is otherwise ignored.
      **/
     std::list<Effect*> createLoopPair(const QString& kind,
-                                      Group* group = 0) const;
+                                      Group* group = 0,
+                                      Effect* source = 0) const;
 
     Effect* createReader(const QString& filename,
                          Group* group = 0,
@@ -387,12 +392,32 @@ public:
      **/
     bool waitForReloads(int timeoutMs = 60000);
 
+    /**
+     * @brief Runs the overlay warp bench of Engine/OverlayWarpBench.h in this app's project, which
+     * it resets, printing its OVERLAY_WARP_BENCH lines on stdout. With full, every approach is
+     * timed within a budget at 1, 100 and 500 shapes; otherwise each runs once over a single shape.
+     * The GPU approach uses the render context pool as the preferences configure it and falls back
+     * to c_emulated without one. Returns whether every accuracy and consistency check passed. Call
+     * it from the main thread.
+     **/
+    bool runOverlayWarpBench(bool full = true);
+
     void render(Effect* writeNode, int firstFrame, int lastFrame, int frameStep = 1);
     void render(const std::list<Effect*>& effects, const std::list<int>& firstFrames, const std::list<int>& lastFrames, const std::list<int>& frameSteps);
 
     Param* getProjectParam(const QString& name) const;
 
     void writeToScriptEditor(const QString& message);
+
+    /**
+     * @brief Posts a notification to the status bar's notification history without blocking,
+     * from any thread; it is also written to the error log. severity is "info", "warning" or
+     * "error"; any other value raises ValueError. In background mode it is printed to the console.
+     * From Python an optional fourth argument, a list of (label, callable) tuples, adds a button
+     * per tuple to the notification that calls the callable with no arguments on the main thread;
+     * a malformed list raises TypeError.
+     **/
+    void notify(const QString& severity, const QString& title, const QString& message);
 
     /**
      * @brief Saves the project as a .ntpz project bundle. A project already saved by the user is

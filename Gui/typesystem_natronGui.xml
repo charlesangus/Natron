@@ -32,6 +32,14 @@
         <inject-code class="native" position="beginning">
         #include &lt;limits&gt;
         </inject-code>
+        <modify-function signature="setToolbarMode(QString)">
+            <inject-code class="target" position="beginning">
+                %CPPSELF.%FUNCTION_NAME(%1);
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+            </inject-code>
+        </modify-function>
         <modify-function signature="getTabWidget(QString)const">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>

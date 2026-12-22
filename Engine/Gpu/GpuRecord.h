@@ -33,10 +33,12 @@ class GpuAccelRecorder;
 // The command buffers come from a pool owned by the registry and private to the creating
 // thread, so a context must be used and destroyed on that thread.
 //
-// GpuBuffer::createDeviceLocal() and createStaging() buffers are shared by every family of the device when the
-// graphics family is not the compute family, so a compute context and a raster context only need the second
-// submitted to wait for the first to pass a buffer between them. Other buffers are exclusive to one family and
-// cross with releaseToOtherQueue() in the context that last used them and acquireFromOtherQueue() in the next.
+// GpuBuffer::createDeviceLocal() and createStaging() buffers, and GpuTexture::create() textures, are shared by
+// every family of the device when the graphics family is not the compute family, so a compute context and a
+// raster context only need the second submitted to wait for the first to pass a buffer or a texture between
+// them. Other buffers are exclusive to one family and cross with releaseToOtherQueue() in the context that last
+// used them and acquireFromOtherQueue() in the next. Uploads and downloads cross between the transfer family and
+// the context's own family, handoffFamily(), with acquireFromTransfer() and releaseToTransfer().
 class GpuRecordContext {
 public:
     // Without a pool the context cannot hand out scratch buffers; without a pipeline cache it cannot
@@ -45,17 +47,18 @@ public:
                             GpuBufferPool* pool = nullptr, GpuPipelineCache* pipelines = nullptr,
                             GpuTextureCache* textures = nullptr);
 
-    // As create(), for a context on the graphics queue that also records draws; its dispatches and copies
-    // work as a compute context's. When the graphics family is not the compute family, textures stay with the
-    // compute family where they are uploaded: such a context refuses texture(), cachedTexture() and texture
-    // bindings, as it refuses acquireFromTransfer(). Fails with VK_ERROR_FEATURE_NOT_PRESENT when the device
-    // lacks both GpuDeviceInfo::rasterFloatBlend and GpuDeviceInfo::rasterVisibility. Without a pipeline cache
-    // the context builds its own raster pipelines.
+    // As create(), for a context on the graphics queue that also records draws; its dispatches, copies,
+    // textures and transfer handoffs work as a compute context's. Fails with VK_ERROR_FEATURE_NOT_PRESENT when
+    // the device lacks both GpuDeviceInfo::rasterFloatBlend and GpuDeviceInfo::rasterVisibility. Without a
+    // pipeline cache the context builds its own raster pipelines.
     static GpuStatus createRaster(GpuKernelRegistry& registry, std::unique_ptr<GpuRecordContext>& out,
                                   GpuBufferPool* pool = nullptr, GpuPipelineCache* pipelines = nullptr,
                                   GpuTextureCache* textures = nullptr);
 
     bool isRaster() const { return queue_ == QueueKind::Graphics; }
+
+    // The StreamOptions::family of the uploads and downloads whose handoffs the context records.
+    HandoffFamily handoffFamily() const { return isRaster() ? HandoffFamily::Graphics : HandoffFamily::Compute; }
 
     // The registry the context's kernel and raster ids are looked up in.
     GpuKernelRegistry& registry() const { return registry_; }
@@ -119,10 +122,10 @@ public:
     // Ends rendering. Storage writes of the draws are visible to later dispatches and copies.
     GpuStatus endRaster();
 
-    // Copies the attachment of the last endRaster() into the start of `dst`, texels tightly packed as
-    // GpuTexture::packedBytes() counts them, visible to later dispatches, draws and copies and to the host
-    // once the work is done.
-    GpuStatus copyToImage(const GpuBuffer& dst);
+    // Copies the attachment of the last endRaster() into `dst` from byte `offset` on, a multiple of the texel's
+    // size, texels tightly packed as GpuTexture::packedBytes() counts them, visible to later dispatches, draws and
+    // copies and to the host once the work is done.
+    GpuStatus copyToImage(const GpuBuffer& dst, VkDeviceSize offset = 0);
 
     // The halves of a queue-family ownership transfer of a buffer range between a compute context and a raster
     // context: the context that used the range last releases it, and the one that uses it next, submitted to
@@ -175,14 +178,19 @@ public:
     GpuStatus texture(const GpuTextureDesc& desc, std::span<const float> texels, const GpuTexture*& out);
 
     // The texture the runtime's texture cache keeps under `key`, as GpuTextureCache::acquire, held until
-    // the context is destroyed. Without a texture cache it is a texture() of its own. Both are refused by a
-    // raster context outside the compute family.
+    // the context is destroyed. Without a texture cache it is a texture() of its own.
     GpuStatus cachedTexture(const std::string& key, const GpuTextureDesc& desc, std::span<const float> texels,
                             const GpuTexture*& out);
 
     // Orders earlier dispatches' storage writes before later dispatches' storage reads and writes, and before the
     // predicate reads of later conditional blocks.
     void computeBarrier();
+
+    // Orders every dispatch, copy, fill and draw recorded before it, and the predicate reads of conditional blocks,
+    // before every one recorded after it, their writes visible to later reads and writes: a scratch buffer handed
+    // to later work in the same command buffer may then be overwritten by a fill or copy too. Nothing inside a
+    // raster pass.
+    void workBarrier();
 
     // Opens a block whose dispatches the device discards unless the 32-bit word at `offset` in `predicate` is
     // non-zero when it reaches the block; copies, fills and barriers in it still run. Blocks do not nest and must
@@ -224,9 +232,9 @@ public:
     // to later draws. Both offset and size must be multiples of 4, and the size at most 65536 bytes.
     GpuStatus updateBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data);
 
-    // The compute-side halves of the ownership transfers of uploads and downloads made with
-    // ComputeHandoff::Record; the range must match the transfer's exactly. A raster context outside the compute
-    // family refuses them: its buffers come from a compute context through acquireFromOtherQueue().
+    // The halves, on the context's own family, of the ownership transfers of uploads and downloads made with
+    // ComputeHandoff::Record and StreamOptions::family set to handoffFamily(); the range must match the
+    // transfer's exactly.
     GpuStatus acquireFromTransfer(const GpuTransfer& transfer, const GpuBuffer& buffer, VkDeviceSize offset,
                                   VkDeviceSize bytes);
     GpuStatus releaseToTransfer(const GpuTransfer& transfer, const GpuBuffer& buffer, VkDeviceSize offset,
@@ -319,6 +327,12 @@ public:
     // the signal alone, so `signal` is still reached, and returns GpuStatus::aborted.
     GpuStatus submit(std::span<const TimelineValue> waits, TimelineValue signal, const std::function<bool()>& stop = {});
 
+    // For a context given to submit(): leaves its work to finish without waiting, as a stopped submitAndWait()
+    // leaves one, once `signal` is reached, so the context may be destroyed at once and the buffers it bound
+    // released. Once the device has abandoned its in-flight work, what the context holds is parked instead. On
+    // failure the context is unchanged, and its owner must wait for `signal` before destroying it.
+    GpuStatus retireAfter(TimelineValue signal);
+
 private:
     // Acceleration-structure builds record Vulkan commands of their own into the context's buffer.
     friend class GpuAccelRecorder;
@@ -343,8 +357,6 @@ private:
     void parkInFlightWork();
     std::vector<VkSemaphoreSubmitInfo> externalWaitInfos() const;
     GpuStatus checkBindable(const char* where, uint32_t binding, VkDeviceSize bytes) const;
-    bool outsideComputeFamily() const;
-    GpuStatus checkTextureBindings(const char* where, std::span<const GpuBinding> bindings) const;
     // Fails when the context was submitted, aborted, or is between beginRaster() and endRaster().
     GpuStatus recordable(const char* where) const;
     // As recordable(), then runs the abort check.

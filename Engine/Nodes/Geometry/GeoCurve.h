@@ -80,9 +80,10 @@ public:
         .label = "GeoCurve",
         .description = "Build a polygon or polyline through a list of points, typed as "
                        "\"x,y,z x,y,z ...\" or taken in order from the points of the input geometry.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_CREATE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCurve.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

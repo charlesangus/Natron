@@ -45,6 +45,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/TemplateNode.h"
 
@@ -60,6 +61,14 @@ namespace {
 const double kLoopBlockDepth = 15.;
 const double kHullPadding = 18.;
 const double kWedgeHeight = 14.;
+
+std::vector<int>
+bodyInputsOf(const NodePtr& end)
+{
+    const LoopBlockOutline* block = LoopBlockOutline::endOf(end);
+
+    return block ? block->getBlockBodyInputs() : std::vector<int>(1, 0);
+}
 
 double
 cross(const QPointF& o,
@@ -153,6 +162,22 @@ LoopBlockItem::setBlocks(const std::vector<Block>& sceneBlocks)
     // Panning moves the parent, so the shapes are kept in the item's own coordinates, which move with the nodes.
     std::vector<Block> blocks = sceneBlocks;
     QRectF bounds;
+
+    // The wedges' tips in scene coordinates, for scripts checking which way they point.
+    QVariantList beginTips;
+    QVariantList endTips;
+    for (const Block& block : sceneBlocks) {
+        for (const QPolygonF& wedge : block.beginWedges) {
+            if (!wedge.isEmpty()) {
+                beginTips.push_back(wedge.back());
+            }
+        }
+        if (!block.endWedge.isEmpty()) {
+            endTips.push_back(block.endWedge.back());
+        }
+    }
+    setProperty("natronBeginWedgeTips", beginTips);
+    setProperty("natronEndWedgeTips", endTips);
 
     for (Block& block : blocks) {
         block.hull = mapFromScene(block.hull);
@@ -281,15 +306,17 @@ LoopBlockOverlay::bodyNodes(const NodePtr& end)
     std::set<Node*> members;
     // Each node with the count of block ends less block begins between it and end. The pairing
     // walk goes down from every node; walking up instead visits each node once per nesting level.
-    // An end's body is its first input: the others, a for-each's Piece, are outside its block.
+    // An end's body is its body inputs: the others, a for-each's Piece, are outside its block.
     std::set<std::pair<Node*, int>> visited;
     std::vector<std::pair<NodePtr, int>> stack;
 
     if (!end) {
         return nodes;
     }
-    if (end->getNInputs() > 0) {
-        stack.push_back(std::make_pair(end->getInput(0), 0));
+    for (const int i : bodyInputsOf(end)) {
+        if (i < end->getNInputs()) {
+            stack.push_back(std::make_pair(end->getInput(i), 0));
+        }
     }
     while (!stack.empty()) {
         const NodePtr node = stack.back().first;
@@ -301,16 +328,22 @@ LoopBlockOverlay::bodyNodes(const NodePtr& end)
         if (members.insert(node.get()).second) {
             nodes.push_back(node);
         }
-        if (LoopBlocks::isEnd(node)) {
-            for (int i = 1; i < node->getNInputs(); ++i) {
-                stack.push_back(std::make_pair(node->getInput(i), open));
+        if (LoopBlocks::isEnd(node) || LoopBlockOutline::endOf(node)) {
+            const std::vector<int> body = bodyInputsOf(node);
+            const auto inBody = [&body](int i) { return std::find(body.begin(), body.end(), i) != body.end(); };
+            for (int i = 0; i < node->getNInputs(); ++i) {
+                if (!inBody(i)) {
+                    stack.push_back(std::make_pair(node->getInput(i), open));
+                }
             }
-            if (node->getNInputs() > 0) {
-                stack.push_back(std::make_pair(node->getInput(0), open + 1));
+            for (int i = 0; i < node->getNInputs(); ++i) {
+                if (inBody(i)) {
+                    stack.push_back(std::make_pair(node->getInput(i), open + 1));
+                }
             }
             continue;
         }
-        if (LoopBlocks::isBegin(node)) {
+        if (LoopBlockOutline::isBegin(node)) {
             // Nodes above a begin with no end open below it feed that begin's block from
             // outside, so they are not in end's body.
             if (open == 0) {
@@ -609,7 +642,7 @@ LoopBlockOverlay::recomputeMembership()
     const NodesGuiList& guis = _graph->getAllActiveNodes();
     for (NodesGuiList::const_iterator it = guis.begin(); it != guis.end(); ++it) {
         const NodePtr end = (*it)->getNode();
-        const LoopBlockEnd* effect = LoopBlockEnd::of(end);
+        const LoopBlockOutline* effect = LoopBlockOutline::endOf(end);
         const std::vector<NodePtr> begins = effect ? effect->getBlockBegins() : std::vector<NodePtr>();
         if (begins.empty()) {
             continue;
@@ -719,14 +752,26 @@ LoopBlockOverlay::refresh()
         }
         shape.hull = paddedHull(rects);
 
-        // The begin opens the block downwards and the end closes it from above, like a bracket pair.
+        // The begin opens the block the way the graph flows and the end closes it, like a bracket
+        // pair: downwards in an image or geometry graph, rightwards in a network, whose nodes take
+        // their inputs on the left and give their outputs on the right.
+        const NodePtr endNode = block.end.lock();
+        const bool flowsRight = endNode && dynamic_cast<NetworkNode*>(endNode->getEffectInstance().get());
         for (const QRectF& b : shape.beginRects) {
             QPolygonF wedge;
-            wedge << b.bottomLeft() << b.bottomRight() << QPointF(b.center().x(), b.bottom() + kWedgeHeight);
+            if (flowsRight) {
+                wedge << b.topRight() << b.bottomRight() << QPointF(b.right() + kWedgeHeight, b.center().y());
+            } else {
+                wedge << b.bottomLeft() << b.bottomRight() << QPointF(b.center().x(), b.bottom() + kWedgeHeight);
+            }
             shape.beginWedges.push_back(wedge);
         }
         const QRectF& e = shape.endRect;
-        shape.endWedge << e.topLeft() << e.topRight() << QPointF(e.center().x(), e.top() - kWedgeHeight);
+        if (flowsRight) {
+            shape.endWedge << e.topLeft() << e.bottomLeft() << QPointF(e.left() - kWedgeHeight, e.center().y());
+        } else {
+            shape.endWedge << e.topLeft() << e.topRight() << QPointF(e.center().x(), e.top() - kWedgeHeight);
+        }
         shapes.push_back(shape);
     }
     _item->setBlocks(shapes);

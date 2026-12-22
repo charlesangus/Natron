@@ -72,8 +72,11 @@
 #ifndef __USE_GNU
 #define __USE_GNU
 #endif
-#include <ucontext.h>
+#include <cxxabi.h>
+#include <exception>
 #include <execinfo.h>
+#include <typeinfo>
+#include <ucontext.h>
 #endif
 
 #ifdef Q_OS_UNIX
@@ -147,6 +150,7 @@
 #include "Engine/OfxHost.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -163,13 +167,21 @@
 #include "Engine/TrackerNode.h"
 
 #include "Engine/Nodes/Deep/DeepRead.h"
+#include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
+#include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
+#include "Engine/Nodes/Network/Kernel/KernelParameter.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -508,23 +520,41 @@ AppManager::exitWithoutLibraryDestructors(int rc)
 
 #define NATRON_UNIX_BACKTRACE_STACK_DEPTH 16
 
+static std::string
+currentThreadLabel(QThread* curThread)
+{
+    std::string threadName;
+    if (curThread) {
+        threadName = (qApp && qApp->thread() == curThread) ? "Main" : curThread->objectName().toStdString();
+    }
+    return threadName;
+}
+
+static void
+printBacktraceFrames(void* const* trace,
+                     int trace_size)
+{
+    char** messages = backtrace_symbols(trace, trace_size);
+    /* skip first stack frame (points here) */
+    std::cerr << "Backtrace:" << std::endl;
+    for (int i = 1; messages && i < trace_size; ++i) {
+        std::cerr << "[Frame " << i << "]: " << messages[i] << std::endl;
+    }
+}
+
 static void
 backTraceSigSegvHandler(int sig,
                         siginfo_t *info,
                         void *secret)
 {
     void *trace[NATRON_UNIX_BACKTRACE_STACK_DEPTH];
-    char **messages = (char **)NULL;
-    int i, trace_size = 0;
+    int trace_size = 0;
     ucontext_t *uc = (ucontext_t *)secret;
 
     /* Do something useful with siginfo_t */
     if ((sig == SIGSEGV) || (sig == SIGFPE)) {
         QThread* curThread = QThread::currentThread();
-        std::string threadName;
-        if (curThread) {
-            threadName = (qApp && qApp->thread() == curThread) ? "Main" : curThread->objectName().toStdString();
-        }
+        const std::string threadName = currentThreadLabel(curThread);
 #ifndef __x86_64__
         void* const faultyAddress = (void*)uc->uc_mcontext.gregs[REG_EIP];
 #else
@@ -566,13 +596,7 @@ backTraceSigSegvHandler(int sig,
     trace[1] = (void *) uc->uc_mcontext.gregs[REG_RIP];
 #endif
 
-
-    messages = backtrace_symbols(trace, trace_size);
-    /* skip first stack frame (points here) */
-    std::cerr << "Backtrace:" << std::endl;
-    for (i = 1; messages && i < trace_size; ++i) {
-        std::cerr << "[Frame " << i << "]: " << messages[i] << std::endl;
-    }
+    printBacktraceFrames(trace, trace_size);
     // exit() would run the static destructors, and the global thread pool's destructor waits for every running task, so a
     // fault on a pool thread would wait on itself forever. Dying of the signal also keeps the core dump.
     struct sigaction dfl;
@@ -581,6 +605,35 @@ backTraceSigSegvHandler(int sig,
     dfl.sa_handler = SIG_DFL;
     sigaction(sig, &dfl, NULL);
     raise(sig);
+}
+
+static void
+backTraceTerminateHandler()
+{
+    std::string typeName = "unknown";
+    std::string whatStr;
+    if (const std::type_info* ti = abi::__cxa_current_exception_type()) {
+        int status = 0;
+        char* demangled = abi::__cxa_demangle(ti->name(), NULL, NULL, &status);
+        typeName = (status == 0 && demangled) ? demangled : ti->name();
+        std::free(demangled);
+        // Inside terminate() the exception is still current, so it can be rethrown to read what().
+        try {
+            throw;
+        } catch (const std::exception& e) {
+            whatStr = e.what();
+        } catch (...) {
+        }
+    }
+
+    QThread* curThread = QThread::currentThread();
+    std::cerr << "Uncaught C++ exception (" << typeName << "): " << whatStr
+              << " from thread " << currentThreadLabel(curThread) << "(" << curThread << ")" << std::endl;
+
+    void* trace[NATRON_UNIX_BACKTRACE_STACK_DEPTH];
+    const int trace_size = backtrace(trace, NATRON_UNIX_BACKTRACE_STACK_DEPTH);
+    printBacktraceFrames(trace, trace_size);
+    std::abort();
 }
 
 static void
@@ -610,6 +663,7 @@ setSigSegvSignal()
         std::perror("setting up sigfpe signal");
         AppManager::exitWithoutLibraryDestructors(1);
     }
+    std::set_terminate(backTraceTerminateHandler);
 }
 
 #endif // if defined(__NATRON_LINUX__) && !defined(__FreeBSD__)
@@ -849,6 +903,11 @@ AppManager::~AppManager()
             appsEmpty = _imp->_appInstances.empty();
         }
     }
+
+    // Overlay map fetches run on the global pool and use the app TLS and the plugins.
+    setTeardownStage("waiting for overlay map fetches");
+    OverlayMapFetch::abortAllFetches(true);
+    SceneCaches::releaseOverlayMaps(5000);
 
     // The nodes are gone, so every scene job is cancelled; they read the caches, Python and the
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.
@@ -1394,21 +1453,9 @@ AppManager::initializeOpenGLFunctionsOnce(bool createOpenGLContext)
             try {
                 _imp->initGLAPISpecific();
 
-                glContext = _imp->renderingContextPool->attachGLContextToRender(false /*checkIfGLLoaded*/);
-                if (glContext) {
-                    // Make the context current and check its version
-                    glContext->setContextCurrentNoRender();
-                } else {
-                    AppManagerPrivate::OpenGLRequirementsData& vdata = _imp->glRequirements[eOpenGLRequirementsTypeViewer];
-                    AppManagerPrivate::OpenGLRequirementsData& rdata = _imp->glRequirements[eOpenGLRequirementsTypeRendering];
-                    rdata.error = tr("Error creating OpenGL context.");
-                    vdata.error = rdata.error;
-                    rdata.hasRequirements = false;
-                    vdata.hasRequirements = false;
-                    _imp->addOpenGLRequirementsString(rdata.error, eOpenGLRequirementsTypeRendering);
-                    _imp->addOpenGLRequirementsString(vdata.error, eOpenGLRequirementsTypeViewer);
-                }
-
+                // The default renderer: the one picked in the settings is only known once they are loaded.
+                glContext = std::make_shared<OSGLContext>(FramebufferConfig(), nullptr, GLVersion.major, GLVersion.minor, GLRendererID());
+                glContext->setContextCurrentNoRender();
 
             } catch (const std::exception& e) {
                 std::cerr << "Error while loading OpenGL: " << e.what() << std::endl;
@@ -1442,13 +1489,9 @@ AppManager::initializeOpenGLFunctionsOnce(bool createOpenGLContext)
                     }
                 }
             }
-            
-            _imp->renderingContextPool->releaseGLContextFromRender(glContext);
-            glContext->unsetCurrentContextNoRender();
 
-            // Clear created contexts because this context was created with the "default" OpenGL renderer and it might be different from the one
-            // selected by the user in the settings (which are not created yet).
-            _imp->renderingContextPool->clear();
+            glContext->unsetCurrentContextNoRender();
+            glContext.reset();
         } else {
             updateAboutWindowLibrariesVersion();
         }
@@ -1945,6 +1988,7 @@ AppManager::clearCaches(bool inRamOnly)
         _imp->_geoDetailCache->clear();
     }
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseOverlayMaps(0);
     // Not freeGpuMemory(): the GPU pool's free buffers are what the next renders reuse.
     SceneCaches::releaseRenderEngines();
     SceneCaches::releaseLiveTextures();
@@ -2224,7 +2268,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
         // A group's inputs are its Input nodes, and it has none until it is created.
         p->setFirstInputDataKind(true, eDataKindPolymorphic);
         p->setInputDataKinds({ eDataKindPolymorphic });
+        p->setOutputDataKind(eDataKindPolymorphic);
     } else {
+        p->setOutputDataKind(node->getOutputDataKind());
         p->setFirstInputDataKind(node->getNInputs() > 0, (node->getNInputs() > 0) ? node->getInputDataKind(0) : eDataKindImage);
         std::vector<DataKindEnum> kinds;
         for (int i = 0; i < node->getNInputs(); ++i) {
@@ -2285,6 +2331,12 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
     registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
+    registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
+    registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-wrangle.svg"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
+    registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2298,6 +2350,13 @@ AppManager::loadBuiltinNodePlugins()
 
     // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
     (void)registerBuiltinShaderPlugins();
+    registerKernelPortTypes();
+    (void)registerBuiltinKernelPlugins();
+    registerKernelContextPlugins(GeoKernelContext::instance());
+    registerKernelContextPlugins(ParticleKernelContext::instance());
+    registerKernelParameterPlugin();
+    registerKernelStructurePlugins();
+    registerKernelGroupPlugins();
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
 
@@ -2767,6 +2826,7 @@ AppManager::loadPythonGroups()
             // Its inputs are only known once its script has built it.
             p->setFirstInputDataKind(true, eDataKindPolymorphic);
             p->setInputDataKinds({ eDataKindPolymorphic });
+            p->setOutputDataKind(eDataKindPolymorphic);
         }
     }
 } // AppManager::loadPythonGroups
@@ -3114,6 +3174,28 @@ AppManager::getPinnedImageOrCreate(const ImageKey& key,
 }
 
 void
+AppManager::createUnpublishedImage(const ImageKey& key,
+                                   const ImageParamsPtr& params,
+                                   ImagePtr* returnValue) const
+{
+    _imp->_nodeCache->createUnpublished(key.forEntry(params->getMipmapLevel(), params->getComponents(), params->getBitDepth()), params, returnValue);
+}
+
+CachePurgeStamp
+AppManager::nodeCachePurgeStamp() const
+{
+    return _imp->_nodeCache->purgeStamp();
+}
+
+ImagePtr
+AppManager::publishImage(const ImagePtr& image,
+                         const CachePurgeStamp& stamp,
+                         bool* published) const
+{
+    return _imp->_nodeCache->publishOrGetExisting(image, stamp, published);
+}
+
+void
 AppManager::pinRenderedImage(const std::string& holderID,
                              const ImagePtr& image)
 {
@@ -3415,6 +3497,12 @@ AppManager::getErrorLog_mt_safe(std::list<LogEntry>* entries) const
 {
     QMutexLocker l(&_imp->errorLogMutex);
     *entries = _imp->errorLog;
+}
+
+NotificationCenter&
+AppManager::getNotificationCenter() const
+{
+    return *_imp->notificationCenter;
 }
 
 void
@@ -4045,7 +4133,7 @@ void
 AppManager::launchPythonInterpreter()
 {
     std::string err;
-    std::string s = "app = app1\n";
+    std::string s = "app = app1\nroot = app\n";
     bool ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(s, &err, 0);
 
     assert(ok);
@@ -4315,6 +4403,57 @@ GPUContextPool*
 AppManager::getGPUContextPool() const
 {
     return _imp->renderingContextPool.get();
+}
+
+static void
+postNotification(NotificationSeverityEnum severity,
+                 const char* consolePrefix,
+                 const std::string& title,
+                 const std::string& message,
+                 const std::vector<NotificationAction>& actions,
+                 bool useHtml,
+                 bool writeToErrorLog)
+{
+    if (appPTR->isBackground() || !appPTR->getTopLevelInstance()) {
+        std::cout << consolePrefix << ": " << title << ": " << message << std::endl;
+    }
+    appPTR->getNotificationCenter().post(severity, QString::fromStdString(title), QString::fromStdString(message), actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, actions, useHtml, writeToErrorLog);
 }
 
 void

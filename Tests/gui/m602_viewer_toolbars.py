@@ -464,27 +464,36 @@ try:
         everything = control("sceneTopBar", "renderEverything")
         check(samples is not None and not samples.isVisible(), "Storm hides the progressive controls")
         check(everything is not None and everything.isVisible(), "Render Everything shows on Storm")
-        free = bar_menu_action("sceneTopBar", "sceneLookThrough", "Free Camera")
-        require(free is not None, "the look-through menu has Free Camera")
+        VIEW = "sceneViewControl"
+        check(control("sceneTopBar", "sceneLookThrough") is None and control("sceneTopBar", "sceneView") is None,
+              "one view control replaces the look-through and view buttons")
+        free = bar_menu_action("sceneTopBar", VIEW, "Free Camera")
+        require(free is not None, "the view control's menu has Free Camera")
         free.trigger()
         yield settle()
         check(not prop("natronSceneLookThrough"), "Free Camera looks through the viewer's camera (%r)" % (prop("natronSceneLookThrough"),))
-        check(len(bar_menu_texts("sceneTopBar", "sceneView")) > 1, "the view menu lists the views")
-        check(icon("sceneTopBar", "sceneView") == "natron/view-perspective.svg",
-              "the View button shows perspective (%r)" % (icon("sceneTopBar", "sceneView"),))
-        views = bar_menu_texts("sceneTopBar", "sceneView")
-        front = bar_menu_action("sceneTopBar", "sceneView", views[1])
-        require(front is not None, "the view menu has an orthographic view")
+        check(len(bar_menu_texts("sceneTopBar", VIEW)) > 1, "the view control's menu lists the views")
+        check(icon("sceneTopBar", VIEW) == "natron/view-perspective.svg",
+              "the view control shows perspective (%r)" % (icon("sceneTopBar", VIEW),))
+        check(control("sceneTopBar", VIEW).toolTip() == "View: Free",
+              "the view control's tooltip names the free view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
+        front = bar_menu_action("sceneTopBar", VIEW, "Front View")
+        require(front is not None, "the view control's menu has an orthographic view")
         front.trigger()
-        ok = yield ("until", lambda: icon("sceneTopBar", "sceneView") == "natron/view-orthographic.svg", POLL_TIMEOUT_S)
-        check(ok, "an orthographic view puts the orthographic camera on the View button (%r, %r)"
-              % (prop("natronSceneViewMode"), icon("sceneTopBar", "sceneView")))
+        ok = yield ("until", lambda: icon("sceneTopBar", VIEW) == "natron/view-orthographic.svg", POLL_TIMEOUT_S)
+        check(ok, "an orthographic view puts the orthographic camera on the view control (%r, %r)"
+              % (prop("natronSceneViewMode"), icon("sceneTopBar", VIEW)))
+        check(control("sceneTopBar", VIEW).toolTip() == "View: Front",
+              "the view control's tooltip names the axis view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
+        bar_menu_texts("sceneTopBar", VIEW)
+        checked = [a.text().replace("&", "") for a in control("sceneTopBar", VIEW).menu().actions() if a.isChecked()]
+        check(checked == ["Front View"], "the view control's menu checks the current view (%r)" % (checked,))
         shot("m602-orthographic.png")
-        back = bar_menu_action("sceneTopBar", "sceneView", views[0])
-        require(back is not None, "the view menu has the perspective view")
+        back = bar_menu_action("sceneTopBar", VIEW, "Free Camera")
+        require(back is not None, "the view control's menu has the free view")
         back.trigger()
-        ok = yield ("until", lambda: icon("sceneTopBar", "sceneView") == "natron/view-perspective.svg", POLL_TIMEOUT_S)
-        check(ok, "the perspective view puts the perspective camera back on the View button")
+        ok = yield ("until", lambda: icon("sceneTopBar", VIEW) == "natron/view-perspective.svg", POLL_TIMEOUT_S)
+        check(ok, "the free view puts the perspective camera back on the view control")
         yield settle()
         check(len(bar_menu_texts("sceneTopBar", "sceneClipping")) >= 1, "the clipping menu has its entries")
 

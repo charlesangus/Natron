@@ -1272,7 +1272,7 @@ def createInstance(app,group):
         param.set("out")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<Natron>(out)</Natron>")
         del param
@@ -1298,7 +1298,7 @@ def createInstance(app,group):
         param.set("in")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<Natron>(in)</Natron>")
         del param
@@ -1419,7 +1419,7 @@ def createInstance(app,group):
         param.set("mask")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<Natron>(mask)</Natron>")
         del param
@@ -1459,7 +1459,7 @@ def createInstance(app,group):
         param.set("plus")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<Natron>(plus)</Natron>")
         del param

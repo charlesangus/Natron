@@ -139,7 +139,7 @@ TransformOp::createKnobs(KnobHolder* holder,
     page->addKnob(skewOrderKnob);
     skewOrder = skewOrderKnob;
 
-    KnobDoublePtr amountKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Amount"));
+    KnobDoublePtr amountKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Transform Amount"));
     amountKnob->setName(kTransformNodeParamAmount);
     amountKnob->setHintToolTip(EffectInstance::tr("Amount of transform to apply. 0 means the transform is identity, 1 means to apply the full transform."));
     amountKnob->setMinimum(-DBL_MAX);
@@ -176,7 +176,7 @@ TransformOp::createKnobs(KnobHolder* holder,
     page->addKnob(resetCenterButton);
     resetCenter = resetCenterButton;
 
-    KnobBoolPtr centerChangedKnob = AppManager::createKnob<KnobBool>(holder, std::string(kTransformNodeParamCenterChanged));
+    KnobBoolPtr centerChangedKnob = AppManager::createKnob<KnobBool>(holder, std::string("Transform Center Changed"));
     centerChangedKnob->setName(kTransformNodeParamCenterChanged);
     centerChangedKnob->setDefaultValue(false);
     centerChangedKnob->setSecretByDefault(true);
@@ -233,7 +233,7 @@ TransformOp::createKnobs(KnobHolder* holder,
     page->addKnob(motionBlurKnob);
     motionBlur = motionBlurKnob;
 
-    KnobBoolPtr directionalBlurKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Directional Blur Mode"));
+    KnobBoolPtr directionalBlurKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Directional Blur"));
     directionalBlurKnob->setName(kTransformNodeParamDirectionalBlur);
     directionalBlurKnob->setHintToolTip(EffectInstance::tr("Motion blur is computed from the original image to the transformed image, each parameter being interpolated linearly. The motionBlur parameter must be set to a nonzero value, and how the node reads past the edge of the source may have an important effect on the result."));
     directionalBlurKnob->setDefaultValue(false);

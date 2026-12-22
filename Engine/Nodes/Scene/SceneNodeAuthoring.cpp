@@ -31,16 +31,19 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <list>
 #include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QMetaObject>
 #include <QThread>
 
@@ -106,8 +109,8 @@ setSceneKnobSecret(const KnobIPtr& knob,
 }
 
 void
-SceneTransformKnobs::create(KnobHolder* holder,
-                            const KnobPagePtr& page)
+SceneTransformKnobs::createIn(KnobHolder* holder,
+                              const std::function<void(const KnobIPtr&)>& add)
 {
     KnobDoublePtr translateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Translate"), 3);
     translateKnob->setName(kSceneParamTranslate);
@@ -115,7 +118,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         translateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(translateKnob);
+    add(translateKnob);
     translate = translateKnob;
 
     KnobDoublePtr rotateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Rotate"), 3);
@@ -124,7 +127,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         rotateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(rotateKnob);
+    add(rotateKnob);
     rotate = rotateKnob;
 
     KnobDoublePtr scaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Scale"), 3);
@@ -133,14 +136,14 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         scaleKnob->setDefaultValue(1., d);
     }
-    page->addKnob(scaleKnob);
+    add(scaleKnob);
     scale = scaleKnob;
 
     KnobDoublePtr uniformScaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Uniform Scale"));
     uniformScaleKnob->setName(kSceneParamUniformScale);
     uniformScaleKnob->setHintToolTip(EffectInstance::tr("Scale along every axis, multiplied into the scale."));
     uniformScaleKnob->setDefaultValue(1.);
-    page->addKnob(uniformScaleKnob);
+    add(uniformScaleKnob);
     uniformScale = uniformScaleKnob;
 
     KnobChoicePtr rotateOrderKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Rotate Order"));
@@ -159,9 +162,23 @@ SceneTransformKnobs::create(KnobHolder* holder,
     }
     rotateOrderKnob->setDefaultValue((int)eSceneRotateOrderXYZ);
     rotateOrderKnob->setAnimationEnabled(false);
-    page->addKnob(rotateOrderKnob);
+    add(rotateOrderKnob);
     rotateOrder = rotateOrderKnob;
-} // SceneTransformKnobs::create
+} // SceneTransformKnobs::createIn
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobPagePtr& page)
+{
+    createIn(holder, [&page](const KnobIPtr& knob) { page->addKnob(knob); });
+}
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobGroupPtr& group)
+{
+    createIn(holder, [&group](const KnobIPtr& knob) { group->addKnob(knob); });
+}
 
 void
 SceneTransformKnobs::setSecret(bool secret) const
@@ -381,10 +398,22 @@ SceneMenuJob::finish(const Result& result)
 }
 
 struct SceneWorker::Implementation {
+    enum StepEnum {
+        // Nothing waits: the strand is off the pool until the next post().
+        eStepIdle = 0,
+        // Another job waits.
+        eStepAgain,
+        // The waiting job is deferred until the time step() set.
+        eStepLater
+    };
+
     std::mutex lock;
-    std::condition_variable wake;
     bool stopping = false;
-    bool started = false;
+    // The strand is queued on the pool or running: one step of a worker at a time keeps its jobs
+    // serial and in order, whichever threads run them.
+    bool scheduled = false;
+    // Under the pool's lock: listed in its workers.
+    bool registered = false;
     bool pending = false;
     Task pendingRun;
     Task pendingDropped;
@@ -396,7 +425,9 @@ struct SceneWorker::Implementation {
     // When the waiting job was posted, replacements aside, for kMaxDeferralMs.
     std::chrono::steady_clock::time_point pendingSince;
 
-    void loop();
+    // Runs or drops the waiting job, unless mayDefer and a deferral holds it, which sets *at.
+    StepEnum step(bool mayDefer,
+                  std::chrono::steady_clock::time_point* at);
 };
 
 namespace {
@@ -451,14 +482,30 @@ SceneWorker::setDefersWhileRendering(bool defers)
 }
 
 namespace {
-// The threads of every worker, for joinAll(). Never destroyed: a thread joinAll() gave up on may
-// still reach it while the process exits.
+typedef std::chrono::steady_clock WorkerClock;
+
+/**
+ * The pool every worker's strand runs on, and the workers, for joinAll(). Never destroyed: a
+ * thread joinAll() gave up on may still reach it while the process exits.
+ **/
 struct SceneWorkerThreads {
     std::mutex lock;
+    // A thread, or a job run on its poster's thread, ended.
     std::condition_variable ended;
-    std::size_t running = 0;
+    // Work for the pool's threads.
+    std::condition_variable work;
     bool shutDown = false;
+    // The threads end once idle, for resetPoolForTests().
+    bool retiring = false;
     std::vector<std::weak_ptr<SceneWorker::Implementation>> workers;
+    std::deque<std::shared_ptr<SceneWorker::Implementation>> ready;
+    std::multimap<WorkerClock::time_point, std::shared_ptr<SceneWorker::Implementation>> later;
+    // Made, or being made, and not yet ended.
+    std::size_t threads = 0;
+    std::size_t idle = 0;
+    // Strands run on their poster's thread, as no thread could be made.
+    std::size_t inlineRuns = 0;
+    SceneWorker::ThreadFactory factory;
 };
 
 SceneWorkerThreads&
@@ -584,57 +631,186 @@ stopWorker(SceneWorker::Implementation* imp)
             imp->pending = false;
         }
     }
-    imp->wake.notify_one();
 
     return dropped;
 }
-} // anonymous namespace
 
+void runPoolThread();
+
+// Runs imp's strand on the calling thread until nothing of it waits, without deferring.
 void
-SceneWorker::Implementation::loop()
+runInline(const std::shared_ptr<SceneWorker::Implementation>& imp)
 {
-    for (;;) {
-        Task run;
-        Task refused;
-        AppInstancePtr app;
-        {
-            std::unique_lock<std::mutex> l(lock);
-            wake.wait(l, [this]() { return stopping || pending; });
-            while (defers && pending && !stopping) {
-                const std::chrono::steady_clock::duration left = deferralLeft(pendingSince);
-                if (left <= std::chrono::steady_clock::duration::zero()) {
-                    break;
-                }
-                wake.wait_for(l, left);
-            }
-            if (stopping) {
-                break;
-            }
-            // retireApp() dropped the job while it was held.
-            if (!pending) {
-                continue;
-            }
-            run.swap(pendingRun);
-            refused.swap(pendingDropped);
-            pending = false;
-            // Decided under lock, so retireApp() either finds this job running or has retired its app first.
-            if (!isRetired(pendingApp)) {
-                app = pendingApp.lock();
-            }
-            if (app) {
-                runningApp = pendingApp;
-                running = true;
-                refused = Task();
-            } else {
-                run = Task();
-            }
-            pendingApp.reset();
+    WorkerClock::time_point at;
+    while (imp->step(false, &at) == SceneWorker::Implementation::eStepAgain) {
+    }
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        --threads.inlineRuns;
+    }
+    threads.ended.notify_all();
+}
+
+/**
+ * Queues imp's strand on the pool, making a thread when the queue outgrows the idle ones and the
+ * pool is not full. When no thread can be made and the pool has none, every queued strand runs on
+ * the calling thread: their jobs must still run. False after joinAll().
+ **/
+bool
+scheduleStrand(const std::shared_ptr<SceneWorker::Implementation>& imp)
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    bool make = false;
+    SceneWorker::ThreadFactory factory;
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        if (threads.shutDown) {
+            return false;
         }
-        if (!app) {
-            callDropped(refused);
-            notifySettled(true);
+        if (!imp->registered) {
+            threads.workers.erase(std::remove_if(threads.workers.begin(), threads.workers.end(), [](const std::weak_ptr<SceneWorker::Implementation>& worker) { return worker.expired(); }), threads.workers.end());
+            threads.workers.push_back(imp);
+            imp->registered = true;
+        }
+        threads.ready.push_back(imp);
+        if ((threads.ready.size() > threads.idle) && (threads.threads < SceneWorker::poolCapacity())) {
+            ++threads.threads;
+            make = true;
+            factory = threads.factory;
+        }
+    }
+    threads.work.notify_one();
+    if (!make) {
+        return true;
+    }
+    try {
+        if (factory) {
+            factory(&runPoolThread);
+        } else {
+            std::thread(&runPoolThread).detach();
+        }
+
+        return true;
+    } catch (const std::system_error& e) {
+        static std::atomic<bool> warned(false);
+        if (!warned.exchange(true)) {
+            qWarning("A scene worker thread could not be started (%s): scene jobs run on the threads already started, or on the thread posting them while there is none.", e.what());
+        }
+    }
+    // Every strand queued now, not only imp: other posters may have queued theirs counting on a
+    // thread that failed to start too, and no thread is left to run them.
+    std::vector<std::shared_ptr<SceneWorker::Implementation>> orphans;
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        --threads.threads;
+        if (threads.threads == 0) {
+            orphans.assign(threads.ready.begin(), threads.ready.end());
+            threads.ready.clear();
+            for (std::pair<const WorkerClock::time_point, std::shared_ptr<SceneWorker::Implementation>>& deferred : threads.later) {
+                orphans.push_back(std::move(deferred.second));
+            }
+            threads.later.clear();
+            threads.inlineRuns += orphans.size();
+        }
+    }
+    for (const std::shared_ptr<SceneWorker::Implementation>& orphan : orphans) {
+        runInline(orphan);
+    }
+
+    return true;
+}
+
+// A thread of the pool: runs the strands queued, one step at a time, until the pool shuts down.
+void
+runPoolThread()
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::unique_lock<std::mutex> l(threads.lock);
+    for (;;) {
+        const WorkerClock::time_point now = WorkerClock::now();
+        while (!threads.later.empty() && (threads.later.begin()->first <= now)) {
+            threads.ready.push_back(std::move(threads.later.begin()->second));
+            threads.later.erase(threads.later.begin());
+        }
+        if (!threads.ready.empty()) {
+            std::shared_ptr<SceneWorker::Implementation> imp = std::move(threads.ready.front());
+            threads.ready.pop_front();
+            l.unlock();
+            WorkerClock::time_point at;
+            const SceneWorker::Implementation::StepEnum next = imp->step(true, &at);
+            // Released unlocked: the worker's last reference may hold a job's captures.
+            if (next == SceneWorker::Implementation::eStepIdle) {
+                imp.reset();
+            }
+            l.lock();
+            if (next == SceneWorker::Implementation::eStepAgain) {
+                // At the back, so that a worker posting without pause does not hold a thread.
+                threads.ready.push_back(std::move(imp));
+            } else if (next == SceneWorker::Implementation::eStepLater) {
+                threads.later.emplace(at, std::move(imp));
+            }
             continue;
         }
+        if (threads.shutDown || (threads.retiring && threads.later.empty())) {
+            break;
+        }
+        ++threads.idle;
+        if (threads.later.empty()) {
+            threads.work.wait(l);
+        } else {
+            threads.work.wait_until(l, threads.later.begin()->first);
+        }
+        --threads.idle;
+    }
+    --threads.threads;
+    l.unlock();
+    threads.ended.notify_all();
+}
+} // anonymous namespace
+
+SceneWorker::Implementation::StepEnum
+SceneWorker::Implementation::step(bool mayDefer,
+                                  std::chrono::steady_clock::time_point* at)
+{
+    Task run;
+    Task refused;
+    AppInstancePtr app;
+    {
+        std::lock_guard<std::mutex> l(lock);
+        if (stopping || !pending) {
+            scheduled = false;
+
+            return eStepIdle;
+        }
+        if (mayDefer && defers) {
+            const std::chrono::steady_clock::duration left = deferralLeft(pendingSince);
+            if (left > std::chrono::steady_clock::duration::zero()) {
+                *at = std::chrono::steady_clock::now() + left;
+
+                return eStepLater;
+            }
+        }
+        run.swap(pendingRun);
+        refused.swap(pendingDropped);
+        pending = false;
+        // Decided under lock, so retireApp() either finds this job running or has retired its app first.
+        if (!isRetired(pendingApp)) {
+            app = pendingApp.lock();
+        }
+        if (app) {
+            runningApp = pendingApp;
+            running = true;
+            refused = Task();
+        } else {
+            run = Task();
+        }
+        pendingApp.reset();
+    }
+    if (!app) {
+        callDropped(refused);
+        notifySettled(true);
+    } else {
         try {
             run();
         } catch (...) {
@@ -650,12 +826,14 @@ SceneWorker::Implementation::loop()
         }
         notifySettled(true);
     }
-    SceneWorkerThreads& threads = sceneWorkerThreads();
-    {
-        std::lock_guard<std::mutex> l(threads.lock);
-        --threads.running;
+    std::lock_guard<std::mutex> l(lock);
+    if (stopping || !pending) {
+        scheduled = false;
+
+        return eStepIdle;
     }
-    threads.ended.notify_all();
+
+    return eStepAgain;
 }
 
 SceneWorker::SceneWorker()
@@ -689,30 +867,13 @@ SceneWorker::post(const AppInstancePtr& app,
             _imp->pendingDropped = dropped;
             _imp->pendingApp = app;
             _imp->pending = true;
-            start = !_imp->started;
-            _imp->started = true;
+            start = !_imp->scheduled;
+            _imp->scheduled = true;
         }
     }
-    if (start) {
-        SceneWorkerThreads& threads = sceneWorkerThreads();
-        bool refused = false;
-        {
-            std::lock_guard<std::mutex> l(threads.lock);
-            refused = threads.shutDown;
-            if (!refused) {
-                ++threads.running;
-                threads.workers.erase(std::remove_if(threads.workers.begin(), threads.workers.end(), [](const std::weak_ptr<Implementation>& worker) { return worker.expired(); }), threads.workers.end());
-                threads.workers.push_back(_imp);
-            }
-        }
-        if (refused) {
-            callDropped(stopWorker(_imp.get()));
-        } else {
-            std::shared_ptr<Implementation> imp = _imp;
-            std::thread([imp]() { imp->loop(); }).detach();
-        }
+    if (start && !scheduleStrand(_imp)) {
+        callDropped(stopWorker(_imp.get()));
     }
-    _imp->wake.notify_one();
     callDropped(replaced);
 }
 
@@ -785,7 +946,6 @@ SceneWorker::drain(bool blocking,
             _imp->pending = false;
         }
     }
-    _imp->wake.notify_one();
     const bool droppedOne = bool(dropped);
     callDropped(dropped);
     notifySettled(droppedOne);
@@ -818,10 +978,59 @@ SceneWorker::joinAll(int timeoutMs)
         callDropped(stopWorker(worker.get()));
     }
     workers.clear();
+    // Deferred strands of stopped workers have nothing left to run.
+    std::multimap<WorkerClock::time_point, std::shared_ptr<Implementation>> deferred;
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        deferred.swap(threads.later);
+    }
+    threads.work.notify_all();
+    deferred.clear();
     PythonUnlockedWhileJoining unlocked;
     std::unique_lock<std::mutex> l(threads.lock);
 
-    return threads.ended.wait_for(l, std::chrono::milliseconds(timeoutMs), [&threads]() { return threads.running == 0; });
+    return threads.ended.wait_for(l, std::chrono::milliseconds(timeoutMs), [&threads]() { return (threads.threads == 0) && (threads.inlineRuns == 0); });
+}
+
+void
+SceneWorker::setThreadFactoryForTests(const ThreadFactory& factory)
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::lock_guard<std::mutex> l(threads.lock);
+
+    threads.factory = factory;
+}
+
+bool
+SceneWorker::resetPoolForTests(int timeoutMs)
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::unique_lock<std::mutex> l(threads.lock);
+    threads.retiring = true;
+    threads.work.notify_all();
+    const bool ended = threads.ended.wait_for(l, std::chrono::milliseconds(timeoutMs), [&threads]() { return (threads.threads == 0) && (threads.inlineRuns == 0); });
+    threads.retiring = false;
+
+    return ended;
+}
+
+std::size_t
+SceneWorker::poolCapacity()
+{
+    // Scene jobs cook graphs and wait on locks as much as they compute, so the pool is not held
+    // to the core count on a small machine; past the cap more threads only contend.
+    static const std::size_t capacity = std::min<std::size_t>(16, std::max<std::size_t>(4, std::thread::hardware_concurrency()));
+
+    return capacity;
+}
+
+std::size_t
+SceneWorker::poolThreadCount()
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::lock_guard<std::mutex> l(threads.lock);
+
+    return threads.threads;
 }
 
 bool
@@ -2647,6 +2856,8 @@ getLiveTextureSource(const EffectInstance& consumer,
         }
         source->node.reset();
         source->consumer = consumer.getNode();
+        source->inputNb = inputNb;
+        source->consumerName = source->consumer.lock() ? source->consumer.lock()->getFullyQualifiedName() : std::string();
         source->nodeName = found->second;
         source->layer = layer;
         source->contentHash = 0;
@@ -2666,6 +2877,8 @@ getLiveTextureSource(const EffectInstance& consumer,
     }
     source->node = node;
     source->consumer = consumer.getNode();
+    source->inputNb = inputNb;
+    source->consumerName = source->consumer.lock() ? source->consumer.lock()->getFullyQualifiedName() : std::string();
     source->nodeName = node->getFullyQualifiedName();
     source->layer = layer;
     source->contentHash = input->getHash();
@@ -2699,6 +2912,37 @@ appendLiveTextureSource(const LiveTextureSource& source,
     h->appendString(source.layer);
     h->appendU64(source.contentHash);
     h->appendBool(source.varying);
+    h->appendString(source.consumerName);
+    h->appendI64(source.inputNb);
+}
+
+bool
+markLiveTexture(const PXR_NS::UsdPrim& texture,
+                const LiveTextureSource& source)
+{
+    if (!texture) {
+        return false;
+    }
+    texture.SetCustomDataByKey(PXR_NS::TfToken(kLiveTextureConsumerKey), PXR_NS::VtValue(source.consumerName));
+    texture.SetCustomDataByKey(PXR_NS::TfToken(kLiveTextureInputKey), PXR_NS::VtValue(source.inputNb));
+
+    return true;
+}
+
+bool
+readLiveTextureMark(const PXR_NS::UsdPrim& texture,
+                    std::string* consumerName,
+                    int* inputNb)
+{
+    const PXR_NS::VtValue name = texture ? texture.GetCustomDataByKey(PXR_NS::TfToken(kLiveTextureConsumerKey)) : PXR_NS::VtValue();
+    const PXR_NS::VtValue input = texture ? texture.GetCustomDataByKey(PXR_NS::TfToken(kLiveTextureInputKey)) : PXR_NS::VtValue();
+    if (!name.IsHolding<std::string>() || !input.IsHolding<int>()) {
+        return false;
+    }
+    *consumerName = name.UncheckedGet<std::string>();
+    *inputNb = input.UncheckedGet<int>();
+
+    return true;
 }
 
 LiveTextureSource

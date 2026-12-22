@@ -69,9 +69,10 @@ public:
         .description = "Read geometry from native geometry files (.ngeo), as written by GeoFileCache: "
                        "a single file, or a sequence with the frame number in the name as ####, "
                        "%04d or $F4. Every attribute, group and packed primitive is read back exactly.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_IO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoFile.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
     };
@@ -96,6 +97,16 @@ public:
      **/
     static std::string expandPattern(EffectInstance* effect,
                                      const std::string& value);
+
+    /**
+     * @brief expandPattern() as @p effect reads @p reader at @p time and @p view: in a render, a
+     * variable the render's context sets takes its value there (see Project::canonicalizePath()).
+     **/
+    static std::string expandPatternFor(EffectInstance* effect,
+                                        const KnobI* reader,
+                                        const std::string& value,
+                                        double time,
+                                        ViewIdx view);
 
     /** @brief The file @p pattern names at @p frame and @p view. */
     static std::string resolvePath(EffectInstance* effect,
@@ -216,6 +227,7 @@ private:
     virtual void onFilesReloaded() OVERRIDE FINAL;
 
     std::string currentPattern() const;
+    std::string patternAt(double time, ViewIdx view) const;
 
     void refreshOriginalFrameRange();
 

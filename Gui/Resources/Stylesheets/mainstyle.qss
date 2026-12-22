@@ -579,6 +579,16 @@ QMenu::item {
 QMenu::icon {
     padding-left: 8px;
 }
+QMenu[natronNodeMenu="true"] {
+    icon-size: 24px;
+}
+QMenu[natronNodeMenu="true"]::item {
+    padding: 3px 24px 3px 3px;
+}
+QMenu[natronNodeMenu="true"]::icon {
+    padding-left: 2px;
+    padding-right: 6px;
+}
 QMenu::indicator {
     width: 14px;
     left: 8px;
@@ -825,4 +835,78 @@ QToolButton#ColorSelectorButton:pressed {
     padding-left: 0px;
     top: 0px;
     left: 0px;
+}
+
+/* The notification cards and the button bar under the history. Each floats on its own over the main
+   window, one step lighter than it. The corner radius is repeated in NotificationToasts.cpp for the
+   accent strip and the shadow. */
+QFrame#notificationToast,
+QFrame#notificationHistoryEmpty,
+QFrame#notificationHistoryBar {
+    background-color: %3;
+    border: 1px solid %4;
+    border-radius: 8px;
+}
+QFrame#notificationHistoryBar {
+    border-radius: 13px;
+}
+QWidget#notificationToastShadow,
+QWidget#notificationActions,
+QFrame#notificationToast QLabel,
+QFrame#notificationHistoryEmpty QLabel {
+    background-color: transparent;
+}
+QFrame#notificationToast QLabel#notificationTime,
+QFrame#notificationToast QLabel#notificationCount,
+QFrame#notificationHistoryEmpty QLabel {
+    color: %12;
+}
+QFrame#notificationToast QPushButton,
+QFrame#notificationHistoryBar QPushButton {
+    background-color: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+QFrame#notificationToast QPushButton#notificationToastMore {
+    color: %12;
+    padding: 4px 0px;
+}
+QFrame#notificationToast QPushButton:hover,
+QFrame#notificationHistoryBar QPushButton:hover {
+    background-color: %2;
+}
+QFrame#notificationToast QPushButton#notificationToastMore:hover {
+    background-color: transparent;
+    color: %5;
+}
+QFrame#notificationToast QPushButton:pressed,
+QFrame#notificationHistoryBar QPushButton:pressed {
+    background-color: %4;
+}
+QToolButton#notificationToastClose {
+    background-color: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 1px;
+}
+QToolButton#notificationToastClose:hover {
+    background-color: %2;
+}
+
+/* The rows of the Messages panel, drawn like the notification cards. The corner radius is repeated in
+   MessagesPanel.cpp for the accent strip. */
+QFrame#messagesRow {
+    background-color: %3;
+    border: 1px solid %4;
+    border-radius: 6px;
+}
+QFrame#messagesRow QLabel {
+    background-color: transparent;
+}
+QFrame#messagesRow QLabel#messagesRowTime,
+QFrame#messagesRow QLabel#messagesRowCount,
+QLabel#messagesEmpty,
+QLabel#messagesStatus {
+    color: %12;
 }

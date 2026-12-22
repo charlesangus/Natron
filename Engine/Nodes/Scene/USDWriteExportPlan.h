@@ -93,13 +93,15 @@ struct StackLayout {
 /**
  * @brief A layer stack written to files: the scene's, or, in layered mode, that of an anonymous
  * layer a written layer references, as a re-parenting node references the layer it grafts its
- * input from. Such a stack goes to a sidecar, which the reference is pointed at. source is the
- * referenced layer, null for the scene's stack. Its written layers carry time codes per second
+ * input from. Such a stack goes to a sidecar, or to the file ExportSettings::stackPaths names for
+ * it, which the reference is pointed at. source is the referenced layer, null for the scene's stack. Its written layers carry time codes per second
  * tcps, and [startTime, endTime] is the range of its times the frame range reaches.
  **/
 struct WrittenStack {
     PXR_NS::SdfLayerRefPtr source;
     QString path;
+    // path is the file ExportSettings::stackPaths names, which arcs reach by a relative path.
+    bool named = false;
     double tcps = 24.;
     StackLayout layout;
     // Where each run among layout.sublayers is written; empty for a file.
@@ -234,6 +236,7 @@ struct ExportSettings {
     USDWrite::ExportModeEnum exportMode = USDWrite::eExportModeLayered;
     USDWrite::PathModeEnum pathMode = USDWrite::ePathModeRelative;
     bool stripLayerBreaks = false;
+    bool exportLiveTextures = true;
     USDWrite::SaveCollisionsEnum saveCollisions = USDWrite::eSaveCollisionsError;
     int firstFrame = 1;
     int lastFrame = 1;
@@ -242,6 +245,19 @@ struct ExportSettings {
     double fps = 24.;
     std::vector<std::string> views;
     std::map<std::string, std::string> env;
+    /**
+     * @brief By identifier, the anonymous layers whose stacks a layered write puts in files of
+     * their own, a path relative to File's directory or absolute, in place of the name_layerN
+     * sidecars. The arcs to them are relative whatever pathMode says, so a folder written this way
+     * can move as a whole. A path that is the output, another stack's, or a file the scene reads is
+     * an error.
+     **/
+    std::map<std::string, QString> stackPaths;
+    /**
+     * @brief Where the live textures are exported to, a path relative to File's directory or
+     * absolute. Empty, the name_textures folder beside the file.
+     **/
+    QString texturesDirectory;
 };
 
 // A file the export writes.

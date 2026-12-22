@@ -833,7 +833,7 @@ try:
         """UV Offset's expanded U and V boxes sit together, and its dimension switch lines up with
         UV Scale's at the row's end."""
         switches = {}
-        for knob in ("uvOffset", "uvScale"):
+        for knob in ("UVOffset", "UVScale"):
             _l, fields = knob_widgets(panel, knob)
             spins = [f for f in fields if gt.class_name(f) == "SpinBox"]
             if not check(bool(spins), "IDistort: found the %s spin boxes" % knob):
@@ -844,11 +844,11 @@ try:
             if not check(bool(twos), "IDistort: found the %s dimension switch" % knob):
                 return
             switches[knob] = twos[0]
-            if knob == "uvOffset" and len(spins) >= 2:
+            if knob == "UVOffset" and len(spins) >= 2:
                 spins.sort(key=lambda w: left_in(panel, w))
                 gap = left_in(panel, spins[1]) - right_in(panel, spins[0])
                 check(gap <= px(24), "IDistort: the U and V boxes sit together (gap %d px)" % gap)
-        a, b = right_in(panel, switches["uvOffset"]), right_in(panel, switches["uvScale"])
+        a, b = right_in(panel, switches["UVOffset"]), right_in(panel, switches["UVScale"])
         check(abs(a - b) <= ALIGN_TOLERANCE,
               "IDistort: the UV Offset and UV Scale dimension switches share a right edge (%d vs %d)" % (a, b))
 
@@ -875,8 +875,8 @@ try:
         long_name = "Blur_" + "".join("%d" % (i % 10) for i in range(75))
         longn = create("Blur", 700, 0, long_name)
         grade = create("Grade", 0, 300, "GradeWithUserLabel")
-        user_text = grade.getParam("userTextArea")
-        if check(user_text is not None, "Grade has a user label (userTextArea) param"):
+        user_text = grade.getParam("label")
+        if check(user_text is not None, "Grade has a label param"):
             user_text.set("first line of a user label\nsecond, somewhat longer line of the user label")
         icon_node = create("IDistort", 300, 300, "IDistort_with_plugin_icon_lbl")
         preview = create("Blur", 700, 300, "Blur_with_a_preview_long_label")

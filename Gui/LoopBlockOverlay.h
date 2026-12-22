@@ -52,9 +52,11 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Paints the loop blocks of a node graph under its nodes, image loops, geometry for-each
- * loops and solvers alike: a hull around each block's nodes in the colour the block's nodes
- * share, a downward wedge under each begin and an upward one over the end, and, while any of them is selected, the hull's outline and a ring round
- * each. A template's block is the hull alone, around its template node and members.
+ * loops, solvers and kernel loops alike: a hull around each block's nodes in the colour the block's nodes
+ * share, a downward wedge under each begin and an upward one over the end (in a network, which
+ * flows left to right, a wedge right of each begin and one left of the end), and, while any of
+ * them is selected, the hull's outline and a ring round each. A template's block is the hull
+ * alone, around its template node and members.
  **/
 class LoopBlockItem
     : public QGraphicsObject {
@@ -115,7 +117,7 @@ public:
     static QColor pairColor(const std::string& loopName);
 
     /**
-     * @brief The nodes of end's block: those on the paths from its begins to its first input
+     * @brief The nodes of end's block: those on the paths from its begins to its body inputs
      * and the side branches feeding them, nested blocks included, in one walk up from end.
      **/
     static std::vector<NodePtr> bodyNodes(const NodePtr& end);

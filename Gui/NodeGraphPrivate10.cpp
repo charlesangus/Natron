@@ -144,7 +144,7 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
                 } else {
                     message << QObject::tr("Unknown error").toStdString() << std::endl;
                 }
-                _publicInterface->getGui()->informationDialog(QObject::tr("Paste error").toStdString(), message.str(), true);
+                Notifications::info(QObject::tr("Paste error").toStdString(), message.str(), true);
                 return;
             }
 

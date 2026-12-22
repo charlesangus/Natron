@@ -34,8 +34,10 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOTRANSFORM "GeoTransform"
@@ -57,9 +59,10 @@ NATRON_NAMESPACE_ENTER
 
 /** @brief What GeoTransform does; the defaults are the knobs' defaults. */
 struct GeoTransformParams {
-    // A group pattern (see geoSelectElements()) over groupType's class; empty for everything.
+    // A group pattern (see geoResolveGroupSelection()); empty for everything.
     std::string group;
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    // The class the group is read in; nullopt guesses it from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
     std::array<double, 3> translate = { 0., 0., 0. };
     std::array<double, 3> rotate = { 0., 0., 0. };
     std::array<double, 3> scale = { 1., 1., 1. };
@@ -83,10 +86,10 @@ struct GeoTransformParams {
  * Colour, untyped, integer, string and array attributes are left alone, as are the packed
  * intrinsics, and packed primitives get their transform multiplied by this one instead.
  *
- * A point group transforms its points, the vertices on them, the primitives all of whose
- * points it holds and the packed primitives whose pivot it holds. A primitive group transforms
- * its primitives, their vertices and their points. Detail attributes change only when the group
- * is empty. Pages no write changes stay shared with the input.
+ * The group selects points, vertices and primitives as GeoGroupSelection converts them: a point
+ * group transforms its points, the vertices on them, the primitives all of whose points it holds
+ * and the packed primitives whose pivot it holds; a primitive group transforms its primitives,
+ * their vertices and their points. Detail attributes change only when the group is empty. Pages no write changes stay shared with the input.
  **/
 class GeoTransform
     : public NativeEffectBase {
@@ -102,9 +105,10 @@ public:
                        "Attributes tagged as points, vectors, normals, quaternions or matrices "
                        "follow the transform; packed primitives have their transform multiplied "
                        "by it.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoTransform.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -124,23 +128,32 @@ public:
     /** @brief The transform the params describe, inverted when asked; nullopt when singular and inverted. */
     static std::optional<GeoMatrix4> matrix(const GeoTransformParams& params);
 
-    /** @brief False with @p error set for a malformed group pattern or a singular inverted transform. */
+    /**
+     * @brief False with @p error set for a malformed group pattern or a singular inverted
+     * transform, or with "aborted" once @p cancel reports an abort. Call on the thread that
+     * built @p cancel.
+     **/
     static bool apply(GeoDetailBuilder& builder,
                       const GeoTransformParams& params,
-                      std::string* error);
+                      std::string* error,
+                      RenderCancellation* cancel = nullptr);
 
     /**
      * @brief Applies @p transform to the selected elements. @p rotation is the transform's
-     * rotation alone, used for quaternions.
+     * rotation alone, used for quaternions. Fails as apply() does, including on an abort.
      **/
     static bool applyMatrix(GeoDetailBuilder& builder,
                             const GeoMatrix4& transform,
                             const GeoMatrix4& rotation,
                             const std::string& group,
-                            GeoGroupTypeEnum groupType,
+                            std::optional<GeoSelectionClassEnum> groupType,
                             const std::string& attributes,
                             bool keepVectorLengths,
-                            std::string* error);
+                            std::string* error,
+                            RenderCancellation* cancel = nullptr);
+
+    /** @brief The classes the Group Type menu offers, in menu order, and what Guess falls back to. */
+    static const GeoGroupSelectionRules& groupRules();
 
     /** @brief One handle on the transform knobs; see makeGeoTransformHandle(). */
     virtual bool getGeoNodeHandles(double time,
@@ -162,8 +175,7 @@ private:
                                   ViewSpec view) const;
     bool centrePivot(std::string* errorMessage);
 
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobDoubleWPtr _translate;
     KnobDoubleWPtr _rotate;
     KnobDoubleWPtr _scale;

@@ -270,7 +270,7 @@ def createInstance(app,group):
         param.setValue(0.326, 0)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">*mult+off</font>")
         del param
@@ -286,12 +286,12 @@ def createInstance(app,group):
     lastNode.setColor(0.48, 0.66, 1)
     groupClamp2 = lastNode
 
-    param = lastNode.getParam("maximumEnable")
+    param = lastNode.getParam("enableMaximum")
     if param is not None:
         param.setValue(False)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">>0 (rgb)</font>")
         del param
@@ -312,7 +312,7 @@ def createInstance(app,group):
         param.setChannels(["A"])
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(a)</font>")
         del param
@@ -338,7 +338,7 @@ def createInstance(app,group):
         param.setValue(0, 0)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">erode (a)</font>")
         del param
@@ -389,7 +389,7 @@ def createInstance(app,group):
         param.connect("in1.A", "out1.A")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(A.a->B.a)</font>")
         del param
@@ -446,17 +446,17 @@ def createInstance(app,group):
         param.setValue(0, 3)
         del param
 
-    param = lastNode.getParam("minClampToEnable")
+    param = lastNode.getParam("enableMinClampTo")
     if param is not None:
         param.setValue(True)
         del param
 
-    param = lastNode.getParam("maxClampToEnable")
+    param = lastNode.getParam("enableMaxClampTo")
     if param is not None:
         param.setValue(True)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(a != 0 -> a)</font>")
         del param
@@ -485,7 +485,7 @@ def createInstance(app,group):
         param.connect("in1.A", "out1.A")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(A.a->B.a)</font>")
         del param
@@ -525,7 +525,7 @@ def createInstance(app,group):
         param.connect("in1.A", "out1.A")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(A.a->B.a)</font>")
         del param
@@ -557,7 +557,7 @@ def createInstance(app,group):
         param.setChannels(["A"])
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(a)</font>")
         del param
@@ -578,7 +578,7 @@ def createInstance(app,group):
         param.setValue(0, 0)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(filt)</font>")
         del param
@@ -605,7 +605,7 @@ def createInstance(app,group):
     lastNode.setColor(0.3, 0.37, 0.776)
     groupMerge1 = lastNode
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<Natron>(over)</Natron>")
         del param
@@ -748,7 +748,7 @@ def createInstance(app,group):
         param.set("Quadratic")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">size*3*multi</font>")
         del param
@@ -780,7 +780,7 @@ def createInstance(app,group):
         param.set("Quadratic")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">size</font>")
         del param
@@ -844,7 +844,7 @@ def createInstance(app,group):
         param.setValue(False)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(size/5)*multi*4</font>")
         del param
@@ -881,7 +881,7 @@ def createInstance(app,group):
         param.setValue(False)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(size/5)*2</font>")
         del param
@@ -917,7 +917,7 @@ def createInstance(app,group):
         param.connect("in1.B", "out1.A")
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">(g or b->a)</font>")
         del param
@@ -944,12 +944,12 @@ def createInstance(app,group):
         param.setValue(0, 1)
         del param
 
-    param = lastNode.getParam("expandRoD")
+    param = lastNode.getParam("expandROD")
     if param is not None:
         param.setValue(False)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">-(size/5)*multi*2</font>")
         del param
@@ -976,12 +976,12 @@ def createInstance(app,group):
         param.setValue(-2, 1)
         del param
 
-    param = lastNode.getParam("expandRoD")
+    param = lastNode.getParam("expandROD")
     if param is not None:
         param.setValue(False)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<font size=\"6\" color=\"#000000\" face=\"Droid Sans\">-size/5</font>")
         del param

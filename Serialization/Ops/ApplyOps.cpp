@@ -285,14 +285,17 @@ namespace {
                 return OpResult::invalid("no knob name");
             }
             if (!op.nodeId) {
-                std::list<KnobSerialization>::iterator variable = std::find_if(_project->projectKnobs.begin(), _project->projectKnobs.end(), [&](const KnobSerialization& knob) {
-                    return knob.isUserKnob && (knob.name == op.knobName);
-                });
-                if (variable != _project->projectKnobs.end()) {
-                    setUserKnobState(&*variable, op.value);
-                } else {
-                    setKnobIn(&_project->projectKnobs, op);
+                GroupKnobSerialization* variables = findProjectVariablesGroup(_project);
+                if (variables) {
+                    for (GroupKnobChildSerialization& child : variables->children) {
+                        if (!child.isGroup && (child.knob.name == op.knobName)) {
+                            setUserKnobState(&child.knob, op.value);
+
+                            return OpResult();
+                        }
+                    }
                 }
+                setKnobIn(&_project->projectKnobs, op);
 
                 return OpResult();
             }
@@ -389,11 +392,86 @@ namespace {
             return OpResult();
         }
 
+        static void collectUserNames(const GroupKnobSerialization& group,
+                                     std::set<std::string>* names,
+                                     bool* duplicate)
+        {
+            if (!names->insert(group.name).second) {
+                *duplicate = true;
+            }
+            for (const GroupKnobChildSerialization& child : group.children) {
+                if (child.isGroup) {
+                    if (!child.group.isRFVGroup) {
+                        collectUserNames(child.group, names, duplicate);
+                    }
+                } else if (!names->insert(child.knob.name).second) {
+                    *duplicate = true;
+                }
+            }
+        }
+
+        OpResult applyProjectUserKnobs(const SetUserKnobsOp& op)
+        {
+            std::set<std::string> taken;
+            for (const KnobSerialization& knob : _project->projectKnobs) {
+                taken.insert(knob.name);
+            }
+            GroupKnobSerialization* current = findProjectVariablesGroup(_project);
+            if (current) {
+                for (const GroupKnobChildSerialization& child : current->children) {
+                    if (!child.isGroup) {
+                        taken.insert(child.knob.name);
+                    }
+                }
+            }
+            const std::list<GroupKnobSerialization> pages = projectUserPagesWithoutVariablesGroup(op.userPages);
+            std::set<std::string> names;
+            bool duplicate = false;
+            for (const GroupKnobSerialization& page : pages) {
+                collectUserNames(page, &names, &duplicate);
+            }
+            if (duplicate) {
+                return OpResult::invalid("a project user page or knob name is used twice");
+            }
+            for (const std::string& name : names) {
+                if (name.empty()) {
+                    return OpResult::invalid("a project user page or knob is unnamed");
+                }
+                if (taken.count(name)) {
+                    return OpResult::invalid("the project user page or knob " + name + " has the name of a project parameter or variable");
+                }
+            }
+
+            GroupKnobSerialization variablesGroup;
+            const bool hadVariables = current != nullptr;
+            if (hadVariables) {
+                variablesGroup = *current;
+            }
+            _project->userPages = pages;
+            _project->pagesOrder = op.pagesOrder;
+            const bool variablesPage = std::any_of(pages.begin(), pages.end(), [](const GroupKnobSerialization& page) {
+                return page.name == "variables";
+            });
+            // A save keeps the group, even empty, on a Variables page that holds other knobs.
+            if (hadVariables || variablesPage) {
+                GroupKnobSerialization* group = getOrCreateProjectVariablesGroup(_project);
+                if (hadVariables) {
+                    *group = variablesGroup;
+                }
+            }
+            dropEmptyProjectVariablesPage(_project);
+
+            return OpResult();
+        }
+
         OpResult applyOne(const SetUserKnobsOp& op)
         {
-            const IndexedNode* found = find(op.nodeId);
+            if (!op.nodeId) {
+                return applyProjectUserKnobs(op);
+            }
+            const IndexedNode* found = find(*op.nodeId);
             if (!found) {
-                return missing(op.nodeId);
+                return missing(*op.nodeId);
             }
             found->node->userPages = op.userPages;
             found->node->pagesOrder = op.pagesOrder;
@@ -447,15 +525,18 @@ namespace {
                     }
                 }
                 for (const KnobSerialization& knob : _project->projectKnobs) {
-                    if (!knob.isUserKnob && names.count(knob.name)) {
+                    if (names.count(knob.name)) {
                         return OpResult::invalid("the project parameter " + knob.name + " has the name of a variable");
                     }
                 }
-                // The project saves its variables after its other knobs, in their group's order.
-                _project->projectKnobs.remove_if([](const KnobSerialization& knob) {
-                    return knob.isUserKnob;
-                });
-                _project->projectKnobs.insert(_project->projectKnobs.end(), op.variables->begin(), op.variables->end());
+                GroupKnobSerialization* variables = getOrCreateProjectVariablesGroup(_project);
+                variables->children.clear();
+                for (const KnobSerialization& variable : *op.variables) {
+                    GroupKnobChildSerialization child;
+                    child.knob = variable;
+                    variables->children.push_back(child);
+                }
+                dropEmptyProjectVariablesPage(_project);
             }
             if (op.formats) {
                 _project->additionalFormats = *op.formats;

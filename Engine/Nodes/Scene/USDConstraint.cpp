@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
+#include "Engine/UndoRecorder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -502,7 +503,7 @@ USDConstraint::initializeKnobs()
     k.upAttribute = makeString(kUSDConstraintParamUpAttribute, tr("Up Attribute"),
                                tr("The vector primvar of the curve Look Up Axis is turned towards."));
     k.roll = makeDouble(kUSDConstraintParamRoll, tr("Roll"),
-                        tr("A turn about the direction of travel, in degrees, to bank the prims."),
+                        tr("A turn about the look-at direction, in degrees, to bank the prims."),
                         1, { 0. }, true);
 
     refreshKnobVisibility();
@@ -584,11 +585,12 @@ USDConstraint::refreshKnobVisibility()
     const int upVectorMode = choiceOf(k.upVectorMode);
     const int lookAtMode = choiceOf(k.lookAtMode);
     const int lookUpMode = choiceOf(k.lookUpMode);
-    const bool upFromPrimitive = (aim && (upVectorMode == (int)eUpVectorModeFromPrimitive)) || (followPath && (lookUpMode == (int)eLookUpModeFromPrimitive));
-    const bool upCustom = (aim && (upVectorMode == (int)eUpVectorModeCustom)) || (followPath && (lookUpMode == (int)eLookUpModeCustom));
+    const bool followOrients = followPath && (lookAtMode != (int)eLookAtModeNone);
+    const bool upFromPrimitive = (aim && (upVectorMode == (int)eUpVectorModeFromPrimitive)) || (followOrients && (lookUpMode == (int)eLookUpModeFromPrimitive));
+    const bool upCustom = (aim && (upVectorMode == (int)eUpVectorModeCustom)) || (followOrients && (lookUpMode == (int)eLookUpModeCustom));
 
     show(k.targetPrim, !fromPosition);
-    show(k.hideTarget, !fromPosition);
+    show(k.hideTarget, targetSource == (int)eTargetSourceFirstInput);
 
     show(k.position, parent);
     show(k.rotation, parent);
@@ -604,8 +606,8 @@ USDConstraint::refreshKnobVisibility()
     show(k.offsetTime, parent && relativeOffset && !byFrame);
 
     show(k.targetPosition, aim && fromPosition);
-    show(k.lookAtAxis, aim || followPath);
-    show(k.lookUpAxis, aim || followPath);
+    show(k.lookAtAxis, aim || followOrients);
+    show(k.lookUpAxis, aim || followOrients);
     show(k.upVectorMode, aim);
     show(k.upVector, upCustom);
     show(k.upSource, upFromPrimitive);
@@ -619,9 +621,9 @@ USDConstraint::refreshKnobVisibility()
     show(k.directionAttribute, followPath && (lookAtMode == (int)eLookAtModeDirectionAttribute));
     show(k.lookAtSource, followPath && (lookAtMode == (int)eLookAtModeFromPrimitive));
     show(k.lookAtPrim, followPath && (lookAtMode == (int)eLookAtModeFromPrimitive));
-    show(k.lookUpMode, followPath);
-    show(k.upAttribute, followPath && (lookUpMode == (int)eLookUpModeUpAttribute));
-    show(k.roll, followPath);
+    show(k.lookUpMode, followOrients);
+    show(k.upAttribute, followOrients && (lookUpMode == (int)eLookUpModeUpAttribute));
+    show(k.roll, followOrients);
 } // USDConstraint::refreshKnobVisibility
 
 bool
@@ -642,13 +644,17 @@ USDConstraint::knobChanged(KnobI* k,
         NodePtr node = getNode();
         AppInstancePtr app = getApp();
         const bool loading = !node || !node->isNodeCreated() || (app && app->getProject() && app->getProject()->isLoadingProject());
+        UndoRecorderPtr recorder = app ? app->getUndoRecorder() : UndoRecorderPtr();
+        // Undo and redo replay Type with an edit reason, but Maintain Offset comes back from its own
+        // record, so resetting it there would overwrite the value being restored.
+        const bool replaying = app && (app->isReplayingUndo() || (recorder && recorder->isReplaying()));
         KnobBoolPtr maintainOffset = knobs.maintainOffset.lock();
         // A project or preset keeps the value it saved; only an edit of Type resets it.
-        if (edited && !loading && maintainOffset) {
+        if (edited && !loading && !replaying && maintainOffset) {
             const bool wanted = (getType() == eTypeParent);
             if (maintainOffset->getValue() != wanted) {
-                // Merged into the Type edit's command, so one undo restores both.
-                setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOn);
+                // Pushed while the Type edit's command runs, so the history folds it into that one entry.
+                setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
                 maintainOffset->setValueFromPlugin(wanted, ViewSpec::all(), 0);
                 setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
             }
@@ -671,30 +677,13 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
                            ScenePayload* outputScene,
                            std::string* errorMessage)
 {
-    switch (getType()) {
-    case eTypeParent:
-    case eTypeAim:
-    case eTypeFollowPath:
-        return renderConstraint(args, outputScene, errorMessage);
-    }
-    *errorMessage = tr("Unknown constraint type.").toStdString();
-    setPersistentMessage(eMessageTypeError, *errorMessage);
-
-    return eStatusFailed;
-}
-
-StatusEnum
-USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
-                                ScenePayload* outputScene,
-                                std::string* errorMessage)
-{
-    // Taken before any knob is read, so that an edit landing during the reads moves the key
-    // emitSceneLayer() takes past this one and the matrices read are not memoized under it.
     const auto fail = [this, errorMessage]() {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     };
+    // Taken before any knob is read, so that an edit landing during the reads moves the key
+    // emitSceneLayer() takes past this one and the matrices read are not memoized under it.
     SceneLayerMemo::Key layerKey;
     if (!getSceneLayerKey(SceneLayerReads(), &layerKey, errorMessage)) {
         if (errorMessage->empty()) {
@@ -953,7 +942,6 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     // A target in the Target input is not in the output, so there is nothing to hide.
     const bool hideTarget = hideTargetKnob->getValue() && !fromSecondInput && !fromPosition;
 
-    // The frame the target is read at for frame.
     const auto targetFrameAt = [&](double frame) {
         if (!relativeOffset) {
             return frame;
@@ -1028,6 +1016,8 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     }
 
     std::vector<PXR_NS::GfMatrix4d> offsets(sources.size(), PXR_NS::GfMatrix4d(1.));
+    std::vector<PXR_NS::GfMatrix4d> previousRotations(sources.size(), PXR_NS::GfMatrix4d(1.));
+    bool referenceDegenerate = false;
     SceneCurvePath path;
     bool pathLoaded = false;
     bool distanceNotIncreasing = false;
@@ -1047,7 +1037,6 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
 
         return ok;
     };
-    // Where on the path the prims sit at frame and the directions to turn towards.
     struct Placement {
         PXR_NS::GfVec3d position { 0. };
         PXR_NS::GfVec3d direction { 0. };
@@ -1130,12 +1119,13 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         if (!loadPath(referenceFrame, &referencePath) || !place(referencePath, referenceFrame, &at)) {
             return fail();
         }
-        PXR_NS::GfMatrix4d noRotation(1.);
-        bool degenerate = false;
-        const PXR_NS::GfMatrix4d onPath = placed(PXR_NS::GfMatrix4d(1.), at, referenceFrame, &noRotation, &degenerate);
+        PXR_NS::GfMatrix4d referenceRotation(1.);
+        const PXR_NS::GfMatrix4d onPath = placed(PXR_NS::GfMatrix4d(1.), at, referenceFrame, &referenceRotation, &referenceDegenerate);
         PXR_NS::UsdGeomXformCache sourceCache(sourceTime(referenceFrame));
         for (std::size_t i = 0; i < sources.size(); ++i) {
             offsets[i] = SceneConstraintMath::maintainOffset(sourceCache.GetLocalToWorldTransform(sources[i]), onPath, PXR_NS::GfVec3d(0.));
+            // A degenerate first frame then reproduces each prim as it is at Reference Frame.
+            previousRotations[i] = referenceRotation;
         }
     } else if (maintainOffset) {
         const double referenceFrame = referenceFrameKnob->getValue();
@@ -1152,7 +1142,12 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     std::vector<std::vector<PXR_NS::GfMatrix4d>> matrices(sources.size());
     std::vector<std::string> singular;
     std::vector<bool> isSingular(sources.size(), false);
-    std::vector<PXR_NS::GfMatrix4d> previousRotations(sources.size(), PXR_NS::GfMatrix4d(1.));
+    const auto noteSingular = [&](std::size_t i) {
+        if (!isSingular[i]) {
+            isSingular[i] = true;
+            singular.push_back(matches[i].GetString());
+        }
+    };
     std::vector<std::vector<double>> degenerateFrames(sources.size());
     for (double frame : frames) {
         if (aborted()) {
@@ -1176,9 +1171,7 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
                 } else {
                     const PXR_NS::GfMatrix4d sourceWorld = sourceCache.GetLocalToWorldTransform(sources[i]);
                     if (frame == frames.front()) {
-                        SceneConstraintMath::Components parts;
-                        SceneConstraintMath::decompose(sourceWorld, &parts);
-                        previousRotations[i] = parts.rotate;
+                        previousRotations[i] = SceneConstraintMath::aimSeedRotation(sourceWorld, lookAtAxis, lookUpAxis);
                     }
                     matrices[i].push_back(placed(sourceWorld, at, frame, &previousRotations[i], &degenerate));
                 }
@@ -1202,9 +1195,7 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 const PXR_NS::GfMatrix4d sourceWorld = sourceCache.GetLocalToWorldTransform(sources[i]);
                 if (frame == frames.front()) {
-                    SceneConstraintMath::Components parts;
-                    SceneConstraintMath::decompose(sourceWorld, &parts);
-                    previousRotations[i] = parts.rotate;
+                    previousRotations[i] = SceneConstraintMath::aimSeedRotation(sourceWorld, lookAtAxis, lookUpAxis);
                 }
                 PXR_NS::GfVec3d upVector;
                 switch ((UpVectorModeEnum)upVectorMode) {
@@ -1243,17 +1234,12 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
                 continue;
             }
             sourceWorld = sourceCache.GetLocalToWorldTransform(sources[i]);
-            SceneConstraintMath::Components parts;
-            // A singular source has no rotation to keep: the frame keeps the source as it is.
-            if (!SceneConstraintMath::decompose(sourceWorld, &parts)) {
-                matrices[i].push_back(sourceWorld);
-                if (!isSingular[i]) {
-                    isSingular[i] = true;
-                    singular.push_back(matches[i].GetString());
-                }
-                continue;
+            // A singular source or target has no rotation to split: the frame keeps the source as it is.
+            bool unsplittable = false;
+            matrices[i].push_back(SceneConstraintMath::parentWorld(sourceWorld, targetWorld, components, offsets[i], targetOffset, &unsplittable));
+            if (unsplittable) {
+                noteSingular(i);
             }
-            matrices[i].push_back(SceneConstraintMath::parentWorld(sourceWorld, targetWorld, components, offsets[i], targetOffset));
         }
     }
     lease.release();
@@ -1358,8 +1344,8 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         for (const std::string& name : singular) {
             names.push_back(QString::fromStdString(name));
         }
-        const std::string note = tr("These prims have a transform that cannot be split into position, rotation, scale and shear on some "
-                                    "frames, which keep the prim's own transform: %1")
+        const std::string note = tr("These prims, or their constrained result, have a transform that cannot be split into position, rotation, "
+                                    "scale and shear on some frames, which keep the prim's own transform: %1")
                                      .arg(names.join(QString::fromUtf8(", ")))
                                      .toStdString();
         warnings = warnings.empty() ? note : (warnings + "\n" + note);
@@ -1371,6 +1357,13 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         const std::string note = tr("%1 has no defined aim on frames %2 (the target is at the prim, or the up direction is zero or parallel to the "
                                     "look direction), so it keeps its orientation from the frame before.")
                                      .arg(QString::fromStdString(matches[i].GetString()), QString::fromStdString(describeFrames(degenerateFrames[i])))
+                                     .toStdString();
+        warnings = warnings.empty() ? note : (warnings + "\n" + note);
+    }
+    if (referenceDegenerate) {
+        const std::string note = tr("The path has no defined orientation at Reference Frame %1, so Maintain Offset measures the offset from "
+                                    "an unturned frame.")
+                                     .arg(referenceFrameKnob->getValue())
                                      .toStdString();
         warnings = warnings.empty() ? note : (warnings + "\n" + note);
     }
@@ -1387,6 +1380,6 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     }
 
     return eStatusOK;
-} // USDConstraint::renderConstraint
+} // USDConstraint::renderScene
 
 NATRON_NAMESPACE_EXIT

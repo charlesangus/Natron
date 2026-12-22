@@ -92,7 +92,8 @@ public:
     /// to the nearest end (*inRange false). Returns false when no distance attribute is loaded.
     bool sampleDistanceAttribute(double value, Sample* sample, bool* inRange = nullptr) const;
 
-    /// Reads a vertex float3 primvar (one value per vertex, or one constant value) as a world-space direction.
+    /// Reads a vertex float3 primvar (one value per vertex, or one constant value) as a world-space
+    /// direction, interpolated along the curve with the curve's own basis.
     bool loadDirectionPrimvar(const PXR_NS::UsdPrim& prim,
                               const std::string& name,
                               PXR_NS::UsdTimeCode time,
@@ -104,20 +105,25 @@ private:
         PXR_NS::GfVec3d b[4];
     };
 
+    /// The segments the curve's basis and wrap form from one value per vertex.
+    std::vector<Segment> toSegments(const std::vector<PXR_NS::GfVec3d>& values) const;
     double vertexToU(double vertex) const;
-    double uToVertex(double u) const;
     double uAtLength(double distance) const;
     double wrapOrClampU(double u) const;
 
     std::vector<Segment> _segments;
     std::vector<double> _tableU;
     std::vector<double> _tableLength;
-    std::map<std::string, std::vector<PXR_NS::GfVec3d>> _directions;
+    std::map<std::string, std::vector<Segment>> _directions;
     std::vector<double> _distanceValues;
     PXR_NS::GfMatrix4d _localToWorld { 1. };
     size_t _vertexCount = 0;
     double _length = 0.;
     bool _periodic = false;
+    bool _linear = false;
+    bool _bezier = false;
+    bool _catmull = false;
+    bool _pinned = false;
     bool _distanceNotIncreasing = false;
 };
 

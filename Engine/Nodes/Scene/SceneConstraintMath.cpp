@@ -37,6 +37,48 @@ namespace {
     {
         return PXR_NS::GfMatrix4d(1.).SetTranslate(v);
     }
+
+    // Relative to the rows' lengths, so that a uniformly small but valid matrix is not singular.
+    double singularTolerance(const PXR_NS::GfMatrix4d& m)
+    {
+        double rows = 1.;
+        for (int row = 0; row < 3; ++row) {
+            rows *= PXR_NS::GfVec3d(m[row][0], m[row][1], m[row][2]).GetLength();
+        }
+
+        return kEpsilon * rows;
+    }
+
+    bool isSingular(const PXR_NS::GfMatrix4d& m)
+    {
+        const double tolerance = singularTolerance(m);
+
+        return tolerance <= 0. || std::fabs(m.GetDeterminant3()) < tolerance;
+    }
+
+    /**
+     * GfMatrix4d::Factor puts a reflection on all three scales, which turns every axis once the
+     * rotation is replaced. The aim mirrors only the local axis that is neither the look-at nor the
+     * look-up axis instead, so those two still point where the aim puts them.
+     **/
+    PXR_NS::GfMatrix4d sideReflection(AxisEnum lookAtAxis,
+                                      AxisEnum lookUpAxis)
+    {
+        const PXR_NS::GfVec3d side = PXR_NS::GfCross(axisVector(lookAtAxis), axisVector(lookUpAxis));
+        PXR_NS::GfVec3d diagonal(1.);
+        for (int axis = 0; axis < 3; ++axis) {
+            if (std::fabs(side[axis]) > 0.5) {
+                diagonal[axis] = -1.;
+            }
+        }
+
+        return PXR_NS::GfMatrix4d(1.).SetScale(diagonal);
+    }
+
+    bool isMirrored(const PXR_NS::GfMatrix4d& m)
+    {
+        return m.GetDeterminant3() < 0.;
+    }
 }
 
 bool
@@ -50,7 +92,7 @@ decompose(const PXR_NS::GfMatrix4d& matrix,
     PXR_NS::GfMatrix4d r, u, p;
     PXR_NS::GfVec3d s, t;
 
-    if (!matrix.Factor(&r, &s, &u, &t, &p)) {
+    if (isSingular(matrix) || !matrix.Factor(&r, &s, &u, &t, &p, singularTolerance(matrix))) {
         return false;
     }
     const PXR_NS::GfMatrix4d stretch = r * PXR_NS::GfMatrix4d(1.).SetScale(s) * r.GetTranspose();
@@ -114,7 +156,7 @@ maintainOffset(const PXR_NS::GfMatrix4d& sourceWorld,
 {
     const PXR_NS::GfMatrix4d target = translation(targetOffset) * targetWorld;
 
-    if (std::fabs(target.GetDeterminant()) < kEpsilon) {
+    if (isSingular(target)) {
         return PXR_NS::GfMatrix4d(1.);
     }
 
@@ -126,17 +168,26 @@ parentWorld(const PXR_NS::GfMatrix4d& sourceWorld,
             const PXR_NS::GfMatrix4d& targetWorld,
             const ParentComponents& components,
             const PXR_NS::GfMatrix4d& offset,
-            const PXR_NS::GfVec3d& targetOffset)
+            const PXR_NS::GfVec3d& targetOffset,
+            bool* unsplittable)
 {
     const PXR_NS::GfMatrix4d constrained = offset * translation(targetOffset) * targetWorld;
 
+    if (unsplittable) {
+        *unsplittable = false;
+    }
     if (components.position && components.rotation && components.scale && components.shear) {
         return constrained;
     }
     Components result, own;
 
-    decompose(constrained, &result);
-    decompose(sourceWorld, &own);
+    if (!decompose(constrained, &result) || !decompose(sourceWorld, &own)) {
+        if (unsplittable) {
+            *unsplittable = true;
+        }
+
+        return sourceWorld;
+    }
     if (!components.position) {
         result.translate = own.translate;
     }
@@ -167,6 +218,13 @@ aimWorld(const PXR_NS::GfMatrix4d& sourceWorld,
     Components own;
 
     decompose(sourceWorld, &own);
+    PXR_NS::GfMatrix4d reflection(1.);
+    if (isMirrored(sourceWorld)) {
+        // The shear rows are the stretch's divided by its negative diagonal, so negating the scale
+        // alone takes the reflection out of the stretch.
+        own.scale = -own.scale;
+        reflection = sideReflection(lookAtAxis, lookUpAxis);
+    }
 
     PXR_NS::GfMatrix4d rotation = previousRotation;
     PXR_NS::GfVec3d look = targetPoint - own.translate;
@@ -175,7 +233,6 @@ aimWorld(const PXR_NS::GfMatrix4d& sourceWorld,
     PXR_NS::GfVec3d up(0.);
     if (!bad) {
         look.Normalize();
-        // The part of the up vector perpendicular to the look direction.
         up = upVector - look * PXR_NS::GfDot(upVector, look);
         bad = upVector.GetLength() < kEpsilon || up.GetLength() < 1e-6 * upVector.GetLength();
     }
@@ -207,9 +264,25 @@ aimWorld(const PXR_NS::GfMatrix4d& sourceWorld,
     if (rotationOut) {
         *rotationOut = rotation;
     }
-    own.rotate = rotation;
+    own.rotate = reflection * rotation;
 
     return compose(own);
+}
+
+PXR_NS::GfMatrix4d
+aimSeedRotation(const PXR_NS::GfMatrix4d& sourceWorld,
+                AxisEnum lookAtAxis,
+                AxisEnum lookUpAxis)
+{
+    Components own;
+
+    decompose(sourceWorld, &own);
+    if (!isMirrored(sourceWorld)) {
+        return own.rotate;
+    }
+
+    // aimWorld() recomposes (-stretch) * reflection * seed, which must equal stretch * rotate.
+    return PXR_NS::GfMatrix4d(1.).SetScale(PXR_NS::GfVec3d(-1.)) * sideReflection(lookAtAxis, lookUpAxis) * own.rotate;
 }
 } // namespace SceneConstraintMath
 

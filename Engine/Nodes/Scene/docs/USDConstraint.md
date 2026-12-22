@@ -30,8 +30,7 @@ Every Type:
   and hides Target Prim and Hide Target.
 - Target Prim: the prim the matches are attached to.
 - Hide Target: authors `visibility = invisible` on the target prim in the output.
-  It applies when the target comes from First Input and is ignored with Second
-  Input.
+  It is shown and applies only when the target comes from First Input.
 
 Parent:
 
@@ -105,8 +104,10 @@ parametrizations clamp to 0 to 1 on a nonperiodic curve.
 - Up Attribute: for Up Attribute From Path, a vector primvar of the curve.
 - Up Vector, Up Source and Up Prim: as for Aim, shown for Custom and From
   Primitive.
-- Roll: a turn about the direction of travel, in degrees, to bank the prims.
+- Roll: a turn about the look-at direction, in degrees, to bank the prims.
   Animatable.
+- With Look At Mode None the prims keep their own rotation, so the Look At and
+  Look Up knobs and Roll are hidden.
 
 Changing Type sets Maintain Offset to the new Type's default (on for Parent, off
 otherwise) as part of the same undoable edit. Loading a project keeps the saved
@@ -153,8 +154,11 @@ be:
   prim, or the up direction is zero or parallel to the look direction): the prim
   keeps the previous frame's orientation (on the first frame, its own rotation) and
   the warning names the frames.
-- Parent with a transform that cannot be split into position, rotation, scale and
-  shear on some frames: those frames keep the prim's own transform.
+- Parent with a prim or constrained transform that cannot be split into position,
+  rotation, scale and shear on some frames (a singular prim or target): those
+  frames keep the prim's own transform.
+- Follow Path with Maintain Offset and no defined orientation at Reference Frame:
+  the offset is measured from an unturned frame, and the warning says so.
 - Distance Attribute values that do not increase along the curve: the first
   segment that matches Path Position is used.
 

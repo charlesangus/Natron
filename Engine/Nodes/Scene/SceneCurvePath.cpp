@@ -167,20 +167,11 @@ SceneCurvePath::build(const PXR_NS::UsdPrim& prim,
     result._localToWorld = localToWorld;
     result._vertexCount = n;
     result._periodic = periodic;
+    result._linear = linear;
+    result._bezier = bezier;
+    result._pinned = pinned;
 
-    if (linear) {
-        const size_t count = periodic ? n : n - 1;
-        for (size_t s = 0; s < count; ++s) {
-            const GfVec3d a = p[s];
-            const GfVec3d b = p[(s + 1) % n];
-            Segment seg;
-            seg.b[0] = a;
-            seg.b[1] = a + (b - a) / 3.;
-            seg.b[2] = a + (b - a) * (2. / 3.);
-            seg.b[3] = b;
-            result._segments.push_back(seg);
-        }
-    } else if (bezier) {
+    if (bezier && !linear) {
         if (periodic) {
             if (n < 3 || n % 3 != 0) {
                 *error = "a periodic bezier curve needs a multiple of three vertices";
@@ -192,28 +183,14 @@ SceneCurvePath::build(const PXR_NS::UsdPrim& prim,
 
             return false;
         }
-        const size_t count = periodic ? n / 3 : (n - 4) / 3 + 1;
-        for (size_t s = 0; s < count; ++s) {
-            Segment seg;
-            for (size_t k = 0; k < 4; ++k) {
-                seg.b[k] = p[(3 * s + k) % n];
-            }
-            result._segments.push_back(seg);
-        }
-    } else {
+    } else if (!linear) {
         if (basis != UsdGeomTokens->bspline && basis != UsdGeomTokens->catmullRom) {
             *error = "the path curve basis " + basis.GetString() + " is not supported";
 
             return false;
         }
-        const bool catmull = basis == UsdGeomTokens->catmullRom;
-        std::vector<GfVec3d> ctl = p;
-        if (pinned) {
-            // Reflected phantom points make the spline start and end exactly on the first and last vertex.
-            ctl.insert(ctl.begin(), 2. * p.front() - p[1]);
-            ctl.push_back(2. * p.back() - p[n - 2]);
-        }
-        const size_t m = ctl.size();
+        result._catmull = basis == UsdGeomTokens->catmullRom;
+        const size_t m = pinned ? n + 2 : n;
         if (!periodic && m < 4) {
             *error = "a nonperiodic cubic curve needs at least four vertices";
 
@@ -224,27 +201,8 @@ SceneCurvePath::build(const PXR_NS::UsdPrim& prim,
 
             return false;
         }
-        const size_t count = periodic ? m : m - 3;
-        for (size_t s = 0; s < count; ++s) {
-            const GfVec3d& q0 = ctl[s % m];
-            const GfVec3d& q1 = ctl[(s + 1) % m];
-            const GfVec3d& q2 = ctl[(s + 2) % m];
-            const GfVec3d& q3 = ctl[(s + 3) % m];
-            Segment seg;
-            if (catmull) {
-                seg.b[0] = q1;
-                seg.b[1] = q1 + (q2 - q0) / 6.;
-                seg.b[2] = q2 - (q3 - q1) / 6.;
-                seg.b[3] = q2;
-            } else {
-                seg.b[0] = (q0 + 4. * q1 + q2) / 6.;
-                seg.b[1] = (2. * q1 + q2) / 3.;
-                seg.b[2] = (q1 + 2. * q2) / 3.;
-                seg.b[3] = (q1 + 4. * q2 + q3) / 6.;
-            }
-            result._segments.push_back(seg);
-        }
     }
+    result._segments = result.toSegments(p);
 
     result._tableU.push_back(0.);
     result._tableLength.push_back(0.);
@@ -264,6 +222,70 @@ SceneCurvePath::build(const PXR_NS::UsdPrim& prim,
     *path = std::move(result);
 
     return true;
+}
+
+std::vector<SceneCurvePath::Segment>
+SceneCurvePath::toSegments(const std::vector<GfVec3d>& p) const
+{
+    std::vector<Segment> segments;
+    const size_t n = p.size();
+
+    if (_linear) {
+        const size_t count = _periodic ? n : n - 1;
+        for (size_t s = 0; s < count; ++s) {
+            const GfVec3d a = p[s];
+            const GfVec3d b = p[(s + 1) % n];
+            Segment seg;
+            seg.b[0] = a;
+            seg.b[1] = a + (b - a) / 3.;
+            seg.b[2] = a + (b - a) * (2. / 3.);
+            seg.b[3] = b;
+            segments.push_back(seg);
+        }
+
+        return segments;
+    }
+    if (_bezier) {
+        const size_t count = _periodic ? n / 3 : (n - 4) / 3 + 1;
+        for (size_t s = 0; s < count; ++s) {
+            Segment seg;
+            for (size_t k = 0; k < 4; ++k) {
+                seg.b[k] = p[(3 * s + k) % n];
+            }
+            segments.push_back(seg);
+        }
+
+        return segments;
+    }
+    std::vector<GfVec3d> ctl = p;
+    if (_pinned) {
+        // Reflected phantom points make the spline start and end exactly on the first and last vertex.
+        ctl.insert(ctl.begin(), 2. * p.front() - p[1]);
+        ctl.push_back(2. * p.back() - p[n - 2]);
+    }
+    const size_t m = ctl.size();
+    const size_t count = _periodic ? m : m - 3;
+    for (size_t s = 0; s < count; ++s) {
+        const GfVec3d& q0 = ctl[s % m];
+        const GfVec3d& q1 = ctl[(s + 1) % m];
+        const GfVec3d& q2 = ctl[(s + 2) % m];
+        const GfVec3d& q3 = ctl[(s + 3) % m];
+        Segment seg;
+        if (_catmull) {
+            seg.b[0] = q1;
+            seg.b[1] = q1 + (q2 - q0) / 6.;
+            seg.b[2] = q2 - (q3 - q1) / 6.;
+            seg.b[3] = q2;
+        } else {
+            seg.b[0] = (q0 + 4. * q1 + q2) / 6.;
+            seg.b[1] = (2. * q1 + q2) / 3.;
+            seg.b[2] = (q1 + 2. * q2) / 3.;
+            seg.b[3] = (q1 + 4. * q2 + q3) / 6.;
+        }
+        segments.push_back(seg);
+    }
+
+    return segments;
 }
 
 double
@@ -338,17 +360,16 @@ SceneCurvePath::sample(Parametrization mode,
 double
 SceneCurvePath::vertexToU(double vertex) const
 {
-    const double span = _periodic ? double(_vertexCount) : double(_vertexCount - 1);
+    if (_linear) {
+        return vertex;
+    }
+    if (_bezier) {
+        return vertex / 3.;
+    }
 
-    return vertex * double(_segments.size()) / span;
-}
-
-double
-SceneCurvePath::uToVertex(double u) const
-{
-    const double span = _periodic ? double(_vertexCount) : double(_vertexCount - 1);
-
-    return u * span / double(_segments.size());
+    // Segment s of a bspline or catmullRom curve runs from near vertex s + 1 to near vertex s + 2;
+    // the pinned phantom vertex shifts that back by one.
+    return _pinned ? vertex : vertex - 1.;
 }
 
 bool
@@ -437,10 +458,11 @@ SceneCurvePath::loadDirectionPrimvar(const PXR_NS::UsdPrim& prim,
         return false;
     }
     std::vector<GfVec3d> world;
-    for (const GfVec3f& x : v) {
-        world.push_back(_localToWorld.TransformDir(GfVec3d(x)));
+    for (size_t i = 0; i < _vertexCount; ++i) {
+        world.push_back(_localToWorld.TransformDir(GfVec3d(v[v.size() == 1 ? 0 : i])));
     }
-    _directions[name] = std::move(world);
+    // A vertex primvar follows the curve's basis, as the points do.
+    _directions[name] = toSegments(world);
 
     return true;
 }
@@ -454,18 +476,10 @@ SceneCurvePath::direction(const std::string& name,
     if (it == _directions.end() || _segments.empty()) {
         return false;
     }
-    const std::vector<GfVec3d>& values = it->second;
-    if (values.size() == 1) {
-        *value = values[0];
-
-        return true;
-    }
-    const double vertex = uToVertex(wrapOrClampU(u));
-    const size_t i0 = std::min(size_t(std::floor(vertex)), _vertexCount - 1);
-    const size_t i1 = (i0 + 1) % _vertexCount;
-    const double f = vertex - double(i0);
-    // A nonperiodic curve has no segment after its last vertex, so the pair is not wrapped.
-    *value = (!_periodic && i0 + 1 >= _vertexCount) ? values[i0] : values[i0] * (1. - f) + values[i1] * f;
+    const std::vector<Segment>& segments = it->second;
+    const double at = wrapOrClampU(u);
+    const size_t s = std::min(size_t(std::floor(at)), segments.size() - 1);
+    *value = cubicPoint(segments[s].b, at - double(s));
 
     return true;
 }

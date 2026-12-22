@@ -70,13 +70,12 @@ enum AxisEnum {
 
 /**
  * @brief Splits @p matrix. A singular matrix, which has no rotation, keeps only its translate and
- * returns false with the rest identity.
+ * returns false with the rest identity. Singularity is judged relative to the matrix's own scale.
  **/
 bool decompose(const PXR_NS::GfMatrix4d& matrix, Components* out);
 
 PXR_NS::GfMatrix4d compose(const Components& components);
 
-/// The unit vector of @p axis.
 PXR_NS::GfVec3d axisVector(AxisEnum axis);
 
 /// Whether @p a and @p b lie on one line, which leaves the aim's roll undefined.
@@ -94,19 +93,23 @@ PXR_NS::GfMatrix4d maintainOffset(const PXR_NS::GfMatrix4d& sourceWorld,
 /**
  * @brief The constrained world matrix offset * translate(targetOffset) * targetWorld, where
  * @p targetOffset is in the target's object space. The parts @p components turns off are taken
- * from @p sourceWorld; both matrices are decomposed once and recomposed.
+ * from @p sourceWorld; both matrices are decomposed once and recomposed. When either cannot be
+ * split (a singular target or source), @p sourceWorld is returned unchanged and *unsplittable,
+ * when given, is set.
  **/
 PXR_NS::GfMatrix4d parentWorld(const PXR_NS::GfMatrix4d& sourceWorld,
                                const PXR_NS::GfMatrix4d& targetWorld,
                                const ParentComponents& components,
                                const PXR_NS::GfMatrix4d& offset,
-                               const PXR_NS::GfVec3d& targetOffset);
+                               const PXR_NS::GfVec3d& targetOffset,
+                               bool* unsplittable = nullptr);
 
 /**
  * @brief @p sourceWorld with its rotation replaced so that @p lookAtAxis points at
  * @p targetPoint (world space) and @p lookUpAxis is as close as possible to @p upVector,
  * followed by @p twistDegrees about the look direction. Translate, scale and shear are the
- * source's. When the target is at the source's position or @p upVector is zero or parallel to the
+ * source's; a mirrored source keeps its handedness by mirroring the local axis that is neither
+ * @p lookAtAxis nor @p lookUpAxis. When the target is at the source's position or @p upVector is zero or parallel to the
  * look direction, *degenerate is set and @p previousRotation is used. *rotationOut, when given,
  * receives the rotation used. @p lookAtAxis and @p lookUpAxis must not be parallel.
  **/
@@ -119,6 +122,14 @@ PXR_NS::GfMatrix4d aimWorld(const PXR_NS::GfMatrix4d& sourceWorld,
                             const PXR_NS::GfMatrix4d& previousRotation,
                             bool* degenerate,
                             PXR_NS::GfMatrix4d* rotationOut = nullptr);
+
+/**
+ * @brief The @p previousRotation with which a degenerate aimWorld() returns @p sourceWorld
+ * unchanged: the source's own rotation, for frames before any defined aim.
+ **/
+PXR_NS::GfMatrix4d aimSeedRotation(const PXR_NS::GfMatrix4d& sourceWorld,
+                                   AxisEnum lookAtAxis,
+                                   AxisEnum lookUpAxis);
 } // namespace SceneConstraintMath
 
 NATRON_NAMESPACE_EXIT

@@ -208,6 +208,58 @@ TEST(SceneConstraintMath, DegenerateKeepsPreviousRotation)
     expectMatrixNear(previous, used);
 }
 
+TEST(SceneConstraintMath, AMirroredSourceStillAimsAtTheTarget)
+{
+    bool degenerate = true;
+    const GfMatrix4d source = scale(-2., 3., 4.) * rotate(GfVec3d(0., 1., 0.), 20.) * translate(1., 2., 3.);
+    const GfMatrix4d result = aimWorld(source, GfVec3d(11., 2., 3.), eAxisNegativeZ, eAxisPositiveY, GfVec3d(0., 1., 0.), 0., GfMatrix4d(1.), &degenerate);
+
+    EXPECT_FALSE(degenerate);
+    EXPECT_LT(result.GetDeterminant3(), 0.);
+    expectVecNear(GfVec3d(1., 0., 0.), result.TransformDir(GfVec3d(0., 0., -1.)).GetNormalized());
+    expectVecNear(GfVec3d(0., 1., 0.), result.TransformDir(GfVec3d(0., 1., 0.)).GetNormalized());
+    expectVecNear(GfVec3d(1., 2., 3.), result.ExtractTranslation());
+}
+
+TEST(SceneConstraintMath, TheSeedRotationReproducesTheSource)
+{
+    const GfMatrix4d sources[2] = { sourceMatrix(), scale(-2., 3., 4.) * rotate(GfVec3d(1., 1., 0.), 35.) * translate(1., 2., 3.) };
+
+    for (const GfMatrix4d& source : sources) {
+        const GfMatrix4d seed = aimSeedRotation(source, eAxisNegativeZ, eAxisPositiveY);
+        bool degenerate = false;
+        const GfMatrix4d result = aimWorld(source, source.ExtractTranslation(), eAxisNegativeZ, eAxisPositiveY, GfVec3d(0., 1., 0.), 0., seed, &degenerate);
+
+        EXPECT_TRUE(degenerate);
+        EXPECT_NEAR(1., seed.GetDeterminant3(), 1e-9);
+        expectMatrixNear(source, result, 1e-7);
+    }
+}
+
+TEST(SceneConstraintMath, ASmallTargetStillHasAnOffset)
+{
+    const GfMatrix4d target = scale(0.0005, 0.0005, 0.0005) * translate(1., 0., 0.);
+    const GfMatrix4d offset = maintainOffset(sourceMatrix(), target, GfVec3d(0.));
+
+    expectMatrixNear(sourceMatrix(), parentWorld(sourceMatrix(), target, kAll, offset, GfVec3d(0.)), 1e-6);
+}
+
+TEST(SceneConstraintMath, ASingularTargetKeepsTheSourceForSomeComponents)
+{
+    ParentComponents positionOnly;
+    positionOnly.rotation = false;
+    positionOnly.scale = false;
+    positionOnly.shear = false;
+    bool unsplittable = false;
+    const GfMatrix4d result = parentWorld(sourceMatrix(), scale(0., 1., 1.) * translate(5., 0., 0.), positionOnly, GfMatrix4d(1.), GfVec3d(0.), &unsplittable);
+
+    EXPECT_TRUE(unsplittable);
+    expectMatrixNear(sourceMatrix(), result);
+
+    parentWorld(sourceMatrix(), targetMatrix(), positionOnly, GfMatrix4d(1.), GfVec3d(0.), &unsplittable);
+    EXPECT_FALSE(unsplittable);
+}
+
 TEST(SceneConstraintMath, AxisHelpers)
 {
     expectVecNear(GfVec3d(0., -1., 0.), axisVector(eAxisNegativeY));

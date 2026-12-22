@@ -12,7 +12,12 @@ Checks:
  2. Type Parent shows Position, Rotation, Scale and Shear and hides Look At Axis and Path Position;
     Type Aim shows Look At Axis and hides the four and Path Position; Type Follow Path shows Path
     Position and Look At Axis and hides the four;
- 3. the scene view looks through the aimed camera without error.
+ 3. picking Type in the panel resets Maintain Offset to the new Type's default in the same undo
+    step: with Maintain Offset on, Parent to Follow Path turns it off and one Edit > Undo puts back
+    both Type and Maintain Offset; with it off, Parent to Follow Path leaves it off and Edit > Undo
+    puts back Type without turning Maintain Offset on;
+ 4. the scene view looks through the aimed camera without error, and its drawn view
+    (natronSceneDrawnView) puts the ball's origin at the centre of the view at frame 5.
 
 Screenshots: usd_constraint_aim.png, usd_constraint_parent.png and usd_constraint_follow_path.png
 (full window, the node's panel open) and usd_constraint_viewer.png (the scene view alone, looking
@@ -36,19 +41,20 @@ BALL_FIRST = (-3.0, 0.0, 0.0)
 BALL_LAST = (3.0, 2.0, -2.0)
 CAMERA_AT = (0.0, 0.0, 10.0)
 AIM_TOLERANCE = 1e-4
+CENTRE_TOLERANCE = 0.02
 
 TYPE_PARENT, TYPE_AIM, TYPE_FOLLOW_PATH = 0, 1, 2
 PARENT_ONLY = ("position", "rotation", "scale", "shear")
 
 try:
-    from PySide6.QtCore import QMetaObject, Qt, QTimer
+    from PySide6.QtCore import Q_ARG, QMetaObject, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QGuiApplication
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
     from pxr import Usd, UsdGeom
 
     import guitest
-    from guitest import OUT, check, finish, menu_of, plugin_problem, report, require, run, shot, widgets_of
+    from guitest import OUT, check, class_name, finish, menu_of, plugin_problem, report, require, run, shot, widgets_of
 
     work_dir = os.path.join(OUT, "work")
     if not os.path.isdir(work_dir):
@@ -203,10 +209,73 @@ try:
         yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
 
     py_viewer_holder = []
+    # Kept alive while used: a widget wrapper dropped early can delete the widget under it.
+    combo_holder = []
+
+    def type_combo():
+        """The Type ComboBox of the constraint's open panel, found by its entries."""
+        panel = panel_of(constraint)
+        if panel is None:
+            return None, []
+        for w in panel.findChildren(QWidget):
+            try:
+                if class_name(w) != "ComboBox" or not w.isVisible():
+                    continue
+                items = [str(i) for i in (w.property("natronItems") or [])]
+            except RuntimeError:
+                continue
+            if "Parent" in items and "Aim" in items and "Follow Path" in items:
+                combo_holder.append(w)
+                return w, items
+        return None, []
+
+    def pick_type(label):
+        """Picks label in the Type menu as a user would, so the edit goes through the undo stack."""
+        combo, items = type_combo()
+        require(combo is not None, "the panel has the Type menu")
+        QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, items.index(label)))
+        QApplication.processEvents()
+
+    def edit_menu_action(prefix):
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and class_name(w) == "Gui" and w.menuBar() is not None:
+                for act in w.menuBar().actions():
+                    menu = menu_of(act)
+                    if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                        for a in menu.actions():
+                            if a.text().replace("&", "").lower().startswith(prefix):
+                                return a
+        return None
+
+    def undo_once():
+        undo = edit_menu_action("undo")
+        if not check(undo is not None and undo.isEnabled(), "Edit > Undo is enabled after picking Type"):
+            return False
+        undo.trigger()
+        QApplication.processEvents()
+        return True
+
+    def check_type_undo(offset_before, offset_after):
+        maintain = constraint.getParam("maintainOffset")
+        type_param = constraint.getParam("type")
+        type_param.setValue(TYPE_PARENT)
+        maintain.setValue(offset_before)
+        yield ("sleep", SETTLE_MS)
+        pick_type("Follow Path")
+        yield ("sleep", SETTLE_MS)
+        check(type_param.getValue() == TYPE_FOLLOW_PATH, "picking Follow Path sets Type (%r)" % type_param.getValue())
+        check(maintain.getValue() == offset_after,
+              "Parent to Follow Path with Maintain Offset %r leaves it %r (%r)" % (offset_before, offset_after, maintain.getValue()))
+        if undo_once():
+            yield ("sleep", SETTLE_MS)
+            check(type_param.getValue() == TYPE_PARENT, "one undo puts Type back to Parent (%r)" % type_param.getValue())
+            check(maintain.getValue() == offset_before,
+                  "one undo puts Maintain Offset back to %r (%r)" % (offset_before, maintain.getValue()))
 
     def steps():
         # Aim through the frames.
         matrices = []
+        ball_world = {}
         for frame in FRAMES:
             stage = read_stage(constraint, frame)
             require(stage is not None, "the constraint flattens to a stage at frame %d" % frame)
@@ -215,6 +284,7 @@ try:
             require(cam is not None and target is not None, "frame %d has the camera and the ball" % frame)
             position = tuple(cam.ExtractTranslation())
             ball_at = tuple(target.ExtractTranslation())
+            ball_world[frame] = ball_at
             wanted = normalised(tuple(ball_at[i] - position[i] for i in range(3)))
             forward = normalised(tuple(-cam.GetRow3(2)[i] for i in range(3)))
             check(all(abs(forward[i] - wanted[i]) < AIM_TOLERANCE for i in range(3)),
@@ -243,6 +313,10 @@ try:
         check_visibility("Type Follow Path", ("pathPosition", "lookAtAxis"), PARENT_ONLY)
         shot("usd_constraint_follow_path.png")
 
+        # Type edits and their undo.
+        yield from check_type_undo(True, False)
+        yield from check_type_undo(False, False)
+
         # Looking through the aimed camera.
         constraint.getParam("type").setValue(TYPE_AIM)
         yield ("sleep", SETTLE_MS)
@@ -262,6 +336,12 @@ try:
         yield ("sleep", SETTLE_MS)
         v = view()
         check(not v.property("natronSceneError"), "the view through the camera has no error")
+        drawn = [float(x) for x in (v.property("natronSceneDrawnView") or [])]
+        if check(len(drawn) == 19, "the scene view reports its drawn view (%d values)" % len(drawn)):
+            p = ball_world[FRAMES[1]] + (1.0,)
+            clip = [sum(p[r] * drawn[r * 4 + c] for r in range(4)) for c in range(4)]
+            centred = clip[3] > 0.0 and abs(clip[0] / clip[3]) < CENTRE_TOLERANCE and abs(clip[1] / clip[3]) < CENTRE_TOLERANCE
+            check(centred, "the view through the aimed camera centres the ball (clip %r)" % (clip,))
         QApplication.processEvents()
         top_left = v.mapToGlobal(v.rect().topLeft())
         image = QGuiApplication.primaryScreen().grabWindow(0).toImage()

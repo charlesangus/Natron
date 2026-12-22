@@ -315,6 +315,38 @@ TEST(SceneCurvePathTest, DirectionPrimvarsInterpolateAlongTheCurve)
     EXPECT_FALSE(path.direction("other", 0.5, &d));
 }
 
+TEST(SceneCurvePathTest, CatmullRomPrimvarsFollowTheCurvesOwnStart)
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    const std::vector<GfVec3f> p = fivePoints();
+    UsdGeomBasisCurves curves = defineCurve(stage, "/curve", UsdGeomTokens->cubic, UsdGeomTokens->catmullRom, UsdGeomTokens->nonperiodic, p);
+    VtVec3fArray directions;
+    VtFloatArray distances;
+    for (int i = 0; i < 5; ++i) {
+        directions.push_back(GfVec3f(float(i), 1.f, 0.f));
+        distances.push_back(10.f * float(i));
+    }
+    UsdGeomPrimvarsAPI primvars(curves.GetPrim());
+    primvars.CreatePrimvar(TfToken("direction"), SdfValueTypeNames->Vector3fArray, UsdGeomTokens->vertex).Set(directions);
+    primvars.CreatePrimvar(TfToken("dist"), SdfValueTypeNames->FloatArray, UsdGeomTokens->vertex).Set(distances);
+    SceneCurvePath path;
+    std::string error;
+    ASSERT_TRUE(build(curves, &path, &error)) << error;
+    ASSERT_TRUE(path.loadDirectionPrimvar(curves.GetPrim(), "direction", UsdTimeCode::Default(), &error)) << error;
+    ASSERT_TRUE(path.loadDistanceAttribute(curves.GetPrim(), "dist", UsdTimeCode::Default(), &error)) << error;
+    // The curve starts on vertex 1 and ends on vertex 3, and so do its vertex primvars.
+    GfVec3d d;
+    ASSERT_TRUE(path.direction("direction", 0., &d));
+    expectNear(d, GfVec3d(1., 1., 0.));
+    ASSERT_TRUE(path.direction("direction", 2., &d));
+    expectNear(d, GfVec3d(3., 1., 0.));
+    SceneCurvePath::Sample s;
+    ASSERT_TRUE(path.sampleDistanceAttribute(10., &s));
+    expectNear(s.position, GfVec3d(p[1]));
+    ASSERT_TRUE(path.sampleDistanceAttribute(20., &s));
+    expectNear(s.position, GfVec3d(p[2]));
+}
+
 TEST(SceneCurvePathTest, UnsupportedAndDegenerateCurvesReturnErrors)
 {
     const UsdStageRefPtr stage = UsdStage::CreateInMemory();

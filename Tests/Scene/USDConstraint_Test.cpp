@@ -34,6 +34,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -51,6 +52,7 @@
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -404,6 +406,35 @@ TEST_F(USDConstraintTest, HideTargetMakesTheTargetInvisible)
     const PXR_NS::UsdGeomImageable rig(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Rig")));
     ASSERT_TRUE(bool(rig));
     EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, rig.ComputeVisibility(PXR_NS::UsdTimeCode(1.)));
+
+    setBool(_constraint, kUSDConstraintParamHideTarget, false);
+    stage = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomImageable shown(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Rig")));
+    ASSERT_TRUE(bool(shown));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, shown.ComputeVisibility(PXR_NS::UsdTimeCode(1.)));
+}
+
+TEST_F(USDConstraintTest, HideTargetLeavesTheFirstInputAloneWithSecondInput)
+{
+    buildGraph();
+    // The Target input holds a prim at the same path as the first input's /World/Rig.
+    NodePtr otherWorld = createNode(QString::fromUtf8(PLUGINID_NATRON_USDXFORMPRIM));
+    NodePtr otherRig = createNode(QString::fromUtf8(PLUGINID_NATRON_USDXFORMPRIM));
+    ASSERT_TRUE(otherWorld && otherRig);
+    setString(otherWorld, kSceneParamPrimPath, "/World");
+    setString(otherRig, kSceneParamPrimPath, "/Rig");
+    ASSERT_TRUE(otherWorld->connectInput(otherRig, 0));
+    ASSERT_TRUE(_constraint->connectInput(otherWorld, kUSDConstraintInputTarget));
+    setChoice(_constraint, kUSDConstraintParamTargetSource, "secondInput");
+    setBool(_constraint, kUSDConstraintParamHideTarget, true);
+
+    ScenePayload payload = evaluate(_constraint);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomImageable rig(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Rig")));
+    ASSERT_TRUE(bool(rig));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, rig.ComputeVisibility(PXR_NS::UsdTimeCode(1.)));
 }
 
 TEST_F(USDConstraintTest, EditingTypeResetsMaintainOffsetToTheTypesDefault)
@@ -417,6 +448,35 @@ TEST_F(USDConstraintTest, EditingTypeResetsMaintainOffsetToTheTypesDefault)
     setChoice(_constraint, kUSDConstraintParamType, "followPath");
     EXPECT_FALSE(maintainOffset->getValue());
     setChoice(_constraint, kUSDConstraintParamType, "parent");
+    EXPECT_TRUE(maintainOffset->getValue());
+}
+
+TEST_F(USDConstraintTest, ALoadedProjectKeepsItsSavedMaintainOffset)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    _constraint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCONSTRAINT));
+    ASSERT_TRUE(bool(_constraint));
+    setChoice(_constraint, kUSDConstraintParamType, "followPath");
+    setBool(_constraint, kUSDConstraintParamMaintainOffset, true);
+    const std::string name = _constraint->getScriptName();
+
+    ProjectPtr project = getApp()->getProject();
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("constraint.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    _constraint.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(loaded != nullptr);
+    KnobChoice* type = dynamic_cast<KnobChoice*>(loaded->getKnobByName(kUSDConstraintParamType).get());
+    ASSERT_TRUE(type != NULL);
+    EXPECT_EQ(std::string("followPath"), type->getActiveEntry().id);
+    KnobBool* maintainOffset = getBoolKnob(loaded, kUSDConstraintParamMaintainOffset);
+    ASSERT_TRUE(maintainOffset != NULL);
     EXPECT_TRUE(maintainOffset->getValue());
 }
 
@@ -566,7 +626,7 @@ TEST_F(USDConstraintAimTest, ADegenerateFrameWarnsAndKeepsThePriorOrientation)
     const std::string message = getMessage(_constraint, &type);
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_NE(std::string::npos, message.find("/World/Cam")) << message;
-    EXPECT_NE(std::string::npos, message.find("2")) << message;
+    EXPECT_NE(std::string::npos, message.find("frames 2 (")) << message;
     expectNear(PXR_NS::GfVec3d(1., 0., 0.), axisInWorld(worldMatrix(stage, "/World/Cam", 1.), PXR_NS::GfVec3d(0., 0., -1.)));
     expectSameBasis(worldMatrix(stage, "/World/Cam", 1.), worldMatrix(stage, "/World/Cam", 2.));
     expectNear(PXR_NS::GfVec3d(-1., 0., 0.), axisInWorld(worldMatrix(stage, "/World/Cam", 3.), PXR_NS::GfVec3d(0., 0., -1.)));

@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — m709 floatPane timing in the F11 - Texture Painting ship gate
+- type: change-request
+- refs: M906
+- from: natron-executor-3
+- body: Release GUI gate 51047475038 (ship/f11-texture-painting 26528f1fcc): `Tests/gui/m709_unthreaded_viewer_close.py` failed "floatPane returns within 100 ms" at 135.5 ms; the GUI-only rerun 51067169289 on the same build passed at 93.7 ms. The previous release gate on this branch passed; earlier fast gates hit 108.7 and 124.3 ms. The 100 ms limit sits inside runner noise. Add to M906 - Gate Flakes Round 2 evidence.
+
 ### 2026-12-22 — retry flakes in the F34 - Scene Lens Distortion sync gate 2
 - type: change-request
 - refs: M906

@@ -377,7 +377,7 @@ NeuralUpscale::initializeKnobs()
 
     KnobChoicePtr scale = createKnob<KnobChoice>(tr("Scale"));
     scale->setName(kNeuralUpscaleParamScale);
-    scale->setHintToolTip(tr("How many times the image is enlarged along each axis, as darktable's scale. Each factor "
+    scale->setHintToolTip(tr("How many times the image is enlarged along each axis. Each factor "
                              "has its own models: changing it selects the same model for the other factor, and "
                              "selecting a model sets it."));
     {
@@ -394,7 +394,7 @@ NeuralUpscale::initializeKnobs()
 
     _model = ModelKnob::create(this, page, std::vector<AiModelTask> { AiModelTask::eUpscale2x, AiModelTask::eUpscale4x }, _downloader);
 
-    _colourspace.create(this, page, [this]() { return selectedModelSpace(); });
+    _colourspace.create(this, page, [this]() { return selectedModelSpace(); }, ModelColourspaceKnobs::eRangeToneMapped);
 
     KnobChoicePtr alphaFilter = createKnob<KnobChoice>(tr("Alpha Filter"));
     alphaFilter->setName(kNeuralUpscaleParamAlphaFilter);
@@ -904,7 +904,7 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
                 std::vector<float> rgb((std::size_t)width * 3);
                 for (int r = 0; r < rect.height(); ++r) {
                     aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - r, width, 3, readSource, &rgb[0]);
-                    ModelColourspaceKnobs::apply(conversion.toModel, &rgb[0], (std::size_t)width);
+                    ModelColourspaceKnobs::toModel(conversion, &rgb[0], (std::size_t)width);
                     float* dst = tile.data() + (std::size_t)r * width;
                     for (int x = 0; x < width; ++x) {
                         dst[x] = rgb[(std::size_t)x * 3];

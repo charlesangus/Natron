@@ -1776,7 +1776,7 @@ Settings::initializeKnobsNodeGraph()
         entries.push_back(ChoiceOption("bezier", "Bezier", tr("A curve that leaves and enters each connector along its direction.").toStdString()));
         _pipeShape->populateChoices(entries);
     }
-    _pipeShape->setHintToolTip(tr("How a pipe is drawn when either of its nodes is drawn in the Vertical style, or shows its "
+    _pipeShape->setHintToolTip(tr("How a pipe is drawn when either of its nodes is drawn in the Flow style, or shows its "
                                   "ports inside a shader or material network. Pipes between two Classic nodes are always "
                                   "straight."));
     _nodegraphTab->addKnob(_pipeShape);
@@ -1786,9 +1786,9 @@ Settings::initializeKnobsNodeGraph()
         styles.push_back(ChoiceOption("classic", "Classic", tr("A box holding the name, with inputs arriving from around it and the "
                                                                "output leaving from below.")
                                                                 .toStdString()));
-        styles.push_back(ChoiceOption("vertical", "Vertical", tr("A compact body with the name beside it, inputs entering from the "
-                                                                 "top, masks from the right and the output leaving from the bottom.")
-                                                                  .toStdString()));
+        styles.push_back(ChoiceOption("vertical", "Flow", tr("A compact body with the name beside it, inputs entering from the "
+                                                             "top, masks from the right and the output leaving from the bottom.")
+                                                              .toStdString()));
         const struct {
             KnobChoicePtr* knob;
             const char* name;

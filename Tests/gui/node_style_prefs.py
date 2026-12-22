@@ -4,8 +4,8 @@ Builds an image pair (Constant -> Merge) with a LoopBegin, a USD pair (USDCamera
 geometry pair (GeoPrimitive -> GeoSubdivide) in the main graph, plus the native geometry nodes filed
 outside the Geometry menu (a VDB node, a geometry loop and the particle solver), and a
 USDMaterialBuilder holding two shader nodes. Checks that each of imageNodeStyle, usdNodeStyle and geometryNodeStyle offers exactly
-Classic and Vertical, that they sit with Pipe Shape in one group of the Node Graph page, and what
-Pipe Shape's label and tooltip say. Switches each style preference through Classic and Vertical,
+Classic and Flow, that they sit with Pipe Shape in one group of the Node Graph page, and what
+Pipe Shape's label and tooltip say. Switches each style preference through Classic and Flow,
 and after each switch checks every node's item style, that positions and the selection are kept,
 that each connection is still drawn from the source's current item, and that the builder's shader
 nodes still show their ports, unchanged. The preferences are restored at the end.
@@ -119,7 +119,7 @@ try:
             p = settings.getParam(pref)
             require(p is not None, "Preferences have a parameter named " + pref)
             options = [str(o) for o in p.getOptions()]
-            check(options == list(STYLES), "%s offers exactly Classic and Vertical (got %r)" % (pref, options))
+            check(options == list(STYLES), "%s offers exactly the classic and vertical ids (labels Classic and Flow) (got %r)" % (pref, options))
             check(p.getDefaultValue() == DEFAULTS[pref], "%s keeps its default (got %r)" % (pref, p.getDefaultValue()))
 
         section("group")
@@ -140,8 +140,8 @@ try:
         label = str(pipe.getLabel())
         check(label == "Pipe Shape", "Pipe Shape keeps its label (got %r)" % label)
         tip = str(pipe.getHelp())
-        check("Vertical" in tip and "shader or material network" in tip,
-              "Pipe Shape's tooltip says it applies to Vertical nodes and to network ports (got %r)" % tip)
+        check("Flow" in tip and "shader or material network" in tip,
+              "Pipe Shape's tooltip says it applies to Flow nodes and to network ports (got %r)" % tip)
         check("Classic" in tip and "straight" in tip, "Pipe Shape's tooltip says Classic-to-Classic pipes are straight (got %r)" % tip)
         check(not any(n in tip for n in PRIVATE_NAMES), "Pipe Shape's tooltip names no other application (got %r)" % tip)
 

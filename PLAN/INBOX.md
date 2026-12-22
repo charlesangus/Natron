@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — retry flake: EdgePolicyMatrixTest (again)
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+- body: Rows/EdgePolicyMatrixTest passed only on retry in remote gate run 51004522280 (M969 - LensDistortion Scene Mode Overlay And Chain Tests, e96420c3a5). This is its second retry this week after M501 gate 7 (run 50914825596, timeout).
+
 ### 2026-12-22 — test failure: NatronUtilityCancelTile retry-green (M578 gate)
 - type: change-request
 - refs: M906

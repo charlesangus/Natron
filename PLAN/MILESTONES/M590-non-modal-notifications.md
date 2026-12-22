@@ -36,6 +36,8 @@ How it works today: engine code calls `Dialogs::errorDialog / warningDialog / in
 
 ## Decisions
 
+- 2026-12-22 (user) — Messages panel approved (b05f71b37d, gate 50943321164).
+
 - 2026-12-22 (user) — Floating toasts approved; past warnings must stay reachable in a log/errors panel (P2.T5).
 
 - 2026-11-24 (user) — The project load-warnings dialog from M16 stays modal until this milestone replaces it; this milestone replaces it and the other modal informational dialogs.
@@ -68,7 +70,7 @@ How it works today: engine code calls `Dialogs::errorDialog / warningDialog / in
   - verify: build; the GUI script of the next task.
   - size: L
 
-- [ ] M590.P2.T2 — GUI script with screenshots and the no-stall check
+- [x] M590.P2.T2 — GUI script with screenshots and the no-stall check
   - files: `Tests/gui/m590_notifications.py` (new; model on `Tests/gui/m16_open_errors.py` and `Tests/gui/guitest.py` `shot()`)
   - approach: under Xvfb 1920x1080: post an info, a warning and an error from the main thread and from a `threading.Thread` (through the `App.notify(severity, title, message)` script method added in M590.P2.T1) and assert each returns at once and that `QApplication.activeModalWidget()` is None throughout; the button's text shows the unread count and the tooltip names the highest severity; clicking opens the popup with the rows newest first and read state cleared; "Clear" empties it; "Show Error Log" opens the `LogWindow`; `app.loadProject` of a warnings fixture returns with no modal dialog and one notification; 600 identical posts leave one row with a count. Screenshots, one file each: `m590-button.png` (unread warning), `m590-popup.png` (three severities), `m590-load-warnings.png` (after loading the warnings fixture), `m590-popup-many.png` (scrolling list).
   - verify: the script passes under Xvfb 1920x1080 via `Tests/gui/run-gui-test.sh`; the four screenshots go to the user one per file for approval; no UI task is checked off until the user OKs them.
@@ -82,13 +84,13 @@ How it works today: engine code calls `Dialogs::errorDialog / warningDialog / in
   - verify: the GUI script posts notifications with and without actions, closes one card with its close button, triggers an action and checks its callback ran; screenshots of the cards (with and without actions, and many cards scrolled).
   - size: L
 
-- [ ] M590.P2.T4 — Floating toasts instead of a popup window
+- [x] M590.P2.T4 — Floating toasts instead of a popup window
   - files: `Gui/NotificationPopup.{h,cpp}` (replaced; rename to `Gui/NotificationToasts.{h,cpp}`), `Gui/NotificationButton.{h,cpp}`, `Gui/Resources/Stylesheets/mainstyle.qss`, `Gui/CMakeLists.txt`, `Tests/gui/m590_notifications.py`, any GUI script that finds the popup by object name
   - approach: there is no containing window, frame, background or scroll box. Every notification is its own card floating over the main window's bottom-right corner above the status bar, newest at the bottom, with a visible gap between cards through which the application shows and stays clickable. A card slides/fades in by itself when a notification is posted; info and warning cards fade out after 6 s and 10 s, errors stay until closed; hovering a card holds it. At most 4 toasts show, older ones wait in the history. A card is about 360 px wide with rounded corners, a soft shadow, a severity-coloured accent, icon, title, wrapped text, relative time, a close button in its top-right corner and its action buttons along the bottom. Clicking the bell shows the history as the same free-floating cards (newest nearest the bell, as many as fit the window height, wheel to go further) plus a small floating row for Clear All and Show Error Log; clicking the bell again, or Escape, hides them. Nothing takes focus or blocks. Identical posts still merge into one card with a count.
   - verify: the GUI script checks that a post shows a card without opening anything, that no widget paints or takes clicks between two cards, the timeouts, the hover hold, errors staying, the 4-card limit, close and actions, and the bell history; screenshots of single, stacked, action, history and load-warnings states go to the user.
   - size: L
 
-- [ ] M590.P2.T5 — Messages panel for past notifications
+- [x] M590.P2.T5 — Messages panel for past notifications
   - files: new `Gui/MessagesPanel.{h,cpp}`, `Gui/CMakeLists.txt`, `Engine/NotificationCenter.{h,cpp}`, `Gui/NotificationToasts.cpp` (history pill), the pane/tab registration that the Curve Editor and Dope Sheet use (`Gui/Gui*.cpp`, `Gui/TabWidget.cpp`, the layout menu), `Gui/Resources/Stylesheets/mainstyle.qss`, `Tests/gui/m590_notifications.py`, `Tests/gui/notification_common.py`
   - approach: a dockable "Messages" panel, opened like the other panels (pane "+" menu / Layout menu) and placeable in any pane, that lists every notification of the session from the centre: newest first, one row per entry with severity icon, time, title, wrapped message and repeat count, a severity filter (All / Warnings and errors / Errors), a text filter, "Clear" and "Show Error Log" (the full error log). The bell's Clear All only empties the floating history; the panel keeps the entries (only its own Clear drops them). The history pill gets a "Messages" button that opens or raises the panel, keeping "Show Error Log". Rows update live as notifications are posted from any thread. Fits 1920x1080 at scale 1.
   - verify: the GUI script opens the panel, checks rows for info, warning and error posts (including after the bell's Clear All), both filters, live update from a thread post, and the pill's Messages button; screenshot `m590-messages-panel.png` goes to the user.

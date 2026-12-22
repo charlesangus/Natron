@@ -36,6 +36,7 @@ LAYER_LABELS = ("Layer Count", "Weight", "Mode")
 try:
     import math
 
+    from PySide6.QtCore import QRectF
     from PySide6.QtWidgets import QLabel
 
     import guitest as gt
@@ -161,6 +162,12 @@ try:
         gt.shot("curve_operators_network.png")
         yield from check_title_icons(graph)
 
+    def dot_rect(port):
+        # The port's bounding rect also covers its hit area and halo, which reach into the title bar.
+        radius = port.data(10)
+        centre = port.scenePos()
+        return QRectF(centre.x() - radius, centre.y() - radius, 2 * radius, 2 * radius)
+
     def check_title_icons(graph):
         gt.section("title icons")
         drawn = 0
@@ -177,7 +184,7 @@ try:
                       "%s's icon %r lies within the title bar %r" % (label, rect, title))
                 check(rect.right() <= title.left() + ICON_TOLERANCE,
                       "%s's icon %r is left of the name %r" % (label, rect, title))
-                hit = [port.data(1) for port in ports if port.sceneBoundingRect().intersects(rect)]
+                hit = [port.data(1) for port in ports if dot_rect(port).intersects(rect)]
                 check(not hit, "%s's icon overlaps no port (%r)" % (label, hit))
         check(drawn > 0, "the operators draw their icons in the title bar")
         pg.frame(graph, S.math_node)

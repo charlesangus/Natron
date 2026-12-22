@@ -92,6 +92,8 @@ class PortItem;
 #define kPortNodeFoldSide "fold"
 // The kPortItemDataSide of the plug-in icon drawn in the header, left of the name.
 #define kPortNodeIconSide "icon"
+// On a port: the radius of the dot it draws, in the node's coordinates; its bounding rect is larger, for hit testing and the halo.
+#define kPortItemDataDotRadius 10
 
 enum PortHighlightEnum {
     ePortHighlightNone,

@@ -57,6 +57,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Plugin.h"
 #include "Engine/Settings.h"
 
 #include "Gui/Edge.h"
@@ -64,6 +65,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/PortListLayout.h"
+#include "Gui/ThemedIcon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -856,6 +858,11 @@ PortNodeGui::createGui()
     _label->hide();
     refreshLabel();
 
+    // Connected after NodeGui's own handler, which redraws the icon in the plain theme colour, so the title tint wins.
+    ThemedIcon::connectThemeChanged(this, [this]() {
+        refreshTitle();
+    });
+
     NodePtr node = getNode();
     if (node) {
         QObject::connect(node.get(), &Node::inputChanged, this, [this](int inputNb) {
@@ -1593,6 +1600,7 @@ PortNodeGui::rebuildPortItems()
             item->setData(kPortItemDataSide, side ? outputSide : inputSide);
             item->setData(kPortItemDataName, QString::fromUtf8(row.name.c_str()));
             item->setData(kPortItemDataNode, nodeName);
+            item->setData(kPortItemDataDotRadius, PortListLayout::portRadius());
             item->setToolTip(row.label);
             item->setVisible(row.drawn);
             _portItems.push_back(item);
@@ -1813,6 +1821,9 @@ PortNodeGui::applyBrush(const QBrush& brush)
 {
     NodeGui::applyBrush(brush);
     _headerColor = brush.color();
+    if (_title) {
+        refreshTitle();
+    }
     if (_body) {
         _body->update();
     }
@@ -1873,14 +1884,19 @@ PortNodeGui::placeTitleIcon(QRectF* header)
     icon->setData(kPortItemDataSide, QString::fromUtf8(kPortNodeIconSide));
     icon->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
     const double side = titleIconSide();
-    const QRectF natural = icon->boundingRect();
     const double gap = textPadding() / 2.;
     // A header too narrow for the icon and as much again of the name goes without the icon.
-    const bool fits = (side > 0.) && !natural.isEmpty() && (header->width() - side - gap >= side);
+    const bool fits = (side > 0.) && (header->width() - side - gap >= side);
     icon->setVisible(fits);
     if (!fits) {
         return;
     }
+    // The name's colour, so the icon reads as clearly as the name on any header, selected or not.
+    const QString iconPath = (node && node->getPlugin()) ? node->getPlugin()->getIconFilePath() : QString();
+    if (ThemedIcon::isSvgPath(iconPath)) {
+        icon->setPixmap(ThemedIcon::cachedPixmap(iconPath, std::max(1, qRound(side)), getTitleTextColor(), qApp->devicePixelRatio()));
+    }
+    const QRectF natural = icon->boundingRect();
     const double scale = side / std::max(natural.width(), natural.height());
     icon->setTransformationMode(Qt::SmoothTransformation);
     icon->setScale(scale);

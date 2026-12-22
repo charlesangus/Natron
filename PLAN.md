@@ -537,7 +537,7 @@ future core work has solid ground to build on.
 | M365 | Delegate Display Transform | done | M254, M340 | | E9 |  |  | [M365-delegate-display-transform.md](PLAN/MILESTONES/M365-delegate-display-transform.md) |
 | M368 | Native Instance Material Binding | done | M341, M342 | bosley-native-nodes | E9 | F9 | | [M368-native-instance-material-binding.md](PLAN/MILESTONES/M368-native-instance-material-binding.md) |
 | M366 | Mixed Pixel Aspect Tiles | done | M300 | natron-executor-3 | E14 |  | | [M366-mixed-pixel-aspect-tiles.md](PLAN/MILESTONES/M366-mixed-pixel-aspect-tiles.md) |
-| M367 | USD Camera Exposure | doing | M251, M252, M254 | natron-executor-5 | E9 |  | response | [M367-usd-camera-exposure.md](PLAN/MILESTONES/M367-usd-camera-exposure.md) |
+| M367 | USD Camera Exposure | doing | M251, M252, M254 | natron-executor-5 | E9 |  | | [M367-usd-camera-exposure.md](PLAN/MILESTONES/M367-usd-camera-exposure.md) |
 | M369 | Curve Slopes Independent Of Edit Order | done | M304 | natron-executor-6 | E14 |  | | [M369-curve-slopes-independent-of-edit-order.md](PLAN/MILESTONES/M369-curve-slopes-independent-of-edit-order.md) |
 | M370 | Roto Point List Render Isolation | done | M304 | | E6 |  | | [M370-roto-point-list-render-isolation.md](PLAN/MILESTONES/M370-roto-point-list-render-isolation.md) |
 | M371 | Cycles Abort Test Thread Count | done | - | bosley-native-nodes | E9 |  | | [M371-cycles-abort-test-thread-count.md](PLAN/MILESTONES/M371-cycles-abort-test-thread-count.md) |
@@ -579,7 +579,7 @@ future core work has solid ground to build on.
 | M459 | ColorWarp 3D View | done | M458 | bosley-executor | E3 | F28 | | [M459-colorwarp-3d-view.md](PLAN/MILESTONES/M459-colorwarp-3d-view.md) |
 | M482 | Geometry VOP Node | done | M351, M360 | natron-executor-2 | E25 | | | [M482-geometry-vop-node.md](PLAN/MILESTONES/M482-geometry-vop-node.md) |
 | M483 | Particle Kernel Graph Node | doing | M482, M406 | natron-executor-5 | E25 | | uat | [M483-particle-kernel-graph-node.md](PLAN/MILESTONES/M483-particle-kernel-graph-node.md) |
-| M484 | Image Kernel Binding And Wrangle | doing | M360, M408 | natron-executor-5 | E25 | | response | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
+| M484 | Image Kernel Binding And Wrangle | doing | M360, M408 | natron-executor-5 | E25 | | | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
 | M485 | Image VOP Node | todo | M482, M484 |  | E25 | | | [M485-image-vop-node.md](PLAN/MILESTONES/M485-image-vop-node.md) |
 | M486 | Channel Network Core | doing | M351 | natron-executor-5 | E26 | F32 | response | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
 | M487 | Channel Export And chop() | todo | M486 |  | E26 | F32 | | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
@@ -663,7 +663,7 @@ future core work has solid ground to build on.
 | M564 | USDConfigurePrim Node | done | M449 | natron-executor-1 | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | done | M449 | natron-executor-3 | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
 | M566 | USDCollection Node | done | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
-| M567 | USD Light Linking | doing | M562, M566 | natron-executor-5 | E27 | F38 | response | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
+| M567 | USD Light Linking | doing | M562, M566 | natron-executor-5 | E27 | F38 | | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
 | M568 | USD Render Geometry Settings | done | M494 | natron-executor-7 | E27 | F26 | | [M568-usd-render-geometry-settings.md](PLAN/MILESTONES/M568-usd-render-geometry-settings.md) |
 | M569 | USDInline Node | done | - | natron-executor-1 | E27 | F38 | | [M569-usdinline-node.md](PLAN/MILESTONES/M569-usdinline-node.md) |
 | M570 | Scene Query Expression API | done | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |
@@ -672,7 +672,7 @@ future core work has solid ground to build on.
 | M573 | USDLightMixer Node | done | M520 | natron-executor-1 | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
 | M575 | USD Restructure And Graft | todo | M520, M567 |  | E27 | F38 | | [M575-usd-restructure-and-graft.md](PLAN/MILESTONES/M575-usd-restructure-and-graft.md) |
-| M576 | Point Instance Extract And Prune | doing | M520 | natron-executor-5 | E27 | F50 | response | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
+| M576 | Point Instance Extract And Prune | doing | M520 | natron-executor-5 | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
 | M577 | USDConstraint Node | todo | M520 |  | E27 | F38 | | [M577-usdconstraint-node.md](PLAN/MILESTONES/M577-usdconstraint-node.md) |
 | M578 | Scene Diff Inspector And Writer | todo | M571, M520 |  | E27 | F38 | | [M578-scene-diff-inspector-and-writer.md](PLAN/MILESTONES/M578-scene-diff-inspector-and-writer.md) |
 | M579 | USD Value Clip Sequences | done | - | natron-executor-6 | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
@@ -776,7 +776,7 @@ future core work has solid ground to build on.
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
-| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | response | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
+| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
 | M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
@@ -1138,20 +1138,17 @@ future core work has solid ground to build on.
 
 # Open questions
 
-- **M778 - USDLight Full Schema, screenshots (natron-executor-5, 2026-12-21):** the viewer guides for every light type (portal outline, spotlight cone with its dashed softness circle) and the Sphere and Dome panels sent. OK?
+- **M486 - Channel Network Core, a new name (natron-executor-5, 2026-12-21):** the user wants a name without "channel" (Natron's channels are image channels); they floated "Expression Network" and asked for options. Options sent: Curve Network (recommended), Expression Network, Animation Network, Signal Network. The rename covers the node, the port type, the generators' page and the curve-editor rows; the menu moves to Other.
+- **M635 - Layered Flatten Clipping And Groups, Krita references (natron-executor-5, 2026-12-21):** Krita's source is reachable on GitHub, but no Krita binary is (KDE servers, Flathub, Snap, Ubuntu archive all blocked). Options sent: (a) the user exports the K1/K2 reference renders from Krita on their machine (recommended); (b) build Krita from source in the container; (c) drop the Krita references and rely on Photoshop.
 
 
-- **M635 - Layered Flatten Clipping And Groups, design and fixtures (natron-executor-5, 2026-12-21):** design sent (`.local/tmp/m635/flatten-design.md`). (1) PSD ground truth for group opacity over overlapping children, a hidden base, clipping inside an isolated group and clipping onto a group: no corpus covers them. (a) someone with Photoshop saves the 64x64 P4 file from the design (recommended), (b) a Photopea-saved PSD, or (c) psd-tools' composite as the reference, labelled as such. (2) Krita fixtures K1/K2 need Krita, which this host cannot download (kde.org unreachable): your desktop, the GPU host or a cloud VM, or build them in Krita from the design. (3) A clipping run whose PSD base is a layer we cannot draw (text, shape, adjustment): leave the clipped layers out of the flatten (recommended) instead of drawing them unclipped?
 
-- **M567 - USD Light Linking, screenshots (natron-executor-5, 2026-12-21):** three Cycles renders (no links, light link, shadow link) and the five-rule panel sent. OK to merge into F38?
 
-- **M576 - Point Instance Extract And Prune, `[...]` in prim patterns and screenshots (natron-executor-5, 2026-12-21):** proposal: `/World/Box[0-3]` names instances only when Box is a point instancer, and otherwise keeps the USD wildcard meaning (Box0 to Box3), as in the other nodes. OK, and OK on the panel and viewer screenshots?
+
 
 - **M581 - Edit Scope Design, five design forks (natron-executor-3, 2026-12-21):** the "Open questions" section of `docs/edit-scope.md` (branch `milestone/m581-edit-scope-design`, sent in chat) lays out each with options and trade-offs. (1) One scope per script, or several with a current one? (2) How the current scope is chosen: a per-viewer chooser, a project setting, the scope whose panel is open, or the nearest one upstream (combinable). (3) Scope not upstream of the viewed node: refuse with a message (leaning), fall back to the transform-target preference, or edit unseen. (4) Does the scope replace the transform-target preference while current, become a fourth preference value, or take everything but owner-node edits? (5) Several prims dragged: one processor per prim (leaning) or one per selection? (6, added after review) Where does a reactivate start, since inactive prims are neither listed nor drawn: greyed rows in the Scene Graph panel, the scope's own list of what it deactivated, or an Activate button acting on the filter's matches (combinable)? The milestone's spike and doc continue meanwhile; follow-up milestones wait for the answers.
 
-- **M484 - Image Kernel Binding And Wrangle, ImageWrangle screenshots (natron-executor-5, 2026-12-21):** panel, error and Create Parameters screenshots sent. OK? It merges after M483 - Particle Kernel Graph Node, which waits on UAT.
 
-- **M367 - USD Camera Exposure, the new USDCamera panel layout (natron-executor-5, 2026-12-21):** three tabs (Controls, Lens, Shutter And Exposure) with twirldowns; screenshots sent. OK to merge, or change the grouping?
 
 
 - **M936 - 3D View Shows Only Current-Camera Frames (2026-12-18):** while a frame is pending, should the grey stand-in boxes also appear when Scene Stand-In Mode is Off, so Off no longer means "the last frame stays up"? Recommended: no. With Off, a pending frame shows the background colour with the grid, guides and handles at the current camera. Off users then see a bare view during a slow frame, where today they see a wrong one.
@@ -1287,4 +1284,3 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
-- **M486 - Channel Network Core, Wave without an Expression type (natron-executor-5, 2026-12-21):** may the Wave generator ship without the per-sample Expression wave type? **(a) Leave it out (recommended):** M488 - Channel Operators And Channel VOP covers per-sample code, so there is one language to maintain. **(b) Add it now:** Wave has every control, but per-sample Python takes the interpreter lock and would miss the one-frame recook target. Work goes ahead without it; adding it later changes only M486.P4.T2.

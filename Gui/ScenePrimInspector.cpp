@@ -495,33 +495,41 @@ readBothStages(const ScenePrimInspectorRead& read,
     return ran;
 }
 
-// diffPrim() of the shown prim and the compared one at timeCode. Under both stages' locks.
+/**
+ * @brief What the inspector knows of how the compared prim differs from the shown one.
+ **/
+struct ComparedDiff {
+    SceneOps::ScenePrimDiff diff;
+    // False while a side has no stage, as before its node's first evaluation composes or after
+    // one that failed: nothing is marked then, and that side's columns stay blank.
+    bool stagesRead = false;
+    bool stageReadA = false;
+    bool stageReadB = false;
+};
+
+/**
+ * @brief diffPrim() of the shown prim and the compared one, under both stages' locks. Attribute
+ * values are left out: whole arrays would be compared while the main thread may wait for the
+ * shown stage's lock, so the rows compare the values each side reads at the frame, outside it.
+ **/
 void
 diffComparedPrims(const ScenePrimInspectorRead& read,
                   const SceneStage* a,
                   const SceneStage* b,
-                  double timeCode,
-                  SceneOps::ScenePrimDiff* diff)
+                  ComparedDiff* compared)
 {
-    SceneOps::SceneDiffTimes times;
-
-    times.timeCodes.push_back(timeCode);
-    if (!SceneOps::diffPrim(a ? a->getStage() : PXR_NS::UsdStageRefPtr(), read.getPath().toStdString(), b ? b->getStage() : PXR_NS::UsdStageRefPtr(), read.getCompare().path.toStdString(), times, diff)) {
-        // A Compare Path that names no prim compares with nothing.
-        diff->presentA = (a != nullptr);
-        diff->presentB = false;
+    compared->stageReadA = (a != nullptr);
+    compared->stageReadB = (b != nullptr);
+    compared->stagesRead = a && b;
+    compared->diff = SceneOps::ScenePrimDiff();
+    if (!compared->stagesRead) {
+        return;
     }
-}
-
-// The time code of the frame read, on the shown stage, or else the compared one.
-double
-comparedTimeCode(const ScenePrimInspectorRead& read,
-                 const SceneStage* a,
-                 const SceneStage* b)
-{
-    const SceneStage* stage = a ? a : b;
-
-    return stage ? SceneOps::frameToTimeCode(stage->getPayload(), read.getFrame(), read.getFramesPerSecond()) : 0.;
+    if (!SceneOps::diffPrim(a->getStage(), read.getPath().toStdString(), b->getStage(), read.getCompare().path.toStdString(), SceneOps::SceneDiffTimes(), &compared->diff, false)) {
+        // A Compare Path that names no prim compares with nothing.
+        compared->diff.presentA = true;
+        compared->diff.presentB = false;
+    }
 }
 
 // What diff finds different in the property name, or in the prim itself for an empty name: one
@@ -581,12 +589,16 @@ noPrimCell()
  * side only, and a row diff finds different. fields are diff's for the row.
  **/
 void
-markComparedRow(const SceneOps::ScenePrimDiff& diff,
+markComparedRow(const ComparedDiff& compared,
                 bool onA,
                 bool onB,
                 QStringList fields,
                 InspectorRow* row)
 {
+    if (!compared.stagesRead) {
+        return;
+    }
+    const SceneOps::ScenePrimDiff& diff = compared.diff;
     if (!diff.presentA || !diff.presentB) {
         markDiffering(QStringList() << (diff.presentA ? ScenePrimInspector::tr("B has no prim") : ScenePrimInspector::tr("A has no prim")), row);
 
@@ -612,18 +624,22 @@ unionOf(const std::vector<std::string>& a,
     return std::vector<std::string>(all.begin(), all.end());
 }
 
-// One side's value and author: "no prim" when the side has none, blank when it lacks the property.
+// One side's value and author: blank with no stage or without the property, "no prim" when the side has none.
 void
-appendComparedSide(bool primPresent,
+appendComparedSide(const ComparedDiff& compared,
+                   bool sideB,
                    bool defined,
                    const InspectorCell& value,
                    const InspectorCell& author,
                    InspectorRow* row)
 {
-    if (!primPresent) {
+    const bool stageRead = sideB ? compared.stageReadB : compared.stageReadA;
+    const bool primMissing = compared.stagesRead && !(sideB ? compared.diff.presentB : compared.diff.presentA);
+
+    if (primMissing) {
         row->push_back(noPrimCell());
         row->push_back(InspectorCell());
-    } else if (!defined) {
+    } else if (!stageRead || !defined) {
         row->push_back(InspectorCell());
         row->push_back(InspectorCell());
     } else {
@@ -644,8 +660,9 @@ comparedValueCell(const SceneOps::ScenePrimAttribute& attribute)
 
 /**
  * @brief The Attributes tab in compare mode: the authored and schema attributes of either prim,
- * each side's value and author, one lock call per row per side. The computed rows name no
- * property, so no diff covers them, and are left out.
+ * each side's value and author, one lock call per row per side. The values each side reads at
+ * the frame, through its own time codes, are compared outside the locks. The computed rows name
+ * no property, so no diff covers them, and are left out.
  **/
 bool
 readComparedAttributes(const ScenePrimInspectorRead& read,
@@ -655,7 +672,7 @@ readComparedAttributes(const ScenePrimInspectorRead& read,
     const std::string pathB = read.getCompare().path.toStdString();
     std::vector<std::string> namesA;
     std::vector<std::string> namesB;
-    SceneOps::ScenePrimDiff diff;
+    ComparedDiff diff;
 
     if (!readBothStages(read, [&](const SceneStage* a, const SceneStage* b) {
             if (a) {
@@ -664,7 +681,7 @@ readComparedAttributes(const ScenePrimInspectorRead& read,
             if (b) {
                 namesB = SceneOps::getAttributeNames(*b, pathB);
             }
-            diffComparedPrims(read, a, b, comparedTimeCode(read, a, b), &diff);
+            diffComparedPrims(read, a, b, &diff);
         })) {
         return false;
     }
@@ -692,9 +709,13 @@ readComparedAttributes(const ScenePrimInspectorRead& read,
             type = QString::fromStdString(attributeA.typeName + " / " + attributeB.typeName);
         }
         InspectorRow row { nameCell, cellOf(type) };
-        appendComparedSide(diff.presentA, definedA, comparedValueCell(attributeA), authorCell(attributeA.author), &row);
-        appendComparedSide(diff.presentB, definedB, comparedValueCell(attributeB), authorCell(attributeB.author), &row);
-        markComparedRow(diff, definedA, definedB, differingFields(diff, name, nullptr), &row);
+        appendComparedSide(diff, false, definedA, comparedValueCell(attributeA), authorCell(attributeA.author), &row);
+        appendComparedSide(diff, true, definedB, comparedValueCell(attributeB), authorCell(attributeB.author), &row);
+        QStringList fields = differingFields(diff.diff, name, nullptr);
+        if (definedA && definedB && (attributeA.value != attributeB.value)) {
+            fields << ScenePrimInspector::tr("value");
+        }
+        markComparedRow(diff, definedA, definedB, fields, &row);
         rows->push_back(std::move(row));
     }
 
@@ -862,7 +883,7 @@ readComparedRelationships(const ScenePrimInspectorRead& read,
     const std::string pathB = read.getCompare().path.toStdString();
     std::vector<std::string> namesA;
     std::vector<std::string> namesB;
-    SceneOps::ScenePrimDiff diff;
+    ComparedDiff diff;
 
     if (!readBothStages(read, [&](const SceneStage* a, const SceneStage* b) {
             if (a) {
@@ -871,7 +892,7 @@ readComparedRelationships(const ScenePrimInspectorRead& read,
             if (b) {
                 namesB = SceneOps::getRelationshipNames(*b, pathB);
             }
-            diffComparedPrims(read, a, b, comparedTimeCode(read, a, b), &diff);
+            diffComparedPrims(read, a, b, &diff);
         })) {
         return false;
     }
@@ -893,9 +914,9 @@ readComparedRelationships(const ScenePrimInspectorRead& read,
             return false;
         }
         InspectorRow row { cellOf(QString::fromStdString(name)) };
-        appendComparedSide(diff.presentA, definedA, targetsCell(relationshipA), authorCell(relationshipA.author), &row);
-        appendComparedSide(diff.presentB, definedB, targetsCell(relationshipB), authorCell(relationshipB.author), &row);
-        markComparedRow(diff, definedA, definedB, differingFields(diff, name, nullptr), &row);
+        appendComparedSide(diff, false, definedA, targetsCell(relationshipA), authorCell(relationshipA.author), &row);
+        appendComparedSide(diff, true, definedB, targetsCell(relationshipB), authorCell(relationshipB.author), &row);
+        markComparedRow(diff, definedA, definedB, differingFields(diff.diff, name, nullptr), &row);
         rows->push_back(std::move(row));
     }
 
@@ -963,7 +984,7 @@ readComparedMetadata(const ScenePrimInspectorRead& read,
     SceneOps::ScenePrimMetadata metadataA;
     SceneOps::ScenePrimMetadata metadataB;
     bool ofProperty = false;
-    SceneOps::ScenePrimDiff diff;
+    ComparedDiff diff;
 
     if (!readBothStages(read, [&](const SceneStage* a, const SceneStage* b) {
             if (!property.empty()) {
@@ -979,7 +1000,7 @@ readComparedMetadata(const ScenePrimInspectorRead& read,
                     SceneOps::readMetadata(*b, pathB, &metadataB);
                 }
             }
-            diffComparedPrims(read, a, b, comparedTimeCode(read, a, b), &diff);
+            diffComparedPrims(read, a, b, &diff);
         })) {
         return false;
     }
@@ -989,9 +1010,11 @@ readComparedMetadata(const ScenePrimInspectorRead& read,
     const QString prototypeB = prototypeText(metadataB);
     if (!prototypeA.isEmpty() || !prototypeB.isEmpty()) {
         InspectorRow row { cellOf(ScenePrimInspector::tr("Prototype")) };
-        appendComparedSide(diff.presentA, !prototypeA.isEmpty(), cellOf(prototypeA), InspectorCell(), &row);
-        appendComparedSide(diff.presentB, !prototypeB.isEmpty(), cellOf(prototypeB), InspectorCell(), &row);
-        markComparedRow(diff, !prototypeA.isEmpty(), !prototypeB.isEmpty(), (prototypeA != prototypeB) ? (QStringList() << ScenePrimInspector::tr("Prototype")) : QStringList(), &row);
+        appendComparedSide(diff, false, !prototypeA.isEmpty(), cellOf(prototypeA), InspectorCell(), &row);
+        appendComparedSide(diff, true, !prototypeB.isEmpty(), cellOf(prototypeB), InspectorCell(), &row);
+        // Prototype paths are names each stage makes up, so only an instance against a prototype differs.
+        const bool kindsDiffer = !prototypeA.isEmpty() && !prototypeB.isEmpty() && (metadataA.isPrototype != metadataB.isPrototype);
+        markComparedRow(diff, !prototypeA.isEmpty(), !prototypeB.isEmpty(), kindsDiffer ? (QStringList() << ScenePrimInspector::tr("Prototype")) : QStringList(), &row);
         rows->push_back(std::move(row));
     }
     std::map<std::string, const SceneOps::ScenePrimMetadata::Field*> fieldsA;
@@ -1017,9 +1040,9 @@ readComparedMetadata(const ScenePrimInspectorRead& read,
         const bool onA = a != fieldsA.end();
         const bool onB = b != fieldsB.end();
         InspectorRow row { cellOf(QString::fromStdString(key)) };
-        appendComparedSide(diff.presentA, onA, onA ? valueCell(a->second->value) : InspectorCell(), onA ? authorCell(a->second->author) : InspectorCell(), &row);
-        appendComparedSide(diff.presentB, onB, onB ? valueCell(b->second->value) : InspectorCell(), onB ? authorCell(b->second->author) : InspectorCell(), &row);
-        markComparedRow(diff, onA, onB, differingFields(diff, diffName, &key), &row);
+        appendComparedSide(diff, false, onA, onA ? valueCell(a->second->value) : InspectorCell(), onA ? authorCell(a->second->author) : InspectorCell(), &row);
+        appendComparedSide(diff, true, onB, onB ? valueCell(b->second->value) : InspectorCell(), onB ? authorCell(b->second->author) : InspectorCell(), &row);
+        markComparedRow(diff, onA, onB, differingFields(diff.diff, diffName, &key), &row);
         rows->push_back(std::move(row));
     }
 

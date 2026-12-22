@@ -4,6 +4,7 @@ Graph: USDSphere1 is Base; USDSphere1 -> USDSetAttribute1 (an int attribute on t
 a USDDiffWrite.
  1. Rendering the node writes a file whose only authored opinion is an over holding the changed attribute.
  2. The node shows no warning for that render, and it passes Layer through.
+ 2b. A USDRead of the written file, merged over Base by a USDMerge, composes the changed attribute.
  3. Connecting both inputs to one node and rendering again writes an empty layer and shows the
     "Base and Layer are the same" warning.
  4. An empty File fails the render with an error.
@@ -25,7 +26,7 @@ ATTRIBUTE = "m578:count"
 ATTRIBUTE_VALUE = 7
 
 try:
-    from pxr import Sdf
+    from pxr import Sdf, Usd
 
     import guitest as gt
     from guitest import OUT, check, plugin_problem, require, run
@@ -107,6 +108,27 @@ try:
         check(not others, "the over holds no other property (got %r)" % (others,))
         check(not any(p.specifier == Sdf.SpecifierDef for p in prims), "no prim is written whole")
         check(message(writer) == "", "a render with a difference shows no warning (%r)" % (message(writer),))
+
+        gt.section("read back over Base")
+        read = make("USDRead", 600, 0)
+        param(read, "filename").setValue(path)
+        merge = make("USDMerge", 600, 150)
+        require(merge.connectInput(0, base), "connect Base to USDMerge input 0")
+        require(merge.connectInput(1, read), "connect the read file to USDMerge input 1")
+        require(set_choice(param(merge, "opinionOrder"), "higher"), "higher inputs win in USDMerge")
+        probe = make("USDWrite", 600, 300)
+        require(set_choice(param(probe, "exportMode"), "flattened"), "the probe writes a flattened stage")
+        require(probe.connectInput(0, merge), "connect USDMerge to the probe USDWrite")
+        yield ("sleep", SETTLE_MS)
+        composed_path = render_to(probe, "diff-write-composed.usda")
+        check(os.path.isfile(composed_path), "the probe writes " + composed_path)
+        composed = Usd.Stage.Open(composed_path) if os.path.isfile(composed_path) else None
+        require(composed is not None, "the composed stage opens")
+        values = [prim.GetAttribute(ATTRIBUTE).Get() for prim in composed.Traverse() if prim.HasAttribute(ATTRIBUTE)]
+        check(values == [ATTRIBUTE_VALUE],
+              "Base with the read file over it composes %s = %d on one prim (got %r)" % (ATTRIBUTE, ATTRIBUTE_VALUE, values))
+        check(message(read) == "", "USDRead loads the written file without a message (%r)" % (message(read),))
+        composed = None
 
         gt.section("same inputs")
         require(writer.disconnectInput(1) is not False, "disconnect Layer")

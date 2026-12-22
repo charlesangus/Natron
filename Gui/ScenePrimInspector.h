@@ -209,9 +209,11 @@ void openScenePrimFullValue(QWidget* parent,
  * (setCompare()) and ends the comparison when the node goes (endCompare()). Attributes,
  * Relationships and Metadata then list the rows of either prim, with A's value and author, the
  * shown prim's, beside B's, the compared one's; a side without the prim reads "no prim", and a
- * side without a row's property or field is blank. SceneOps::diffPrim() at the frame marks the
- * rows that differ, every row when a side lacks the prim, with a bar before the first column and
- * the row tinted (each cell's Qt::UserRole + 1 data is then true). Attributes leaves out its
+ * side without a row's property or field is blank, as is every row of a side whose node has no
+ * stage yet or failed, and then nothing is marked. SceneOps::diffPrim(), with attribute values
+ * compared as each side reads them at the frame, marks the rows that differ, every row when a
+ * side lacks the prim, with a bar before the first column and the row tinted (each cell's
+ * Qt::UserRole + 1 data is then true). Attributes leaves out its
  * computed rows, which no diff covers. Differences Only hides the rows that do not differ. The
  * other tabs show A only, with a note above them saying so.
  *

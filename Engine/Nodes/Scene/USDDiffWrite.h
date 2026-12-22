@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/USDWriterKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
 // Py_LIMITED_API, which USD's headers cannot be compiled under.
@@ -126,14 +127,10 @@ private:
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    void refreshFrameRangeKnobs();
-
     KnobOutputFileWPtr _filename;
     KnobChoiceWPtr _pathMode;
     KnobBoolWPtr _exportLiveTextures;
-    KnobChoiceWPtr _frameRange;
-    KnobIntWPtr _firstFrame;
-    KnobIntWPtr _lastFrame;
+    UsdWriterKnobs::FrameRangeKnobs _range;
     std::atomic<U64> _writeCount;
 };
 

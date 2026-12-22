@@ -11,7 +11,8 @@ viewer shows the first (A), opened with no payload loaded; no viewer shows the s
   - with the viewer on a USDSphere and Compare To on a USDSetAttribute below it setting radius,
     Attributes shows Value A and Value B, only the radius row is marked, and Differences Only
     leaves that one row; the Composition tab, which does not compare, carries the note saying so;
-  - a Compare Path naming no prim reads "no prim" in every row's Value B and marks every row.
+  - a Compare Path naming no prim reads "no prim" in every row's Value B and marks every row;
+  - comparing with a USDRead that has no file, so no stage, leaves Value B blank and marks nothing.
 Screenshots: scene_inspector_compare.png, the compare view with the radius row marked, and
 scene_inspector_compare_differences_only.png, the same with Differences Only on.
 
@@ -410,6 +411,29 @@ try:
         path_field.setText("")
         path_field.editingFinished.emit()
         yield ("sleep", SETTLE_MS)
+
+        # B's node fails, so B has no stage.
+        no_file = app.createNode("USDRead")
+        require(no_file is not None, "create a USDRead with no file", plugin_problem("USDRead"))
+        name_no_file = no_file.getScriptName()
+        chooser.showPopup()
+        chooser.hidePopup()
+        index = chooser.findData(name_no_file)
+        require(index > 0, "Compare To lists the USDRead with no file")
+        chooser.setCurrentIndex(index)
+
+        def no_stage_shown():
+            rows_now = attribute_rows()
+            status = str(inspector().property("natronSceneGraphInspectorCompareStatus") or "")
+            return (settled_on(sphere_prim) and inspector().property("natronSceneGraphInspectorCompareNode") == name_no_file
+                    and "failed" in status and headers() == COMPARED_ATTRIBUTE_HEADERS and len(rows_now) > 1
+                    and all(cells[VALUE_B] == "" for cells, _ in rows_now))
+
+        ok = yield ("until", no_stage_shown, POLL_TIMEOUT_S)
+        check(ok, "with B's node failed every Value B is blank (state %r, rows %r)" % (compare_state(), attribute_rows()[:12]))
+        rows_now = attribute_rows()
+        check(not any(marked for _, marked in rows_now), "nothing is marked while B has no stage (got %r)" % (marked_names(),))
+        check(any(cells[2] for cells, _ in rows_now), "A's values show while B has no stage")
 
     def steps():
         require(viewer.connectInput(0, usd_a), "connect the Viewer to the first USDRead")

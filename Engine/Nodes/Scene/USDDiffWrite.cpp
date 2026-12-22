@@ -26,7 +26,6 @@
 #include "USDDiffWrite.h"
 
 #include <algorithm>
-#include <cmath>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -37,7 +36,6 @@
 #include <QStringList>
 
 #include "Engine/AppInstance.h"
-#include "Engine/ChoiceOption.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -47,6 +45,7 @@
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/USDWriteFiles.h"
+#include "Engine/Nodes/Scene/USDWriterKnobs.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
@@ -64,17 +63,6 @@ primHook()
     std::lock_guard<std::mutex> lock(primHookMutex);
 
     return primHookStorage;
-}
-
-void
-setSecretAndDisabled(const KnobIPtr& knob,
-                     bool secret)
-{
-    if (!knob) {
-        return;
-    }
-    knob->setSecret(secret);
-    knob->setAllDimensionsEnabled(!secret);
 }
 
 // The file of each layer stage composes, as UsdExportLayout::comparisonPath() gives it.
@@ -130,88 +118,30 @@ USDDiffWrite::initializeKnobs()
     page->addKnob(filename);
     _filename = filename;
 
-    KnobChoicePtr pathMode = createKnob<KnobChoice>(tr("Asset Paths"));
-    pathMode->setName(kUSDDiffWriteParamPathMode);
-    pathMode->setHintToolTip(tr("How the file refers to other files: the textures and other assets the difference names."));
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("relative", tr("Relative").toStdString(),
-                                       tr("Relative to the written file's directory, so the files can move together. A path "
-                                          "that cannot be made relative is written absolute.")
-                                           .toStdString()));
-        options.push_back(ChoiceOption("absolute", tr("Absolute").toStdString(),
-                                       tr("Absolute, so the written file can move on its own.").toStdString()));
-        pathMode->populateChoices(options);
-    }
-    pathMode->setDefaultValue(USDWrite::ePathModeRelative);
-    pathMode->setAnimationEnabled(false);
-    page->addKnob(pathMode);
-    _pathMode = pathMode;
+    _pathMode = UsdWriterKnobs::createPathMode(this, page, kUSDDiffWriteParamPathMode,
+                                               tr("How the file refers to other files: the textures and other assets the difference names."));
 
-    KnobBoolPtr exportLiveTextures = createKnob<KnobBool>(tr("Export Live Textures"));
-    exportLiveTextures->setName(kUSDDiffWriteParamExportLiveTextures);
-    exportLiveTextures->setHintToolTip(tr("Renders the images a USDPreviewSurface's image inputs feed the Layer scene, where the "
-                                          "difference names them, to OpenEXR files in <file name>_textures beside the file, one "
-                                          "per frame for an image that changes over time, and points the materials at them. "
-                                          "Off, the file names the images as only this Natron session can read them."));
-    exportLiveTextures->setDefaultValue(true);
-    exportLiveTextures->setAnimationEnabled(false);
-    page->addKnob(exportLiveTextures);
-    _exportLiveTextures = exportLiveTextures;
+    _exportLiveTextures = UsdWriterKnobs::createExportLiveTextures(this, page, kUSDDiffWriteParamExportLiveTextures,
+                                                                   tr("Renders the images a USDPreviewSurface's image inputs feed the Layer scene, where the "
+                                                                      "difference names them, to OpenEXR files in <file name>_textures beside the file, one "
+                                                                      "per frame for an image that changes over time, and points the materials at them. "
+                                                                      "Off, the file names the images as only this Natron session can read them."));
 
-    KnobChoicePtr frameRange = createKnob<KnobChoice>(tr("Frame Range"));
-    frameRange->setName(kUSDDiffWriteParamFrameRange);
-    frameRange->setHintToolTip(tr("The frames over which Base and Layer are compared and whose time samples the "
-                                  "difference holds."));
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("project", tr("Project").toStdString(),
-                                       tr("The project's frame range.").toStdString()));
-        options.push_back(ChoiceOption("manual", tr("Manual").toStdString(),
-                                       tr("First Frame to Last Frame.").toStdString()));
-        frameRange->populateChoices(options);
-    }
-    frameRange->setDefaultValue(USDWrite::eFrameRangeProject);
-    frameRange->setAnimationEnabled(false);
-    page->addKnob(frameRange);
-    _frameRange = frameRange;
-
-    KnobIntPtr firstFrame = createKnob<KnobInt>(tr("First Frame"));
-    firstFrame->setName(kUSDDiffWriteParamFirstFrame);
-    firstFrame->setHintToolTip(tr("The first frame to compare and write, when the frame range is Manual."));
-    firstFrame->setDefaultValue(0);
-    firstFrame->setAnimationEnabled(false);
-    firstFrame->disableSlider();
-    firstFrame->setAddNewLine(false);
-    page->addKnob(firstFrame);
-    _firstFrame = firstFrame;
-
-    KnobIntPtr lastFrame = createKnob<KnobInt>(tr("Last Frame"));
-    lastFrame->setName(kUSDDiffWriteParamLastFrame);
-    lastFrame->setHintToolTip(tr("The last frame to compare and write, when the frame range is Manual."));
-    lastFrame->setDefaultValue(0);
-    lastFrame->setAnimationEnabled(false);
-    lastFrame->disableSlider();
-    page->addKnob(lastFrame);
-    _lastFrame = lastFrame;
-
-    refreshFrameRangeKnobs();
+    UsdWriterKnobs::FrameRangeSpec rangeSpec;
+    rangeSpec.frameRangeName = kUSDDiffWriteParamFrameRange;
+    rangeSpec.firstFrameName = kUSDDiffWriteParamFirstFrame;
+    rangeSpec.lastFrameName = kUSDDiffWriteParamLastFrame;
+    rangeSpec.frameRangeToolTip = tr("The frames over which Base and Layer are compared and whose time samples the "
+                                     "difference holds.");
+    rangeSpec.firstFrameToolTip = tr("The first frame to compare and write, when the frame range is Manual.");
+    rangeSpec.lastFrameToolTip = tr("The last frame to compare and write, when the frame range is Manual.");
+    _range = UsdWriterKnobs::createFrameRange(this, page, rangeSpec);
 } // USDDiffWrite::initializeKnobs
 
 void
 USDDiffWrite::onKnobsLoaded()
 {
-    refreshFrameRangeKnobs();
-}
-
-void
-USDDiffWrite::refreshFrameRangeKnobs()
-{
-    KnobChoicePtr frameRange = _frameRange.lock();
-    const bool manual = frameRange && (frameRange->getValue() == USDWrite::eFrameRangeManual);
-
-    setSecretAndDisabled(_firstFrame.lock(), !manual);
-    setSecretAndDisabled(_lastFrame.lock(), !manual);
+    UsdWriterKnobs::refresh(_range);
 }
 
 bool
@@ -224,47 +154,21 @@ USDDiffWrite::knobChanged(KnobI* k,
     if (reason == eValueChangedReasonTimeChanged) {
         return false;
     }
-    KnobChoicePtr frameRange = _frameRange.lock();
-    if (!frameRange || (k != frameRange.get())) {
-        return false;
-    }
-    KnobIntPtr firstFrame = _firstFrame.lock();
-    KnobIntPtr lastFrame = _lastFrame.lock();
-    // Switching to Manual starts from the project's range rather than from 0 to 0.
-    if ((frameRange->getValue() == USDWrite::eFrameRangeManual) && firstFrame && lastFrame && (firstFrame->getValue() == 0) && (lastFrame->getValue() == 0)) {
-        double first = 0.;
-        double last = 0.;
-        getApp()->getFrameRange(&first, &last);
-        firstFrame->setValue((int)std::floor(first));
-        lastFrame->setValue((int)std::floor(last));
-    }
-    refreshFrameRangeKnobs();
 
-    return true;
+    return UsdWriterKnobs::onKnobChanged(_range, k, getApp());
 }
 
 void
 USDDiffWrite::getFrameRange(double* first,
                             double* last)
 {
-    KnobChoicePtr frameRange = _frameRange.lock();
-    KnobIntPtr firstFrame = _firstFrame.lock();
-    KnobIntPtr lastFrame = _lastFrame.lock();
-
-    if (frameRange && (frameRange->getValue() == USDWrite::eFrameRangeManual) && firstFrame && lastFrame) {
-        *first = firstFrame->getValue();
-        *last = lastFrame->getValue();
-    } else {
-        getApp()->getFrameRange(first, last);
-    }
+    UsdWriterKnobs::getFrameRange(_range, getApp(), first, last);
 }
 
 bool
 USDDiffWrite::dependsOnProjectFrameRange() const
 {
-    KnobChoicePtr frameRange = _frameRange.lock();
-
-    return !frameRange || (frameRange->getValue() != USDWrite::eFrameRangeManual);
+    return UsdWriterKnobs::dependsOnProjectFrameRange(_range);
 }
 
 StatusEnum

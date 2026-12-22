@@ -3860,15 +3860,12 @@ namespace {
     }
 
     void
-    diffAttribute(const PXR_NS::UsdAttribute& a,
-                  const PXR_NS::UsdAttribute& b,
-                  const std::string& name,
-                  const SceneDiffTimes& times,
-                  ScenePrimDiff* diff)
+    diffAttributeValues(const PXR_NS::UsdAttribute& a,
+                        const PXR_NS::UsdAttribute& b,
+                        const std::string& name,
+                        const SceneDiffTimes& times,
+                        ScenePrimDiff* diff)
     {
-        if (a.GetTypeName() != b.GetTypeName()) {
-            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "typeName");
-        }
         PXR_NS::VtValue defaultA;
         PXR_NS::VtValue defaultB;
         a.Get(&defaultA, PXR_NS::UsdTimeCode::Default());
@@ -3893,6 +3890,22 @@ namespace {
                     break;
                 }
             }
+        }
+    }
+
+    void
+    diffAttribute(const PXR_NS::UsdAttribute& a,
+                  const PXR_NS::UsdAttribute& b,
+                  const std::string& name,
+                  const SceneDiffTimes& times,
+                  bool compareValues,
+                  ScenePrimDiff* diff)
+    {
+        if (a.GetTypeName() != b.GetTypeName()) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "typeName");
+        }
+        if (compareValues) {
+            diffAttributeValues(a, b, name, times, diff);
         }
         PXR_NS::SdfPathVector connectionsA;
         PXR_NS::SdfPathVector connectionsB;
@@ -3944,7 +3957,8 @@ diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
          const PXR_NS::UsdStageRefPtr& stageB,
          const std::string& pathB,
          const SceneDiffTimes& times,
-         ScenePrimDiff* diff)
+         ScenePrimDiff* diff,
+         bool compareAttributeValues)
 {
     *diff = ScenePrimDiff();
     if (!PXR_NS::SdfPath::IsValidPathString(pathA) || !PXR_NS::SdfPath::IsValidPathString(pathB)) {
@@ -3981,6 +3995,15 @@ diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
         addDiffEntry(diff, std::string(), ScenePrimDiff::eChanged, "active");
     }
     diffMetadata(a, b, std::string(), primDiffSkippedFields(), diff);
+    // The composed apiSchemas value keeps the list-op form each side authored, so the same
+    // schemas prepended on one side and listed explicitly on the other would compare unequal.
+    if (a.GetAppliedSchemas() == b.GetAppliedSchemas()) {
+        const std::string& apiSchemas = PXR_NS::UsdTokens->apiSchemas.GetString();
+        const auto sameSchemas = [&apiSchemas](const ScenePrimDiff::Entry& entry) {
+            return entry.name.empty() && (entry.field == apiSchemas);
+        };
+        diff->entries.erase(std::remove_if(diff->entries.begin(), diff->entries.end(), sameSchemas), diff->entries.end());
+    }
 
     std::set<std::string> names;
     for (const PXR_NS::TfToken& name : a.GetPropertyNames()) {
@@ -4008,7 +4031,7 @@ diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
             continue;
         }
         if (attributeA) {
-            diffAttribute(attributeA, attributeB, name, times, diff);
+            diffAttribute(attributeA, attributeB, name, times, compareAttributeValues, diff);
         } else {
             PXR_NS::SdfPathVector targetsA;
             PXR_NS::SdfPathVector targetsB;
@@ -4060,21 +4083,11 @@ namespace {
     }
 
     void
-    dropInstancingEntries(const PXR_NS::UsdPrim& base,
-                          const PXR_NS::UsdPrim& layer,
-                          ScenePrimDiff* diff)
+    dropInstancingEntries(ScenePrimDiff* diff)
     {
-        if (!base || !layer) {
-            return;
-        }
         const std::string& instanceable = PXR_NS::SdfFieldKeys->Instanceable.GetString();
-        const std::string& apiSchemas = PXR_NS::UsdTokens->apiSchemas.GetString();
-        // The composed apiSchemas value keeps the list-op form each side authored, so the same
-        // schemas prepended on one side and listed explicitly on the other would compare unequal.
-        const bool sameSchemas = (base.GetAppliedSchemas() == layer.GetAppliedSchemas());
-
-        const auto dropped = [&](const ScenePrimDiff::Entry& entry) {
-            return entry.name.empty() && ((entry.field == instanceable) || (sameSchemas && (entry.field == apiSchemas)));
+        const auto dropped = [&instanceable](const ScenePrimDiff::Entry& entry) {
+            return entry.name.empty() && (entry.field == instanceable);
         };
 
         diff->entries.erase(std::remove_if(diff->entries.begin(), diff->entries.end(), dropped), diff->entries.end());
@@ -4133,7 +4146,7 @@ namespace {
 
             prim.path = pathString;
             diffPrim(walk.base, pathString, walk.layer, pathString, *walk.times, &prim.diff);
-            dropInstancingEntries(base, layer, &prim.diff);
+            dropInstancingEntries(&prim.diff);
             if (!prim.diff.entries.empty()) {
                 walk.diff->prims.push_back(std::move(prim));
             }
@@ -4354,6 +4367,77 @@ namespace {
         return true;
     }
 
+    // The specs of object's opinions, strongest first.
+    std::vector<PXR_NS::SdfSpecHandle>
+    opinionStack(const PXR_NS::UsdObject& object)
+    {
+        std::vector<PXR_NS::SdfSpecHandle> stack;
+
+        if (object.Is<PXR_NS::UsdPrim>()) {
+            for (const PXR_NS::SdfPrimSpecHandle& spec : object.As<PXR_NS::UsdPrim>().GetPrimStack()) {
+                stack.push_back(spec);
+            }
+        } else if (object.Is<PXR_NS::UsdProperty>()) {
+            for (const PXR_NS::SdfPropertySpecHandle& spec : object.As<PXR_NS::UsdProperty>().GetPropertyStack()) {
+                stack.push_back(spec);
+            }
+        }
+
+        return stack;
+    }
+
+    /**
+     * @brief value, found at keyPath inside the composed metadata of key, with its relative asset
+     * paths made absolute against the layer of the strongest opinion holding it. Each entry of a
+     * dictionary is anchored on its own, since the entries merge from different layers.
+     **/
+    PXR_NS::VtValue
+    anchorMetadata(const PXR_NS::VtValue& value,
+                   const PXR_NS::TfToken& key,
+                   const std::vector<PXR_NS::SdfSpecHandle>& stack,
+                   std::vector<std::string>* keyPath)
+    {
+        if (value.IsHolding<PXR_NS::VtDictionary>()) {
+            PXR_NS::VtDictionary dictionary = value.UncheckedGet<PXR_NS::VtDictionary>();
+            for (auto& item : dictionary) {
+                keyPath->push_back(item.first);
+                item.second = anchorMetadata(item.second, key, stack, keyPath);
+                keyPath->pop_back();
+            }
+
+            return PXR_NS::VtValue(dictionary);
+        }
+        if (!value.IsHolding<PXR_NS::SdfAssetPath>() && !value.IsHolding<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>()) {
+            return value;
+        }
+        for (const PXR_NS::SdfSpecHandle& spec : stack) {
+            if (!spec || !spec->HasInfo(key)) {
+                continue;
+            }
+            PXR_NS::VtValue opinion = spec->GetInfo(key);
+            bool found = true;
+            for (const std::string& entry : *keyPath) {
+                if (!opinion.IsHolding<PXR_NS::VtDictionary>()) {
+                    found = false;
+                    break;
+                }
+                const PXR_NS::VtDictionary& dictionary = opinion.UncheckedGet<PXR_NS::VtDictionary>();
+                const auto inner = dictionary.find(entry);
+                if (inner == dictionary.end()) {
+                    found = false;
+                    break;
+                }
+                PXR_NS::VtValue next = inner->second;
+                opinion.Swap(next);
+            }
+            if (found) {
+                return ComposedCopy::anchorAssets(value, spec->GetLayer());
+            }
+        }
+
+        return value;
+    }
+
     // Writes Layer's metadata value for key, warning about dictionary keys only Base has, since a
     // dictionary opinion merges with the weaker ones rather than replacing them.
     void
@@ -4371,7 +4455,8 @@ namespace {
         if (!layer.GetMetadata(key, &value)) {
             return;
         }
-        spec->SetInfo(key, value);
+        std::vector<std::string> keyPath;
+        spec->SetInfo(key, anchorMetadata(value, key, opinionStack(layer), &keyPath));
 
         PXR_NS::VtValue baseValue;
         if (base && base.GetMetadata(key, &baseValue) && baseValue.IsHolding<PXR_NS::VtDictionary>() && value.IsHolding<PXR_NS::VtDictionary>()) {

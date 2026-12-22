@@ -28,12 +28,17 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <fstream>
 #include <functional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <QDir>
+#include <QTemporaryDir>
 
 #include "Engine/Nodes/Scene/SceneOps.h"
 
@@ -175,6 +180,30 @@ TEST(SceneDiff, DefaultOnlyChangeIsOneDefaultEntry)
 
     ASSERT_EQ(1u, diff.entries.size()) << describe(diff);
     EXPECT_TRUE(hasEntry(diff, "y", ScenePrimDiff::eChanged, "default")) << describe(diff);
+}
+
+TEST(SceneDiff, WithoutAttributeValuesOnlyTypeConnectionsAndMetadataDiffer)
+{
+    const std::string bodyA = "def Xform \"P\"\n{\n    double y = 4\n    float z = 1\n}\n";
+    const std::string bodyB = "def Xform \"P\"\n{\n    double y = 5\n    double z = 1\n}\n";
+    ScenePrimDiff diff;
+
+    ASSERT_TRUE(SceneOps::diffPrim(stageOf(bodyA), "/P", stageOf(bodyB), "/P", rangeOf(1., 3.), &diff, false));
+    ASSERT_EQ(1u, diff.entries.size()) << describe(diff);
+    EXPECT_TRUE(hasEntry(diff, "z", ScenePrimDiff::eChanged, "typeName")) << describe(diff);
+}
+
+TEST(SceneDiff, SameSchemasInAnotherListOpFormGiveNoEntry)
+{
+    const std::string prepended = "def Xform \"P\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n}\n";
+    const std::string explicitly = "def Xform \"P\" (\n    apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n}\n";
+    const ScenePrimDiff same = diffOf(prepended, explicitly, SceneDiffTimes());
+
+    EXPECT_TRUE(same.entries.empty()) << describe(same);
+
+    const ScenePrimDiff removed = diffOf(prepended, "def Xform \"P\"\n{\n}\n", SceneDiffTimes());
+
+    EXPECT_TRUE(hasEntry(removed, "", ScenePrimDiff::eRemoved, "apiSchemas")) << describe(removed);
 }
 
 TEST(SceneDiff, OneChangedSampleIsReportedAtItsTime)
@@ -778,6 +807,51 @@ TEST(SceneDiffStages, RemovedMetadataAndPropertiesWarnOrBlock)
     ASSERT_TRUE(delta.delta->HasField(PXR_NS::SdfPath("/P.gone"), PXR_NS::SdfFieldKeys->TargetPaths, &targets)) << exported(delta.delta);
     EXPECT_TRUE(targets.IsExplicit());
     EXPECT_TRUE(targets.GetExplicitItems().empty());
+}
+
+TEST(SceneDiffStages, AssetMetadataIsAnchoredToTheLayerAuthoringIt)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string root = tmp.path().toStdString();
+    ASSERT_TRUE(QDir(tmp.path()).mkpath(QString::fromUtf8("inner")));
+    {
+        std::ofstream inner(root + "/inner/inner.usda");
+        inner << "#usda 1.0\nover \"P\" (\n    assetInfo = {\n        asset identifier = @./tex/a.png@\n    }\n"
+                 "    customData = {\n        asset texture = @./tex/b.png@\n    }\n)\n{\n}\n";
+    }
+    {
+        std::ofstream layer(root + "/layer.usda");
+        layer << "#usda 1.0\n(\n    subLayers = [\n        @inner/inner.usda@\n    ]\n)\n\ndef Xform \"P\"\n{\n}\n";
+    }
+    const PXR_NS::UsdStageRefPtr base = stageOf("def Xform \"P\"\n{\n}\n");
+    const PXR_NS::UsdStageRefPtr layer = PXR_NS::UsdStage::Open(root + "/layer.usda", PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(bool(layer));
+    const SceneDiffTimes times = rangeOf(1., 3.);
+    SceneStageDiff diff;
+    ASSERT_TRUE(SceneOps::diffStages(base, layer, times, std::function<bool()>(), &diff));
+    const PXR_NS::SdfLayerRefPtr delta = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(SceneOps::authorDelta(base, layer, diff, times, delta, &warnings));
+
+    const PXR_NS::SdfPrimSpecHandle spec = delta->GetPrimAtPath(PXR_NS::SdfPath("/P"));
+    ASSERT_TRUE(bool(spec)) << exported(delta);
+    const std::string anchored = root + "/inner/tex/";
+    const std::pair<PXR_NS::TfToken, std::string> expected[] = {
+        { PXR_NS::SdfFieldKeys->AssetInfo, "identifier" },
+        { PXR_NS::SdfFieldKeys->CustomData, "texture" },
+    };
+    const std::string files[] = { "a.png", "b.png" };
+    for (int i = 0; i < 2; ++i) {
+        const PXR_NS::VtValue info = spec->GetInfo(expected[i].first);
+        ASSERT_TRUE(info.IsHolding<PXR_NS::VtDictionary>()) << expected[i].first.GetString() << "\n"
+                                                            << exported(delta);
+        const PXR_NS::VtDictionary& dictionary = info.UncheckedGet<PXR_NS::VtDictionary>();
+        const auto entry = dictionary.find(expected[i].second);
+        ASSERT_TRUE(entry != dictionary.end()) << exported(delta);
+        ASSERT_TRUE(entry->second.IsHolding<PXR_NS::SdfAssetPath>()) << exported(delta);
+        EXPECT_EQ(anchored + files[i], entry->second.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath()) << exported(delta);
+    }
 }
 
 TEST(SceneDiffStages, AbortStopsTheWalk)

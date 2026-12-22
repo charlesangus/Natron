@@ -987,18 +987,22 @@ struct ScenePrimDiff {
  * @brief Compares the composed prim at pathB of stageB with the one at pathA of stageA: presence,
  * type, specifier, active, metadata, and each property (schema properties included) by type,
  * default value, values at times, relationship targets, attribute connections and metadata.
- * Composition arcs are compared through the values they compose, not as fields. A prim on one
- * side only gives one added or removed entry and nothing about its properties. A null stage holds
- * no prim. Values are compared with VtValue equality, exactly: no tolerance for floating values,
- * and a NaN never equals itself. Fails, leaving diff empty, when a path is not a prim path. Never
- * loads a payload. Caller holds both stages' locks.
+ * Composition arcs are compared through the values they compose, not as fields. "apiSchemas" is
+ * reported only when the applied schemas differ, not when the same ones are authored in another
+ * list-op form. A prim on one side only gives one added or removed entry and nothing about its
+ * properties. A null stage holds no prim. Values are compared with VtValue equality, exactly: no
+ * tolerance for floating values, and a NaN never equals itself. With compareAttributeValues
+ * false, attributes are compared by type, connections and metadata only, never giving "default"
+ * or "timeSamples", and times is unused. Fails, leaving diff empty, when a path is not a prim
+ * path. Never loads a payload. Caller holds both stages' locks.
  **/
 bool diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
               const std::string& pathA,
               const PXR_NS::UsdStageRefPtr& stageB,
               const std::string& pathB,
               const SceneDiffTimes& times,
-              ScenePrimDiff* diff);
+              ScenePrimDiff* diff,
+              bool compareAttributeValues = true);
 
 /**
  * @brief How a Layer stage differs from a Base stage, as diffStages() finds it: A is Base and B
@@ -1031,8 +1035,7 @@ struct SceneStageDiff {
  * - A prim inactive on one side and absent on the other is no difference, since a removal is
  *   written as a deactivation; the children of a prim inactive in Layer are not compared.
  * - Instancing is compared through what the instance proxies hold, so the "instanceable" field is
- *   left out, and "apiSchemas" is reported only when the applied schemas differ. Instances of the
- *   same pair of prototypes are compared once.
+ *   left out. Instances of the same pair of prototypes are compared once.
  * - A "primOrder" entry is added on a prim (or "/") when Layer's children are not in the order
  *   Base's are followed by the ones only Layer has. Prims inactive on one side and absent on the
  *   other are left out of that order.

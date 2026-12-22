@@ -127,6 +127,24 @@ public:
         eOutputStyleNub
     };
 
+    enum PipeShapeEnum {
+        ePipeShapeStraight = 0,
+        ePipeShapeBezier
+    };
+
+    // How the node graph draws the nodes of a family; the values are the choices' indices.
+    enum NodeStyleEnum {
+        eNodeStyleClassic = 0,
+        eNodeStyleVertical
+    };
+
+    // The families of nodes that each have their own style preference.
+    enum NodeFamilyEnum {
+        eNodeFamilyImage = 0,
+        eNodeFamilyUsd,
+        eNodeFamilyGeometry
+    };
+
     // When the 3D viewer draws boxes in place of the scene.
     enum SceneStandInModeEnum {
         eSceneStandInModeOff = 0,
@@ -299,6 +317,10 @@ public:
     int getOutputStubLength() const;
 
     OutputStyleEnum getOutputStyle() const;
+
+    PipeShapeEnum getPipeShape() const;
+
+    NodeStyleEnum getNodeStyle(NodeFamilyEnum family) const;
 
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
@@ -848,6 +870,11 @@ private:
     KnobIntPtr _disconnectedArrowLength;
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
+    KnobSeparatorPtr _nodeStylesSeparator;
+    KnobChoicePtr _pipeShape;
+    KnobChoicePtr _imageNodeStyle;
+    KnobChoicePtr _usdNodeStyle;
+    KnobChoicePtr _geometryNodeStyle;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;

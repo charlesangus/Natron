@@ -12,6 +12,13 @@ Material Pattern picks the materials, by path or pattern as in the other scene
 nodes. Prims it matches that are not materials are left out; with nothing
 matched the scene passes through unchanged and the node warns.
 
+A material that reaches the scene through a USDAssignMaterial's Material input
+is moved under the project's Materials Scope, so a material made at
+`/Looks/Metal` is at `/materials/Looks/Metal` downstream. When the pattern is
+a list of paths that match nothing, the warning names the materials in the
+scope those paths most likely meant: the same path under the scope, or else
+the materials there with the same name.
+
 ## Rows
 
 Each row of Tweaks edits one input:

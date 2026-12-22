@@ -77,6 +77,7 @@ NotificationCenter::post(NotificationSeverityEnum severity,
             if ((newest.severity == severity) && (newest.title == title) && (newest.message == message)) {
                 ++newest.count;
                 newest.read = false;
+                newest.dismissed = false;
                 newest.time = now;
                 id = newest.id;
             }
@@ -115,6 +116,20 @@ NotificationCenter::entries() const
     std::lock_guard<std::mutex> lock(_mutex);
 
     return _entries;
+}
+
+std::deque<Notification>
+NotificationCenter::undismissedEntries() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::deque<Notification> ret;
+    for (const Notification& e : _entries) {
+        if (!e.dismissed) {
+            ret.push_back(e);
+        }
+    }
+
+    return ret;
 }
 
 int
@@ -159,6 +174,49 @@ NotificationCenter::markAllRead()
         for (Notification& e : _entries) {
             if (!e.read) {
                 e.read = true;
+                modified = true;
+            }
+        }
+    }
+    if (modified) {
+        Q_EMIT changed();
+    }
+}
+
+bool
+NotificationCenter::dismiss(quint64 id)
+{
+    bool found = false;
+    bool modified = false;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (Notification& e : _entries) {
+            if (e.id == id) {
+                found = true;
+                modified = !e.read || !e.dismissed;
+                e.read = true;
+                e.dismissed = true;
+                break;
+            }
+        }
+    }
+    if (modified) {
+        Q_EMIT changed();
+    }
+
+    return found;
+}
+
+void
+NotificationCenter::dismissAll()
+{
+    bool modified = false;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (Notification& e : _entries) {
+            if (!e.read || !e.dismissed) {
+                e.read = true;
+                e.dismissed = true;
                 modified = true;
             }
         }

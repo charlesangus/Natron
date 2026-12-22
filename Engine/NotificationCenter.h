@@ -66,6 +66,8 @@ struct Notification {
     QDateTime time;
     int count;
     bool read;
+    // Out of the bell's history and the toasts, but still listed by the Messages panel.
+    bool dismissed;
     std::vector<NotificationAction> actions;
 
     Notification()
@@ -77,6 +79,7 @@ struct Notification {
         , time()
         , count(1)
         , read(false)
+        , dismissed(false)
         , actions()
     {
     }
@@ -99,8 +102,8 @@ public:
 
     /**
      * @brief Appends a notification, or merges it into the newest one when severity, title and message are all
-     * equal (count is incremented and the entry becomes unread again, keeping the actions it was first posted
-     * with). The oldest entry is dropped past kMaxEntries.
+     * equal (count is incremented and the entry becomes unread and undismissed again, keeping the actions it was
+     * first posted with). The oldest entry is dropped past kMaxEntries.
      * When writeToErrorLog is set the message is also written to the error log with the title as context.
      * @returns the id of the entry holding the notification.
      **/
@@ -118,7 +121,16 @@ public:
                  bool writeToErrorLog = true);
 
     /**
-     * @brief Dismisses one notification.
+     * @brief Marks one notification read and dismissed: it leaves the bell's history but stays in entries().
+     * @returns false when no entry has that id.
+     **/
+    bool dismiss(quint64 id);
+
+    // dismiss() for every entry.
+    void dismissAll();
+
+    /**
+     * @brief Drops one notification altogether.
      * @returns false when no entry has that id.
      **/
     bool remove(quint64 id);
@@ -130,8 +142,11 @@ public:
      **/
     bool runAction(quint64 id, int index);
 
-    // Oldest first.
+    // Oldest first, dismissed ones included.
     std::deque<Notification> entries() const;
+
+    // Oldest first, without the dismissed ones.
+    std::deque<Notification> undismissedEntries() const;
 
     int unreadCount() const;
 
@@ -143,6 +158,7 @@ public:
 
     void markAllRead();
 
+    // Drops every entry, dismissed or not.
     void clear();
 
 Q_SIGNALS:

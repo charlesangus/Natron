@@ -62,6 +62,7 @@
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
 #include "Gui/LiveSessionPresenceTracker.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
@@ -609,6 +610,12 @@ Gui::getAssetGalleryPanel() const
     return _imp->_assetGalleryPanel;
 }
 
+MessagesPanel*
+Gui::getMessagesPanel() const
+{
+    return _imp->_messagesPanel;
+}
+
 PropertiesBinWrapper*
 Gui::getPropertiesBin() const
 {
@@ -901,6 +908,34 @@ Gui::ensureProgressPanelVisible()
         pane->moveProgressPanelHere();
         return ret;
     }
+}
+
+void
+Gui::showMessagesPanel()
+{
+    MessagesPanel* panel = _imp->_messagesPanel;
+    if (!panel) {
+        return;
+    }
+    TabWidget* pane = panel->getParentPane();
+    if (pane) {
+        pane->setCurrentWidget(panel);
+
+        return;
+    }
+    pane = _imp->_nodeGraphArea->getParentPane();
+    if (!pane) {
+        std::list<TabWidget*> tabs;
+        {
+            QMutexLocker k(&_imp->_panesMutex);
+            tabs = _imp->_panes;
+        }
+        if (tabs.empty()) {
+            return;
+        }
+        pane = tabs.front();
+    }
+    pane->moveMessagesPanelHere();
 }
 
 void

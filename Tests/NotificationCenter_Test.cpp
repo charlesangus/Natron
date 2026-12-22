@@ -313,6 +313,35 @@ TEST_F(NotificationCenterTest, RemoveDismissesOneNotification)
     EXPECT_EQ(center.unreadCount(), 1);
 }
 
+TEST_F(NotificationCenterTest, DismissedNotificationsStayInTheEntries)
+{
+    NotificationCenter center;
+    const quint64 a = center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("1"), false, false);
+    const quint64 b = center.post(eNotificationSeverityError, QString::fromUtf8("b"), QString::fromUtf8("2"), false, false);
+    EXPECT_TRUE(center.dismiss(a));
+    EXPECT_FALSE(center.dismiss(b + 1));
+    EXPECT_EQ(center.entries().size(), (size_t)2);
+    ASSERT_EQ(center.undismissedEntries().size(), (size_t)1);
+    EXPECT_EQ(center.undismissedEntries().back().id, b);
+    EXPECT_EQ(center.unreadCount(), 1);
+
+    center.dismissAll();
+    EXPECT_EQ(center.entries().size(), (size_t)2);
+    EXPECT_EQ(center.undismissedEntries().size(), (size_t)0);
+    EXPECT_EQ(center.unreadCount(), 0);
+    NotificationSeverityEnum severity = eNotificationSeverityInfo;
+    EXPECT_FALSE(center.highestUnreadSeverity(&severity));
+
+    // A repeat of the newest brings it back, unread, with its count kept.
+    EXPECT_EQ(center.post(eNotificationSeverityError, QString::fromUtf8("b"), QString::fromUtf8("2"), false, false), b);
+    ASSERT_EQ(center.undismissedEntries().size(), (size_t)1);
+    EXPECT_EQ(center.undismissedEntries().back().count, 2);
+    EXPECT_EQ(center.unreadCount(), 1);
+
+    center.clear();
+    EXPECT_EQ(center.entries().size(), (size_t)0);
+}
+
 TEST_F(NotificationCenterTest, ThrowingActionPostsAnError)
 {
     NotificationCenter& center = appPTR->getNotificationCenter();

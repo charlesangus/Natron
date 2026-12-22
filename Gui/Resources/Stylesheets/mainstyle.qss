@@ -893,3 +893,20 @@ QToolButton#notificationToastClose {
 QToolButton#notificationToastClose:hover {
     background-color: %2;
 }
+
+/* The rows of the Messages panel, drawn like the notification cards. The corner radius is repeated in
+   MessagesPanel.cpp for the accent strip. */
+QFrame#messagesRow {
+    background-color: %3;
+    border: 1px solid %4;
+    border-radius: 6px;
+}
+QFrame#messagesRow QLabel {
+    background-color: transparent;
+}
+QFrame#messagesRow QLabel#messagesRowTime,
+QFrame#messagesRow QLabel#messagesRowCount,
+QLabel#messagesEmpty,
+QLabel#messagesStatus {
+    color: %12;
+}

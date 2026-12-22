@@ -829,6 +829,12 @@ Gui::createMenuActions()
 
     _imp->menuDisplay->addAction(_imp->actionProject_settings);
     _imp->menuDisplay->addAction(_imp->actionShowErrorLog);
+    QAction* actionShowMessages = new QAction(tr("Messages"), _imp->menuDisplay);
+    actionShowMessages->setObjectName(QString::fromUtf8("actionShowMessages"));
+    QObject::connect(actionShowMessages, &QAction::triggered, this, [this]() {
+        showMessagesPanel();
+    });
+    _imp->menuDisplay->addAction(actionShowMessages);
 #ifdef __NATRON_WIN32__
     _imp->menuDisplay->addAction(_imp->actionShowWindowsConsole);
 #endif

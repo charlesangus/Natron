@@ -5,7 +5,8 @@ with the wrapper of their parent, so every helper looks the widgets up again and
 while it still holds the window; none returns a card."""
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QEnterEvent, QKeyEvent, QWheelEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMainWindow, QToolButton, QWidget
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QMainWindow, QToolButton,
+                               QWidget)
 
 import guitest as gt
 
@@ -179,3 +180,87 @@ def clear_history():
     ok = yield ("until", lambda: not cards() and not unread_text(), TIMEOUT_S)
     gt.require(ok, "Clear All emptied the notifications (cards %r, button %r)" % (titles(), unread_text()))
     yield from close_history()
+
+
+MESSAGE_LABELS = (("title", "messagesRowTitle"), ("message", "messagesRowMessage"),
+                  ("count", "messagesRowCount"), ("time", "messagesRowTime"))
+
+
+def _messages_panel(window):
+    return window.findChild(QWidget, "messagesPanel") if window is not None else None
+
+
+def messages_panel_shown():
+    panel = _messages_panel(main_window())
+    return panel is not None and panel.isVisible()
+
+
+def messages_panel_rect():
+    """The panel's rectangle in main window coordinates, None when it is not shown."""
+    window = main_window()
+    panel = _messages_panel(window)
+    if panel is None or not panel.isVisible():
+        return None
+    rect = panel.rect()
+    rect.moveTopLeft(panel.mapTo(window, rect.topLeft()))
+    return rect
+
+
+def message_rows():
+    """The rows of the Messages panel in display order (newest first), as snapshots: the text of each
+    label of MESSAGE_LABELS, "severity", "id" and "shown" (whether the filters let it through)."""
+    panel = _messages_panel(main_window())
+    container = panel.findChild(QWidget, "messagesList") if panel is not None else None
+    if container is None:
+        return []
+    layout = container.layout()
+    rows = []
+    for i in range(layout.count()):
+        row = layout.itemAt(i).widget()
+        if row is None or row.objectName() != "messagesRow":
+            continue
+        snap = {"severity": row.property("severity"), "id": row.property("notificationId"), "shown": not row.isHidden()}
+        for key, name in MESSAGE_LABELS:
+            label = row.findChild(QLabel, name)
+            snap[key] = label.text() if label is not None and not label.isHidden() else ""
+        rows.append(snap)
+    return rows
+
+
+def message_titles():
+    """Titles of the rows the filters let through, newest first."""
+    return [r["title"] for r in message_rows() if r["shown"]]
+
+
+def messages_empty_shown():
+    panel = _messages_panel(main_window())
+    label = panel.findChild(QLabel, "messagesEmpty") if panel is not None else None
+    return label is not None and not label.isHidden()
+
+
+def set_messages_severity(index):
+    """0 lists everything, 1 warnings and errors, 2 errors only."""
+    panel = _messages_panel(main_window())
+    combo = panel.findChild(QComboBox, "messagesSeverityFilter") if panel is not None else None
+    if combo is None:
+        return False
+    combo.setCurrentIndex(index)
+    return True
+
+
+def set_messages_text(text):
+    panel = _messages_panel(main_window())
+    edit = panel.findChild(QLineEdit, "messagesTextFilter") if panel is not None else None
+    if edit is None:
+        return False
+    edit.setText(text)
+    return True
+
+
+def press_messages_button(name):
+    panel = _messages_panel(main_window())
+    b = panel.findChild(QAbstractButton, name) if panel is not None else None
+    if b is None or not b.isVisible():
+        return False
+    b.click()
+    return True

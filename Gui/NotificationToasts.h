@@ -57,6 +57,8 @@ class NotificationShadow;
 
 QColor notificationSeverityColor(NotificationSeverityEnum severity);
 
+const char* notificationSeverityIconPath(NotificationSeverityEnum severity);
+
 /**
  * @brief A rounded frame floating over a main window, with a soft shadow. It is a plain child of the
  * window, so it never activates or takes the keyboard focus, and it keeps the mouse events it gets

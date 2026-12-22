@@ -73,6 +73,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Histogram.h"
 #include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PropertiesBinWrapper.h"
@@ -449,6 +450,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction( tr("Properties bin here"), this, SLOT(movePropertiesBinHere()) );
     menu.addAction( tr("Script editor here"), this, SLOT(moveScriptEditorHere()) );
     menu.addAction( tr("Progress Panel here"), this, SLOT(moveProgressPanelHere()) );
+    menu.addAction(tr("Messages here"), this, SLOT(moveMessagesPanelHere()));
     menu.addAction(tr("Scene Graph here"), this, SLOT(moveSceneGraphHere()));
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
     menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
@@ -886,6 +888,12 @@ void
 TabWidget::moveProgressPanelHere()
 {
     moveTab(_imp->gui->getProgressPanel(), _imp->gui->getProgressPanel(), this);
+}
+
+void
+TabWidget::moveMessagesPanelHere()
+{
+    moveTab(_imp->gui->getMessagesPanel(), _imp->gui->getMessagesPanel(), this);
 }
 
 void

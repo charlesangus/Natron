@@ -95,21 +95,6 @@ const int kWheelStep = 120;
 // raising toasts for the whole session again.
 quint64 newestShownId = 0;
 
-const char*
-severityIconPath(NotificationSeverityEnum severity)
-{
-    switch (severity) {
-    case eNotificationSeverityInfo:
-        break;
-    case eNotificationSeverityWarning:
-        return NATRON_ICONS_PATH "lucide/triangle-alert.svg";
-    case eNotificationSeverityError:
-        return NATRON_ICONS_PATH "lucide/circle-x.svg";
-    }
-
-    return NATRON_ICONS_PATH "lucide/info.svg";
-}
-
 QString
 countText(int count)
 {
@@ -197,6 +182,21 @@ elideDocument(QTextDocument* doc,
 }
 
 } // anon namespace
+
+const char*
+notificationSeverityIconPath(NotificationSeverityEnum severity)
+{
+    switch (severity) {
+    case eNotificationSeverityInfo:
+        break;
+    case eNotificationSeverityWarning:
+        return NATRON_ICONS_PATH "lucide/triangle-alert.svg";
+    case eNotificationSeverityError:
+        return NATRON_ICONS_PATH "lucide/circle-x.svg";
+    }
+
+    return NATRON_ICONS_PATH "lucide/info.svg";
+}
 
 QColor
 notificationSeverityColor(NotificationSeverityEnum severity)
@@ -596,7 +596,7 @@ NotificationToastCard::NotificationToastCard(const Notification& entry,
     _icon = new QLabel(this);
     _icon->setObjectName(QString::fromUtf8("notificationSeverityIcon"));
     _icon->setFixedSize(iconSize, iconSize);
-    _icon->setPixmap(ThemedIcon::cachedPixmap(QString::fromUtf8(severityIconPath(_severity)), iconSize, notificationSeverityColor(_severity), devicePixelRatioF()));
+    _icon->setPixmap(ThemedIcon::cachedPixmap(QString::fromUtf8(notificationSeverityIconPath(_severity)), iconSize, notificationSeverityColor(_severity), devicePixelRatioF()));
     mainLayout->addWidget(_icon, 0, Qt::AlignTop);
 
     QVBoxLayout* textLayout = new QVBoxLayout();
@@ -639,7 +639,7 @@ NotificationToastCard::NotificationToastCard(const Notification& entry,
     close->setToolTip(tr("Dismiss this notification."));
     header->addWidget(close, 0, Qt::AlignTop);
     QObject::connect(close, &QToolButton::clicked, this, [id]() {
-        appPTR->getNotificationCenter().remove(id);
+        appPTR->getNotificationCenter().dismiss(id);
     });
 
     _message = new NotificationMessageLabel(entry.message, entry.isHtml, this);
@@ -810,7 +810,7 @@ NotificationToasts::NotificationToasts(Gui* gui,
 {
     NotificationCenter* center = &appPTR->getNotificationCenter();
 
-    for (const Notification& entry : center->entries()) {
+    for (const Notification& entry : center->undismissedEntries()) {
         if (entry.read || (entry.id <= newestShownId)) {
             _seenCounts[entry.id] = entry.count;
         }
@@ -970,7 +970,7 @@ NotificationToasts::refresh()
     if (_historyShown) {
         center.markAllRead();
     }
-    const std::deque<Notification> entries = center.entries();
+    const std::deque<Notification> entries = center.undismissedEntries();
     updateToasts(entries);
     arrange(entries, animate);
 }
@@ -1174,10 +1174,18 @@ NotificationToasts::arrangeHistoryBar(int right,
         barLayout->setSpacing(TO_DPIX(4));
         Button* clearButton = createFlatButton(tr("Clear All"), "notificationHistoryClear", bar);
         barLayout->addWidget(clearButton);
+        Button* messagesButton = createFlatButton(tr("Messages"), "notificationHistoryMessages", bar);
+        messagesButton->setToolTip(tr("Shows every notification of the session in the Messages panel, including the cleared ones."));
+        barLayout->addWidget(messagesButton);
         Button* logButton = createFlatButton(tr("Show Error Log"), "notificationHistoryLog", bar);
         barLayout->addWidget(logButton);
+        clearButton->setToolTip(tr("Clears this history. The Messages panel keeps the notifications."));
         QObject::connect(clearButton, &QPushButton::clicked, this, []() {
-            appPTR->getNotificationCenter().clear();
+            appPTR->getNotificationCenter().dismissAll();
+        });
+        QObject::connect(messagesButton, &QPushButton::clicked, this, [this]() {
+            _gui->showMessagesPanel();
+            hideHistory();
         });
         QObject::connect(logButton, &QPushButton::clicked, this, [this]() {
             _gui->showErrorLog();
@@ -1312,7 +1320,7 @@ NotificationToasts::onScrolled(int angleDelta)
     if (steps == 0) {
         return;
     }
-    const std::deque<Notification> entries = appPTR->getNotificationCenter().entries();
+    const std::deque<Notification> entries = appPTR->getNotificationCenter().undismissedEntries();
     if (entries.empty()) {
         return;
     }

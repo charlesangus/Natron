@@ -20,6 +20,11 @@ The checks, in order:
                  opens the log window
   repeats        600 identical posts give one card whose count is 600
   many           30 distinct posts give a history that the mouse wheel moves through
+  messages       the history's Messages button opens the Messages panel, which still lists what Clear
+                 All took from the history; its Clear empties it; info, warning and error posts show
+                 as rows newest first with their repeat count, and stay after Clear All; the
+                 severity and text filters narrow the rows; a post from a thread shows at once; its
+                 Show Error Log opens the log window; the panel fits inside the window
 
 Usage (natron-dev container):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
@@ -418,6 +423,101 @@ try:
         yield ("sleep", 300)
         check(nc.titles() == shown, "and back to the newest (got %r)" % nc.titles())
         yield from empty_history()
+
+        gt.section("messages")
+        yield from nc.open_history()
+        check(nc.press_history_button("notificationHistoryMessages"), "clicked Messages in the history")
+        ok = yield ("until", lambda: nc.messages_panel_shown() and not nc.history_shown(), UPDATE_TIMEOUT_S)
+        require(ok, "the Messages button opened the panel and hid the history")
+        ok = yield ("until", lambda: names[-1] in nc.message_titles(), UPDATE_TIMEOUT_S)
+        check(ok and "Repeat" in nc.message_titles(),
+              "the panel keeps what Clear All took from the history (got %r)" % nc.message_titles()[:5])
+        check(nc.press_messages_button("messagesClear"), "clicked the panel's Clear")
+        ok = yield ("until", lambda: nc.message_rows() == [] and nc.messages_empty_shown(), UPDATE_TIMEOUT_S)
+        check(ok, "Clear empties the panel (got %r)" % nc.message_titles()[:5])
+
+        notify("info", "Panel info", "an info message")
+        notify("warning", "Panel warning", "a warning\nwith a second line")
+        notify("error", "Panel error", "an error message")
+        wanted = ["Panel error", "Panel warning", "Panel info"]
+        ok = yield ("until", lambda: nc.message_titles() == wanted, UPDATE_TIMEOUT_S)
+        check(ok, "one row per post, newest first (got %r)" % nc.message_titles())
+        rows = nc.message_rows()
+        check([r["severity"] for r in rows] == ["error", "warning", "info"],
+              "the rows carry their severities (got %r)" % [r["severity"] for r in rows])
+        check([r["message"] for r in rows] == ["an error message", "a warning\nwith a second line", "an info message"],
+              "the rows show their messages (got %r)" % [r["message"] for r in rows])
+        check(all(r["time"] for r in rows), "every row shows its time")
+        check(not nc.messages_empty_shown(), "the empty label goes when there are rows")
+
+        notify("error", "Panel error", "an error message")
+        notify("error", "Panel error", "an error message")
+        ok = yield ("until", lambda: [r["count"] for r in nc.message_rows()] == ["×3", "", ""], UPDATE_TIMEOUT_S)
+        check(ok, "a repeat counts on its row (got %r)" % [r["count"] for r in nc.message_rows()])
+        check(nc.message_titles() == wanted, "a repeat adds no row (got %r)" % nc.message_titles())
+
+        yield from nc.clear_history()
+        yield ("sleep", SETTLE_MS)
+        check(nc.message_titles() == wanted, "the rows stay after the history's Clear All (got %r)" % nc.message_titles())
+        yield from nc.open_history()
+        check(nc.cards() == [] and nc.empty_card_shown(), "while the history stays empty (cards %r)" % nc.titles())
+        yield from nc.close_history()
+        rect = nc.messages_panel_rect()
+        window = nc.main_window()
+        check(rect is not None and window.rect().contains(rect),
+              "the panel fits inside the %dx%d window (%r)" % (window.width(), window.height(), rect))
+        gt.shot("m590-messages-panel.png")
+
+        require(nc.set_messages_severity(1), "picked Warnings and Errors")
+        check(nc.message_titles() == ["Panel error", "Panel warning"],
+              "Warnings and Errors hides the info (got %r)" % nc.message_titles())
+        require(nc.set_messages_severity(2), "picked Errors")
+        check(nc.message_titles() == ["Panel error"], "Errors lists only the error (got %r)" % nc.message_titles())
+        require(nc.set_messages_severity(0), "picked All")
+        check(nc.message_titles() == wanted, "All lists every row again (got %r)" % nc.message_titles())
+
+        require(nc.set_messages_text("second line"), "typed in the text filter")
+        check(nc.message_titles() == ["Panel warning"], "the text filter matches the message (got %r)" % nc.message_titles())
+        nc.set_messages_text("PANEL info")
+        check(nc.message_titles() == ["Panel info"],
+              "it matches every word, ignoring case (got %r)" % nc.message_titles())
+        nc.set_messages_text("no such words")
+        check(nc.message_titles() == [] and nc.messages_empty_shown(),
+              "no row and the empty label when nothing matches (got %r)" % nc.message_titles())
+        nc.set_messages_text("error")
+        nc.set_messages_severity(1)
+        check(nc.message_titles() == ["Panel error"], "both filters apply together (got %r)" % nc.message_titles())
+        nc.set_messages_text("")
+        nc.set_messages_severity(0)
+        check(nc.message_titles() == wanted, "clearing the filters lists every row (got %r)" % nc.message_titles())
+
+        posted = []
+
+        def panel_worker():
+            posted.append(notify("warning", "Panel thread", "posted from a thread"))
+
+        thread = threading.Thread(target=panel_worker)
+        thread.start()
+        ok = yield ("until", lambda: not thread.is_alive(), THREAD_JOIN_S)
+        thread.join(THREAD_JOIN_S)
+        require(ok and not thread.is_alive(), "the posting thread finished")
+        ok = yield ("until", lambda: nc.message_titles()[:1] == ["Panel thread"], UPDATE_TIMEOUT_S)
+        check(ok, "a post from a thread shows at the top at once (got %r)" % nc.message_titles())
+        check(modal_class() is None, "no modal widget after the threaded post")
+
+        hide_log_windows()
+        check(nc.press_messages_button("messagesShowErrorLog"), "clicked the panel's Show Error Log")
+        ok = yield ("until", log_window_shown, UPDATE_TIMEOUT_S)
+        check(ok, "the panel's Show Error Log opened the log window")
+        hide_log_windows()
+
+        check(nc.press_messages_button("messagesClear"), "clicked the panel's Clear")
+        ok = yield ("until", lambda: nc.message_rows() == [] and not nc.unread_text(), UPDATE_TIMEOUT_S)
+        check(ok, "Clear empties the panel and the unread count (rows %r, button %r)"
+              % (nc.message_titles(), nc.unread_text()))
+        yield from nc.open_history()
+        check(nc.cards() == [] and nc.empty_card_shown(), "and the history (cards %r)" % nc.titles())
+        yield from nc.close_history()
 
     def start():
         global app

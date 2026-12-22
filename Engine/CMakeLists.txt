@@ -238,6 +238,9 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetFilter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetLag.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSpring.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetShift.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetTrim.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetCycle.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribCreate.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPromote.md
@@ -310,6 +313,9 @@ set_source_files_properties("${nodeDocDir}/CurveNetArea.md" PROPERTIES QT_RESOUR
 set_source_files_properties("${nodeDocDir}/CurveNetFilter.md" PROPERTIES QT_RESOURCE_ALIAS curve_Filter.md)
 set_source_files_properties("${nodeDocDir}/CurveNetLag.md" PROPERTIES QT_RESOURCE_ALIAS curve_Lag.md)
 set_source_files_properties("${nodeDocDir}/CurveNetSpring.md" PROPERTIES QT_RESOURCE_ALIAS curve_Spring.md)
+set_source_files_properties("${nodeDocDir}/CurveNetShift.md" PROPERTIES QT_RESOURCE_ALIAS curve_Shift.md)
+set_source_files_properties("${nodeDocDir}/CurveNetTrim.md" PROPERTIES QT_RESOURCE_ALIAS curve_Trim.md)
+set_source_files_properties("${nodeDocDir}/CurveNetCycle.md" PROPERTIES QT_RESOURCE_ALIAS curve_Cycle.md)
 qt_add_resources(NatronEngine NodeDocs
     PREFIX "/Docs/Nodes"
     FILES ${NatronEngine_NODE_DOCS}

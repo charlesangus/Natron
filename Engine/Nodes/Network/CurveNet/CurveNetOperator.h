@@ -55,6 +55,13 @@ enum class CurveNetUnits {
     Samples,
 };
 
+// The choices of the unitValues knob of time operators, in order: how their Start and End are
+// measured.
+enum class CurveNetUnitValues {
+    Absolute,
+    RelativeToStartEnd,
+};
+
 // The choices of rateMatch, in order: the sample rate several inputs are read at.
 enum class CurveNetRateMatch {
     FirstInput,
@@ -132,6 +139,7 @@ double toFrames(double value,
 /// A choice index read from a units or rateMatch knob, clamped to the choices.
 CurveNetUnits unitsFromChoice(double index);
 CurveNetRateMatch rateMatchFromChoice(double index);
+CurveNetUnitValues unitValuesFromChoice(double index);
 
 /// The length of one sample step of curve in units: 1 / toSamples(1, units, curve).
 double unitsPerSample(CurveNetUnits units,

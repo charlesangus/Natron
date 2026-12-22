@@ -42,6 +42,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 

@@ -318,6 +318,12 @@ rateMatchFromChoice(double index)
     return (CurveNetRateMatch)std::clamp((int)index, 0, (int)CurveNetRateMatch::Error);
 }
 
+CurveNetUnitValues
+unitValuesFromChoice(double index)
+{
+    return (CurveNetUnitValues)std::clamp((int)index, 0, (int)CurveNetUnitValues::RelativeToStartEnd);
+}
+
 namespace {
     CurveNetDescription
     describeSettings(const CurveNetSampleSet::SampledCurve& curve)

@@ -583,7 +583,7 @@ future core work has solid ground to build on.
 | M485 | Image VOP Node | todo | M482, M484 |  | E25 | | | [M485-image-vop-node.md](PLAN/MILESTONES/M485-image-vop-node.md) |
 | M486 | Channel Network Core | done | M351 | natron-executor-5 | E26 | F32 | | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
 | M487 | Channel Export And chop() | doing | M486 | natron-executor-5 | E26 | F32 | | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
-| M488 | Channel Operators And Channel VOP | doing | M486, M482 | natron-executor-5 | E26 | F32 | response | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
+| M488 | Channel Operators And Channel VOP | doing | M486, M482 | natron-executor-5 | E26 | F32 | | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
 | M489 | Channel Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
 | M490 | Channel Sources From Images And Audio | doing | M486 | natron-executor-5 | E26 | F32 | | [M490-channel-sources-images-and-audio.md](PLAN/MILESTONES/M490-channel-sources-images-and-audio.md) |
 | M491 | Extra Input Picker | done | - | natron-executor-5 | E10 | |  | [M491-extra-input-picker.md](PLAN/MILESTONES/M491-extra-input-picker.md) |
@@ -776,7 +776,7 @@ future core work has solid ground to build on.
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
-| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | response | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
+| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
 | M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
@@ -1140,13 +1140,11 @@ future core work has solid ground to build on.
 
 # Open questions
 
-- **M488 - Channel Operators And Channel VOP, screenshots (natron-executor-5, 2026-12-23):** operator network, Layer Mix panel, Curve Wrangle panel, inside a Curve Kernel Graph, View Code, toolbar categories, sent. OK? Known limit: the Kernel Graph's Output node shows the geometry ports (a graph ends in Write Attribute V).
 
 
 
 - **M222 - User Control Of GPU Placement, letter badges (natron-executor-2, 2026-12-21):** C/G discs beside P on the node's bottom edge. Grey means Auto, purple means forced, amber means fell back. Gate g13 screenshots sent. OK?
 
-- **M778 - USDLight Full Schema, the reorganised panel (natron-executor-5, 2026-12-21):** two tabs (Controls with Shape, Color Temperature, Contribution and Transform twirldowns; Shaping And Shadow). Screenshots sent. OK?
 
 
 

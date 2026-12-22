@@ -12,6 +12,7 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Decisions
 
+- 2026-12-23 — Curve Kernel Graphs get their own Output node with a V port in this milestone, not as a follow-up (user). Node icons in network tiles must not overlap the title or ports (user spotted it in the screenshots).
 - 2026-12-22 — Curve Kernel Graph ends in a Write Attribute named V; the shared Output node has no V port (implementer). The graph's own user knobs aren't read as parameters; it is creatable only inside a curve network.
 - 2026-12-22 — Merge keeps its spec's Align and Rate Match (PM): combining curves onto one frame is the point of Merge; the user's own-range rule is for single-input operators. Rename's knobs are `renameFrom`/`renameTo` (`from` is a Python keyword); combining nodes sit in the Combine category; Layer Mix has a Layer Count (0-7, default 1) (implementer).
 - 2026-12-22 — Stretch/Resample defaults (implementer): Resample Method Linear, Resample's Method New Rate Same Time Range, Cycle Length 360 behind the Correct For Cycles toggle; Constant Area scales values by new rate over old so the area over time is kept.

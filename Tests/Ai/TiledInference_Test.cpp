@@ -609,7 +609,7 @@ TEST_F(AiTiledInference, UpscaledTilesPastTheFrameEdgeMatchOneTileOverTheMirrore
 TEST_F(AiTiledInference, UpscaledTilesInsideTheFrameMatchOneTileOverTheFrame)
 {
     const RectI frame(-60, -50, 140, 120);
-    const RectI roi(-5, 3, 75, 53);
+    const RectI roi(-40, -30, 100, 80);
     for (int scale : { 2, 4 }) {
         const AiTileSpec spec = upscaleSpec(scale, 48);
         const int tiles = (int)(tileStarts(roi.width(), 48, 16).size() * tileStarts(roi.height(), 48, 16).size());

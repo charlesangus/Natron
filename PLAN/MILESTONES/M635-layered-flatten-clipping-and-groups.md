@@ -26,12 +26,12 @@ When a PSD or KRA has no stored composite, the flattened composite that M79 - La
 
 ## Phase 635.2: Implement
 
-- [ ] M635.P2.T1 — Parse clipping and group pass-through flags in both readers
+- [x] M635.P2.T1 — Parse clipping and group pass-through flags in both readers
   - files: `Engine/Nodes/IO/LayeredDocs/PsdInput.cpp`, `KraInput.cpp`, `LayeredDocument.h` (layer model); `Tests/Native/NativeReadLayeredDocs_Test.cpp`, `NativeReadKra_Test.cpp`
   - approach: per the design, read PSD's clipping byte and group blend mode, and Krita's clipping and passthrough flags, into the layer model.
   - verify: reader tests assert the flags on new small fixtures in `Tests/fixtures/layered/` (≤256 px, one clipping run and one isolated group per format)
   - size: M
-- [ ] M635.P2.T2 — Composite clipping runs and isolated groups in flatten
+- [x] M635.P2.T2 — Composite clipping runs and isolated groups in flatten
   - files: `Engine/Nodes/IO/LayeredDocs/LayeredDocument.cpp` (`flatten` :562, the synthesis at :381); `Tests/Native/NativeReadLayeredDocs_Test.cpp`, `LayeredDocsSeam_Test.cpp`
   - approach: implement the design as a recursive flatten: an isolated group composites into its own buffer before blending onto its parent; a clipping run composites onto its base's alpha. Compare against each fixture's stored composite (saved by the app, then stripped for the synthesized test).
   - verify: flatten of each fixture matches its app-saved composite within 1/255 per channel
@@ -41,3 +41,4 @@ When a PSD or KRA has no stored composite, the flattened composite that M79 - La
 - 2026-12-21 — Design (consultant, opus; `.local/tmp/m635/flatten-design.md`): the PSD reader already reads the clipping flag and the flatten ignores it; the flatten draws every layer as plain over, so only Normal is supported and a PSD pass-through group equals an isolated one except for the per-child `opacity * groupOpacity`, which is wrong for overlapping children (and is Krita's pass-through rule exactly). The ORA and XCF readers share the flatten and keep today's behaviour. PSD group blend key comes from `lsct`/`lsdk` bytes 8-11; Krita needs `passthrough`, `channelflags` and `compositeop` on `grouplayer`. Fixtures available now: psd-tools `clipping-independent-no-shapes-flag1.psd` (MIT), Krita test data `group_layers.psd` (GPL), ag-psd `nested/src.psd` (MIT). Not covered by any corpus: P4 (PSD edge cases) and K1/K2 (inherit alpha, pass-through). P2 waits for the user's answers.
 - 2026-12-21 — (user) Photoshop is the ground truth for PSD blending (P4). When a clipping group's base layer is hidden or skipped, the layers it clips are left out too. The Krita references (K1/K2) are open: Krita's GitHub source is reachable from here, no binary is.
 - 2026-12-21 — (user) Krita references dropped for now; Photoshop is the only reference. Krita clipping and passthrough rules are still implemented from the design and covered by unit tests; reference renders from Krita are filed as a follow-up.
+- 2026-12-21 — P2 in 0c05d33a68: group tree with per-format flatten rules, P1 to P3 app-saved fixtures with stripped copies (P2, group_layers.psd, looks Krita-written, so P4 is the real Photoshop check for pass-through), groups.kra, ten in-memory rule tests. Gate 1 (run in .local/tmp/cat-pm-M635-gate1.log) green: 1513 of 1513.

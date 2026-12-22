@@ -1193,22 +1193,44 @@ TEST(NatronUtilityLights, ACutoutCardsShadowIsLitUnderItsHole)
     expectCutoutShadow(render);
 }
 
+namespace {
+const char* const kBallClass = "class Xform \"Ball\" {\n"
+                               "    def Sphere \"Shape\" {\n"
+                               "        double radius = 1\n"
+                               "    }\n"
+                               "}\n";
+
+// Native instances of the prim at prototype, A on the left and B on the right, under a light with links.
+std::string
+linkedInstances(const std::string& classes,
+                const std::string& prototype,
+                const std::string& links)
+{
+    const std::string arcs = " (instanceable = true\n    prepend references = <" + prototype + ">) {\n";
+
+    return classes + "def Xform \"A\"" + arcs + translate(-4., 0., 0.) + "}\n"
+        + "def Xform \"B\"" + arcs + translate(4., 0., 0.) + "}\n"
+        + distantLight(M_PI, 0., links);
+}
+
+const char* const kExcludesA = "    rel collection:lightLink:excludes = </A>\n";
+
+void
+expectOnlyBLit(const std::string& usda)
+{
+    LitRender render(usda);
+
+    render.render();
+    EXPECT_GT(render.colorAt(10, 8)[0], 0.05f) << "B, which the light links";
+    expectGrey(0.f, render.colorAt(5, 8), "A, which the light excludes");
+}
+} // anon namespace
+
 TEST(NatronUtilityLights, ALightLinkedToOneNativeInstanceLightsOnlyThatInstance)
 {
-    LitRender render(std::string("class Xform \"Ball\" {\n"
-                                 "    def Sphere \"Shape\" {\n"
-                                 "        double radius = 1\n"
-                                 "    }\n"
-                                 "}\n"
-                                 "def Xform \"A\" (instanceable = true\n"
-                                 "    prepend references = </Ball>) {\n")
-                     + translate(-4., 0., 0.) + "}\n"
-                     + "def Xform \"B\" (instanceable = true\n"
-                       "    prepend references = </Ball>) {\n"
-                     + translate(4., 0., 0.) + "}\n"
-                     + distantLight(M_PI, 0.,
-                                    "    rel collection:lightLink:includes = </A>\n"
-                                    "    uniform bool collection:lightLink:includeRoot = 0\n"));
+    LitRender render(linkedInstances(kBallClass, "/Ball",
+                                     "    rel collection:lightLink:includes = </A>\n"
+                                     "    uniform bool collection:lightLink:includeRoot = 0\n"));
 
     render.render();
 
@@ -1218,6 +1240,66 @@ TEST(NatronUtilityLights, ALightLinkedToOneNativeInstanceLightsOnlyThatInstance)
     EXPECT_GT(a[0], 0.05f) << "A, which the light links";
     EXPECT_FLOAT_EQ(1.f, a[3]);
     expectGrey(0.f, b, "B, which the light does not link");
+}
+
+TEST(NatronUtilityLights, ALightExcludingOneNativeInstanceLightsTheOther)
+{
+    expectOnlyBLit(linkedInstances(kBallClass, "/Ball", kExcludesA));
+}
+
+TEST(NatronUtilityLights, ALightExcludingANativeInstanceLeavesTheInstanceNestedInItUnlit)
+{
+    const std::string nested = std::string(kBallClass)
+        + "class Xform \"Group\" {\n"
+          "    def Xform \"Inner\" (instanceable = true\n"
+          "        prepend references = </Ball>) {\n"
+          "    }\n"
+          "}\n";
+
+    expectOnlyBLit(linkedInstances(nested, "/Group", kExcludesA));
+}
+
+TEST(NatronUtilityLights, ALightExcludingANativeInstanceLeavesThePointInstancerInItUnlit)
+{
+    const std::string scattered = "class Xform \"Group\" {\n"
+                                  "    def PointInstancer \"Points\" {\n"
+                                  "        rel prototypes = </Group/Points/Shape>\n"
+                                  "        int[] protoIndices = [0]\n"
+                                  "        point3f[] positions = [(0, 0, 0)]\n"
+                                  "        def Sphere \"Shape\" {\n"
+                                  "            double radius = 1\n"
+                                  "        }\n"
+                                  "    }\n"
+                                  "}\n";
+
+    expectOnlyBLit(linkedInstances(scattered, "/Group", kExcludesA));
+}
+
+TEST(NatronUtilityLights, ALinkToAPointInstancerHoldsForTheNativeInstanceInItsPrototype)
+{
+    const std::string cloud = std::string(kBallClass)
+        + "def PointInstancer \"Cloud\" {\n"
+          "    rel prototypes = </Cloud/Proto>\n"
+          "    int[] protoIndices = [0]\n"
+          "    point3f[] positions = [(-4, 0, 0)]\n"
+          "    def Xform \"Proto\" {\n"
+          "        def Xform \"Inner\" (instanceable = true\n"
+          "            prepend references = </Ball>) {\n"
+          "        }\n"
+          "    }\n"
+          "}\n"
+        + whiteSphere("Other", 4., 0., 0.);
+
+    LitRender linked(cloud
+                     + distantLight(M_PI, 0.,
+                                    "    rel collection:lightLink:includes = </Cloud>\n"
+                                    "    uniform bool collection:lightLink:includeRoot = 0\n"));
+
+    linked.render();
+    EXPECT_GT(linked.colorAt(5, 8)[0], 0.05f) << "the cloud, which the light links";
+    expectGrey(0.f, linked.colorAt(10, 8), "the sphere the light does not link");
+
+    expectOnlyBLit(cloud + distantLight(M_PI, 0., "    rel collection:lightLink:excludes = </Cloud>\n"));
 }
 
 #ifdef NATRON_HAVE_GPU

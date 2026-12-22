@@ -403,8 +403,26 @@ UtilityInstancer::computeInstanceCategories(const SdfPath& prototypeId)
     if (!_visible) {
         return std::vector<TfTokenVector>();
     }
-    const std::vector<VtArray<TfToken>> perInstance = GetDelegate()->GetInstanceCategories(GetId());
     const VtIntArray indices = GetDelegate()->GetInstanceIndices(GetId(), prototypeId);
+
+    if (!GetParentId().IsEmpty()) {
+        HdInstancer* parent = GetDelegate()->GetRenderIndex().GetInstancer(GetParentId());
+
+        if (!TF_VERIFY(parent)) {
+            return std::vector<TfTokenVector>();
+        }
+        // This instancer is in a prototype, where an instance's path is one no link can name.
+        const std::vector<TfTokenVector> parentCategories = static_cast<UtilityInstancer*>(parent)->computeInstanceCategories(GetId());
+        std::vector<TfTokenVector> flattened;
+
+        flattened.reserve(parentCategories.size() * indices.size());
+        for (const TfTokenVector& categories : parentCategories) {
+            flattened.insert(flattened.end(), indices.size(), categories);
+        }
+
+        return flattened;
+    }
+    const std::vector<VtArray<TfToken>> perInstance = GetDelegate()->GetInstanceCategories(GetId());
     std::vector<TfTokenVector> categories(indices.size());
 
     for (std::size_t i = 0; i < indices.size(); ++i) {
@@ -414,27 +432,8 @@ UtilityInstancer::computeInstanceCategories(const SdfPath& prototypeId)
             categories[i].assign(perInstance[index].begin(), perInstance[index].end());
         }
     }
-    if (GetParentId().IsEmpty()) {
-        return categories;
-    }
-    HdInstancer* parent = GetDelegate()->GetRenderIndex().GetInstancer(GetParentId());
 
-    if (!TF_VERIFY(parent)) {
-        return categories;
-    }
-    const std::vector<TfTokenVector> parentCategories = static_cast<UtilityInstancer*>(parent)->computeInstanceCategories(GetId());
-    std::vector<TfTokenVector> flattened(parentCategories.size() * categories.size());
-
-    for (std::size_t i = 0; i < parentCategories.size(); ++i) {
-        for (std::size_t j = 0; j < categories.size(); ++j) {
-            TfTokenVector& out = flattened[i * categories.size() + j];
-
-            out = categories[j];
-            out.insert(out.end(), parentCategories[i].begin(), parentCategories[i].end());
-        }
-    }
-
-    return flattened;
+    return categories;
 }
 
 NATRON_NAMESPACE_EXIT

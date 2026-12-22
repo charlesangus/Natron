@@ -58,7 +58,7 @@ resampleLayout()
     layout.description = "Makes the samples of curves anew at a new sample rate, over a new interval, or both.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetResample.png";
-    layout.category = "Time";
+    layout.category = "Timing";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kResamplePage };
     layout.searchAliases = { "rate", "sample rate", "upsample", "downsample", "retime", "stretch" };

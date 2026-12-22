@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelBinding.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelCook.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
@@ -263,6 +264,7 @@ private:
     mutable std::shared_ptr<const Setup> _setup;
 
     std::atomic<bool> _codeRefreshPending { false };
+    std::unique_ptr<Node::HashMarkObserver> _hashMarks;
 
     mutable std::mutex _innerMessagesLock;
     mutable std::vector<std::pair<NodeWPtr, InnerMessage>> _innerMessages;

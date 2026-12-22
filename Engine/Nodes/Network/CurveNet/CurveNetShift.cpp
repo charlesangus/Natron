@@ -57,7 +57,7 @@ shiftLayout()
                          "time, or moved by an offset.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetShift.png";
-    layout.category = "Time";
+    layout.category = "Timing";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kShiftPage };
     layout.searchAliases = { "offset", "delay", "move", "slip", "time offset", "align" };

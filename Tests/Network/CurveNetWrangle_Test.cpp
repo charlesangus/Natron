@@ -93,6 +93,7 @@ TEST_F(CurveNetWrangle, VTimesTwoEqualsMathMultiplyBitwise)
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
     const NodePtr mathNode = getApp()->createNode(args);
     ASSERT_TRUE(mathNode != nullptr);
     CurveNetNode* math = dynamic_cast<CurveNetNode*>(mathNode->getEffectInstance().get());

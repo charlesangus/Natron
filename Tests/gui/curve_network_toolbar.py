@@ -1,5 +1,5 @@
 """A GUI test that inside a curve network the left toolbar and the Tab menu offer curve nodes
-only: the toolbar has a Generators, a Filters, a Time, a Combine and a Kernels button, each listing
+only: the toolbar has a Generators, a Filters, a Timing, a Combine and a Kernels button, each listing
 its curve nodes with an icon, and one button for Backdrop and Dot, without Input; the Tab menu lists
 the same node types and no shader, image or kernel_* node; and the main graph's toolbar has its
 groupings again. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
@@ -24,7 +24,7 @@ SETTLE_MS = 500
 CATEGORIES = {
     "Generators": ("curve_Constant", "curve_Wave", "curve_Noise", "curve_Fetch"),
     "Filters": ("curve_Limit", "curve_Slope", "curve_Area", "curve_Filter", "curve_Lag", "curve_Spring"),
-    "Time": ("curve_Shift", "curve_Trim", "curve_Cycle", "curve_Stretch", "curve_Resample"),
+    "Timing": ("curve_Shift", "curve_Trim", "curve_Cycle", "curve_Stretch", "curve_Resample"),
     "Combine": ("curve_Rename", "curve_Delete", "curve_Switch", "curve_Merge", "curve_Math", "curve_Blend",
                 "curve_LayerMix"),
     "Kernels": ("curve_Wrangle", "curve_Expression", "curve_KernelGraph"),

@@ -40,6 +40,7 @@
 #include <QCoreApplication>
 #include <QMetaObject>
 #include <QString>
+#include <QThread>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -131,6 +132,10 @@ CurveKernelGraph::CurveKernelGraph(const NodePtr& node)
 
 CurveKernelGraph::~CurveKernelGraph()
 {
+    if (_hashMarks && qApp && (QThread::currentThread() != qApp->thread())) {
+        Node::HashMarkObserver* const observer = _hashMarks.release();
+        QMetaObject::invokeMethod(qApp, [observer]() { delete observer; }, Qt::QueuedConnection);
+    }
 }
 
 std::vector<std::string>
@@ -282,6 +287,16 @@ CurveKernelGraph::initializeKnobs()
         extra->addKnob(inputOutputs);
     }
     _inputOutputs = inputOutputs;
+
+    // An edit inside the graph marks only the edited node, and nothing may read the graph's hash
+    // while no cook needs it: reading it here lets onNodeHashChanged() keep the code knobs and the
+    // inner messages current for a graph that nothing cooks.
+    const NodeWPtr weakNode = getNode();
+    _hashMarks = Node::observeHashMarks([weakNode]() {
+        if (const NodePtr node = weakNode.lock()) {
+            (void)node->getHashValue();
+        }
+    });
 
     scheduleCodeRefresh();
 } // CurveKernelGraph::initializeKnobs

@@ -57,7 +57,7 @@ trimLayout()
                          "rest.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetTrim.png";
-    layout.category = "Time";
+    layout.category = "Timing";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kTrimPage };
     layout.searchAliases = { "crop", "cut", "clip", "range", "lengthen", "shorten" };

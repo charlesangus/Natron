@@ -62,7 +62,7 @@ cycleLayout()
                          "carries on from the last, or blended so the cycles join without a jump.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetCycle.png";
-    layout.category = "Time";
+    layout.category = "Timing";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kCyclePage };
     layout.searchAliases = { "loop", "repeat", "cycle", "ping pong", "mirror", "seamless loop" };

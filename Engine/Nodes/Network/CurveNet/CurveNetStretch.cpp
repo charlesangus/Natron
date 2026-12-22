@@ -58,7 +58,7 @@ stretchLayout()
     layout.description = "Fits the whole of each curve into a new interval, keeping its shape and sample rate.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetStretch.png";
-    layout.category = "Time";
+    layout.category = "Timing";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kStretchPage };
     layout.searchAliases = { "scale", "speed", "retime", "reverse", "compress", "lengthen" };

@@ -124,6 +124,7 @@ TEST_F(CurveNetExpression, MatchesWrangle)
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
     const NodePtr wrangleNode = getApp()->createNode(args);
     ASSERT_TRUE(wrangleNode != nullptr);
     CurveNetNode* wrangle = dynamic_cast<CurveNetNode*>(wrangleNode->getEffectInstance().get());

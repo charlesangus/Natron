@@ -188,12 +188,14 @@ try:
         require(ok, "the properties panel is showing")
 
         def view_code_buttons():
-            return [hold(b) for p in cp.visible_panels() for b in p.findChildren(QPushButton)
+            panels = [hold(p) for p in cp.visible_panels()]
+            return [hold(b) for p in panels for b in p.findChildren(QPushButton)
                     if b.isVisible() and b.text() == "View Code"]
 
         ok = yield ("until", lambda: len(view_code_buttons()) == 1, cp.WAIT_S)
-        require(ok, "the Curve Kernel Graph's panel has a View Code button (got %d)" % len(view_code_buttons()))
-        view_code_buttons()[0].click()
+        buttons = view_code_buttons()
+        require(len(buttons) == 1, "the Curve Kernel Graph's panel has a View Code button (got %d)" % len(buttons))
+        buttons[0].click()
         ok = yield ("until", lambda: bool(view_code_dialogs()), cp.WAIT_S)
         require(ok, "View Code opens a dialog")
         dialog = view_code_dialogs()[0]

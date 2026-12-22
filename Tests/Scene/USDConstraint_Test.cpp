@@ -524,7 +524,7 @@ TEST_F(USDConstraintAimTest, AFromPrimitiveUpKeepsTheLightsYTowardsTheUpPrim)
 TEST_F(USDConstraintAimTest, AnAnimatedTargetPositionAuthorsTimeSamples)
 {
     NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
-    ASSERT_TRUE(camera);
+    ASSERT_TRUE(camera != nullptr);
     buildAim(camera, {});
     setChoice(_constraint, kUSDConstraintParamTargetSource, "position");
     KnobDouble* position = getDoubleKnob(_constraint, kUSDConstraintParamTargetPosition);
@@ -550,7 +550,7 @@ TEST_F(USDConstraintAimTest, AnAnimatedTargetPositionAuthorsTimeSamples)
 TEST_F(USDConstraintAimTest, ADegenerateFrameWarnsAndKeepsThePriorOrientation)
 {
     NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
-    ASSERT_TRUE(camera);
+    ASSERT_TRUE(camera != nullptr);
     buildAim(camera, {});
     setChoice(_constraint, kUSDConstraintParamTargetSource, "position");
     KnobDouble* position = getDoubleKnob(_constraint, kUSDConstraintParamTargetPosition);
@@ -575,7 +575,7 @@ TEST_F(USDConstraintAimTest, ADegenerateFrameWarnsAndKeepsThePriorOrientation)
 TEST_F(USDConstraintAimTest, ParallelLookAxesAreAnError)
 {
     NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
-    ASSERT_TRUE(camera);
+    ASSERT_TRUE(camera != nullptr);
     buildAim(camera, {});
     setChoice(_constraint, kUSDConstraintParamTargetSource, "position");
     setChoice(_constraint, kUSDConstraintParamLookUpAxis, "positiveZ");
@@ -590,7 +590,7 @@ TEST_F(USDConstraintAimTest, ParallelLookAxesAreAnError)
 TEST_F(USDConstraintAimTest, TargetSourcePositionIsAnErrorForParent)
 {
     NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
-    ASSERT_TRUE(camera);
+    ASSERT_TRUE(camera != nullptr);
     buildAim(camera, {});
     setChoice(_constraint, kUSDConstraintParamType, "parent");
     setChoice(_constraint, kUSDConstraintParamTargetSource, "position");

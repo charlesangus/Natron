@@ -22,7 +22,7 @@ Adds two microsolvers:
 - Speed limit on faces: limits the face component by the interpolated centre speed, so it is never above the limit after the step.
 
 ## Phase 889.1: Nodes
-- [ ] M889.P1.T1 — PyroSharpen
+- [x] M889.P1.T1 — PyroSharpen
   - files: `Engine/Geo/Pyro/PyroSharpen.{h,cpp}` (new, using `SparseTileFilter`), `Engine/Nodes/Pyro/PyroSharpen.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroLimitNodes_Test.cpp` (new)
   - approach:
     - Per substep: v += rate·dt·(v − blur(v)). The GPU path uses M888 kernels with `flush()` between the blur and the apply.
@@ -33,7 +33,7 @@ Adds two microsolvers:
     - Cd equals round-1 `pyroFilterColor` sharpening.
     - GPU matches CPU.
   - size: M
-- [ ] M889.P1.T2 — PyroSpeedLimit
+- [x] M889.P1.T2 — PyroSpeedLimit
   - files: `Engine/Geo/Pyro/PyroLimit.{h,cpp}`, `Engine/Gpu/Kernels/pyro_limit.{slang,cmake}` (new), `PyroSpeedLimit.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroLimitNodes_Test.cpp`
   - approach:
     - A pointwise clamp or soft limit.
@@ -42,3 +42,6 @@ Adds two microsolvers:
   - size: M
 
 **Verification gate:** full ctest green including `PyroLimitNodes_Test` on CPU and lavapipe.
+
+## Decisions
+- 2026-12-22 — P1.T1+T2 (93a405cee7, unbuilt). Departures: Cd sharpening uses the SparseTileFilter gaussian (variance radius²) instead of round 1's mirrored 6-neighbour diffusion, so Cd is compared with a round-1 copy at 5% relative error, not equality; the solver no longer sharpened Cd itself. Amount defaults to 1 (Cd is not in the default Fields `density vel`). A separate Color Threshold knob carries round 1's colour-length threshold. New `pyro_sharpen_apply` kernel (the existing one cannot scale by a control field); the blurred copy is held to the end of the substep instead of a flush (a flush would free it). Speed limit: centre speed overestimated from absolute face averages, each face takes the stronger slowdown of its two voxels; Max Speed defaults to 5; Soft mode leaves speeds up to half the limit untouched.

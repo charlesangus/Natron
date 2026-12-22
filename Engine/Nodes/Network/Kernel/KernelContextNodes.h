@@ -88,11 +88,42 @@ std::string kernelAttributePrefix(const std::string& type);
 /** @brief Whether name can be written after '@': a letter or '_' followed by letters, digits and '_'. */
 bool isKernelAttributeName(const std::string& name);
 
+// The plug-ins whose ports or choices a kernel context shapes, registered once per context.
+enum class KernelContextPlugin {
+    Context,
+    GraphInput,
+    Output,
+    ReadFromInput,
+};
+
 /**
- * @brief Registers the Context, Output, Read Attribute, Write Attribute and Read From Input
- * plug-ins for the kernel target, with ports taken from context: Context outputs its builtins
- * and standard attributes, Output has an input for each standard attribute, and Read From Input
- * offers the context's inputs. Main thread, after registerKernelPortTypes(); once, later calls do nothing.
+ * @brief The plug-in ID of kind for context: PLUGINID_KERNEL_CONTEXT and its siblings for the
+ * geometry context, "kernel_<id>_Context", "kernel_<id>_GraphInput", "kernel_<id>_Output" and
+ * "kernel_<id>_ReadFromInput" for any other.
+ **/
+std::string kernelContextPluginId(const KernelContext& context,
+                                  KernelContextPlugin kind);
+
+/**
+ * @brief The id of the context registerKernelContextPlugins() registered pluginId for; empty for
+ * a plug-in no context owns, such as Read Attribute and Write Attribute. Any thread.
+ **/
+std::string kernelContextIdOfPlugin(const std::string& pluginId);
+
+/**
+ * @brief Whether a graph of context may hold a node of pluginId: false only for a plug-in another
+ * context owns. A null context, outside any kernel graph, holds any. Any thread.
+ **/
+bool kernelContextHostsPlugin(const KernelContext* context,
+                              const std::string& pluginId);
+
+/**
+ * @brief Registers the Context, Input, Output and Read From Input plug-ins of context (see
+ * kernelContextPluginId()), and Read Attribute and Write Attribute, which every context shares,
+ * for the kernel target. Context and Input output the context's builtins and standard attributes,
+ * Output has an input for each standard attribute, and Read From Input offers the context's
+ * inputs. Main thread, after registerKernelPortTypes(); once per context id, later calls with the
+ * same id do nothing.
  **/
 void registerKernelContextPlugins(const KernelContext& context);
 

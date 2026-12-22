@@ -85,6 +85,13 @@
 #                              (the SIGSEGV handler's instruction pointer is enough
 #                              for addr2line) and exits non-zero. Every iteration's
 #                              output stays in <build dir>/Testing/repeat/<name>/.
+#                              NATRON_REPEAT_GTEST_EXCLUDE=<Suite.Case[:Suite.Case...]>
+#                              appends those cases to the negative part of every
+#                              --gtest_filter in the test's command.
+#                              NATRON_REPEAT_KEEP_GOING=1 runs all N iterations, keeps
+#                              every failing iteration's log, prints how many iterations
+#                              each case FAILED in (a crash or timeout counts as failed)
+#                              and exits non-zero if any iteration failed.
 #                              Each iteration may run S seconds (--timeout S, else
 #                              NATRON_REPEAT_TIMEOUT, else 900) rather than the test's
 #                              ctest TIMEOUT, which is sized for an unloaded machine.
@@ -514,6 +521,28 @@ PY
         # shellcheck disable=SC1090
         source "${SELECTION}"
         rm -f "${SELECTION}"
+        # Each ctest entry carries its own --gtest_filter, which wins over GTEST_FILTER, so the
+        # exclusion has to be appended to that argument.
+        if [[ -n "${NATRON_REPEAT_GTEST_EXCLUDE:-}" ]]; then
+            filter_seen=0
+            for idx in "${!REPEAT_CMD[@]}"; do
+                if [[ "${REPEAT_CMD[idx]}" == --gtest_filter=* ]]; then
+                    filter_seen=1
+                    if [[ "${REPEAT_CMD[idx]#--gtest_filter=}" == *-* ]]; then
+                        REPEAT_CMD[idx]="${REPEAT_CMD[idx]}:${NATRON_REPEAT_GTEST_EXCLUDE}"
+                    else
+                        REPEAT_CMD[idx]="${REPEAT_CMD[idx]}-${NATRON_REPEAT_GTEST_EXCLUDE}"
+                    fi
+                fi
+            done
+            if [[ "${filter_seen}" -eq 0 ]]; then
+                REPEAT_CMD+=("--gtest_filter=-${NATRON_REPEAT_GTEST_EXCLUDE}")
+            fi
+        fi
+        KEEP_GOING=0
+        if [[ "${NATRON_REPEAT_KEEP_GOING:-}" == "1" ]]; then
+            KEEP_GOING=1
+        fi
         REPEAT_TIMEOUT="${REPEAT_TIMEOUT_OVERRIDE}"
         # The watchdog fires WATCHDOG_LEAD seconds before ctest's own TIMEOUT so the stacks are
         # taken from a hung process that is still alive; a short timeout gets half of itself as lead.
@@ -523,6 +552,7 @@ PY
         # ctest TIMEOUT, the dump would freeze an iteration that is still inside its repeat budget.
         REPEAT_ENV+=("NATRON_TEST_CTEST_TIMEOUT_S=${WATCHDOG_SECONDS}")
         echo "== test.sh: repeat ${REPEAT_TEST} x ${REPEAT_COUNT}, ${REPEAT_PARALLEL} at a time, ${REPEAT_TIMEOUT} s each (${BUILD_TYPE}) =="
+        # shellcheck disable=SC2153
         echo "+ cd ${REPEAT_CWD} && env ${REPEAT_ENV[*]} ${REPEAT_CMD[*]}"
 
         LOG_DIR="${BUILD_DIR}/Testing/repeat/${REPEAT_TEST//[^A-Za-z0-9_.-]/_}"
@@ -711,25 +741,67 @@ PY
                 wait -n || true
                 check_load
             done
-            if find_failure; then
+            if [[ "${KEEP_GOING}" -eq 0 ]] && find_failure; then
                 break
             fi
             run_iteration "${i}" &
             ITER_PIDS+=("$!")
             i=$((i + 1))
         done
-        while [[ -z "${FAILED_ITER}" && "$(live_iterations)" -gt 0 ]]; do
+        while [[ ( "${KEEP_GOING}" -eq 1 || -z "${FAILED_ITER}" ) && "$(live_iterations)" -gt 0 ]]; do
             wait -n || true
             check_load
-            find_failure || true
+            if [[ "${KEEP_GOING}" -eq 0 ]]; then
+                find_failure || true
+            fi
         done
-        if [[ -n "${FAILED_ITER}" ]]; then
+        if [[ -n "${FAILED_ITER}" && "${KEEP_GOING}" -eq 0 ]]; then
             stop_iterations
         fi
         for pid in "${ITER_PIDS[@]}"; do
             wait "${pid}" 2>/dev/null || true
         done
         find_failure || true
+
+        if [[ "${KEEP_GOING}" -eq 1 ]]; then
+            # A crash or timeout prints no FAILED line, so an iteration is failed by its exit status
+            # (or a missing one), and its cases are counted from the FAILED lines it did print.
+            failed_iters=0
+            unattributed=0
+            CASE_LIST="$(mktemp)"
+            for ((n = 1; n <= REPEAT_COUNT; n++)); do
+                rc_file="${LOG_DIR}/iter-${n}.rc"
+                if [[ -s "${rc_file}" && "$(<"${rc_file}")" == "0" ]]; then
+                    continue
+                fi
+                failed_iters=$((failed_iters + 1))
+                echo "== iteration ${n} failed (exit $(cat "${rc_file}" 2> /dev/null || echo none)): ${LOG_DIR}/iter-${n}.log =="
+                if [[ -s "${LOG_DIR}/iter-${n}.stacks" ]]; then
+                    echo "   thread stacks: ${LOG_DIR}/iter-${n}.stacks"
+                fi
+                cases="$(sed -n 's/^\[  FAILED  \] \([^ ,.]*\.[^ ,]*\).*/\1/p' "${LOG_DIR}/iter-${n}.log" 2> /dev/null | sort -u)"
+                if [[ -n "${cases}" ]]; then
+                    echo "${cases}" >> "${CASE_LIST}"
+                else
+                    unattributed=$((unattributed + 1))
+                fi
+            done
+            echo "== test.sh: ${REPEAT_TEST}: ${failed_iters} of ${REPEAT_COUNT} iterations failed =="
+            if [[ -s "${CASE_LIST}" ]]; then
+                sort "${CASE_LIST}" | uniq -c | sort -k1,1nr -k2 | while read -r count name; do
+                    echo "FAILED ${count} of ${REPEAT_COUNT}: ${name}"
+                done
+            fi
+            if [[ "${unattributed}" -gt 0 ]]; then
+                echo "FAILED ${unattributed} of ${REPEAT_COUNT}: (no FAILED line: crash, timeout or killed)"
+            fi
+            rm -f "${CASE_LIST}"
+            if [[ "${failed_iters}" -gt 0 ]]; then
+                exit 1
+            fi
+            echo "== test.sh: ${REPEAT_TEST} passed ${REPEAT_COUNT} of ${REPEAT_COUNT} iterations =="
+            exit 0
+        fi
 
         if [[ -n "${FAILED_ITER}" ]]; then
             echo "test.sh: ERROR: ${REPEAT_TEST} failed in iteration ${FAILED_ITER} of ${REPEAT_COUNT} (exit ${FAILED_RC})" >&2

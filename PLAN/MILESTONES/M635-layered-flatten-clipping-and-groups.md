@@ -18,7 +18,7 @@ When a PSD or KRA has no stored composite, the flattened composite that M79 - La
 
 ## Phase 635.1: Design
 
-- [ ] M635.P1.T1 — Specify PSD and Krita clipping and group isolation rules
+- [x] M635.P1.T1 — Specify PSD and Krita clipping and group isolation rules
   - files: read-only: `Engine/Nodes/IO/LayeredDocs/LayeredDocument.cpp`, `PsdInput.cpp`, `KraInput.cpp`; Krita and PSD format references online; design to `build/m635/flatten-design.md`
   - approach: write the composite algorithm for each format: how a clipping run composites onto its base, which group blend mode means isolated (PSD: any non-pass-through group; Krita: its passthrough flag), and how opacity applies inside versus outside an isolated group. Note where PSD and Krita differ. Read which flags the readers already parse, and which they would need to.
   - verify: the design gives the algorithm, the per-format differences, and the reader fields needed, and the PM confirms it with the user before P2

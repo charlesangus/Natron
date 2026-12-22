@@ -211,6 +211,7 @@ class NodeCurveEditorElement;
 class NodeGraph;
 class NodeGraphPixmapItem;
 class NodeGraphRectItem;
+class NodeGraphSimpleTextItem;
 class NodeGraphTextItem;
 class NodeGui;
 class NodeGuiI;

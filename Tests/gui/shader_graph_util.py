@@ -7,6 +7,7 @@ Scene items are read through the graph's scene() and are never walked up with pa
 import json
 import os
 import time
+import xml.etree.ElementTree as ET
 
 import NatronEngine
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
@@ -21,6 +22,7 @@ BUILDER = "USDMaterialBuilder"
 MANIFEST_DIR = os.path.join(gt.ROOT, "Engine", "Nodes", "Scene", "Shaders", "manifest")
 RENDERERS = ("cycles", "moonray")
 SHADER_MANIFESTS = RENDERERS + ("preview",)
+MTLX_TARGET = "mtlx"
 
 
 def manifest_nodes(renderer):
@@ -29,11 +31,61 @@ def manifest_nodes(renderer):
 
 
 def shader_targets():
-    """{plugin ID: targets} of every shader node the manifests list."""
+    """{plugin ID: targets} of every shader node the manifests list and of every MaterialX node."""
     found = {}
     for manifest in SHADER_MANIFESTS:
         for node in manifest_nodes(manifest):
             found[node.get("plugin_id") or node["id"]] = tuple(node.get("targets", ()))
+    # MaterialX nodes are registered from the MaterialX library at startup, not from a manifest file;
+    # their IDs carry the target as a prefix.
+    for pid in NatronEngine.natron.getPluginIDs():
+        pid = str(pid)
+        if pid.startswith(MTLX_TARGET + "_"):
+            found[pid] = (MTLX_TARGET,)
+    return found
+
+
+MTLX_KEPT_FOLDERS = ("stdlib", "pbrlib", "bxdf")
+
+
+def mtlx_library_dir():
+    """The MaterialX node library OpenUSD ships, None when its plug-in cannot be located."""
+    try:
+        from pxr import Plug
+        plugin = Plug.Registry().GetPluginWithName("usdMtlx")
+    except Exception:
+        return None
+    if plugin is None:
+        return None
+    path = os.path.join(plugin.resourcePath, "libraries")
+    return path if os.path.isdir(path) else None
+
+
+_mtlx_nodegroups = None
+
+
+def mtlx_nodegroups():
+    """{plugin ID: nodegroup} read straight from the library's nodedef files; empty when the
+    library is not reachable. The first nodedef of a node names its group, as the registration does."""
+    global _mtlx_nodegroups
+    if _mtlx_nodegroups is not None:
+        return _mtlx_nodegroups
+    found = {}
+    root = mtlx_library_dir()
+    for folder in MTLX_KEPT_FOLDERS if root else ():
+        top = os.path.join(root, folder)
+        for dirpath, _dirs, files in sorted(os.walk(top)):
+            if any(part.startswith("gen") for part in os.path.relpath(dirpath, top).split(os.sep)):
+                continue
+            for name in sorted(files):
+                if not name.endswith(".mtlx"):
+                    continue
+                doc = ET.parse(os.path.join(dirpath, name)).getroot()
+                for nodedef in doc.iter("nodedef"):
+                    space = nodedef.get("namespace") or doc.get("namespace") or ""
+                    pid = MTLX_TARGET + "_" + (space + "." if space else "") + nodedef.get("node", "")
+                    found.setdefault(pid, nodedef.get("nodegroup", ""))
+    _mtlx_nodegroups = found
     return found
 
 

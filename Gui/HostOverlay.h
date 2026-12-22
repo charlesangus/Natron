@@ -149,6 +149,9 @@ public:
 
     NodeGuiPtr getNode() const;
 
+    // Hands the overlay to node, the item that now draws the same node in the graph.
+    void setNode(const NodeGuiPtr& node);
+
     virtual bool isColorPickerRequired() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return false;

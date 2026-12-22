@@ -1447,6 +1447,12 @@ HostOverlay::getNode() const
     return _imp->node.lock();
 }
 
+void
+HostOverlay::setNode(const NodeGuiPtr& node)
+{
+    _imp->node = node;
+}
+
 bool
 HostOverlay::addInteract(const HostOverlayKnobsPtr& knobs)
 {

@@ -199,7 +199,7 @@ bool aovRequests(const PXR_NS::UsdRenderSettings& prim,
 PXR_NS::VtDictionary outputSettings(const AovRequest& request);
 
 /**
- * @brief Whether the AOV name is in the namespace of a Hydra delegate other than rendererId's.
+ * @brief Whether the AOV or primvar name is in the namespace of a Hydra delegate other than rendererId's.
  * "primvars:" and "lpe:" names, and names in no namespace, go to every delegate.
  **/
 bool isForAnotherDelegate(const std::string& aovName,

@@ -26,12 +26,12 @@ SUBMENUS = [
     ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDSphere", "USDScopePrim", "USDVolume", "USDXformPrim"]),
     ("Lights", ["USDLight", "USDLightLink", "USDLightMixer"]),
     ("Cameras", ["USDCamera", "USDProject3D", "USDProjectUV"]),
-    ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDEmissiveMaterial", "USDMaterialBuilder", "USDPreviewSurface", "USDShaderTweak", "USDVolumeMaterial"]),
+    ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDEmissiveMaterial", "USDMaterialBuilder", "USDMaterialSettings", "USDOpenPBR", "USDPreviewSurface", "USDShaderTweak", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
                      "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer", "USDInline",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
     ("Edit", ["USDCollection", "USDConfigurePrim", "USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
-    ("Render", ["USDRender", "USDRenderSettings"]),
+    ("Render", ["USDRender", "USDRenderGeometrySettings", "USDRenderSettings"]),
     ("IO", ["USDRead", "USDWrite", "USDDiffWrite"]),
 ]
 DISPLAY_TITLES = {"IO": "I/O"}

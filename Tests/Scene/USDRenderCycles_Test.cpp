@@ -703,7 +703,10 @@ TEST_F(USDRenderCyclesTest, CyclesPassesHaveTheirKinds)
     ASSERT_TRUE(AovLayers::layoutFromName(kRenderDelegateCyclesId, "cycles:lightgroup:key", &layout));
     EXPECT_EQ(AovLayers::eKindColor, layout.kind);
     EXPECT_EQ(3, layout.channels);
-    EXPECT_FALSE(AovLayers::layoutFromName(kRenderDelegateCyclesId, "cycles:shadow_catcher", &layout));
+    ASSERT_TRUE(AovLayers::layoutFromName(kRenderDelegateCyclesId, "cycles:shadow_catcher", &layout));
+    EXPECT_EQ(AovLayers::eKindColor, layout.kind);
+    EXPECT_EQ(3, layout.channels);
+    EXPECT_FALSE(AovLayers::layoutFromName(kRenderDelegateCyclesId, "cycles:not_a_pass", &layout));
     EXPECT_FALSE(AovLayers::layoutFromName("NatronTestAovRenderer", "cycles:diffuse_direct", &layout));
 }
 

@@ -57,6 +57,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/ActionShortcuts.h"
 #include "Gui/BackdropGui.h"
+#include "Gui/ConnectorLayout.h"
 #include "Gui/Edge.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -66,6 +67,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PortNodeGui.h"
 #include "Gui/SequenceFileDialog.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -117,6 +119,82 @@ NodeGraph::portPipeEnd(const QString& scriptName,
         const QPointF end = edge->mapToScene(edge->getPipePath().currentPosition());
 
         return QVariantList() << end.x() << end.y();
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::edgeGeometry(const QString& scriptName,
+                        int inputNb) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        Edge* edge = (inputNb < 0) ? gui->getOutputArrow() : gui->getInputArrow(inputNb);
+        if (!edge) {
+            return QVariantList();
+        }
+        const QPointF bend = edge->mapToScene(edge->getBendPoint());
+        QVariantList out;
+        out << (edge->isPipe() ? 1 : 0) << (edge->isVisible() ? 1 : 0) << bend.x() << bend.y();
+        QPainterPath path = edge->getPipePath();
+        if (!edge->isPipe()) {
+            path = QPainterPath(edge->line().p2());
+            path.lineTo(edge->line().p1());
+        }
+        path = edge->mapToScene(path);
+        for (int i = 0; i < path.elementCount(); ++i) {
+            const QPainterPath::Element element = path.elementAt(i);
+            out << (int)element.type << element.x << element.y;
+        }
+
+        return out;
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::connectorAnchor(const QString& scriptName,
+                           int inputNb) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        const ConnectorLayout* layout = gui->getConnectorLayout();
+        if (!layout) {
+            return QVariantList();
+        }
+        const ConnectorAnchor anchor = (inputNb < 0) ? layout->outputAnchor(std::string(), gui.get()) : layout->inputAnchor(inputNb, gui.get());
+        const QPointF point = gui->mapToScene(anchor.point);
+
+        return QVariantList() << point.x() << point.y() << anchor.tangent.x() << anchor.tangent.y();
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::connectorColors(const QString& scriptName,
+                           int inputNb) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        const VerticalNodeGui* vertical = dynamic_cast<const VerticalNodeGui*>(gui.get());
+        const Edge* edge = gui->getInputArrow(inputNb);
+        if (!vertical || !edge) {
+            return QVariantList();
+        }
+
+        return QVariantList() << vertical->connectorColor(inputNb).name() << edge->getDrawnPen().color().name();
     }
 
     return QVariantList();

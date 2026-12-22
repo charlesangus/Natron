@@ -263,9 +263,9 @@ USDRead::initializeKnobs()
     KnobFilePtr filename = createKnob<KnobFile>(tr("File"));
 
     filename->setName(kUSDReadParamFile);
-    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to read. With Sequence on, "
+    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz), MaterialX file (.mtlx) or Alembic file (.abc) to read. With Sequence on, "
                                 "a frame-number pattern naming a numbered sequence of them, such as shot.####.usd."));
-    filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
+    filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "mtlx", "abc" });
     page->addKnob(filename);
     _filename = filename;
 

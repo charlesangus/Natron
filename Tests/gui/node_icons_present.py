@@ -35,7 +35,7 @@ KNOWN_MISSING = frozenset({
     "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
     "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
     "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroBuoyancy", "PyroFieldForce",
-    "PyroMerge", "PyroPostProcess", "PyroSolver", "PyroSource", "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
+    "PyroMerge", "PyroPostProcess", "PyroSolver", "PyroSource", "PyroVortexConfine", "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
     "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
     "VDBReshapeSDF", "VDBSmoothSDF", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen",
     "VolumeVisualize", "VolumeWrangle",

@@ -790,3 +790,502 @@ TEST_F(PyroForceNodesTest, ForceNodesMatchOnTheGpuAndTheCpu)
     }
 #endif
 }
+
+#include <algorithm>
+#include <cstring>
+#include <functional>
+
+#include "Engine/Geo/Pyro/PyroVortex.h"
+#include "Engine/Nodes/Pyro/PyroVortexConfine.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#include "Engine/Gpu/GpuRecord.h"
+#endif
+
+namespace {
+
+constexpr double kRingVoxel = 0.05;
+constexpr double kRingRadius = 0.4;
+constexpr double kRingCore = 0.1;
+// Peaks near 0.9 world units per second, under one voxel per frame.
+constexpr double kRingSwirl = 20.;
+constexpr const char* kVorticityField = "vorticity";
+
+std::vector<SparseTileCoord>
+vortexTileBox(int lo,
+              int hi)
+{
+    std::vector<SparseTileCoord> coords;
+    for (int x = lo; x < hi; ++x) {
+        for (int y = lo; y < hi; ++y) {
+            for (int z = lo; z < hi; ++z) {
+                coords.push_back({ x, y, z });
+            }
+        }
+    }
+
+    return coords;
+}
+
+// Sets every velocity face of @p field to @p velocity at the face's world position.
+template <typename Velocity>
+void
+setVelocity(SparseTileField& field,
+            const Velocity& velocity)
+{
+    const SparseTileTopology& topology = field.velocityTopology();
+    const double h = field.velocityVoxelSize();
+    const SparseTileVec3d corner = { field.origin()[0] - 0.5 * field.voxelSize(), field.origin()[1] - 0.5 * field.voxelSize(),
+                                     field.origin()[2] - 0.5 * field.voxelSize() };
+    for (int a = 0; a < 3; ++a) {
+        float* data = field.velocityData(a);
+        field.forEachVelocityTile([&](std::int32_t slot) {
+            const SparseTileCoord c = topology.coordOf(slot);
+            for (int off = 0; off < kSparseTileVoxels; ++off) {
+                const int v[3] = { c.x * kSparseTileDim + (off >> 6), c.y * kSparseTileDim + ((off >> 3) & 7), c.z * kSparseTileDim + (off & 7) };
+                double p[3];
+                for (int d = 0; d < 3; ++d) {
+                    p[d] = corner[static_cast<std::size_t>(d)] + (v[d] + ((d == a) ? 0. : 0.5)) * h;
+                }
+                const SparseTileVec3d u = velocity(p[0], p[1], p[2]);
+                data[static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off)] = static_cast<float>(u[static_cast<std::size_t>(a)]);
+            }
+        });
+    }
+}
+
+// A smoke ring of radius kRingRadius in the xz plane around the y axis: a Gaussian swirl around its
+// core, which the solve's advection smooths away frame by frame.
+SparseTileVec3d
+ringVelocity(double x,
+             double y,
+             double z)
+{
+    const double rho = std::sqrt(x * x + z * z);
+    if (rho < 1e-9) {
+        return { 0., 0., 0. };
+    }
+    const double dr = rho - kRingRadius;
+    const double g = kRingSwirl * std::exp(-(dr * dr + y * y) / (kRingCore * kRingCore));
+    const double radial = -y * g;
+
+    return { radial * x / rho, dr * g, radial * z / rho };
+}
+
+SparseTileField
+ringField(double velocityScale = 1.)
+{
+    SparseTileField field = pyroMakeField(kRingVoxel, velocityScale);
+    field.setActiveTiles(vortexTileBox(-2, 2));
+    setVelocity(field, ringVelocity);
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    const SparseTileTopology& topology = field.topology();
+    float* d = field.scalarData(density);
+    field.forEachTile([&](std::int32_t slot) {
+        const SparseTileCoord c = topology.coordOf(slot);
+        for (int off = 0; off < kSparseTileVoxels; ++off) {
+            const double x = (c.x * kSparseTileDim + (off >> 6)) * kRingVoxel;
+            const double y = (c.y * kSparseTileDim + ((off >> 3) & 7)) * kRingVoxel;
+            const double z = (c.z * kSparseTileDim + (off & 7)) * kRingVoxel;
+            d[static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off)] = static_cast<float>(0.5 + 0.5 * std::sin(3. * x + 2. * y - z));
+        }
+    });
+
+    return field;
+}
+
+PyroStepSettings
+ringSettings()
+{
+    PyroStepSettings s;
+    s.bounds.limitMaximumSize = true;
+    s.bounds.dense = true;
+    s.bounds.size = { 1.6, 1.6, 1.6 };
+    s.bounds.center = { 0., 0., 0. };
+    s.maxSubsteps = 1;
+
+    return s;
+}
+
+// The sum of |w|^2 over the velocity voxels.
+double
+enstrophyOf(const SparseTileField& field)
+{
+    SparseTileField measured = field;
+    pyroApplyVortexConfinement(measured, 0., PyroVortexSettings(), kVorticityField);
+    const int w = measured.scalarFieldIndex(kVorticityField);
+    EXPECT_GE(w, 0);
+    if (w < 0) {
+        return 0.;
+    }
+    const float* data = measured.scalarData(w);
+    double sum = 0.;
+    for (std::size_t i = 0; i < measured.tileCount() * kSparseTileVoxels; ++i) {
+        sum += (double)data[i] * (double)data[i];
+    }
+
+    return sum;
+}
+
+SparseTileField
+solveRing(int frames,
+          const std::vector<PyroMicrosolverStepConstPtr>& steps)
+{
+    PyroStepHooks hooks;
+    if (!steps.empty()) {
+        hooks.makeMicrosolvers = [steps](const SparseTileField&, const PyroSubstep&) {
+            return steps;
+        };
+    }
+    const PyroStepSettings settings = ringSettings();
+    PyroStepper stepper(ringField());
+    std::string error;
+    for (int frame = 1; frame <= frames; ++frame) {
+        EXPECT_EQ(PyroStepResult::eOk, stepper.step(frame, settings, hooks, NULL, &error)) << error;
+    }
+    EXPECT_TRUE(stepper.syncHost(&error)) << error;
+
+    return stepper.field();
+}
+
+PyroMicrosolverStepConstPtr
+confinement(double amount)
+{
+    PyroVortexSettings s;
+    s.amount = amount;
+
+    return std::make_shared<PyroVortexConfineStep>(s);
+}
+
+bool
+sameVelocity(const SparseTileField& a,
+             const SparseTileField& b)
+{
+    if (a.velocityTileCount() != b.velocityTileCount()) {
+        return false;
+    }
+    const std::size_t bytes = a.velocityTileCount() * kSparseTileVoxels * sizeof(float);
+    for (int axis = 0; axis < 3; ++axis) {
+        if (std::memcmp(a.velocityData(axis), b.velocityData(axis), bytes) != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Compares by value, so a face whose -0 a zero force turns into +0 still matches.
+bool
+equalVelocity(const SparseTileField& a,
+              const SparseTileField& b)
+{
+    if (a.velocityTileCount() != b.velocityTileCount()) {
+        return false;
+    }
+    const std::size_t faces = a.velocityTileCount() * kSparseTileVoxels;
+    for (int axis = 0; axis < 3; ++axis) {
+        for (std::size_t at = 0; at < faces; ++at) {
+            if (a.velocityData(axis)[at] != b.velocityData(axis)[at]) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+PyroSubstep
+vortexSubstep()
+{
+    PyroSubstep sub;
+    sub.frame = 3;
+    sub.fraction = 1.;
+    sub.index = 0;
+    sub.dt = 1. / 24.;
+
+    return sub;
+}
+
+} // namespace
+
+TEST(PyroVortexConfine, ConfinementKeepsMoreOfADecayingRingsEnstrophy)
+{
+    const double start = enstrophyOf(ringField());
+    const SparseTileField plain = solveRing(24, {});
+    const SparseTileField confined = solveRing(24, { confinement(0.5) });
+    const double without = enstrophyOf(plain);
+    const double with = enstrophyOf(confined);
+    EXPECT_GT(start, 0.);
+    EXPECT_LT(without, start);
+    EXPECT_GT(with, without);
+}
+
+TEST(PyroVortexConfine, AZeroAmountIsBitIdenticalToNoStep)
+{
+    const SparseTileField plain = solveRing(3, {});
+    const SparseTileField zero = solveRing(3, { confinement(0.) });
+    EXPECT_TRUE(sameVelocity(plain, zero));
+    ASSERT_EQ(plain.tileCount(), zero.tileCount());
+    const int a = plain.scalarFieldIndex(kPyroDensityField);
+    const int b = zero.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(a, 0);
+    ASSERT_GE(b, 0);
+    EXPECT_EQ(0, std::memcmp(plain.scalarData(a), zero.scalarData(b), plain.tileCount() * kSparseTileVoxels * sizeof(float)));
+}
+
+TEST(PyroVortexConfine, ASolidRotationExportsAFlatVorticity)
+{
+    const double omega = 1.5;
+    SparseTileField field = pyroMakeField(kRingVoxel, 1.);
+    field.setActiveTiles(vortexTileBox(-2, 2));
+    setVelocity(field, [omega](double x, double /*y*/, double z) {
+        return SparseTileVec3d { omega * z, 0., -omega * x };
+    });
+    pyroApplyVortexConfinement(field, 1. / 24., PyroVortexSettings(), kVorticityField);
+
+    const int guide = field.scalarFieldIndex(kVorticityField);
+    ASSERT_GE(guide, 0);
+    for (int i = -12; i < 12; ++i) {
+        for (int j = -12; j < 12; ++j) {
+            for (int k = -12; k < 12; ++k) {
+                ASSERT_NEAR(2. * omega, field.scalarValue(guide, i, j, k), 1e-4) << i << " " << j << " " << k;
+            }
+        }
+    }
+}
+
+TEST(PyroVortexConfine, AGuideNamingTheControlFieldIsRefused)
+{
+    PyroVortexSettings s;
+    s.amount = 1.;
+    s.control.use = true;
+    s.control.field = kPyroDensityField;
+    EXPECT_THROW(PyroVortexConfineStep(s, kPyroDensityField), std::invalid_argument);
+    s.control.use = false;
+    EXPECT_NO_THROW(PyroVortexConfineStep(s, kPyroDensityField));
+}
+
+TEST(PyroVortexConfine, AMissingControlFieldIsNotedAndLeavesTheForceUnmasked)
+{
+    PyroVortexSettings masked;
+    masked.amount = 0.5;
+    masked.control.use = true;
+    masked.control.field = "nothing";
+    PyroVortexSettings unmasked;
+    unmasked.amount = 0.5;
+    const PyroVortexConfineStep step(masked);
+    SparseTileField a = ringField();
+    SparseTileField b = ringField();
+    EXPECT_NE(std::string::npos, step.note(a).find("nothing")) << step.note(a);
+    step.applyCpu(a, vortexSubstep());
+    PyroVortexConfineStep(unmasked).applyCpu(b, vortexSubstep());
+    EXPECT_TRUE(sameVelocity(a, b));
+    EXPECT_TRUE(PyroVortexConfineStep(unmasked).note(a).empty());
+}
+
+TEST(PyroVortexConfine, AControlFieldAtZeroLeavesTheVelocityAlone)
+{
+    PyroVortexSettings s;
+    s.amount = 0.5;
+    s.control.use = true;
+    s.control.field = "mask";
+    SparseTileField field = ringField();
+    const int mask = field.addScalarField("mask", 0.f);
+    ASSERT_GE(mask, 0);
+    const SparseTileField before = field;
+    PyroVortexConfineStep(s).applyCpu(field, vortexSubstep());
+    EXPECT_TRUE(equalVelocity(before, field));
+}
+
+class PyroVortexGpuTest
+    : public ::testing::TestWithParam<int> {
+};
+
+TEST_P(PyroVortexGpuTest, GpuMatchesCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    const int c = GetParam();
+    const double scale = (c == 2) ? 2. : 1.;
+    PyroVortexSettings s;
+    s.amount = 0.75;
+    if (c >= 1) {
+        s.control.use = true;
+        s.control.field = kPyroDensityField;
+        s.control.remap.range = { 0.2, 0.9 };
+        s.control.remap.remap = true;
+        s.control.remap.ramp.resize(kPyroControlRampSamples);
+        for (int i = 0; i < kPyroControlRampSamples; ++i) {
+            const float t = (float)i / (float)(kPyroControlRampSamples - 1);
+            s.control.remap.ramp[static_cast<std::size_t>(i)] = t * t;
+        }
+    }
+    const std::shared_ptr<const PyroVortexConfineStep> step = std::make_shared<PyroVortexConfineStep>(s, kVorticityField);
+    std::vector<PyroMicrosolverStepConstPtr> steps;
+    steps.push_back(step);
+    const PyroSubstep sub = vortexSubstep();
+
+    SparseTileField cpu = ringField(scale);
+    SparseTileField gpu = ringField(scale);
+    pyroAddMicrosolverFields(cpu, steps);
+    pyroAddMicrosolverFields(gpu, steps);
+    const SparseTileField before = cpu;
+    step->applyCpu(cpu, sub);
+
+    std::string why;
+    EXPECT_TRUE(step->gpuRuns(&why)) << why;
+    gpu::GpuRuntime& vk = rt->runtime();
+    SparseTileFieldGpu device;
+    const gpu::GpuStatus uploaded = device.upload(vk, gpu);
+    ASSERT_TRUE(bool(uploaded)) << uploaded.message;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    const gpu::GpuStatus created = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(created)) << created.message;
+    {
+        PyroMicrosolverGpu recorder(vk, context, std::function<bool()>());
+        const gpu::GpuStatus recorded = step->recordGpu(recorder, gpu, device, sub);
+        ASSERT_TRUE(bool(recorded)) << recorded.message;
+    }
+    const gpu::GpuStatus submitted = context->submitAndWait();
+    ASSERT_TRUE(bool(submitted)) << submitted.message;
+    const gpu::GpuStatus downloaded = device.download(vk, gpu);
+    ASSERT_TRUE(bool(downloaded)) << downloaded.message;
+    device.release();
+
+    ASSERT_EQ(cpu.velocityTileCount(), gpu.velocityTileCount());
+    const std::size_t faces = cpu.velocityTileCount() * kSparseTileVoxels;
+    int changed = 0;
+    for (int a = 0; a < 3; ++a) {
+        const float* x = cpu.velocityData(a);
+        const float* y = gpu.velocityData(a);
+        double worst = 0.;
+        for (std::size_t at = 0; at < faces; ++at) {
+            const double ref = std::max({ std::abs((double)x[at]), std::abs((double)y[at]), 1e-3 });
+            worst = std::max(worst, std::abs((double)x[at] - (double)y[at]) / ref);
+        }
+        EXPECT_LT(worst, 1e-5) << "axis " << a;
+        changed += std::memcmp(before.velocityData(a), x, faces * sizeof(float)) != 0 ? 1 : 0;
+    }
+    EXPECT_GT(changed, 0);
+
+    const int cpuGuide = cpu.scalarFieldIndex(kVorticityField);
+    const int gpuGuide = gpu.scalarFieldIndex(kVorticityField);
+    ASSERT_GE(cpuGuide, 0);
+    ASSERT_GE(gpuGuide, 0);
+    ASSERT_EQ(cpu.tileCount(), gpu.tileCount());
+    double worstGuide = 0.;
+    int swirling = 0;
+    for (std::size_t at = 0; at < cpu.tileCount() * kSparseTileVoxels; ++at) {
+        const float x = cpu.scalarData(cpuGuide)[at];
+        const double ref = std::max({ std::abs((double)x), 1e-3 });
+        worstGuide = std::max(worstGuide, std::abs((double)x - (double)gpu.scalarData(gpuGuide)[at]) / ref);
+        swirling += (x > 0.f) ? 1 : 0;
+    }
+    EXPECT_LT(worstGuide, 1e-5);
+    EXPECT_GT(swirling, 0);
+#endif
+}
+
+// Case 0 has no control field, case 1 a remapped one, case 2 the same on a velocity lattice twice as coarse.
+INSTANTIATE_TEST_CASE_P(Cases, PyroVortexGpuTest, ::testing::Range(0, 3));
+
+TEST_F(PyroForceNodesTest, VortexConfineKnobsKeepTheirScriptNamesLabelsAndDefaults)
+{
+    NodePtr vortex = add(PLUGINID_NATRON_PYROVORTEXCONFINE);
+    ASSERT_TRUE(vortex != NULL);
+    const struct {
+        const char* name;
+        const char* label;
+    } knobs[] = {
+        { kPyroVortexConfineParamAmount, "Amount" },
+        { kPyroVortexConfineParamUseControlField, "Use Control Field" },
+        { kPyroVortexConfineParamControlField, "Control Field" },
+        { kPyroVortexConfineParamControlRange, "Control Range" },
+        { kPyroVortexConfineParamComputeControlRange, "Compute Control Range" },
+        { kPyroVortexConfineParamRemapControlField, "Remap Control Field" },
+        { kPyroVortexConfineParamControlRamp, "Control Ramp" },
+        { kPyroVortexConfineParamExportGuideField, "Export Guide Field" },
+    };
+    for (const auto& k : knobs) {
+        const KnobIPtr knob = vortex->getKnobByName(k.name);
+        ASSERT_TRUE(knob != NULL) << k.name;
+        EXPECT_EQ(std::string(k.label), knob->getLabel()) << k.name;
+    }
+    EXPECT_EQ(0.5, doubleOf(vortex, kPyroVortexConfineParamAmount));
+    EXPECT_EQ(0., doubleOf(vortex, kPyroVortexConfineParamControlRange, 0));
+    EXPECT_EQ(1., doubleOf(vortex, kPyroVortexConfineParamControlRange, 1));
+
+    EXPECT_FALSE(vortex->getKnobByName(kPyroVortexConfineParamControlRange)->isEnabled(0));
+    setBool(vortex, kPyroVortexConfineParamUseControlField, true);
+    EXPECT_TRUE(vortex->getKnobByName(kPyroVortexConfineParamControlRange)->isEnabled(0));
+    EXPECT_FALSE(vortex->getKnobByName(kPyroVortexConfineParamControlRamp)->isEnabled(0));
+    setBool(vortex, kPyroVortexConfineParamRemapControlField, true);
+    EXPECT_TRUE(vortex->getKnobByName(kPyroVortexConfineParamControlRamp)->isEnabled(0));
+}
+
+TEST_F(PyroForceNodesTest, VortexConfineExportsItsGuideUnderItsScriptName)
+{
+    NodePtr vortex = add(PLUGINID_NATRON_PYROVORTEXCONFINE);
+    ASSERT_TRUE(vortex != NULL);
+    const std::shared_ptr<PyroVortexConfine> effect = std::dynamic_pointer_cast<PyroVortexConfine>(vortex->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+    const PyroMicrosolverStepConstPtr off = effect->makeStep(1., ViewIdx(0), PyroMicrosolverInputs());
+    ASSERT_TRUE(off != NULL);
+    EXPECT_TRUE(off->guideFields().empty());
+    EXPECT_TRUE(off->residentFields().empty());
+
+    setBool(vortex, kPyroVortexConfineParamExportGuideField, true);
+    const PyroMicrosolverStepConstPtr on = effect->makeStep(1., ViewIdx(0), PyroMicrosolverInputs());
+    ASSERT_TRUE(on != NULL);
+    const std::string expected = vortex->getScriptName_mt_safe() + "_guide";
+    ASSERT_EQ(1u, on->guideFields().size());
+    EXPECT_EQ(expected, on->guideFields().front());
+    ASSERT_EQ(1u, on->residentFields().size());
+    EXPECT_EQ(expected, on->residentFields().front().name);
+}
+
+TEST_F(PyroForceNodesTest, AVortexConfineAtZeroAmountSolvesAsWithoutIt)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr plainBuoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+    NodePtr zeroBuoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+    NodePtr vortex = add(PLUGINID_NATRON_PYROVORTEXCONFINE);
+    ASSERT_TRUE(source && plainBuoyancy && zeroBuoyancy && vortex);
+    setDouble(vortex, kPyroVortexConfineParamAmount, 0.);
+    NodePtr plain = hotSolverOn(source);
+    NodePtr zero = hotSolverOn(source);
+    ASSERT_TRUE(plain && zero);
+    chain(plain, { plainBuoyancy });
+    chain(zero, { zeroBuoyancy, vortex });
+
+    const Moments a = solvedAt(plain, 6.);
+    const Moments b = solvedAt(zero, 6.);
+    EXPECT_GT(a.mass, 0.);
+    EXPECT_EQ(a.mass, b.mass);
+    EXPECT_EQ(a.meanX, b.meanX);
+    EXPECT_EQ(a.meanY, b.meanY);
+}
+
+TEST_F(PyroForceNodesTest, AVortexConfineChangesTheSolve)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr plainBuoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+    NodePtr confinedBuoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+    NodePtr vortex = add(PLUGINID_NATRON_PYROVORTEXCONFINE);
+    ASSERT_TRUE(source && plainBuoyancy && confinedBuoyancy && vortex);
+    setDouble(vortex, kPyroVortexConfineParamAmount, 2.);
+    NodePtr plain = hotSolverOn(source);
+    NodePtr confined = hotSolverOn(source);
+    ASSERT_TRUE(plain && confined);
+    chain(plain, { plainBuoyancy });
+    chain(confined, { confinedBuoyancy, vortex });
+
+    const Moments a = solvedAt(plain, 6.);
+    const Moments b = solvedAt(confined, 6.);
+    EXPECT_GT(a.mass, 0.);
+    EXPECT_TRUE((a.meanX != b.meanX) || (a.meanY != b.meanY) || (a.mass != b.mass));
+}

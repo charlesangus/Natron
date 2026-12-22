@@ -295,7 +295,7 @@ TEST(InstanceSelector, IndicesAreTheIdsWhenNoneAreAuthored)
     EXPECT_TRUE(selection.found);
     EXPECT_EQ(PXR_NS::SdfPath("/World/inst"), selection.path);
     EXPECT_EQ(5, selection.instanceCount);
-    EXPECT_EQ("[1 3-4]", rangesText(selection.indices));
+    EXPECT_EQ("<1 3-4>", rangesText(selection.indices));
     EXPECT_EQ(3, selection.getSelectedCount());
     EXPECT_EQ(Ids({ 1, 3, 4 }), selection.getSelectedIds());
     EXPECT_EQ(Ids({ 0, 2 }), selection.getUnselectedIds());
@@ -306,7 +306,7 @@ TEST(InstanceSelector, IndicesBecomeTheAuthoredIds)
 {
     const PXR_NS::UsdStageRefPtr stage = makeStage(5, { 14, 13, 12, 11, 10 });
     const InstanceSelector::Selection selection = resolve(stage, "/World/inst<0 3>");
-    EXPECT_EQ("[0 3]", rangesText(selection.indices));
+    EXPECT_EQ("<0 3>", rangesText(selection.indices));
     EXPECT_EQ(14, selection.getId(0));
     EXPECT_EQ(11, selection.getId(3));
     EXPECT_EQ(Ids({ 11, 14 }), selection.getSelectedIds());
@@ -318,8 +318,8 @@ TEST(InstanceSelector, IndicesPastTheEndAreSkippedWithAWarning)
 {
     const PXR_NS::UsdStageRefPtr stage = makeStage(5);
     InstanceSelector::Selection selection = resolve(stage, "/World/inst<3-7 9>");
-    EXPECT_EQ("[3-4]", rangesText(selection.indices));
-    EXPECT_EQ("[5-7 9]", rangesText(selection.missingIndices));
+    EXPECT_EQ("<3-4>", rangesText(selection.indices));
+    EXPECT_EQ("<5-7 9>", rangesText(selection.missingIndices));
     EXPECT_EQ(Texts({ "/World/inst does not have these instances: 5-7 9. Its instances are numbered 0 to 4." }), selection.warnings);
 
     selection = resolve(stage, "/World/inst<5>");
@@ -339,14 +339,14 @@ TEST(InstanceSelector, InstancesSharingASelectedIdAreSelectedWithAWarning)
 {
     const PXR_NS::UsdStageRefPtr stage = makeStage(5, { 10, 11, 11, 13, 11 });
     InstanceSelector::Selection selection = resolve(stage, "/World/inst<1 3>");
-    EXPECT_EQ("[1-4]", rangesText(selection.indices));
-    EXPECT_EQ("[2 4]", rangesText(selection.sharedIndices));
+    EXPECT_EQ("<1-4>", rangesText(selection.indices));
+    EXPECT_EQ("<2 4>", rangesText(selection.sharedIndices));
     EXPECT_EQ(Ids({ 11, 13 }), selection.getSelectedIds());
     EXPECT_EQ(Ids({ 10 }), selection.getUnselectedIds());
     EXPECT_EQ(Texts({ "/World/inst repeats ids, so these instances are selected too, each sharing its id with a selected one: 2 4." }), selection.warnings);
 
     selection = resolve(stage, "/World/inst<0>");
-    EXPECT_EQ("[0]", rangesText(selection.indices));
+    EXPECT_EQ("<0>", rangesText(selection.indices));
     EXPECT_EQ(Texts(), selection.warnings);
 }
 

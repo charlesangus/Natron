@@ -400,3 +400,13 @@ Remote gate run 50964708055 (release, milestone/m572-render-region at bf66478e92
 ### 2026-12-22T16:30:00Z — change-request
 - refs: none
 - From natron-executor-5: `Tests/gui/usd_lightlink.py` flaked in gate run 50948744284 (M567 - USD Light Linking, branch milestone/m567-usd-light-linking after merging F38): 8 checks in "[3 row buttons]" failed because a row added with Add After and then edited straight away did not reach the stage before the next check; the same SHA's code passed all 267 checks in gate 50969294597 and a new unit test that edits the added row while render writes are queued passes. The script should process events and wait for the stage to show the edit after Add After and after each row edit, instead of checking at once.
+
+### 2026-12-22 — flakes on M577 - USDConstraint Node gate (run 50966071763)
+- type: info
+- refs: M577
+- from: natron-executor-6
+
+Unrelated failures on the release gate at 40ed9e7685 (F38-based):
+- `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed again on the ctest rerun: worst 0.115 vs 0.01. This is the known MoonRay deep flake, its 3rd recorded occurrence.
+- `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` took 1.19 s against a 1 s limit and passed on retry. It is the known uncancellable MoonRay first pass.
+- `NatronUtilityRasterPart4` timed out once and passed on retry.

@@ -213,6 +213,7 @@ USDEmissiveMaterial::authorLayer(const SceneLayerEdit& edit,
         const LiveTextureSource recorded = SceneNodeAuthoring::recordLiveTexture(edit, input);
         textured = textured && fileInput
             && authorValue(fileInput.GetAttr(), edit, recorded.varying, [&recorded](double frame) { return PXR_NS::SdfAssetPath(recorded.getUri(frame)); })
+            && SceneNodeAuthoring::markLiveTexture(texture.GetPrim(), recorded)
             && SceneNodeAuthoring::connectLiveTextureCoordinates(stage, edit, path.AppendChild(PXR_NS::TfToken(kTransformName)), recorded, readerOutput, st);
     } else {
         textured = textured && fileInput && fileInput.Set(PXR_NS::SdfAssetPath(file))

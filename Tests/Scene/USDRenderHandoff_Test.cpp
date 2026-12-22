@@ -23,7 +23,9 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -173,7 +175,7 @@ public:
     ~Harness()
     {
         if (stage) {
-            HydraRender::release(this);
+            HydraRender::forget(this);
             drainRenderThread();
         }
     }

@@ -86,6 +86,7 @@ class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
 struct GeoDisplayOptions;
+struct GeoVisualiserPaint;
 struct GeoLabelPaint;
 class UndoHistory;
 class SceneTransformTarget;
@@ -93,6 +94,50 @@ struct SceneTransformDrag;
 namespace SceneTransform {
 struct Change;
 }
+
+/**
+ * @brief The overlays of 2D nodes on the surfaces their images are projected or textured onto, in
+ * world space, as the viewer draws them over the scene. Parts away from the surface nearest the
+ * projector come with their alpha already faint.
+ **/
+struct SceneSurfaceOverlays {
+    struct Line {
+        // x, y and z of each vertex.
+        std::vector<double> points;
+        float color[4] = { 1.f, 1.f, 1.f, 1.f };
+        float width = 1.f;
+    };
+    // A point, handle or text anchor, drawn screen-sized at its point.
+    struct Mark {
+        double point[3] = { 0., 0., 0. };
+        float color[4] = { 1.f, 1.f, 1.f, 1.f };
+        float size = 5.f;
+        bool handle = false;
+    };
+    std::vector<Line> lines;
+    std::vector<Mark> marks;
+    // Whether some of the overlays are still being mapped, and not shown yet.
+    bool pending = false;
+};
+
+/**
+ * @brief A pen event for the overlays on surfaces, offered before the transform handles get it. x
+ * and y are in device pixels of the width x height view drawn with viewProjection, row vectors.
+ **/
+struct SceneOverlayPenEvent {
+    enum KindEnum {
+        eKindPress = 0,
+        eKindMove,
+        eKindRelease
+    };
+    KindEnum kind = eKindPress;
+    double x = 0.;
+    double y = 0.;
+    int width = 0;
+    int height = 0;
+    double viewProjection[16];
+    double timestamp = 0.;
+};
 
 /**
  * @brief Draws a scene with Storm (UsdImagingGLEngine on HgiGL) into a framebuffer of the GL
@@ -536,6 +581,12 @@ public:
         unsigned long long heldInvisible = 0;
         // Native instances turned off in their instancer's mask.
         unsigned long long maskedInstances = 0;
+        // The display override notices the filter sent: prims gaining and losing one, and those
+        // dirtied at displayColor and at materialBindings.
+        unsigned long long overrideAdded = 0;
+        unsigned long long overrideRemoved = 0;
+        unsigned long long displayColorDirtied = 0;
+        unsigned long long materialBindingsDirtied = 0;
         long long lastInputAddedEpochMs = 0;
         unsigned long long stageEdits = 0;
         unsigned long long stageLoadEdits = 0;
@@ -545,6 +596,19 @@ public:
         unsigned long long infoOnlyPaths = 0;
     };
     DrawFilterStats getDrawFilterStats() const;
+
+    // The gprims the stage editor's display overrides colour in the draw that shows the view, by path.
+    std::vector<std::string> getShownOverridePaths() const;
+    std::size_t getShownOverrideCount() const;
+
+    /**
+     * @brief The displayColor that draw is given at @p element of the gprim at @p primPath, and
+     * its interpolation; false when the gprim has no override or the element is past its end.
+     **/
+    bool getShownOverrideColour(const std::string& primPath,
+                                std::size_t element,
+                                std::array<float, 3>* colour,
+                                std::string* interpolation) const;
 
     // The boxes and the markers of boxed rows the last frame drew.
     int getDrawnBoxCount() const;
@@ -969,6 +1033,13 @@ public:
     const std::string& getLookThroughCamera() const;
 
     /**
+     * @brief True once, when the camera looked through was in the stage and no longer is. Clears the
+     * look-through then, so the view is the free camera again. A path never seen in the stage is
+     * left alone: its payload may not have loaded yet.
+     **/
+    bool dropMissingLookThroughCamera();
+
+    /**
      * @brief Draws the camera looked through from cameraToWorld (a Gf row-major matrix) in place of
      * its prim's transform, until clearLookThroughTransform() or another camera is looked through.
      * Lets a move of the camera show at once, before its edit reaches the stage.
@@ -1314,6 +1385,9 @@ public:
      **/
     void setDisplayHighlight(std::vector<std::pair<std::string, std::vector<GeoIndex>>> points,
                              std::vector<std::pair<std::string, std::vector<GeoIndex>>> faces);
+
+    // Draws overlays after the scene, solid where they are in front and faint where it hides them; null for none.
+    void setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays);
 
     /**
      * @brief Draws over the frame, at half strength, what a click would pick under the pointer:
@@ -1874,6 +1948,20 @@ public:
 
     void clearSceneComponentHighlight();
 
+    /**
+     * @brief Draws overlays on the surfaces, null for none. natronSceneOverlayLines and
+     * natronSceneOverlayMarks read how many lines and marks there are, and natronSceneOverlayHandles
+     * the widget position of each handle as last drawn.
+     **/
+    void setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays);
+
+    /**
+     * @brief handler is offered each left press without modifiers before the transform handles; when
+     * it takes one, by returning true, it gets the moves and the release of that drag, and nothing
+     * else does.
+     **/
+    void setOverlayPenHandler(const std::function<bool(const SceneOverlayPenEvent&)>& handler);
+
     // Picks the mode of @p selection and takes it as it is, without carrying the previous selection over to that mode.
     void setPickedComponents(const GeoComponentSelection& selection);
 
@@ -1902,6 +1990,9 @@ public:
 
     // The geometry the component selection is picked on, null when none is shown.
     GeoDetailConstPtr shownDetail() const;
+
+    // What the last surface paint of the geometry's colour visualiser found.
+    GeoVisualiserPaint visualiserPaint() const;
 
     /**
      * @brief Whether the view is reselecting, as beginReselect() starts it. While it is, Enter
@@ -2088,6 +2179,18 @@ public:
     void populateRendererMenu(QMenu* menu);
     void populateLookThroughMenu(QMenu* menu);
     void populateViewMenu(QMenu* menu);
+
+    /**
+     * @brief Empties menu and fills it with the free view, each camera of the stage to look
+     * through, and the axis views, one of them checked: what the view stands at now.
+     **/
+    void populateViewControlMenu(QMenu* menu);
+
+    /**
+     * @brief The view in words: "Free", the path of the camera looked through, or the axis view's
+     * name such as "Top".
+     **/
+    QString getViewDescription() const;
     void populateClippingMenu(QMenu* menu);
 
     // Called with the context menu before it opens, to add entries the view does not own.
@@ -2262,6 +2365,14 @@ public:
     Q_INVOKABLE bool dumpMallocInfo(const QString& path);
 
 public Q_SLOTS:
+    /**
+     * @brief For scripts: the gprims the geometry's display overrides colour in this view, and the
+     * colour one is given at an element, as red, green, blue and interpolation; empty when it has
+     * none there.
+     **/
+    QStringList surfaceColourPrims() const;
+    QVariantList surfaceColourAt(const QString& primPath, int element) const;
+
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
@@ -2393,6 +2504,9 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // visualiserPaint() changed, after the paint that found it (main thread).
+    void visualiserPaintChanged();
+
     // A sync landed, so the view has taken in newer scene content, possibly while still out of
     // date for later requests (main thread).
     void sceneProgressed();
@@ -2404,6 +2518,9 @@ Q_SIGNALS:
 protected:
     void paintEvent(QPaintEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
+    // Offers a pen event at pos, in widget pixels, to the overlay pen handler; whether it took it.
+    bool offerOverlayPen(SceneOverlayPenEvent::KindEnum kind, const QPoint& pos, double timestamp);
+
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
@@ -2656,6 +2773,14 @@ private:
     // Unlocks the view once it no longer looks through a camera, writing a move of the camera under
     // way, so a later look-through starts unlocked.
     void endLockOutsideLookThrough();
+
+    // Leaves the camera looked through for the free perspective view, whatever view the free camera
+    // had before the look-through.
+    void fallBackToFreeView();
+
+    // Applies the framing bounds; a look-through the framing ends on a camera the stage no longer
+    // has falls back to the free view.
+    void applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds);
 
     // Starts moving the locked camera's node. False, with the HUD saying why, when it has none.
     bool beginCameraLock();

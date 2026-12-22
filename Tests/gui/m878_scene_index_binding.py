@@ -569,7 +569,7 @@ try:
         require(flatten.connectInput(0, group), "connect GeoUVFlatten to the GeoGroup")
         require(paint.connectInput(0, flatten), "connect GeoTexturePaint's Geometry input to GeoUVFlatten")
         require(viewer.connectInput(0, flatten), "connect the Viewer to GeoUVFlatten")
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)

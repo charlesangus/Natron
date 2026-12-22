@@ -72,6 +72,9 @@ struct RenderContextName {
      * v = (tile - 1001) / 10). Unset outside a render for a tile. Expressions read it as udim.tile.
      **/
     static RenderContextName udimTile();
+    // Set on a node's restricted context to the stamps of the files it reads at paths the context
+    // changes (see restrictContextToNode()), so that a file edited there re-keys the node.
+    static RenderContextName fileStamps();
     // A variable each value of which stands for a state only one render step reads, such as the
     // result a solver substep starts from; see renderContextHasOneUseVariables().
     static RenderContextName oneUse(const std::string& owner,

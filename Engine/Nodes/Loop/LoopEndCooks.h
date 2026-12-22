@@ -91,7 +91,20 @@ private:
  **/
 class LoopEndCooks {
 public:
-    explicit LoopEndCooks(EffectInstance* end);
+    enum StaleWhenEnum {
+        // A cook is stale once the hash moves or an edit is held back by its render.
+        eStaleWhenHashMovesOrEdited,
+        // Only a held-back edit makes a cook stale, that of every render started before the edit,
+        // even one reaching the end after it. For a node whose hash also moves without an edit, as
+        // when its upstream scene settles mid-render. A render starts once it holds the nodes it
+        // reads (AbortableRenderInfo::markStarted()), not when it is requested: a viewer render
+        // takes its sequence before it waits out the dequeue of an edit, and then reads the
+        // edited values.
+        eStaleWhenEdited,
+    };
+
+    explicit LoopEndCooks(EffectInstance* end,
+                          StaleWhenEnum staleWhen = eStaleWhenHashMovesOrEdited);
 
     LoopEndCooks(const LoopEndCooks&) = delete;
     LoopEndCooks& operator=(const LoopEndCooks&) = delete;
@@ -114,7 +127,8 @@ public:
 
         /**
          * @brief Aborts the cook and returns true when it is stale. onHashChanged() only hears of
-         * an edit once something rehashes the node, so this asks.
+         * an edit once something rehashes the node, and abortStaleAfterEdit() only of the cooks
+         * registered by then, so this asks: call it right after registering, too.
          **/
         bool editedSinceStart() const WARN_UNUSED_RETURN;
 
@@ -125,21 +139,25 @@ public:
         bool _registered = false;
     };
 
-    /** @brief Aborts the cooks started under another hash. */
+    /** @brief Aborts the cooks started under another hash, unless only edits make cooks stale. */
     void onHashChanged(U64 hash);
 
-    /** @brief For an edit held back by the renders reading the end: aborts every cook. */
+    /** @brief For an edit held back by the renders reading the end: aborts every cook started before it. */
     void abortStaleAfterEdit();
 
 private:
     bool abortIfEditedSince(const RunningCook& cook) const WARN_UNUSED_RETURN;
+    bool startedBeforeEdit(const RunningCook& cook) const WARN_UNUSED_RETURN;
     void abortRunning(const U64* keepHash);
 
     EffectInstance* const _end;
+    const StaleWhenEnum _staleWhen;
     QMutex _mutex;
     std::list<RunningCook> _running;
     // See noteEditAtLatestRenderSequence().
     std::atomic<U64> _editedAtRenderSequence { 0 };
+    // For eStaleWhenEdited, the latest started render sequence when an edit was last heard of.
+    std::atomic<U64> _editedAtStartedSequence { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

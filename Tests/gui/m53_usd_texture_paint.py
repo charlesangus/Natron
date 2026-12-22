@@ -168,7 +168,7 @@ try:
         require(paint.connectInput(0, usd), "connect USDTexturePaint to the USDRead")
         require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
         require(write.connectInput(0, paint), "connect the Write to USDTexturePaint")
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
         paint.getParam("bakeOutputPath").setValue(bake_pattern)

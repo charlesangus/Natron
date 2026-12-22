@@ -898,13 +898,24 @@ ImageMetadata
 attributeMetadata(const std::string& path,
                   const OIIO::ImageSpec& spec)
 {
+    return attributeMetadata(path, spec, std::string());
+}
+
+ImageMetadata
+attributeMetadata(const std::string& path,
+                  const OIIO::ImageSpec& spec,
+                  const std::string& keyPrefix)
+{
     ImageMetadata metadata;
     const bool openExr = isOpenExrPath(path);
 
     for (const OIIO::ParamValue& attribute : spec.extra_attribs) {
         const std::string key = keyOf(attribute.name().string(), openExr);
+        if (key.empty() || (key.compare(0, keyPrefix.size(), keyPrefix) != 0)) {
+            continue;
+        }
         ImageMetadata::Value value;
-        if (!key.empty() && valueOf(attribute, &value)) {
+        if (valueOf(attribute, &value)) {
             metadata.set(key, value);
         }
     }

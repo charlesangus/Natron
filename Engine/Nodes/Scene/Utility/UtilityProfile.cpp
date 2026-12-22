@@ -25,12 +25,11 @@
 
 #include "UtilityProfile.h"
 
-#include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
-
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuDevice.h"
 #endif
+#include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -490,6 +489,63 @@ bool
 gpuTimeNested(Stage stage)
 {
     return stage == Stage::Raster || stage == Stage::RasterHits || stage == Stage::Shade || stage == Stage::FilmAccumulate;
+}
+
+namespace {
+    std::mutex&
+    phaseMarksMutex()
+    {
+        static std::mutex m;
+
+        return m;
+    }
+
+    std::vector<PhaseMark>&
+    phaseMarks()
+    {
+        static std::vector<PhaseMark> marks;
+
+        return marks;
+    }
+} // namespace
+
+bool
+probeEnabled()
+{
+    static const bool on = [] {
+        const char* env = std::getenv("NATRON_TEST_PROBE");
+
+        return env && *env && std::string(env) != "0";
+    }();
+
+    return on;
+}
+
+void
+markPhase(const char* name)
+{
+    if (!probeEnabled()) {
+        return;
+    }
+
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    const std::lock_guard<std::mutex> l(phaseMarksMutex());
+    std::vector<PhaseMark>& marks = phaseMarks();
+
+    if (marks.size() < kMaxPhaseMarks) {
+        marks.push_back(PhaseMark { name, now });
+    }
+}
+
+std::vector<PhaseMark>
+takePhaseMarks()
+{
+    std::vector<PhaseMark> taken;
+    const std::lock_guard<std::mutex> l(phaseMarksMutex());
+
+    taken.swap(phaseMarks());
+
+    return taken;
 }
 
 bool

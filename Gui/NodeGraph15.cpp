@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -58,6 +59,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/TimeLine.h"
 
 #include "Gui/BackdropGui.h"
+#include "Gui/ConnectorCycle.h"
 #include "Gui/Edge.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -185,6 +187,184 @@ NodeGraph::connectInputArrowToNode(Edge* arrow,
     return ok;
 }
 
+// Connects the node owning an output stub to the target's preferred input, as one undo step.
+bool
+NodeGraph::connectOutputArrowToNode(Edge* arrow,
+                                    const NodeGuiPtr& target)
+{
+    assert(arrow && arrow->isOutputEdge());
+
+    return connectSourceToPreferredInput(arrow->getSource(), target);
+}
+
+// The kind of data a pipe carries: its source's output, or for an input with no source, what that
+// input takes. Polymorphic when the source's kind is not resolved.
+static DataKindEnum
+arrowDataKind(Edge* arrow)
+{
+    NodeGuiPtr sourceGui = arrow->getSource();
+    NodePtr source = sourceGui ? sourceGui->getNode() : NodePtr();
+    if (source) {
+        return source->getOutputDataKindIfKnown().value_or(eDataKindPolymorphic);
+    }
+    NodeGuiPtr destGui = arrow->isOutputEdge() ? NodeGuiPtr() : arrow->getDest();
+    NodePtr dest = destGui ? destGui->getNode() : NodePtr();
+    EffectInstancePtr effect = dest ? dest->getEffectInstance() : EffectInstancePtr();
+
+    return effect ? effect->getInputDataKind(arrow->getInputNumber()) : eDataKindPolymorphic;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Moves a classic connection among the inputs of the node it feeds.
+class ClassicWireRewire
+    : public ConnectorCycle::Rewire {
+public:
+    ClassicWireRewire(NodeGraph* graph,
+                      ClassicWireCommand* wire)
+        : _graph(graph)
+        , _wire(wire)
+    {
+    }
+
+    virtual bool connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    {
+        return _wire && (candidate.kind == eConnectorKindInput) && _wire->setInput(candidate.inputNb);
+    }
+
+    virtual void disconnectLifted(const NodeGuiPtr& lifted,
+                                  int inputNb) OVERRIDE FINAL
+    {
+        Edge* input = lifted->getInputArrow(inputNb);
+        NodeGuiPtr source = input ? input->getSource() : NodeGuiPtr();
+        if (source) {
+            _graph->pushUndoCommand(new ConnectCommand(_graph, lifted, inputNb, source, NodeGuiPtr()),
+                                    NodesGuiList { lifted, source });
+        }
+    }
+
+private:
+    NodeGraph* const _graph;
+    // Null when there is only one connection to keep.
+    ClassicWireCommand* const _wire;
+};
+
+bool
+acceptsConnection(Node::CanConnectInputReturnValue ret)
+{
+    return (ret == Node::eCanConnectInput_ok) || (ret == Node::eCanConnectInput_differentFPS) || (ret == Node::eCanConnectInput_differentPars);
+}
+
+// The inputs of created that source can feed, mask and side inputs and a whole unfolding run
+// included: the one auto-connect prefers first, then the others in order.
+std::vector<ConnectorHit>
+classicInputsTaking(const NodeGuiPtr& created,
+                    const NodeGuiPtr& source)
+{
+    std::vector<ConnectorHit> hits;
+    NodePtr node = created->getNode();
+    NodePtr src = source->getNode();
+    if (!node || !src) {
+        return hits;
+    }
+    const int count = node->getNInputs();
+    const int preferred = node->getPreferredInputForConnection(src->getOutputDataKindIfKnown());
+    ConnectorHit hit;
+    hit.kind = eConnectorKindInput;
+    if ((preferred >= 0) && (preferred < count) && acceptsConnection(node->canConnectInput(src, preferred))) {
+        hit.inputNb = preferred;
+        hits.push_back(hit);
+    }
+    for (int i = 0; i < count; ++i) {
+        if ((i != preferred) && acceptsConnection(node->canConnectInput(src, i))) {
+            hit.inputNb = i;
+            hits.push_back(hit);
+        }
+    }
+
+    return hits;
+}
+
+// The inputs a classic connect to input inputNb of dst cycles through: that input, connected or
+// not, then the free inputs of dst that source can feed. Judged before connecting, since a
+// connected input takes no other source.
+std::vector<ConnectorHit>
+classicConnectCandidates(const NodeGuiPtr& dst,
+                         const NodeGuiPtr& source,
+                         int inputNb)
+{
+    std::vector<ConnectorHit> hits = classicInputsTaking(dst, source);
+    for (std::vector<ConnectorHit>::iterator it = hits.begin(); it != hits.end(); ++it) {
+        if (it->inputNb == inputNb) {
+            hits.erase(it);
+            break;
+        }
+    }
+    ConnectorHit hit;
+    hit.kind = eConnectorKindInput;
+    hit.inputNb = inputNb;
+    hits.insert(hits.begin(), hit);
+
+    return hits;
+}
+
+// Moves the selected node's connection among the inputs of the node a plain Tab creation made.
+// It reconnects with no command of its own, because the creation's undo deactivates the node,
+// which hands its outputs to its one connected input whichever it is. A command of its own would
+// undo before that and leave no input to hand the selected node's former outputs back to.
+class TabCreationRewire
+    : public ConnectorCycle::Rewire {
+public:
+    TabCreationRewire(const NodeGuiPtr& created,
+                      const NodeGuiPtr& source,
+                      int inputNb)
+        : _created(created)
+        , _source(source)
+        , _inputNb(inputNb)
+    {
+    }
+
+    virtual bool connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    {
+        NodeGuiPtr created = _created.lock();
+        NodeGuiPtr source = _source.lock();
+        if (!created || !source || (candidate.kind != eConnectorKindInput)) {
+            return false;
+        }
+        if (candidate.inputNb == _inputNb) {
+            return true;
+        }
+        NodePtr node = created->getNode();
+        NodePtr src = source->getNode();
+        if (node->getInput(_inputNb) == src) {
+            node->disconnectInput(_inputNb);
+        }
+        const bool connected = node->connectInput(src, candidate.inputNb);
+        if (connected) {
+            _inputNb = candidate.inputNb;
+        } else {
+            ignore_result(node->connectInput(src, _inputNb));
+        }
+        created->refreshEdges();
+        created->refreshEdgesVisility();
+        source->refreshEdgesVisility();
+
+        return connected;
+    }
+
+    virtual void disconnectLifted(const NodeGuiPtr& /*lifted*/,
+                                  int /*inputNb*/) OVERRIDE FINAL
+    {
+    }
+
+private:
+    const NodeGuiWPtr _created;
+    const NodeGuiWPtr _source;
+    int _inputNb;
+};
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 // Moves the arrowhead end of a connected pipe: the input it fed is disconnected and the target's
 // preferred input takes the same source, as one undo step.
 bool
@@ -206,22 +386,18 @@ NodeGraph::moveInputArrowDestinationToNode(Edge* arrow,
         return false;
     }
 
+    const std::vector<ConnectorHit> candidates = classicConnectCandidates(target, source, preferredInput);
+    _imp->_connectorCycle.forget();
     QUndoCommand* moveCommand = new QUndoCommand(tr("Move pipe"));
     new ConnectCommand(this, arrow, source, NodeGuiPtr(), moveCommand);
-    new ConnectCommand(this, targetInput, targetInput->getSource(), source, moveCommand);
+    ClassicWireCommand* wire = new ClassicWireCommand(this, source, target, preferredInput, moveCommand);
     pushUndoCommand(moveCommand, NodesGuiList { oldDest, source, target, targetInput->getSource() });
+    if ((candidates.size() >= 2) && (target->getNode()->getInput(preferredInput) == source->getNode())) {
+        _imp->_connectorCycle.prepare(target, candidates, 0, std::unique_ptr<ConnectorCycle::Rewire>(new ClassicWireRewire(this, wire)));
+        _imp->_connectorCycle.begin(target);
+    }
 
     return true;
-}
-
-// Connects the node owning an output stub to the target's preferred input, as one undo step.
-bool
-NodeGraph::connectOutputArrowToNode(Edge* arrow,
-                                    const NodeGuiPtr& target)
-{
-    assert(arrow && arrow->isOutputEdge());
-
-    return connectSourceToPreferredInput(arrow->getSource(), target);
 }
 
 bool
@@ -239,45 +415,96 @@ NodeGraph::connectSourceToPreferredInput(const NodeGuiPtr& source,
     if (!targetInput || !handleConnectionError(target, source, preferredInput)) {
         return false;
     }
-    pushUndoCommand(new ConnectCommand(this, targetInput, targetInput->getSource(), source),
-                    NodesGuiList { target, targetInput->getSource(), source });
+    const std::vector<ConnectorHit> candidates = classicConnectCandidates(target, source, preferredInput);
+    _imp->_connectorCycle.forget();
+    ClassicWireCommand* wire = new ClassicWireCommand(this, source, target, preferredInput);
+    pushUndoCommand(wire, NodesGuiList { target, targetInput->getSource(), source });
+    // A refused wire is deleted by the history, so the input is checked instead of the command.
+    if ((candidates.size() >= 2) && (target->getNode()->getInput(preferredInput) == source->getNode())) {
+        _imp->_connectorCycle.prepare(target, candidates, 0, std::unique_ptr<ConnectorCycle::Rewire>(new ClassicWireRewire(this, wire)));
+        _imp->_connectorCycle.begin(target);
+    }
 
     return true;
 }
 
-// The kind of data a pipe carries: its source's output, or for an input with no source, what that
-// input takes. Polymorphic when the source's kind is not resolved.
-static DataKindEnum
-arrowDataKind(Edge* arrow)
+void
+NodeGraph::armTabCreationCycle()
 {
-    NodeGuiPtr sourceGui = arrow->getSource();
-    NodePtr source = sourceGui ? sourceGui->getNode() : NodePtr();
-    if (source) {
-        return source->getOutputDataKindIfKnown().value_or(eDataKindPolymorphic);
-    }
-    NodeGuiPtr destGui = arrow->isOutputEdge() ? NodeGuiPtr() : arrow->getDest();
-    NodePtr dest = destGui ? destGui->getNode() : NodePtr();
-    EffectInstancePtr effect = dest ? dest->getEffectInstance() : EffectInstancePtr();
-
-    return effect ? effect->getInputDataKind(arrow->getInputNumber()) : eDataKindPolymorphic;
+    _imp->_tabCreationCycleNode.reset();
+    _imp->_tabCreationCycleArmed = (_imp->_selection.size() == 1);
 }
 
-// The pipe is put back as it was before the drag before the menu opens, so a menu closed with no
-// choice leaves the graph as it was. The edge is looked up again once the node exists, since
+void
+NodeGraph::beginTabCreationCycle()
+{
+    const bool armed = _imp->_tabCreationCycleArmed;
+    NodeGuiPtr created = _imp->_tabCreationCycleNode.lock();
+
+    _imp->_tabCreationCycleArmed = false;
+    _imp->_tabCreationCycleNode.reset();
+    if (armed && created) {
+        _imp->_connectorCycle.begin(created);
+    }
+}
+
+bool
+NodeGraph::connectCreatedToSelection(const NodeGuiPtr& created,
+                                     const NodeGuiPtr& selected,
+                                     int inputNb)
+{
+    NodePtr node = created->getNode();
+    NodePtr src = selected->getNode();
+    // Judged before connecting, since an input that is connected takes no other source.
+    std::vector<ConnectorHit> candidates;
+    if (_imp->_tabCreationCycleArmed && !_imp->_tabCreationCycleNode.lock()) {
+        candidates = classicInputsTaking(created, selected);
+    }
+    if (!node->connectInput(src, inputNb)) {
+        return false;
+    }
+    std::size_t start = candidates.size();
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].inputNb == inputNb) {
+            start = i;
+            break;
+        }
+    }
+    if ((candidates.size() >= 2) && (start < candidates.size())) {
+        _imp->_connectorCycle.prepare(created, candidates, start,
+                                      std::unique_ptr<ConnectorCycle::Rewire>(new TabCreationRewire(created, selected, inputNb)));
+        _imp->_tabCreationCycleNode = created;
+    }
+
+    return true;
+}
+
+// The pipe is put back as it was before the gesture before the menu opens, so a menu closed with
+// no choice leaves the graph as it was. The edge is looked up again once the node exists, since
 // creating a node can rebuild a node's input edges.
 bool
-NodeGraph::launchTabMenuForDroppedArrow(Edge* arrow,
-                                        const QPointF& dropScenePos)
+NodeGraph::launchClassicShiftDropMenu(Edge* arrow,
+                                      const QPointF& dropScenePos)
 {
+    arrow->initLine();
     const bool isOutput = arrow->isOutputEdge();
-    NodeGuiPtr fixedNode = isOutput ? arrow->getSource() : arrow->getDest();
-    if (!fixedNode) {
+    NodeGuiPtr holder = isOutput ? arrow->getSource() : arrow->getDest();
+    if (!holder) {
         return false;
     }
     const int inputNb = isOutput ? -1 : arrow->getInputNumber();
 
     TabMenuBridge::LaunchContext context;
-    context.inputKind = arrowDataKind(arrow);
+    if (isOutput) {
+        context.inputKind = arrowDataKind(arrow);
+    } else {
+        EffectInstancePtr effect = holder->getNode()->getEffectInstance();
+        context.outputKind = effect ? effect->getInputDataKind(inputNb) : eDataKindPolymorphic;
+        // A connected pipe's old source is wired to the new node as well.
+        if (arrow->getSource()) {
+            context.sourceKind = arrowDataKind(arrow);
+        }
+    }
     context.network = TabMenuBridge::networkFilterOf(this);
     context.initialText = std::string();
     context.decorateArgs = [dropScenePos](CreateNodeArgs& args) {
@@ -286,38 +513,93 @@ NodeGraph::launchTabMenuForDroppedArrow(Edge* arrow,
         args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, dropScenePos.y(), 1);
     };
     const QPointer<NodeGraph> graph(this);
-    const NodeGuiWPtr fixedWeak = fixedNode;
-    context.created = [graph, fixedWeak, isOutput, inputNb](const NodePtr& created) {
-        NodeGuiPtr fixed = fixedWeak.lock();
-        NodeGuiPtr createdGui = created ? std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()) : NodeGuiPtr();
-        if (!graph || !fixed || !createdGui || (createdGui == fixed)) {
+    const NodeGuiWPtr holderWeak = holder;
+    context.created = [graph, holderWeak, isOutput, inputNb](const NodePtr& created) {
+        if (!graph) {
             return;
         }
-        if (isOutput) {
-            graph->connectSourceToPreferredInput(fixed, createdGui);
-        } else {
-            Edge* input = fixed->getInputArrow(inputNb);
-            if (input && handleConnectionError(fixed, createdGui, inputNb)) {
-                NodeGuiPtr oldSource = input->getSource();
-                QUndoCommand* command;
-                if (oldSource) {
-                    command = new InsertNodeCommand(graph.data(), input, createdGui);
+        graph->_imp->_connectorCycle.forget();
+        NodeGuiPtr fixed = holderWeak.lock();
+        NodeGuiPtr createdGui = created ? std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()) : NodeGuiPtr();
+        if (!fixed || !createdGui || (createdGui == fixed)) {
+            return;
+        }
+        Edge* input = isOutput ? NULL : fixed->getInputArrow(inputNb);
+        if (!isOutput && !input) {
+            return;
+        }
+        NodeGuiPtr source = isOutput ? fixed : input->getSource();
+        const QString createdLabel = QString::fromUtf8(created->getLabel().c_str());
+        QString reason;
+        std::vector<ConnectorHit> candidates;
+        ClassicWireCommand* wire = NULL;
+        NodeGuiPtr lifted;
+        if (source) {
+            const QString sourceLabel = QString::fromUtf8(source->getNode()->getLabel().c_str());
+            candidates = classicInputsTaking(createdGui, source);
+            if (candidates.empty()) {
+                if (created->getNInputs() == 0) {
+                    reason = tr("%1 has no input").arg(createdLabel);
                 } else {
-                    command = new ConnectCommand(graph.data(), input, NodeGuiPtr(), createdGui);
+                    const int preferred = std::max(0, created->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown()));
+                    (void)canConnectClassic(createdGui, preferred, source, &reason);
                 }
-                graph->pushUndoCommand(command, NodesGuiList { fixed, oldSource, createdGui });
+                graph->getGui()->getApp()->showStatusMessage(tr("Cannot connect %1 to %2: %3.").arg(sourceLabel).arg(createdLabel).arg(reason));
+
+                return;
             }
+            if (!isOutput) {
+                if (!canConnectClassic(fixed, inputNb, createdGui, &reason)) {
+                    graph->getGui()->getApp()->showStatusMessage(tr("Cannot connect %1 to %2: %3.")
+                                                                     .arg(createdLabel)
+                                                                     .arg(QString::fromUtf8(fixed->getNode()->getLabel().c_str()))
+                                                                     .arg(reason));
+
+                    return;
+                }
+                graph->pushUndoCommand(new ConnectCommand(graph.data(), fixed, inputNb, source, createdGui),
+                                       NodesGuiList { fixed, source, createdGui });
+                lifted = fixed;
+            }
+            wire = new ClassicWireCommand(graph.data(), source, createdGui, candidates.front().inputNb);
+            graph->pushUndoCommand(wire, NodesGuiList { createdGui, source });
+            // A wire that failed is deleted by the history instead of joining the step.
+            if (created->getInput(candidates.front().inputNb) != source->getNode()) {
+                return;
+            }
+        } else {
+            if (!canConnectClassic(fixed, inputNb, createdGui, &reason)) {
+                graph->getGui()->getApp()->showStatusMessage(tr("Cannot connect %1 to %2: %3.")
+                                                                 .arg(createdLabel)
+                                                                 .arg(QString::fromUtf8(fixed->getNode()->getLabel().c_str()))
+                                                                 .arg(reason));
+
+                return;
+            }
+            graph->pushUndoCommand(new ClassicWireCommand(graph.data(), createdGui, fixed, inputNb), NodesGuiList { createdGui, fixed });
+            if (fixed->getNode()->getInput(inputNb) != created) {
+                return;
+            }
+            ConnectorHit output;
+            output.kind = eConnectorKindOutput;
+            candidates.push_back(output);
         }
         fixed->refreshEdges();
         createdGui->refreshEdges();
+        graph->_imp->_connectorCycle.prepare(createdGui, candidates, 0, std::unique_ptr<ConnectorCycle::Rewire>(new ClassicWireRewire(graph.data(), wire)),
+                                             lifted, lifted ? inputNb : -1);
+    };
+    context.stepClosed = [graph](const NodePtr& node) {
+        if (graph) {
+            graph->_imp->_connectorCycle.begin(std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()));
+        }
     };
 
-    arrow->initLine();
-    fixedNode->refreshEdges();
+    holder->refreshEdges();
     scene()->update();
 
     return TabMenuBridge::launch(this, context);
-}
+} // NodeGraph::launchClassicShiftDropMenu
 
 void
 NodeGraph::setHoverEdge(Edge* edge)
@@ -468,17 +750,36 @@ NodeGraph::handlePickUpPress(QMouseEvent* e)
     NodeGui* nearbyNode = 0;
     Edge* nearbyEdge = 0;
     PickUpClickTargetEnum target = ePickUpClickTargetOther;
+    NearbyItemEnum nearbyCode = eNearbyItemNone;
     QPointF navigatorScenePos;
     if (isNearbyNavigator(e->pos(), navigatorScenePos)) {
         target = ePickUpClickTargetNavigator;
-    } else if ((hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge) == eNearbyItemNode) && nearbyNode) {
-        // With the arrowhead carried, the pipe hangs from its source: clicking either node it
-        // already joins leaves the connection as it was.
-        const bool isHoldingNode = (nearbyNode == nodeHoldingEdge.get()) || (carriesDestination && (nearbyNode == arrowSource.get()));
-        target = isHoldingNode ? ePickUpClickTargetHoldingNode : ePickUpClickTargetNode;
+    } else {
+        nearbyCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        if ((nearbyCode == eNearbyItemNode) && nearbyNode) {
+            // With the arrowhead carried, the pipe hangs from its source: clicking either node it
+            // already joins leaves the connection as it was.
+            const bool isHoldingNode = (nearbyNode == nodeHoldingEdge.get()) || (carriesDestination && (nearbyNode == arrowSource.get()));
+            target = isHoldingNode ? ePickUpClickTargetHoldingNode : ePickUpClickTargetNode;
+        }
+    }
+    // The held pipe's free end follows the cursor, so it is always found near the click.
+    const bool onEmptySpace = (target == ePickUpClickTargetOther) && ((nearbyCode == eNearbyItemNone) || (((nearbyCode == eNearbyItemNodeEdge) || (nearbyCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == arrow)));
+
+    PickUpPressActionEnum action = decidePickUpPress(button, target, carriesOutputStub, onEmptySpace && modCASIsShift(e));
+    if (action == ePickUpPressCreate) {
+        forgetPickedUpArrow();
+        if (launchClassicShiftDropMenu(arrow, mapToScene(e->pos()))) {
+            update();
+
+            return true;
+        }
+        action = decidePickUpPress(button, target, carriesOutputStub);
     }
 
-    switch (decidePickUpPress(button, target, carriesOutputStub)) {
+    switch (action) {
+    case ePickUpPressCreate:
+        return true;
     case ePickUpPressPassThrough:
         return false;
     case ePickUpPressIgnore:
@@ -532,8 +833,18 @@ NodeGraph::handlePickUpPress(QMouseEvent* e)
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-NetworkNode*
+// The ports of the node of gui: a network node's, or a nested Group's.
+NetworkPorts*
 networkOf(const NodeGuiPtr& gui)
+{
+    NodePtr node = gui ? gui->getNode() : NodePtr();
+
+    return node ? networkPortsOf(node) : NULL;
+}
+
+// The network node of gui, for what only a network node's layout has; null for a Group.
+NetworkNode*
+networkNodeOf(const NodeGuiPtr& gui)
 {
     NodePtr node = gui ? gui->getNode() : NodePtr();
 
@@ -550,7 +861,7 @@ std::string
 outputNamedForInput(const NodeGuiPtr& dst,
                     int inputNb)
 {
-    NetworkNode* network = networkOf(dst);
+    NetworkPorts* network = networkOf(dst);
     NodePtr node = dst ? dst->getNode() : NodePtr();
 
     if (!network || (inputNb < 0) || (inputNb >= node->getNInputs())) {
@@ -567,7 +878,7 @@ outputReadByInput(const NodeGuiPtr& dst,
                   int inputNb,
                   const NodeGuiPtr& src)
 {
-    NetworkNode* source = networkOf(src);
+    NetworkPorts* source = networkOf(src);
     const std::string named = outputNamedForInput(dst, inputNb);
 
     if (!source || source->findOutput(named) || source->getOutputPorts().empty()) {
@@ -660,8 +971,8 @@ connectorsTakingPipe(const NodeGuiPtr& node,
                      int fixedInput)
 {
     std::vector<ConnectorHit> found;
-    NetworkNode* network = networkOf(node);
-    NetworkNode* fixedNetwork = networkOf(fixed);
+    NetworkPorts* network = networkOf(node);
+    NetworkPorts* fixedNetwork = networkOf(fixed);
 
     if (!network || !fixedNetwork) {
         return found;
@@ -705,10 +1016,10 @@ isWired(const NodeGuiPtr& node,
         const ConnectorHit& hit)
 {
     if (fromOutput) {
-        return node->getNode()->getInput(hit.inputNb) == fixed->getNode();
+        return node->getNode()->getRealInput(hit.inputNb) == fixed->getNode();
     }
 
-    return (fixed->getNode()->getInput(fixedInput) == node->getNode()) && (outputReadByInput(fixed, fixedInput, node) == hit.outputName);
+    return (fixed->getNode()->getRealInput(fixedInput) == node->getNode()) && (outputReadByInput(fixed, fixedInput, node) == hit.outputName);
 }
 
 QPointF
@@ -727,6 +1038,98 @@ outputPortScenePos(const NodeGuiPtr& gui,
     PortListLayout* layout = portLayoutOf(gui);
 
     return layout ? gui->mapToScene(layout->outputPortPosition(std::max(0, layout->outputIndexOf(outputName)))) : QPointF();
+}
+
+// Moves a port-graph connection among the ports of the node at its far end.
+class PortWireRewire
+    : public ConnectorCycle::Rewire {
+public:
+    PortWireRewire(NodeGraph* graph,
+                   PortWireCommand* wire)
+        : _graph(graph)
+        , _wire(wire)
+    {
+    }
+
+    virtual bool connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    {
+        return _wire->setPort(candidate);
+    }
+
+    virtual void disconnectLifted(const NodeGuiPtr& lifted,
+                                  int inputNb) OVERRIDE FINAL
+    {
+        _graph->pushUndoCommand(new PortConnectCommand(_graph, lifted, inputNb, NodeGuiPtr(), outputNamedForInput(lifted, inputNb)),
+                                NodesGuiList { lifted });
+    }
+
+private:
+    NodeGraph* const _graph;
+    PortWireCommand* const _wire;
+};
+
+// Moves the connection a pick from the body-drop list made among the inputs of the picked node.
+class PortPromoteRewire
+    : public ConnectorCycle::Rewire {
+public:
+    explicit PortPromoteRewire(PortPromoteConnectCommand* promote)
+        : _promote(promote)
+    {
+    }
+
+    virtual bool connectTo(const ConnectorHit& candidate) OVERRIDE FINAL
+    {
+        return (candidate.kind == eConnectorKindInput) && _promote->setInput(candidate.inputNb);
+    }
+
+    // Only a cycle on a created node has a lifted input to disconnect.
+    virtual void disconnectLifted(const NodeGuiPtr& /*lifted*/,
+                                  int /*inputNb*/) OVERRIDE FINAL
+    {
+    }
+
+private:
+    PortPromoteConnectCommand* const _promote;
+};
+
+// The inputs a connection from output of src to input inputNb of dst cycles through, top to
+// bottom: inputNb, connected or not, then the other inputs of dst that take the output and are
+// free, the lifted input among them. Occupied inputs are left out so that no other connection
+// moves.
+std::vector<ConnectorHit>
+portInputCandidates(const NodeGuiPtr& dst,
+                    const NodeGuiPtr& src,
+                    const std::string& output,
+                    int inputNb,
+                    const NodeGuiPtr& lifted,
+                    int liftedInput)
+{
+    std::vector<ConnectorHit> hits;
+
+    for (const ConnectorHit& hit : connectorsTakingPipe(dst, src, true, output, -1)) {
+        const bool freed = (lifted == dst) && (hit.inputNb == liftedInput);
+        if ((hit.inputNb == inputNb) || freed || !dst->getNode()->getRealInput(hit.inputNb)) {
+            hits.push_back(hit);
+        }
+    }
+
+    return hits;
+}
+
+// The index of the connector hit names in hits, which gets it first when it is missing.
+std::size_t
+indexOfConnector(std::vector<ConnectorHit>* hits,
+                 const ConnectorHit& hit)
+{
+    for (std::size_t i = 0; i < hits->size(); ++i) {
+        const ConnectorHit& candidate = (*hits)[i];
+        if ((candidate.kind == hit.kind) && (candidate.inputNb == hit.inputNb) && (candidate.outputName == hit.outputName)) {
+            return i;
+        }
+    }
+    hits->insert(hits->begin(), hit);
+
+    return 0;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -774,7 +1177,7 @@ NodeGraph::updatePortReveal()
 {
     const NodeGraphPrivate::PortPipe* pipe = _imp->_portPipe ? &*_imp->_portPipe : NULL;
     NodeGuiPtr anchor = pipe ? pipe->anchorNode.lock() : NodeGuiPtr();
-    NetworkNode* anchorNetwork = networkOf(anchor);
+    NetworkPorts* anchorNetwork = networkOf(anchor);
     if (!anchorNetwork) {
         endPortReveal();
 
@@ -795,7 +1198,7 @@ NodeGraph::updatePortReveal()
         return;
     }
     NodeGuiPtr targetPtr = target->shared_from_this();
-    NetworkNode* network = networkOf(targetPtr);
+    NetworkPorts* network = networkOf(targetPtr);
     if (!network) {
         return;
     }
@@ -980,7 +1383,7 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         return;
     }
     if (!onPort) {
-        if (lifted && lifted->getNode()->getInput(pipe.liftedInput)) {
+        if (lifted && lifted->getNode()->getRealInput(pipe.liftedInput)) {
             pushUndoCommand(new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput)),
                             NodesGuiList { lifted });
         }
@@ -1009,11 +1412,11 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         src = target;
         output = targetOutput;
     }
-    NetworkNode* network = networkOf(dst);
+    NetworkPorts* network = networkOf(dst);
     if (!network) {
         return;
     }
-    NodePtr current = dst->getNode()->getInput(inputNb);
+    NodePtr current = dst->getNode()->getRealInput(inputNb);
     const bool liftedElsewhere = lifted && ((lifted != dst) || (pipe.liftedInput != inputNb));
     if (!liftedElsewhere && (current == src->getNode()) && (outputReadByInput(dst, inputNb, src) == output)) {
         return;
@@ -1028,15 +1431,46 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         return;
     }
 
+    // The candidates are judged before connecting, while the lifted input still has its source.
+    NodeGuiPtr fixed, other;
+    ConnectorHit fixedEnd, port;
+    std::vector<ConnectorHit> candidates;
+    if (pipe.anchorIsOutput) {
+        fixed = src;
+        other = dst;
+        fixedEnd.kind = eConnectorKindOutput;
+        fixedEnd.outputName = output;
+        port.kind = eConnectorKindInput;
+        port.inputNb = inputNb;
+        candidates = portInputCandidates(dst, src, output, inputNb, lifted, pipe.liftedInput);
+    } else {
+        fixed = dst;
+        other = src;
+        fixedEnd.kind = eConnectorKindInput;
+        fixedEnd.inputNb = inputNb;
+        port.kind = eConnectorKindOutput;
+        port.outputName = output;
+        candidates = connectorsTakingPipe(src, dst, false, std::string(), inputNb);
+    }
+    const std::size_t start = indexOfConnector(&candidates, port);
+
+    _imp->_connectorCycle.forget();
     NodesGuiList touched { dst, src };
-    if (liftedElsewhere && lifted->getNode()->getInput(pipe.liftedInput)) {
+    PortWireCommand* wire = NULL;
+    if (liftedElsewhere && lifted->getNode()->getRealInput(pipe.liftedInput)) {
         QUndoCommand* move = new QUndoCommand(tr("Move connection"));
         new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput), move);
-        new PortConnectCommand(this, dst, inputNb, src, output, move);
+        wire = new PortWireCommand(this, fixed, fixedEnd, other, port, move);
         touched.push_back(lifted);
         pushUndoCommand(move, touched);
     } else {
-        pushUndoCommand(new PortConnectCommand(this, dst, inputNb, src, output), touched);
+        wire = new PortWireCommand(this, fixed, fixedEnd, other, port);
+        pushUndoCommand(wire, touched);
+    }
+    // A refused wire is deleted by the history, so the connection is checked instead of the command.
+    if ((candidates.size() >= 2) && isWired(other, fixed, pipe.anchorIsOutput, fixedEnd.inputNb, port)) {
+        _imp->_connectorCycle.prepare(other, candidates, start, std::unique_ptr<ConnectorCycle::Rewire>(new PortWireRewire(this, wire)));
+        _imp->_connectorCycle.begin(other);
     }
 } // NodeGraph::dropPortPipe
 
@@ -1049,7 +1483,13 @@ NodeGraph::openPortAttributeList(const NodeGuiPtr& target,
                                  const QPoint& viewportPos)
 {
     const std::vector<PortAttributeEntry> entries = PortAttributeList::compatibleAttributes(target->getNode(), source->getNode(), output);
-    const NetworkNode* sourceNetwork = networkOf(source);
+    if (entries.empty()) {
+        getGui()->getApp()->showStatusMessage(tr("No hidden attribute of %1 can take this pipe: drop it on a port.")
+                                                  .arg(QString::fromUtf8(target->getNode()->getLabel().c_str())));
+
+        return;
+    }
+    const NetworkPorts* sourceNetwork = networkOf(source);
     const OutputPortDescriptor* out = sourceNetwork ? sourceNetwork->findOutput(output) : NULL;
     QString sourceName = QString::fromUtf8(source->getNode()->getLabel().c_str());
     if (out && (sourceNetwork->getOutputPorts().size() > 1)) {
@@ -1067,29 +1507,40 @@ NodeGraph::openPortAttributeList(const NodeGuiPtr& target,
         NodeGuiPtr dst = targetRef.lock();
         NodeGuiPtr src = sourceRef.lock();
         NodeGuiPtr from = liftedRef.lock();
-        NetworkNode* network = networkOf(dst);
+        NetworkPorts* network = networkOf(dst);
         setFocus(Qt::PopupFocusReason);
         if (!network || !src) {
             return;
         }
         const std::string attribute = picked.toStdString();
+        _imp->_connectorCycle.forget();
+        PortPromoteConnectCommand* promote = NULL;
+        if (from && from->getNode()->getRealInput(liftedInput)) {
+            QUndoCommand* move = new QUndoCommand(tr("Move connection"));
+            new PortConnectCommand(this, from, liftedInput, NodeGuiPtr(), outputNamedForInput(from, liftedInput), move);
+            promote = new PortPromoteConnectCommand(this, dst, attribute, src, output, move);
+            pushUndoCommand(move, NodesGuiList { dst, src, from });
+        } else {
+            promote = new PortPromoteConnectCommand(this, dst, attribute, src, output);
+            pushUndoCommand(promote, NodesGuiList { dst, src });
+        }
+        // The picked attribute's input number is known only once it is shown; a refused pick
+        // leaves it hidden.
         const std::vector<std::string> ports = network->getPorts();
         const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), attribute);
         const int inputNb = (port == ports.end()) ? -1 : (int)(port - ports.begin());
-        const bool liftedHere = from && (from == dst) && (liftedInput == inputNb);
-        if ((inputNb >= 0) && (dst->getNode()->getInput(inputNb) == src->getNode()) && (outputReadByInput(dst, inputNb, src) == output)
-            && (!from || liftedHere)) {
+        if ((inputNb < 0) || (dst->getNode()->getRealInput(inputNb) != src->getNode())) {
             return;
         }
-        if (!from || liftedHere || !from->getNode()->getInput(liftedInput)) {
-            pushUndoCommand(new PortPromoteConnectCommand(this, dst, attribute, src, output), NodesGuiList { dst, src });
-
-            return;
+        std::vector<ConnectorHit> candidates = portInputCandidates(dst, src, output, inputNb, from, liftedInput);
+        ConnectorHit pickedPort;
+        pickedPort.kind = eConnectorKindInput;
+        pickedPort.inputNb = inputNb;
+        const std::size_t start = indexOfConnector(&candidates, pickedPort);
+        if (candidates.size() >= 2) {
+            _imp->_connectorCycle.prepare(dst, candidates, start, std::unique_ptr<ConnectorCycle::Rewire>(new PortPromoteRewire(promote)));
+            _imp->_connectorCycle.begin(dst);
         }
-        QUndoCommand* move = new QUndoCommand(tr("Move connection"));
-        new PortConnectCommand(this, from, liftedInput, NodeGuiPtr(), outputNamedForInput(from, liftedInput), move);
-        new PortPromoteConnectCommand(this, dst, attribute, src, output, move);
-        pushUndoCommand(move, NodesGuiList { dst, src, from });
     });
     list->popupAt(mapToGlobal(viewportPos));
 } // NodeGraph::openPortAttributeList
@@ -1177,7 +1628,7 @@ NodeGraph::setPortPipeHighlights(bool highlighted)
 {
     const NodeGraphPrivate::PortPipe* pipe = _imp->_portPipe ? &*_imp->_portPipe : NULL;
     NodeGuiPtr anchor = pipe ? pipe->anchorNode.lock() : NodeGuiPtr();
-    NetworkNode* anchorNetwork = networkOf(anchor);
+    NetworkPorts* anchorNetwork = networkOf(anchor);
 
     for (const NodeGuiPtr& gui : getAllActiveNodes()) {
         PortNodeGui* ports = dynamic_cast<PortNodeGui*>(gui.get());
@@ -1188,7 +1639,7 @@ NodeGraph::setPortPipeHighlights(bool highlighted)
             ports->clearPortHighlights();
             continue;
         }
-        NetworkNode* network = networkOf(gui);
+        NetworkPorts* network = networkOf(gui);
         const std::size_t inputCount = ports->getInputRows().size();
         for (std::size_t i = 0; i < inputCount; ++i) {
             PortHighlightEnum highlight = ePortHighlightDimmed;
@@ -1220,7 +1671,7 @@ NodeGraph::launchShiftDropMenu()
     }
     const NodeGraphPrivate::PortPipe pipe = *_imp->_portPipe;
     NodeGuiPtr anchor = pipe.anchorNode.lock();
-    NetworkNode* fixed = networkOf(anchor);
+    NetworkNode* fixed = networkNodeOf(anchor);
     std::optional<TabMenuBridge::NetworkFilter> filter = TabMenuBridge::networkFilterOf(this);
     if (!fixed || !filter) {
         return false;
@@ -1265,12 +1716,12 @@ NodeGraph::launchShiftDropMenu()
         NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
         NodeGuiPtr fixedGui = pipe.anchorNode.lock();
         NodeGuiPtr lifted = pipe.liftedNode.lock();
-        _imp->_portCycle.reset();
+        _imp->_connectorCycle.forget();
         if (!gui || !fixedGui) {
             return;
         }
-        NetworkNode* created = networkOf(gui);
-        NetworkNode* fixedNetwork = networkOf(fixedGui);
+        NetworkNode* created = networkNodeOf(gui);
+        NetworkNode* fixedNetwork = networkNodeOf(fixedGui);
         if (!pipe.anchorIsOutput && created && fixedNetwork && created->hasVaryingOutputs()) {
             const std::optional<PortDescriptor> input = fixedNetwork->getInputPortDescriptor(pipe.anchorInput);
             const NetworkAttribute* fixedAttribute = input ? fixedNetwork->findAttribute(input->attribute) : NULL;
@@ -1283,7 +1734,7 @@ NodeGraph::launchShiftDropMenu()
             return;
         }
         // The lifted input of a pipe held by its input end is that end, which the wire reconnects.
-        if (lifted && pipe.anchorIsOutput && lifted->getNode()->getInput(pipe.liftedInput)) {
+        if (lifted && pipe.anchorIsOutput && lifted->getNode()->getRealInput(pipe.liftedInput)) {
             pushUndoCommand(new PortConnectCommand(this, lifted, pipe.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, pipe.liftedInput)),
                             NodesGuiList { lifted });
         }
@@ -1297,159 +1748,15 @@ NodeGraph::launchShiftDropMenu()
         if (!isWired(gui, fixedGui, pipe.anchorIsOutput, pipe.anchorInput, ports.front())) {
             return;
         }
-        NodeGraphPrivate::PortCycle cycle;
-        cycle.created = gui;
-        cycle.ports = ports;
-        cycle.wire = wire;
-        cycle.liftedNode = lifted;
-        cycle.liftedInput = pipe.liftedInput;
-        _imp->_portCycle = cycle;
+        _imp->_connectorCycle.prepare(gui, ports, 0, std::unique_ptr<ConnectorCycle::Rewire>(new PortWireRewire(this, wire)), lifted, pipe.liftedInput);
     };
     context.stepClosed = [this](const NodePtr& node) {
-        beginPortCycle(std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()));
+        _imp->_connectorCycle.begin(std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()));
     };
     TabMenuBridge::launch(this, context);
 
     return true;
 } // NodeGraph::launchShiftDropMenu
-
-void
-NodeGraph::beginPortCycle(const NodeGuiPtr& created)
-{
-    if (!_imp->_portCycle) {
-        return;
-    }
-    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : NULL;
-    const QUndoCommand* entry = history ? history->getLastCommand() : NULL;
-    if (!created || (_imp->_portCycle->created.lock() != created) || !entry) {
-        _imp->_portCycle.reset();
-
-        return;
-    }
-    _imp->_portCycle->entry = entry;
-    ConnectorLayout* layout = created->getConnectorLayout();
-    if (layout) {
-        layout->highlightConnectors(_imp->_portCycle->ports);
-    }
-    setFocus(Qt::OtherFocusReason);
-    update();
-}
-
-bool
-NodeGraph::isPortCycleLive()
-{
-    if (!_imp->_portCycle) {
-        return false;
-    }
-    const NodeGraphPrivate::PortCycle& cycle = *_imp->_portCycle;
-    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : NULL;
-    NodeGuiPtr created = cycle.created.lock();
-    if (history && created && cycle.wire && cycle.entry && !history->isReplaying() && (history->getLastCommand() == cycle.entry)) {
-        return true;
-    }
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
-    if (layout) {
-        layout->clearConnectorHighlights();
-    }
-    _imp->_portCycle.reset();
-    update();
-
-    return false;
-}
-
-void
-NodeGraph::stepPortCycle(int step)
-{
-    if (!isPortCycleLive()) {
-        return;
-    }
-    NodeGraphPrivate::PortCycle& cycle = *_imp->_portCycle;
-    const int count = (int)cycle.ports.size();
-    if (count < 2) {
-        return;
-    }
-    int next = ((int)cycle.current + step) % count;
-    if (next < 0) {
-        next += count;
-    }
-    cycle.current = (std::size_t)next;
-    cycle.wire->setPort(cycle.ports[cycle.current]);
-    NodeGuiPtr created = cycle.created.lock();
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
-    if (layout) {
-        layout->highlightConnectors(cycle.ports);
-    }
-    update();
-}
-
-void
-NodeGraph::endPortCycle(bool keep)
-{
-    if (!_imp->_portCycle) {
-        return;
-    }
-    const NodeGraphPrivate::PortCycle cycle = *_imp->_portCycle;
-    const bool live = isPortCycleLive();
-    NodeGuiPtr created = cycle.created.lock();
-    ConnectorLayout* layout = created ? created->getConnectorLayout() : NULL;
-    if (layout) {
-        layout->clearConnectorHighlights();
-    }
-    created.reset();
-    _imp->_portCycle.reset();
-    if (keep || !live) {
-        update();
-
-        return;
-    }
-    // Undone and then discarded, the node is destroyed, and no redo brings it back.
-    UndoHistory* history = getGui()->getUndoHistory();
-    history->undo();
-    history->discardUndone();
-    NodeGuiPtr lifted = cycle.liftedNode.lock();
-    if (lifted && lifted->getNode()->getInput(cycle.liftedInput)) {
-        pushUndoCommand(new PortConnectCommand(this, lifted, cycle.liftedInput, NodeGuiPtr(), outputNamedForInput(lifted, cycle.liftedInput)),
-                        NodesGuiList { lifted });
-    }
-    update();
-} // NodeGraph::endPortCycle
-
-bool
-NodeGraph::handlePortCycleKey(QKeyEvent* e)
-{
-    if (!isPortCycleLive()) {
-        return false;
-    }
-    switch (e->key()) {
-    case Qt::Key_Down:
-        stepPortCycle(1);
-
-        return true;
-    case Qt::Key_Up:
-        stepPortCycle(-1);
-
-        return true;
-    case Qt::Key_Return:
-    case Qt::Key_Enter:
-        endPortCycle(true);
-
-        return true;
-    case Qt::Key_Escape:
-        endPortCycle(false);
-
-        return true;
-    case Qt::Key_Shift:
-    case Qt::Key_Control:
-    case Qt::Key_Alt:
-    case Qt::Key_Meta:
-
-        return false;
-    default:
-        endPortCycle(true);
-
-        return false;
-    }
-} // NodeGraph::handlePortCycleKey
 
 void
 NodeGraph::mouseReleaseEvent(QMouseEvent* e)
@@ -1482,7 +1789,7 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
         const bool dropOnEmptySpace = (nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected));
 
         if (dropOnEmptySpace && modCASIsShift(e)) {
-            if (launchTabMenuForDroppedArrow(_imp->_arrowSelected, mapToScene(e->pos()))) {
+            if (launchClassicShiftDropMenu(_imp->_arrowSelected, mapToScene(e->pos()))) {
                 // The node chosen is wired by the menu's callback; nothing to disconnect here.
                 foundSrc = true;
             } else {

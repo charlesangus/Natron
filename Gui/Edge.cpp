@@ -139,6 +139,7 @@ struct EdgePrivate
     bool useHighlight;
     bool useSelected;
     bool hoverHighlight;
+    EdgeConnectorHighlightEnum connectorHighlight;
     bool hiddenByPreview;
     bool paintWithDash;
     bool optional;
@@ -185,6 +186,7 @@ struct EdgePrivate
         , useHighlight(false)
         , useSelected(false)
         , hoverHighlight(false)
+        , connectorHighlight(eEdgeConnectorHighlightNone)
         , hiddenByPreview(false)
         , paintWithDash(false)
         , optional(false)
@@ -552,6 +554,31 @@ Edge::isHoverHighlighted() const
 }
 
 void
+Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+{
+    NodeGuiPtr owner = _imp->isOutputEdge ? _imp->source.lock() : _imp->dest.lock();
+    NodePtr ownerNode = owner ? owner->getNode() : NodePtr();
+    // Set on every call: an edge built after the last call has no data yet.
+    setData(kConnectorDataKindKey, QString::fromUtf8("classicEdge"));
+    setData(kConnectorInputDataKey, _imp->isOutputEdge ? -1 : _imp->inputNb);
+    setData(kConnectorNodeDataKey, ownerNode ? QString::fromUtf8(ownerNode->getFullyQualifiedName().c_str()) : QString());
+    QString state;
+    if (highlight == eEdgeConnectorHighlightHalo) {
+        state = QString::fromUtf8("halo");
+    } else if (highlight == eEdgeConnectorHighlightDimmed) {
+        state = QString::fromUtf8("dimmed");
+    }
+    setData(kConnectorHighlightDataKey, state);
+    if (_imp->connectorHighlight == highlight) {
+        return;
+    }
+    // A halo widens the pen, and so the bounding rect.
+    prepareGeometryChange();
+    _imp->connectorHighlight = highlight;
+    appearanceChanged();
+}
+
+void
 Edge::setHiddenByPreview(bool hidden)
 {
     if (_imp->hiddenByPreview == hidden) {
@@ -650,8 +677,8 @@ Edge::buildPipe(const NodeGuiPtr& source,
         _imp->enoughSpaceToShowLabel = false;
     }
 
-    NetworkNode* sourceNetwork = sourceLayout->getNetworkNode();
-    NetworkNode* destNetwork = destLayout->getNetworkNode();
+    const NetworkPorts* sourceNetwork = sourceLayout->getNetworkPorts();
+    const NetworkPorts* destNetwork = destLayout->getNetworkPorts();
     const OutputPortDescriptor* output = sourceNetwork ? sourceNetwork->findOutput(outputName) : NULL;
     if (!output && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
         output = &sourceNetwork->getOutputPorts().front();
@@ -967,6 +994,9 @@ Edge::initLineNow()
     }
 } // initLine
 
+// How much wider than its pen a haloed edge is drawn, in scene units.
+static const double kConnectorHaloExtraWidth = 5.;
+
 // The line's rect grown by the pen width, which holds the line stroked with any cap or join. Item
 // lookups and painting ask for this on every edge, so it cannot afford the path stroking that
 // QGraphicsLineItem::boundingRect() does on each call.
@@ -987,7 +1017,7 @@ Edge::boundingRect() const
     }
     // The arrow head is painted outside the line's own rect, exactly as shape() below already
     // accounts for.
-    QRectF rect = strokedLineBounds(line(), pen().widthF());
+    QRectF rect = strokedLineBounds(line(), pen().widthF() + ((_imp->connectorHighlight == eEdgeConnectorHighlightHalo) ? kConnectorHaloExtraWidth : 0.));
     QRectF headRect = _imp->arrowHead.boundingRect();
 
     if (!headRect.isNull()) {
@@ -1501,6 +1531,9 @@ Edge::refreshDataKindPenNow(bool force)
     appearanceChanged();
 }
 
+// The opacity of an edge a gesture passes over, beside the ones it offers.
+static const double kConnectorDimmedOpacity = 0.3;
+
 QPen
 Edge::getDrawnPen() const
 {
@@ -1517,7 +1550,7 @@ Edge::getDrawnPen() const
     QColor color;
     // A highlight marks a pipe an edit in progress will change, which matters more than the
     // selection of its node.
-    if (_imp->useHighlight || _imp->hoverHighlight) {
+    if (_imp->useHighlight || _imp->hoverHighlight || (_imp->connectorHighlight == eEdgeConnectorHighlightHalo)) {
         color = selectionColorWithAlpha();
     } else if (_imp->useSelected) {
         color = Qt::white;
@@ -1528,7 +1561,13 @@ Edge::getDrawnPen() const
     } else {
         color = _imp->hasKindTint ? _imp->kindTint : _imp->defaultColor;
     }
+    if (_imp->connectorHighlight == eEdgeConnectorHighlightDimmed) {
+        color.setAlphaF(color.alphaF() * kConnectorDimmedOpacity);
+    }
     myPen.setColor(color);
+    if (_imp->connectorHighlight == eEdgeConnectorHighlightHalo) {
+        myPen.setWidthF(myPen.widthF() + kConnectorHaloExtraWidth);
+    }
     if (_imp->isPipe) {
         myPen.setCapStyle(Qt::RoundCap);
         if (_imp->pipeArray) {
@@ -1563,13 +1602,19 @@ Edge::paint(QPainter* painter,
     const QColor color = myPen.color();
 
     if (_imp->isPipe) {
-        const bool overridden = _imp->useHighlight || _imp->hoverHighlight || _imp->useSelected || _imp->useRenderingColor;
+        const bool overridden = _imp->useHighlight || _imp->hoverHighlight || _imp->useSelected || _imp->useRenderingColor || (_imp->connectorHighlight == eEdgeConnectorHighlightHalo);
         if (_imp->pipeConverts && !overridden) {
             const QPointF start = _imp->pipe.pointAtPercent(0.);
             const QPointF end = _imp->pipe.pointAtPercent(1.);
             QLinearGradient gradient(start, end);
-            gradient.setColorAt(0., _imp->pipeSourceColor);
-            gradient.setColorAt(1., _imp->pipeDestColor);
+            QColor sourceColor = _imp->pipeSourceColor;
+            QColor destColor = _imp->pipeDestColor;
+            if (_imp->connectorHighlight == eEdgeConnectorHighlightDimmed) {
+                sourceColor.setAlphaF(sourceColor.alphaF() * kConnectorDimmedOpacity);
+                destColor.setAlphaF(destColor.alphaF() * kConnectorDimmedOpacity);
+            }
+            gradient.setColorAt(0., sourceColor);
+            gradient.setColorAt(1., destColor);
             myPen.setBrush(gradient);
         }
         painter->setPen(myPen);

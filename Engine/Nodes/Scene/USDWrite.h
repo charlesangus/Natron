@@ -50,7 +50,7 @@ class QTimer;
 // The same name as Write's file knob, which `NatronRenderer -w <node> <file>` overrides.
 #define kUSDWriteParamFile "filename"
 #define kUSDWriteParamExportMode "exportMode"
-#define kUSDWriteParamPathMode "pathMode"
+#define kUSDWriteParamPathMode "assetPaths"
 #define kUSDWriteParamFrameRange "frameRange"
 #define kUSDWriteParamFirstFrame "firstFrame"
 #define kUSDWriteParamLastFrame "lastFrame"

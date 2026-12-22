@@ -189,7 +189,7 @@ try:
         for dim, value in enumerate((0., 0., 1.)):
             diffuse.setValue(value, dim)
         paint.getParam("outputMode").setValue(PAINT_ONLY)
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
 

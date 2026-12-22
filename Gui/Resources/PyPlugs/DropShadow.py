@@ -365,7 +365,7 @@ def createInstance(app,group):
         param.setValue(True)
         del param
 
-    param = lastNode.getParam("userTextArea")
+    param = lastNode.getParam("label")
     if param is not None:
         param.setValue("<Natron>(over)</Natron>")
         del param

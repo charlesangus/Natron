@@ -39,9 +39,11 @@
 #include "Engine/Bezier.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/MergingEnum.h"
 #include "Engine/Node.h"
+#include "Engine/OverlayDrawListPen.h"
 #include "Engine/OverlaySupport.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/RotoContext.h"
@@ -107,7 +109,7 @@ RotoPaintBrushKnobs::createSettingKnobs(EffectInstance* host,
 {
     KnobBoolPtr multiStroke = AppManager::createKnob<KnobBool>(host, trBrush(kRotoUIParamMultiStrokeEnabledLabel));
     multiStroke->setName(kRotoUIParamMultiStrokeEnabled);
-    multiStroke->setInViewerContextLabel(trBrush(kRotoUIParamMultiStrokeEnabledLabel));
+    multiStroke->setInViewerContextLabel(trBrush(kRotoUIParamMultiStrokeEnabledViewerLabel));
     multiStroke->setHintToolTip(trBrush(kRotoUIParamMultiStrokeEnabledHint));
     multiStroke->setEvaluateOnChange(false);
     multiStroke->setDefaultValue(true);
@@ -142,7 +144,7 @@ RotoPaintBrushKnobs::createSettingKnobs(EffectInstance* host,
 
     KnobDoublePtr opacityKnob = AppManager::createKnob<KnobDouble>(host, trBrush(kRotoUIParamOpacityLabel));
     opacityKnob->setName(kRotoUIParamOpacity);
-    opacityKnob->setInViewerContextLabel(trBrush(kRotoUIParamOpacityLabel));
+    opacityKnob->setInViewerContextLabel(trBrush(kRotoUIParamOpacityViewerLabel));
     opacityKnob->setHintToolTip(trBrush(kRotoUIParamOpacityHint));
     opacityKnob->setEvaluateOnChange(false);
     opacityKnob->setSecretByDefault(true);
@@ -167,7 +169,7 @@ RotoPaintBrushKnobs::createSettingKnobs(EffectInstance* host,
 
     KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(host, trBrush(kRotoUIParamSizeLabel));
     sizeKnob->setName(kRotoUIParamSize);
-    sizeKnob->setInViewerContextLabel(trBrush(kRotoUIParamSizeLabel));
+    sizeKnob->setInViewerContextLabel(trBrush(kRotoUIParamSizeViewerLabel));
     sizeKnob->setHintToolTip(trBrush(kRotoUIParamSizeHint));
     sizeKnob->setEvaluateOnChange(false);
     sizeKnob->setSecretByDefault(true);
@@ -192,7 +194,7 @@ RotoPaintBrushKnobs::createSettingKnobs(EffectInstance* host,
 
     KnobDoublePtr hardnessKnob = AppManager::createKnob<KnobDouble>(host, trBrush(kRotoUIParamHardnessLabel));
     hardnessKnob->setName(kRotoUIParamHardness);
-    hardnessKnob->setInViewerContextLabel(trBrush(kRotoUIParamHardnessLabel));
+    hardnessKnob->setInViewerContextLabel(trBrush(kRotoUIParamHardnessViewerLabel));
     hardnessKnob->setHintToolTip(trBrush(kRotoUIParamHardnessHint));
     hardnessKnob->setEvaluateOnChange(false);
     hardnessKnob->setSecretByDefault(true);
@@ -217,7 +219,7 @@ RotoPaintBrushKnobs::createSettingKnobs(EffectInstance* host,
 
     KnobButtonPtr buildUp = AppManager::createKnob<KnobButton>(host, trBrush(kRotoUIParamBuildUpLabel));
     buildUp->setName(kRotoUIParamBuildUp);
-    buildUp->setInViewerContextLabel(trBrush(kRotoUIParamBuildUpLabel));
+    buildUp->setInViewerContextLabel(trBrush(kRotoUIParamBuildUpViewerLabel));
     buildUp->setHintToolTip(trBrush(kRotoUIParamBuildUpHint));
     buildUp->setEvaluateOnChange(false);
     buildUp->setCheckable(true);
@@ -256,7 +258,7 @@ RotoPaintBrushKnobs::createSettingKnobs(EffectInstance* host,
 
     KnobIntPtr timeOffsetSb = AppManager::createKnob<KnobInt>(host, trBrush(kRotoUIParamTimeOffsetLabel));
     timeOffsetSb->setName(kRotoUIParamTimeOffset);
-    timeOffsetSb->setInViewerContextLabel(trBrush(kRotoUIParamTimeOffsetLabel));
+    timeOffsetSb->setInViewerContextLabel(trBrush(kRotoUIParamTimeOffsetViewerLabel));
     timeOffsetSb->setHintToolTip(trBrush(kRotoUIParamTimeOffsetHint));
     timeOffsetSb->setEvaluateOnChange(false);
     timeOffsetSb->setSecretByDefault(true);
@@ -265,9 +267,9 @@ RotoPaintBrushKnobs::createSettingKnobs(EffectInstance* host,
     page->addKnob(timeOffsetSb);
     timeOffsetSpinBox = timeOffsetSb;
 
-    KnobChoicePtr timeOffsetMode = AppManager::createKnob<KnobChoice>(host, trBrush(kRotoUIParamTimeOffsetLabel));
-    timeOffsetMode->setName(kRotoUIParamTimeOffset);
-    timeOffsetMode->setHintToolTip(trBrush(kRotoUIParamTimeOffsetHint));
+    KnobChoicePtr timeOffsetMode = AppManager::createKnob<KnobChoice>(host, trBrush(kRotoUIParamTimeOffsetModeLabel));
+    timeOffsetMode->setName(kRotoUIParamTimeOffsetMode);
+    timeOffsetMode->setHintToolTip(trBrush(kRotoUIParamTimeOffsetModeHint));
     timeOffsetMode->setEvaluateOnChange(false);
     timeOffsetMode->setSecretByDefault(true);
     {
@@ -453,7 +455,7 @@ RotoPaintBrushKnobs::createToolKnobs(EffectInstance* host,
             cloneAction = tool;
         }
         {
-            KnobButtonPtr tool = AppManager::createKnob<KnobButton>(host, trBrush(kRotoUIParamRevealToolButtonAction));
+            KnobButtonPtr tool = AppManager::createKnob<KnobButton>(host, trBrush(kRotoUIParamRevealToolButtonActionLabel));
             tool->setName(kRotoUIParamRevealToolButtonAction);
             tool->setHintToolTip(trBrush(kRotoUIParamRevealToolButtonActionHint));
             tool->setCheckable(true);
@@ -1348,11 +1350,40 @@ RotoPaintInteract::drawStrokePreviews()
 } // RotoPaintInteract::drawStrokePreviews
 
 void
-RotoPaintInteract::drawPaintToolOverlay(double screenPixelRatio,
-                                        const std::pair<double, double>& viewportSize)
+RotoPaintInteract::drawPaintToolPreview()
 {
     drawStrokePreviews();
+}
 
+void
+RotoPaintInteract::appendPaintToolOverlaySignature(ContentHasher* hasher) const
+{
+    const bool brushCursor = paintByDefault && ((selectedRole == eRotoRoleMergeBrush) || (selectedRole == eRotoRolePaintBrush) || (selectedRole == eRotoRoleEffectBrush) || (selectedRole == eRotoRoleCloneBrush)) && (selectedTool != eRotoToolOpenBezier);
+    hasher->appendBool(brushCursor);
+    if (!brushCursor) {
+        return;
+    }
+    OverlaySupport* overlay = getHost()->getCurrentViewportForOverlays();
+    Point cursorPos;
+    overlay->getCursorPosition(cursorPos.x, cursorPos.y);
+    const bool inside = overlay->getViewportRect().contains(cursorPos.x, cursorPos.y);
+    hasher->appendBool(inside);
+    if (!inside) {
+        return;
+    }
+    hasher->appendDouble(sizeSpinbox.lock()->getValue());
+    hasher->appendDouble(opacitySpinbox.lock()->getValue());
+    const QPointF& ellipsePos = ((state == eEventStateDraggingBrushSize) || (state == eEventStateDraggingBrushOpacity)) ? mouseCenterOnSizeChange : lastMousePos;
+    hasher->appendDouble(ellipsePos.x());
+    hasher->appendDouble(ellipsePos.y());
+    hasher->appendDouble(cloneOffset.first);
+    hasher->appendDouble(cloneOffset.second);
+}
+
+void
+RotoPaintInteract::buildPaintToolOverlay(OverlayDrawListPen& pen,
+                                         const std::pair<double, double>& /*pixelScale*/)
+{
     if (paintByDefault && ((selectedRole == eRotoRoleMergeBrush) || (selectedRole == eRotoRolePaintBrush) || (selectedRole == eRotoRoleEffectBrush) || (selectedRole == eRotoRoleCloneBrush)) && (selectedTool != eRotoToolOpenBezier)) {
         Point cursorPos;
         getHost()->getCurrentViewportForOverlays()->getCursorPosition(cursorPos.x, cursorPos.y);
@@ -1361,11 +1392,6 @@ RotoPaintInteract::drawPaintToolOverlay(double screenPixelRatio,
         if (viewportRect.contains(cursorPos.x, cursorPos.y)) {
             // Draw a circle  around the cursor
             double brushSize = sizeSpinbox.lock()->getValue();
-            GLdouble projection[16];
-            glGetDoublev(GL_PROJECTION_MATRIX, projection);
-            Point shadow; // how much to translate GL_PROJECTION to get exactly one pixel on screen
-            shadow.x = 2. / (projection[0] * viewportSize.first);
-            shadow.y = 2. / (projection[5] * viewportSize.second);
 
             double halfBrush = brushSize / 2.;
             QPointF ellipsePos;
@@ -1376,20 +1402,16 @@ RotoPaintInteract::drawPaintToolOverlay(double screenPixelRatio,
             }
             double opacity = opacitySpinbox.lock()->getValue();
 
-            for (int l = 0; l < 2; ++l) {
-                glMatrixMode(GL_PROJECTION);
-                int direction = (l == 0) ? 1 : -1;
-                // translate (1,-1) pixels
-                glTranslated(direction * shadow.x, -direction * shadow.y, 0);
-                glMatrixMode(GL_MODELVIEW);
-                drawEllipse(ellipsePos.x(), ellipsePos.y(), halfBrush, halfBrush, l, 1.f, 1.f, 1.f, opacity);
-            }
+            pen.setShadow(true);
+            pen.color(opacity, opacity, opacity);
+            buildEllipse(pen, ellipsePos.x(), ellipsePos.y(), halfBrush, halfBrush);
+            pen.setShadow(false);
             if (((selectedTool == eRotoToolClone) || (selectedTool == eRotoToolReveal)) && ((cloneOffset.first != 0) || (cloneOffset.second != 0))) {
-                drawCloneSource(ellipsePos, cloneOffset, halfBrush, opacity, screenPixelRatio, viewportSize);
+                buildCloneSource(pen, ellipsePos, cloneOffset, halfBrush, opacity);
             }
         }
     }
-} // RotoPaintInteract::drawPaintToolOverlay
+} // RotoPaintInteract::buildPaintToolOverlay
 
 void
 RotoPaintInteract::onPenDownStarted(PenType pen)

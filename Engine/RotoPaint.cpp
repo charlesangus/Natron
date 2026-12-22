@@ -1313,6 +1313,7 @@ RotoPaint::drawOverlay(double time,
                        const RenderScale & /*renderScale*/,
                        ViewIdx /*view*/)
 {
+    _imp->ui->drawCurvesOverlay(time);
     _imp->ui->drawOverlay(time);
 }
 
@@ -1323,10 +1324,10 @@ RotoPaint::onInteractViewportSelectionCleared()
 }
 
 void
-RotoPaint::onInteractViewportSelectionUpdated(const RectD& rectangle,
+RotoPaint::onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                               bool onRelease)
 {
-    _imp->ui->onViewportSelectionUpdated(rectangle, onRelease);
+    _imp->ui->onViewportSelectionUpdated(selection, onRelease);
 }
 
 bool
@@ -1357,6 +1358,13 @@ RotoPaint::onOverlayClaimsAltPenDown(double time,
                                      const QPointF& pos)
 {
     return _imp->ui->claimsAltPenDown(time, pos);
+}
+
+bool
+RotoPaint::onOverlayPressPicksDrawnItem(double time,
+                                        const QPointF& pos)
+{
+    return _imp->ui->pressPicksDrawnItem(time, pos);
 }
 
 void

@@ -28,10 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOSCATTER "GeoScatter"
@@ -72,6 +75,8 @@ struct GeoScatterParams {
     bool transferCd = false;
     bool outputSourcePrim = false;
     bool outputSourcePrimUV = false;
+
+    bool operator==(const GeoScatterParams&) const = default;
 };
 
 /**
@@ -89,6 +94,69 @@ bool scatterGeometry(const GeoDetail& input,
                      const GeoScatterParams& params,
                      GeoDetailBuilder& output,
                      std::string* errorMessage);
+
+/**
+ * @brief scatterGeometry() without the pscale attribute: the same points, positions, transfers
+ * and source outputs, for the same parameters whatever params.pscale holds. scatterGeometry() is
+ * this followed by writeScatterPscale().
+ **/
+bool scatterSamples(const GeoDetail& input,
+                    const GeoScatterParams& params,
+                    GeoDetailBuilder& output,
+                    std::string* errorMessage);
+
+/**
+ * @brief Adds the float32 point attribute pscale to @p output, or replaces it, with @p pscale on
+ * every live point. Does nothing when @p output has no points, as a scatter of no points carries
+ * no pscale.
+ **/
+void writeScatterPscale(GeoDetailBuilder& output,
+                        double pscale);
+
+/**
+ * @brief GeoScatter's last scatterSamples() result, so a change of Pscale alone writes one
+ * column over the cached points instead of scattering again. One entry, keyed on the input
+ * detail's contentHash() and every parameter but pscale. Thread-safe: two renders may look up
+ * and store at once, and the later store wins.
+ **/
+class GeoScatterSampleCache {
+public:
+    GeoScatterSampleCache() = default;
+
+    GeoScatterSampleCache(const GeoScatterSampleCache&) = delete;
+    GeoScatterSampleCache& operator=(const GeoScatterSampleCache&) = delete;
+
+    /** @brief The stored samples when the key matches, else nullptr. Counts a hit or a miss. */
+    GeoDetailConstPtr find(U64 inputHash,
+                           const GeoScatterParams& params) const;
+
+    /** @brief Replaces the entry. */
+    void store(U64 inputHash,
+               const GeoScatterParams& params,
+               GeoDetailConstPtr samples);
+
+    void clear();
+
+    U64 hits() const
+    {
+        return _hits.load();
+    }
+
+    U64 misses() const
+    {
+        return _misses.load();
+    }
+
+private:
+    static GeoScatterParams keyParams(const GeoScatterParams& params);
+
+    mutable std::mutex _mutex;
+    U64 _inputHash = 0;
+    GeoScatterParams _params;
+    GeoDetailConstPtr _samples;
+    mutable std::atomic<U64> _hits { 0 };
+    mutable std::atomic<U64> _misses { 0 };
+};
 
 /**
  * @brief Scatters points over the polygons of its input.
@@ -129,10 +197,16 @@ public:
 
     virtual ~GeoScatter();
 
+    const GeoScatterSampleCache& sampleCache() const
+    {
+        return _sampleCache;
+    }
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void purgeCaches() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
@@ -146,7 +220,7 @@ private:
                                 ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _generateBy;
     KnobIntWPtr _count;
     KnobDoubleWPtr _density;
@@ -159,6 +233,7 @@ private:
     KnobBoolWPtr _transferCd;
     KnobBoolWPtr _outputSourcePrim;
     KnobBoolWPtr _outputSourcePrimUV;
+    GeoScatterSampleCache _sampleCache;
 };
 
 NATRON_NAMESPACE_EXIT

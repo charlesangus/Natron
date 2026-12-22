@@ -36,6 +36,7 @@
 #include <QtCore/QThread>
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
@@ -437,11 +438,100 @@ private:
         return OpResult();
     }
 
+    // Names as the restore gives them: pages and groups as saved, knobs made script-friendly.
+    static void collectProjectUserNames(const std::list<Serialization::GroupKnobChildSerialization>& children,
+                                        std::vector<std::string>* names)
+    {
+        for (const Serialization::GroupKnobChildSerialization& child : children) {
+            if (!child.isGroup) {
+                names->push_back(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(child.knob.name));
+            } else if (!child.group.isRFVGroup) {
+                names->push_back(child.group.name);
+                collectProjectUserNames(child.group.children, names);
+            }
+        }
+    }
+
+    static void collectProjectUserKnobs(const std::list<Serialization::GroupKnobChildSerialization>& children,
+                                        std::vector<const Serialization::KnobSerialization*>* knobs)
+    {
+        for (const Serialization::GroupKnobChildSerialization& child : children) {
+            if (!child.isGroup) {
+                knobs->push_back(&child.knob);
+            } else if (!child.group.isRFVGroup) {
+                collectProjectUserKnobs(child.group.children, knobs);
+            }
+        }
+    }
+
+    // What the restore would drop or what would hide an attribute of app, checked before
+    // anything changes. Ordinary user knobs are replaced, so their names may be reused.
+    OpResult checkProjectUserKnobs(const Serialization::SetUserKnobsOp& op) const
+    {
+        std::vector<std::string> names;
+        for (const Serialization::GroupKnobSerialization& page : op.userPages) {
+            // The live Variables page takes the op's other knobs on that page.
+            if (page.name != kProjectParamRFVPage) {
+                names.push_back(page.name);
+            }
+            collectProjectUserNames(page.children, &names);
+        }
+        const KnobGroupPtr variables = _project->getRFVGroup();
+        const AppInstancePtr app = _project->getApp();
+        std::set<std::string> seen;
+        for (const std::string& name : names) {
+            if (name.empty() || !seen.insert(name).second) {
+                return OpResult::invalid("the project user page or knob \"" + name + "\" has no name or is listed twice");
+            }
+            const KnobIPtr existing = _project->getKnobByName(name);
+            if (existing && (_project->isVariablesPageOrGroup(existing) || (variables && (existing->getParentKnob() == variables)))) {
+                return OpResult::invalid("the project user page or knob \"" + name + "\" has the name of the variables page or of a variable");
+            }
+            const std::string clash = RFV::getProjectParamNameError(app, name);
+            if (!clash.empty()) {
+                return OpResult::invalid(clash);
+            }
+        }
+
+        return OpResult();
+    }
+
+    OpResult applyProjectUserKnobs(const Serialization::SetUserKnobsOp& op)
+    {
+        OpResult checked = checkProjectUserKnobs(op);
+        if (!checked.applied()) {
+            return checked;
+        }
+
+        const std::list<Serialization::GroupKnobSerialization> restored = _project->replaceUserPages(op.userPages, op.pagesOrder);
+        std::vector<const Serialization::KnobSerialization*> serializations;
+        for (const Serialization::GroupKnobSerialization& page : restored) {
+            collectProjectUserKnobs(page.children, &serializations);
+        }
+        for (const Serialization::KnobSerialization* serialization : serializations) {
+            const KnobIPtr knob = _project->getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(serialization->name));
+            if (!knob) {
+                continue;
+            }
+            knob->storeLinksFromSerialization(*serialization);
+            knob->restoreExpressionsFromSerialization(*serialization, kNoRenames);
+            _pendingProjectKnobs.push_back(knob);
+        }
+        if (const AppInstancePtr app = _project->getApp()) {
+            app->refreshProjectParamsInPython();
+        }
+
+        return OpResult();
+    }
+
     OpResult applyOne(const Serialization::SetUserKnobsOp& op)
     {
-        NodePtr node = find(op.nodeId);
+        if (!op.nodeId) {
+            return applyProjectUserKnobs(op);
+        }
+        NodePtr node = find(*op.nodeId);
         if (!node) {
-            return missing(op.nodeId);
+            return missing(*op.nodeId);
         }
         std::list<KnobIWPtr> userKnobs;
         for (const KnobIPtr& knob : node->getKnobs()) {
@@ -616,7 +706,7 @@ private:
         return ImageLayerDesc(layer.layer.layerID, layer.layer.channels);
     }
 
-    // What restoreRFVVariables() would refuse, checked before anything changes.
+    // What setVariables() would refuse, checked before anything changes.
     OpResult checkVariables(const std::list<Serialization::KnobSerialization>& variables) const
     {
         const KnobGroupPtr group = _project->getRFVGroup();

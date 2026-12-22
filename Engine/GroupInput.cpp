@@ -28,10 +28,10 @@
 #include <cassert>
 #include <stdexcept>
 
-#include "Engine/NodeMetadata.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/NodeGroup.h" // kNatronGroupInputIsOptionalParamName, kNatronGroupInputIsMaskParamName
+#include "Engine/NodeGroup.h" // kNatronGroupInputIsOptionalParamName, kNatronGroupInputIsMaskParamName, kNatronGroupInputOrderParamName
+#include "Engine/NodeMetadata.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
@@ -63,6 +63,50 @@ GroupInput::initializeKnobs()
     maskKnob->setName(kNatronGroupInputIsMaskParamName);
     page->addKnob(maskKnob);
     mask = maskKnob;
+
+    KnobIntPtr orderKnob = AppManager::createKnob<KnobInt>(this, tr("Input Order"));
+    orderKnob->setHintToolTip(tr("The position of this input among the group's inputs, lowest first. Set when the node is "
+                                 "added to a group."));
+    orderKnob->setAnimationEnabled(false);
+    orderKnob->setName(kNatronGroupInputOrderParamName);
+    orderKnob->setDefaultValue(-1);
+    orderKnob->setSecret(true);
+    page->addKnob(orderKnob);
+    order = orderKnob;
+}
+
+bool
+GroupInput::isGroupInputOptional() const
+{
+    KnobBoolPtr knob = optional.lock();
+
+    return knob ? knob->getValue() : false;
+}
+
+bool
+GroupInput::isGroupInputMask() const
+{
+    KnobBoolPtr knob = mask.lock();
+
+    return knob ? knob->getValue() : false;
+}
+
+int
+GroupInput::getGroupInputOrder() const
+{
+    KnobIntPtr knob = order.lock();
+
+    return knob ? knob->getValue() : -1;
+}
+
+void
+GroupInput::setGroupInputOrder(int value)
+{
+    KnobIntPtr knob = order.lock();
+
+    if (knob && (knob->getValue() != value)) {
+        knob->setValue(value);
+    }
 }
 
 bool
@@ -86,6 +130,11 @@ GroupInput::knobChanged(KnobI* k,
         }
         NodeCollectionPtr group = getNode()->getGroup();
         group->notifyInputMaskStateChanged( getNode() );
+    } else if (k == order.lock().get()) {
+        NodeCollectionPtr group = getNode()->getGroup();
+        if (group) {
+            group->notifyInputOrderChanged(getNode());
+        }
     } else {
         ret = false;
     }

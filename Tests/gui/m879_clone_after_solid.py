@@ -108,7 +108,7 @@ try:
     write.setPosition(200, 200)
     paint.getParam("paintModel").setValue(DIRECT)
     paint.getParam("tileResolution").setValue(TILE_1K)
-    colour = paint.getParam("strokeColorButton")
+    colour = paint.getParam("strokeColor")
 
     held = []
     found_view = [None]
@@ -321,7 +321,7 @@ try:
 
         section("Clone strokes back to back")
         require(pick_brush("CloneTool"), "the viewer toolbar offers the Clone brush")
-        source = paint.getParam("sourceTypeChoice")
+        source = paint.getParam("strokeSource")
         require(source is not None, "USDTexturePaint has the Source menu")
         source.setValue(FOREGROUND)
         QApplication.processEvents()

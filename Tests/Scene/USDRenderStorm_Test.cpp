@@ -32,7 +32,10 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +44,7 @@
 #include <iostream>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -62,10 +66,12 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobFile.h"
@@ -79,13 +85,17 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Metadata/MetadataModify.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/StormSampling.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
@@ -103,8 +113,10 @@
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Nodes/Transform/Crop.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
@@ -1908,6 +1920,42 @@ TEST_F(USDRenderStormTest, TheHeadlightLightsAnUnlitSceneOnlyWhenOn)
     EXPECT_LT(offAgain.rgb[0], 0.02) << "card colour, headlight off again " << offAgain.rgb[0];
 }
 
+// With a key light, the card stays lit by it however often Headlight goes on and off: with no
+// light of the scene's the card would be black, as above.
+TEST_F(USDRenderStormTest, TheKeyLightStillLightsTheSceneAfterTheHeadlight)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    NodePtr constant;
+    NodePtr render = createLiveTextureGraph(&constant, true);
+    ASSERT_TRUE(render != nullptr);
+    KnobColor* color = knob<KnobColor>(constant, kConstantParamColor);
+    KnobBool* headlight = knob<KnobBool>(render, kUSDRenderParamHeadlight);
+    ASSERT_TRUE(color != nullptr);
+    ASSERT_TRUE(headlight != nullptr);
+    color->setValue(1., ViewSpec::all(), 0);
+    color->setValue(0., ViewSpec::all(), 1);
+    color->setValue(0., ViewSpec::all(), 2);
+    color->setValue(1., ViewSpec::all(), 3);
+
+    const Coverage keyOnly = renderCard(render, 1.);
+    ASSERT_GT(keyOnly.count, 500);
+    ASSERT_GT(keyOnly.rgb[0], 0.1) << "the key light does not light the card " << keyOnly.rgb[0];
+    for (int round = 0; round < 2; ++round) {
+        headlight->setValue(true);
+        const Coverage on = renderCard(render, 1.);
+        ASSERT_GT(on.count, 500);
+        EXPECT_GT(on.rgb[0], 0.1) << "round " << round << ", card colour, headlight on " << on.rgb[0];
+
+        headlight->setValue(false);
+        const Coverage off = renderCard(render, 1.);
+        ASSERT_GT(off.count, 500);
+        EXPECT_GT(off.rgb[0], 0.1) << "round " << round << ", card colour, headlight off " << off.rgb[0] << ", " << off.rgb[1] << ", " << off.rgb[2];
+        EXPECT_NEAR(keyOnly.rgb[0], off.rgb[0], 0.02) << "round " << round << ": the key lights the card otherwise than before the headlight";
+    }
+}
+
 // With no light and no headlight, the emissive material's card shows its input as it is.
 TEST_F(USDRenderStormTest, TheEmissiveMaterialShowsItsImageUnchangedWithNoLights)
 {
@@ -3613,4 +3661,1020 @@ TEST_F(USDRenderStormTest, AFloatParameterFeedsAColourInputAsGrey)
     EXPECT_GT(two[0], 4. * one[0]) << "frame 1 " << one[0] << ", frame 2 " << two[0];
     EXPECT_NEAR(two[0], two[1], 0.05);
     EXPECT_NEAR(two[0], two[2], 0.05);
+}
+
+namespace {
+// A card turned about the view axis, so that its edges cross pixels at every phase, 10 units in
+// front of the camera at /Cam: the scene the sub-sample requests render.
+PXR_NS::SdfLayerRefPtr
+makeTurnedCardLayer()
+{
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("turned-card.usda");
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+
+    PXR_NS::UsdGeomCamera camera = PXR_NS::UsdGeomCamera::Define(stage, PXR_NS::SdfPath("/Cam"));
+    camera.CreateFocalLengthAttr().Set(35.f);
+    camera.CreateHorizontalApertureAttr().Set(20.955f);
+    camera.CreateVerticalApertureAttr().Set(10.4775f);
+    PXR_NS::UsdGeomXformable(camera.GetPrim()).AddTranslateOp().Set(PXR_NS::GfVec3d(0., 0., 10.));
+
+    PXR_NS::UsdGeomMesh card = PXR_NS::UsdGeomMesh::Define(stage, PXR_NS::SdfPath("/Card"));
+    const double turn = 17. * M_PI / 180.;
+    const double corners[4][2] = { { -1.4, -0.8 }, { 1.4, -0.8 }, { 1.4, 0.8 }, { -1.4, 0.8 } };
+    PXR_NS::VtVec3fArray points(4);
+    for (int i = 0; i < 4; ++i) {
+        points[i] = PXR_NS::GfVec3f((float)(corners[i][0] * std::cos(turn) - corners[i][1] * std::sin(turn)),
+                                    (float)(corners[i][0] * std::sin(turn) + corners[i][1] * std::cos(turn)),
+                                    0.f);
+    }
+    PXR_NS::VtIntArray indices(4);
+    for (int i = 0; i < 4; ++i) {
+        indices[i] = i;
+    }
+    card.CreatePointsAttr().Set(points);
+    card.CreateFaceVertexCountsAttr().Set(PXR_NS::VtIntArray(1, 4));
+    card.CreateFaceVertexIndicesAttr().Set(indices);
+    card.CreateDoubleSidedAttr().Set(true);
+    card.CreateSubdivisionSchemeAttr().Set(PXR_NS::UsdGeomTokens->none);
+    card.CreateDisplayColorAttr().Set(PXR_NS::VtVec3fArray(1, PXR_NS::GfVec3f(0.8f, 0.4f, 0.2f)));
+
+    return layer;
+}
+
+// A headlit request of owner rendering layer through /Cam at frame 1, kWidth x kHeight, with no
+// sub-samples. False after a gtest failure.
+bool
+turnedCardRequest(const PXR_NS::SdfLayerRefPtr& layer,
+                  const void* owner,
+                  HydraRender::Request* request)
+{
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    request->owner = owner;
+    request->scene = SceneOps::appendLayer(ScenePayload(), layer, 1);
+    request->time = PXR_NS::UsdTimeCode(1);
+    request->width = kWidth;
+    request->height = kHeight;
+    request->camera = PXR_NS::SdfPath("/Cam");
+    request->fit = HydraRender::eFitModeExpand;
+    request->headlight = true;
+    std::string error;
+    if (!HydraRender::cameraFrustum(stage, request->camera, request->time, double(kWidth) / kHeight, request->fit, &request->frustum, &error)) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+
+    return true;
+}
+
+// request's sub-samples as StormSampling schedules count of them with no motion blur, all at its time.
+std::vector<HydraRender::SubSample>
+stillSubSamples(const HydraRender::Request& request,
+                int count)
+{
+    std::vector<HydraRender::SubSample> subSamples;
+    for (const StormSampling::SubSample& entry : StormSampling::schedule(count, false, 0., 0.)) {
+        HydraRender::SubSample sub;
+        sub.time = request.time;
+        sub.frustum = request.frustum;
+        sub.jitter = PXR_NS::GfVec2d(entry.jitterX, entry.jitterY);
+        subSamples.push_back(sub);
+    }
+
+    return subSamples;
+}
+
+bool
+partlyCovered(float alpha)
+{
+    return (alpha > 0.02f) && (alpha < 0.98f);
+}
+
+std::size_t
+partlyCoveredCount(const std::vector<float>& rgba)
+{
+    std::size_t count = 0;
+    for (std::size_t i = 3; i < rgba.size(); i += 4) {
+        count += partlyCovered(rgba[i]) ? 1 : 0;
+    }
+
+    return count;
+}
+
+bool
+sameBits(const std::vector<float>& a,
+         const std::vector<float>& b)
+{
+    return (a.size() == b.size()) && (a.empty() || (std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0));
+}
+} // anonymous namespace
+
+TEST_F(USDRenderStormTest, OneSubSampleAtThePixelCentresIsTheSingleRender)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(turnedCardRequest(makeTurnedCardLayer(), &owner, &request));
+    std::string error;
+    HydraRender::Result single;
+    ASSERT_TRUE(HydraRender::render(request, &single, &error)) << error;
+    ASSERT_TRUE(std::any_of(single.rgba.begin(), single.rgba.end(), [](float v) { return v >= 0.98f; })) << "the card renders";
+
+    request.subSamples = stillSubSamples(request, 1);
+    ASSERT_EQ(1u, request.subSamples.size());
+    HydraRender::Result once;
+    ASSERT_TRUE(HydraRender::render(request, &once, &error)) << error;
+    HydraRender::release(&owner);
+
+    EXPECT_TRUE(sameBits(single.rgba, once.rgba));
+    EXPECT_TRUE(sameBits(single.depth, once.depth));
+    EXPECT_TRUE(sameBits(single.primId, once.primId));
+}
+
+TEST_F(USDRenderStormTest, JitteredSubSamplesSmoothTheEdgesAndKeepTheCentresDepthAndIds)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(turnedCardRequest(makeTurnedCardLayer(), &owner, &request));
+    std::string error;
+    HydraRender::Result single;
+    ASSERT_TRUE(HydraRender::render(request, &single, &error)) << error;
+    request.subSamples = stillSubSamples(request, 8);
+    HydraRender::Result sampled;
+    ASSERT_TRUE(HydraRender::render(request, &sampled, &error)) << error;
+    HydraRender::release(&owner);
+
+    const std::size_t pixels = (std::size_t)kWidth * (std::size_t)kHeight;
+    ASSERT_EQ(pixels * 4, single.rgba.size());
+    ASSERT_EQ(pixels * 4, sampled.rgba.size());
+    std::size_t covered = 0;
+    std::size_t smoothed = 0;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        const float before = single.rgba[i * 4 + 3];
+        covered += (before >= 0.98f) ? 1 : 0;
+        smoothed += (!partlyCovered(before) && partlyCovered(sampled.rgba[i * 4 + 3])) ? 1 : 0;
+    }
+    ASSERT_GT(covered, pixels / 20) << "the card covers part of the frame";
+    // Each of the card's four edges crosses tens of pixels.
+    EXPECT_GT(smoothed, (std::size_t)40);
+    EXPECT_GT(partlyCoveredCount(sampled.rgba), partlyCoveredCount(single.rgba));
+
+    // The last pass samples the pixel centres, as the single render does.
+    EXPECT_TRUE(sameBits(single.depth, sampled.depth));
+    std::set<std::uint32_t> singleIds;
+    for (float id : single.primId) {
+        singleIds.insert(bitsOf(id));
+    }
+    std::size_t strangers = 0;
+    for (float id : sampled.primId) {
+        strangers += singleIds.count(bitsOf(id)) ? 0 : 1;
+    }
+    EXPECT_EQ(0u, strangers);
+}
+
+TEST_F(USDRenderStormTest, WindowsOfASubSampledRenderAreCutFromItsFrame)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(turnedCardRequest(makeTurnedCardLayer(), &owner, &request));
+    std::string error;
+    HydraRender::Result single;
+    ASSERT_TRUE(HydraRender::render(request, &single, &error)) << error;
+    request.subSamples = stillSubSamples(request, 8);
+    HydraRender::Result sampled;
+    ASSERT_TRUE(HydraRender::render(request, &sampled, &error)) << error;
+    ASSERT_FALSE(sameBits(single.rgba, sampled.rgba)) << "the samples change the colour";
+
+    // Away from the frame's origin, so that a window read from the wrong place or the wrong way up
+    // shows.
+    const int x1 = 20;
+    const int y1 = 10;
+    const int x2 = 150;
+    const int y2 = 80;
+    const auto crop = [&](const std::vector<float>& plane, int nComps) {
+        std::vector<float> out;
+        for (int y = y1; y < y2; ++y) {
+            const std::size_t from = ((std::size_t)y * (std::size_t)kWidth + (std::size_t)x1) * (std::size_t)nComps;
+            out.insert(out.end(), plane.begin() + from, plane.begin() + from + (std::size_t)(x2 - x1) * (std::size_t)nComps);
+        }
+
+        return out;
+    };
+    const struct {
+        HydraRender::PlaneEnum plane;
+        int nComps;
+        const std::vector<float>* frame;
+        const char* name;
+    } planes[] = {
+        { HydraRender::ePlaneColor, 4, &sampled.rgba, "colour" },
+        { HydraRender::ePlaneDepth, 1, &single.depth, "depth" },
+        { HydraRender::ePlanePrimId, 1, &single.primId, "primId" },
+    };
+    for (const auto& p : planes) {
+        ASSERT_EQ((std::size_t)kWidth * (std::size_t)kHeight * (std::size_t)p.nComps, p.frame->size()) << p.name;
+        HydraRender::PlaneWindow window;
+        window.plane = p.plane;
+        window.nComps = p.nComps;
+        window.x1 = x1;
+        window.y1 = y1;
+        window.x2 = x2;
+        window.y2 = y2;
+        std::vector<float> pixels;
+        EXPECT_TRUE(HydraRender::renderWindow(request, window, &pixels, nullptr, &error)) << p.name << ": " << error;
+        EXPECT_TRUE(sameBits(crop(*p.frame, p.nComps), pixels)) << p.name;
+    }
+    HydraRender::release(&owner);
+}
+
+TEST_F(USDRenderStormTest, FreeCameraSubSamplesRenderThroughTheirOwnFrusta)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(turnedCardRequest(makeTurnedCardLayer(), &owner, &request));
+    request.camera = PXR_NS::SdfPath();
+    const PXR_NS::GfFrustum first = request.frustum;
+    // A fifth of a unit at the card, some seven pixels: the two passes see its edges apart.
+    PXR_NS::GfFrustum second = first;
+    second.SetPosition(first.GetPosition() + PXR_NS::GfVec3d(0.2, 0., 0.));
+    std::string error;
+    HydraRender::Result throughFirst;
+    ASSERT_TRUE(HydraRender::render(request, &throughFirst, &error)) << error;
+    request.frustum = second;
+    HydraRender::Result throughSecond;
+    ASSERT_TRUE(HydraRender::render(request, &throughSecond, &error)) << error;
+    ASSERT_FALSE(sameBits(throughFirst.rgba, throughSecond.rgba)) << "the frusta see the card apart";
+
+    request.frustum = first;
+    HydraRender::SubSample sub;
+    sub.time = request.time;
+    sub.jitter = PXR_NS::GfVec2d(0., 0.);
+    sub.frustum = first;
+    request.subSamples.push_back(sub);
+    sub.frustum = second;
+    request.subSamples.push_back(sub);
+    HydraRender::Result sampled;
+    ASSERT_TRUE(HydraRender::render(request, &sampled, &error)) << error;
+    HydraRender::release(&owner);
+
+    ASSERT_EQ(throughFirst.rgba.size(), sampled.rgba.size());
+    double largest = 0.;
+    for (std::size_t i = 0; i < sampled.rgba.size(); ++i) {
+        const double mean = 0.5 * ((double)throughFirst.rgba[i] + (double)throughSecond.rgba[i]);
+        largest = std::max(largest, std::fabs(mean - (double)sampled.rgba[i]));
+    }
+    // An average of two single-precision values, rounded once more.
+    EXPECT_LT(largest, 1e-5);
+    // The last pass's frustum is the one depth and ids come from.
+    EXPECT_TRUE(sameBits(throughSecond.depth, sampled.depth));
+    EXPECT_TRUE(sameBits(throughSecond.primId, sampled.primId));
+}
+
+TEST_F(USDRenderStormTest, AnAbortBetweenSubSamplesCancelsTheRender)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(turnedCardRequest(makeTurnedCardLayer(), &owner, &request));
+    request.subSamples = stillSubSamples(request, 8);
+
+    std::atomic<bool> firstDone(false);
+    std::atomic<int> pollsAfterFirst(0);
+    std::atomic<int> passes(0);
+    // The render thread waits after the first pass until the caller has polled the abort twice, the
+    // second poll only starting once the first one's cancel was handed over.
+    const int kPollsHandingOverTheCancel = 2;
+    const int kWaitBoundMs = 60000;
+    HydraRender::setStormSubSampleHook([&](std::size_t) {
+        ++passes;
+        firstDone = true;
+        for (int waited = 0; (pollsAfterFirst.load() < kPollsHandingOverTheCancel) && (waited < kWaitBoundMs); ++waited) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    request.aborted = [&]() {
+        if (!firstDone.load()) {
+            return false;
+        }
+        ++pollsAfterFirst;
+
+        return true;
+    };
+    std::string error;
+    HydraRender::Result result;
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    HydraRender::release(&owner);
+
+    EXPECT_FALSE(rendered);
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_GE(pollsAfterFirst.load(), kPollsHandingOverTheCancel);
+    EXPECT_EQ(1, passes.load());
+}
+
+namespace {
+/**
+ * A card 2 x 1 scene units crossing a camera's view: x goes from -3 at frame 1 to +3 at frame 11, so
+ * at frame 6 it is at the centre and moves 0.6 a frame. The camera at /Cam, ten units away, has
+ * the given shutter. Read by a USDRead into a USDRenderSettings framing /Cam at kWidth x kHeight.
+ **/
+class USDRenderStormSamplesTest
+    : public USDRenderStormTest {
+protected:
+    static constexpr double kFrame = 6.;
+    static constexpr double kSpeed = 0.6;
+    static constexpr double kShutter = 0.5;
+    // The camera's horizontal aperture over its focal length, times its distance to the card, spans
+    // kWidth; the apertures' aspect is the frame's, so no fit widens it.
+    static constexpr double kPixelsPerUnit = kWidth / (20.955 / 35. * 10.);
+
+    // How many partly covered pixels the centre row of rgba has left of the frame's centre and
+    // right of it, the card covering the centre.
+    static void centreRowRamps(const std::vector<float>& rgba,
+                               int* left,
+                               int* right)
+    {
+        *left = 0;
+        *right = 0;
+        const std::size_t row = (std::size_t)(kHeight / 2) * (std::size_t)kWidth;
+        for (int x = 0; x < kWidth; ++x) {
+            const std::size_t i = (row + (std::size_t)x) * 4 + 3;
+            if ((i < rgba.size()) && partlyCovered(rgba[i])) {
+                ++*((x < kWidth / 2) ? left : right);
+            }
+        }
+    }
+
+    // Writes the scene with the shutter open to close into dir, false after a gtest failure.
+    static bool writeCrossingCard(const QTemporaryDir& dir,
+                                  double open,
+                                  double close,
+                                  std::string* path)
+    {
+        *path = (dir.path() + QString::fromUtf8("/crossing-card.usda")).toStdString();
+        const std::string text = std::string("#usda 1.0\n"
+                                             "(\n"
+                                             "    metersPerUnit = 0.01\n"
+                                             "    timeCodesPerSecond = 24\n"
+                                             "    framesPerSecond = 24\n"
+                                             "    upAxis = \"Y\"\n"
+                                             "    startTimeCode = 1\n"
+                                             "    endTimeCode = 11\n"
+                                             ")\n"
+                                             "def Camera \"Cam\"\n"
+                                             "{\n"
+                                             "    float focalLength = 35\n"
+                                             "    float horizontalAperture = 20.955\n"
+                                             "    float verticalAperture = 10.4775\n"
+                                             "    float2 clippingRange = (0.1, 1000)\n"
+                                             "    double shutter:open = ")
+            + std::to_string(open) + "\n    double shutter:close = " + std::to_string(close) + "\n"
+                                                                                               "    double3 xformOp:translate = (0, 0, 10)\n"
+                                                                                               "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                                                                               "}\n"
+                                                                                               "def Mesh \"Card\"\n"
+                                                                                               "{\n"
+                                                                                               "    point3f[] points = [(-1, -0.5, 0), (1, -0.5, 0), (1, 0.5, 0), (-1, 0.5, 0)]\n"
+                                                                                               "    int[] faceVertexCounts = [4]\n"
+                                                                                               "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                                                                               "    uniform token subdivisionScheme = \"none\"\n"
+                                                                                               "    uniform bool doubleSided = true\n"
+                                                                                               "    color3f[] primvars:displayColor = [(0.8, 0.4, 0.2)]\n"
+                                                                                               "    double3 xformOp:translate.timeSamples = {\n"
+                                                                                               "        1: (-3, 0, 0),\n"
+                                                                                               "        11: (3, 0, 0),\n"
+                                                                                               "    }\n"
+                                                                                               "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                                                                               "}\n";
+        QFile file(QString::fromStdString(*path));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || (file.write(text.c_str(), (qint64)text.size()) != (qint64)text.size())) {
+            ADD_FAILURE() << "could not write " << *path;
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // The USDRender of the graph reading path, headlit; *settings is its USDRenderSettings. Null
+    // after a gtest failure.
+    NodePtr createCrossingCardGraph(const std::string& path,
+                                    NodePtr* settings)
+    {
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        *settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+        NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!reader || !*settings || !render) {
+            ADD_FAILURE() << "a 3D node is not registered";
+
+            return NodePtr();
+        }
+        KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+        KnobBool* headlight = knob<KnobBool>(render, kUSDRenderParamHeadlight);
+        if (!file || !headlight) {
+            return NodePtr();
+        }
+        file->setValue(path);
+        headlight->setValue(true);
+        connectNodes(reader, *settings, 0, true);
+        connectNodes(*settings, render, 0, true);
+        if (!RenderSettingsTestUtils::configure(*settings, "/Cam", kWidth, kHeight)) {
+            return NodePtr();
+        }
+
+        return render;
+    }
+
+    // The knob of settings' Storm page that authors key, null after a gtest failure.
+    template <typename KNOB>
+    static std::shared_ptr<KNOB> stormKnob(const NodePtr& settings,
+                                           const std::string& key)
+    {
+        USDRenderSettings* effect = settings ? dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get()) : nullptr;
+        const RenderSettingsKnobs* knobs = effect ? effect->renderSettings() : nullptr;
+        std::shared_ptr<KNOB> k = knobs ? std::dynamic_pointer_cast<KNOB>(knobs->knob(kRenderDelegateStormId, key)) : std::shared_ptr<KNOB>();
+        if (!k) {
+            ADD_FAILURE() << "USDRenderSettings has no Storm knob for " << key;
+        }
+
+        return k;
+    }
+
+    // Sets the Samples and Motion Blur settings authors, false after a gtest failure.
+    static bool setSampling(const NodePtr& settings,
+                            int samples,
+                            bool motionBlur)
+    {
+        const KnobIntPtr samplesKnob = stormKnob<KnobInt>(settings, kStormSettingSamples);
+        const KnobBoolPtr motionBlurKnob = stormKnob<KnobBool>(settings, kStormSettingMotionBlur);
+        if (!samplesKnob || !motionBlurKnob) {
+            return false;
+        }
+        samplesKnob->setValue(samples);
+        motionBlurKnob->setValue(motionBlur);
+
+        return true;
+    }
+
+    // The warning node shows, empty when it shows none.
+    static std::string warningOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+
+        node->getPersistentMessage(&message, &type, false);
+
+        return (type == (int)eMessageTypeWarning) ? message.toStdString() : std::string();
+    }
+
+    // The largest difference between two colour planes of the same size, infinity when their sizes differ.
+    static double largestDifference(const std::vector<float>& a,
+                                    const std::vector<float>& b)
+    {
+        if (a.size() != b.size()) {
+            return std::numeric_limits<double>::infinity();
+        }
+        double largest = 0.;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            largest = std::max(largest, (double)std::fabs(a[i] - b[i]));
+        }
+
+        return largest;
+    }
+};
+} // anonymous namespace
+
+TEST_F(USDRenderStormSamplesTest, TheDefaultsRenderOnePassWithoutMotionBlur)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
+    const KnobBoolPtr motionBlur = stormKnob<KnobBool>(settings, kStormSettingMotionBlur);
+    ASSERT_TRUE(samples && motionBlur);
+    EXPECT_EQ(1, samples->getValue());
+    EXPECT_EQ(1, samples->getMinimum());
+    EXPECT_FALSE(motionBlur->getValue());
+
+    const std::vector<float> defaults = renderColour(render, kFrame);
+    double centre[4];
+    centreOf(defaults, centre);
+    EXPECT_GT(centre[3], 0.98) << "the card is at the centre at frame 6";
+    // One sample has no time to spread over, so the request has no sub-samples. The knob change
+    // may still render the frame again, so passes are counted rather than engine renders.
+    ASSERT_TRUE(setSampling(settings, 1, true));
+    std::atomic<int> passes(0);
+    HydraRender::setStormSubSampleHook([&](std::size_t) {
+        ++passes;
+    });
+    const std::vector<float> blurred = renderColour(render, kFrame);
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    EXPECT_EQ(0., largestDifference(defaults, blurred));
+    EXPECT_EQ(0, passes.load()) << "the render took the single-pass path";
+    EXPECT_EQ(std::string(), warningOf(render));
+}
+
+TEST_F(USDRenderStormSamplesTest, MotionBlurSmearsTheMovingCard)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+
+    ASSERT_TRUE(setSampling(settings, 8, false));
+    const std::vector<float> smoothed = renderColour(render, kFrame);
+    ASSERT_TRUE(setSampling(settings, 8, true));
+    const std::vector<float> blurred = renderColour(render, kFrame);
+
+    // The edges of the 8 sub-frames lie (8 - 1) / 8 of the shutter's travel apart, give or take a
+    // pixel of jitter and pixel coverage at either end.
+    const double travel = kSpeed * kShutter * kPixelsPerUnit;
+    const double spread = travel * 7. / 8.;
+    int smoothedLeft = 0;
+    int smoothedRight = 0;
+    centreRowRamps(smoothed, &smoothedLeft, &smoothedRight);
+    int blurredLeft = 0;
+    int blurredRight = 0;
+    centreRowRamps(blurred, &blurredLeft, &blurredRight);
+    EXPECT_LE(smoothedLeft, 2);
+    EXPECT_LE(smoothedRight, 2);
+    EXPECT_GE(blurredLeft, spread - 1.) << travel << " pixels of travel";
+    EXPECT_LE(blurredLeft, travel + 1.) << travel << " pixels of travel";
+    EXPECT_GE(blurredRight, spread - 1.) << travel << " pixels of travel";
+    EXPECT_LE(blurredRight, travel + 1.) << travel << " pixels of travel";
+    double centre[4];
+    centreOf(blurred, centre);
+    EXPECT_GT(centre[3], 0.98);
+    EXPECT_EQ(std::string(), warningOf(render));
+}
+
+TEST_F(USDRenderStormSamplesTest, DisableMotionBlurGivesTheSmoothedRenderWithoutAWarning)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+    KnobBool* disableMotionBlur = knob<KnobBool>(settings, kUSDRenderSettingsParamDisableMotionBlur);
+    ASSERT_TRUE(disableMotionBlur != NULL);
+
+    ASSERT_TRUE(setSampling(settings, 8, false));
+    const std::vector<float> smoothed = renderColour(render, kFrame);
+    // The render settings also close the camera's shutter: that is not the closed shutter warned of.
+    disableMotionBlur->setValue(true);
+    ASSERT_TRUE(setSampling(settings, 8, true));
+    const std::vector<float> disabled = renderColour(render, kFrame);
+
+    EXPECT_LT(largestDifference(smoothed, disabled), 1e-5);
+    EXPECT_EQ(std::string(), warningOf(render));
+}
+
+TEST_F(USDRenderStormSamplesTest, AClosedShutterGivesTheSmoothedRenderAndWarns)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, 0., 0., &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+
+    ASSERT_TRUE(setSampling(settings, 8, false));
+    const std::vector<float> smoothed = renderColour(render, kFrame);
+    EXPECT_EQ(std::string(), warningOf(render));
+    ASSERT_TRUE(setSampling(settings, 8, true));
+    const std::vector<float> closed = renderColour(render, kFrame);
+
+    EXPECT_LT(largestDifference(smoothed, closed), 1e-5);
+    const std::string warning = warningOf(render);
+    EXPECT_NE(std::string::npos, warning.find("closed")) << warning;
+}
+
+// Natron's Storm settings are the settings prim's: USDRender has no knob of its own for them.
+TEST_F(USDRenderStormSamplesTest, SamplesAndMotionBlurAreStormSettings)
+{
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(settings != nullptr);
+    ASSERT_TRUE(render != nullptr);
+    EXPECT_FALSE(bool(render->getKnobByName("samples")));
+    EXPECT_FALSE(bool(render->getKnobByName("motionBlur")));
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
+    const KnobBoolPtr motionBlur = stormKnob<KnobBool>(settings, kStormSettingMotionBlur);
+    ASSERT_TRUE(samples && motionBlur);
+    EXPECT_EQ(std::string("stormSamples"), samples->getName());
+    EXPECT_EQ(std::string("Samples"), samples->getLabel());
+    EXPECT_EQ(std::string("stormMotionBlur"), motionBlur->getName());
+    EXPECT_EQ(std::string("Motion Blur"), motionBlur->getLabel());
+    EXPECT_EQ(std::string("stormSettings"), samples->getParentKnob() ? samples->getParentKnob()->getName() : std::string());
+}
+
+namespace {
+// Renders render's RGBA at frame as the viewer does: abortably, as a response to user interaction.
+EffectInstance::RenderRoIRetCode
+renderAsTheViewer(const NodePtr& render,
+                  double frame,
+                  const AbortableRenderInfoPtr& abortInfo,
+                  std::map<ImageLayerDesc, ImagePtr>* rendered = nullptr)
+{
+    ParallelRenderArgsSetter frameArgs(frame,
+                                       ViewIdx(0),
+                                       true /*isRenderUserInteraction*/,
+                                       false /*isSequential*/,
+                                       abortInfo,
+                                       render,
+                                       0 /*textureIndex*/,
+                                       render->getApp()->getTimeLine().get(),
+                                       NodePtr(),
+                                       false /*isAnalysis*/,
+                                       false /*draftMode*/,
+                                       RenderStatsPtr());
+    EffectInstancePtr effect = render->getEffectInstance();
+    const RectI window(0, 0, kWidth, kHeight);
+    const RectD canonicalWindow = window.toCanonical_noClipping(0, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+    FrameRequestMap request;
+    if (EffectInstance::computeRequestPass(frame, ViewIdx(0), 0, canonicalWindow, render, request) == eStatusFailed) {
+        return EffectInstance::eRenderRoIRetCodeFailed;
+    }
+    frameArgs.updateNodesRequest(request);
+    EffectInstance::RenderRoIArgs args(frame,
+                                       RenderScale::identity,
+                                       0,
+                                       ViewIdx(0),
+                                       false /*byPassCache*/,
+                                       window,
+                                       RectD(),
+                                       std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()),
+                                       eImageBitDepthFloat,
+                                       false /*calledFromGetImage*/,
+                                       0 /*caller*/,
+                                       eStorageModeRAM,
+                                       frame);
+    std::map<ImageLayerDesc, ImagePtr> planes;
+    try {
+        return effect->renderRoI(args, rendered ? rendered : &planes);
+    } catch (...) {
+        return EffectInstance::eRenderRoIRetCodeFailed;
+    }
+}
+
+// The alpha at the centre of the first plane, -1 when there is none.
+float
+centreAlphaOf(const std::map<ImageLayerDesc, ImagePtr>& planes)
+{
+    if (planes.empty() || !planes.begin()->second || (planes.begin()->second->getBitDepth() != eImageBitDepthFloat)) {
+        return -1.f;
+    }
+    const ImagePtr& image = planes.begin()->second;
+    if (image->getComponentsCount() != 4) {
+        return -1.f;
+    }
+    Image::ReadAccess access = image->getReadRights();
+    const float* pixel = (const float*)access.pixelAt(kWidth / 2, kHeight / 2);
+
+    return pixel ? pixel[3] : -1.f;
+}
+} // anonymous namespace
+
+// An edit queues while the node renders and keeps the oldest viewer render running, so only the
+// node itself can stop a frame of many sub-samples taken through the settings it no longer has.
+TEST_F(USDRenderStormSamplesTest, AnEditDuringAViewerRenderOfManySamplesAbortsIt)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+    const int kSamples = 16;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+    ASSERT_TRUE(setSampling(settings, kSamples, true));
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
+    ASSERT_TRUE(samples != nullptr);
+
+    // Unedited, the viewer's render takes every sub-sample: it does not abort itself.
+    std::atomic<int> passes(0);
+    HydraRender::setStormSubSampleHook([&](std::size_t) {
+        ++passes;
+    });
+    appPTR->clearAllCaches();
+    AbortableRenderInfoPtr unedited = AbortableRenderInfo::create(true, 0);
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread first([&]() {
+        code = renderAsTheViewer(render, kFrame, unedited);
+    });
+    first.join();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    appPTR->clearAllCaches();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, code);
+    EXPECT_FALSE(unedited->isAborted());
+    EXPECT_GE(passes.load(), kSamples);
+
+    struct Pause {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool reached = false;
+        bool released = false;
+    };
+    Pause pause;
+    // Bounds every wait, so a render that never pauses fails the test rather than hanging it.
+    const std::chrono::seconds giveUp(60);
+    const QueueWritesScope queueWrites;
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    passes = 0;
+    // Another frame, so that nothing of the first render can stand in for this one. The render
+    // thread waits after the first sub-sample until the edit is made, then for the
+    // calling thread, which polls the abort every 20 ms, to hand it over: what follows is counted
+    // in passes, not in time.
+    HydraRender::setStormSubSampleHook([&](std::size_t s) {
+        ++passes;
+        if (s != 0) {
+            return;
+        }
+        {
+            std::unique_lock<std::mutex> l(pause.mutex);
+            pause.reached = true;
+            pause.changed.notify_all();
+            pause.changed.wait_for(l, giveUp, [&pause]() { return pause.released; });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    });
+    code = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread second([&]() {
+        code = renderAsTheViewer(render, kFrame - 1., abortInfo);
+    });
+    bool reached = false;
+    {
+        std::unique_lock<std::mutex> l(pause.mutex);
+        reached = pause.changed.wait_for(l, giveUp, [&pause]() { return pause.reached; });
+    }
+    std::unique_ptr<RenderingFlagSetter> rendering;
+    bool heldBack = false;
+    if (reached) {
+        rendering.reset(new RenderingFlagSetter(render, abortInfo));
+        samples->setValue(kSamples / 2, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+        heldBack = (samples->getRawValue(0) == kSamples);
+    }
+    {
+        std::lock_guard<std::mutex> l(pause.mutex);
+        pause.released = true;
+    }
+    pause.changed.notify_all();
+    second.join();
+    rendering.reset();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    appPTR->clearAllCaches();
+
+    ASSERT_TRUE(reached) << "the render never finished its first sub-sample";
+    EXPECT_TRUE(heldBack) << "the edit applied while the node rendered";
+    EXPECT_TRUE(abortInfo->isAborted());
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
+    EXPECT_LT(passes.load(), kSamples / 2) << "the render went on through the sub-samples after the edit";
+}
+
+// The viewer's next render takes its sequence before it waits for the queue of an edit made during
+// the render before it to drain, and then reads the edited values: the edit, heard of again while
+// another render held the edited node, must not abort it.
+TEST_F(USDRenderStormSamplesTest, AnUpstreamCameraEditDuringAViewerRenderReachesTheNextRender)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+    const int kSamples = 16;
+    const double kMovedY = 30.;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE((reader != nullptr) && (camera != nullptr) && (merge != nullptr) && (settings != nullptr) && (render != nullptr));
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    KnobBool* headlight = knob<KnobBool>(render, kUSDRenderParamHeadlight);
+    KnobDouble* translate = knob<KnobDouble>(camera, kSceneParamTranslate);
+    ASSERT_TRUE(file != nullptr);
+    ASSERT_TRUE(headlight != nullptr);
+    ASSERT_TRUE(translate != nullptr);
+    file->setValue(path);
+    headlight->setValue(true);
+    ASSERT_TRUE(setString(camera, kSceneParamPrimPath, "/ViewCam"));
+    ASSERT_TRUE(setTriple(camera, kSceneParamTranslate, 0., 0., 10.));
+    connectNodes(reader, merge, 0, true);
+    connectNodes(camera, merge, 1, true);
+    connectNodes(merge, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/ViewCam", kWidth, kHeight));
+    ASSERT_TRUE(setSampling(settings, kSamples, true));
+
+    // The unmoved camera sees the card at the centre of the frame, the moved one does not.
+    appPTR->clearAllCaches();
+    std::map<ImageLayerDesc, ImagePtr> unmovedPlanes;
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+    {
+        AbortableRenderInfoPtr unedited = AbortableRenderInfo::create(true, 0);
+        std::thread worker([&]() {
+            code = renderAsTheViewer(render, kFrame, unedited, &unmovedPlanes);
+        });
+        worker.join();
+    }
+    appPTR->clearAllCaches();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, code);
+    const float unmovedAlpha = centreAlphaOf(unmovedPlanes);
+    unmovedPlanes.clear();
+    ASSERT_GT(unmovedAlpha, 0.5f) << "the unmoved camera does not see the card at the centre";
+
+    struct Pause {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool reached = false;
+        bool released = false;
+    };
+    Pause pause;
+    // Bounds every wait, so a render that never pauses fails the test rather than hanging it.
+    const std::chrono::seconds giveUp(60);
+    const QueueWritesScope queueWrites;
+    HydraRender::setStormSubSampleHook([&](std::size_t s) {
+        if (s != 0) {
+            return;
+        }
+        std::unique_lock<std::mutex> l(pause.mutex);
+        pause.reached = true;
+        pause.changed.notify_all();
+        pause.changed.wait_for(l, giveUp, [&pause]() { return pause.released; });
+    });
+    AbortableRenderInfoPtr firstInfo = AbortableRenderInfo::create(true, 0);
+    code = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread first([&]() {
+        code = renderAsTheViewer(render, kFrame - 1., firstInfo);
+    });
+    bool reached = false;
+    {
+        std::unique_lock<std::mutex> l(pause.mutex);
+        reached = pause.changed.wait_for(l, giveUp, [&pause]() { return pause.reached; });
+    }
+    // Stands for the flag the viewer's render sets on every node it reads.
+    std::unique_ptr<RenderingFlagSetter> rendering;
+    bool heldBack = false;
+    if (reached) {
+        rendering.reset(new RenderingFlagSetter(render, firstInfo));
+        translate->setValue(kMovedY, ViewSpec::all(), 1, eValueChangedReasonUserEdited, NULL);
+        heldBack = (translate->getRawValue(1) == 0.);
+    }
+    {
+        std::lock_guard<std::mutex> l(pause.mutex);
+        pause.released = true;
+    }
+    pause.changed.notify_all();
+    first.join();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+
+    // The viewer's next render is requested before the queue drains, and a render that started
+    // in between holds the camera when its dequeue first runs.
+    AbortableRenderInfoPtr nextInfo = AbortableRenderInfo::create(true, 0);
+    std::unique_ptr<RenderingFlagSetter> holder(new RenderingFlagSetter(render));
+    rendering.reset();
+    camera->dequeueActions();
+    const bool stillQueued = (translate->getRawValue(1) == 0.);
+    holder.reset();
+    QCoreApplication::processEvents();
+    const double applied = translate->getRawValue(1);
+
+    appPTR->clearAllCaches();
+    std::map<ImageLayerDesc, ImagePtr> movedPlanes;
+    EffectInstance::RenderRoIRetCode nextCode = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread next([&]() {
+        nextCode = renderAsTheViewer(render, kFrame, nextInfo, &movedPlanes);
+    });
+    next.join();
+    const float movedAlpha = centreAlphaOf(movedPlanes);
+    movedPlanes.clear();
+    appPTR->clearAllCaches();
+
+    ASSERT_TRUE(reached) << "the render never finished its first sub-sample";
+    EXPECT_TRUE(heldBack) << "the camera edit applied while the camera rendered";
+    EXPECT_TRUE(firstInfo->isAborted()) << "the render through the unmoved camera went on after the edit";
+    EXPECT_TRUE(stillQueued) << "the camera edit applied while another render held the camera";
+    EXPECT_EQ(kMovedY, applied) << "the camera edit never left the queue";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, nextCode);
+    EXPECT_FALSE(nextInfo->isAborted()) << "the edit aborted the render that reads it";
+    EXPECT_GE(movedAlpha, 0.f);
+    EXPECT_LT(movedAlpha, 0.5f) << "the next render does not frame through the moved camera";
+}
+
+// A viewer render holds the nodes it reads from its start, then evaluates the scene upstream before
+// it reaches USDRender. An edit made in between finds no cook to abort, yet the render reads none
+// of it, so it is aborted once it gets there. A render started after the edit is kept.
+TEST_F(USDRenderStormSamplesTest, AnEditBeforeAStartedViewerRenderReachesUSDRenderAbortsIt)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+    const int kSamples = 16;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string path;
+    ASSERT_TRUE(writeCrossingCard(dir, -0.25, 0.25, &path));
+    NodePtr settings;
+    NodePtr render = createCrossingCardGraph(path, &settings);
+    ASSERT_TRUE(render != nullptr);
+    ASSERT_TRUE(setSampling(settings, kSamples, true));
+    const KnobIntPtr samples = stormKnob<KnobInt>(settings, kStormSettingSamples);
+    ASSERT_TRUE(samples != nullptr);
+
+    const QueueWritesScope queueWrites;
+    std::atomic<int> passes(0);
+    HydraRender::setStormSubSampleHook([&](std::size_t) {
+        ++passes;
+    });
+
+    AbortableRenderInfoPtr staleInfo = AbortableRenderInfo::create(true, 0);
+    std::unique_ptr<RenderingFlagSetter> rendering(new RenderingFlagSetter(render, staleInfo));
+    samples->setValue(kSamples / 2, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    const bool heldBack = (samples->getRawValue(0) == kSamples);
+    const bool abortedByTheEdit = staleInfo->isAborted();
+
+    appPTR->clearAllCaches();
+    EffectInstance::RenderRoIRetCode staleCode = EffectInstance::eRenderRoIRetCodeOk;
+    std::thread stale([&]() {
+        staleCode = renderAsTheViewer(render, kFrame - 1., staleInfo);
+    });
+    stale.join();
+    const int stalePasses = passes.load();
+    rendering.reset();
+    QCoreApplication::processEvents();
+    const int applied = samples->getRawValue(0);
+
+    passes = 0;
+    appPTR->clearAllCaches();
+    AbortableRenderInfoPtr freshInfo = AbortableRenderInfo::create(true, 0);
+    EffectInstance::RenderRoIRetCode freshCode = EffectInstance::eRenderRoIRetCodeFailed;
+    std::thread fresh([&]() {
+        std::unique_ptr<RenderingFlagSetter> freshRendering(new RenderingFlagSetter(render, freshInfo));
+        freshCode = renderAsTheViewer(render, kFrame, freshInfo);
+    });
+    fresh.join();
+    HydraRender::setStormSubSampleHook(std::function<void(std::size_t)>());
+    appPTR->clearAllCaches();
+
+    EXPECT_TRUE(heldBack) << "the edit applied while the node rendered";
+    EXPECT_FALSE(abortedByTheEdit) << "the render had no cook to abort when the edit was made";
+    EXPECT_TRUE(staleInfo->isAborted()) << "the render reached USDRender as if it read the edit";
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, staleCode);
+    EXPECT_EQ(0, stalePasses) << "the render took sub-samples through the settings it no longer has";
+    EXPECT_EQ(kSamples / 2, applied) << "the edit never left the queue";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, freshCode);
+    EXPECT_FALSE(freshInfo->isAborted()) << "the edit aborted a render started after it";
+    EXPECT_GE(passes.load(), kSamples / 2);
 }

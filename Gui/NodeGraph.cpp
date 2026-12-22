@@ -138,7 +138,15 @@ NodeGraph::NodeGraph(Gui* gui,
     QObject::connect( &_imp->autoScrollTimer, SIGNAL(timeout()), this, SLOT(onAutoScrollTimerTriggered()) );
     if (gui) {
         QObject::connect(this, &NodeGraph::selectionChanged, gui, &Gui::nodeSelectionChanged);
+        QObject::connect(this, &NodeGraph::selectionChanged, this, [this]() {
+            _imp->_connectorCycle.onSelectionChanged();
+        });
         QObject::connect(this, &NodeGraph::topologyChanged, gui, &Gui::nodeGraphTopologyChanged);
+        if (UndoHistory* history = gui->getUndoHistory()) {
+            _imp->_connectorCycleHistoryConnection = QObject::connect(history, &UndoHistory::changed, this, [this]() {
+                _imp->_connectorCycle.refresh();
+            });
+        }
     }
 
     _imp->overlayRefreshTimer.setSingleShot(true);
@@ -235,6 +243,8 @@ NodeGraph::NodeGraph(Gui* gui,
 
 NodeGraph::~NodeGraph()
 {
+    // QObject drops the connection only after _imp, which the history's handler uses, is gone.
+    QObject::disconnect(_imp->_connectorCycleHistoryConnection);
     for (NodesGuiList::iterator it = _imp->_nodes.begin();
          it != _imp->_nodes.end();
          ++it) {
@@ -721,7 +731,8 @@ NodeGraph::createNodeGUI(const NodePtr & node,
     Dot* isDot = dynamic_cast<Dot*>( node->getEffectInstance().get() );
     Backdrop* isBd = dynamic_cast<Backdrop*>( node->getEffectInstance().get() );
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( node->getEffectInstance().get() );
-    NetworkNode* isNetwork = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
+    // Network nodes, and Groups nested in a network, draw their ports as rows.
+    const NetworkPorts* isNetwork = networkPortsOf(node);
     // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
     const bool isMissingShader = dynamic_cast<MissingPluginNode*>(node->getEffectInstance().get()) && dynamic_cast<NetworkBuilder*>(node->getGroup().get());
 

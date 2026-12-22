@@ -82,6 +82,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Optics/LensKnobs.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/Plugin.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/RotoLatencyProbe.h"
@@ -1246,6 +1247,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
     _imp->stallMonitor = StallMonitor::createFromEnvironment();
     // Never stopped: render threads may still hold it at exit, and each line is flushed as written.
     RotoLatencyProbe::startFromEnvironment();
+    OverlayDrawProbe::startFromEnvironment();
     NodeCreationStageLog::startFromEnvironment();
     NodeCreationTrace::startFromEnvironment();
 
@@ -2010,8 +2012,18 @@ GuiApplicationManager::getNetworkNodesMenu()
     root->setObjectName(QString::fromUtf8(kNetworkNodesMenuObjectName));
     _imp->networkNodesMenu = root;
 
-    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkNode::registeredPlugins()) {
+    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkBuilder::networkMenuPlugins()) {
         const QString pluginID = QString::fromStdString(entry.first);
+        // A loop's begin and end are listed once, as the pair, which creates them together.
+        const LoopPairKind* pair = nullptr;
+        for (const LoopPairKind& kind : loopPairKinds()) {
+            if (kind.endPort && ((entry.first == kind.beginPluginID) || (entry.first == kind.endPluginID))) {
+                pair = &kind;
+            }
+        }
+        if (pair && (entry.first != pair->beginPluginID)) {
+            continue;
+        }
         const PluginsMap& plugins = getPluginsList();
         const PluginsMap::const_iterator found = plugins.find(entry.first);
         if ((found == plugins.end()) || found->second.empty()) {
@@ -2032,13 +2044,19 @@ GuiApplicationManager::getNetworkNodesMenu()
         for (const std::string& target : entry.second) {
             targets.push_back(QString::fromStdString(target));
         }
+        QString label = plugin->getLabelWithoutSuffix();
+        const QString beginSuffix = QString::fromUtf8(" Begin");
+        if (pair && label.endsWith(beginSuffix)) {
+            label.chop(beginSuffix.size());
+        }
         QAction* action = new QAction(menu);
-        action->setText(escapedMenuText(plugin->getLabelWithoutSuffix()));
+        action->setText(escapedMenuText(label));
         action->setProperty(kNodesMenuPropPluginOwned, true);
         action->setProperty(kNodesMenuPropPluginID, pluginID);
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());
         action->setProperty(kNodesMenuPropInputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropInputKinds, TabMenuBridge::dataKindKey(eDataKindNetwork));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropPrimPathKnob, QString());
         action->setProperty(kNodesMenuPropNetworkTargets, targets.join(QLatin1Char(',')));
         QStringList aliases;
@@ -2048,9 +2066,23 @@ GuiApplicationManager::getNetworkNodesMenu()
                 aliases.push_back(QString::fromStdString(alias));
             }
             category = QString::fromStdString(layout->category);
+        } else if (!plugin->getGrouping().isEmpty()) {
+            // A builder listed here has no network layout; its innermost grouping files it with
+            // the network types sharing it.
+            category = plugin->getGrouping().last();
         }
         action->setProperty(kNodesMenuPropSearchAliases, aliases.join(QLatin1Char(',')));
         action->setProperty(kNodesMenuPropNetworkCategory, category);
+        if (pair) {
+            const QString name = QString::fromUtf8(pair->name);
+            action->setProperty(kNodesMenuPropLoopPair, name);
+            refreshLoopPairActionProperties(action, plugin);
+            QObject::connect(action, &QAction::triggered, this, [this, name]() {
+                _imp->createLoopPairFromNodesMenu(name);
+            });
+            menu->addAction(action);
+            continue;
+        }
         refreshPluginActionProperties(action, plugin);
         const int major = plugin->getMajorVersion();
         const int minor = plugin->getMinorVersion();
@@ -2330,7 +2362,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
                                                           const QString& groupPath)
 {
     for (const LoopPairKind& kind : loopPairKinds()) {
-        if (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP)) {
+        if (kind.endPort || (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP))) {
             continue;
         }
         const QString beginID = QString::fromUtf8(kind.beginPluginID);
@@ -2371,6 +2403,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(inputKind));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(end->getOutputDataKind()));
         refreshLoopPairActionProperties(action, begin);
         QObject::connect(action, &QAction::triggered, _publicInterface, [this, name]() {
             createLoopPairFromNodesMenu(name);
@@ -2415,6 +2448,7 @@ GuiApplicationManagerPrivate::addNodesMenuPluginAction(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(eDataKindImage));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(plugin ? plugin->getOutputDataKind() : eDataKindImage));
     }
     refreshPluginActionProperties(action, plugin);
 

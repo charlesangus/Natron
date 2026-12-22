@@ -201,7 +201,7 @@ try:
         view3d.setValue(True)
         require(viewer.connectInput(0, paint), "connect the Viewer to USDTexturePaint")
         require(write.connectInput(0, paint), "connect the Write to USDTexturePaint")
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
         paint.getParam("tileResolution").setValue(TILE_1K)

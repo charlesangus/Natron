@@ -39,7 +39,7 @@
 
 #define PLUGINID_NATRON_GEOUVPROJECT "GeoUVProject"
 
-#define kGeoUVProjectParamUVAttribute "uvAttribute"
+#define kGeoUVProjectParamUVAttribute "UVAttribute"
 #define kGeoUVProjectParamGroup "group"
 #define kGeoUVProjectParamGroupAttribType "groupAttribType"
 #define kGeoUVProjectParamProjection "projection"

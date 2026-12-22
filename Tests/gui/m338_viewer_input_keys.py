@@ -125,7 +125,7 @@ try:
         return viewer.getParam("lockedInput%d" % (input_nb + 1)).get()
 
     def label(viewer):
-        return viewer.getParam("userTextArea").get()
+        return viewer.getParam("label").get()
 
     def is_lock_grey(viewer):
         colour = viewer.getColor()
@@ -198,7 +198,7 @@ try:
             viewer.getParam("aInput").set(0)
             viewer.getParam("bInput").set(0)
             viewer.getParam("operation").set(WIPE_NONE)
-            viewer.getParam("userTextArea").set("")
+            viewer.getParam("label").set("")
             viewer.resetColor()
             host.clearSelection()
             QApplication.processEvents()
@@ -545,7 +545,7 @@ try:
         # ---- label and colour -----------------------------------------------------------------
         gt.section("decoration")
         reset_viewer()
-        viewer.getParam("userTextArea").set("Hero shot")
+        viewer.getParam("label").set("Hero shot")
         select(source2)
         press("graph", 2, Qt.AltModifier)
         yield ("sleep", STEP_MS)

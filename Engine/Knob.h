@@ -3641,6 +3641,16 @@ public:
 
     void setMultipleParamsEditLevel(KnobHolder::MultipleParamsEditEnum level);
 
+    /**
+     * @brief Brackets a gesture, such as an overlay drag, whose multiple-edit commands fold into one
+     * undo step and never into a step made outside it (see UndoGesture). Main thread only.
+     **/
+    void beginUndoGesture();
+    void endUndoGesture();
+
+    // The open gesture's key, 0 when none is open.
+    quint64 getUndoGestureKey() const;
+
     virtual bool isProject() const
     {
         return false;
@@ -4137,6 +4147,42 @@ std::shared_ptr<K> KnobHolder::createKnob(const std::string &label,
 KnobIPtr createUserKnobFromSerialization(KnobHolder* holder,
                                          const Serialization::KnobSerialization& serialization,
                                          const KnobIPtr& existingKnob = KnobIPtr());
+
+/**
+ * @brief Writes the layout of a user page or user group, and the user knobs below it, to layout.
+ * A knob that is not a user knob is left out.
+ **/
+void userKnobLayoutToSerialization(const KnobIPtr& knob,
+                                   Serialization::GroupKnobSerialization* layout);
+
+/**
+ * @brief Appends the layout of every user page of holder to userPages, in the order of the pages.
+ **/
+void userKnobPagesToSerialization(const KnobHolder& holder,
+                                  std::list<Serialization::GroupKnobSerialization>* userPages);
+
+/**
+ * @brief The names of holder's pages, in order.
+ **/
+std::list<std::string> getKnobPagesOrder(const KnobHolder& holder);
+
+/**
+ * @brief Moves the pages of holder named in pagesOrder to the front, in that order.
+ **/
+void setKnobPagesOrder(KnobHolder& holder,
+                       const std::list<std::string>& pagesOrder);
+
+/**
+ * @brief Creates, or updates when it already exists, each user page of userPages on holder with
+ * the user groups and knobs below it, then applies pagesOrder and calls onUserKnobsChanged().
+ * Expressions and links of the knobs are left to the caller.
+ * @param refusedKnob Called with the name of a user knob or group its parent group refused to
+ * take; that knob is not restored.
+ **/
+void restoreUserKnobPages(KnobHolder& holder,
+                          const std::list<Serialization::GroupKnobSerialization>& userPages,
+                          const std::list<std::string>& pagesOrder,
+                          const std::function<void(const std::string&)>& refusedKnob = std::function<void(const std::string&)>());
 
 /**
  * @brief Sets serialization's extraData, useHostOverlayHandle and userProperties to the

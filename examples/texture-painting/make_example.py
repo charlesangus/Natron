@@ -86,7 +86,7 @@ def build(app):
     knob(paint, "bakeOutputPath").setValue(PAINT_PATH)
     knob(paint, "bg2Mode").setValue(BG2_MODE_CAMERA)
     knob(paint, "bg2CameraPath").setValue("/" + camera.getScriptName())
-    colour = knob(paint, "strokeColorButton")
+    colour = knob(paint, "strokeColor")
     for dim, value in enumerate((0.9, 0.1, 0.1)):
         colour.setValue(value, dim)
     viewer = app.getNode("Viewer1") or app.createNode("Viewer")

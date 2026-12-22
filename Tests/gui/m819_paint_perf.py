@@ -519,7 +519,7 @@ try:
         """Picks brush, its Source and, for Clone, the point it copies from."""
         pick_brush(brush)
         if brush in BRUSH_SOURCES:
-            source = paint.getParam("sourceTypeChoice")
+            source = paint.getParam("strokeSource")
             require(source is not None, "USDTexturePaint has the Source menu")
             source.setValue(BRUSH_SOURCES[brush])
             QApplication.processEvents()
@@ -586,7 +586,7 @@ try:
             require(viewer.connectInput(0, paint), "connect the Viewer to USDTexturePaint")
         else:
             require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
         paint.getParam("tileResolution").setValue(TILE_4K)

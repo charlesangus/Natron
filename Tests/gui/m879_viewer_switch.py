@@ -107,7 +107,7 @@ try:
     for node in (cube_paint, card_paint):
         node.getParam("paintModel").setValue(DIRECT)
         node.getParam("tileResolution").setValue(TILE_1K)
-        colour = node.getParam("strokeColorButton")
+        colour = node.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
 

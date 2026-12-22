@@ -41,7 +41,7 @@
 #define PLUGINID_NATRON_GEOUVFLATTEN "GeoUVFlatten"
 
 #define kGeoUVFlattenParamGroup "group"
-#define kGeoUVFlattenParamUVAttribute "uvAttribute"
+#define kGeoUVFlattenParamUVAttribute "UVAttribute"
 #define kGeoUVFlattenParamFlatteningMethod "flatteningMethod"
 #define kGeoUVFlattenParamPreserveSeams "preserveSeams"
 #define kGeoUVFlattenParamPreserveLayout "preserveLayout"

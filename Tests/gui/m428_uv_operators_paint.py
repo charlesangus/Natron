@@ -165,7 +165,7 @@ try:
         require(paint.connectInput(0, to_usd), "connect USDTexturePaint to GeoToUSD")
         require(viewer.connectInput(0, to_usd), "connect the Viewer to GeoToUSD")
         require(write.connectInput(0, paint), "connect the Write to USDTexturePaint")
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)

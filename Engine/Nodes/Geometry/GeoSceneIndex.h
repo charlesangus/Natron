@@ -110,16 +110,30 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * sources are built on its first GetPrim(), which builds its partition's values.
  *
  * update() swaps the served convert in one step and then sends the narrowest notices that turn
- * the previous prims into the new ones (see update()). Hydra reads GetPrim() from its sync
- * threads, so update() runs where SceneDrawFilter's notices do: under the viewer lock, between
- * renders.
+ * the previous prims into the new ones (see update()). It is commit(*prepare(next)): prepare()
+ * builds the next prims and works out the notices, and commit() serves them and sends the notices.
+ *
+ * prepare() needs no viewer lock, so it may run while Hydra's sync threads call GetPrim(). It
+ * reads @p next, which nobody else sees yet and which adoption alone mutates; the snapshot
+ * served now, kept alive by its shared pointer, whose prims are written only before it is
+ * published, except for the data source GetPrim() builds once, which prepare() never reads; the
+ * served convert and the details behind both converts, whose const members are thread-safe; and
+ * the prefix and timing callback, fixed before the first update. Hydra may build the served
+ * convert's partition values meanwhile, which only moves the diff from a conservative whole-set
+ * dirty to an exact one.
+ *
+ * commit() and update() need the stage lock held exclusively, where SceneDrawFilter's notices are
+ * sent, between renders: Hydra must never see the served prims and the notices describing them
+ * change during a sync, beforeAdding edits scenes Storm reads, and observers come and go under
+ * that lock. Anything served between a prepare() and its commit() makes the preparation stale;
+ * commit() then works the whole update out again under the lock.
  *
  * A material assignment (setMaterialBindings()) adds materialBindings, for all purposes and the
  * preview purpose, to the mesh prims it binds whole, and serves each of its subsets as a
  * geomSubset child of its mesh carrying the faces and the same bindings, as UsdImaging serves the
  * overs SceneDisplayBinding authors for the other delegates. It reaches only the mesh prims served
- * now, outside prototypes, and only faces they have: the rest waits for an update() that serves
- * them.
+ * now, outside prototypes, and only faces they have: the rest waits for a commit() that serves
+ * them. commit() resolves the assignment itself, so a preparation never goes stale over one.
  **/
 class GeoSceneIndex final
     : public PXR_NS::HdSceneIndexBase {
@@ -234,13 +248,37 @@ public:
     void update(std::shared_ptr<GeoUsdConvert> next,
                 const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding = {});
 
+    /** @brief What prepare() worked out for one convert: the prims to serve and the notices. */
+    struct Prepared;
+
+    /**
+     * @brief The first half of update(): adopts the served convert's unchanged partitions into
+     * @p next, builds the prims that would serve it and the notices that would turn the served
+     * prims into them, dirties included even while nothing observes. Serves nothing and sends
+     * nothing. Any thread, with no lock held. As for update(), call it before any field query on
+     * @p next, with @p next shared with no other thread: adoption mutates it.
+     **/
+    std::shared_ptr<const Prepared> prepare(std::shared_ptr<GeoUsdConvert> next) const;
+
+    /**
+     * @brief The second half of update(): serves what @p prepared holds and sends its notices, as
+     * update() would have. When something else was served since @p prepared was made, it is
+     * stale: the update to its convert is worked out again here, slowly, and staleCommitCount()
+     * rises. Needs the stage lock held exclusively, like update().
+     **/
+    void commit(const Prepared& prepared,
+                const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding = {});
+
+    /** @brief How many commit() calls found their preparation stale. Any thread. */
+    std::size_t staleCommitCount() const;
+
     /**
      * @brief Serves @p assignment's bindings and subsets instead of the current ones; null serves
-     * none. Call it where update() is called, under the viewer lock: the two must not run at once.
+     * none. Needs the stage lock held exclusively, like commit(): the two must not run at once.
      *
      * Notices: a mesh whose binding changed is dirtied at materialBindings, and never removed or
      * added; a subset prim is added or removed as it comes and goes, and dirtied at geomSubset and
-     * materialBindings when its faces or material change. update() resolves the assignment
+     * materialBindings when its faces or material change. commit() resolves the assignment
      * against each convert it serves and sends the same notices, adding a subset with its mesh.
      * Subset prims count in neither removedNoticeCount() nor addedNoticeCount().
      **/
@@ -285,8 +323,11 @@ public:
 
     /**
      * @brief Receives how long each phase of update() took, in milliseconds, by phase name:
-     * geoAdopt, geoSnapshot, geoValues, geoCompare and geoSend. Unset, update() reads no clock.
-     * Set it before the first update(); it is called on update()'s thread.
+     * geoAdopt, geoSnapshot, geoValues and geoCompare from prepare(), geoSend and geoCommit (the
+     * whole of serving something and sending its notices) from commit(). A stale commit reports
+     * the prepare phases it works out again before its geoCommit, never inside it. Unset, update()
+     * reads no clock.
+     * Set it before the first update(); it is called on the thread of the call it times.
      **/
     using TimingCallback = std::function<void(const char* phase, double ms)>;
     void setTimingCallback(TimingCallback callback);
@@ -311,6 +352,17 @@ private:
     std::shared_ptr<const Bindings> resolveBindings(const Snapshot& snapshot,
                                                     const GeoMaterialAssignment* assignment) const;
 
+    // Adoption is skipped for a convert that has already answered field queries; dirties are
+    // skipped when the caller will commit with nothing observing.
+    std::shared_ptr<const Prepared> prepareFrom(std::shared_ptr<GeoUsdConvert> next,
+                                                bool adopt,
+                                                bool diffDirties) const;
+
+    void publish(const Prepared& prepared,
+                 const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding);
+
+    static DirtyCounts classifyDirties(const PXR_NS::HdSceneIndexObserver::DirtiedPrimEntries& dirtied);
+
     PXR_NS::SdfPath _prefix;
     PXR_NS::HdRetainedSceneIndexRefPtr _overlay;
     mutable std::mutex _mutex;
@@ -325,6 +377,7 @@ private:
     std::atomic<std::size_t> _dirtyXform { 0 };
     std::atomic<std::size_t> _dirtyTopology { 0 };
     std::atomic<std::size_t> _dirtyOther { 0 };
+    std::atomic<std::size_t> _staleCommits { 0 };
     TimingCallback _timing;
 };
 

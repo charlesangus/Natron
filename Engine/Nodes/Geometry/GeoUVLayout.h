@@ -39,7 +39,7 @@
 
 #define PLUGINID_NATRON_GEOUVLAYOUT "GeoUVLayout"
 
-#define kGeoUVLayoutParamUVAttribute "uvAttribute"
+#define kGeoUVLayoutParamUVAttribute "UVAttribute"
 #define kGeoUVLayoutParamGroup "group"
 #define kGeoUVLayoutParamSeparatorEdges "separatorEdges"
 #define kGeoUVLayoutParamIslandAttribute "islandAttribute"

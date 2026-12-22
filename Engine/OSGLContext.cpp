@@ -25,13 +25,14 @@
 
 #include "OSGLContext.h"
 
+#include <algorithm>
+#include <cctype>
 #include <limits>
-#include <stdexcept>
 #include <sstream> // stringstream
+#include <stdexcept>
 
 #include <QDebug>
 #include <QMutex>
-#include <QWaitCondition>
 
 #include "Engine/AppManager.h"
 
@@ -227,15 +228,12 @@ struct OSGLContextPrivate
     std::unique_ptr<OSGLContext_xdg> _platformContext;
 #endif
 
-#ifdef NATRON_RENDER_SHARED_CONTEXT
-    // When we use a single GL context, renders are all sharing the same context and lock it when trying to render
+    // How many OSGLContextAttacher hold the context bound: the nested renders of one thread bind it once each, and only
+    // the last to let go unbinds it.
     QMutex renderOwningContextMutex;
-    QWaitCondition renderOwningContextCond;
-    AbortableRenderInfoPtr renderOwningContext;
     int renderOwningContextCount;
 #ifdef DEBUG
     double renderOwningContextFrameTime;
-#endif
 #endif
 
     // This pbo is used to call glTexSubImage2D and glReadPixels asynchronously
@@ -248,14 +246,10 @@ struct OSGLContextPrivate
 
     OSGLContextPrivate()
         : _platformContext()
-#ifdef NATRON_RENDER_SHARED_CONTEXT
         , renderOwningContextMutex()
-        , renderOwningContextCond()
-        , renderOwningContext()
         , renderOwningContextCount(0)
 #ifdef DEBUG
         , renderOwningContextFrameTime(0)
-#endif
 #endif
         , pboID(0)
         , fboID(0)
@@ -363,14 +357,12 @@ OSGLContext::setContextCurrent(const AbortableRenderInfoPtr& abortInfo
 {
     assert(_imp && _imp->_platformContext);
 
-#ifdef NATRON_RENDER_SHARED_CONTEXT
-    QMutexLocker k(&_imp->renderOwningContextMutex);
+    (void)abortInfo;
+    // Nothing hands a context over between renders, so one shared by threads would be made current on two at once.
     if (!_imp->threadExclusive) {
-        while (_imp->renderOwningContext && _imp->renderOwningContext != abortInfo) {
-            _imp->renderOwningContextCond.wait(k.mutex());
-        }
-        _imp->renderOwningContext = abortInfo;
+        throw std::logic_error("OSGLContext::setContextCurrent: only a thread-exclusive context may be bound for a render");
     }
+    QMutexLocker k(&_imp->renderOwningContextMutex);
 #ifdef DEBUG
     if (!_imp->renderOwningContextCount) {
         _imp->renderOwningContextFrameTime = frameTime;
@@ -378,7 +370,6 @@ OSGLContext::setContextCurrent(const AbortableRenderInfoPtr& abortInfo
     }
 #endif
     ++_imp->renderOwningContextCount;
-#endif
 
     setContextCurrentNoRender();
 
@@ -415,35 +406,15 @@ bool OSGLContext::threadHasACurrentContext() {
 void
 OSGLContext::unsetCurrentContext(const AbortableRenderInfoPtr& abortInfo)
 {
-#ifdef NATRON_RENDER_SHARED_CONTEXT
+    (void)abortInfo;
     QMutexLocker k(&_imp->renderOwningContextMutex);
-    if (_imp->threadExclusive) {
-        if (_imp->renderOwningContextCount <= 0) {
-            return;
-        }
-        --_imp->renderOwningContextCount;
-        if (!_imp->renderOwningContextCount) {
-            unsetCurrentContextNoRender();
-        }
-
-        return;
-    }
-    if (abortInfo != _imp->renderOwningContext) {
+    if (_imp->renderOwningContextCount <= 0) {
         return;
     }
     --_imp->renderOwningContextCount;
     if (!_imp->renderOwningContextCount) {
-#ifdef DEBUG
-        //qDebug() << "Detaching" << this << "from frame" << _imp->renderOwningContextFrameTime;
-#endif
-        _imp->renderOwningContext.reset();
         unsetCurrentContextNoRender();
-        //Wake-up only one thread waiting, since each thread that is waiting in setContextCurrent() will actually call this function.
-        _imp->renderOwningContextCond.wakeOne();
     }
-#else
-    unsetCurrentContextNoRender();
-#endif
 }
 
 bool
@@ -455,14 +426,9 @@ OSGLContext::isThreadExclusive() const
 int
 OSGLContext::getRenderBindCount() const
 {
-#ifdef NATRON_RENDER_SHARED_CONTEXT
     QMutexLocker k(&_imp->renderOwningContextMutex);
 
     return _imp->renderOwningContextCount;
-#else
-
-    return 0;
-#endif
 }
 
 void
@@ -539,8 +505,12 @@ OSGLContext::isSoftwareRendererName(const std::string& rendererName)
         "swrast",
         "Software Rasterizer",
     };
+    std::string lower = rendererName;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char)std::tolower(c); });
     for (const char* name : softwareNames) {
-        if (rendererName.find(name) != std::string::npos) {
+        std::string lowerName = name;
+        std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        if (lower.find(lowerName) != std::string::npos) {
             return true;
         }
     }

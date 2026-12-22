@@ -57,8 +57,8 @@ COUNTERS = ("natronDirectDabsLaidCount", "natronGpuDabStrokes", "natronGpuDabFal
             "natronLiveFeedWanted", "natronLiveFeedUnwanted", "natronLiveFeedHostQueued", "natronLivePatchUploads",
             "natronLiveHostDeliveries", "natronLiveDeviceDeliveries", "natronLiveLookupsFound",
             "natronLiveLookupsUnrecorded", "natronLiveLookupsUnheld", "natronLiveLookupsMismatched")
-TOOL_KNOBS = ("strokeColorButton", "opacitySpinbox", "sizeSpinbox", "hardnessSpinbox", "blendingModeButton",
-              "multiStrokeEnabledButton", "paintModel", "tileResolution", "outputTile")
+TOOL_KNOBS = ("strokeColor", "strokeOpacity", "strokeSize", "strokeHardness", "blendingMode",
+              "multiStroke", "paintModel", "tileResolution", "outputTile")
 ITEM_KNOBS = ("activated", "color", "opacity", "brushSize", "lifeTime", "lifeTimeFrame")
 
 try:
@@ -360,7 +360,7 @@ try:
         view3d.setValue(True)
         require(viewer.connectInput(0, paint), "connect the Viewer to USDTexturePaint")
         require(write.connectInput(0, paint), "connect the Write to USDTexturePaint")
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
         paint.getParam("tileResolution").setValue(TILE_1K)
@@ -457,7 +457,7 @@ try:
 
         section("Prepared anew")
         before = counter_values()
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((0., 1., 0.)):
             colour.setValue(value, dim)
         yield ("sleep", 500)

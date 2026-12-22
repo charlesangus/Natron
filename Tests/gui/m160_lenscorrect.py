@@ -271,7 +271,7 @@ try:
         if not is_real_fixture(CR2):
             report("NOTE %s is not a real fixture (no Git LFS); raw section skipped" % CR2)
             return
-        develop = NatronEngine.natron.getSettings().getParam("developRawOnRead")
+        develop = NatronEngine.natron.getSettings().getParam("developRAWOnRead")
         gt.require(develop is not None and develop.getValue(), "Develop RAW files on read is on")
         viewer = viewer_node()
         before = set(n.getScriptName() for n in app.getChildren())

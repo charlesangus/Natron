@@ -58,12 +58,14 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/BlockingBackgroundRender.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/DiskCacheNode.h"
 #include "Engine/FrameArgsOverlay.h"
 #include "Engine/FrameRenderContext.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Image.h"
 #include "Engine/ImageParams.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerSelect.h"
@@ -71,12 +73,14 @@
 #include "Engine/Log.h"
 #include "Engine/MemoryInfo.h" // printAsRAM
 #include "Engine/Node.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OfxOverlayInteract.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlayDrawList.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/OverlayImage.h"
 #include "Engine/OverlaySupport.h"
 #include "Engine/PluginMemory.h"
@@ -176,7 +180,7 @@ namespace {
  * thread only, so one step at a time is open.
  */
 struct OverlayEditStep {
-    const EffectInstance* owner = nullptr;
+    EffectInstance* owner = nullptr;
     std::weak_ptr<UndoRecorderI> recorder;
 };
 
@@ -196,6 +200,9 @@ closeOpenOverlayEditStep()
     if (!step.owner) {
         return;
     }
+    // A draw-list press opens a gesture its release ends; a release that never reached the owner
+    // must not leave it open, or later edits of the owner would fold into the lost drag's step.
+    step.owner->endUndoGesture();
     step.owner = nullptr;
     UndoRecorderPtr recorder = step.recorder.lock();
     step.recorder.reset();
@@ -215,9 +222,12 @@ closeOverlayEditStepOf(const EffectInstance* effect)
 // A step still open here lost its release, for instance to a panel closed mid-drag: it ends now
 // rather than absorbing unrelated edits.
 void
-openOverlayEditStep(const EffectInstance* effect)
+openOverlayEditStep(EffectInstance* effect)
 {
     closeOpenOverlayEditStep();
+    OverlayEditStep& step = overlayEditStep();
+    // Owned even with no recorder, so that closing the step still ends the owner's gesture.
+    step.owner = effect;
     AppInstancePtr app = effect->getApp();
     UndoRecorderPtr recorder = app ? app->getUndoRecorder() : UndoRecorderPtr();
     if (!recorder) {
@@ -226,8 +236,6 @@ openOverlayEditStep(const EffectInstance* effect)
     NodePtr node = effect->getNode();
     QString label = node ? QString::fromUtf8(node->getLabel().c_str()) : QString();
     recorder->openStep(EffectInstance::tr("Edit %1 in Viewer").arg(label).toStdString());
-    OverlayEditStep& step = overlayEditStep();
-    step.owner = effect;
     step.recorder = recorder;
 }
 
@@ -446,7 +454,6 @@ EffectInstance::createParallelRenderArgs(double time,
                                          const NodePtr& treeRoot,
                                          int visitsCount,
                                          const NodeFrameRequestPtr& nodeRequest,
-                                         const OSGLContextPtr& glContext,
                                          int textureIndex,
                                          const TimeLine* timeline,
                                          bool isAnalysis,
@@ -483,7 +490,6 @@ EffectInstance::createParallelRenderArgs(double time,
     args->draftMode = draftMode;
     args->tilesSupported = getNode()->getCurrentSupportTiles();
     args->stats = stats;
-    args->openGLContext = glContext;
 
     return args;
 }
@@ -1124,35 +1130,25 @@ EffectInstance::outputCacheKey(U64 nodeHash,
                                bool draft,
                                unsigned int renderMappedMipmapLevel) const
 {
-    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, 1., draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
+    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
 }
 
 namespace {
 
-// False while another render is working on any of atLevel, in pixels at level: renderRoI would wait for that render's
-// marker, and renders the region itself if that render aborts, so the task's inputs are still needed.
-bool
-settledRestAt(const ImagePtr& entry,
-              unsigned int level,
-              const RectI& atLevel,
-              const RectD& rod,
-              double par,
-              std::list<RectI>* rest)
+// What entry lacks of atLevel, in pixels at level.
+void
+restAt(const ImagePtr& entry,
+       unsigned int level,
+       const RectI& atLevel,
+       const RectD& rod,
+       double par,
+       std::list<RectI>* rest)
 {
     RectI at = atLevel;
     if (entry->getMipmapLevel() < level) {
         at = at.upscalePowerOfTwo(level - entry->getMipmapLevel()).intersect(rod.toPixelEnclosing(entry->getMipmapLevel(), par));
     }
-#if NATRON_ENABLE_TRIMAP
-    bool beingRendered = false;
-    entry->getRestToRender_trimap(at, *rest, &beingRendered);
-
-    return !beingRendered;
-#else
     entry->getRestToRender(at, *rest);
-
-    return true;
-#endif
 }
 
 } // anonymous namespace
@@ -1169,12 +1165,10 @@ EffectInstance::mostCompleteCacheEntry(const std::list<ImagePtr>& entries,
     int bestRank = 0;
     for (const ImagePtr& entry : entries) {
         std::list<RectI> rest;
-        double missingPixels = std::numeric_limits<double>::infinity();
-        if (settledRestAt(entry, level, atLevel, rod, par, &rest)) {
-            missingPixels = 0.;
-            for (const RectI& rect : rest) {
-                missingPixels += (double)rect.area();
-            }
+        restAt(entry, level, atLevel, rod, par, &rest);
+        double missingPixels = 0.;
+        for (const RectI& rect : rest) {
+            missingPixels += (double)rect.area();
         }
         const int rank = (entry->getStorageMode() == eStorageModeGLTex) ? 0 : (entry->isAllocated() ? 1 : 2);
         if (!best || (missingPixels < bestMissing) || ((missingPixels == bestMissing) && (rank < bestRank))) {
@@ -1242,7 +1236,9 @@ EffectInstance::probeOutputInCache(U64 nodeHash,
     const auto coversInFull = [&](const ImagePtr& entry, unsigned int level, const RectI& atLevel) -> bool {
         std::list<RectI> rest;
 
-        return settledRestAt(entry, level, atLevel, rod, par, &rest) && rest.empty();
+        restAt(entry, level, atLevel, rod, par, &rest);
+
+        return rest.empty();
     };
 
     const auto peekEntry = [&](const ImageKey& key, unsigned int level, const ImageLayerDesc& layer, const RectI& atLevel) -> ImagePtr {
@@ -1318,9 +1314,7 @@ EffectInstance::probeOutputInCache(U64 nodeHash,
         }
         noteTier(entry);
         std::list<RectI> rest;
-        if (!settledRestAt(entry, renderLevel, renderRegion, rod, par, &rest)) {
-            return OutputCacheCoverage::None;
-        }
+        restAt(entry, renderLevel, renderRegion, rod, par, &rest);
         if (!rest.empty() && !acceptsPartial) {
             return OutputCacheCoverage::None;
         }
@@ -1524,22 +1518,15 @@ EffectInstance::getThreadLocalRegionsOfInterests(RoIMap & roiMap) const
 }
 
 OSGLContextPtr
-EffectInstance::getRenderGLContext(const ParallelRenderArgsPtr& frameArgs)
+EffectInstance::getRenderGLContext()
 {
-    if (AppTLS::isRunningScheduledTask()) {
-        return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
-    }
-    if (!frameArgs) {
-        return OSGLContextPtr();
-    }
-
-    return frameArgs->openGLContext.lock();
+    return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
 }
 
 OSGLContextPtr
 EffectInstance::getThreadLocalOpenGLContext() const
 {
-    return getRenderGLContext(getFrameArgs());
+    return appPTR->getGPUContextPool()->getContextForCurrentThread();
 }
 
 static bool
@@ -2194,6 +2181,7 @@ EffectInstance::getImage(int inputNb,
     //    in the kOfxActionInstanceChanged and kOfxActionEndInstanceChanged actions with a kOfxPropChangeReason of kOfxChangeUserEdited
     RectD roi;
     bool roiWasInRequestPass = false;
+    NodeFrameRequestPtr inputPlannedRequest;
     RectD inputRoDInRequestPass;
     bool isAnalysisPass = false;
     RectD thisRod;
@@ -2225,7 +2213,9 @@ EffectInstance::getImage(int inputNb,
             }
             if (request) {
                 roiWasInRequestPass = true;
-                roi = request->finalData.finalRoi;
+                inputPlannedRequest = inputFrameArgs->request;
+                // In the input's own canonical coordinates, as a region read outside the plan is.
+                roi = levelZeroCanonicalWindow(request->finalData.finalPixelRoI, inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
                 inputRoDInRequestPass = request->globalData.rod;
             }
         }
@@ -2235,7 +2225,7 @@ EffectInstance::getImage(int inputNb,
             duringPaintStroke = frameRenderArgs->isDuringPaintStrokeCreation;
             isAnalysisPass = frameRenderArgs->isAnalysis;
             if (returnStorage == eStorageModeGLTex) {
-                glContext = getRenderGLContext(frameRenderArgs);
+                glContext = getRenderGLContext();
             }
             renderInfo = frameRenderArgs->abortInfo.lock();
         } else {
@@ -2292,6 +2282,7 @@ EffectInstance::getImage(int inputNb,
 
     RectD inputRoD;
     bool inputRoDSet = false;
+    bool roiIsInputRoD = false;
     if (optionalBoundsParam) {
         //Set the RoI from the parameters given to clipGetImage
         roi = optionalBounds;
@@ -2341,6 +2332,7 @@ EffectInstance::getImage(int inputNb,
                 }
 
                 roi = inputRoD;
+                roiIsInputRoD = true;
             }
         }
     }
@@ -2389,8 +2381,14 @@ EffectInstance::getImage(int inputNb,
         components = clipPrefComps;
     }
 
-
-    RectI pixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel, par);
+    // The request pass planned the input's pixels at this clip's ratio: that region is both what the
+    // input is rendered for and what this node is told it may read. A region it did not plan is
+    // converted once, the RoD of the input at the input's own ratio, any other at this clip's.
+    RectI pixelRoI;
+    if (optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &pixelRoI)) {
+        const double roiPar = roiIsInputRoD ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : par;
+        pixelRoI = roi.toPixelEnclosing(renderMappedMipmapLevel, roiPar);
+    }
 
     ImagePtr inputImg;
 
@@ -2496,12 +2494,9 @@ EffectInstance::getImage(int inputNb,
     requestedComps.push_back(renderedComps);
     std::map<ImageLayerDesc, ImagePtr> inputImages;
     std::list<ImagePtr> storedImages;
-    // The request pass asked the input for this region in the input's own pixels. At this clip's ratio
-    // instead, an admitted input would grow its cached entry past that, so what this node reads
-    // would depend on whether the input's output is cached.
-    const RectI inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
-                                                     inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
-    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
+    // Rendering the input for any other region than the one this node reads would leave what it
+    // reads to whatever the input's cached entry happens to cover.
+    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, pixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.
         bool handedOverByPreRender = false;
@@ -2536,7 +2531,7 @@ EffectInstance::getImage(int inputNb,
                                                                         renderMappedMipmapLevel,
                                                                         view,
                                                                         byPassCache,
-                                                                        inputPixelRoI,
+                                                                        pixelRoI,
                                                                         RectD(),
                                                                         requestedComps,
                                                                         depth,
@@ -2968,7 +2963,8 @@ getOrCreateFromCacheInternal(const ImageKey& key,
                              const ImageParamsPtr& params,
                              bool useCache,
                              bool pinned,
-                             ImagePtr* image)
+                             ImagePtr* image,
+                             bool unpublished = false)
 {
     if (!useCache) {
         *image = std::make_shared<Image>(key, params);
@@ -2976,7 +2972,9 @@ getOrCreateFromCacheInternal(const ImageKey& key,
         assert(params->getStorageInfo().mode != eStorageModeGLTex);
 
         if (params->getStorageInfo().mode == eStorageModeRAM) {
-            if (pinned) {
+            if (unpublished) {
+                appPTR->createUnpublishedImage(key, params, image);
+            } else if (pinned) {
                 appPTR->getPinnedImageOrCreate(key, params, image);
             } else {
                 appPTR->getImageOrCreate(key, params, image);
@@ -2995,8 +2993,8 @@ getOrCreateFromCacheInternal(const ImageKey& key,
         }
 
         /*
-         * Note that at this point the image is already exposed to other threads and another one might already have allocated it.
-         * This function does nothing if it has been reallocated already.
+         * Unless unpublished, the image is already exposed to other threads at this point and another one might already
+         * have allocated it. This function does nothing if it has been allocated already.
          */
         (*image)->allocateMemory();
 
@@ -3005,7 +3003,9 @@ getOrCreateFromCacheInternal(const ImageKey& key,
          * Another thread might have allocated the same image in the cache but with another RoI, make sure
          * it is big enough for us, or resize it to our needs.
          */
-        Image::ensureBoundsByCopy(image, params->getBounds());
+        if (!unpublished) {
+            Image::ensureBoundsByCopy(image, params->getBounds());
+        }
     }
 }
 
@@ -3295,6 +3295,17 @@ EffectInstance::getImageFromCacheAndConvertIfNeeded(bool /*useCache*/,
     }
 } // EffectInstance::getImageFromCacheAndConvertIfNeeded
 
+namespace {
+struct ConcatenatedStep {
+    Transform::Matrix3x3 matrix;
+    EffectInstancePtr provider;
+    // The node the step goes through, and the redirection before it.
+    EffectInstancePtr node;
+    EffectInstancePtr previousEffect;
+    int previousInputNb = -1;
+};
+} // namespace
+
 void
 EffectInstance::tryConcatenateTransforms(double time,
                                          bool draftRender,
@@ -3311,6 +3322,28 @@ EffectInstance::tryConcatenateTransforms(double time,
 
     assert(inputHoldingTransforms.empty() || canApplyTransform);
 
+    // An input that takes a warp chain without holding a transform is only redirected through a
+    // chain with a map step: such a consumer has no use for a concatenated matrix alone. Nor is
+    // one whose effect is connected to another input too, which reads that effect's own output
+    // over a region of interest the redirection would move upstream.
+    std::vector<int> chainOnlyInputs;
+    const int nInputs = getNInputs();
+    for (int i = 0; i < nInputs; ++i) {
+        if ((std::find(inputHoldingTransforms.begin(), inputHoldingTransforms.end(), i) != inputHoldingTransforms.end()) || !acceptsInverseWarpChain(i, time, view)) {
+            continue;
+        }
+        const EffectInstancePtr input = getInput(i);
+        bool shared = false;
+        for (int j = 0; input && (j < nInputs) && !shared; ++j) {
+            shared = (j != i) && (getInput(j) == input);
+        }
+        if (input && !shared) {
+            inputHoldingTransforms.push_back(i);
+            chainOnlyInputs.push_back(i);
+        }
+    }
+    canApplyTransform = canApplyTransform || !chainOnlyInputs.empty();
+
     Transform::Matrix3x3 thisNodeTransform;
     EffectInstancePtr inputToTransform;
     bool getTransformSucceeded = false;
@@ -3325,6 +3358,33 @@ EffectInstance::tryConcatenateTransforms(double time,
         }
     }
 
+    const auto outputPar = [time, view](const EffectInstancePtr& effect) {
+        const NodeMetadataConstPtr metadata = effect ? effect->getRenderMetadata(time, view) : NodeMetadataConstPtr();
+
+        return metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    };
+    // The input effect shows unchanged over its whole output, -1 when there is none at this time
+    // and view; stepped over as a disabled node is, so that it leaves a chain of matrices one.
+    const auto identityInputOf = [&](const EffectInstancePtr& effect) {
+        const U64 hash = effect->getRenderHash();
+        RectD rod;
+        bool isProjectFormat = false;
+        if ((effect->getRegionOfDefinition_public(hash, time, scale, view, &rod, &isProjectFormat) != eStatusOK) || rod.isInfinite()) {
+            return -1;
+        }
+        double identityTime = time;
+        ViewIdx identityView = view;
+        int identityNb = -1;
+        const RectI pixelRod = rod.toPixelEnclosing(scale, outputPar(effect));
+        if (!effect->isIdentity_public(true, hash, time, scale, pixelRod, view, &identityTime, &identityView, &identityNb)) {
+            return -1;
+        }
+        if ((identityNb < 0) || (identityTime != time) || (identityView != view) || !effect->getInput(identityNb)) {
+            return -1;
+        }
+
+        return identityNb;
+    };
 
     if ( (canTransform && getTransformSucceeded) || ( !canTransform && canApplyTransform && !inputHoldingTransforms.empty() ) ) {
         for (std::list<int>::iterator it = inputHoldingTransforms.begin(); it != inputHoldingTransforms.end(); ++it) {
@@ -3332,23 +3392,28 @@ EffectInstance::tryConcatenateTransforms(double time,
             if (!input) {
                 continue;
             }
-            std::list<Transform::Matrix3x3> matricesByOrder; // from downstream to upstream
+            // From downstream to upstream; an entry without a provider is a matrix.
+            std::vector<ConcatenatedStep> steps;
             InputMatrix im;
             im.newInputEffect = input;
             im.newInputNbToFetchFrom = *it;
 
+            const bool consumerAcceptsWarps = acceptsInverseWarpChain(*it, time, view);
 
             // recursion upstream
             bool inputCanTransform = false;
+            bool inputOffersWarp = false;
+            bool inputCanWarp = false;
             bool inputIsDisabled = input->getNode()->isNodeDisabled(time);
 
             if (!inputIsDisabled) {
                 inputCanTransform = input->getNode()->getCurrentCanTransform();
+                inputOffersWarp = input->getNode()->getCurrentCanInverseWarp();
+                inputCanWarp = consumerAcceptsWarps && inputOffersWarp;
             }
 
-
-            while ( input && (inputCanTransform || inputIsDisabled) ) {
-                //input is either disabled, or identity or can concatenate a transform too
+            while (input && (inputCanTransform || inputOffersWarp || inputIsDisabled)) {
+                // input is either disabled, or identity or can concatenate a transform or a warp too
                 if (inputIsDisabled) {
                     int prefInput;
                     input = input->getNearestNonDisabled(time);
@@ -3361,47 +3426,136 @@ EffectInstance::tryConcatenateTransforms(double time,
                         im.newInputNbToFetchFrom = prefInput;
                         im.newInputEffect = input;
                     }
-                } else if (inputCanTransform) {
+                } else if (const int identityNb = inputOffersWarp ? identityInputOf(input) : -1; identityNb >= 0) {
+                    im.newInputNbToFetchFrom = identityNb;
+                    im.newInputEffect = input;
+                    input = input->getInput(identityNb);
+                } else {
                     const std::optional<EdgeMode> inputEdgeMode = input->getConcatenationEdgeMode(time, view);
                     if (edgeMode && inputEdgeMode && (*edgeMode != *inputEdgeMode)) {
                         break;
                     }
-                    Transform::Matrix3x3 m;
-                    inputToTransform.reset();
-                    StatusEnum stat = input->getTransform_public(time, scale, draftRender, view, &inputToTransform, &m);
-                    if (stat == eStatusOK) {
-                        matricesByOrder.push_back(m);
-                        if (inputToTransform) {
-                            im.newInputNbToFetchFrom = input->getInputNumber( inputToTransform.get() );
-                            im.newInputEffect = input;
-                            input = inputToTransform;
+                    bool concatenated = false;
+                    if (inputCanTransform) {
+                        Transform::Matrix3x3 m;
+                        inputToTransform.reset();
+                        StatusEnum stat = input->getTransform_public(time, scale, draftRender, view, &inputToTransform, &m);
+                        if (stat == eStatusOK) {
+                            ConcatenatedStep step;
+                            step.matrix = m;
+                            step.node = input;
+                            step.previousEffect = im.newInputEffect;
+                            step.previousInputNb = im.newInputNbToFetchFrom;
+                            steps.push_back(step);
+                            if (inputToTransform) {
+                                im.newInputNbToFetchFrom = input->getInputNumber(inputToTransform.get());
+                                im.newInputEffect = input;
+                                input = inputToTransform;
+                            }
+                            concatenated = true;
                         }
-                    } else {
+                    }
+                    if (!concatenated && inputCanWarp) {
+                        int sourceNb = -1;
+                        EffectInstancePtr source;
+                        if (input->canOfferInverseWarp(time, view, draftRender, &sourceNb) && (sourceNb >= 0)) {
+                            source = input->getInput(sourceNb);
+                        }
+                        if (source) {
+                            ConcatenatedStep step;
+                            step.provider = input;
+                            step.node = input;
+                            step.previousEffect = im.newInputEffect;
+                            step.previousInputNb = im.newInputNbToFetchFrom;
+                            steps.push_back(step);
+                            im.newInputNbToFetchFrom = sourceNb;
+                            im.newInputEffect = input;
+                            input = source;
+                            concatenated = true;
+                        }
+                    }
+                    if (!concatenated) {
                         break;
                     }
-                } else {
-                    assert(false);
                 }
 
                 if (input) {
                     inputIsDisabled = input->getNode()->isNodeDisabled(time);
                     if (!inputIsDisabled) {
                         inputCanTransform = input->getNode()->getCurrentCanTransform();
+                        inputOffersWarp = input->getNode()->getCurrentCanInverseWarp();
+                        inputCanWarp = consumerAcceptsWarps && inputOffersWarp;
                     }
                 }
             }
 
-            if ( input && !matricesByOrder.empty() ) {
+            if (input && !steps.empty()) {
                 assert(im.newInputEffect);
 
-                ///Now actually concatenate matrices together
-                im.cat= std::make_shared<Transform::Matrix3x3>();
-                std::list<Transform::Matrix3x3>::iterator it2 = matricesByOrder.begin();
-                *im.cat = *it2;
-                ++it2;
-                while ( it2 != matricesByOrder.end() ) {
-                    *im.cat = Transform::matMul(*im.cat, *it2);
+                bool hasProvider = false;
+                for (const ConcatenatedStep& step : steps) {
+                    hasProvider = hasProvider || bool(step.provider);
+                }
+                // A chain converts every entry with the consumer's pixel aspect ratio, so one
+                // through a node with another ends before its first map, as matrices alone.
+                if (hasProvider) {
+                    const double par = outputPar(shared_from_this());
+                    bool samePar = (outputPar(input) == par);
+                    for (const ConcatenatedStep& step : steps) {
+                        samePar = samePar && (outputPar(step.node) == par);
+                    }
+                    if (!samePar) {
+                        std::size_t firstMap = 0;
+                        while (!steps[firstMap].provider) {
+                            ++firstMap;
+                        }
+                        im.newInputEffect = steps[firstMap].previousEffect;
+                        im.newInputNbToFetchFrom = steps[firstMap].previousInputNb;
+                        steps.resize(firstMap);
+                        hasProvider = false;
+                        if (steps.empty()) {
+                            continue;
+                        }
+                    }
+                }
+                if (!hasProvider && (std::find(chainOnlyInputs.begin(), chainOnlyInputs.end(), *it) != chainOnlyInputs.end())) {
+                    continue;
+                }
+                if (!hasProvider) {
+                    /// Now actually concatenate matrices together
+                    im.cat = std::make_shared<Transform::Matrix3x3>();
+                    std::vector<ConcatenatedStep>::iterator it2 = steps.begin();
+                    *im.cat = it2->matrix;
                     ++it2;
+                    while (it2 != steps.end()) {
+                        *im.cat = Transform::matMul(*im.cat, it2->matrix);
+                        ++it2;
+                    }
+                } else {
+                    // Matrix entries convert regions with the consumer's aspect ratio, as transformInputRois() does.
+                    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+                    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+                    std::shared_ptr<InverseWarpChain> chain = std::make_shared<InverseWarpChain>(scale, par);
+                    for (const ConcatenatedStep& step : steps) {
+                        if (!step.provider) {
+                            chain->appendMatrix(step.matrix);
+                            continue;
+                        }
+                        // Weak, so a chain held by a render does not keep a deleted provider alive.
+                        const EffectInstanceWPtr provider = step.provider;
+                        const unsigned gpuStep = step.provider->getInverseWarpGpuStep();
+                        const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(step.provider.get());
+                        const std::optional<GpuWeight> gpuWeight = native ? std::optional<GpuWeight>(native->gpuWeight(time, view, scale.toMipmapLevel())) : std::nullopt;
+                        chain->appendMap(InverseWarpChain::MapFactory([provider, time, view, scale, draftRender](const RectD& window) {
+                                             const EffectInstancePtr effect = provider.lock();
+
+                                             return effect ? effect->getInverseWarpMap(time, view, scale, draftRender, window) : InverseWarpMapConstPtr();
+                                         }),
+                                         gpuStep, gpuWeight);
+                    }
+                    const EffectInstancePtr chainSource = im.newInputEffect->getInput(im.newInputNbToFetchFrom);
+                    chain->setSourceInfinite(chainSource && chainSource->isRegionOfDefinitionInfinite(time, view));
+                    im.warpChain = chain;
                 }
 
                 inputTransforms->insert( std::make_pair(*it, im) );
@@ -3409,6 +3563,83 @@ EffectInstance::tryConcatenateTransforms(double time,
         } //  for (std::list<int>::iterator it = inputHoldingTransforms.begin(); it != inputHoldingTransforms.end(); ++it)
     } // if ((canTransform && getTransformSucceeded) || (canApplyTransform && !inputHoldingTransforms.empty()))
 } // EffectInstance::tryConcatenateTransforms
+
+InverseWarpChainConstPtr
+EffectInstance::getConcatenatedWarpChain(int inputNb) const
+{
+    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+
+    if (!tls || !tls->currentRenderArgs.validArgs || !tls->currentRenderArgs.transformRedirections) {
+        return InverseWarpChainConstPtr();
+    }
+    InputMatrixMap::const_iterator found = tls->currentRenderArgs.transformRedirections->find(inputNb);
+    if (found == tls->currentRenderArgs.transformRedirections->end()) {
+        return InverseWarpChainConstPtr();
+    }
+
+    return found->second.warpChain;
+}
+
+void
+EffectInstance::postWarpChainError(const InverseWarpChainConstPtr& chain)
+{
+    if (chain && chain->hasError()) {
+        _imp->warpChainErrorPosted = true;
+        setPersistentMessage(eMessageTypeError, chain->getError());
+
+        return;
+    }
+    if (!_imp->warpChainErrorPosted.exchange(false)) {
+        return;
+    }
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    QString current;
+    int type = 0;
+    node->getPersistentMessage(&current, &type, false);
+    if (current == QString::fromUtf8(InverseWarpChain::getInfiniteWindowError().c_str())) {
+        node->clearPersistentMessage(false);
+    }
+}
+
+InverseWarpChainConstPtr
+EffectInstance::getPreparedWarpChain(int inputNb,
+                                     double time,
+                                     ViewIdx view,
+                                     const RenderScale& scale,
+                                     const RectD& renderWindow)
+{
+    return getPreparedWarpChain(getConcatenatedWarpChain(inputNb), inputNb, time, view, scale, renderWindow);
+}
+
+InverseWarpChainConstPtr
+EffectInstance::getPreparedWarpChain(const InverseWarpChainConstPtr& chain,
+                                     int inputNb,
+                                     double time,
+                                     ViewIdx view,
+                                     const RenderScale& scale,
+                                     const RectD& renderWindow)
+{
+    const EffectInstancePtr input = getInput(inputNb);
+
+    if (!chain || !chain->hasMapStep() || !input) {
+        postWarpChainError(InverseWarpChainConstPtr());
+
+        return InverseWarpChainConstPtr();
+    }
+    // The output region of definition is unused by the regions of interest a chain consumer gives.
+    RoIMap rois;
+    getRegionsOfInterest(time, scale, renderWindow, renderWindow, view, &rois);
+    RoIMap::const_iterator found = rois.find(input);
+    const RectD window = (found != rois.end()) ? found->second : RectD();
+    const double filterSupport = getInverseWarpChainFilterSupport(inputNb, time, view);
+    const InverseWarpChainConstPtr result = chain->prepareShared(window, filterSupport);
+    postWarpChainError(result);
+
+    return result;
+}
 
 bool
 EffectInstance::allocateImageLayer(const ImageKey& key,
@@ -3425,7 +3656,8 @@ EffectInstance::allocateImageLayer(const ImageKey& key,
                                    StorageModeEnum storage,
                                    bool createInCache,
                                    ImagePtr* fullScaleImage,
-                                   ImagePtr* downscaleImage)
+                                   ImagePtr* downscaleImage,
+                                   bool unpublished)
 {
     const bool pinned = dynamic_cast<DiskCacheNode*>(this) != nullptr;
 
@@ -3446,7 +3678,7 @@ EffectInstance::allocateImageLayer(const ImageKey& key,
         //The upscaled image will be rendered with input images at full def, it is then the best possibly rendered image so cache it!
 
         fullScaleImage->reset();
-        getOrCreateFromCacheInternal(key, upscaledImageParams, createInCache, pinned, fullScaleImage);
+        getOrCreateFromCacheInternal(key, upscaledImageParams, createInCache, pinned, fullScaleImage, unpublished);
 
         if (!*fullScaleImage) {
             return false;
@@ -3469,7 +3701,7 @@ EffectInstance::allocateImageLayer(const ImageKey& key,
         ///When calling allocateMemory() on the image, the cache already has the lock since it added it
         ///so taking this lock now ensures the image will be allocated completely
 
-        getOrCreateFromCacheInternal(key, cachedImgParams, createInCache, pinned, downscaleImage);
+        getOrCreateFromCacheInternal(key, cachedImgParams, createInCache, pinned, downscaleImage, unpublished);
         if (!*downscaleImage) {
             return false;
         }
@@ -3481,9 +3713,11 @@ EffectInstance::allocateImageLayer(const ImageKey& key,
 
 void
 EffectInstance::transformInputRois(const EffectInstance* self,
-                                   const InputMatrixMapPtr & inputTransforms,
+                                   const InputMatrixMapPtr& inputTransforms,
+                                   double time,
+                                   ViewIdx view,
                                    double par,
-                                   const RenderScale & scale,
+                                   const RenderScale& scale,
                                    RoIMap* inputsRoi,
                                    std::map<int, EffectInstancePtr>* reroutesMap)
 {
@@ -3503,21 +3737,28 @@ EffectInstance::transformInputRois(const EffectInstance* self,
             continue;
         }
 
-        // invert it
-        Transform::Matrix3x3 invertTransform;
-        double det = Transform::matDeterminant(*it->second.cat);
-        if (det != 0.) {
-            invertTransform = Transform::matInverse(*it->second.cat, det);
+        if (it->second.warpChain) {
+            const double support = self->getInverseWarpChainFilterSupport(it->first, time, view);
+            // Shared with the render's own preparation over the same region, so the request pass
+            // and every tile build a provider's map once.
+            transformedRenderWindow = it->second.warpChain->prepareShared(foundRoI->second, support)->getSourceRegion();
+        } else {
+            // invert it
+            Transform::Matrix3x3 invertTransform;
+            double det = Transform::matDeterminant(*it->second.cat);
+            if (det != 0.) {
+                invertTransform = Transform::matInverse(*it->second.cat, det);
+            }
+
+            const auto scalePt = scale.toOfxPointD();
+            Transform::Matrix3x3 canonicalToPixel = Transform::matCanonicalToPixel(par, scalePt.x,
+                                                                                   scalePt.y, false);
+            Transform::Matrix3x3 pixelToCanonical = Transform::matPixelToCanonical(par, scalePt.x,
+                                                                                   scalePt.y, false);
+
+            invertTransform = Transform::matMul(Transform::matMul(pixelToCanonical, invertTransform), canonicalToPixel);
+            Transform::transformRegionFromRoD(foundRoI->second, invertTransform, transformedRenderWindow);
         }
-
-        const auto scalePt = scale.toOfxPointD();
-        Transform::Matrix3x3 canonicalToPixel = Transform::matCanonicalToPixel(par, scalePt.x,
-                                                                               scalePt.y, false);
-        Transform::Matrix3x3 pixelToCanonical = Transform::matPixelToCanonical(par,  scalePt.x,
-                                                                               scalePt.y, false);
-
-        invertTransform = Transform::matMul(Transform::matMul(pixelToCanonical, invertTransform), canonicalToPixel);
-        Transform::transformRegionFromRoD(foundRoI->second, invertTransform, transformedRenderWindow);
 
         //Replace the original RoI by the transformed RoI
         inputsRoi->erase(foundRoI);
@@ -3969,7 +4210,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     std::unique_ptr<OSGLContextAttacher> glContextAttacher;
     if (layers.useOpenGL) {
         // Setup the viewport and the framebuffer
-        glContext = getRenderGLContext(frameArgs);
+        glContext = getRenderGLContext();
         AbortableRenderInfoPtr abortInfo = frameArgs->abortInfo.lock();
         assert(abortInfo);
         assert(glContext);
@@ -4141,11 +4382,9 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         }
 
         const bool mappedMatchesOutput = (prefComp == it->second.renderMappedImage->getComponents()) && (outputClipPrefDepth == it->second.renderMappedImage->getBitDepth());
-        // Rendering straight into the cached image is safe: the trimap marks the render window as
-        // being rendered so readers wait for it, the effect's Image::WriteAccess holds the image's
-        // write lock so a concurrent grown copy of it never reads half-written pixels, a cached
-        // image is never reallocated in place, and renderRoI() marks the window rendered only after the render succeeded, so what a
-        // failed, aborted or throwing kernel left there is rendered again. Host-tiled renders keep
+        // Rendering straight into renderMappedImage is safe: renderRoI() hands the render a private image, unpublished
+        // or a copy beside the cache entry, that no other thread reaches until it is published once the render
+        // succeeded, so what a failed, aborted or throwing kernel left there is never read. Host-tiled renders keep
         // the temporary because tiles writing into one image would serialise on its write lock.
         const bool rendersIntoMappedImage = mappedMatchesOutput && !layers.useOpenGL && (it->second.renderMappedImage->getStorageMode() == eStorageModeRAM) && (layers.rectsToRender.size() == 1) && _publicInterface->rendersOnlyInsideRenderWindow();
 
@@ -4273,18 +4512,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
             assert(!outputLayers.empty());
         }
 
-        if ( (st != eStatusOK) || renderAborted ) {
-#if NATRON_ENABLE_TRIMAP
-            //if ( frameArgs->isCurrentFrameRenderNotAbortable() ) {
-                /*
-                   At this point, another thread might have already gotten this image from the cache and could end-up
-                   using it while it has still pixels marked to PIXEL_UNAVAILABLE, hence clear the bitmap
-                 */
-            for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = outputLayers.begin(); it != outputLayers.end(); ++it) {
-                it->second.renderMappedImage->clearBitmap(renderMappedRectToRender);
-            }
-            //}
-#endif
+        if ((st != eStatusOK) || renderAborted) {
             switch (st) {
             case eStatusFailed:
 
@@ -4951,15 +5179,26 @@ EffectInstance::drawOverlay_public(double time,
 
     _imp->setDuringInteractAction(true);
     bool drawHostOverlay = shouldDrawHostOverlay();
-    drawOverlay(time, actualScale, view);
     if (hasOverlayDrawList() && _imp->overlaysViewport) {
         const OverlayDrawList& list = buildOverlay_public(time, actualScale, view);
+        const OverlayDrawState state = getOverlayDrawState();
         if (!list.empty()) {
-            _imp->overlaysViewport->drawOverlayDrawList(list, getOverlayDrawState());
+            _imp->overlaysViewport->drawOverlayDrawList(list, state);
+        }
+        const OverlayDrawList& hover = buildOverlayHover_public(time, actualScale, view);
+        if (!hover.empty()) {
+            _imp->overlaysViewport->drawOverlayDrawList(hover, state);
         }
     }
+    drawOverlay(time, actualScale, view);
     if (drawHostOverlay) {
+        OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+        const double hostStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+        const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
         getNode()->drawHostOverlay(time, actualScale, view);
+        if (drawProbe) {
+            drawProbe->noteHost(OverlayDrawProbe::nowMs() - hostStartMs - (drawProbe->rendererMs() - rendererBeforeMs));
+        }
     }
     _imp->setDuringInteractAction(false);
 }
@@ -4970,9 +5209,38 @@ EffectInstance::buildOverlay_public(double time,
                                     ViewIdx view)
 {
     assert(QThread::currentThread() == qApp->thread());
-    _imp->overlayDrawList.clear();
-    if (hasOverlayDrawList()) {
-        buildOverlay(time, renderScale, view, &_imp->overlayDrawList);
+    double pixelScaleX = 1., pixelScaleY = 1.;
+    if (_imp->overlaysViewport) {
+        _imp->overlaysViewport->getPixelScale(pixelScaleX, pixelScaleY);
+    }
+    const unsigned long long version = _imp->overlayContentVersion.load();
+    const int zoomX = overlayZoomBucket(pixelScaleX);
+    const int zoomY = overlayZoomBucket(pixelScaleY);
+    const bool cached = hasOverlayDrawList() && isOverlayDrawListCached();
+    U64 signature = 0;
+    if (cached) {
+        ContentHasher hasher;
+        appendOverlayDrawListSignature(time, view, &hasher);
+        signature = hasher.finalize();
+    }
+    const bool passive = _imp->drawingPassiveOverlay;
+    const bool reuse = cached && _imp->overlayCacheValid && (_imp->overlayCachedVersion == version) && (_imp->overlayCachedTime == time) && (_imp->overlayCachedView == (int)view) && (_imp->overlayCachedMipmapLevel == renderScale.toMipmapLevel()) && (_imp->overlayCachedZoomX == zoomX) && (_imp->overlayCachedZoomY == zoomY) && (_imp->overlayCachedViewport == _imp->overlaysViewport) && (_imp->overlayCachedPassive == passive) && (_imp->overlayCachedSignature == signature);
+    if (!reuse) {
+        _imp->overlayDrawList.clear();
+        if (hasOverlayDrawList()) {
+            ++_imp->overlayBuildCount;
+            buildOverlay(time, renderScale, view, &_imp->overlayDrawList);
+        }
+        _imp->overlayCacheValid = cached;
+        _imp->overlayCachedVersion = version;
+        _imp->overlayCachedTime = time;
+        _imp->overlayCachedView = (int)view;
+        _imp->overlayCachedMipmapLevel = renderScale.toMipmapLevel();
+        _imp->overlayCachedZoomX = zoomX;
+        _imp->overlayCachedZoomY = zoomY;
+        _imp->overlayCachedViewport = _imp->overlaysViewport;
+        _imp->overlayCachedPassive = passive;
+        _imp->overlayCachedSignature = signature;
     }
     double x, y;
     if ((_imp->overlayHoveredHandle != OverlayDrawList::kNoHandle) && !_imp->overlayDrawList.getHandlePosition(_imp->overlayHoveredHandle, &x, &y)) {
@@ -4986,6 +5254,44 @@ const OverlayDrawList&
 EffectInstance::getOverlayDrawList() const
 {
     return _imp->overlayDrawList;
+}
+
+const OverlayDrawList&
+EffectInstance::buildOverlayHover_public(double time,
+                                         const RenderScale& renderScale,
+                                         ViewIdx view)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    _imp->overlayHoverDrawList.clear();
+    if (hasOverlayDrawList()) {
+        buildOverlayHover(time, renderScale, view, &_imp->overlayHoverDrawList);
+    }
+
+    return _imp->overlayHoverDrawList;
+}
+
+void
+EffectInstance::invalidateOverlayDrawList()
+{
+    ++_imp->overlayContentVersion;
+}
+
+unsigned long long
+EffectInstance::getOverlayContentVersion() const
+{
+    return _imp->overlayContentVersion.load();
+}
+
+unsigned long long
+EffectInstance::getOverlayBuildCount() const
+{
+    return _imp->overlayBuildCount;
+}
+
+int
+EffectInstance::overlayZoomBucket(double pixelScale)
+{
+    return OverlayDrawList::zoomBucket(pixelScale);
 }
 
 OverlayDrawState
@@ -5248,11 +5554,15 @@ EffectInstance::onOverlayDrawListPenDown(double time,
         return false;
     }
     bool taken;
+    // One undo step per press-to-release, never merged into the previous drag's.
+    beginUndoGesture();
     {
         OverlayHandleEdit edit(this);
         taken = onOverlayHandlePressed(id, time, view, pos);
     }
     if (!taken) {
+        endUndoGesture();
+
         return false;
     }
     _imp->overlayPressedHandle = id;
@@ -5311,6 +5621,7 @@ EffectInstance::onOverlayDrawListPenUp(double time,
         OverlayHandleEdit edit(this);
         onOverlayHandleReleased(id, time, view, pos);
     }
+    endUndoGesture();
     redrawOverlayInteract();
 
     return true;
@@ -5436,7 +5747,6 @@ EffectInstance::onOverlayPenMotion_public(double time,
     } else {
         actualScale = renderScale;
     }
-
 
     NON_RECURSIVE_ACTION();
     _imp->setDuringInteractAction(true);
@@ -5808,6 +6118,132 @@ EffectInstance::getOverlayTransform_public(double time,
 }
 
 bool
+EffectInstance::getOverlayCanonicalMatrix(double time,
+                                          ViewIdx view,
+                                          int inputNb,
+                                          Transform::Matrix3x3* forward)
+{
+    EffectInstancePtr input;
+    Transform::Matrix3x3 pixel;
+
+    // Draft mode answers the matrix even where a full render would motion blur.
+    const StatusEnum stat = getOverlayTransform_public(time, RenderScale::identity, /*draftRender=*/true, view, &input, &pixel);
+    if ((stat != eStatusOK) || !input || (input != getInput(inputNb))) {
+        return false;
+    }
+    const NodeMetadataConstPtr metadata = getMetadata(time, view);
+    const double sourcePar = metadata ? metadata->getPixelAspectRatio(inputNb) : 1.;
+    const double outputPar = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    Transform::Matrix3x3 mat = Transform::matMul(Transform::matPixelToCanonical(outputPar, 1., 1., false), pixel);
+    mat = Transform::matMul(mat, Transform::matCanonicalToPixel(sourcePar, 1., 1., false));
+    *forward = mat;
+
+    return true;
+}
+
+OverlayPointMap::Result
+EffectInstance::mapOverlayPoint(double time,
+                                ViewIdx view,
+                                int inputNb,
+                                OverlayPointMap::Direction direction,
+                                const Point& in,
+                                Point* out)
+{
+    const OverlayPointMap::PreparedLegConstPtr leg = prepareOverlayMap(time, view, inputNb);
+
+    if (!leg) {
+        return OverlayPointMap::eIdentity;
+    }
+
+    return leg->map(direction, in, out);
+}
+
+OverlayPointMap::PreparedLegConstPtr
+EffectInstance::prepareOverlayMap(double time,
+                                  ViewIdx view,
+                                  int inputNb)
+{
+    Transform::Matrix3x3 forward;
+
+    if (!getOverlayCanonicalMatrix(time, view, inputNb, &forward)) {
+        return OverlayPointMap::identityLeg();
+    }
+
+    return OverlayPointMap::matrixLeg(forward);
+}
+
+OverlayPointMap::Kind
+EffectInstance::overlayMapKind(double time,
+                               ViewIdx view)
+{
+    for (int i = 0; i < getNInputs(); ++i) {
+        Transform::Matrix3x3 forward;
+        if (getInput(i) && getOverlayCanonicalMatrix(time, view, i, &forward)) {
+            return OverlayPointMap::eKindMatrix;
+        }
+    }
+
+    return OverlayPointMap::eKindNone;
+}
+
+OverlayPointMap::Result
+EffectInstance::mapOverlayPoint_public(double time,
+                                       ViewIdx view,
+                                       int inputNb,
+                                       OverlayPointMap::Direction direction,
+                                       const Point& in,
+                                       Point* out,
+                                       const Point* seed)
+{
+    RECURSIVE_ACTION();
+    if (getNode()->isNodeDisabled(time)) {
+        *out = in;
+
+        return OverlayPointMap::eIdentity;
+    }
+    Point result = seed ? *seed : in;
+    const OverlayPointMap::Result answer = mapOverlayPoint(time, view, inputNb, direction, in, &result);
+    switch (answer) {
+    case OverlayPointMap::eMapped:
+        *out = result;
+        break;
+    case OverlayPointMap::eIdentity:
+        *out = in;
+        break;
+    case OverlayPointMap::eUnmappable:
+    case OverlayPointMap::ePending:
+        break;
+    }
+
+    return answer;
+}
+
+OverlayPointMap::Kind
+EffectInstance::overlayMapKind_public(double time,
+                                      ViewIdx view)
+{
+    RECURSIVE_ACTION();
+    if (getNode()->isNodeDisabled(time)) {
+        return OverlayPointMap::eKindNone;
+    }
+
+    return overlayMapKind(time, view);
+}
+
+OverlayPointMap::PreparedLegConstPtr
+EffectInstance::prepareOverlayMap_public(double time,
+                                         ViewIdx view,
+                                         int inputNb)
+{
+    RECURSIVE_ACTION();
+    if (getNode()->isNodeDisabled(time)) {
+        return OverlayPointMap::identityLeg();
+    }
+
+    return prepareOverlayMap(time, view, inputNb);
+}
+
+bool
 EffectInstance::isIdentity_public(bool useIdentityCache, // only set to true when calling for the whole image (not for a subrect)
                                   U64 hash,
                                   double time,
@@ -6116,7 +6552,7 @@ EffectInstance::getRegionsOfInterest_public(double time,
     getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
     const bool transformed = transforms && reroutesMap;
     if (transformed) {
-        transformInputRois(this, transforms, par, scale, ret, reroutesMap);
+        transformInputRois(this, transforms, time, view, par, scale, ret, reroutesMap);
     }
     adjustInputRegionsOfInterest(time, scale, view, transformed ? transforms.get() : nullptr, ret);
 }
@@ -7449,6 +7885,10 @@ EffectInstance::onKnobValueChanged_public(KnobI* k,
         return false;
     }
 
+    if (reason != eValueChangedReasonTimeChanged) {
+        invalidateOverlayDrawList();
+    }
+
     // for image readers, image writers, and video writers, frame range must be updated before kOfxActionInstanceChanged is called on kOfxImageEffectFileParamName
     bool mustCallOnFileNameParameterChanged = false;
     if ( (reason != eValueChangedReasonTimeChanged) && ( isReader() || isWriter() ) && k && (k->getName() == kOfxImageEffectFileParamName) ) {
@@ -8006,6 +8446,18 @@ EffectInstance::getCurrentView() const
     }
 
     return ViewIdx(0);
+}
+
+bool
+EffectInstance::getActionScopeTime(double* time) const
+{
+    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    if (!tls || tls->actionTimeView.empty()) {
+        return false;
+    }
+    *time = tls->actionTimeView.back().first;
+
+    return true;
 }
 
 EffectInstance::ActionTimeViewScope::ActionTimeViewScope(EffectInstance* effect,
@@ -9332,14 +9784,20 @@ EffectInstance::refreshCurrentFrameMetadata(double time,
     if (!getNode()) {
         return;
     }
+    // Read before the metadata: a change landing between the two then costs one extra refresh
+    // later instead of being recorded as already shown.
+    const U64 revision = getNode()->getMetadataRevision();
     NodeMetadataConstPtr metadata = getMetadata(time, ViewIdx(0));
     if (!metadata) {
         return;
     }
     _imp->refreshStreamWarnings(time, ViewIdx(0), *metadata);
-    // The hook's work (menus, panel state) runs only when what it reads moved.
-    const bool changed = force || !_imp->currentFrameMetadata || (*_imp->currentFrameMetadata != *metadata);
+    // The hook's work (menus, panel state) runs only when what it reads moved. The node metadata
+    // holds no image metadata (an upstream render's Cryptomatte manifest, a file's headers), which
+    // can move under an unchanged hash: only the metadata revision tells of that.
+    const bool changed = force || !_imp->currentFrameMetadata || (*_imp->currentFrameMetadata != *metadata) || (_imp->currentFrameMetadataRevision != revision);
     _imp->currentFrameMetadata = metadata;
+    _imp->currentFrameMetadataRevision = revision;
     if (changed) {
         onCurrentFrameMetadataChanged(*metadata);
     }

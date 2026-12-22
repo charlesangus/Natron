@@ -51,6 +51,7 @@
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerMarkers.h"
+#include "Engine/ViewerVisualisers.h"
 #include "Serialization/SerializationFwd.h"
 
 // Script names of the Viewer node's knobs.
@@ -105,6 +106,8 @@
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
 #define kViewerParamView3D "view3D"
 #define kViewerParamSdfAdaptivity "sdfAdaptivity"
+#define kViewerParamVisualisers "visualisers"
+#define kViewerParamShowVisualisers "showVisualisers"
 #define kViewerParamOwner "owner"
 
 NATRON_NAMESPACE_ENTER
@@ -846,6 +849,15 @@ public:
 
     // The category the display bar and its options popup edit.
     ViewerMarkerCategoryEnum getMarkerCategory() const;
+
+    // The visualisers the viewer's `visualisers` knob holds, in order.
+    std::vector<GeoVisualiser> getVisualisers() const;
+
+    // Whether the viewer draws its visualisers.
+    bool getShowVisualisers() const;
+
+    // The first active Colour visualiser, the only one that paints surfaces.
+    std::optional<GeoVisualiser> surfaceColourVisualiser() const;
 
     /**
      * @brief The processor for getResolvedDisplayTransform(), from the project's working space.

@@ -124,7 +124,7 @@ try:
         gt.section("multi-stroke-off")
         clear(rp)
         require(rg.pick_tool("PaintBrushToolButton", "PaintSolidTool"), "picked the solid brush")
-        rp.getParam("multiStrokeEnabledButton").setValue(False)
+        rp.getParam("multiStroke").setValue(False)
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
 
@@ -159,7 +159,7 @@ try:
         items = rp.getRotoContext().getBaseLayer().getChildren()
         check(len(items) == len(strokes), "each stroke is its own item (%d items for %d strokes)" % (len(items), len(strokes)))
         gt.shot("m224_brush_single_stroke.png")
-        rp.getParam("multiStrokeEnabledButton").setValue(True)
+        rp.getParam("multiStroke").setValue(True)
 
     def steps():
         ok = yield ("until", lambda: rg.main_window() is not None, STARTUP_TIMEOUT_S)
@@ -177,10 +177,10 @@ try:
         require(rp is not None, "create RotoPaint", gt.plugin_problem("RotoPaint"))
         require(ctx is not None, "the RotoPaint node has a roto context")
         _keep["rp"] = rp
-        rp.getParam("sizeSpinbox").setValue(BRUSH_PX)
-        rp.getParam("hardnessSpinbox").setValue(1.0)
-        rp.getParam("opacitySpinbox").setValue(1.0)
-        colour = rp.getParam("strokeColorButton")
+        rp.getParam("strokeSize").setValue(BRUSH_PX)
+        rp.getParam("strokeHardness").setValue(1.0)
+        rp.getParam("strokeOpacity").setValue(1.0)
+        colour = rp.getParam("strokeColor")
         for dim, v in enumerate((1.0, 0.0, 0.0)):
             colour.setValue(v, dim)
         yield ("sleep", RENDER_MS)

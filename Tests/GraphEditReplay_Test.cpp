@@ -25,8 +25,10 @@
 
 #include "Global/Macros.h"
 
+#include <list>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -172,7 +174,7 @@ TEST_F(GraphEditReplayTest, ReplayingRecordedEditsOnTheSavedProjectGivesTheEdite
     doubleKnob(grade, kGradeParamMultiply)->setValue(1.5, ViewSpec::all(), 0);
     doubleKnob(grade, kGradeParamGamma)->setValueAtTime(1., 0.8, ViewSpec::all(), 0);
     doubleKnob(grade, kGradeParamGamma)->setValueAtTime(20., 1.2, ViewSpec::all(), 0);
-    doubleKnob(grade, kGradeParamWhite)->setExpression(0, "1 + 0.5", false, true);
+    doubleKnob(grade, kGradeParamGain)->setExpression(0, "1 + 0.5", false, true);
     doubleKnob(constant, kConstantParamColor)->setValue(0.25, ViewSpec::all(), 1);
     doubleKnob(constant, kConstantParamColor)->setValue(0.75, ViewSpec::all(), 2);
     doubleKnob(constant, kConstantParamColor)->resetToDefaultValue(1);
@@ -257,6 +259,82 @@ TEST_F(GraphEditReplayTest, ReplayingRecordedEditsOnTheSavedProjectGivesTheEdite
         EXPECT_TRUE(result.applied()) << result.message;
     }
     EXPECT_SAME_PROJECT(s1, diffed);
+
+    project()->reset(false, true);
+    ASSERT_TRUE(project()->loadProject(dirPath, fileName));
+    EXPECT_SAME_PROJECT(s0, snapshot());
+    const std::vector<OpResult> results = applyGraphOps(project(), recorded);
+    ASSERT_EQ(results.size(), recorded.size());
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        EXPECT_TRUE(results[i].applied()) << "operation " << i << ": " << results[i].message;
+    }
+    EXPECT_EQ(GraphOpTest::editableText(s1), GraphOpTest::editableText(snapshot()));
+}
+
+TEST_F(GraphEditReplayTest, ReplayingRecordedProjectUserPagesAndKnobsGivesTheEditedProject)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("replay-user-pages-s0.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project()->saveProject(dirPath, fileName, &savedFilePath));
+    const ProjectSerialization s0 = snapshot();
+
+    std::vector<GraphOp> recorded;
+    GraphEditRecorder* recorder = project()->getGraphEditRecorder();
+    const int subscription = recorder->subscribe([&recorded](const std::vector<GraphOp>& ops) {
+        recorded.insert(recorded.end(), ops.begin(), ops.end());
+    });
+
+    KnobPagePtr firstPage = project()->createPageKnob("shotPage", "Shot Page");
+    ASSERT_NE(firstPage, nullptr);
+    KnobPagePtr secondPage = project()->createPageKnob("lookPage", "Look Page");
+    ASSERT_NE(secondPage, nullptr);
+    KnobDoublePtr gain = project()->createDoubleKnob("shotGain", "Shot Gain", 1);
+    ASSERT_NE(gain, nullptr);
+    firstPage->addKnob(gain);
+    KnobStringPtr note = project()->createStringKnob("shotNote", "Shot Note");
+    ASSERT_NE(note, nullptr);
+    secondPage->addKnob(note);
+    gain->setValue(2.5, ViewSpec::all(), 0);
+    note->setValue(std::string("take one"), ViewSpec::all(), 0);
+    recorder->flush();
+
+    std::list<std::string> order = getKnobPagesOrder(*project());
+    order.remove("lookPage");
+    order.push_front("lookPage");
+    setKnobPagesOrder(*project(), order);
+    recorder->flush();
+
+    gain->setValue(4., ViewSpec::all(), 0);
+    recorder->flush();
+
+    project()->deleteKnob(note.get(), false);
+    recorder->flush();
+
+    const ProjectSerialization s1 = snapshot();
+    recorder->unsubscribe(subscription);
+    bool recordedProjectUserKnobs = false;
+    for (const GraphOp& op : recorded) {
+        const SetUserKnobsOp* userKnobs = std::get_if<SetUserKnobsOp>(&op);
+        if (userKnobs && !userKnobs->nodeId.has_value()) {
+            recordedProjectUserKnobs = true;
+        }
+    }
+    ASSERT_TRUE(recordedProjectUserKnobs);
+
+    ProjectSerialization diffed = s0;
+    for (const OpResult& result : applyOps(&diffed, diffSnapshots(s0, s1))) {
+        EXPECT_TRUE(result.applied()) << result.message;
+    }
+    EXPECT_SAME_PROJECT(s1, diffed);
+
+    ProjectSerialization replayed = s0;
+    for (const OpResult& result : applyOps(&replayed, recorded)) {
+        EXPECT_TRUE(result.applied()) << result.message;
+    }
+    EXPECT_SAME_PROJECT(s1, replayed);
 
     project()->reset(false, true);
     ASSERT_TRUE(project()->loadProject(dirPath, fileName));

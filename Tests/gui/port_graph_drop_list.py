@@ -7,11 +7,11 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         Tests/gui/run-gui-test.sh Tests/gui/port_graph_drop_list.py <AppImage or build/fast/App/Natron>'
 
 A map's output dropped on a DwaBaseMaterial's body, away from its ports, opens a list of the
-material's attributes the map can feed, under a heading per page: hidden and never-shown attributes
-are listed, a normal-map input is not. Filtering to one attribute and pressing Return shows its port
-and connects it; one undo removes both, and redo brings them back. Picking a hidden attribute shows
-and connects it. Dropped on a Cycles BSDF, which shares no target with the map, the list says
-nothing can take the pipe and nothing connects.
+material's hidden attributes the map can feed, under a heading per page: hidden and never-shown
+attributes are listed, shown ports and a normal-map input are not. Filtering to one attribute and
+pressing Return shows its port and connects it; one undo removes both, and redo brings them back.
+Picking a hidden attribute shows and connects it. Dropped on a Cycles BSDF, which shares no target
+with the map, no list opens and nothing connects.
 """
 import os
 import sys
@@ -32,7 +32,7 @@ INCOMPATIBLE = "input_normal"
 
 try:
     from PySide6.QtCore import Q_ARG, QMetaObject, Qt
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QTreeWidget
+    from PySide6.QtWidgets import QApplication, QLineEdit, QTreeWidget
 
     import guitest as gt
     from guitest import check, report, require
@@ -88,7 +88,7 @@ try:
         graph.centerOn((port.sceneBoundingRect().center() + body[0].sceneBoundingRect().center()) / 2.0)
         QApplication.processEvents()
 
-    def drop_on_body(graph, source_name, target_name):
+    def drop_on_body(graph, source_name, target_name, timeout_s=pg.POLL_TIMEOUT_S):
         """Drags the source's output onto the target's body and returns the list it opens, or
         None. A generator for gt.run()."""
         start = port_point(graph, source_name, "output", OUTPUT)
@@ -96,7 +96,7 @@ try:
         pg.press(graph, start)
         pg.move_to(graph, start, end)
         pg.release(graph, end)
-        ok = yield ("until", lambda: shown_list() is not None, pg.POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: shown_list() is not None, timeout_s)
         return shown_list() if ok else None
 
     def pick(popup, attribute):
@@ -163,6 +163,8 @@ try:
         check(UNSHOWN in names, "the list offers %s, which is not a port" % UNSHOWN)
         check(HIDDEN in names, "the list offers %s, which is hidden" % HIDDEN)
         check(INCOMPATIBLE not in names, "the list leaves out %s, which a map cannot feed" % INCOMPATIBLE)
+        shown = [name for name in names if name in ports]
+        check(not shown, "the list leaves out the shown ports (also %r)" % shown)
         check(len(names) == len(set(names)), "each attribute is listed once")
         check(popup.width() <= 1920 and popup.height() <= 1080, "the list fits the screen (%dx%d)" % (popup.width(), popup.height()))
         gt.shot("port_graph_drop_list.png")
@@ -192,7 +194,7 @@ try:
         QApplication.processEvents()
         names = attributes(popup)
         check(HIDDEN in names, "filtering by %s lists it (%r)" % (HIDDEN, names))
-        check(len(names) > 1, "the filter also lists other matches, so Return needs the exact one (%r)" % names)
+        check(UNSHOWN not in names, "%s, a port since the first pick, is no longer listed (%r)" % (UNSHOWN, names))
         current = tree_of(popup).currentItem()
         current_attribute = current.data(0, Qt.UserRole) if current is not None else None
         check(current_attribute == HIDDEN, "the exact match is current before Return (%r)" % current_attribute)
@@ -206,15 +208,12 @@ try:
         frame_between(graph, other_name, bsdf_name)
         ok = yield from sg.focus_graph(graph)
         before = [bsdf.getInput(i) for i in range(bsdf.getMaxInputCount())]
-        popup = yield from drop_on_body(graph, other_name, bsdf_name)
-        require(popup is not None, "a drop on the BSDF's body opens the list")
-        check(attributes(popup) == [], "the list offers nothing (%r)" % attributes(popup))
-        message = popup.findChild(QLabel, "portAttributeMessage")
-        text = message.text() if message is not None else ""
-        check(bool(text), "the list says nothing can take the pipe (%r)" % text)
-        gt.shot("port_graph_drop_list_empty.png")
-        popup.close()
-        QApplication.processEvents()
+        popup = yield from drop_on_body(graph, other_name, bsdf_name, timeout_s=2.0)
+        check(popup is None, "a drop on the BSDF's body opens no list")
+        if popup is not None:
+            popup.close()
+            QApplication.processEvents()
+        popup = None
         yield ("sleep", SETTLE_MS)
         after = [bsdf.getInput(i) for i in range(bsdf.getMaxInputCount())]
         check(all(n is None for n in after) and len(after) == len(before), "the BSDF stays unconnected")

@@ -52,6 +52,7 @@ enum PickUpPressActionEnum {
     ePickUpPressDisconnect,
     ePickUpPressPassThrough,
     ePickUpPressIgnore,
+    ePickUpPressCreate,
 };
 
 // Which end of a pipe a pick-up carries. The destination end is the arrowhead at the input that
@@ -93,8 +94,10 @@ PickUpEndEnum carriedPickUpEnd(PickUpEndEnum nearestEnd, bool isOutputEdge, bool
  * click on anything that is not a node disconnects a held input but cancels a held output stub,
  * which has nothing to disconnect, a left click on the holding node or a right click cancels, the
  * middle button and the navigator keep panning, and other button combinations are swallowed.
+ * With shiftOnEmptySpace, a left click on empty space opens the Tab menu to create a node wired
+ * to the held arrow instead.
  **/
-PickUpPressActionEnum decidePickUpPress(PickUpButtonEnum button, PickUpClickTargetEnum target, bool carriesOutputStub);
+PickUpPressActionEnum decidePickUpPress(PickUpButtonEnum button, PickUpClickTargetEnum target, bool carriesOutputStub, bool shiftOnEmptySpace = false);
 
 NATRON_NAMESPACE_EXIT
 

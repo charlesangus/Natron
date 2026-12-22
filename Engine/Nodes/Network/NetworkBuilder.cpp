@@ -33,6 +33,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
@@ -42,6 +43,7 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 struct BuilderRegistry {
     std::mutex mutex;
     std::map<std::string, std::vector<std::string>> targets;
+    std::vector<std::string> inNetworkMenu;
 };
 
 BuilderRegistry&
@@ -50,6 +52,17 @@ builderRegistry()
     static BuilderRegistry registry;
 
     return registry;
+}
+
+// Whether pluginId is a registered builder not registered to be created inside other builders.
+bool
+isUnnestedBuilder(const std::string& pluginId)
+{
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+
+    return registry.targets.count(pluginId)
+        && (std::find(registry.inNetworkMenu.begin(), registry.inNetworkMenu.end(), pluginId) == registry.inNetworkMenu.end());
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -86,6 +99,16 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 
         return false;
     }
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const std::map<std::string, std::vector<std::string>>::const_iterator builder = registry.targets.find(pluginId);
+    if (builder != registry.targets.end()) {
+        for (const std::string& target : builder->second) {
+            if (supportsTarget(target)) {
+                return true;
+            }
+        }
+    }
 
     return false;
 }
@@ -116,37 +139,69 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
     return false;
 }
 
-NodePtr
-NetworkBuilder::getResultNode() const
+bool
+NetworkBuilder::isResultNode(const NetworkNode& node) const
 {
+    return node.layout().builderResult;
+}
+
+int
+NetworkBuilder::countGraphInputs() const
+{
+    NodesList nodes;
+    int count = 0;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        if (network && network->layout().graphInput) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+std::vector<NodePtr>
+NetworkBuilder::getResultNodes() const
+{
+    std::vector<NodePtr> results;
     NodesList nodes;
 
     getActiveNodes(&nodes);
     for (const NodePtr& node : nodes) {
         const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
-        if (network && network->layout().builderResult) {
-            return node;
+        if (network && isResultNode(*network)) {
+            results.push_back(node);
         }
     }
 
-    return NodePtr();
+    return results;
+}
+
+NodePtr
+NetworkBuilder::getResultNode() const
+{
+    const std::vector<NodePtr> results = getResultNodes();
+
+    return results.empty() ? NodePtr() : results.front();
 }
 
 std::vector<NodePtr>
 NetworkBuilder::getResultUpstreamNodes() const
 {
-    std::vector<NodePtr> nodes;
-    const NodePtr result = getResultNode();
+    std::vector<NodePtr> nodes = getResultNodes();
 
-    if (!result) {
-        return nodes;
-    }
-    nodes.push_back(result);
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const NodePtr node = nodes[i];
         const int nInputs = node->getNInputs();
         for (int input = 0; input < nInputs; ++input) {
-            const NodePtr upstream = node->getInput(input);
+            // getInput() follows a Group's typed input out to what feeds the Group; the connector
+            // itself is what the Group's code reads.
+            NodePtr upstream = node->getRealInput(input);
+            if (!networkPortsOf(upstream)) {
+                upstream = node->getInput(input);
+            }
             if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
                 continue;
             }
@@ -164,11 +219,15 @@ NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
     // the builder makes from them.
     const std::vector<NodePtr> nodes = getResultUpstreamNodes();
 
+    const std::vector<NodePtr> results = getResultNodes();
+
     h.appendBool(!nodes.empty());
     if (nodes.empty()) {
         return;
     }
-    h.appendU64(nodes.front()->getStoredContentHash());
+    for (const NodePtr& result : results) {
+        h.appendU64(result->getStoredContentHash());
+    }
     h.appendU64(nodes.size());
     for (const NodePtr& node : nodes) {
         h.appendString(node->getScriptName_mt_safe());
@@ -178,9 +237,7 @@ NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
 void
 NetworkBuilder::appendExtraHashSources(std::vector<NodePtr>* sources) const
 {
-    const NodePtr result = getResultNode();
-
-    if (result) {
+    for (const NodePtr& result : getResultNodes()) {
         sources->push_back(result);
     }
 }
@@ -210,13 +267,36 @@ bool
 NetworkBuilder::refusesNewNode(const std::string& pluginId,
                                std::string* reason) const
 {
-    const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);
+    const bool group = acceptsGroupConnectors();
+    std::string why;
 
-    if (!layout || !layout->builderResult || !getResultNode()) {
+    if (pluginId == PLUGINID_NATRON_INPUT) {
+        // A stock Input carries no port type, so a Group's typed inputs would lose theirs.
+        if (group) {
+            why = "A Group takes its inputs through Group Input nodes, not Input nodes.";
+        } else if (getGraphInputCount() > 0) {
+            why = "This graph takes its inputs through its Input nodes and has no room for another.";
+        }
+    } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
+        if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
+            why = "This graph holds " + std::to_string(getGraphInputCount()) + " " + layout->label + " nodes, one for each of its inputs.";
+        } else if (layout->groupConnector && !group) {
+            why = layout->label + " nodes belong inside a Group only.";
+        } else if (layout->builderResult && group) {
+            // A Group's result is its Group Outputs; nothing would read this node.
+            why = "A Group passes its result on through Group Output nodes, not " + layout->label + " nodes.";
+        } else if (layout->builderResult && getResultNode()) {
+            why = "A builder holds one " + layout->label + " node.";
+        }
+    } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
+        // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
+        why = "Only Groups can be created inside this graph, not other builders.";
+    }
+    if (why.empty()) {
         return false;
     }
     if (reason) {
-        *reason = "A builder holds one " + layout->label + " node.";
+        *reason = why;
     }
 
     return true;
@@ -261,12 +341,37 @@ NetworkBuilder::getConnectableParameters(const KnobIPtr& knob) const
 
 void
 NetworkBuilder::registerBuilderPlugin(const std::string& pluginId,
-                                      const std::vector<std::string>& targets)
+                                      const std::vector<std::string>& targets,
+                                      bool inNetworkMenu)
 {
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
 
     registry.targets[pluginId] = targets;
+    std::vector<std::string>& listed = registry.inNetworkMenu;
+    const std::vector<std::string>::iterator found = std::find(listed.begin(), listed.end(), pluginId);
+    if (inNetworkMenu && (found == listed.end())) {
+        listed.push_back(pluginId);
+    } else if (!inNetworkMenu && (found != listed.end())) {
+        listed.erase(found);
+    }
+}
+
+std::vector<std::pair<std::string, std::vector<std::string>>>
+NetworkBuilder::networkMenuPlugins()
+{
+    std::vector<std::pair<std::string, std::vector<std::string>>> plugins = NetworkNode::registeredPlugins();
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+
+    for (const std::string& pluginId : registry.inNetworkMenu) {
+        const std::map<std::string, std::vector<std::string>>::const_iterator found = registry.targets.find(pluginId);
+        if (found != registry.targets.end()) {
+            plugins.push_back(*found);
+        }
+    }
+
+    return plugins;
 }
 
 NATRON_NAMESPACE_EXIT

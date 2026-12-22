@@ -156,6 +156,7 @@
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityViewerInterop.h"
+#include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/Project.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoPaintInteract.h"
@@ -1451,6 +1452,12 @@ struct SceneViewportRenderer::Implementation {
     // by any other that reads them: the guides are built on the main thread while frames render.
     mutable std::mutex rulesMutex;
     SceneDrawFilter::WeakPtr drawFilter;
+    // The stage editor's display overrides as last handed to the draw that shows the view, and
+    // the engine filter that holds Storm's; null when it holds none. Need shownOverridesMutex.
+    mutable std::mutex shownOverridesMutex;
+    std::shared_ptr<const SceneDisplayOverrides> shownOverrides;
+    SceneDrawFilter* overridesFilter = nullptr;
+    std::shared_ptr<const SceneDisplayOverrides> filterOverrides;
     // The engine's render index, which its texture budget filter is found by; empty without one.
     std::string engineInstanceId;
     // Set by the render thread after a render, read by the main thread to ask for the frames that
@@ -1672,10 +1679,15 @@ struct SceneViewportRenderer::Implementation {
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
     FreeCamera freeCamera;
+    // The perspective angles an axis view was entered from, which leaving it restores.
+    double perspectiveAzimuth = 0.;
+    double perspectiveElevation = 0.;
     ClipPlanes clipPlanes;
     // Read by the threads that work out the first framing.
     std::atomic<bool> framedOnce { false };
     std::string lookThrough;
+    // The camera looked through has been in the stage's camera list.
+    bool lookThroughSeen = false;
     // The transform the camera at lookThroughOverridePath is drawn with instead of its prim's.
     std::string lookThroughOverridePath;
     GfMatrix4d lookThroughOverride = GfMatrix4d(1.);
@@ -1751,6 +1763,10 @@ struct SceneViewportRenderer::Implementation {
     // modes would show none of displayPoints, and it lights its selection colour, so a face lit
     // black shows none of displayFaces: both are drawn over the frame instead.
     std::atomic<bool> hasDisplayHighlight { false };
+    // Posted by the main thread, drawn by whichever thread draws the overlays.
+    std::mutex surfaceOverlaysMutex;
+    std::shared_ptr<const SceneSurfaceOverlays> surfaceOverlays;
+    std::atomic<bool> hasSurfaceOverlays { false };
     // What a click would pick under the pointer, set by the main thread and drawn by whichever
     // thread draws the overlays: a shape in world space, or a prim whose bounds a draw holding
     // stageMutex resolves into hoverBound. Under hoverMutex.
@@ -3174,6 +3190,7 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         drawFilter = SceneDrawFilter::find(filterInstanceId);
+        forgetFilterOverrides();
         engineInstanceId = filterInstanceId;
         if (SceneDrawFilter* filter = get_pointer(drawFilter)) {
             filter->setAdmitting(fillPaced && RenderDelegates::isStorm(rendererId));
@@ -3235,6 +3252,7 @@ struct SceneViewportRenderer::Implementation {
             retireEngine();
         }
         drawFilter = SceneDrawFilter::WeakPtr();
+        forgetFilterOverrides();
         forgetEngineInstance();
         drawRevealing = false;
         everyLightHidden = false;
@@ -3401,6 +3419,10 @@ struct SceneViewportRenderer::Implementation {
         drawStats.visibilitySent = filter->getVisibilitySentCount();
         drawStats.heldInvisible = filter->getHeldInvisibleCount();
         drawStats.maskedInstances = filter->getMaskedInstanceCount();
+        drawStats.overrideAdded = filter->getOverrideAddedSentCount();
+        drawStats.overrideRemoved = filter->getOverrideRemovedSentCount();
+        drawStats.displayColorDirtied = filter->getDisplayColorDirtiedSentCount();
+        drawStats.materialBindingsDirtied = filter->getMaterialBindingsDirtiedSentCount();
         if (drawStats.inputAdded != 0) {
             // The harness compares this with its own wall clock, and the filter keeps a steady one.
             const auto sinceAdded = SceneDrawFilter::Clock::now() - filter->getLastInputAddedTime();
@@ -3539,6 +3561,7 @@ struct SceneViewportRenderer::Implementation {
                             filter ? (filter->getShownSentCount() - shownBefore) : 0, stepped != 0);
         }
         serviceBudget(filter);
+        serviceDisplayOverrides(filter);
         {
             const Span span(this, "drawStats");
             refreshLightsHidden();
@@ -5061,9 +5084,68 @@ struct SceneViewportRenderer::Implementation {
         glPopMatrix();
     } // drawGuides
 
+    // The overlays on surfaces after the scene: where the scene's depth has them in front solid,
+    // then where it hides them faint, so a hidden handle can still be found.
+    void drawSurfaceOverlays(const GfFrustum& frustum)
+    {
+        // Pulls the overlay's depth a hair nearer, so a line lying on its surface is in front of it
+        // rather than fighting it; the screen position is untouched.
+        const double kDepthPull = 1e-5;
+        std::shared_ptr<const SceneSurfaceOverlays> overlays;
+        {
+            std::lock_guard<std::mutex> lock(surfaceOverlaysMutex);
+            overlays = surfaceOverlays;
+        }
+        if (!overlays) {
+            return;
+        }
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeProjectionMatrix().GetArray());
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeViewMatrix().GetArray());
+        glDisable(GL_LIGHTING);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDepthRange(0., 1. - kDepthPull);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        for (int pass = 0; pass < 2; ++pass) {
+            glDepthFunc((pass == 0) ? GL_LEQUAL : GL_GREATER);
+            const float alpha = (pass == 0) ? 1.f : OverlaySurfaceDraw::kFaintAlpha;
+            for (const SceneSurfaceOverlays::Line& line : overlays->lines) {
+                glLineWidth(line.width);
+                glColor4f(line.color[0], line.color[1], line.color[2], line.color[3] * alpha);
+                glBegin(GL_LINE_STRIP);
+                for (std::size_t i = 0; (i + 2) < line.points.size(); i += 3) {
+                    glVertex3d(line.points[i], line.points[i + 1], line.points[i + 2]);
+                }
+                glEnd();
+            }
+            for (const SceneSurfaceOverlays::Mark& mark : overlays->marks) {
+                glPointSize(mark.size);
+                glColor4f(mark.color[0], mark.color[1], mark.color[2], mark.color[3] * alpha);
+                glBegin(GL_POINTS);
+                glVertex3d(mark.point[0], mark.point[1], mark.point[2]);
+                glEnd();
+            }
+        }
+        glLineWidth(1.f);
+        glPointSize(1.f);
+        glDepthRange(0., 1.);
+        glDepthFunc(GL_LEQUAL);
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+    } // drawSurfaceOverlays
+
     bool drawsOverlays() const
     {
-        return showGrid || showGuides || hasHandles || componentHandlesShown() || geoHandlesShown() || hasBoxes() || hasDisplayHighlight || hasHover;
+        return showGrid || showGuides || hasHandles || componentHandlesShown() || geoHandlesShown() || hasBoxes() || hasDisplayHighlight || hasSurfaceOverlays || hasHover;
     }
 
     // Resolves hoverPrim's world bounds at the shown time, unless it, the stage and the time are
@@ -5814,6 +5896,49 @@ struct SceneViewportRenderer::Implementation {
         const std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> set = currentHeldBoxes();
 
         return set && !set->empty();
+    }
+
+    void forgetFilterOverrides()
+    {
+        std::lock_guard<std::mutex> lock(shownOverridesMutex);
+        overridesFilter = nullptr;
+        filterOverrides.reset();
+    }
+
+    /**
+     * Storm shows the editor's display overrides through the engine's filter; another renderer
+     * through the progressive render's, the engine's then holding none. Same needs as
+     * serviceDrawFilter().
+     **/
+    void serviceDisplayOverrides(SceneDrawFilter* filter)
+    {
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        const std::shared_ptr<const SceneDisplayOverrides> overrides = editor ? editor->displayOverrides() : std::shared_ptr<const SceneDisplayOverrides>();
+        const bool storm = (rendererId == kRenderDelegateStormId);
+        const std::shared_ptr<const SceneDisplayOverrides> stormOverrides = storm ? overrides : std::shared_ptr<const SceneDisplayOverrides>();
+        bool apply = false;
+        {
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            shownOverrides = overrides;
+            apply = filter && ((filter != overridesFilter) || (stormOverrides != filterOverrides));
+        }
+        if (apply) {
+            const Span span(this, "displayOverrides");
+            filter->applyDisplayOverrides(stormOverrides ? *stormOverrides : SceneDisplayOverrides());
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            overridesFilter = filter;
+            filterOverrides = stormOverrides;
+        }
+        if (progressive) {
+            progressive->setDisplayOverrides(storm ? std::shared_ptr<const SceneDisplayOverrides>() : overrides);
+        }
+    }
+
+    std::shared_ptr<const SceneDisplayOverrides> getShownOverrides() const
+    {
+        std::lock_guard<std::mutex> lock(shownOverridesMutex);
+
+        return shownOverrides;
     }
 
     // Needs stageMutex, on the thread holding the engine. Storm's filter alone takes the budget.
@@ -6591,6 +6716,7 @@ struct SceneViewportRenderer::Implementation {
         if (stageReadable && displayHighlight) {
             resolveDisplayHighlight();
         }
+        const bool surfaceOverlaysShown = !standIn && hasSurfaceOverlays;
         const bool hover = hasHover;
         if (stageReadable && hover) {
             resolveHoverBound();
@@ -6598,7 +6724,7 @@ struct SceneViewportRenderer::Implementation {
         const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
         const std::shared_ptr<const SceneOverlayLines> overlay = editor ? editor->overlayLines() : std::shared_ptr<const SceneOverlayLines>();
         const bool overlayShown = overlay && !overlay->points.empty();
-        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !handleFrame && !hasBoxes(frameBoxes) && !displayHighlight && !overlayShown && !hover) {
+        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !handleFrame && !hasBoxes(frameBoxes) && !displayHighlight && !overlayShown && !surfaceOverlaysShown && !hover) {
             return;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -6630,6 +6756,9 @@ struct SceneViewportRenderer::Implementation {
         }
         if (displayHighlight) {
             drawDisplayHighlight(frustum);
+        }
+        if (surfaceOverlaysShown) {
+            drawSurfaceOverlays(frustum);
         }
         if (hover) {
             drawHover(frustum);
@@ -6869,6 +6998,10 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
 
         return false;
     }
+    if (editor) {
+        const Implementation::Span span(_imp.get(), "prepareEdits");
+        editor->prepareEdits();
+    }
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
     bool restart = false;
@@ -6985,6 +7118,10 @@ SceneViewportRenderer::refreshStageEdits()
     const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
     if (!editor) {
         return false;
+    }
+    {
+        const Implementation::Span span(_imp.get(), "prepareEdits");
+        editor->prepareEdits();
     }
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
@@ -7631,6 +7768,49 @@ const std::vector<SceneViewportRenderer::DrawnBox>&
 SceneViewportRenderer::getDrawnBoxes() const
 {
     return _imp->drawnBoxes;
+}
+
+std::size_t
+SceneViewportRenderer::getShownOverrideCount() const
+{
+    const std::shared_ptr<const SceneDisplayOverrides> overrides = _imp->getShownOverrides();
+
+    return overrides ? overrides->size() : 0;
+}
+
+std::vector<std::string>
+SceneViewportRenderer::getShownOverridePaths() const
+{
+    std::vector<std::string> paths;
+    if (const std::shared_ptr<const SceneDisplayOverrides> overrides = _imp->getShownOverrides()) {
+        paths.reserve(overrides->size());
+        for (const auto& entry : *overrides) {
+            paths.push_back(entry.first.GetString());
+        }
+    }
+
+    return paths;
+}
+
+bool
+SceneViewportRenderer::getShownOverrideColour(const std::string& primPath,
+                                              std::size_t element,
+                                              std::array<float, 3>* colour,
+                                              std::string* interpolation) const
+{
+    const std::shared_ptr<const SceneDisplayOverrides> overrides = _imp->getShownOverrides();
+    if (!overrides || !SdfPath::IsValidPathString(primPath)) {
+        return false;
+    }
+    const auto it = overrides->find(SdfPath(primPath));
+    if ((it == overrides->end()) || (element >= it->second.displayColor.size())) {
+        return false;
+    }
+    const GfVec3f& c = it->second.displayColor[element];
+    *colour = { c[0], c[1], c[2] };
+    *interpolation = it->second.interpolation.GetString();
+
+    return true;
 }
 
 SceneViewportRenderer::DrawFilterStats
@@ -8589,10 +8769,20 @@ void
 SceneViewportRenderer::setViewMode(ViewModeEnum mode)
 {
     _imp->lookThrough.clear();
+    const ViewModeEnum previous = _imp->freeCamera.viewMode;
+    const bool wasAxisView = (previous != eViewModePerspective) && (previous != eViewModeOrthographic);
+    if (!wasAxisView && (mode != eViewModePerspective) && (mode != eViewModeOrthographic)) {
+        _imp->perspectiveAzimuth = _imp->freeCamera.azimuth;
+        _imp->perspectiveElevation = _imp->freeCamera.elevation;
+    }
     _imp->freeCamera.viewMode = mode;
-    // Perspective (V) after an orthographic view starts from its angle.
     switch (mode) {
     case eViewModePerspective:
+        if (wasAxisView) {
+            _imp->freeCamera.azimuth = _imp->perspectiveAzimuth;
+            _imp->freeCamera.elevation = _imp->perspectiveElevation;
+        }
+        break;
     case eViewModeOrthographic:
         break;
     case eViewModeFront:
@@ -9029,6 +9219,8 @@ void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
     _imp->lookThrough = path;
+    const std::vector<std::string> paths = getStageCameraPaths();
+    _imp->lookThroughSeen = std::find(paths.begin(), paths.end(), path) != paths.end();
     _imp->guideBatchesValid = false;
     _imp->lookThroughOverridePath.clear();
 }
@@ -9037,6 +9229,22 @@ const std::string&
 SceneViewportRenderer::getLookThroughCamera() const
 {
     return _imp->lookThrough;
+}
+
+bool
+SceneViewportRenderer::dropMissingLookThroughCamera()
+{
+    if (_imp->lookThrough.empty()) {
+        return false;
+    }
+    const std::vector<std::string> paths = getStageCameraPaths();
+    if (std::find(paths.begin(), paths.end(), _imp->lookThrough) != paths.end()) {
+        _imp->lookThroughSeen = true;
+
+        return false;
+    }
+
+    return _imp->lookThroughSeen;
 }
 
 void
@@ -10826,6 +11034,14 @@ SceneViewportRenderer::setDisplayHighlight(std::vector<std::pair<std::string, st
 }
 
 void
+SceneViewportRenderer::setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays)
+{
+    std::lock_guard<std::mutex> lock(_imp->surfaceOverlaysMutex);
+    _imp->surfaceOverlays = overlays;
+    _imp->hasSurfaceOverlays = bool(overlays);
+}
+
+void
 SceneViewportRenderer::setHoverHighlight(const SceneHoverShape& shape,
                                          const std::string& primPath)
 {
@@ -11477,16 +11693,17 @@ struct ViewModeEntry {
     SceneViewportRenderer::ViewModeEnum mode;
     const char* actionID;
     const char* label;
+    const char* shortName;
 };
 
 const ViewModeEntry kViewModes[] = {
-    { SceneViewportRenderer::eViewModePerspective, kShortcutIDActionViewer3DPerspective, kShortcutDescActionViewer3DPerspective },
-    { SceneViewportRenderer::eViewModeFront, kShortcutIDActionViewer3DFront, kShortcutDescActionViewer3DFront },
-    { SceneViewportRenderer::eViewModeBack, kShortcutIDActionViewer3DBack, kShortcutDescActionViewer3DBack },
-    { SceneViewportRenderer::eViewModeRight, kShortcutIDActionViewer3DRight, kShortcutDescActionViewer3DRight },
-    { SceneViewportRenderer::eViewModeLeft, kShortcutIDActionViewer3DLeft, kShortcutDescActionViewer3DLeft },
-    { SceneViewportRenderer::eViewModeTop, kShortcutIDActionViewer3DTop, kShortcutDescActionViewer3DTop },
-    { SceneViewportRenderer::eViewModeBottom, kShortcutIDActionViewer3DBottom, kShortcutDescActionViewer3DBottom },
+    { SceneViewportRenderer::eViewModePerspective, kShortcutIDActionViewer3DPerspective, kShortcutDescActionViewer3DPerspective, QT_TRANSLATE_NOOP("SceneViewport", "Perspective") },
+    { SceneViewportRenderer::eViewModeFront, kShortcutIDActionViewer3DFront, kShortcutDescActionViewer3DFront, QT_TRANSLATE_NOOP("SceneViewport", "Front") },
+    { SceneViewportRenderer::eViewModeBack, kShortcutIDActionViewer3DBack, kShortcutDescActionViewer3DBack, QT_TRANSLATE_NOOP("SceneViewport", "Back") },
+    { SceneViewportRenderer::eViewModeRight, kShortcutIDActionViewer3DRight, kShortcutDescActionViewer3DRight, QT_TRANSLATE_NOOP("SceneViewport", "Right") },
+    { SceneViewportRenderer::eViewModeLeft, kShortcutIDActionViewer3DLeft, kShortcutDescActionViewer3DLeft, QT_TRANSLATE_NOOP("SceneViewport", "Left") },
+    { SceneViewportRenderer::eViewModeTop, kShortcutIDActionViewer3DTop, kShortcutDescActionViewer3DTop, QT_TRANSLATE_NOOP("SceneViewport", "Top") },
+    { SceneViewportRenderer::eViewModeBottom, kShortcutIDActionViewer3DBottom, kShortcutDescActionViewer3DBottom, QT_TRANSLATE_NOOP("SceneViewport", "Bottom") },
 };
 
 // The view mode a key press asks for, or -1.
@@ -12775,6 +12992,11 @@ constexpr int kPlaybackTimelineKept = 64;
 
 struct SceneViewport::Implementation {
     SceneViewportRenderer renderer;
+    // The overlays on surfaces last posted, whose handles natronSceneOverlayHandles places.
+    std::shared_ptr<const SceneSurfaceOverlays> surfaceOverlays;
+    std::function<bool(const SceneOverlayPenEvent&)> overlayPenHandler;
+    // The overlay handler took the press of the drag under way.
+    bool overlayPenHeld = false;
     // Made by the widget, which its deliveries run on.
     std::unique_ptr<SceneDrawStateQueue> drawStates;
     std::size_t drawRevealBatch = SceneViewportRenderer::kRevealPaced;
@@ -14977,6 +15199,8 @@ struct SceneViewport::Implementation {
     QTimer* outOfDatePoll = nullptr;
     // The isOutOfDate() last announced by outOfDateChanged().
     bool outOfDatePublished = false;
+    // The visualiserPaint() last announced by visualiserPaintChanged().
+    GeoVisualiserPaint visualiserPaintPublished;
     // The conversion natronGeoBounds was last published for, while a script asks for them.
     std::weak_ptr<const GeoUsdConvert> boundsConvert;
 
@@ -15938,7 +16162,12 @@ SceneViewport::SceneViewport(QWidget* parent)
                 }
             }
             if (stageEdit && !sync && imp->renderer.refreshStageEdits()) {
-                imp->postToView([this]() { update(); });
+                imp->postToView([this]() {
+                    if (_imp->renderer.dropMissingLookThroughCamera()) {
+                        fallBackToFreeView();
+                    }
+                    update();
+                });
             }
             if (framingId != 0) {
                 const SceneViewportRenderer::FrameBounds bounds = imp->renderer.computeFrameBounds(framingSelection, imp->renderer.getTimeCode());
@@ -16713,8 +16942,11 @@ SceneViewport::onSynced(U64 serial,
         _imp->lockedMoveAwaitsSync = false;
         _imp->renderer.clearLookThroughTransform();
     }
+    if (_imp->renderer.dropMissingLookThroughCamera()) {
+        fallBackToFreeView();
+    }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
-        _imp->renderer.applyFrameBounds(bounds);
+        applyFrameBounds(bounds);
         endLockOutsideLookThrough();
     }
     // With natronSceneLastPaintMs, lets a benchmark time an edit to the frame that shows it.
@@ -17182,8 +17414,11 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
     if (!_imp->renderer.hasPendingStageLoads()) {
         forgetRestoredLoads();
     }
+    if (_imp->renderer.dropMissingLookThroughCamera()) {
+        fallBackToFreeView();
+    }
     if (!bounds.empty && !_imp->renderer.isFramed()) {
-        _imp->renderer.applyFrameBounds(bounds);
+        applyFrameBounds(bounds);
         endLockOutsideLookThrough();
     }
     onFrameHoldCleared();
@@ -17593,6 +17828,10 @@ SceneViewport::publishDrawStats()
     published[QString::fromUtf8("visibilitySent")] = QVariant::fromValue<qulonglong>(stats.visibilitySent);
     published[QString::fromUtf8("heldInvisible")] = QVariant::fromValue<qulonglong>(stats.heldInvisible);
     published[QString::fromUtf8("maskedInstances")] = QVariant::fromValue<qulonglong>(stats.maskedInstances);
+    published[QString::fromUtf8("overrideAdded")] = QVariant::fromValue<qulonglong>(stats.overrideAdded);
+    published[QString::fromUtf8("overrideRemoved")] = QVariant::fromValue<qulonglong>(stats.overrideRemoved);
+    published[QString::fromUtf8("displayColorDirtied")] = QVariant::fromValue<qulonglong>(stats.displayColorDirtied);
+    published[QString::fromUtf8("materialBindingsDirtied")] = QVariant::fromValue<qulonglong>(stats.materialBindingsDirtied);
     published[QString::fromUtf8("lastInputAddedEpochMs")] = QVariant::fromValue<qlonglong>(stats.lastInputAddedEpochMs);
     published[QString::fromUtf8("stageEdits")] = QVariant::fromValue<qulonglong>(stats.stageEdits);
     published[QString::fromUtf8("stageLoadEdits")] = QVariant::fromValue<qulonglong>(stats.stageLoadEdits);
@@ -18972,7 +19211,7 @@ SceneViewport::onFramingComputed(U64 id,
     _imp->framingDone = id;
     // For scripts: the world bounds of what the stage draws, as the framing found them.
     setProperty("natronSceneFramedBounds", bounds.empty ? QVariant() : QVariant(QVariantList { bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2] }));
-    _imp->renderer.applyFrameBounds(bounds);
+    applyFrameBounds(bounds);
     endLockOutsideLookThrough();
     publishState();
     update();
@@ -19151,7 +19390,7 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
     }
-    if (isUnderPreviewRoot(path)) {
+    if (isUnderPreviewRoot(path) || GeoDisplay::isTemplatePath(path)) {
         return QString();
     }
 
@@ -19182,8 +19421,7 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
-
-    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return isUnderPreviewRoot(path); }), paths.end());
+    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return isUnderPreviewRoot(path) || GeoDisplay::isTemplatePath(path); }), paths.end());
 
     return toStringList(paths);
 }
@@ -19216,6 +19454,30 @@ SceneViewport::select(const QStringList& paths,
         break;
     }
     setSelection(selection);
+}
+
+QStringList
+SceneViewport::surfaceColourPrims() const
+{
+    QStringList paths;
+    for (const std::string& path : _imp->renderer.getShownOverridePaths()) {
+        paths.push_back(QString::fromStdString(path));
+    }
+
+    return paths;
+}
+
+QVariantList
+SceneViewport::surfaceColourAt(const QString& primPath,
+                               int element) const
+{
+    std::array<float, 3> colour {};
+    std::string interpolation;
+    if ((element < 0) || !_imp->renderer.getShownOverrideColour(primPath.toStdString(), std::size_t(element), &colour, &interpolation)) {
+        return QVariantList();
+    }
+
+    return QVariantList { double(colour[0]), double(colour[1]), double(colour[2]), QString::fromStdString(interpolation) };
 }
 
 void
@@ -19381,6 +19643,44 @@ SceneViewport::setSceneComponentHighlight(const std::string& primPath,
 }
 
 void
+SceneViewport::setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays)
+{
+    _imp->surfaceOverlays = overlays;
+    _imp->renderer.setSurfaceOverlays(overlays);
+    setProperty("natronSceneOverlayLines", overlays ? (int)overlays->lines.size() : 0);
+    setProperty("natronSceneOverlayMarks", overlays ? (int)overlays->marks.size() : 0);
+    setProperty("natronSceneOverlayPending", overlays && overlays->pending);
+    update();
+}
+
+void
+SceneViewport::setOverlayPenHandler(const std::function<bool(const SceneOverlayPenEvent&)>& handler)
+{
+    _imp->overlayPenHandler = handler;
+}
+
+bool
+SceneViewport::offerOverlayPen(SceneOverlayPenEvent::KindEnum kind,
+                               const QPoint& pos,
+                               double timestamp)
+{
+    if (!_imp->overlayPenHandler) {
+        return false;
+    }
+    SceneOverlayPenEvent event;
+    if (!_imp->renderer.getDrawnView(event.viewProjection, &event.width, &event.height)) {
+        return false;
+    }
+    const qreal dpr = devicePixelRatio();
+    event.kind = kind;
+    event.x = (pos.x() + 0.5) * dpr;
+    event.y = (pos.y() + 0.5) * dpr;
+    event.timestamp = timestamp;
+
+    return _imp->overlayPenHandler(event);
+}
+
+void
 SceneViewport::clearSceneComponentHighlight()
 {
     if (_imp->displayHighlightCount == 0) {
@@ -19449,6 +19749,12 @@ SceneViewport::shownDetail() const
     const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
 
     return convert ? convert->detail() : GeoDetailConstPtr();
+}
+
+GeoVisualiserPaint
+SceneViewport::visualiserPaint() const
+{
+    return _imp->geoDisplay->surfacePaint();
 }
 
 bool
@@ -20579,6 +20885,29 @@ void
 SceneViewport::setUndoHistory(UndoHistory* history)
 {
     _imp->undoHistory = history;
+}
+
+void
+SceneViewport::fallBackToFreeView()
+{
+    setLookThroughCamera(QString());
+    setViewMode(SceneViewportRenderer::eViewModePerspective);
+}
+
+void
+SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds)
+{
+    const std::string through = _imp->renderer.getLookThroughCamera();
+
+    _imp->renderer.applyFrameBounds(bounds);
+    if (through.empty() || !_imp->renderer.getLookThroughCamera().empty()) {
+        return;
+    }
+    // Framing ends a look-through without a view change, which a camera that is gone must not keep.
+    const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    if (std::find(paths.begin(), paths.end(), through) == paths.end()) {
+        fallBackToFreeView();
+    }
 }
 
 void
@@ -22333,6 +22662,36 @@ SceneViewport::paintGL()
             guides.push_back(QVariantList { QString::fromStdString(guide.path), QString::fromStdString(guide.kind), guide.x / dpr, guide.y / dpr });
         }
         setProperty("natronSceneGuides", guides);
+        // Each handle of the overlays on surfaces where the drawn view puts it: x, y in widget pixels.
+        QVariantList overlayHandles;
+        double viewProjection[16];
+        int drawnWidth = 0, drawnHeight = 0;
+        if (_imp->surfaceOverlays && _imp->renderer.getDrawnView(viewProjection, &drawnWidth, &drawnHeight)) {
+            const GfMatrix4d m(viewProjection[0], viewProjection[1], viewProjection[2], viewProjection[3],
+                               viewProjection[4], viewProjection[5], viewProjection[6], viewProjection[7],
+                               viewProjection[8], viewProjection[9], viewProjection[10], viewProjection[11],
+                               viewProjection[12], viewProjection[13], viewProjection[14], viewProjection[15]);
+            for (const SceneSurfaceOverlays::Mark& mark : _imp->surfaceOverlays->marks) {
+                const GfVec4d clip = GfVec4d(mark.point[0], mark.point[1], mark.point[2], 1.) * m;
+                if (!mark.handle || !(clip[3] > 0.)) {
+                    continue;
+                }
+                const double px = (clip[0] / clip[3] + 1.) * 0.5 * drawnWidth;
+                const double py = (1. - clip[1] / clip[3]) * 0.5 * drawnHeight;
+                overlayHandles.push_back(QVariantList { px / dpr, py / dpr });
+            }
+        }
+        setProperty("natronSceneOverlayHandles", overlayHandles);
+        // The drawn view, so that tests place world points themselves: 16 row-vector values, then
+        // the drawn width and height in device pixels and the device pixel ratio.
+        QVariantList drawnView;
+        if (_imp->renderer.getDrawnView(viewProjection, &drawnWidth, &drawnHeight)) {
+            for (double v : viewProjection) {
+                drawnView.push_back(v);
+            }
+            drawnView << drawnWidth << drawnHeight << dpr;
+        }
+        setProperty("natronSceneDrawnView", drawnView);
         QVariantList drawnBoxes;
         for (const SceneViewportRenderer::DrawnBox& box : _imp->renderer.getDrawnBoxes()) {
             drawnBoxes.push_back(QVariantList { QString::fromStdString(box.path), QString::fromStdString(box.kind), box.highlighted,
@@ -22399,6 +22758,21 @@ SceneViewport::paintOverlay(QPainter& painter)
         setProperty("natronGeoRefreshRebuilds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshRebuildCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
+        setProperty("natronGeoSurfaceColourPrims", int(_imp->renderer.getShownOverrideCount()));
+        {
+            GeoVisualiserPaint paint = visualiserPaint();
+            if (!(paint == _imp->visualiserPaintPublished)) {
+                _imp->visualiserPaintPublished = std::move(paint);
+                // Queued: a slot that repaints other widgets must not run inside this paint.
+                QMetaObject::invokeMethod(this, [this]() { Q_EMIT visualiserPaintChanged(); }, Qt::QueuedConnection);
+            }
+        }
+        {
+            const std::shared_ptr<GeoViewerLayer>& shownLayer = _imp->requestedPayload.getGeometry();
+            const std::optional<GeoViewerLayer::Template> shownTemplate = shownLayer ? shownLayer->getTemplate() : std::nullopt;
+            const NodePtr templateNode = shownTemplate ? shownTemplate->node.lock() : NodePtr();
+            setProperty("natronGeoTemplateNode", templateNode ? QString::fromStdString(templateNode->getScriptName_mt_safe()) : QString());
+        }
         U64 indexRemoved = 0;
         U64 indexAdded = 0;
         _imp->renderer.getGeometryNoticeCounts(&indexRemoved, &indexAdded);
@@ -22548,6 +22922,10 @@ SceneViewport::paintOverlay(QPainter& painter)
     if (!_imp->armedPick.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));
         painter.drawText(rect().adjusted(8, 6, -8, -28), Qt::AlignHCenter | Qt::AlignBottom, tr("Pick for %1: select prims, Enter writes them, Esc cancels").arg(_imp->armedPick));
+    }
+    if (_imp->surfaceOverlays && _imp->surfaceOverlays->pending) {
+        painter.setPen(QColor(200, 200, 0));
+        painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignRight | Qt::AlignBottom, tr("Overlay mapping pending"));
     }
     if (_imp->dragging && (_imp->dragRole == Implementation::eDragRoleMarquee)) {
         painter.setPen(QPen(QColor(230, 230, 230), 1., Qt::DashLine));
@@ -23312,6 +23690,12 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     serviceDeferredInput();
     const bool queued = !_imp->deferredSelections.empty();
     bool handleOwed = false;
+    if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld && !queued && offerOverlayPen(SceneOverlayPenEvent::eKindPress, e->position().toPoint(), e->timestamp())) {
+        _imp->overlayPenHeld = true;
+        e->accept();
+
+        return;
+    }
     // Ctrl alone may be down: it asks for increments, and a press that misses every handle still
     // goes on as the Ctrl binding it is.
     if ((e->button() == Qt::LeftButton) && ((e->modifiers() & ~Qt::ControlModifier) == Qt::NoModifier) && !_imp->spaceHeld) {
@@ -23426,6 +23810,12 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
         }
     }
     const QPoint pos = e->position().toPoint();
+    if (_imp->overlayPenHeld) {
+        offerOverlayPen(SceneOverlayPenEvent::eKindMove, pos, e->timestamp());
+        e->accept();
+
+        return;
+    }
 
     if (_imp->geoDisplay->setPointer(true, e->position().x(), e->position().y())) {
         update();
@@ -23533,6 +23923,13 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
         if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
             _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
         }
+        e->accept();
+
+        return;
+    }
+    if (_imp->overlayPenHeld) {
+        _imp->overlayPenHeld = false;
+        offerOverlayPen(SceneOverlayPenEvent::eKindRelease, e->position().toPoint(), e->timestamp());
         e->accept();
 
         return;
@@ -25565,6 +25962,71 @@ SceneViewport::populateViewMenu(QMenu* views)
             setViewMode(mode);
         });
     }
+}
+
+void
+SceneViewport::populateViewControlMenu(QMenu* menu)
+{
+    resetMenu(menu);
+    QActionGroup* views = new QActionGroup(menu);
+    const std::string current = _imp->renderer.getLookThroughCamera();
+    const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    QAction* free = menu->addAction(tr("Free Camera"));
+    free->setCheckable(true);
+    free->setChecked(current.empty() && ((mode == SceneViewportRenderer::eViewModePerspective) || (mode == SceneViewportRenderer::eViewModeOrthographic)));
+    free->setActionGroup(views);
+    free->setShortcut(keySequenceOf(kShortcutIDActionViewer3DPerspective));
+    QObject::connect(free, &QAction::triggered, this, [this]() {
+        setViewMode(SceneViewportRenderer::eViewModePerspective);
+    });
+    const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    if (!paths.empty()) {
+        menu->addSeparator();
+    }
+    for (const std::string& path : paths) {
+        const QString qpath = QString::fromStdString(path);
+        QAction* action = menu->addAction(qpath);
+        action->setCheckable(true);
+        action->setChecked(current == path);
+        action->setActionGroup(views);
+        QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
+            setLookThroughCamera(qpath);
+        });
+    }
+    menu->addSeparator();
+    for (const ViewModeEntry& entry : kViewModes) {
+        if (entry.mode == SceneViewportRenderer::eViewModePerspective) {
+            continue;
+        }
+        QAction* action = menu->addAction(shortcutText(entry.label));
+        action->setCheckable(true);
+        action->setChecked(current.empty() && (mode == entry.mode));
+        action->setActionGroup(views);
+        action->setShortcut(keySequenceOf(entry.actionID));
+        const SceneViewportRenderer::ViewModeEnum target = entry.mode;
+        QObject::connect(action, &QAction::triggered, this, [this, target]() {
+            setViewMode(target);
+        });
+    }
+} // populateViewControlMenu
+
+QString
+SceneViewport::getViewDescription() const
+{
+    const std::string& camera = _imp->renderer.getLookThroughCamera();
+    if (!camera.empty()) {
+        return QString::fromStdString(camera);
+    }
+    const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    if (mode != SceneViewportRenderer::eViewModePerspective) {
+        for (const ViewModeEntry& entry : kViewModes) {
+            if (entry.mode == mode) {
+                return QCoreApplication::translate("SceneViewport", entry.shortName);
+            }
+        }
+    }
+
+    return tr("Free");
 }
 
 void

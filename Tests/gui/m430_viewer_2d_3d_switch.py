@@ -404,7 +404,7 @@ try:
         write.setPosition(500, 200)
         require(paint.connectInput(0, quad), "connect USDTexturePaint to the quad USDRead")
         require(write.connectInput(0, paint), "connect the Write to USDTexturePaint")
-        colour = paint.getParam("strokeColorButton")
+        colour = paint.getParam("strokeColor")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
         paint.getParam("bakeOutputPath").setValue(os.path.join(work_dir, "baked.<UDIM>.exr"))

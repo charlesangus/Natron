@@ -572,7 +572,7 @@ try:
         return dict((n.getScriptName(), n) for n in app.getChildren() if n.getPluginID() == REFERENCE_ID)
 
     def node_label(node):
-        param = node.getParam("userTextArea")
+        param = node.getParam("label")
         return param.getValue() if param is not None else None
 
     def created_since(before):

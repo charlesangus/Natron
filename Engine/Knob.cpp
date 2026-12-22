@@ -85,6 +85,7 @@
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/Transform.h"
+#include "Engine/UndoGesture.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
@@ -1187,7 +1188,7 @@ KnobHelper::setAsUserKnob(bool b)
     _imp->dynamicallyCreated = b;
     KnobHolder* holder = _imp->holder.load(std::memory_order_acquire);
     if (b && holder && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(holder);
+        GraphEditRecorder::onKnobListChanged(holder, this);
     }
 }
 
@@ -3222,7 +3223,6 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         ss << tabStr << "app = " << appID << "\n";
     }
 
-
     //Define all nodes reachable through expressions in the scope
 
 
@@ -3267,7 +3267,9 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         }
     }
 
-    // Declared after the nodes, so that rfv, loop, loops and udim always name the variables.
+    // Declared after the nodes, so that root, rfv, loop, loops and udim always name the project and
+    // the variables.
+    ss << tabStr << "root = " << appID << "\n";
     PyRFV::ensureDeclared();
     ss << tabStr << "rfv = " << PyRFV::kMainGlobalName << "\n";
     ss << tabStr << "loop = " << PyRFV::kMainLoopGlobalName << "\n";
@@ -3285,6 +3287,14 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         ss << tabStr << "thisNode = " << node->getScriptName_mt_safe() <<  "\n";
         ss << tabStr << "thisParam = thisNode." << name << "\n";
         ///Now define the variables in the scope
+        ss << tabStr << "random = thisParam.random\n";
+        ss << tabStr << "randomInt = thisParam.randomInt\n";
+        ss << tabStr << "curve = thisParam.curve\n";
+    }
+    if (dynamic_cast<Project*>(holder)) {
+        // Not appID.<name>: only declared parameters are attributes of the app, and this must
+        // name every project parameter the expression can sit on.
+        ss << tabStr << "thisParam = " << appID << ".getProjectParam('" << name << "')\n";
         ss << tabStr << "random = thisParam.random\n";
         ss << tabStr << "randomInt = thisParam.randomInt\n";
         ss << tabStr << "curve = thisParam.curve\n";
@@ -9791,6 +9801,7 @@ struct KnobHolder::KnobHolderPrivate
     DockablePanelI* settingsPanel;
     std::atomic<U64> knobsContentGeneration { 0 };
     std::atomic<U64> knobListGeneration { 0 };
+    UndoGesture undoGesture;
     mutable QMutex rfvDeclarationsMutex; // protects rfvDeclarations
     RFVDeclarationsConstPtr rfvDeclarations;
 
@@ -9979,7 +9990,7 @@ KnobHolder::addKnob(const KnobIPtr& k)
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (k->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, k.get());
     }
 }
 
@@ -10008,7 +10019,7 @@ KnobHolder::insertKnob(int index,
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (k->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, k.get());
     }
 }
 
@@ -10024,7 +10035,7 @@ KnobHolder::removeKnobFromList(const KnobI* knob)
             bumpKnobsContentGeneration(knob);
             KnobHelper::moveHashedMetadataSourcesGeneration();
             if (knob->isUserKnob() && GraphEditRecorder::isActive()) {
-                GraphEditRecorder::onKnobListChanged(this);
+                GraphEditRecorder::onKnobListChanged(this, knob);
             }
             // ~KnobHolder only clears the knobs it still lists, and another owner may keep this one
             // alive past it; insertKnob() and addKnob() attach it again.
@@ -10134,9 +10145,11 @@ KnobHolder::deleteKnob(KnobI* knob,
         knobs = _imp->knobs;
     }
     KnobIPtr sharedKnob;
+    KnobIPtr formerParent;
     std::set<std::string> recheckNames;
     for (KnobsVec::iterator it = knobs.begin(); it != knobs.end(); ++it) {
         if (it->get() == knob) {
+            formerParent = (*it)->getParentKnob();
             if (getApp()) {
                 recheckNames.insert(knob->getName());
                 EffectInstance* effect = dynamic_cast<EffectInstance*>(this);
@@ -10164,7 +10177,7 @@ KnobHolder::deleteKnob(KnobI* knob,
     bumpKnobsContentGeneration(knob);
     KnobHelper::moveHashedMetadataSourcesGeneration();
     if (sharedKnob && sharedKnob->isUserKnob() && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, sharedKnob.get(), formerParent);
     }
 
     if (alsoDeleteGui && _imp->settingsPanel) {
@@ -10256,7 +10269,7 @@ KnobHolder::moveKnobOneStepUp(KnobI* knob)
     }
 
     if (moveOk && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, knob);
     }
 
     return moveOk;
@@ -10332,7 +10345,7 @@ KnobHolder::moveKnobOneStepDown(KnobI* knob)
     }
 
     if (moveOk && GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onKnobListChanged(this);
+        GraphEditRecorder::onKnobListChanged(this, knob);
     }
 
     return moveOk;
@@ -11105,6 +11118,24 @@ KnobHolder::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
             (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
         }
     }
+}
+
+void
+KnobHolder::beginUndoGesture()
+{
+    _imp->undoGesture.begin();
+}
+
+void
+KnobHolder::endUndoGesture()
+{
+    _imp->undoGesture.end();
+}
+
+quint64
+KnobHolder::getUndoGestureKey() const
+{
+    return _imp->undoGesture.key();
 }
 
 KnobHolder::MultipleParamsEditEnum

@@ -162,7 +162,7 @@ public:
      * if the given coordinates are close to the left control point (P2, ret = 0) or the right control point(P1, ret = 1).
      * If it is not close to any tangent, -1 is returned.
      * This function can also return the tangent of a feather point, to find out if the point is a feather point call
-     * isFeatherPoint() on the returned control point.
+     * isFeatherPoint() on the returned control point. Main thread only.
      **/
     int isNearbyTangent(bool useGuiCurves, double time, ViewIdx view, double x, double y, double acceptance) const;
 
@@ -206,6 +206,12 @@ public:
      * other track-link getters read the GUI copy's.
      **/
     bool isLinkedToTrack(bool useGuiCurves = true) const;
+
+    /**
+     * @brief Advanced, after the write, whenever any point's link on either side starts or stops
+     * following a track, so that a count of linked points kept against it stays exact.
+     **/
+    static U64 getTrackLinkEpoch();
 
     /**
      * @brief The linked track when it can be followed: it still exists, belongs to its tracker

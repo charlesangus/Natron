@@ -77,7 +77,7 @@ public VisibilityVarying visibilityVertexOf(VisibilityParams params, uint vertex
     const float4 world = transformRow(float4(local, 1.0), o0, o1, o2, o3);
     float4 clip = transformRow(world, params.viewProjection0, params.viewProjection1, params.viewProjection2,
                                params.viewProjection3);
-    clip.xy += params.jitter * clip.w;
+    clip.xy -= params.jitter * clip.w;
 
     VisibilityVarying o;
     o.position = clip;
@@ -101,9 +101,9 @@ public void cameraRay(float3 nearAtCentre, float3 nearPerX, float3 nearPerY, flo
 }
 
 // The triangle's corners in world space at a time, as visibilityVertexOf() places them. tables is
-// GpuTracer::RasterScene::hitTables, in uint4 rows: a header holding the address of the transforms; then one
-// row per placement, its dense geometry index, the first row of its transform and the row of its geometry's
-// record; then two rows per drawn geometry, the addresses of its points and of its triangles, then its point
+// GpuTracer::RasterScene::hitTables, in uint4 rows: a header holding the address of the transforms and the points'
+// shape; then one row per placement, its dense geometry index, the first row of its transform and the row of its
+// geometry's record, kNoHit for points; then two rows per drawn geometry, the addresses of its points and of its triangles, then its point
 // count and point steps.
 public void worldCorners(Uint4Table tables, float time, uint4 placement, uint primitive, out float3 corners[3])
 {

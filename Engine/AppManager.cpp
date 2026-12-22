@@ -180,6 +180,7 @@
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -2330,6 +2331,8 @@ AppManager::loadBuiltinNodePlugins()
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
     registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
+    registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-wrangle.svg"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
@@ -2348,6 +2351,7 @@ AppManager::loadBuiltinNodePlugins()
     registerKernelPortTypes();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
+    registerKernelContextPlugins(ParticleKernelContext::instance());
     registerKernelParameterPlugin();
     registerKernelStructurePlugins();
     registerKernelGroupPlugins();

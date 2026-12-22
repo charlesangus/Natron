@@ -1,14 +1,20 @@
+import exactdivide;
 import noisecore;
 
-// The kernel language's fullnoise() for the GLSL that Engine/Kernel/KernelGpuCodegen.cpp generates:
-// slang_add_glsl_functions keeps kernelFullNoise and what it calls, renamed kFullNoise, and drops
-// the entry. It bounds its arguments as callFullNoise4 in Engine/Kernel/KernelRunner.cpp does;
-// keep the two in step.
+// The kernel language's fullnoise() and curlnoise() for the GLSL that
+// Engine/Kernel/KernelGpuCodegen.cpp generates: slang_add_glsl_functions keeps kernelFullNoise,
+// kernelCurlNoise and what they call, renamed kFullNoise and kCurlNoise, and drops the entry. They
+// bound their arguments as callFullNoise4 and callCurlNoise4 in Engine/Kernel/KernelRunner.cpp do;
+// keep them in step.
 
 // KernelRunner.cpp's kNoiseFieldSeed, kFullNoiseMaxWarpAmount and kFullNoiseMaxSmoothness.
 static const uint kKernelNoiseFieldSeed = 0x632BE5ABu;
 static const float kKernelNoiseMaxWarpAmount = 1e9f;
 static const float kKernelNoiseMaxSmoothness = 1e6f;
+
+// KernelRunner.cpp's kCurlStep, and 0.5f / kCurlStep, the central difference's scale.
+static const float kKernelCurlStep = 1.0f / 1024.0f;
+static const float kKernelCurlScale = 512.0f;
 
 // By the exponent bits, so no fast-math assumption about NaN or infinity can fold it away.
 bool
@@ -60,8 +66,66 @@ kernelFullNoise(float x, float y, float z, float w, int type, int seed, int frac
     return v;
 }
 
-// Every argument comes from the buffer so that slangc cannot specialise kernelFullNoise on a
-// constant.
+// Field `field` of curlnoise() at (x, y, z, w): the curl of three fractal Perlin potentials, each
+// derivative a central difference over kKernelCurlStep. Field f is the derivative of potential
+// f + 2 along axis f + 1 less that of potential f + 1 along axis f + 2, both modulo 3, each summed
+// over the octaves in callCurlNoise4's order so that it rounds as the CPU does. Selects rather than
+// an indexed array, and a single exit, because lavapipe crashes on both.
+float
+kernelCurlNoise(float x, float y, float z, float w, int octaves, float lacunarity, float gain, uint field)
+{
+    uint fieldA = (field + 2u) % 3u;
+    uint axisA = (field + 1u) % 3u;
+    uint fieldB = (field + 1u) % 3u;
+    uint axisB = (field + 2u) % 3u;
+    float ax = axisA == 0u ? kKernelCurlStep : 0.0f;
+    float ay = axisA == 1u ? kKernelCurlStep : 0.0f;
+    float az = axisA == 2u ? kKernelCurlStep : 0.0f;
+    float bx = axisB == 0u ? kKernelCurlStep : 0.0f;
+    float by = axisB == 1u ? kKernelCurlStep : 0.0f;
+    float bz = axisB == 2u ? kKernelCurlStep : 0.0f;
+    float v = 0.0f;
+    if (kernelNoiseFinite(x) && kernelNoiseFinite(y) && kernelNoiseFinite(z) && kernelNoiseFinite(w)) {
+        NoiseCoord base = coordFromFloats(x, y, z, w);
+        int count = kernelNoiseClampInt(octaves, 1, kNoiseMaxOctaves);
+        float gainBound = vabs(gain);
+        float da = 0.0f;
+        float db = 0.0f;
+        uint seed = 0u;
+        float frequency = 1.0f;
+        float amp = 1.0f;
+        float bound = 0.0f;
+        float boundAmp = 1.0f;
+        for (int k = 0; k < count; k++) {
+            NoiseCoord q = base;
+            if (k > 0) {
+                q = coordScale(base, frequency);
+            }
+            float scale = amp * frequency * kKernelCurlScale;
+            uint seedA = kKernelNoiseFieldSeed * fieldA + seed;
+            uint seedB = kKernelNoiseFieldSeed * fieldB + seed;
+            float hiA = perlin4(seedA, coordOffset(q, ax, ay, az, 0.0f));
+            float loA = perlin4(seedA, coordOffset(q, -ax, -ay, -az, 0.0f));
+            da += (hiA - loA) * scale;
+            float hiB = perlin4(seedB, coordOffset(q, bx, by, bz, 0.0f));
+            float loB = perlin4(seedB, coordOffset(q, -bx, -by, -bz, 0.0f));
+            db += (hiB - loB) * scale;
+            bound += boundAmp;
+            boundAmp *= gainBound;
+            seed += 1u;
+            frequency *= lacunarity;
+            amp *= gain;
+            if (!(vabs(frequency) <= kNoiseMaxFrequency) || !(boundAmp <= kNoiseMaxAmplitude) || !(vabs(amp * frequency) <= kNoiseMaxAmplitude)) {
+                break;
+            }
+        }
+        v = divideRounded(da - db, bound);
+    }
+    return v;
+}
+
+// Every argument comes from the buffer so that slangc cannot specialise kernelFullNoise or
+// kernelCurlNoise on a constant.
 [[vk::binding(0, 0)]] RWStructuredBuffer<uint> kernelNoiseSink;
 
 [shader("compute")]
@@ -77,4 +141,8 @@ kernelnoise_glsl(uint3 tid : SV_DispatchThreadID)
                               int(kernelNoiseSink[15]), asfloat(kernelNoiseSink[16]), asfloat(kernelNoiseSink[17]),
                               kernelNoiseSink[18]);
     kernelNoiseSink[19] = asuint(v);
+    float curl = kernelCurlNoise(asfloat(kernelNoiseSink[20]), asfloat(kernelNoiseSink[21]), asfloat(kernelNoiseSink[22]),
+                                 asfloat(kernelNoiseSink[23]), int(kernelNoiseSink[24]), asfloat(kernelNoiseSink[25]),
+                                 asfloat(kernelNoiseSink[26]), kernelNoiseSink[27]);
+    kernelNoiseSink[28] = asuint(curl);
 }

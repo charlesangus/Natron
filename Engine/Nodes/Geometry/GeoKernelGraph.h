@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -53,6 +54,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct KernelGenOptions;
+struct KernelGenResult;
 
 /**
  * @brief The kernel context of geometry: programs run over points, primitives, vertices or the
@@ -68,6 +70,12 @@ public:
                                                        const GeoKernelParameters* parameters = nullptr) const;
 
     virtual std::string getName() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::string getId() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return kKernelContextIdGeometry;
+    }
+
     virtual std::unique_ptr<KernelBinding> createBinding(int domain) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const std::vector<KernelContextBuiltin>& getBuiltins() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const std::vector<KernelContextAttribute>& getStandardAttributes() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -114,19 +122,19 @@ public:
         return 0;
     }
 
-    virtual std::string getPluginID() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    virtual std::string getPluginID() const OVERRIDE WARN_UNUSED_RETURN
     {
         return PLUGINID_NATRON_GEOKERNELGRAPH;
     }
 
-    virtual std::string getPluginLabel() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    virtual std::string getPluginLabel() const OVERRIDE WARN_UNUSED_RETURN
     {
         return "Geo Kernel Graph";
     }
 
-    virtual std::string getPluginDescription() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual std::string getPluginDescription() const OVERRIDE WARN_UNUSED_RETURN;
 
-    virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE FINAL;
+    virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE;
 
     virtual DataKindEnum getOutputDataKind() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -138,13 +146,13 @@ public:
         return eDataKindGeometry;
     }
 
-    virtual const KernelContext& getKernelContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    virtual const KernelContext& getKernelContext() const OVERRIDE WARN_UNUSED_RETURN
     {
         return GeoKernelContext::instance();
     }
 
-    // A new graph holds its Input 0 and Input 1 side by side, with the Output below.
-    virtual void populateNewGraph() OVERRIDE FINAL;
+    // A new graph holds an Input node for each input of its context, in a column, with the Output to their right.
+    virtual void populateNewGraph() OVERRIDE;
 
     virtual int getGraphInputCount() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -173,6 +181,34 @@ public:
      * had (see useCookedAttributes()). Main thread.
      **/
     CodeSnapshot getCodeSnapshot() const WARN_UNUSED_RETURN;
+
+protected:
+    /** @brief True to hide Run Over and always run over points. */
+    virtual bool runsOverPointsOnly() const
+    {
+        return false;
+    }
+
+    /**
+     * @brief Fills setup as a cook at time and view sees it, generating the network's code with
+     * attributeExists telling which attributes the geometry run over has, into *generated. setup
+     * is blank for blank code. Otherwise its program is null when the code does not generate or
+     * compile, and compileError then holds the error a cook reports. Returns the compiled program,
+     * null for blank code or generation errors.
+     **/
+    std::shared_ptr<const GeoKernelCook::Compiled> kernelSetup(double time,
+                                                               ViewIdx view,
+                                                               const std::function<bool(const std::string&)>& attributeExists,
+                                                               KernelGenResult* generated,
+                                                               GeoKernelSetup* setup) const;
+
+    /**
+     * @brief Sets options.attributeExists to answer as the last cook's input did, while one is
+     * recorded for the current Run Over. A name it was never asked about is taken to exist and
+     * sets *unknown, if given.
+     **/
+    void useCookedAttributes(KernelGenOptions* options,
+                             bool* unknown) const;
 
 private:
     // A persistent message a cook posted on an inner node.
@@ -235,14 +271,6 @@ private:
      **/
     void recordCooked(CookedCode cooked,
                       bool codeError);
-
-    /**
-     * @brief Sets options.attributeExists to answer as the last cook's input did, while one is
-     * recorded for the current Run Over. A name it was never asked about is taken to exist and
-     * sets *unknown, if given.
-     **/
-    void useCookedAttributes(KernelGenOptions* options,
-                             bool* unknown) const;
 
     KnobChoiceWPtr _runOver;
     KnobStringWPtr _group;

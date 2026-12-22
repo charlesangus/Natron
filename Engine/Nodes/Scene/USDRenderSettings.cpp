@@ -134,7 +134,8 @@ USDRenderSettings::initializeKnobs()
     dataWindow->setName(kUSDRenderSettingsParamDataWindow);
     dataWindow->setHintToolTip(tr("The part of the image to render, as xmin, ymin, xmax and ymax in normalized device "
                                   "coordinates of the format: (0, 0) is its bottom left corner and (1, 1) its top right "
-                                  "(dataWindowNDC). Values outside 0 to 1 render overscan."));
+                                  "(dataWindowNDC). USDRender renders only this part, as a crop inside the full format. Values "
+                                  "outside 0 to 1 render overscan. Fractional edges round outward to whole pixels."));
     dataWindow->setDefaultValue(0., 0);
     dataWindow->setDefaultValue(0., 1);
     dataWindow->setDefaultValue(1., 2);

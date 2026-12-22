@@ -134,25 +134,25 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 
 ## Phase 524.7: UAT Round 2
 
-- [ ] M524.P7.T1 — Every native geometry node counts as Geometry
+- [x] M524.P7.T1 — Every native geometry node counts as Geometry
   - files: `Gui/NodeGui.cpp` or wherever the node→family mapping lives, `Tests/gui/node_style_prefs.py`
   - approach: VDB/volume nodes, geometry loop nodes, the particle solver and any other native 3D node (pyro when it lands) belong to the Geometry family. Classify by a general rule from the plug-in's grouping or category (whatever already marks them as native 3D/volume/simulation), not by a list of plug-in IDs, so new native geometry nodes fall in without edits.
   - verify: the Xvfb script creates a VDB node, a geometry loop node and the particle solver and asserts each follows Geometry Node Style.
   - size: M
 
-- [ ] M524.P7.T2 — Bezier while dragging
+- [x] M524.P7.T2 — Bezier while dragging
   - files: `Gui/Edge.cpp`, `Gui/NodeGraph10.cpp`/`NodeGraph15.cpp` (drag-connect), `Tests/gui/vertical_node_pipes.py`
   - approach: a pipe being dragged from or to a connector draws with the shape it will have once connected: bezier with Pipe Shape = Bezier when the fixed end (or the hovered target) is a Vertical or builder-port node, using that end's tangent and a free-end tangent pointing toward the cursor; straight otherwise.
   - verify: the Xvfb script starts dragging a pipe from a Vertical node's connector and asserts the drag edge's path is a curve under Bezier and straight under Straight.
   - size: M
 
-- [ ] M524.P7.T3 — USD and Geometry default to Vertical
+- [x] M524.P7.T3 — USD and Geometry default to Vertical
   - files: `Engine/Settings.cpp`, `Tests/gui/node_style_prefs.py`
   - approach: default `usdNodeStyle` and `geometryNodeStyle` to Vertical; Image stays Classic.
   - verify: the Xvfb script asserts the defaults.
   - size: S
 
-- [ ] M524.P7.T4 — Call the style "Flow"
+- [x] M524.P7.T4 — Call the style "Flow"
   - files: `Engine/Settings.cpp`, node docs/tooltips that name the style, `Tests/gui/node_style_prefs.py` and other scripts that select the choice by its label
   - approach: the user-facing name of the Vertical style becomes "Flow" in the three style preferences' choices, their tooltips and any docs. Internal class and file names (VerticalLayout, VerticalNodeGui, vertical_node_*.py) stay.
   - verify: the Xvfb script asserts each style preference offers exactly Classic and Flow.
@@ -164,6 +164,7 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-12-22 — **Connector goldens re-recorded (314260c70a):** gate run 51054072518 failed 11 cases of `graph_connector_goldens.py`. In each, the only difference is the pass-through "P" badge, which is now flat blue under the user's "make the classic style badges flat too" (2026-12-21). The fix was in 2e5a2928d0, and no gate had run the goldens since. The new goldens are copies of the gate's captures. Nothing else in the M351 - Shader Graph Presentation goldens changed.
 - 2026-12-22 — **UAT round 2 (user, 2026-12-22):** VDB nodes, geometry loop nodes, the particle solver and the like (pyro once it lands) count as native geometry (M524.P7.T1). A pipe that will be a bezier should be drawn as one while it is dragged (M524.P7.T2). USD and Geometry should default to Vertical (M524.P7.T3; replaces the In default of Classic for USD). The user wants alternative names for "Vertical"; candidates were offered.
 - 2026-12-22 — **Style name (user, 2026-12-22):** the user picked "Flow" over Top-Down, Compact and Cascade (M524.P7.T4). Only the user-facing name changes; code names stay Vertical.
+- 2026-12-22 — **Phase 7 shipped:** 806553c392, 96dd093e4b, test fixes 5658c82d82 (m277 pins Classic USD for its stub-fan checks; m55_input_pipes keeps the root graph in front — that script was already failing on main). Gate 51117057990 + re-gate 51136782512 green, PR CI 51136621190 green. No round-3 UAT (user). Squash-merged as PR #738 (7200f2a4ae).
 - 2026-12-22 — **No more UAT (user, 2026-12-22):** "No further uat needed on m524. Make those changes and merge." Once Phase 7 is done and the gate and PR CI are green, it merges with no UAT round 3.
 
 ## Decisions

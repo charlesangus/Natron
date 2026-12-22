@@ -335,11 +335,18 @@ private:
 
     struct SpecAovs;
 
-    // The channels of a deep output over spec's declared layers, each as its name in the output and
-    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'; A alone when opacityOnly.
+    struct DeepChannel {
+        // The channel's name in the output, and that of the delegate's deep channel that fills it.
+        std::string name;
+        std::string source;
+        // Whether it holds light, which the camera's exposure scales.
+        bool light;
+    };
+
+    // The channels of a deep output over spec's declared layers: R, G, B and A, then those layers'; A alone when opacityOnly.
     static void deepChannelPlan(const SpecAovs* spec,
                                 bool opacityOnly,
-                                std::vector<std::pair<std::string, std::string>>* plan);
+                                std::vector<DeepChannel>* plan);
 
     typedef std::pair<double, int> FrameKey;
 

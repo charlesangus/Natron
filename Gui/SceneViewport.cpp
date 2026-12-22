@@ -107,6 +107,7 @@
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUVProject.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -2555,20 +2556,7 @@ struct SceneViewportRenderer::Implementation {
     // Needs stageMutex.
     void readCameraExposure()
     {
-        CameraExposure exposure;
-        if (const UsdGeomCamera camera = lookThroughCamera()) {
-            for (const UsdAttribute& attribute : { camera.GetExposureAttr(), camera.GetExposureTimeAttr(), camera.GetExposureIsoAttr(),
-                                                   camera.GetExposureFStopAttr(), camera.GetExposureResponsivityAttr() }) {
-                exposure.authored = exposure.authored || (attribute && attribute.HasAuthoredValue());
-            }
-            if (exposure.authored) {
-                const double scale = camera.ComputeLinearExposureScale(UsdTimeCode(timeCode()));
-                if (std::isfinite(scale) && (scale > 0.)) {
-                    exposure.scale = scale;
-                    exposure.stops = std::log2(scale);
-                }
-            }
-        }
+        const CameraExposure exposure = CameraExposureOps::read(lookThroughCamera(), UsdTimeCode(timeCode()));
         std::lock_guard<std::mutex> l(cameraExposureMutex);
         cameraExposure = exposure;
     }

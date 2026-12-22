@@ -137,6 +137,23 @@ private:
     std::atomic<std::uint64_t> _editGeneration { 0 };
 };
 
+/** @brief What a cook of a geometry kernel runs: the program and the options it runs with. */
+struct GeoKernelSetup {
+    GeoKernelSetup() = default;
+    GeoKernelSetup(const GeoKernelSetup&) = delete;
+    GeoKernelSetup& operator=(const GeoKernelSetup&) = delete;
+
+    // A blank kernel passes its input through.
+    bool blank = true;
+    GeoAttribClassEnum runOver = eGeoAttribClassPoint;
+    // Null when the kernel does not compile; compileError then says why.
+    std::shared_ptr<const KernelProgram> program;
+    std::string compileError;
+    GeoKernelParameters parameters;
+    // Every option but aborted; options.parameters points at parameters.
+    GeoKernelRunOptions options;
+};
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Geometry_GeoKernelCook_h

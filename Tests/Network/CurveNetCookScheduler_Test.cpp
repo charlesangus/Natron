@@ -1,0 +1,792 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <set>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QThread>
+#include <QThreadPool>
+
+#include <gtest/gtest.h>
+
+#include "BaseTest.h"
+#include "TestBuiltInPlugins.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Project.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+
+const char* const kSchedulerTestPluginID = "test.natron.network.CurveNetCookScheduler";
+
+// Holds the cooks of one node, and outlives it.
+class CookGate {
+public:
+    // The first cooks, up to this many, stop in enter() until open() or their cancelling.
+    void hold(int cooks)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _held = cooks;
+    }
+
+    void open()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _held = 0;
+        _changed.notify_all();
+    }
+
+    // Lets the cook started as number go on, and holds the others still held.
+    void release(int number)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _released.insert(number);
+        _changed.notify_all();
+    }
+
+    void enter(const CurveNetCookContext& context)
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        ++_running;
+        const int number = ++_started;
+        _changed.notify_all();
+        while ((number <= _held) && (_released.count(number) == 0) && !context.isCancelled()) {
+            // Cancelling only sets a flag, so it is polled.
+            _changed.wait_for(lock, std::chrono::milliseconds(1));
+        }
+    }
+
+    void leave(bool cancelled)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        --_running;
+        _cancelled += cancelled ? 1 : 0;
+        _changed.notify_all();
+    }
+
+    int started() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _started;
+    }
+
+    int running() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _running;
+    }
+
+    int cancelled() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _cancelled;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::condition_variable _changed;
+    int _held = 0;
+    std::set<int> _released;
+    int _started = 0;
+    int _running = 0;
+    int _cancelled = 0;
+};
+
+// Cooks one curve, "out": gain plus the first curve of each input.
+class SchedulerTestNode
+    : public CurveNetNode {
+public:
+    static EffectInstance* build(NodePtr node)
+    {
+        return new SchedulerTestNode(node);
+    }
+
+    explicit SchedulerTestNode(NodePtr node)
+        : CurveNetNode(node)
+        , gate(std::make_shared<CookGate>())
+    {
+    }
+
+    virtual bool cook(const CurveNetCookContext& context,
+                      CurveNetSampleSet* out,
+                      std::string* error) OVERRIDE
+    {
+        struct Leave {
+            const std::shared_ptr<CookGate>& gate;
+            const CurveNetCookContext& context;
+
+            ~Leave()
+            {
+                gate->leave(context.isCancelled());
+            }
+        } leave = { gate, context };
+
+        CurveNetKnobValues gain;
+        const bool read = sampleKnob(context, getAttributeKnob("gain"), 0, &gain, error);
+        context.setProgress(0.5);
+        gate->enter(context);
+        if (!read || context.isCancelled()) {
+            return false;
+        }
+        if (gain[0] < 0.) {
+            *error = "gain is negative";
+
+            return false;
+        }
+        if (gain[0] > 1000.) {
+            throw std::bad_alloc();
+        }
+        CurveNetDescription curve = context.describeCurve("out");
+        for (std::size_t i = 0; i < context.sampleCount(); ++i) {
+            double value = gain[i];
+            for (std::size_t input = 0; input < context.inputCount(); ++input) {
+                if (const CurveNetSampleSetConstPtr set = context.input(input)) {
+                    value += set->curve(0).sample(context.sampleFrame(i));
+                }
+            }
+            curve.samples.push_back(value);
+        }
+
+        return out->addCurve(std::move(curve), error);
+    }
+
+    const std::shared_ptr<CookGate> gate;
+};
+
+NetworkAttribute
+inputAttribute(const std::string& name)
+{
+    NetworkAttribute attribute;
+
+    attribute.name = name;
+    attribute.label = name;
+    attribute.page = "Main";
+    attribute.linkable = true;
+    attribute.portOnly = true;
+    attribute.port.attribute = name;
+    attribute.port.type = kCurveNetPortType;
+    attribute.port.typeClass = PortTypeClass::Curve;
+    attribute.port.page = "Main";
+
+    return attribute;
+}
+
+NetworkNodeLayout
+schedulerTestLayout()
+{
+    NetworkNodeLayout layout;
+
+    layout.pluginId = kSchedulerTestPluginID;
+    layout.label = "Test Curve Cook Scheduler Node";
+    layout.grouping = "Test/Network";
+    layout.targets = { kCurveNetTarget };
+    layout.pages = { "Main" };
+    NetworkAttribute gain;
+    gain.name = "gain";
+    gain.label = "Gain";
+    gain.page = "Main";
+    gain.knob = NetworkKnobKind::Double;
+    gain.defaults = { 1. };
+    layout.attributes = { gain, inputAttribute("a"), inputAttribute("b") };
+    layout.defaultPorts = { "a", "b" };
+    OutputPortDescriptor out;
+    out.name = "out";
+    out.type = kCurveNetPortType;
+    out.typeClass = PortTypeClass::Curve;
+    layout.outputs = { out };
+    CurveNetNode::addCurvePage(&layout);
+    layout.buildEffect = &SchedulerTestNode::build;
+
+    return layout;
+}
+
+void
+registerSchedulerTestPluginOnce()
+{
+    static std::once_flag once;
+
+    std::call_once(once, []() {
+        const NetworkNodeLayout* layout = NetworkNode::addLayout(schedulerTestLayout());
+        testRegisteredPluginIds().insert(layout->pluginId);
+        (void)NetworkNode::registerPlugin(*layout);
+    });
+}
+
+// The global pool with one thread, until the end of the scope.
+class SingleThreadPool {
+public:
+    SingleThreadPool()
+        : _previous(QThreadPool::globalInstance()->maxThreadCount())
+    {
+        QThreadPool::globalInstance()->waitForDone();
+        QThreadPool::globalInstance()->setMaxThreadCount(1);
+    }
+
+    ~SingleThreadPool()
+    {
+        QThreadPool::globalInstance()->setMaxThreadCount(_previous);
+    }
+
+private:
+    const int _previous;
+};
+
+} // namespace
+
+NATRON_NAMESPACE_EXIT
+
+NATRON_NAMESPACE_USING
+
+class CurveNetCookSchedulerTest
+    : public BaseTest {
+protected:
+    typedef std::unique_ptr<CurveNetCookScheduler::Subscription> SubscriptionPtr;
+
+    virtual void SetUp() OVERRIDE
+    {
+        registerSchedulerTestPluginOnce();
+        BaseTest::SetUp();
+        getApp()->getProject()->reset(false, true);
+        setProjectRange(1, 10);
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        getApp()->getProject()->reset(false, true);
+        BaseTest::TearDown();
+    }
+
+    CurveNetCookScheduler& scheduler()
+    {
+        return *getApp()->getCurveNetCookScheduler();
+    }
+
+    void setProjectRange(int first,
+                         int last)
+    {
+        KnobInt* knob = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
+        ASSERT_TRUE(knob != nullptr);
+        knob->setValue(first, ViewSpec::all(), 0);
+        knob->setValue(last, ViewSpec::all(), 1);
+    }
+
+    NodePtr makeNode()
+    {
+        CreateNodeArgs args(kSchedulerTestPluginID, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+
+        return getApp()->createNode(args);
+    }
+
+    static SchedulerTestNode* effectOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<SchedulerTestNode*>(node->getEffectInstance().get()) : nullptr;
+    }
+
+    static KnobDouble* gainOf(const NodePtr& node)
+    {
+        return dynamic_cast<KnobDouble*>(effectOf(node)->getAttributeKnob("gain").get());
+    }
+
+    // Runs the event loop until done() holds. The limit only ends a test that would hang.
+    static bool pumpUntil(const std::function<bool()>& done)
+    {
+        const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > limit) {
+                return false;
+            }
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+
+        return true;
+    }
+
+    // Waits for a worker without running the event loop.
+    static bool waitUntil(const std::function<bool()>& done)
+    {
+        const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > limit) {
+                return false;
+            }
+            QThread::msleep(1);
+        }
+
+        return true;
+    }
+
+    static void pumpPosted()
+    {
+        for (int i = 0; i < 20; ++i) {
+            QCoreApplication::processEvents();
+        }
+    }
+
+    bool isIdle(const NodePtr& node)
+    {
+        return !scheduler().published(node).cooking;
+    }
+
+    // The first sample of the published set, -1 when there is none.
+    double firstSample(const NodePtr& node)
+    {
+        const CurveNetSampleSetConstPtr set = scheduler().published(node).set;
+
+        return set ? set->curve(0).samples().front() : -1.;
+    }
+};
+
+TEST_F(CurveNetCookSchedulerTest, MainThreadNotBlocked)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    gate->hold(1);
+
+    int calls = 0;
+    const SubscriptionPtr subscription = scheduler().subscribe(node, [&calls]() { ++calls; });
+    ASSERT_TRUE(waitUntil([&]() { return gate->running() == 1; }));
+
+    bool eventRan = false;
+    QMetaObject::invokeMethod(qApp, [&eventRan]() { eventRan = true; }, Qt::QueuedConnection);
+    ASSERT_TRUE(pumpUntil([&]() { return eventRan; }));
+    EXPECT_EQ(1, gate->running());
+    CurveNetCookScheduler::Published published = scheduler().published(node);
+    EXPECT_TRUE(published.cooking);
+    EXPECT_EQ(0.5, published.progress);
+    EXPECT_FALSE(bool(published.set));
+
+    const int callsBefore = calls;
+    gate->open();
+    ASSERT_TRUE(pumpUntil([&]() { return calls > callsBefore; }));
+    published = scheduler().published(node);
+    EXPECT_FALSE(published.cooking);
+    EXPECT_TRUE(published.error.empty());
+    ASSERT_TRUE(bool(published.set));
+    EXPECT_EQ(10u, published.set->curve(0).sampleCount());
+    EXPECT_EQ(1., firstSample(node));
+}
+
+TEST_F(CurveNetCookSchedulerTest, EditCancelsAndLatestWins)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    gate->hold(2);
+
+    std::vector<double> seen;
+    const SubscriptionPtr subscription = scheduler().subscribe(node, [&]() {
+        if (scheduler().published(node).set) {
+            seen.push_back(firstSample(node));
+        }
+    });
+    ASSERT_TRUE(waitUntil([&]() { return gate->started() == 1; }));
+
+    // The gate stays closed: only cancelling lets the first two cooks end.
+    gainOf(node)->setValue(2.);
+    ASSERT_TRUE(pumpUntil([&]() { return (gate->started() == 2) && (gate->cancelled() == 1); }));
+    gainOf(node)->setValue(3.);
+    gainOf(node)->setValue(4.);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+
+    EXPECT_EQ(4., firstSample(node));
+    EXPECT_EQ(2, gate->cancelled());
+    EXPECT_EQ(3, gate->started());
+    pumpPosted();
+    EXPECT_EQ(std::vector<double>({ 4. }), seen);
+}
+
+TEST_F(CurveNetCookSchedulerTest, PreviousSetKeptWhileCookingAndOnError)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    ASSERT_EQ(1., firstSample(node));
+
+    gate->hold(2);
+    gainOf(node)->setValue(-1.);
+    ASSERT_TRUE(pumpUntil([&]() { return gate->running() == 1; }));
+    EXPECT_TRUE(scheduler().published(node).cooking);
+    EXPECT_EQ(1., firstSample(node));
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    gate->open();
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    EXPECT_EQ("gain is negative", scheduler().published(node).error);
+    EXPECT_EQ(1., firstSample(node));
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ("gain is negative", message.toStdString());
+    EXPECT_EQ((int)eMessageTypeError, type);
+    const int cooks = gate->started();
+    pumpPosted();
+    EXPECT_EQ(cooks, gate->started());
+
+    gainOf(node)->setValue(2000.);
+    ASSERT_TRUE(pumpUntil([&]() { return gate->started() == cooks + 1 && isIdle(node); }));
+    EXPECT_NE(std::string::npos, scheduler().published(node).error.find("memory"));
+    EXPECT_EQ(1., firstSample(node));
+
+    gainOf(node)->setValue(5.);
+    ASSERT_TRUE(pumpUntil([&]() { return firstSample(node) == 5.; }));
+    EXPECT_TRUE(scheduler().published(node).error.empty());
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(CurveNetCookSchedulerTest, DiamondCooksUpstreamOnce)
+{
+    const NodePtr top = makeNode();
+    const NodePtr left = makeNode();
+    const NodePtr right = makeNode();
+    const NodePtr bottom = makeNode();
+    ASSERT_TRUE(effectOf(top) && effectOf(left) && effectOf(right) && effectOf(bottom));
+    gainOf(left)->setValue(10.);
+    gainOf(right)->setValue(100.);
+    connectNodes(top, left, 0, true);
+    connectNodes(top, right, 0, true);
+    connectNodes(left, bottom, 0, true);
+    connectNodes(right, bottom, 1, true);
+
+    effectOf(top)->gate->hold(1);
+    const SubscriptionPtr subscription = scheduler().subscribe(bottom, nullptr);
+    // Joins the cook the first subscription started.
+    const SubscriptionPtr upstream = scheduler().subscribe(top, nullptr);
+    ASSERT_TRUE(waitUntil([&]() { return effectOf(top)->gate->running() == 1; }));
+    pumpPosted();
+    EXPECT_EQ(0, effectOf(left)->gate->started());
+    EXPECT_EQ(0, effectOf(bottom)->gate->started());
+
+    effectOf(top)->gate->open();
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(bottom); }));
+    // (1 + 10) + (1 + 100) + 1.
+    EXPECT_EQ(113., firstSample(bottom));
+    EXPECT_EQ(1., firstSample(top));
+    EXPECT_EQ(1, effectOf(top)->gate->started());
+    EXPECT_EQ(1, effectOf(left)->gate->started());
+    EXPECT_EQ(1, effectOf(right)->gate->started());
+    EXPECT_EQ(1, effectOf(bottom)->gate->started());
+
+    // An error upstream is told downstream, whose own cook does not run.
+    gainOf(left)->setValue(-1.);
+    ASSERT_TRUE(pumpUntil([&]() { return !scheduler().published(bottom).error.empty(); }));
+    EXPECT_NE(std::string::npos, scheduler().published(bottom).error.find("gain is negative"));
+    EXPECT_EQ(113., firstSample(bottom));
+    EXPECT_TRUE(left->hasPersistentMessage());
+    EXPECT_FALSE(bottom->hasPersistentMessage());
+    EXPECT_EQ(1, effectOf(top)->gate->started());
+    EXPECT_EQ(1, effectOf(bottom)->gate->started());
+}
+
+TEST_F(CurveNetCookSchedulerTest, EditDuringCookDiscarded)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    gate->hold(1);
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(waitUntil([&]() { return gate->running() == 1; }));
+
+    // Back at the same hash, with the cook over before the main thread hears of either edit.
+    const U64 hash = node->getContentHash();
+    gainOf(node)->setValue(2.);
+    gainOf(node)->setValue(1.);
+    ASSERT_EQ(hash, node->getContentHash());
+    gate->open();
+    ASSERT_TRUE(waitUntil([&]() { return gate->running() == 0; }));
+    ASSERT_EQ(0, gate->cancelled());
+
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    EXPECT_EQ(2, gate->started());
+    EXPECT_EQ(1., firstSample(node));
+}
+
+TEST_F(CurveNetCookSchedulerTest, AlternatingHashStillShowsCooks)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    gate->hold(1000);
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(waitUntil([&]() { return gate->running() == 1; }));
+
+    // Each edit brings back a hash cooked for before. The first four of those cancel the running
+    // cook; from then on it is left running.
+    for (int edit = 1; edit <= 5; ++edit) {
+        gainOf(node)->setValue((edit % 2) ? 2. : 1.);
+        ASSERT_TRUE(pumpUntil([&]() { return (gate->started() == edit + 1) && (gate->cancelled() == edit); })) << edit;
+    }
+    gainOf(node)->setValue(1.);
+    for (int i = 0; i < 50; ++i) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    ASSERT_EQ(6, gate->started());
+    ASSERT_EQ(5, gate->cancelled());
+
+    // Finished for a hash that has moved on, it is shown while the next cook runs.
+    gate->release(6);
+    ASSERT_TRUE(pumpUntil([&]() { return gate->started() == 7; }));
+    EXPECT_EQ(2., firstSample(node));
+    EXPECT_TRUE(scheduler().published(node).cooking);
+
+    // The restarts still count, so another edit leaves this cook running too.
+    gainOf(node)->setValue(2.);
+    for (int i = 0; i < 50; ++i) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    EXPECT_EQ(7, gate->started());
+    EXPECT_EQ(5, gate->cancelled());
+
+    gate->open();
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && (firstSample(node) == 2.); }));
+    EXPECT_EQ(8, gate->started());
+    EXPECT_EQ(5, gate->cancelled());
+}
+
+TEST_F(CurveNetCookSchedulerTest, UnchangedHashDoesNotRecook)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    const CurveNetSampleSetConstPtr set = scheduler().published(node).set;
+    ASSERT_EQ(1, gate->started());
+
+    const U64 marks = node->getHashMarkCount();
+    gainOf(node)->setValue(2.);
+    gainOf(node)->setValue(1.);
+    ASSERT_NE(marks, node->getHashMarkCount());
+    pumpPosted();
+    EXPECT_TRUE(isIdle(node));
+    EXPECT_EQ(1, gate->started());
+    EXPECT_EQ(set, scheduler().published(node).set);
+
+    setProjectRange(1, 20);
+    ASSERT_TRUE(pumpUntil([&]() { return gate->started() == 2 && isIdle(node); }));
+    EXPECT_EQ(20u, scheduler().published(node).set->curve(0).sampleCount());
+}
+
+TEST_F(CurveNetCookSchedulerTest, LookupFromRenderThreadNeverCooks)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    CurveNetCookScheduler& cooks = scheduler();
+    const auto lookupOnThread = [&cooks, &node]() {
+        CurveNetSampleSetConstPtr set;
+        std::thread thread([&]() { set = cooks.lookup(node); });
+        thread.join();
+
+        return set;
+    };
+
+    EXPECT_FALSE(bool(lookupOnThread()));
+    pumpPosted();
+    EXPECT_EQ(0, gate->started());
+
+    const SubscriptionPtr subscription = cooks.subscribe(node, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    EXPECT_EQ(cooks.published(node).set, lookupOnThread());
+
+    // While the next state cooks there is no set for it, and looking does not wait.
+    gate->hold(2);
+    gainOf(node)->setValue(2.);
+    ASSERT_TRUE(pumpUntil([&]() { return gate->running() == 1; }));
+    EXPECT_FALSE(bool(lookupOnThread()));
+    EXPECT_EQ(2, gate->started());
+}
+
+TEST_F(CurveNetCookSchedulerTest, DeleteNodeAndResetMidCook)
+{
+    NodePtr node = makeNode();
+    NodePtr other = makeNode();
+    ASSERT_TRUE(effectOf(node) && effectOf(other));
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    const std::shared_ptr<CookGate> otherGate = effectOf(other)->gate;
+    const NodeWPtr weakNode = node;
+    const NodeWPtr weakOther = other;
+    gate->hold(1);
+    otherGate->hold(1);
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    const SubscriptionPtr otherSubscription = scheduler().subscribe(other, nullptr);
+    ASSERT_TRUE(waitUntil([&]() { return (gate->running() == 1) && (otherGate->running() == 1); }));
+
+    node->destroyNode(true, false);
+    EXPECT_EQ(0, gate->running());
+    EXPECT_EQ(1, gate->cancelled());
+    EXPECT_EQ(1, otherGate->running());
+    EXPECT_FALSE(bool(scheduler().published(node).set));
+    node.reset();
+    ASSERT_TRUE(pumpUntil([&]() { return !weakNode.lock(); }));
+    EXPECT_EQ(1, gate->started());
+
+    other.reset();
+    getApp()->getProject()->reset(false, true);
+    EXPECT_EQ(0, otherGate->running());
+    EXPECT_EQ(1, otherGate->started());
+    EXPECT_EQ(0u, scheduler().cache().entryCount());
+    ASSERT_TRUE(pumpUntil([&]() { return !weakOther.lock(); }));
+
+    // The scheduler still works for the next project.
+    const NodePtr next = makeNode();
+    ASSERT_TRUE(effectOf(next) != nullptr);
+    const SubscriptionPtr nextSubscription = scheduler().subscribe(next, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(next); }));
+    EXPECT_EQ(1., firstSample(next));
+}
+
+TEST_F(CurveNetCookSchedulerTest, SingleThreadPoolCompletes)
+{
+    const SingleThreadPool pool;
+    const NodePtr top = makeNode();
+    const NodePtr left = makeNode();
+    const NodePtr right = makeNode();
+    const NodePtr bottom = makeNode();
+    ASSERT_TRUE(effectOf(top) && effectOf(left) && effectOf(right) && effectOf(bottom));
+    connectNodes(top, left, 0, true);
+    connectNodes(top, right, 0, true);
+    connectNodes(left, bottom, 0, true);
+    connectNodes(right, bottom, 1, true);
+
+    SubscriptionPtr subscription = scheduler().subscribe(bottom, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(bottom); }));
+    EXPECT_EQ(5., firstSample(bottom));
+
+    // With the only thread taken by other work, tearing down does not wait for it.
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool release = false;
+    bool taken = false;
+    QThreadPool::globalInstance()->start([&]() {
+        std::unique_lock<std::mutex> lock(mutex);
+        taken = true;
+        changed.wait(lock, [&]() { return release; });
+    });
+    EXPECT_TRUE(waitUntil([&]() {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return taken;
+    }));
+    const int cooks = effectOf(bottom)->gate->started();
+    const std::shared_ptr<CookGate> gate = effectOf(bottom)->gate;
+    gainOf(bottom)->setValue(7.);
+    QCoreApplication::processEvents();
+    EXPECT_TRUE(scheduler().published(bottom).cooking);
+    bottom->destroyNode(true, false);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+        changed.notify_all();
+    }
+    QThreadPool::globalInstance()->waitForDone();
+    EXPECT_EQ(cooks, gate->started());
+}
+
+TEST_F(CurveNetCookSchedulerTest, FlippingExpressionFailureStands)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    ASSERT_NO_THROW(gainOf(node)->setExpression(0, "[4., 5.][0 if frame != 3 else 9]", false, false));
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node); }));
+    EXPECT_NE(std::string::npos, scheduler().published(node).error.find("frame 3"));
+    const int cooks = gate->started();
+    for (int i = 0; i < 50; ++i) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    EXPECT_TRUE(isIdle(node));
+    EXPECT_EQ(cooks, gate->started());
+
+    ASSERT_NO_THROW(gainOf(node)->setExpression(0, "frame + 1", false, false));
+    ASSERT_TRUE(pumpUntil([&]() { return firstSample(node) == 2.; }));
+    EXPECT_TRUE(scheduler().published(node).error.empty());
+}
+
+TEST_F(CurveNetCookSchedulerTest, EvictedInputsOfFailedNodeSettle)
+{
+    const NodePtr left = makeNode();
+    const NodePtr right = makeNode();
+    const NodePtr join = makeNode();
+    const NodePtr failing = makeNode();
+    const NodePtr bottom = makeNode();
+    ASSERT_TRUE(effectOf(left) && effectOf(right) && effectOf(join) && effectOf(failing) && effectOf(bottom));
+    gainOf(right)->setValue(2.);
+    gainOf(failing)->setValue(-1.);
+    connectNodes(left, failing, 0, true);
+    connectNodes(failing, join, 0, true);
+    connectNodes(right, join, 1, true);
+    connectNodes(join, bottom, 0, true);
+    connectNodes(left, bottom, 1, true);
+
+    // Room for the newest set only, so the two good inputs evict each other.
+    scheduler().cache().setBudget(0);
+    const SubscriptionPtr subscription = scheduler().subscribe(bottom, nullptr);
+    EXPECT_TRUE(pumpUntil([&]() { return !scheduler().published(bottom).error.empty() && isIdle(left) && isIdle(right); }));
+    for (int i = 0; i < 50; ++i) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    EXPECT_EQ(1, effectOf(left)->gate->started());
+    EXPECT_EQ(1, effectOf(right)->gate->started());
+    scheduler().cache().refreshBudget();
+}

@@ -443,6 +443,60 @@ public:
     static void setHashMarkTraceForTesting(const HashMarkTrace& trace);
 
     /**
+     * @brief Keeps a callback of observeHashMarks() registered. Destroy it on the main thread, in
+     * the callback itself if need be: the callback does not run again once this returns, even if
+     * a delivery is already posted.
+     **/
+    class HashMarkObserver {
+    public:
+        ~HashMarkObserver();
+
+        HashMarkObserver(const HashMarkObserver&) = delete;
+        HashMarkObserver& operator=(const HashMarkObserver&) = delete;
+
+    private:
+        friend class Node;
+
+        typedef std::shared_ptr<const std::function<void()>> CallbackPtr;
+
+        explicit HashMarkObserver(const CallbackPtr& callback);
+
+        CallbackPtr _callback;
+    };
+
+    /**
+     * @brief Calls callback on the main thread, from its event loop, after any hash of the process
+     * is marked dirty, however many marks came since the last call. Main thread only: returns null
+     * elsewhere, without a QCoreApplication, or for an empty callback.
+     *
+     * It hears every mark rather than those of chosen nodes because an edit marks only the edited
+     * node: the nodes downstream are marked by the next hash read, which may never come. The
+     * callback compares the hashes of the nodes it cares about, and those reads mark what the edit
+     * reaches. The same goes for invalidateAllHashes(): it moves an epoch that every hash read
+     * checks, so no node has to be walked to be told.
+     *
+     * - Marking: any thread, under any lock. A mark sets a flag and, if it was clear, posts one
+     *   event; the only lock is Qt's own, on the event queue. Without an observer it only loads
+     *   an atomic flag.
+     * - No mark is lost: a mark is complete, down to its place in the queue of nodes to walk from,
+     *   before it sets the flag, and a delivery clears the flag before it calls back. A mark
+     *   that finds the flag set is therefore seen by the hash reads of the delivery to come, and
+     *   any other posts a new one. A delivery may find nothing changed.
+     * - Registering: read the hashes to compare with after this returns. A mark that found no
+     *   observer is seen by those reads.
+     * - Removal and node destruction: a mark touches neither observers nor callbacks, only a
+     *   relay that is never destroyed, and the event names no node. The callback must hold its
+     *   nodes weakly, or otherwise know that they are alive.
+     * - Without a running event loop, as while a background render blocks the main thread, a
+     *   single event waits, however many marks come. A caller that cannot wait compares the hashes
+     *   itself.
+     *
+     * A callback that marks is called again, so it must not mark every time. One that runs a
+     * nested event loop may be re-entered.
+     **/
+    static std::unique_ptr<HashMarkObserver> observeHashMarks(const std::function<void()>& callback);
+
+    /**
      * @brief Called by every input edit, and by the dequeue that applies queued ones, once it has
      * decided whether to queue (`queued`: a render holds the node) and before it applies, with
      * render starts on `node` locked out: the hook must not start a render on that node or wait

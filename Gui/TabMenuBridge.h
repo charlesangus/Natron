@@ -59,6 +59,9 @@ struct NetworkFilter {
     std::optional<std::vector<std::string>> pluginIds;
     // Lists Backdrop, Dot and Input too, which a builder takes whatever its targets.
     bool withUtilityNodes = true;
+    // Whether the utility nodes include Input; false where the builder refuses it, as a curve
+    // network does.
+    bool withInputNode = true;
 };
 
 /**

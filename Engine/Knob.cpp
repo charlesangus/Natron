@@ -452,6 +452,31 @@ typedef std::vector<std::pair<int, KnobIWPtr> > MastersMap;
 ///a curve for each dimension
 typedef std::vector<CurvePtr> CurvesMap;
 
+// The knobs a dimension was told to depend on (see KnobHelper::setReadDependencies()).
+struct ReadTargets {
+    struct Target {
+        KnobIWPtr knob;
+        int dimension;
+        bool present; //< registered as a dependency, as neither it nor its node is deleted
+    };
+
+    std::vector<Target> targets;
+    std::vector<QMetaObject::Connection> connections; //< to the nodes holding the targets
+
+    void disconnectNodes()
+    {
+        for (const QMetaObject::Connection& connection : connections) {
+            QObject::disconnect(connection);
+        }
+        connections.clear();
+    }
+
+    ~ReadTargets()
+    {
+        disconnectNodes();
+    }
+};
+
 struct Expr
 {
     std::string expression; //< the one modified by Natron
@@ -477,6 +502,10 @@ struct Expr
     // Python the holder evaluates itself, whose reads are this dimension's dependencies while it
     // has no expression (see KnobHelper::setReadDependencyExpression()).
     std::string readDependencyExpression;
+
+    // Null unless the dimension was given targets, which readDependencyExpression excludes. Only
+    // the main thread changes it.
+    std::unique_ptr<ReadTargets> readTargets;
 
     // The deactivated nodes, with the names they had, that alone made the expression invalid. Its
     // text, function and listeners were left as they were, so once they are all back under those
@@ -960,6 +989,39 @@ linkMemberNode(const KnobI* knob)
     return NodePtr();
 }
 
+// Whether knob can be read: neither it nor the node it belongs to is deleted.
+bool
+isReadTargetPresent(const KnobI* knob)
+{
+    KnobHolder* holder = knob ? knob->getHolder() : 0;
+
+    if (!holder) {
+        return false;
+    }
+    if (!dynamic_cast<EffectInstance*>(holder) && !dynamic_cast<TrackMarker*>(holder)) {
+        return true;
+    }
+    const NodePtr node = linkMemberNode(knob);
+
+    return node && node->isActivated();
+}
+
+bool
+isNodeInside(NodePtr node,
+             const Node& enclosing)
+{
+    while (node) {
+        if (node.get() == &enclosing) {
+            return true;
+        }
+        const NodeCollectionPtr collection = node->getGroup();
+        NodeGroup* group = dynamic_cast<NodeGroup*>(collection.get());
+        node = group ? group->getNode() : NodePtr();
+    }
+
+    return false;
+}
+
 // Adds the nodes of the live members of the link groups of the knob's given dimension (or of all of
 // them for -1), the knob's own node included, to nodes.
 void
@@ -1019,6 +1081,7 @@ KnobHelper::deleteKnob()
     emitNodesLinksChanged(linkedNodes);
 
     KnobI::ListenerDimsMap listenersCpy = _imp->listeners;
+    std::vector<std::pair<KnobIPtr, int>> targetReaders;
 
     for (ListenerDimsMap::iterator it = listenersCpy.begin(); it != listenersCpy.end(); ++it) {
         KnobIPtr knob = it->first.lock();
@@ -1030,6 +1093,10 @@ KnobHelper::deleteKnob()
             knob->setKnobAsAliasOfThis(aliasKnob, false);
         }
         KnobHelper* isHelper = dynamic_cast<KnobHelper*>(knob.get());
+        bool readsTargets = false;
+        for (int i = 0; isHelper && !readsTargets && (i < knob->getDimension()); ++i) {
+            readsTargets = isHelper->hasReadTargets(i);
+        }
         for (int i = 0; i < knob->getDimension(); ++i) {
             if (isHelper) {
                 // Restoring the nodes it was missing would not bring this parameter back.
@@ -1040,10 +1107,22 @@ KnobHelper::deleteKnob()
                 // While this knob still has its holder: unregistering reaches the listener's
                 // holder with this knob as the master.
                 isHelper->removeExpressionDependencies(i, this);
+                if (isHelper->dropReadTarget(i, this)) {
+                    targetReaders.push_back(std::make_pair(knob, i));
+                }
+            }
+            if (readsTargets && knob->getExpression(i).empty()) {
+                // There is no expression to flag, and nothing would ever clear the error.
+                knob->unSlave(i, false);
+                continue;
             }
             knob->setExpressionInvalid( i, false, tr("%1: parameter does not exist").arg( QString::fromUtf8( getName().c_str() ) ).toStdString() );
             knob->unSlave(i, false);
         }
+    }
+    for (std::vector<std::pair<KnobIPtr, int>>::const_iterator it = targetReaders.begin(); it != targetReaders.end(); ++it) {
+        KnobHelper* reader = dynamic_cast<KnobHelper*>(it->first.get());
+        reader->notifyReadDependenciesChanged(it->second, eKnobReadDependencyDeleted, std::string(), std::string());
     }
 
     // A master lists this knob as a listener until it is unslaved, as clearing the expressions below
@@ -1059,6 +1138,11 @@ KnobHelper::deleteKnob()
     KnobHolder* holder = getHolder();
 
     for (int i = 0; i < getDimension(); ++i) {
+        std::unique_ptr<ReadTargets> targets;
+        {
+            QMutexLocker k(&_imp->expressionMutex);
+            targets.swap(_imp->expressions[i].readTargets);
+        }
         clearExpression(i, true);
     }
 
@@ -4299,7 +4383,7 @@ KnobHelper::setExpressionInternal(int dimension,
     bool hasReadDependencies;
     {
         QMutexLocker k(&_imp->expressionMutex);
-        hasReadDependencies = !_imp->expressions[dimension].readDependencyExpression.empty();
+        hasReadDependencies = !_imp->expressions[dimension].readDependencyExpression.empty() || _imp->expressions[dimension].readTargets;
     }
     if (hasReadDependencies) {
         // The expression's reads replace the read dependency source's until it is cleared.
@@ -4318,6 +4402,9 @@ KnobHelper::setExpressionInternal(int dimension,
         exprInvalid = e.what();
         exprCpy = expression;
         if (failIfInvalid) {
+            if (hasReadTargets(dimension)) {
+                reregisterReadTargets(dimension);
+            }
             throw;
         }
     }
@@ -4967,7 +5054,7 @@ KnobHelper::appendHashedMetadataSources(int dimension,
     {
         QMutexLocker k(&_imp->expressionMutex);
         const Expr& expr = _imp->expressions[dimension];
-        if (expr.originalExpression.empty()) {
+        if (expr.originalExpression.empty() && !expr.readTargets) {
             return;
         }
         dependencies = expr.dependencies;
@@ -5058,7 +5145,20 @@ KnobHelper::unregisterDriverRFVListener(int dimension,
         return;
     }
     for (const RFV::VariableDeclaration& variable : RFV::getDeclaredVariables(project.get())) {
-        if (variable.name == name) {
+        if (variable.name != name) {
+            continue;
+        }
+        bool isTarget = false;
+        {
+            QMutexLocker k(&_imp->expressionMutex);
+            const Expr& expr = _imp->expressions[dimension];
+            if (expr.originalExpression.empty() && expr.readTargets) {
+                for (const ReadTargets::Target& target : expr.readTargets->targets) {
+                    isTarget |= (target.knob.lock() == variable.knob);
+                }
+            }
+        }
+        if (!isTarget) {
             removeExpressionDependencies(dimension, variable.knob.get());
         }
     }
@@ -5146,10 +5246,13 @@ KnobHelper::registerReadDependencies(int dimension)
         }
         source = _imp->expressions[dimension].readDependencyExpression;
     }
-    if (source.empty() || !getHolder()) {
+    const bool hasTargets = hasReadTargets(dimension);
+    if ((source.empty() && !hasTargets) || !getHolder()) {
         return;
     }
-    {
+    if (hasTargets) {
+        registerReadTargets(dimension);
+    } else {
         EXPR_RECURSION_LEVEL();
         _imp->parseListenersFromExpression(dimension, source, true);
     }
@@ -5157,6 +5260,246 @@ KnobHelper::registerReadDependencies(int dimension)
     // simply does not depend on it.
     QMutexLocker k(&_imp->expressionMutex);
     _imp->expressions[dimension].metadataCycle.clear();
+}
+
+bool
+KnobHelper::hasReadTargets(int dimension) const
+{
+    QMutexLocker k(&_imp->expressionMutex);
+
+    return bool(_imp->expressions[dimension].readTargets);
+}
+
+void
+KnobHelper::registerReadTargets(int dimension)
+{
+    std::vector<ReadTargets::Target> targets;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        const Expr& expr = _imp->expressions[dimension];
+        if (!expr.readTargets) {
+            return;
+        }
+        targets = expr.readTargets->targets;
+    }
+    const KnobIPtr thisShared = shared_from_this();
+    std::vector<KnobIPtr> knobs;
+    std::set<NodePtr> nodes;
+    knobs.reserve(targets.size());
+    for (ReadTargets::Target& target : targets) {
+        knobs.push_back(target.knob.lock());
+        target.present = isReadTargetPresent(knobs.back().get());
+        const NodePtr node = linkMemberNode(knobs.back().get());
+        if (node) {
+            nodes.insert(node);
+        }
+    }
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        if (targets[i].present) {
+            knobs[i]->addListener(true, dimension, targets[i].dimension, thisShared);
+        }
+    }
+
+    // linksChanged() follows every change of a node being activated, whereas deactivated() is not
+    // emitted for a node that is being destroyed. Nor is linksChanged() if the node is gone by the
+    // end of the InputEditBatch it was deferred to, which leaves destroyed().
+    std::vector<QMetaObject::Connection> connections;
+    if (_signalSlotHandler) {
+        const KnobIWPtr weak = thisShared;
+        const auto nodeChanged = [weak, dimension]() {
+            const KnobIPtr knob = weak.lock();
+            KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
+            if (helper) {
+                helper->onReadTargetNodeChanged(dimension);
+            }
+        };
+        for (const NodePtr& node : nodes) {
+            connections.push_back(QObject::connect(node.get(), &Node::linksChanged, _signalSlotHandler.get(), nodeChanged));
+            connections.push_back(QObject::connect(node.get(), &QObject::destroyed, _signalSlotHandler.get(), nodeChanged));
+        }
+    }
+    QMutexLocker k(&_imp->expressionMutex);
+    ReadTargets& registered = *_imp->expressions[dimension].readTargets;
+    registered.targets.swap(targets);
+    registered.connections.swap(connections);
+}
+
+void
+KnobHelper::reregisterReadTargets(int dimension)
+{
+    std::vector<QMetaObject::Connection> connections;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        connections.swap(_imp->expressions[dimension].readTargets->connections);
+    }
+    for (const QMetaObject::Connection& connection : connections) {
+        QObject::disconnect(connection);
+    }
+    KnobContentWrite write;
+    removeExpressionDependencies(dimension, NULL);
+    if (hasDrivers()) {
+        _imp->registerDriverRFVListeners(dimension);
+    }
+    registerReadDependencies(dimension);
+    invalidateContentHash();
+}
+
+void
+KnobHelper::onReadTargetNodeChanged(int dimension)
+{
+    std::vector<ReadTargets::Target> targets;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        const Expr& expr = _imp->expressions[dimension];
+        if (!expr.readTargets || !expr.originalExpression.empty()) {
+            return;
+        }
+        targets = expr.readTargets->targets;
+    }
+    bool deleted = false;
+    bool restored = false;
+    for (const ReadTargets::Target& target : targets) {
+        const bool present = isReadTargetPresent(target.knob.lock().get());
+        deleted |= target.present && !present;
+        restored |= !target.present && present;
+    }
+    if (!deleted && !restored) {
+        return;
+    }
+    reregisterReadTargets(dimension);
+    if (deleted) {
+        notifyReadDependenciesChanged(dimension, eKnobReadDependencyDeleted, std::string(), std::string());
+    }
+    if (restored) {
+        notifyReadDependenciesChanged(dimension, eKnobReadDependencyRestored, std::string(), std::string());
+    }
+}
+
+bool
+KnobHelper::dropReadTarget(int dimension,
+                           const KnobI* target)
+{
+    bool wasPresent = false;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        const Expr& expr = _imp->expressions[dimension];
+        if (!expr.readTargets) {
+            return false;
+        }
+        std::vector<ReadTargets::Target>& targets = expr.readTargets->targets;
+        for (std::vector<ReadTargets::Target>::iterator it = targets.begin(); it != targets.end();) {
+            if (it->knob.lock().get() == target) {
+                wasPresent |= it->present;
+                it = targets.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (!expr.originalExpression.empty()) {
+            return false;
+        }
+    }
+    if (wasPresent) {
+        KnobContentWrite write;
+        invalidateContentHash();
+    }
+
+    return wasPresent;
+}
+
+void
+KnobHelper::notifyReadDependenciesChanged(int dimension,
+                                          KnobReadDependencyChangeEnum change,
+                                          const std::string& oldName,
+                                          const std::string& newName)
+{
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    if (!held.holder) {
+        return;
+    }
+    const AppInstancePtr app = held.holder->getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (project && project->isProjectClosing()) {
+        return;
+    }
+    held.holder->onReadDependenciesChanged(shared_from_this(), dimension, change, oldName, newName);
+}
+
+void
+KnobHelper::notifyReadTargetsRenamed(const Node& node,
+                                     const std::string& oldName,
+                                     const std::string& newName)
+{
+    for (int i = 0; i < getDimension(); ++i) {
+        std::vector<KnobIPtr> targets;
+        {
+            QMutexLocker k(&_imp->expressionMutex);
+            const Expr& expr = _imp->expressions[i];
+            if (!expr.readTargets || !expr.originalExpression.empty()) {
+                continue;
+            }
+            for (const ReadTargets::Target& target : expr.readTargets->targets) {
+                targets.push_back(target.knob.lock());
+            }
+        }
+        for (const KnobIPtr& target : targets) {
+            if (isNodeInside(linkMemberNode(target.get()), node)) {
+                notifyReadDependenciesChanged(i, eKnobReadDependencyRenamed, oldName, newName);
+                break;
+            }
+        }
+    }
+}
+
+void
+KnobHelper::setReadDependencies(int dimension,
+                                const std::vector<std::pair<KnobIPtr, int>>& targets)
+{
+    if ((dimension < 0) || (dimension >= getDimension())) {
+        return;
+    }
+    std::unique_ptr<ReadTargets> replaced = std::make_unique<ReadTargets>();
+    std::set<std::pair<const KnobI*, int>> seen;
+    for (const std::pair<KnobIPtr, int>& target : targets) {
+        const KnobIPtr& knob = target.first;
+        if (!knob || (target.second < -1) || (target.second >= knob->getDimension())) {
+            continue;
+        }
+        if ((knob.get() == this) && ((target.second == -1) || (target.second == dimension))) {
+            continue;
+        }
+        if (seen.insert(std::make_pair(static_cast<const KnobI*>(knob.get()), target.second)).second) {
+            replaced->targets.push_back(ReadTargets::Target { knob, target.second, false });
+        }
+    }
+
+    bool hadSource;
+    bool hasExpression;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        Expr& expr = _imp->expressions[dimension];
+        if (expr.readTargets) {
+            const std::vector<ReadTargets::Target>& current = expr.readTargets->targets;
+            const bool same = std::equal(current.begin(), current.end(), replaced->targets.begin(), replaced->targets.end(), [](const ReadTargets::Target& a, const ReadTargets::Target& b) {
+                return (a.dimension == b.dimension) && (a.knob.lock() == b.knob.lock());
+            });
+            if (same) {
+                return;
+            }
+        }
+        expr.readTargets.swap(replaced);
+        hadSource = !expr.readDependencyExpression.empty();
+        expr.readDependencyExpression.clear();
+        hasExpression = !expr.originalExpression.empty();
+    }
+    replaced.reset();
+    if (hasExpression) {
+        return;
+    }
+    reregisterReadTargets(dimension);
+    if (hadSource) {
+        refreshRFVReads();
+    }
 }
 
 void
@@ -5167,14 +5510,17 @@ KnobHelper::setReadDependencyExpression(int dimension,
         return;
     }
     bool hasExpression;
+    std::unique_ptr<ReadTargets> replacedTargets;
     {
         QMutexLocker k(&_imp->expressionMutex);
         if (_imp->expressions[dimension].readDependencyExpression == source) {
             return;
         }
         _imp->expressions[dimension].readDependencyExpression = source;
+        replacedTargets.swap(_imp->expressions[dimension].readTargets);
         hasExpression = !_imp->expressions[dimension].originalExpression.empty();
     }
+    replacedTargets.reset();
     if (hasExpression) {
         return;
     }
@@ -5196,9 +5542,15 @@ KnobHelper::refreshReadDependencies()
 {
     for (int i = 0; i < getDimension(); ++i) {
         bool refresh;
+        bool refreshTargets;
         {
             QMutexLocker k(&_imp->expressionMutex);
+            refreshTargets = _imp->expressions[i].originalExpression.empty() && _imp->expressions[i].readTargets;
             refresh = _imp->expressions[i].originalExpression.empty() && !_imp->expressions[i].readDependencyExpression.empty();
+        }
+        if (refreshTargets) {
+            reregisterReadTargets(i);
+            notifyReadDependenciesChanged(i, eKnobReadDependencyRefreshed, std::string(), std::string());
         }
         if (!refresh) {
             continue;
@@ -5234,7 +5586,10 @@ KnobHelper::clearExpression(int dimension,
         _imp->expressions[dimension].functionGeneration = 0;
     }
     Py_XDECREF(function);
-    removeExpressionDependencies(dimension, NULL);
+    // Without an expression, the dependencies are not one's to remove.
+    if (hadExpression || !hasReadTargets(dimension)) {
+        removeExpressionDependencies(dimension, NULL);
+    }
     if (hadExpression) {
         moveHashedMetadataSourcesGeneration();
         onExpressionReplaced(dimension);
@@ -5266,6 +5621,11 @@ KnobHelper::expressionChanged(int dimension)
 
     // Setting or clearing an expression does not go through evaluateValueChange().
     pushStateToLinkGroups(dimension, getCurrentTime(), ViewIdx(0), eValueChangedReasonNatronInternalEdited);
+
+    // Nothing was announced while the expression stood in for the targets.
+    if (hasReadTargets(dimension) && getExpression(dimension).empty()) {
+        notifyReadDependenciesChanged(dimension, eKnobReadDependencyRefreshed, std::string(), std::string());
+    }
 }
 
 static std::string

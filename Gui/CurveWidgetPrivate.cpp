@@ -702,7 +702,7 @@ CurveWidgetPrivate::isNearbyKeyFrame(const QPoint & pt,
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
     for (Curves::const_iterator it = _curves.begin(); it != _curves.end(); ++it) {
-        if ( (*it)->isVisible() ) {
+        if ((*it)->isVisible() && (*it)->isEditable()) {
             KeyFrameSet set = (*it)->getKeyFrames();
             KeyFrameSet::const_iterator it2 = set.begin();
             KeyFrameSet::const_iterator prev = set.end();
@@ -1084,7 +1084,7 @@ CurveWidgetPrivate::keyFramesWithinRect(const QRectF & rect,
     double bottom = rect.topLeft().y();
     double top = rect.bottomRight().y();
     for (Curves::const_iterator it = _curves.begin(); it != _curves.end(); ++it) {
-        if ( (*it)->isVisible() ) {
+        if ((*it)->isVisible() && (*it)->isEditable()) {
             std::list<KeyPtr>& selectedKeys = (*keys)[*it];
             KeyFrameSet set = (*it)->getKeyFrames();
             if ( set.empty() ) {
@@ -1575,6 +1575,10 @@ CurveWidgetPrivate::setSelectedKeysInterpolation(KeyframeTypeEnum type)
 void
 CurveWidgetPrivate::insertSelectedKeyFrameConditionnaly(const KeyPtr &key)
 {
+    if (!key->curve->isEditable()) {
+        return;
+    }
+
     //insert it into the _selectedKeyFrames
     bool alreadySelected = false;
 

@@ -47,6 +47,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/PortTypes.h"
@@ -283,6 +284,7 @@ networkContext(const TabMenuBridge::NetworkFilter& network)
         setStrings(context, "networkPluginIds", *network.pluginIds);
     }
     PyDict_SetItemString(context, "networkUtilityNodes", network.withUtilityNodes ? Py_True : Py_False);
+    PyDict_SetItemString(context, "networkInputNode", network.withInputNode ? Py_True : Py_False);
 
     return context;
 }
@@ -684,6 +686,7 @@ networkFilterOf(NodeGraph* graph)
     if (anyRefused) {
         filter.pluginIds = creatable;
     }
+    filter.withInputNode = !(builder->supportsTarget(kCurveNetTarget) && builder->refusesNewNode(PLUGINID_NATRON_INPUT, nullptr));
 
     return filter;
 }

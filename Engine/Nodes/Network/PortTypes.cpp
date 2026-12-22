@@ -50,7 +50,7 @@ portTypeColor(PortTypeClass typeClass)
         return { 30, 170, 160 };
     case PortTypeClass::Texture:
         return { 250, 180, 120 };
-    case PortTypeClass::Channel:
+    case PortTypeClass::Curve:
         return { 220, 50, 200 };
     case PortTypeClass::Custom:
         break;

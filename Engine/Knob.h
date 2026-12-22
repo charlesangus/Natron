@@ -63,6 +63,23 @@ NATRON_NAMESPACE_ENTER
 class ContentHasher;
 
 /**
+ * @brief Why KnobHolder::onReadDependenciesChanged() is called.
+ **/
+enum KnobReadDependencyChangeEnum {
+    // A node holding a target, or a group enclosing one, has a new script name.
+    eKnobReadDependencyRenamed = 0,
+
+    // A target was deleted, or its node was. The dimension no longer depends on it.
+    eKnobReadDependencyDeleted,
+
+    // The deletion of a target's node was undone. The dimension depends on it again.
+    eKnobReadDependencyRestored,
+
+    // Targets named by saved or pasted values may resolve now, or resolve differently.
+    eKnobReadDependencyRefreshed
+};
+
+/**
  * @brief KnobI is deliberately not a QObject: knobs are created in large
  * numbers and must stay lightweight and copyable. This companion class
  * carries the signals a knob needs to emit on its behalf.
@@ -2432,15 +2449,66 @@ public:
      * then moves this knob's content hash and reaches it as a listener. Replaces what the
      * previous source registered; an empty source registers nothing. While the dimension has an
      * expression, its dependencies are the expression's and the source only waits for it to be
-     * cleared. Setting the source it already has does nothing. Main thread only; never throws.
+     * cleared. Setting the source it already has does nothing. A source that is not empty
+     * replaces the targets of setReadDependencies(). Main thread only; never throws.
      **/
     void setReadDependencyExpression(int dimension, const std::string& source);
 
     /**
+     * @brief Has dimension depend on targets, each a knob and one of its dimensions or -1 for all
+     * of them, as setReadDependencyExpression() does for what a source reads, but without Python.
+     * For a holder that reads other knobs named by a value of this one: an edit of a target then
+     * moves this knob's content hash and reaches it as a listener.
+     *
+     * Threading: main thread only, as are the holder's calls below. The hash that results may be
+     * read from any thread. Never throws.
+     *
+     * Ownership: targets are held weakly, so depending on a knob keeps neither it nor its node
+     * alive. The list belongs to this knob and goes with it. It is not saved: the holder saves the
+     * names it resolved the targets from.
+     *
+     * Replacement: targets replace the previous ones, and the source of
+     * setReadDependencyExpression(), which in turn replaces them. An empty list depends on nothing
+     * but still has the holder told of a refresh. Setting the same list again does nothing. Null
+     * knobs, dimensions a knob does not have, repeats, and the dimension itself are left out. While
+     * the dimension has an expression, the list only waits for it to be cleared.
+     *
+     * Changes to the targets reach KnobHolder::onReadDependenciesChanged() of this knob's holder:
+     * - The deletion of a target, or of its node or a group enclosing it, takes it out of the
+     *   dependencies. Undoing the deletion of the node puts it back in its place, so the hash is
+     *   what it was. A deleted parameter does not come back: undoing that creates another knob,
+     *   which nothing announces.
+     * - A new script name of a target's node, or of a group enclosing it, leaves the dependencies
+     *   and the hash alone. A new script name of the target itself is not announced.
+     * - Nodes do not move between groups: moving one creates a copy and deletes the original, which
+     *   is announced as a deletion. The holder resolves the copy itself.
+     * - After a load, a paste or an applied preset, restoring this knob calls
+     *   refreshReadDependencies(), which announces a refresh once every node exists. The holder
+     *   resolves its names and calls this again.
+     *
+     * A target may be in any group, or a parameter of the project.
+     *
+     * A cycle of reads is not refused: hashing closes it with a fixed marker and a change visits
+     * each knob once, so neither recurses without end. The holder must refuse one it cannot
+     * evaluate. The exception is a target reading the metadata of a node whose hash depends on this
+     * dimension: it is left out silently, as the hash of that node could not be computed.
+     **/
+    void setReadDependencies(int dimension, const std::vector<std::pair<KnobIPtr, int>>& targets);
+
+    /**
      * @brief Registers the read dependencies of every dimension's setReadDependencyExpression()
-     * source again, for the knobs and nodes that exist now (once a project is loaded).
+     * source or setReadDependencies() targets again, for the knobs and nodes that exist now (once a
+     * project is loaded). The holder is told of the refresh of each dimension with targets. Main
+     * thread only.
      **/
     void refreshReadDependencies();
+
+    /**
+     * @brief Tells the holder of each dimension with a target of setReadDependencies() in node, or
+     * in a group node encloses, that the fully qualified script name of node went from oldName to
+     * newName. Main thread only.
+     **/
+    void notifyReadTargetsRenamed(const Node& node, const std::string& oldName, const std::string& newName);
 
     /**
      * @brief Has every invalidateContentHash() of this knob also move generation, for an owner
@@ -2813,9 +2881,27 @@ private:
     // reads that variable too.
     void unregisterDriverRFVListener(int dimension, const std::string& name);
 
-    // Re-registers the dependencies of the dimension's read dependency source, if it has one and
-    // no expression.
+    // Re-registers the dependencies of the dimension's read dependency source or targets, if it has
+    // either and no expression.
     void registerReadDependencies(int dimension);
+
+    // Whether setReadDependencies() manages the dimension, even with no target.
+    bool hasReadTargets(int dimension) const;
+
+    // The part of registerReadDependencies() for the targets of setReadDependencies().
+    void registerReadTargets(int dimension);
+
+    // Drops every dependency of a dimension with targets and no expression, and registers those
+    // that hold now.
+    void reregisterReadTargets(int dimension);
+
+    // Follows the deletion of the node of a target, or its undoing.
+    void onReadTargetNodeChanged(int dimension);
+
+    // Forgets target, which is being deleted. Returns whether the dimension depended on it.
+    bool dropReadTarget(int dimension, const KnobI* target);
+
+    void notifyReadDependenciesChanged(int dimension, KnobReadDependencyChangeEnum change, const std::string& oldName, const std::string& newName);
 
     // Recomputes getRFVReadSet() and swaps the context read source holding it.
     void refreshRFVReads();
@@ -4008,6 +4094,28 @@ public:
                               int /*dimension*/,
                               bool /*isSlave*/,
                               bool /*isExpression*/)
+    {
+    }
+
+    /**
+     * @brief Called on the main thread when something happened to the knobs that dimension of
+     * reader, a knob of this holder, was given with KnobHelper::setReadDependencies(). Its
+     * dependencies and hash are up to date by then. Called once per dimension and change, however
+     * many targets it affects, and not while the project closes.
+     *
+     * oldName and newName are only set for a rename: the fully qualified script names, before and
+     * after, of the node that holds the target or of a group around it.
+     *
+     * The holder may set values and call setReadDependencies() from here, except that on a
+     * deletion it must not leave out the deleted targets: they are kept to be restored. A deleted
+     * parameter can still be found by name during the call. The holder's own node may be deleted
+     * too, when it went with the target.
+     **/
+    virtual void onReadDependenciesChanged(const KnobIPtr& /*reader*/,
+                                           int /*dimension*/,
+                                           KnobReadDependencyChangeEnum /*change*/,
+                                           const std::string& /*oldName*/,
+                                           const std::string& /*newName*/)
     {
     }
 

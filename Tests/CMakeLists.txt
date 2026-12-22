@@ -507,6 +507,8 @@ set(GuiTests_SOURCES
     AssetGalleryModel_Test.cpp
     AssetGalleryScanner_Test.cpp
     AssetGalleryThumbnails_Test.cpp
+    CurveNetCurveGui_Test.cpp
+    CurveNetworkUndo_Test.cpp
     ColorAdjustPanel_Test.cpp
     ColorEditSlider_Test.cpp
     ColorKnobUndoMerge_Test.cpp
@@ -551,6 +553,7 @@ set(GuiTests_SOURCES
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
+    ReadOnlyCurveGui_Test.cpp
     RenderDialogRange_Test.cpp
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp

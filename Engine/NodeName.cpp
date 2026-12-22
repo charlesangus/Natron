@@ -502,6 +502,17 @@ Node::setNameInternal(const std::string& name,
                 names.insert(newName);
                 app->recheckInvalidExpressionsReferencing(names);
             }
+            if (!oldName.empty()) {
+                // Every listener, whatever its record says: the records merged above lose which
+                // dimensions read, and each knob knows its own targets.
+                for (KnobI::ListenerDimsMap::const_iterator it = dependencies.begin(); it != dependencies.end(); ++it) {
+                    KnobIPtr listener = it->first.lock();
+                    KnobHelper* reader = dynamic_cast<KnobHelper*>(listener.get());
+                    if (reader) {
+                        reader->notifyReadTargetsRenamed(*this, fullOldName, fullySpecifiedName);
+                    }
+                }
+            }
         }
     }
 

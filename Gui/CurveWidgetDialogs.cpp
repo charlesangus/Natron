@@ -32,13 +32,14 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 //// /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QKeyEvent>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
-#include <QCoreApplication>
 #include <QApplication>
-#include <QHBoxLayout> // in QtGui on Qt4, in QtWidgets on Qt5
-#include <QVBoxLayout> // in QtGui on Qt4, in QtWidgets on Qt5
-#include <QThread>
-#include <QSettings>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QHBoxLayout> // in QtGui on Qt4, in QtWidgets on Qt5
+#include <QScrollArea>
+#include <QSettings>
+#include <QThread>
+#include <QVBoxLayout> // in QtGui on Qt4, in QtWidgets on Qt5
 
 #include "Engine/AppManager.h" // appPTR
 #include "Engine/Knob.h"
@@ -58,6 +59,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/SpinBox.h" // SpinBox
 
 NATRON_NAMESPACE_ENTER
+
+static const std::size_t kMaxColumnsWithoutScrolling = 12;
 
 ImportExportCurveDialog::ImportExportCurveDialog(bool isExportDialog,
                                                  const std::vector<CurveGuiPtr> & curves,
@@ -100,7 +103,15 @@ ImportExportCurveDialog::ImportExportCurveDialog(bool isExportDialog,
         xstart = std::numeric_limits<double>::infinity();
         xend = -std::numeric_limits<double>::infinity();
         for (size_t i = 0; i < curves.size(); ++i) {
-            std::pair<double, double> r = curves[i]->getInternalCurve()->getXRange();
+            std::pair<double, double> r;
+            RectD plotBounds;
+            if (CurvePtr internalCurve = curves[i]->getInternalCurve()) {
+                r = internalCurve->getXRange();
+            } else if (curves[i]->getPlotBounds(&plotBounds)) {
+                r = std::make_pair(plotBounds.left(), plotBounds.right());
+            } else {
+                continue;
+            }
             if (r.first < xstart) {
                 xstart = r.first;
             }
@@ -186,10 +197,23 @@ ImportExportCurveDialog::ImportExportCurveDialog(bool isExportDialog,
     }
 
     ////curves columns
+    // A node can show hundreds of curves, which would push the buttons off the screen.
+    QWidget* columnsParent = this;
+    QVBoxLayout* columnsLayout = _mainLayout;
+    if (curves.size() > kMaxColumnsWithoutScrolling) {
+        QScrollArea* scrollArea = new QScrollArea(this);
+        scrollArea->setWidgetResizable(true);
+        scrollArea->setFrameShape(QFrame::NoFrame);
+        columnsParent = new QWidget(scrollArea);
+        columnsLayout = new QVBoxLayout(columnsParent);
+        columnsLayout->setContentsMargins(0, 0, 0, 0);
+        scrollArea->setWidget(columnsParent);
+        _mainLayout->addWidget(scrollArea);
+    }
     for (U32 i = 0; i < curves.size(); ++i) {
         CurveColumn column;
         column._curve = curves[i];
-        column._curveContainer = new QWidget(this);
+        column._curveContainer = new QWidget(columnsParent);
         column._curveLayout = new QHBoxLayout(column._curveContainer);
         column._curveLabel = new Label( tr("%1 column:").arg( curves[i]->getName() ) );
         column._curveLabel->setFont( QApplication::font() ); // necessary, or the labels will get the default font size
@@ -198,7 +222,7 @@ ImportExportCurveDialog::ImportExportCurveDialog(bool isExportDialog,
         column._curveSpinBox->setValue( (double)i + 1. );
         column._curveLayout->addWidget(column._curveSpinBox);
         _curveColumns.push_back(column);
-        _mainLayout->addWidget(column._curveContainer);
+        columnsLayout->addWidget(column._curveContainer);
     }
     /////buttons
     _buttonBox = new DialogButtonBox(QDialogButtonBox::StandardButtons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel), Qt::Horizontal, this);

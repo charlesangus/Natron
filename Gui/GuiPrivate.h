@@ -323,13 +323,15 @@ public:
     // one target, a button per category; only those of pluginIds when set, and one for Backdrop.
     // Sets the network mode the mode button shows.
     void addNetworkToolButtons(const std::vector<std::string>& targets,
-                               const std::optional<std::vector<std::string>>& pluginIds);
+                               const std::optional<std::vector<std::string>>& pluginIds,
+                               bool withInputNode);
 
     // Empty for the nodes menu's buttons; otherwise names the targets of the builder whose graph
     // was last selected, which it writes to *targets, and the node types it takes when it refuses
     // some, which it writes to *pluginIds (see TabMenuBridge::networkFilterOf()).
     std::string nodesToolBoxContext(std::vector<std::string>* targets,
-                                    std::optional<std::vector<std::string>>* pluginIds) const;
+                                    std::optional<std::vector<std::string>>* pluginIds,
+                                    bool* withInputNode) const;
 
     void rebuildNodesToolBox();
 

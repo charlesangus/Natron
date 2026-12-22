@@ -33,6 +33,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -276,9 +277,16 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
             why = "A Group takes its inputs through Group Input nodes, not Input nodes.";
         } else if (getGraphInputCount() > 0) {
             why = "This graph takes its inputs through its Input nodes and has no room for another.";
+        } else if (supportsTarget(kCurveNetTarget)) {
+            why = "A curve network takes no image input.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
-        if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
+        if (supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)) {
+            why = "A curve network holds curve nodes only, not " + layout->label + " nodes.";
+        } else if (!supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)
+                   && std::find(layout->targets.begin(), layout->targets.end(), std::string(kCurveNetTarget)) != layout->targets.end()) {
+            why = "Curve nodes belong inside a curve network only, not " + getPluginLabel() + " graphs.";
+        } else if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
             why = "This graph holds " + std::to_string(getGraphInputCount()) + " " + layout->label + " nodes, one for each of its inputs.";
         } else if (layout->groupConnector && !group) {
             why = layout->label + " nodes belong inside a Group only.";
@@ -291,6 +299,8 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
     } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
         // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
         why = "Only Groups can be created inside this graph, not other builders.";
+    } else if (supportsTarget(kCurveNetTarget) && isUnnestedBuilder(pluginId)) {
+        why = "A curve network cannot be created inside another one.";
     }
     if (why.empty()) {
         return false;

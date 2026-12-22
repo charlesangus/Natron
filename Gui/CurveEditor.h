@@ -415,6 +415,11 @@ public:
     void removeNode(NodeGui* node);
 
     /**
+     * @brief Shows the parameters node has now. The rows of its curves stay as they are.
+     **/
+    void refreshNode(const NodeGuiPtr& node);
+
+    /**
      * @brief While one lives, removeNode() leaves recentring the curves to the end of the
      * outermost one, which does it once if removeNode() was called.
      **/
@@ -485,7 +490,14 @@ private:
     virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
     virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL;
     virtual void keyReleaseEvent(QKeyEvent* e) OVERRIDE FINAL;
+    virtual void showEvent(QShowEvent* e) OVERRIDE FINAL;
+    virtual void hideEvent(QHideEvent* e) OVERRIDE FINAL;
 
+    void setCurveNetsShown(bool shown);
+
+    void addNodeRows(const NodeGuiPtr& node, std::unique_ptr<CurveNetEditorContext> curveNet);
+
+    void removeNodeRows(NodeGui* node);
 
     void recursiveSelect(QTreeWidgetItem* cur, std::vector<CurveGuiPtr> *curves, bool inspectRotos = true);
 

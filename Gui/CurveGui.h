@@ -32,18 +32,43 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <vector>
 
-#include <QObject> // QObject
 #include <QColor> // QColor
+#include <QObject> // QObject
+#include <QPointF>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/Curve.h" // Curve
+
+#include "Engine/RectD.h"
 
 #include "Gui/CurveGui.h" // Curves
 #include "Gui/GuiFwd.h"
 
 NATRON_NAMESPACE_ENTER
 
+/**
+ * @brief A curve drawn in a CurveWidget. It is normally backed by a Curve, whose keyframes the
+ * widget edits.
+ *
+ * A subclass can also be a read-only plot of sampled data with no Curve behind it. It passes a
+ * null CurvePtr to the constructor, and must implement:
+ *  - isEditable(), returning false. The widget then never selects, moves, adds, pastes or
+ *    deletes keys on it, and undo commands skip it. It can still be shown, hidden and selected
+ *    as a whole, framed, and exported to ASCII.
+ *  - evaluate(), finite and defined for every finite x, including outside the sampled range. It
+ *    is called for one x at a time: on a click, to place the name, and per exported line.
+ *    useExpr has no meaning for it.
+ *  - getPlotBounds(), the extent of the samples, used to frame the plot and to prefill the
+ *    export range.
+ *  - drawCurve(), since the base class only draws the segments between keyframes. It is called
+ *    on every paint for every visible curve, so it should read the samples directly rather than
+ *    through evaluate(), and draw no more than a few vertices per pixel column. The current
+ *    context is the widget's and its projection is in curve coordinates. It must do nothing
+ *    when the curve is not visible, and leave the GL state as it found it.
+ *
+ * The other virtual functions have defaults that suit a curve with no keyframes.
+ **/
 class CurveGui
     : public QObject
 {
@@ -119,9 +144,31 @@ public:
      * The coordinates are those of the curve, not of the widget.
      **/
     virtual double evaluate(bool useExpr, double x) const = 0;
+
+    /**
+     * @brief The curve holding the keyframes, or null for a read-only plot.
+     **/
     virtual CurvePtr  getInternalCurve() const;
 
-    void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio);
+    /**
+     * @brief False for a read-only plot, which has no keyframes to select or change.
+     **/
+    virtual bool isEditable() const
+    {
+        return true;
+    }
+
+    /**
+     * @brief The extent of what is plotted, in curve coordinates, for a curve that has no
+     * keyframes to compute it from. A flat plot may give a rectangle of zero height.
+     * @returns False if there is nothing to frame, leaving bounds untouched.
+     **/
+    virtual bool getPlotBounds(RectD* bounds) const;
+
+    /**
+     * @param curveIndex The position of this curve among the curvesCount visible ones.
+     **/
+    virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio);
 
     virtual Curve::YRange getCurveYRange() const;
     virtual bool areKeyFramesTimeClampedToIntegers() const;
@@ -129,8 +176,29 @@ public:
     virtual bool areKeyFramesValuesClampedToIntegers() const;
     virtual bool isYComponentMovable() const;
     virtual KeyFrameSet getKeyFrames() const;
-    virtual int getKeyFrameIndex(double time) const = 0;
-    virtual KeyFrame setKeyFrameInterpolation(KeyframeTypeEnum interp, int index) = 0;
+    virtual int getKeyFrameIndex(double time) const;
+    virtual KeyFrame setKeyFrameInterpolation(KeyframeTypeEnum interp, int index);
+
+protected:
+    // For drawCurve() in subclasses, which have no access to the widget's own versions.
+
+    QPointF toCurveCoordinates(double widgetX, double widgetY) const;
+    QPointF toWidgetCoordinates(double x, double y) const;
+
+    /**
+     * @brief The part of the curve coordinates shown by the widget.
+     **/
+    RectD getVisibleRect() const;
+
+    /**
+     * @brief The curve's colour, or the selection colour while it is selected.
+     **/
+    QColor getDrawColor() const;
+
+    /**
+     * @brief Draws the curve's name along it, spread out from the names of the other curves.
+     **/
+    void drawName(int curveIndex, int curvesCount) const;
 
 private:
 

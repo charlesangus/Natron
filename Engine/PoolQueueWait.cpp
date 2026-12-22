@@ -125,6 +125,8 @@ PoolQueueWait::className(Class cls)
         return "parallel_for";
     case eClassHandoff:
         return "handoff";
+    case eClassCurveNetCook:
+        return "curve_net_cook";
     case eClassCount:
         break;
     }

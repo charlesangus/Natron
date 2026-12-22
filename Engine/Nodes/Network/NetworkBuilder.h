@@ -122,7 +122,8 @@ public:
      * Input or a result node, elsewhere a Group connector; a graph input beyond
      * getGraphInputCount(), and an Input where there are graph inputs; and, in a kernel-target builder, a
      * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Builders of other
-     * targets, such as material builders, nest freely. *reason, if given, receives why.
+     * targets, such as material builders, nest freely. A curve-target builder refuses Inputs, such
+     * nested builders and every network node of other targets only. *reason, if given, receives why.
      **/
     bool refusesNewNode(const std::string& pluginId,
                         std::string* reason) const;

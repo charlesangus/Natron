@@ -54,6 +54,8 @@
 NATRON_NAMESPACE_ENTER
 
 struct AppInstancePrivate;
+class CurveNetCookScheduler;
+class CurveNetKnobDrivers;
 class SessionClient;
 class SessionHost;
 class SessionPresence;
@@ -326,6 +328,17 @@ public:
     virtual void aboutToDestroyProjectNodes()
     {
     }
+
+    /**
+     * @brief What cooks this project's curve nodes; null only while the instance is destroyed.
+     **/
+    CurveNetCookScheduler* getCurveNetCookScheduler() const;
+
+    /**
+     * @brief Which curve nodes drive which knobs of this project; null only while the instance is
+     * destroyed.
+     **/
+    CurveNetKnobDrivers* getCurveNetKnobDrivers() const;
 
     virtual void setupViewersForViews(const std::vector<std::string>& /*viewNames*/)
     {

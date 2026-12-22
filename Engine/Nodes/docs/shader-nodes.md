@@ -1,7 +1,7 @@
-# Port nodes: shader, kernel and channel networks
+# Port nodes: shader, kernel and curve networks
 
 Real Natron nodes as network nodes: one generic port-node class and one container class serve
-shaders, kernel networks and channel networks. Each node declares the targets it supports and its
+shaders, kernel networks and curve networks. Each node declares the targets it supports and its
 typed ports; wiring checks targets first, then port types. The evidence here comes from a test
 effect, `PortTestNode` (`Engine/Nodes/Test/`), the `ShaderNode*_Test` gtests and
 `tools/bench/shader_node_bench.py`.
@@ -141,7 +141,7 @@ One network per context:
   `standard_surface.out` (surfaceshader) → `surfacematerial.surfaceshader`. Nodes that exist in
   more than one renderer list several targets, and a network compiles for any target all its nodes
   share.
-- **Kernel** (target `kernel`, used by geometry, particle, image and channel networks):
+- **Kernel** (target `kernel`, used by geometry, particle, image and curve networks):
   `GlobalsP.P` (vector3) → `Noise.position`; `Noise.value` (float) → `Multiply.a`;
   `Multiply.out` → `OutputP.P` through float→vector3. The same node set serves geometry and
   particles because the globals node, not the core, decides what a point is.
@@ -163,7 +163,7 @@ today's angles, including the mask, side-input and inspector rules; port nodes g
 descriptor (type, page, output name, shown), with no new engine connection store.
 
 Why: there is one connection class to keep correct, not two that must stay in step, and later work
-(port groups, folding, channel networks) builds on the layout instead of on special cases. The
+(port groups, folding, curve networks) builds on the layout instead of on special cases. The
 rejected alternatives were a sibling port-edge class, which would duplicate selection, dragging,
 splice hints, bend points and Dot insertion that 13 other GUI files already get from `Edge`, and a
 sibling item hierarchy beside `NodeGui`, which fails because `NodeGraph` assumes `NodeGuiPtr` for
@@ -186,9 +186,9 @@ Still to work out: splice, bend points and Dot insertion with bezier pipes.
 
 - **Type colours** come from a type table in the core: float light grey, int lime, vector3 dark
   blue, normal/point blue-violet, color yellow, string light blue, closure green, displacement
-  teal, texture apricot, channel magenta, custom white ring.
+  teal, texture apricot, curve magenta, custom white ring.
 - **Port shapes:** a circle for a single value, a pill for an array, a diamond for a varying value
-  in kernel and channel networks.
+  in kernel and curve networks.
 - **Pipes:** bezier curves with horizontal tangents, coloured by the source port's type.
 - **Dragging a pipe:** compatible ports are highlighted and incompatible ones dim. A refused drop
   says why in the status bar.

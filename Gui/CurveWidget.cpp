@@ -25,10 +25,11 @@
 
 #include "CurveWidget.h"
 
+#include <algorithm> // find, none_of
 #include <cmath> // floor
 #include <limits>
-#include <stdexcept>
 #include <sstream> // stringstream
+#include <stdexcept>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
@@ -104,6 +105,12 @@ CurveWidget::pushUndoCommand(QUndoCommand* cmd)
     std::list<CurveGuiPtr> editedCurves;
     if (curveCmd) {
         curveCmd->getEditedCurves(&editedCurves);
+        if (!editedCurves.empty() && std::none_of(editedCurves.begin(), editedCurves.end(), [](const CurveGuiPtr& c) { return c->isEditable(); })) {
+            // It would leave an undo step that does nothing.
+            delete cmd;
+
+            return;
+        }
         for (std::list<CurveGuiPtr>::const_iterator it = editedCurves.begin(); it != editedCurves.end(); ++it) {
             if (KnobCurveGui* knobCurve = dynamic_cast<KnobCurveGui*>(it->get())) {
                 scope.touchKnob(knobCurve->getInternalKnob());
@@ -314,11 +321,22 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
     
     bool doCenter = false;
     RectD ret;
+    bool hasPlotBounds = false;
+    RectD plotBounds;
     for (U32 i = 0; i < curvesToFrame.size(); ++i) {
         const CurveGuiPtr& c = curvesToFrame[i];
         KeyFrameSet keys = c->getKeyFrames();
 
         if ( keys.empty() ) {
+            RectD bounds;
+            if (c->getPlotBounds(&bounds) && std::isfinite(bounds.left()) && std::isfinite(bounds.right()) && std::isfinite(bounds.bottom()) && std::isfinite(bounds.top())) {
+                if (hasPlotBounds) {
+                    plotBounds.merge(bounds);
+                } else {
+                    plotBounds = bounds;
+                    hasPlotBounds = true;
+                }
+            }
             continue;
         }
         doCenter = true;
@@ -337,6 +355,23 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
             }
         }
         ret.merge(xmin, ymin, xmax, ymax);
+    }
+    if (hasPlotBounds) {
+        if (doCenter) {
+            ret.merge(plotBounds);
+        } else {
+            ret = plotBounds;
+        }
+        doCenter = true;
+        // A constant plot or a single sample has no extent of its own to fill the view with.
+        if (ret.width() <= 0) {
+            ret.set_left(ret.left() - 0.5);
+            ret.set_right(ret.right() + 0.5);
+        }
+        if (ret.height() <= 0) {
+            ret.set_bottom(ret.bottom() - 0.5);
+            ret.set_top(ret.top() + 0.5);
+        }
     }
     ret.set_bottom(ret.bottom() - ret.height() / 10);
     ret.set_left(ret.left() - ret.width() / 10);
@@ -1757,7 +1792,7 @@ CurveWidget::setSelectedKeys(const SelectedKeys & keys)
     // keys of curves still shown can be selected.
     _imp->_selectedKeyFrames.clear();
     for (SelectedKeys::const_iterator it = keys.begin(); it != keys.end(); ++it) {
-        if (std::find(_imp->_curves.begin(), _imp->_curves.end(), it->first) != _imp->_curves.end()) {
+        if (it->first->isEditable() && (std::find(_imp->_curves.begin(), _imp->_curves.end(), it->first) != _imp->_curves.end())) {
             _imp->_selectedKeyFrames.insert(*it);
         }
     }
@@ -1925,7 +1960,7 @@ CurveWidget::pasteKeyFramesFromClipBoardToSelectedCurve()
 
         return;
     }
-    if (dynamic_cast<BezierCPCurveGui*>(curve.get())) {
+    if (!curve->isEditable() || dynamic_cast<BezierCPCurveGui*>(curve.get())) {
         return;
     }
     //this function will call update() for us
@@ -1941,7 +1976,7 @@ CurveWidget::selectAllKeyFrames()
     _imp->_drawSelectedKeyFramesBbox = true;
     _imp->_selectedKeyFrames.clear();
     for (Curves::iterator it = _imp->_curves.begin(); it != _imp->_curves.end(); ++it) {
-        if ( (*it)->isVisible() ) {
+        if ((*it)->isVisible() && (*it)->isEditable()) {
 
             CurvePtr internalCurve = (*it)->getInternalCurve();
             bool isPeriodic = false;
@@ -2268,6 +2303,8 @@ CurveWidget::exportCurveToAscii()
                 return;
             }
             curves.push_back(*it);
+        } else if ((*it)->isVisible() && !(*it)->isEditable()) {
+            curves.push_back(*it);
         }
     }
     if ( curves.empty() ) {
@@ -2463,7 +2500,7 @@ CurveWidget::addKey(const CurveGuiPtr& curve, double xCurve, double yCurve)
 {
     _imp->selectCurve(curve);
     // A control point is keyed with its shape.
-    if (dynamic_cast<BezierCPCurveGui*>(curve.get())) {
+    if (!curve->isEditable() || dynamic_cast<BezierCPCurveGui*>(curve.get())) {
         return;
     }
 

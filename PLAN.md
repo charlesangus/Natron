@@ -417,7 +417,7 @@ future core work has solid ground to build on.
 | M219 | Curves Follow Vectors | done | M217, M146 | | E18 | F8 | | [M219-curves-follow-vectors.md](PLAN/MILESTONES/M219-curves-follow-vectors.md) |
 | M220 | SplineWarp Follow Vectors | done | M219, M148 | bosley-native-nodes | E18 | F8 | | [M220-splinewarp-follow-vectors.md](PLAN/MILESTONES/M220-splinewarp-follow-vectors.md) |
 | M221 | Neural Optical Flow | done | M217, M203, M204 | bosley-native-nodes | E16 | F8 | | [M221-neural-optical-flow.md](PLAN/MILESTONES/M221-neural-optical-flow.md) |
-| M222 | User Control Of GPU Placement | doing | M132 | natron-executor-2 | E5 | |  | [M222-user-control-of-gpu-placement.md](PLAN/MILESTONES/M222-user-control-of-gpu-placement.md) |
+| M222 | User Control Of GPU Placement | doing | M132 | natron-executor-2 | E5 | | response | [M222-user-control-of-gpu-placement.md](PLAN/MILESTONES/M222-user-control-of-gpu-placement.md) |
 | M223 | Read And Write Knob Cleanup | done | M167 | bosley-native-nodes | E3 | | | [M223-read-and-write-knob-cleanup.md](PLAN/MILESTONES/M223-read-and-write-knob-cleanup.md) |
 | M224 | Fluid Roto And RotoPaint Interaction | done | M146, M117 | misty-marten | E6 | | | [M224-fluid-roto-and-rotopaint-interaction.md](PLAN/MILESTONES/M224-fluid-roto-and-rotopaint-interaction.md) |
 | M225 | ~~Clean Shutdown And Memory Release~~ | cancelled | - |  | E14 | | | [M225-clean-shutdown-and-memory-release.md](PLAN/MILESTONES/M225-clean-shutdown-and-memory-release.md) |
@@ -1139,6 +1139,8 @@ future core work has solid ground to build on.
 
 # Open questions
 
+
+- **M222 - User Control Of GPU Placement, letter badges (natron-executor-2, 2026-12-21):** C/G discs beside P on the node's bottom edge. Grey means Auto, purple means forced, amber means fell back. Gate g13 screenshots sent. OK?
 
 - **M778 - USDLight Full Schema, the reorganised panel (natron-executor-5, 2026-12-21):** two tabs (Controls with Shape, Color Temperature, Contribution and Transform twirldowns; Shaping And Shadow). Screenshots sent. OK?
 

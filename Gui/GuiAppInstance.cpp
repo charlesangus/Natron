@@ -593,7 +593,7 @@ GuiAppInstance::loadInternal(const CLArgs& cl,
                 /// remove any file open event that might have occurred
                 appPTR->setFileToOpen(QString());
             } else {
-                Dialogs::errorDialog(tr("Invalid file").toStdString(), refusal.toStdString());
+                Notifications::error(tr("Invalid file").toStdString(), refusal.toStdString());
                 getProject()->createViewer();
                 execOnProjectCreatedCallback();
             }

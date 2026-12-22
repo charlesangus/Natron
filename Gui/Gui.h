@@ -394,6 +394,8 @@ public:
 
     AssetGalleryPanel* getAssetGalleryPanel() const;
 
+    MessagesPanel* getMessagesPanel() const;
+
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a
     // layout's sceneGraph<N> with N >= 2, is used when no tab has it; otherwise the lowest free N is.
     SceneGraphPanel* addNewSceneGraphPanel(const std::string& scriptName = std::string());
@@ -478,6 +480,9 @@ public:
     bool progressUpdate(const NodePtr& node, double t);
 
     PanelWidget* ensureProgressPanelVisible();
+
+    // Makes the Messages panel the current tab of its pane, moving it to the node graph's pane when it is in none.
+    void showMessagesPanel();
     void ensureScriptEditorVisible();
 
     /*Useful function that saves on disk the image in png format.

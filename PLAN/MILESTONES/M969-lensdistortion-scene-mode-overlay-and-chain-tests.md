@@ -1,11 +1,53 @@
 # M969 - LensDistortion Scene Mode Overlay And Chain Tests
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
+Pin the overlay point map and warp-chain concatenation of LensDistortion with Model Source = Scene against the same lens given through knobs, and make a scene-lens error inside a concatenated chain behave as the user decides (recommended: fail the render as the same error does when LensDistortion renders unchained).
 
-Blocked on: elaboration at claim time (user, 2026-12-20: stubbed in the inbox drain; the claiming PM elaborates it before its first task). The error-in-chain behaviour below is a design choice to put to the user while elaborating.
+Raised by natron-executor-4, 2026-12-20 (refs M498 - LensDistortion From Scene). Merging main (with F25 - Overlay Flow) into F34 - Scene Lens Distortion made `prepareOverlayMap` and `getInverseWarpMap` in `LensDistortion.cpp` use the scene lens, and neither path is tested with Model Source = Scene.
 
-Raised by natron-executor-4, 2026-12-20 (refs M498 - LensDistortion From Scene). Merging main (with F25 - Overlay Flow) into F34 - Scene Lens Distortion made `prepareOverlayMap` and `getInverseWarpMap` in `LensDistortion.cpp` use the scene lens, and neither path is tested with Model Source = Scene. Also undecided: whether a scene-lens error inside a concatenated warp chain should fail the consumer rather than render black. Today the chain reads no source and the error shows only on LensDistortion, because `canChainSource` and `canOfferInverseWarp` are const while the scene model needs non-const resolution.
+Today (F34 tree): `canOfferInverseWarp` (~l.1546) calls `renderModel` but tests only `lens.mapped`, so a lens resolution error still offers a chain step; `getInverseWarpMap` then returns null and the chain renders black, while unchained `renderOp` fails ("Rendering Failed"). Map-only scene lenses already decline chaining (~l.1551). Knob-mode invalid models render black chained or not. The only chain error the framework carries is the infinite-region error (`InverseWarpChain::prepare`, `postWarpChainError`).
 
-Acceptance sketch:
-- Tests cover the overlay point map and warp-chain concatenation of LensDistortion with Model Source = Scene, against the same lens given through knobs.
-- A scene-lens error inside a chain behaves as the user decides, and a test pins it.
+## Scope
+
+**In:**
+- gtests: `prepareOverlayMap` and `getInverseWarpMap`/chain concatenation with Model Source = Scene (model lens) match Model Source = Knobs with the same values, both directions.
+- A scene-lens resolution error in a chain behaves per the user's pick; a test pins it.
+- GUI script coverage: the overlay drawn through a scene-mode LensDistortion.
+
+**Out:**
+- Concatenating map-only scene lenses (they decline chaining today; unchanged).
+- Knob-mode invalid-model behaviour (renders black chained or not; unchanged).
+- Per-step chain errors in `InverseWarpChain` unless the user picks option B.
+
+**Edge cases:**
+- Pass-through scene lens (None, dangling, no camera): `prepareOverlayMap` gives an identity leg; in a chain it offers a map from an empty model; the chain output equals the Source.
+- Map-only scene lens: the overlay goes through `mappedOverlayLeg` (pending, then mapped); the node does not chain.
+- Aborted scene evaluation (Error status, empty message): declining is harmless, no message is posted.
+- Overlay with an Error status: an unmappable leg (overlay hidden), not a crash.
+
+**Assumptions:**
+- `prepareOverlayMap` runs off the GUI thread, or `SceneLensSource::resolveInput` stays cheap there through `_sceneCache`. Not verified; if it runs on the GUI thread and evaluates the scene, that becomes a follow-up row.
+
+## Phase 969.1: Engine tests and chain error
+
+- [ ] M969.P1.T1 — Test scene-mode overlay map and chain concatenation against knob mode
+  - files: Tests/Native/NativeLensDistortionScene_Test.cpp (new cases; reuse the WarpChainSampling helpers from Tests/Native/NativeLensDistortion_Test.cpp and the OverlayPointMap usage in Tests/OverlayPointMap_Test.cpp ~l.910)
+  - approach: one LensDistortion with Model Source = Scene from a camera whose lens is a known model, and a Knobs-mode twin with the same values. (a) Overlay: map a grid of points forward and back through `prepareOverlayMap` on each and compare (1e-6), Distort and Undistort. (b) Chain: Transform → scene LensDistortion → consumer; assert `tryConcatenateTransforms` gives a warpChain, compare `WarpChainSampling::offeredMap` sampling with the knob twin (1e-4), as in `TransformsAroundItResampleTheSourceOnce`. (c) Pass-through lens: identity leg, chained output equals the Source. (d) Map-only lens: `canOfferInverseWarp` false, overlay leg pending then mapped after `OverlayMapFetch::waitForFetches`. Old bundled gtest: no GTEST_SKIP, ASSERT_TRUE(bool(ptr)).
+  - verify: the new cases pass in ctest on the F34 tree without engine changes
+  - size: M
+- [ ] M969.P1.T2 — Scene-lens error inside a chain behaves per the user's pick, pinned by a test
+  - files: Engine/Nodes/Transform/LensDistortion.cpp (`canOfferInverseWarp`, the `getInverseWarpMap` comment), Tests/Native/NativeLensDistortionScene_Test.cpp
+  - approach: option A (recommended): in `canOfferInverseWarp`, return false when `renderModel` returns false as well as when `lens.mapped`; reword the `getInverseWarpMap` comment. Test: a scene-mode LensDistortion whose scene lens fails to resolve, under a Transform consumer: no warpChain through it, the consumer render fails, the error is LensDistortion's persistent message, same result as an unchained render. (B: extend InverseWarpChain with a step error posted on the consumer. C: no engine change; assert black plus the message on LensDistortion only.) The existing tests may lack an Error-status fixture; build one if so.
+  - verify: the new test passes; existing NativeLensDistortionChainTest cases still pass
+  - size: M
+
+## Phase 969.2: GUI check
+
+- [ ] M969.P2.T1 — Overlay through a scene-mode LensDistortion in the GUI script
+  - files: Tests/gui/m498_lens_from_scene.py (new section `overlay`)
+  - approach: add a Roto (or CornerPin handle) above LensDistortion1 with Model Source = Scene, following m435_overlays_through_warps.py's `roto-lens` section. Check that the drawn point moves as the knob-mode overlay does for the same K1, then change the camera's K1 and check the overlay follows without a manual refresh. Section only, no screenshot.
+  - verify: the script passes in the remote gate
+  - size: M
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/m132_lens_distortion.py Tests/gui/m435_overlays_through_warps.py Tests/gui/m498_lens_from_scene.py"` green, and the user's pick of the chain-error option recorded in `## Decisions`.
+
+## Decisions

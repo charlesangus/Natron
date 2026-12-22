@@ -43,6 +43,24 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 /**
+ * @brief The vertical node's sizes in scene units at zoom 1, before scaling for the screen's DPI.
+ **/
+struct VerticalMetrics {
+    static constexpr double bodyWidth = 80.;
+    static constexpr double bodyHeight = 38.;
+    static constexpr double connectorRadius = 7.;
+    // How far from its centre a press, hover or drop takes a connector: well past the drawn dot,
+    // so that it is easy to hit, and no more than half the spacing, so that neighbours' areas
+    // never overlap.
+    static constexpr double connectorHitRadius = 12.;
+    static constexpr double connectorSpacing = 24.;
+    static constexpr double cornerRadius = 6.;
+    // From this many inputs on, not counting masks, a node shows only what is connected and one
+    // spare, so that it stays as narrow as its connections allow.
+    static constexpr int foldInputCount = 5;
+};
+
+/**
  * @brief What the vertical node body is laid out from. Sizes are in scene units at zoom 1.
  **/
 struct VerticalGeometryParams {
@@ -80,6 +98,34 @@ struct VerticalGeometry {
     std::vector<QPointF> outputTangents;
 };
 
+enum VerticalInputShownEnum {
+    eVerticalInputHidden = 0,
+    eVerticalInputShown,
+    eVerticalInputSpare
+};
+
+struct VerticalInputState {
+    // Whether the node lists the input at all, which hidden and roto brush inputs are not.
+    bool listed = true;
+    bool mask = false;
+    bool connected = false;
+};
+
+/**
+ * @brief Whether a node with listedInputs inputs, masks not counted, shows only its connected
+ * inputs and a spare. Inspector nodes, whose inputs are a numbered list, always do.
+ **/
+bool verticalInputsFold(int listedInputs, bool inspector);
+
+/**
+ * @brief How each input is drawn. A variadic run shows its inputs up to the last connected one
+ * and a spare after it. Without one, a folding node does the same over all its inputs bar the
+ * masks, which are always shown; any other node shows every listed input.
+ **/
+std::vector<VerticalInputShownEnum> verticalShownInputs(const std::vector<VerticalInputState>& inputs,
+                                                        const VariadicRun& run,
+                                                        bool folds);
+
 /**
  * @brief Inputs spread evenly across the top, masks down the right side, outputs across the
  * bottom. The body widens, or for masks grows taller, so that no two connectors on a side are
@@ -98,8 +144,8 @@ int nearestConnectorPoint(const std::vector<QPointF>& points,
 
 /**
  * @brief Lays a node out as a compact body with its inputs entering from above, its masks from
- * the right and its outputs leaving below. A variadic run shows its connected inputs and one
- * spare after them; inspector nodes show every input across the top.
+ * the right and its outputs leaving below. A variadic run, or a node with many inputs, shows its
+ * connected inputs and one spare after them.
  **/
 class VerticalLayout
     : public ConnectorLayout {
@@ -112,8 +158,10 @@ public:
     static double defaultBodyHeight();
     static double connectorSpacing();
     static double connectorRadius();
-    // The radius a connector is drawn with while hovered, which is also what a press grabs.
+    // The radius a connector is drawn with while hovered.
     static double hoveredConnectorRadius();
+    // How far from its centre a press, hover or drop takes a connector.
+    static double connectorHitRadius();
     static double cornerRadius();
 
     // The body's size for the inputs as last laid out.

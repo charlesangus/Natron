@@ -917,34 +917,6 @@ NodeGraph::inputEdgeState(const QString& scriptName,
 }
 
 QVariantList
-NodeGraph::portRows(const QString& scriptName) const
-{
-    QVariantList rows;
-    for (const NodeGuiPtr& gui : _imp->_nodes) {
-        NodePtr node = gui->getNode();
-        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
-            continue;
-        }
-        const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui.get());
-        if (!ports) {
-            return rows;
-        }
-        for (const PortNodeRow& row : ports->getInputRows()) {
-            if (row.listed) {
-                rows.push_back(QString::fromUtf8(row.mask ? "mask:" : "input:") + row.label);
-            }
-        }
-        for (const PortNodeRow& row : ports->getOutputRows()) {
-            rows.push_back(QString::fromUtf8("output:") + row.label);
-        }
-
-        return rows;
-    }
-
-    return rows;
-}
-
-QVariantList
 NodeGraph::nodeDecorationRects(const QString& scriptName) const
 {
     QVariantList rects;
@@ -957,8 +929,6 @@ NodeGraph::nodeDecorationRects(const QString& scriptName) const
         std::vector<NodeGui::DecorationRect> covered;
         if (const VerticalNodeGui* vertical = dynamic_cast<const VerticalNodeGui*>(gui.get())) {
             covered = vertical->getConnectorSceneRects();
-        } else if (const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui.get())) {
-            covered = ports->getContentSceneRects();
         }
         all.insert(all.end(), covered.begin(), covered.end());
         for (const NodeGui::DecorationRect& rect : all) {

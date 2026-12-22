@@ -180,17 +180,11 @@ public:
     // active node has that script name.
     Q_INVOKABLE QVariantList nodeItemState(const QString& scriptName) const;
 
-    // Test hook for GUI scripts: the ports the named node's Ports item draws, inputs first in input
-    // order as "input:<label>" or "mask:<label>", then its outputs as "output:<label>". Inputs
-    // without a port are left out. Empty when the node has no Ports item.
-    Q_INVOKABLE QVariantList portRows(const QString& scriptName) const;
-
     // Test hook for GUI scripts: one [name, shown, x, y, width, height] scene rect per decoration
     // of the named node, its badges as "badge:<kind>" and icons as "icon:<kind>", shown or not,
     // then per item it must not cover: a Vertical item's connector dots, at their hovered size, as
     // "input:<n>" and "output", its name as "name" and the name shown for a hovered connector as
-    // "hover:name"; a Ports item's title area, label and rows as "title", "label" and "row:<n>".
-    // Empty when no active node has that script name.
+    // "hover:name". Empty when no active node has that script name.
     Q_INVOKABLE QVariantList nodeDecorationRects(const QString& scriptName) const;
 
     // Test hook for GUI scripts: [source, current, visible] of the named node's input edge
@@ -696,15 +690,14 @@ private:
     bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName, double* dist2 = NULL);
 
     /**
-     * @brief The connector nearest viewportPos, within reach scene units, of a node that draws its
-     * connectors on its body: a vertical node, or with withPorts a port node too.
+     * @brief The connector nearest viewportPos, within reach scene units, of a vertical node, which
+     * draws its connectors on its body.
      **/
-    bool bodyConnectorAt(const QPoint& viewportPos, double reach, bool withPorts, NodeGuiPtr* node, ConnectorHit* hit);
+    bool bodyConnectorAt(const QPoint& viewportPos, double reach, NodeGuiPtr* node, ConnectorHit* hit);
 
     /**
-     * @brief Makes the pipe held by the connector under viewportPos of a vertical node, or of a
-     * classic node drawn with ports, the dragged arrow: an input's pipe, or the output's stub,
-     * shown for the gesture when it is hidden.
+     * @brief Makes the pipe held by the connector under viewportPos of a vertical node the dragged
+     * arrow: an input's pipe, or the output's stub, shown for the gesture when it is hidden.
      **/
     bool beginConnectorDrag(const QPoint& viewportPos);
 
@@ -712,9 +705,8 @@ private:
     double connectorPressReach() const;
 
     /**
-     * @brief Connects arrow through the connector it is dropped on at viewportPos, or for an
-     * output, through the port-node input row it is dropped on. Returns false when
-     * no connector takes the drop; *connected then tells whether a connection was made.
+     * @brief Connects arrow through the connector it is dropped on at viewportPos. Returns false
+     * when no connector takes the drop; *connected then tells whether a connection was made.
      **/
     bool dropArrowOnConnector(Edge* arrow, const QPoint& viewportPos, bool* connected);
 

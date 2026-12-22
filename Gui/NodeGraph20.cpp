@@ -61,7 +61,6 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraphKiss.h"
 #include "Gui/NodeGraphSplice.h"
 #include "Gui/NodeGui.h"
-#include "Gui/PortNodeGui.h"
 #include "Gui/RadialLayout.h"
 
 #include "Global/QtCompat.h"
@@ -501,12 +500,11 @@ nearestFreeConnector(NodeGui* gui,
     if (!layout || !node) {
         return -1;
     }
-    const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui);
     const std::vector<Edge*>& arrows = gui->getInputsArrows();
     int best = -1;
     double bestDist2 = 0.;
     for (int i = 0; i < (int)arrows.size(); ++i) {
-        if (!arrows[i] || arrows[i]->hasSource() || !layout->showsInput(i) || (ports && !ports->isInputDrawn(i))) {
+        if (!arrows[i] || arrows[i]->hasSource() || !layout->showsInput(i)) {
             continue;
         }
         if (source && !kissConnectionIsOk(node->canConnectInput(source, i))) {
@@ -653,7 +651,6 @@ NodeGraph::updateKissPreview()
         EffectInstancePtr effect = node->getEffectInstance();
 
         const ConnectorLayout* layout = gui->getConnectorLayout();
-        const PortNodeGui* ports = dynamic_cast<const PortNodeGui*>(gui.get());
         // A node without dangling edges hides its free inputs' edges; their ports are where they
         // are reached.
         const bool portInputs = !layout->drawsDanglingEdges() && layout->hasOutputEdge();
@@ -663,7 +660,7 @@ NodeGraph::updateKissPreview()
             if (!arrow || arrow->hasSource()) {
                 continue;
             }
-            const bool atPort = portInputs && layout->showsInput(arrow->getInputNumber()) && (!ports || ports->isInputDrawn(arrow->getInputNumber()));
+            const bool atPort = portInputs && layout->showsInput(arrow->getInputNumber());
             if (!arrow->isVisible() && !atPort) {
                 continue;
             }

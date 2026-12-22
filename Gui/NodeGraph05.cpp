@@ -260,13 +260,6 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
                 position.setY(selected->sceneFootprintWithName().bottom() + stubLength - createdBody.top());
                 // Downstream nodes it covers move down past it and the stub below it.
                 createdNodeRect = QRectF(position.x() + createdBody.left(), position.y() + createdBody.top(), createdBody.width(), createdBody.height() + stubLength);
-            } else if (createdStyle == NodeGui::eStylePorts) {
-                const QRectF selectedFootprint = selected->sceneFootprintWithName();
-                const QRectF selectedBody = selected->mapToScene(selected->bodyRect()).boundingRect();
-                const QRectF createdBody = node->bodyRect();
-                position.setX(selectedFootprint.right() + NodeGui::DEFAULT_OFFSET_BETWEEN_NODES - createdBody.left());
-                position.setY(selectedBody.top() - createdBody.top());
-                createdNodeRect = QRectF(position.x() + createdBody.left(), position.y() + createdBody.top(), createdBody.width(), createdBody.height());
             } else {
                 /// actually move the created node where the selected node is
                 position.setX(selectedNodeMiddlePos.x() - createdNodeSize.width() / 2);

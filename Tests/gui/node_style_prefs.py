@@ -2,13 +2,12 @@
 
 Builds an image pair (Constant -> Merge), a USD pair (USDCamera -> USDMerge) and a geometry pair
 (GeoPrimitive -> GeoSubdivide) in the main graph, and a USDMaterialBuilder holding two shader
-nodes. Switches each of imageNodeStyle, usdNodeStyle and geometryNodeStyle through Classic, Ports
-and Vertical, and after each switch checks every node's item style, that positions and the
-selection are kept, that each connection is still drawn from the source's current item, and that
-nothing inside the builder's graph changed. Then, with Image Node Style on Ports, checks that a
-Merge lists its B, A and Mask ports with their labels and that connecting and disconnecting from
-Python redraws its pipes, that no badge or icon on it covers its title, label or port rows, and
-shots the Merge. The preferences are restored at the end.
+nodes. Checks that each of imageNodeStyle, usdNodeStyle and geometryNodeStyle offers exactly
+Classic and Vertical, that they sit with Pipe Shape in one group of the Node Graph page, and what
+Pipe Shape's label and tooltip say. Switches each style preference through Classic and Vertical,
+and after each switch checks every node's item style, that positions and the selection are kept,
+that each connection is still drawn from the source's current item, and that the builder's shader
+nodes still show their ports, unchanged. The preferences are restored at the end.
 """
 
 import os
@@ -20,21 +19,20 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 20.0
 SETTLE_MS = 400
-SHOT_ZOOM = 2.0
 POSITION_TOLERANCE = 0.5
-STYLES = ("classic", "ports", "vertical")
+STYLES = ("classic", "vertical")
 PREFS = ("imageNodeStyle", "usdNodeStyle", "geometryNodeStyle")
-DEFAULTS = {"imageNodeStyle": 0, "usdNodeStyle": 0, "geometryNodeStyle": 2}
+DEFAULTS = {"imageNodeStyle": 0, "usdNodeStyle": 0, "geometryNodeStyle": 1}
+GROUP = ("pipeShape",) + PREFS
+SEPARATOR = "nodeStylesSeparator"
+PRIVATE_NAMES = ("Nuke", "Houdini", "Higx")
 SHADER = "cycles_math"
-LABEL = "first line\nsecond line"
-INK_CONTRAST = 60
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, Qt
     from PySide6.QtWidgets import QApplication
 
-    import graph_frame_util as gf
     import guitest as gt
     import port_graph_util as pg
     import shader_graph_util as sg
@@ -97,39 +95,9 @@ try:
             return None
         return str(got[0]), bool(got[1]), bool(got[2])
 
-    def port_rows(graph, node):
-        got = QMetaObject.invokeMethod(graph, "portRows", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
-                                       Q_ARG(str, node.getScriptName()))
-        return [str(r) for r in got] if got else []
-
-    def decoration_rects(graph, node):
-        """[(name, shown, (x, y, w, h))] of node's badges, icons, title, label and rows, in scene coordinates."""
-        got = QMetaObject.invokeMethod(graph, "nodeDecorationRects", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
-                                       Q_ARG(str, node.getScriptName()))
-        return [(str(r[0]), bool(r[1]), tuple(float(v) for v in r[2:6])) for r in (got or [])]
-
-    def overlap(a, b):
-        eps = 0.01
-        return (a[0] + eps < b[0] + b[2] and b[0] + eps < a[0] + a[2]
-                and a[1] + eps < b[1] + b[3] and b[1] + eps < a[1] + a[3])
-
-    def bands_with_ink(rect, count):
-        """Whether each of count equal bands of the scene rect shows text on its background."""
-        QApplication.processEvents()
-        view = root()
-        image = view.viewport().grab().toImage()
-        ratio = image.devicePixelRatio()
-        tl = view.mapFromScene(QPointF(rect[0], rect[1])) * ratio
-        br = view.mapFromScene(QPointF(rect[0] + rect[2], rect[1] + rect[3])) * ratio
-        if tl.x() < 0 or tl.y() < 0 or br.x() >= image.width() or br.y() >= image.height():
-            return []
-        found = []
-        for band in range(count):
-            y0 = tl.y() + (br.y() - tl.y()) * band // count
-            y1 = tl.y() + (br.y() - tl.y()) * (band + 1) // count
-            levels = [image.pixelColor(px, py).lightness() for py in range(int(y0), int(y1)) for px in range(int(tl.x()), int(br.x()))]
-            found.append(bool(levels) and max(levels) - min(levels) >= INK_CONTRAST)
-        return found
+    def page_of(param):
+        parent = param.getParent()
+        return parent.getScriptName() if parent is not None else None
 
     def steps():
         try:
@@ -141,6 +109,37 @@ try:
         ok = yield ("until", lambda: root() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the node graph is up")
         gt.close_all_panels()
+
+        section("options")
+        for pref in PREFS:
+            p = settings.getParam(pref)
+            require(p is not None, "Preferences have a parameter named " + pref)
+            options = [str(o) for o in p.getOptions()]
+            check(options == list(STYLES), "%s offers exactly Classic and Vertical (got %r)" % (pref, options))
+            check(p.getDefaultValue() == DEFAULTS[pref], "%s keeps its default (got %r)" % (pref, p.getDefaultValue()))
+
+        section("group")
+        params = list(settings.getParams())
+        names = [str(p.getScriptName()) for p in params]
+        require(SEPARATOR in names, "Preferences have the %s separator" % SEPARATOR, repr(names))
+        at = names.index(SEPARATOR)
+        check(str(params[at].getTypeName()) == "Separator", "%s is a separator (got %s)" % (SEPARATOR, params[at].getTypeName()))
+        check(str(params[at].getLabel()) == "Node Styles", "the group is labelled Node Styles (got %r)" % str(params[at].getLabel()))
+        grouped = names[at + 1:at + 1 + len(GROUP)]
+        check(grouped == list(GROUP), "Pipe Shape and the three style preferences follow the separator (got %r)" % grouped)
+        after = params[at + 1 + len(GROUP)] if at + 1 + len(GROUP) < len(params) else None
+        check(after is not None and str(after.getTypeName()) == "Separator",
+              "the next separator closes the group (got %r)" % (str(after.getScriptName()) if after is not None else None))
+        pages = set(page_of(p) for p in params[at:at + 1 + len(GROUP)])
+        check(len(pages) == 1 and None not in pages, "the group sits on one page (got %r)" % pages)
+        pipe = settings.getParam("pipeShape")
+        label = str(pipe.getLabel())
+        check(label == "Pipe Shape", "Pipe Shape keeps its label (got %r)" % label)
+        tip = str(pipe.getHelp())
+        check("Vertical" in tip and "shader or material network" in tip,
+              "Pipe Shape's tooltip says it applies to Vertical nodes and to network ports (got %r)" % tip)
+        check("Classic" in tip and "straight" in tip, "Pipe Shape's tooltip says Classic-to-Classic pipes are straight (got %r)" % tip)
+        check(not any(n in tip for n in PRIVATE_NAMES), "Pipe Shape's tooltip names no other application (got %r)" % tip)
 
         section("setup")
         for name, value in DEFAULTS.items():
@@ -226,81 +225,12 @@ try:
                           "%s: %s input %d is still connected" % (case, dest.getScriptName(), input_nb))
                 inner_now = [item_state(inner, s) for s in shaders]
                 check(inner_now == inner_before, "%s: the builder's graph is unchanged (%r -> %r)" % (case, inner_before, inner_now))
+                check(all(s is not None and s[0] == "ports" for s in inner_now),
+                      "%s: the builder's shader nodes still show their ports (got %r)" % (case, inner_now))
             set_pref(pref, DEFAULTS[pref])
             current[pref] = STYLES[DEFAULTS[pref]]
             ok = yield ("until", lambda: style_of(families[pref][0]) == current[pref], POLL_TIMEOUT_S)
             check(ok, "%s back to its default restyles its nodes" % pref)
-
-        section("ports for image nodes")
-        app.clearSelection()
-        set_pref("imageNodeStyle", STYLES.index("ports"))
-        ok = yield ("until", lambda: style_of(merge) == "ports", POLL_TIMEOUT_S)
-        require(ok, "Merge is drawn with ports")
-        rows = port_rows(root(), merge)
-        check(rows[0:3] == ["input:B", "input:A", "mask:Mask"], "Merge lists B, A and Mask first (got %r)" % rows)
-        check(all(r in ("input:A2", "output:") for r in rows[3:]) and rows[-1:] == ["output:"],
-              "Merge lists at most a spare A2, then its output (got %r)" % rows)
-        labels = [merge.getInputLabel(i) for i in range(3)]
-        check(labels == ["B", "A", "Mask"], "the rows carry Merge's input labels (got %r)" % labels)
-
-        second = make("Constant", -300, -250)
-        require(merge.connectInput(1, second), "connect a second Constant to Merge's A")
-        ok = yield ("until", lambda: (edge_state(root(), merge, 1) or ("",))[0] == second.getScriptName(), POLL_TIMEOUT_S)
-        got = edge_state(root(), merge, 1)
-        check(ok and got[1] and got[2], "Merge's A pipe is drawn from the second Constant (got %r)" % (got,))
-        got = edge_state(root(), merge, 0)
-        check(got is not None and got[0] == constant.getScriptName() and got[2], "Merge's B pipe is still drawn (got %r)" % (got,))
-        ok = yield ("until", lambda: "input:A2" in port_rows(root(), merge), POLL_TIMEOUT_S)
-        check(ok, "Merge offers A2 once A is connected (got %r)" % port_rows(root(), merge))
-
-        app.clearSelection()
-        gf.frame(root(), [merge], SHOT_ZOOM)
-        yield ("sleep", SETTLE_MS)
-        gf.save_nodes(root(), [merge], "node_style_ports_merge.png")
-
-        rects = decoration_rects(root(), merge)
-        decorations = [(n, r) for n, shown, r in rects
-                       if n.startswith("badge:") or (n.startswith("icon:") and shown)]
-        covered = [(n, r) for n, shown, r in rects if not n.startswith(("badge:", "icon:")) and shown]
-        check(any(n == "icon:preset" for n, _ in decorations), "Merge shows its operator icon (got %r)" % rects)
-        check(any(n == "label" for n, _ in covered) and any(n.startswith("row:") for n, _ in covered),
-              "the hook reports Merge's label and rows (got %r)" % rects)
-        hits = [(d, c) for d, dr in decorations for c, cr in covered if overlap(dr, cr)]
-        check(not hits, "no badge or icon on the Ports Merge covers its title, label or rows (got %r)" % hits)
-        clashes = [(a, b) for i, (a, ar) in enumerate(decorations) for b, br in decorations[i + 1:] if overlap(ar, br)]
-        check(not clashes, "no two badges or icons on the Ports Merge overlap (got %r)" % clashes)
-
-        merge.disconnectInput(1)
-        ok = yield ("until", lambda: not (edge_state(root(), merge, 1) or ("", False, False))[2], POLL_TIMEOUT_S)
-        check(ok and merge.getInput(1) is None, "disconnecting Merge's A removes its pipe (got %r)" % (edge_state(root(), merge, 1),))
-        lone = make("Grade", 0, 900)
-        yield ("sleep", SETTLE_MS)
-        drawn = [i for i in range(lone.getMaxInputCount()) if (edge_state(root(), lone, i) or ("", False, False))[2]]
-        check(not drawn, "an unconnected Ports node draws no dangling input pipe (visible %r)" % drawn)
-
-        section("custom label on a Ports node")
-        lone.getParam("label").setValue(LABEL.split("\n")[0])
-        yield ("sleep", SETTLE_MS)
-        shown = dict((n, r) for n, on, r in decoration_rects(root(), lone) if on)
-        require("label" in shown, "a one-line label is shown on the Ports node", repr(shown))
-        one_line = shown["label"]
-        lone.getParam("label").setValue(LABEL)
-        app.clearSelection()
-        gf.frame(root(), [lone], SHOT_ZOOM)
-        yield ("sleep", SETTLE_MS)
-        shown = dict((n, r) for n, on, r in decoration_rects(root(), lone) if on)
-        require("label" in shown, "a two-line label is shown on the Ports node", repr(shown))
-        text = shown["label"]
-        check(text[3] >= 1.4 * one_line[3], "the second line makes the label taller (%.1f -> %.1f)" % (one_line[3], text[3]))
-        x, y = lone.getPosition()[0:2]
-        w, h = lone.getSize()[0:2]
-        check(text[0] >= x - 0.5 and text[1] >= y - 0.5 and text[0] + text[2] <= x + w + 0.5 and text[1] + text[3] <= y + h + 0.5,
-              "the label lies inside the body (%r in %r)" % (text, (x, y, w, h)))
-        hits = [n for n, r in shown.items() if (n == "title" or n.startswith("row:")) and overlap(r, text)]
-        check(not hits, "the label is clear of the title and the rows (got %r)" % hits)
-        ink = bands_with_ink(text, 2)
-        check(ink == [True, True], "both lines of the label are drawn (got %r)" % ink)
-        gf.save_nodes(root(), [lone], "node_style_ports_custom_label.png")
 
     run(steps())
 except Exception:

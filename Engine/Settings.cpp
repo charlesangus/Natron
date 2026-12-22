@@ -1733,56 +1733,11 @@ Settings::initializeKnobsNodeGraph()
                                     "node; the nub also adds a connection to a node that already feeds others."));
     _nodegraphTab->addKnob(_outputStyle);
 
-    _pipeShape = AppManager::createKnob<KnobChoice>(this, tr("Pipe Shape"));
-    _pipeShape->setName("pipeShape");
-    {
-        std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("straight", "Straight", tr("A straight line between the two connectors.").toStdString()));
-        entries.push_back(ChoiceOption("bezier", "Bezier", tr("A curve that leaves and enters each connector along its direction.").toStdString()));
-        _pipeShape->populateChoices(entries);
-    }
-    _pipeShape->setHintToolTip(tr("How a pipe is drawn when either of its nodes is drawn in the Ports or Vertical style. Pipes "
-                                  "between two Classic nodes are always straight."));
-    _nodegraphTab->addKnob(_pipeShape);
-
-    {
-        std::vector<ChoiceOption> styles;
-        styles.push_back(ChoiceOption("classic", "Classic", tr("A box holding the name, with inputs arriving from around it and the "
-                                                               "output leaving from below.")
-                                                                .toStdString()));
-        styles.push_back(ChoiceOption("ports", "Ports", tr("A box with a row per input on the left, labelled, and the output on "
-                                                           "the right.")
-                                                            .toStdString()));
-        styles.push_back(ChoiceOption("vertical", "Vertical", tr("A compact body with the name beside it, inputs entering from the "
-                                                                 "top, masks from the right and the output leaving from the bottom.")
-                                                                  .toStdString()));
-        const struct {
-            KnobChoicePtr* knob;
-            const char* name;
-            QString label;
-            QString family;
-        } families[] = {
-            { &_imageNodeStyle, "imageNodeStyle", tr("Image Node Style"), tr("image nodes, and every node that is neither a USD nor a geometry node") },
-            { &_usdNodeStyle, "usdNodeStyle", tr("USD Node Style"), tr("USD nodes") },
-            { &_geometryNodeStyle, "geometryNodeStyle", tr("Geometry Node Style"), tr("geometry nodes") },
-        };
-        for (const auto& family : families) {
-            *family.knob = AppManager::createKnob<KnobChoice>(this, family.label);
-            (*family.knob)->setName(family.name);
-            (*family.knob)->populateChoices(styles);
-            (*family.knob)->setHintToolTip(tr("How the node graph draws %1. Dots and Backdrops keep their own look, and the "
-                                              "nodes inside a shader or material network always show their ports. Changing it "
-                                              "redraws the open graphs; node positions are kept.")
-                                               .arg(family.family));
-            _nodegraphTab->addKnob(*family.knob);
-        }
-    }
-
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>(this, tr("Merge Connect To A"));
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
-    _useInputAForMergeAutoConnect->setHintToolTip( tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
-                                                      "A and B, input A is be preferred "
-                                                      "for auto-connection. When the node is disabled, B is always output, whether this is checked or not.") );
+    _useInputAForMergeAutoConnect->setHintToolTip(tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
+                                                     "A and B, input A is be preferred "
+                                                     "for auto-connection. When the node is disabled, B is always output, whether this is checked or not."));
     _nodegraphTab->addKnob(_useInputAForMergeAutoConnect);
 
     _showLinkLines = AppManager::createKnob<KnobBool>(this, tr("Show Link Lines"));
@@ -1808,6 +1763,53 @@ Settings::initializeKnobsNodeGraph()
                                        "or no GPU, it draws nothing. The \"Show GPU Regions\" action of the node graph "
                                        "toggles the same setting."));
     _nodegraphTab->addKnob(_showGpuRegions);
+
+    _nodeStylesSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Node Styles"));
+    _nodeStylesSeparator->setName("nodeStylesSeparator");
+    _nodegraphTab->addKnob(_nodeStylesSeparator);
+
+    _pipeShape = AppManager::createKnob<KnobChoice>(this, tr("Pipe Shape"));
+    _pipeShape->setName("pipeShape");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("straight", "Straight", tr("A straight line between the two connectors.").toStdString()));
+        entries.push_back(ChoiceOption("bezier", "Bezier", tr("A curve that leaves and enters each connector along its direction.").toStdString()));
+        _pipeShape->populateChoices(entries);
+    }
+    _pipeShape->setHintToolTip(tr("How a pipe is drawn when either of its nodes is drawn in the Vertical style, or shows its "
+                                  "ports inside a shader or material network. Pipes between two Classic nodes are always "
+                                  "straight."));
+    _nodegraphTab->addKnob(_pipeShape);
+
+    {
+        std::vector<ChoiceOption> styles;
+        styles.push_back(ChoiceOption("classic", "Classic", tr("A box holding the name, with inputs arriving from around it and the "
+                                                               "output leaving from below.")
+                                                                .toStdString()));
+        styles.push_back(ChoiceOption("vertical", "Vertical", tr("A compact body with the name beside it, inputs entering from the "
+                                                                 "top, masks from the right and the output leaving from the bottom.")
+                                                                  .toStdString()));
+        const struct {
+            KnobChoicePtr* knob;
+            const char* name;
+            QString label;
+            QString family;
+        } families[] = {
+            { &_imageNodeStyle, "imageNodeStyle", tr("Image Node Style"), tr("image nodes, and every node that is neither a USD nor a geometry node") },
+            { &_usdNodeStyle, "usdNodeStyle", tr("USD Node Style"), tr("USD nodes") },
+            { &_geometryNodeStyle, "geometryNodeStyle", tr("Geometry Node Style"), tr("geometry nodes") },
+        };
+        for (const auto& family : families) {
+            *family.knob = AppManager::createKnob<KnobChoice>(this, family.label);
+            (*family.knob)->setName(family.name);
+            (*family.knob)->populateChoices(styles);
+            (*family.knob)->setHintToolTip(tr("How the node graph draws %1. Dots and Backdrops keep their own look, and the "
+                                              "nodes inside a shader or material network always show their ports. Changing it "
+                                              "redraws the open graphs; node positions are kept.")
+                                               .arg(family.family));
+            _nodegraphTab->addKnob(*family.knob);
+        }
+    }
 
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");

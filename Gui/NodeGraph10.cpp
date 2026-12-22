@@ -768,8 +768,8 @@ NodeGraph::connectorPressReach() const
     const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
     assert(zoomFactor != 0);
 
-    // No wider than the hovered port, so a press on the body still moves the node.
-    return std::max(VerticalLayout::hoveredConnectorRadius(), TO_DPIX(3) / zoomFactor);
+    // Past the drawn port, so that a press need not land on it exactly.
+    return std::max(VerticalLayout::connectorHitRadius(), TO_DPIX(3) / zoomFactor);
 }
 
 void
@@ -786,10 +786,6 @@ NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
 
         return;
     }
-    const double tolerance = Edge::grabRadiusPixels(true);
-    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2. * tolerance, 2. * tolerance);
-    std::vector<QGraphicsItem*> candidates;
-    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
     const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
     assert(zoomFactor != 0);
     // A carried pipe is dropped from farther than a press on the port itself reaches, so its port is
@@ -798,6 +794,10 @@ NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
     const double pressReach = connectorPressReach();
     const double grabRadius = carrying ? std::max(Edge::grabRadiusPixels(false) / zoomFactor, pressReach) : pressReach;
     const double danglingGrabRadius = carrying ? std::max(Edge::grabRadiusPixels(true) / zoomFactor, pressReach) : pressReach;
+    const double tolerance = std::max(Edge::grabRadiusPixels(true), std::ceil(std::max(grabRadius, danglingGrabRadius) * zoomFactor) + 1.);
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2. * tolerance, 2. * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
     const QPointF scenePos = mapToScene(viewportPos);
 
     std::set<NodeGui*> seen;
@@ -838,7 +838,6 @@ NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
 bool
 NodeGraph::bodyConnectorAt(const QPoint& viewportPos,
                            double reach,
-                           bool withPorts,
                            NodeGuiPtr* node,
                            ConnectorHit* hit)
 {
@@ -859,9 +858,7 @@ NodeGraph::bodyConnectorAt(const QPoint& viewportPos,
             continue;
         }
         const ConnectorLayout* layout = gui->getConnectorLayout();
-        const bool vertical = dynamic_cast<const VerticalLayout*>(layout) != 0;
-        const bool ports = withPorts && (dynamic_cast<const PortListLayout*>(layout) != 0);
-        if (!vertical && !ports) {
+        if (!dynamic_cast<const VerticalLayout*>(layout)) {
             continue;
         }
         const ConnectorHit candidate = layout->hitTest(scenePos, reach, reach);
@@ -885,13 +882,7 @@ NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
 {
     NodeGuiPtr node;
     ConnectorHit hit;
-    if (!bodyConnectorAt(viewportPos, connectorPressReach(), true, &node, &hit)) {
-        return false;
-    }
-    // Only a classic node drawn with ports has edges to drag; a network node's typed ports are
-    // left to their own gestures.
-    const bool ports = dynamic_cast<const PortListLayout*>(node->getConnectorLayout()) != 0;
-    if (ports && !node->getConnectorLayout()->hasOutputEdge()) {
+    if (!bodyConnectorAt(viewportPos, connectorPressReach(), &node, &hit)) {
         return false;
     }
     Edge* arrow = (hit.kind == eConnectorKindInput) ? node->getInputArrow(hit.inputNb) : node->getOutputArrow();
@@ -902,7 +893,7 @@ NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
     if (!arrow->isVisible()) {
         // An unconnected input's edge is hidden because its port stands for it; a connected one's
         // only when the node hides its inputs, which leaves nothing to drag.
-        if (!arrow->isOutputEdge() && !ports && arrow->hasSource()) {
+        if (!arrow->isOutputEdge() && arrow->hasSource()) {
             return false;
         }
         showCarriedEdge(arrow);

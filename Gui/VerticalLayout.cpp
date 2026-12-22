@@ -137,6 +137,56 @@ computeVerticalGeometry(const VerticalGeometryParams& params)
     return g;
 } // computeVerticalGeometry
 
+bool
+verticalInputsFold(int listedInputs,
+                   bool inspector)
+{
+    return inspector || (listedInputs >= VerticalMetrics::foldInputCount);
+}
+
+std::vector<VerticalInputShownEnum>
+verticalShownInputs(const std::vector<VerticalInputState>& inputs,
+                    const VariadicRun& run,
+                    bool folds)
+{
+    const int count = (int)inputs.size();
+    std::vector<VerticalInputShownEnum> shown(count, eVerticalInputHidden);
+    if (run.first >= 0) {
+        for (int i = 0; i < count; ++i) {
+            if (!inputs[i].listed) {
+                continue;
+            }
+            if (i == run.spare) {
+                shown[i] = eVerticalInputSpare;
+            } else if (!run.hides(i)) {
+                shown[i] = eVerticalInputShown;
+            }
+        }
+
+        return shown;
+    }
+    int lastConnected = -1;
+    for (int i = 0; i < count; ++i) {
+        if (inputs[i].listed && !inputs[i].mask && inputs[i].connected) {
+            lastConnected = i;
+        }
+    }
+    bool spareTaken = false;
+    for (int i = 0; i < count; ++i) {
+        if (!inputs[i].listed) {
+            continue;
+        }
+        if (!folds || inputs[i].mask || (i <= lastConnected)) {
+            shown[i] = eVerticalInputShown;
+        } else if (!spareTaken) {
+            shown[i] = eVerticalInputSpare;
+            spareTaken = true;
+        }
+    }
+
+    return shown;
+}
+
 int
 nearestConnectorPoint(const std::vector<QPointF>& points,
                       const std::vector<double>& radii,
@@ -176,25 +226,25 @@ VerticalLayout::~VerticalLayout()
 double
 VerticalLayout::defaultBodyWidth()
 {
-    return TO_DPIX(80);
+    return TO_DPIX(VerticalMetrics::bodyWidth);
 }
 
 double
 VerticalLayout::defaultBodyHeight()
 {
-    return TO_DPIY(34);
+    return TO_DPIY(VerticalMetrics::bodyHeight);
 }
 
 double
 VerticalLayout::connectorSpacing()
 {
-    return TO_DPIX(18);
+    return TO_DPIX(VerticalMetrics::connectorSpacing);
 }
 
 double
 VerticalLayout::connectorRadius()
 {
-    return TO_DPIX(5);
+    return TO_DPIX(VerticalMetrics::connectorRadius);
 }
 
 double
@@ -204,9 +254,15 @@ VerticalLayout::hoveredConnectorRadius()
 }
 
 double
+VerticalLayout::connectorHitRadius()
+{
+    return TO_DPIX(VerticalMetrics::connectorHitRadius);
+}
+
+double
 VerticalLayout::cornerRadius()
 {
-    return TO_DPIX(6);
+    return TO_DPIX(VerticalMetrics::cornerRadius);
 }
 
 double
@@ -284,22 +340,29 @@ VerticalLayout::computeGeometry()
         return;
     }
     const VariadicRun run = variadicRun(node);
+    const std::vector<NodeWPtr>& connections = node->getGuiInputs();
+    std::vector<VerticalInputState> inputs(_inputCount);
+    int listedInputs = 0;
+    for (int i = 0; i < (int)_inputCount; ++i) {
+        inputs[i].listed = node->isInputVisible(i) && !effect->isInputRotoBrush(i);
+        inputs[i].mask = effect->isInputMask(i);
+        inputs[i].connected = (i < (int)connections.size()) && connections[i].lock();
+        if (inputs[i].listed && !inputs[i].mask) {
+            ++listedInputs;
+        }
+    }
+    const bool folds = verticalInputsFold(listedInputs, dynamic_cast<InspectorNode*>(node.get()) != 0);
+    const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(inputs, run, folds);
 
     VerticalGeometryParams params = defaultGeometryParams();
     for (int i = 0; i < (int)_inputCount; ++i) {
-        if (!node->isInputVisible(i) || effect->isInputRotoBrush(i)) {
-            continue;
-        }
-        if (i == run.spare) {
+        if (shown[i] == eVerticalInputSpare) {
             _slots[i] = kSpareSlot;
             params.variadic = true;
-            continue;
+        } else if (shown[i] == eVerticalInputShown) {
+            _slots[i] = (int)params.masks.size();
+            params.masks.push_back(inputs[i].mask);
         }
-        if (run.hides(i)) {
-            continue;
-        }
-        _slots[i] = (int)params.masks.size();
-        params.masks.push_back(effect->isInputMask(i));
     }
     _geometry = computeVerticalGeometry(params);
 } // VerticalLayout::computeGeometry
@@ -386,11 +449,11 @@ VerticalLayout::hitTest(const QPointF& scenePos,
         }
         const bool connected = (i < (int)inputEdges.size()) && inputEdges[i] && inputEdges[i]->hasSource();
         points.push_back(_node->mapToScene(point));
-        radii.push_back(std::max(connected ? grabRadius : danglingGrabRadius, connectorRadius()));
+        radii.push_back(std::max(connected ? grabRadius : danglingGrabRadius, connectorHitRadius()));
         inputs.push_back(i);
     }
     points.push_back(_node->mapToScene(outputConnectorPosition()));
-    radii.push_back(std::max(grabRadius, connectorRadius()));
+    radii.push_back(std::max(grabRadius, connectorHitRadius()));
     inputs.push_back(-1);
 
     double d2 = 0.;

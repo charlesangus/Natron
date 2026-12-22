@@ -36,11 +36,12 @@
 NATRON_NAMESPACE_USING
 
 namespace {
-const double kWidth = 80.;
-const double kHeight = 34.;
-const double kSpacing = 18.;
-const double kPortRadius = 5.;
-const double kInset = 6. + kPortRadius;
+const double kWidth = VerticalMetrics::bodyWidth;
+const double kHeight = VerticalMetrics::bodyHeight;
+const double kSpacing = VerticalMetrics::connectorSpacing;
+const double kPortRadius = VerticalMetrics::connectorRadius;
+const double kHitRadius = VerticalMetrics::connectorHitRadius;
+const double kInset = VerticalMetrics::cornerRadius + kPortRadius;
 const double kIconSize = 20.;
 
 VerticalGeometryParams
@@ -93,6 +94,18 @@ expectTopRowSpread(const VerticalGeometry& g,
 }
 } // namespace
 
+TEST(VerticalLayoutMetrics, ConnectorsAreLargeAndEasyToHit)
+{
+    EXPECT_DOUBLE_EQ(7., kPortRadius);
+    EXPECT_DOUBLE_EQ(12., kHitRadius);
+    EXPECT_DOUBLE_EQ(24., kSpacing);
+    EXPECT_DOUBLE_EQ(38., kHeight);
+    EXPECT_GE(kHitRadius, 1.5 * kPortRadius);
+    // Neither neighbouring dots nor their hit areas overlap.
+    EXPECT_GE(kSpacing, 2. * kHitRadius);
+    EXPECT_GT(kSpacing, 2. * 1.2 * kPortRadius);
+}
+
 TEST(VerticalLayoutGeometry, OneInputSitsMidTop)
 {
     const VerticalGeometry g = computeVerticalGeometry(params(1));
@@ -142,8 +155,8 @@ TEST(VerticalLayoutGeometry, PortsStayClearOfTheIcon)
     const VerticalGeometry g = computeVerticalGeometry(params(1));
     const double iconTop = (g.bodyHeight - kIconSize) / 2.;
 
-    EXPECT_GT(iconTop - g.inputPoints[0].y(), kPortRadius);
-    EXPECT_GT(g.outputPoints[0].y() - (iconTop + kIconSize), kPortRadius);
+    EXPECT_GT(iconTop - g.inputPoints[0].y(), 1.2 * kPortRadius);
+    EXPECT_GT(g.outputPoints[0].y() - (iconTop + kIconSize), 1.2 * kPortRadius);
 }
 
 TEST(VerticalLayoutGeometry, TenInputsWidenTheBody)
@@ -261,4 +274,140 @@ TEST(VerticalLayoutHitTest, EachConnectorHasItsOwnReach)
 
     EXPECT_EQ(1, nearestConnectorPoint(points, radii, QPointF(3., 0.)));
     EXPECT_EQ(0, nearestConnectorPoint(points, radii, QPointF(1., 0.)));
+}
+
+TEST(VerticalLayoutHitTest, APressJustOutsideTheDotTakesIt)
+{
+    VerticalGeometryParams p = params(3);
+    p.variadic = true;
+    const VerticalGeometry g = computeVerticalGeometry(p);
+    std::vector<QPointF> points = g.inputPoints;
+    points.push_back(g.sparePoint);
+    points.push_back(g.outputPoints[0]);
+    const std::vector<double> radii(points.size(), kHitRadius);
+    const double outside = kPortRadius + 0.5 * (kHitRadius - kPortRadius);
+
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        SCOPED_TRACE(i);
+        const QPointF diagonal(outside / std::sqrt(2.), -outside / std::sqrt(2.));
+        EXPECT_EQ((int)i, nearestConnectorPoint(points, radii, points[i] + diagonal));
+        EXPECT_EQ((int)i, nearestConnectorPoint(points, radii, points[i] + QPointF(0., outside)));
+        EXPECT_EQ(-1, nearestConnectorPoint(points, radii, points[i] + QPointF(0., -(kHitRadius + 0.5))));
+    }
+}
+
+namespace {
+std::vector<VerticalInputState>
+tenInputs(const std::vector<int>& connected)
+{
+    std::vector<VerticalInputState> inputs(10);
+    for (int i : connected) {
+        inputs[i].connected = true;
+    }
+
+    return inputs;
+}
+
+std::vector<int>
+inputsShownAs(const std::vector<VerticalInputShownEnum>& shown,
+              VerticalInputShownEnum kind)
+{
+    std::vector<int> found;
+    for (int i = 0; i < (int)shown.size(); ++i) {
+        if (shown[i] == kind) {
+            found.push_back(i);
+        }
+    }
+
+    return found;
+}
+} // anon namespace
+
+TEST(VerticalLayoutFold, TenInputsFoldButFewDoNot)
+{
+    EXPECT_TRUE(verticalInputsFold(10, false));
+    EXPECT_TRUE(verticalInputsFold(VerticalMetrics::foldInputCount, false));
+    EXPECT_FALSE(verticalInputsFold(VerticalMetrics::foldInputCount - 1, false));
+    EXPECT_TRUE(verticalInputsFold(1, true));
+}
+
+TEST(VerticalLayoutFold, NothingConnectedShowsOnlyTheFirstAsSpare)
+{
+    const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(tenInputs({}), VariadicRun(), true);
+    EXPECT_EQ(std::vector<int>(), inputsShownAs(shown, eVerticalInputShown));
+    EXPECT_EQ(std::vector<int>({ 0 }), inputsShownAs(shown, eVerticalInputSpare));
+}
+
+TEST(VerticalLayoutFold, OneConnectedShowsItAndTheNext)
+{
+    const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(tenInputs({ 0 }), VariadicRun(), true);
+    EXPECT_EQ(std::vector<int>({ 0 }), inputsShownAs(shown, eVerticalInputShown));
+    EXPECT_EQ(std::vector<int>({ 1 }), inputsShownAs(shown, eVerticalInputSpare));
+}
+
+TEST(VerticalLayoutFold, ThreeConnectedShowThemAndTheNext)
+{
+    const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(tenInputs({ 0, 1, 2 }), VariadicRun(), true);
+    EXPECT_EQ(std::vector<int>({ 0, 1, 2 }), inputsShownAs(shown, eVerticalInputShown));
+    EXPECT_EQ(std::vector<int>({ 3 }), inputsShownAs(shown, eVerticalInputSpare));
+}
+
+TEST(VerticalLayoutFold, AGapBeforeTheLastConnectedStaysShown)
+{
+    const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(tenInputs({ 0, 2, 5 }), VariadicRun(), true);
+    EXPECT_EQ(std::vector<int>({ 0, 1, 2, 3, 4, 5 }), inputsShownAs(shown, eVerticalInputShown));
+    EXPECT_EQ(std::vector<int>({ 6 }), inputsShownAs(shown, eVerticalInputSpare));
+}
+
+TEST(VerticalLayoutFold, EveryInputConnectedLeavesNoSpare)
+{
+    const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(tenInputs({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }), VariadicRun(), true);
+    EXPECT_EQ(10u, inputsShownAs(shown, eVerticalInputShown).size());
+    EXPECT_EQ(std::vector<int>(), inputsShownAs(shown, eVerticalInputSpare));
+}
+
+TEST(VerticalLayoutFold, MasksAndUnfoldedNodesShowEveryListedInput)
+{
+    std::vector<VerticalInputState> inputs = tenInputs({ 1 });
+    inputs[9].mask = true;
+    inputs[4].listed = false;
+    std::vector<VerticalInputShownEnum> shown = verticalShownInputs(inputs, VariadicRun(), true);
+    EXPECT_EQ(std::vector<int>({ 0, 1, 9 }), inputsShownAs(shown, eVerticalInputShown));
+    EXPECT_EQ(std::vector<int>({ 2 }), inputsShownAs(shown, eVerticalInputSpare));
+
+    shown = verticalShownInputs(inputs, VariadicRun(), false);
+    EXPECT_EQ(std::vector<int>({ 0, 1, 2, 3, 5, 6, 7, 8, 9 }), inputsShownAs(shown, eVerticalInputShown));
+    EXPECT_EQ(std::vector<int>(), inputsShownAs(shown, eVerticalInputSpare));
+}
+
+TEST(VerticalLayoutFold, TheBodyWidensWithTheShownConnectors)
+{
+    std::vector<double> widths;
+    for (const std::vector<int>& connected : { std::vector<int>(), std::vector<int>({ 0, 1, 2 }), std::vector<int>({ 0, 1, 2, 3, 4, 5, 6 }) }) {
+        const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(tenInputs(connected), VariadicRun(), true);
+        VerticalGeometryParams p = params(0);
+        for (VerticalInputShownEnum s : shown) {
+            if (s == eVerticalInputShown) {
+                p.masks.push_back(false);
+            } else if (s == eVerticalInputSpare) {
+                p.variadic = true;
+            }
+        }
+        widths.push_back(computeVerticalGeometry(p).bodyWidth);
+    }
+    EXPECT_DOUBLE_EQ(kWidth, widths[0]);
+    EXPECT_LE(widths[0], widths[1]);
+    EXPECT_LT(widths[1], widths[2]);
+}
+
+TEST(VerticalLayoutFold, AVariadicRunKeepsItsOwnSpare)
+{
+    VariadicRun run;
+    run.first = 1;
+    run.last = 9;
+    run.lastConnected = 2;
+    run.spare = 3;
+    const std::vector<VerticalInputShownEnum> shown = verticalShownInputs(tenInputs({ 0, 2 }), run, true);
+    EXPECT_EQ(std::vector<int>({ 0, 1, 2 }), inputsShownAs(shown, eVerticalInputShown));
+    EXPECT_EQ(std::vector<int>({ 3 }), inputsShownAs(shown, eVerticalInputSpare));
 }

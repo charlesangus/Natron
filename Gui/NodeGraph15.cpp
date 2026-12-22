@@ -209,25 +209,13 @@ NodeGraph::connectorTakingDrop(Edge* arrow,
 {
     const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
     assert(zoomFactor != 0);
-    const double reach = std::max(Edge::grabRadiusPixels(false) / zoomFactor, VerticalLayout::connectorRadius());
+    const double reach = std::max(Edge::grabRadiusPixels(false) / zoomFactor, VerticalLayout::connectorHitRadius());
     NodeGuiPtr holder = arrow->isOutputEdge() ? arrow->getSource() : arrow->getDest();
     if (!holder) {
         return false;
     }
-    if (!bodyConnectorAt(viewportPos, reach, true, target, hit)) {
-        if (!arrow->isOutputEdge()) {
-            return false;
-        }
-        // Dropped anywhere on a port node's input row, the pipe connects to that row's input.
-        const QPointF scenePos = mapToScene(viewportPos);
-        PortNodeGui* ports = portNodeAt(scenePos);
-        const int rowInput = (ports && ports->getConnectorLayout()->hasOutputEdge()) ? ports->inputAt(scenePos) : -1;
-        if (rowInput < 0) {
-            return false;
-        }
-        *target = ports->shared_from_this();
-        hit->kind = eConnectorKindInput;
-        hit->inputNb = rowInput;
+    if (!bodyConnectorAt(viewportPos, reach, target, hit)) {
+        return false;
     }
     if (*target == holder) {
         return false;

@@ -804,8 +804,6 @@ NodeGui::styleFor(const NodePtr& node)
         return dynamic_cast<MissingPluginNode*>(effect.get()) ? eStylePorts : eStyleClassic;
     }
     switch (appPTR->getCurrentSettings()->getNodeStyle(node->getNodeCategory())) {
-    case Settings::eNodeStylePorts:
-        return eStylePorts;
     case Settings::eNodeStyleVertical:
         return eStyleVertical;
     case Settings::eNodeStyleClassic:

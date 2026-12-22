@@ -1,15 +1,17 @@
 """Geometry nodes are drawn in the vertical style.
 
 Checks that GeoTransform and GeoMerge get the vertical item, that GeoMerge's body widens as
-inputs are connected, that hovering a connector names it, and that no shown badge (the error and
+inputs are connected, that hovering a connector, or just outside its dot, names it, and that no shown badge (the error and
 warning badge included) or icon covers a connector dot, the name or another badge. Shown badges
 make one row that starts on the body's left edge and closes up when one is hidden, and Merge's
-operator icon lies inside the body beside the plug-in icon; the other styles keep fixed badge
+operator icon lies inside the body beside the plug-in icon; the classic style keeps fixed badge
 places. Also checks that ports keep off the body's corners, are named beside them on hover (a mask
 and a spare input too), are filled with the colour of the pipe they take, and that a two-line label
-is drawn whole. Shots each node plain, GeoMerge with an attribute-conflict warning, GeoWrangle with
-a compile error, a node with a label, nodes of the three families together, and Merge with one badge
-and with two, one file each.
+is drawn whole. Last, a vertical Viewer shows only its connected inputs and one spare after them,
+widening as inputs are connected one by one and shrinking back as they are disconnected. Shots each
+node plain, GeoMerge with an attribute-conflict warning, GeoWrangle with a compile error, a node with
+a label, nodes of the three families together, Merge with one badge and with two, and the Viewer with
+its inputs connected, one file each.
 """
 
 import os
@@ -25,12 +27,16 @@ SHOT_ZOOM = 2.0
 # The three families side by side just fit the width of the default layout's node graph.
 FAMILY_ZOOM = 1.5
 MERGE_INPUTS = 10
+# Enough connected inputs for the shown connectors to need more than the default width.
+VIEWER_INPUTS = 5
 DEFAULT_BODY_WIDTH = 80.0
-DEFAULT_BODY_HEIGHT = 34.0
+DEFAULT_BODY_HEIGHT = 38.0
 # The corner radius plus the port radius.
-PORT_INSET = 11.0
-STYLES = ("classic", "ports", "vertical")
-STYLE_VERTICAL = 2
+PORT_INSET = 13.0
+# Diagonally off a port's centre: outside the drawn dot (7, 8.4 hovered), inside its hit area (12).
+OFF_PORT = 7.0
+STYLES = ("classic", "vertical")
+STYLE_VERTICAL = 1
 STYLE_PREFS = ("imageNodeStyle", "usdNodeStyle", "geometryNodeStyle")
 SCENE_COLOUR = (0.9, 0.2, 0.1)
 COLOUR_TOLERANCE = 12
@@ -362,6 +368,13 @@ try:
         yield ("sleep", SETTLE_MS)
         got = shown_connector_name(transform)
         check(got == "", "moving away hides the connector name (got %r)" % got)
+        at = anchor(transform, 0)
+        hover(QPointF(at.x() + OFF_PORT, at.y() - OFF_PORT))
+        yield ("sleep", SETTLE_MS)
+        got = shown_connector_name(transform)
+        check(got == "Source", "hovering just outside the drawn input dot names it (got %r)" % got)
+        hover(QPointF(x - 4.0 * w, y - 4.0 * h))
+        yield ("sleep", SETTLE_MS)
 
         section("width")
         start_width = node_box(merge)[2]
@@ -526,23 +539,21 @@ try:
               % (badge_centres(merge)["passThrough"], alone))
         check_decorations_clear(merge, "Merge without the expression")
 
-        for style in ("classic", "ports"):
-            set_pref("imageNodeStyle", STYLES.index(style))
-            ok = yield ("until", lambda: style_of(merge) == style and "passThrough" in shown_badges(merge), POLL_TIMEOUT_S)
-            require(ok, "Merge is drawn in the %s style with its pass-through badge" % style)
-            yield ("sleep", SETTLE_MS)
-            before = badge_centres(merge)
-            ok = yield express(True)
-            check(ok, "%s: the expression badge is shown" % style)
-            during = badge_centres(merge)
-            check(all(near(before[k], during[k]) for k in before),
-                  "%s: showing a badge moves no other (%r -> %r)" % (style, before, during))
-            if style == "classic":
-                _x, _y, w, h = node_box(merge)
-                places = {"expression": (w, 0.0), "passThrough": (w, h), "availableViews": (0.0, 0.0), "linkedNode": (0.0, h)}
-                check(all(near(during[k], at) for k, at in places.items()),
-                      "classic: the badges sit on the body's corners (got %r, expected %r)" % (during, places))
-            yield express(False)
+        set_pref("imageNodeStyle", STYLES.index("classic"))
+        ok = yield ("until", lambda: style_of(merge) == "classic" and "passThrough" in shown_badges(merge), POLL_TIMEOUT_S)
+        require(ok, "Merge is drawn in the classic style with its pass-through badge")
+        yield ("sleep", SETTLE_MS)
+        before = badge_centres(merge)
+        ok = yield express(True)
+        check(ok, "classic: the expression badge is shown")
+        during = badge_centres(merge)
+        check(all(near(before[k], during[k]) for k in before),
+              "classic: showing a badge moves no other (%r -> %r)" % (before, during))
+        _x, _y, w, h = node_box(merge)
+        places = {"expression": (w, 0.0), "passThrough": (w, h), "availableViews": (0.0, 0.0), "linkedNode": (0.0, h)}
+        check(all(near(during[k], at) for k, at in places.items()),
+              "classic: the badges sit on the body's corners (got %r, expected %r)" % (during, places))
+        yield express(False)
 
         set_pref("imageNodeStyle", STYLE_VERTICAL)
         ok = yield ("until", lambda: style_of(merge) == "vertical" and shown_badges(merge) == ["passThrough"], POLL_TIMEOUT_S)
@@ -553,6 +564,36 @@ try:
         check(ok, "a Linked Node adds its badge before the pass-through one (got %r)" % shown_badges(merge))
         check_preset_icon(merge, "Merge with a Linked Node")
         check_decorations_clear(merge, "Merge with a Linked Node")
+
+        section("many inputs")
+        for i in range(viewer.getMaxInputCount()):
+            if viewer.getInput(i) is not None:
+                viewer.disconnectInput(i)
+        ok = yield ("until", lambda: style_of(viewer) == "vertical", POLL_TIMEOUT_S)
+        require(ok, "the Viewer is drawn in the vertical style (got %r)" % style_of(viewer))
+        yield ("sleep", SETTLE_MS)
+        check(drawn_inputs(viewer) == [0], "an unconnected Viewer shows only its first input (got %r)" % drawn_inputs(viewer))
+        widths = [node_box(viewer)[2]]
+        check(abs(widths[0] - DEFAULT_BODY_WIDTH) < 1.0, "an unconnected Viewer keeps the default width (%g)" % widths[0])
+        feeds = [make("Constant", -300 + 120 * i, 300) for i in range(VIEWER_INPUTS)]
+        for i, feed in enumerate(feeds):
+            require(viewer.connectInput(i, feed), "connect Viewer input %d" % i)
+            ok = yield ("until", lambda: drawn_inputs(viewer) == list(range(i + 2)), POLL_TIMEOUT_S)
+            check(ok, "with %d inputs connected the Viewer shows them and a spare (got %r)" % (i + 1, drawn_inputs(viewer)))
+            widths.append(node_box(viewer)[2])
+            check(widths[-1] >= widths[-2] - 0.5, "connecting input %d does not narrow the Viewer (%g -> %g)" % (i, widths[-2], widths[-1]))
+        check(viewer.getInput(VIEWER_INPUTS) is None, "the spare after the connected inputs is free")
+        check(widths[-1] > widths[0] + 1.0, "the Viewer widens with %d inputs (%g -> %g)" % (VIEWER_INPUTS, widths[0], widths[-1]))
+        view_on(viewer, SHOT_ZOOM)
+        yield ("sleep", SETTLE_MS)
+        check_inset(viewer, "Viewer with %d inputs" % VIEWER_INPUTS)
+        save_crop(viewer, "vertical_viewer_many_inputs.png")
+        for i in reversed(range(VIEWER_INPUTS)):
+            viewer.disconnectInput(i)
+            ok = yield ("until", lambda: drawn_inputs(viewer) == list(range(i + 1)), POLL_TIMEOUT_S)
+            check(ok, "with input %d disconnected the trailing free inputs hide (got %r)" % (i, drawn_inputs(viewer)))
+        narrow = node_box(viewer)[2]
+        check(abs(narrow - widths[0]) < 1.0, "the Viewer shrinks back once disconnected (%g, was %g)" % (narrow, widths[0]))
 
     run(steps())
 except Exception:

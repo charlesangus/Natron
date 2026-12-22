@@ -135,7 +135,6 @@ public:
     // How the node graph draws the nodes of a family; the values are the choices' indices.
     enum NodeStyleEnum {
         eNodeStyleClassic = 0,
-        eNodeStylePorts,
         eNodeStyleVertical
     };
 
@@ -868,6 +867,7 @@ private:
     KnobIntPtr _disconnectedArrowLength;
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
+    KnobSeparatorPtr _nodeStylesSeparator;
     KnobChoicePtr _pipeShape;
     KnobChoicePtr _imageNodeStyle;
     KnobChoicePtr _usdNodeStyle;

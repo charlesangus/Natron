@@ -9,11 +9,9 @@ the output stub hiding once the output is connected, a click on a port picking i
 the cursor until the next click connects it or Escape puts it away, and copy/paste of vertical and mixed graphs
 keeping their connections. Then, with a GeoPrimitive selected, creates GeoTransform and GeoNormals
 from the Tab menu and checks each lands centred below the one before without overlap, and that a
-Blur created under a Constant still lands where classic nodes always have. Last, with Image Node
-Style set to Ports: pipes pulled from a Ports Merge's output port (a second one too) and from an
-unconnected input row's port, a click carrying a pipe from either, an output kiss onto a Ports Merge taking the free input row nearest
-the dragged output, and a Blur created from the Tab menu landing to the right of the selected
-Constant, top-aligned. The preferences it changes are restored at the end.
+Blur created under a Constant still lands where classic nodes always have. Presses, hovers, drags
+and clicks just outside a drawn connector, inside its larger hit area, still take it. The
+preferences it changes are restored at the end.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     NATRON_GUI_TEST_OUT=build/vertical-gestures/out Tests/gui/run-gui-test.sh \\
@@ -43,16 +41,17 @@ MOVE_TO = 0
 KISS_GAP = 5.0
 # How far, in scene units, a carried pipe may end from the cursor.
 CARRY_TOLERANCE = 3.0
-# A press this far above a vertical body's output connector lands on the body, clear of the dot.
-BODY_ABOVE_OUTPUT = 10.0
+# Half the body height above the output connector: on the body, clear of every connector's hit area.
+BODY_ABOVE_OUTPUT = 19.0
 # Each swing of a shake, in scene units: three times the detector's minimum amplitude.
 SWING = 120.0
 DOT_DRAG = (40.0, 20.0)
-# Past a port's grab area, within the length its unconnected pipe would have.
-BESIDE_PORT = 14.0
+# Past a port's hit area (12), within the length its unconnected pipe would have.
+BESIDE_PORT = 16.0
+# Diagonally off a port's centre: outside the drawn dot (7, 8.4 hovered), inside its hit area (12).
+OFF_PORT = 7.0
 PLACE_TOLERANCE = 1.5
 CLASSIC_GAP = 30.0
-STYLE_PORTS = 1
 # Clear of every node the script places, below the copied graph.
 PASTED_SHOT_DROP = 1500.0
 
@@ -611,6 +610,37 @@ try:
         check(same(first.getInput(0), src) and same(second.getInput(0), src) and same(third.getInput(0), src),
               "connector-drag: the click changes no connection")
 
+        # ---- presses, hovers and drops just outside a drawn connector still take it.
+        gt.section("connector-hit-area")
+        near_src = create("GeoPrimitive", 7000, 700)
+        near_dst = create("GeoTransform", 7000, 1000)
+        fresh(graph, [near_src, near_dst])
+        yield ("sleep", SETTLE_MS)
+        out = anchor(near_src, -1)
+        inp = anchor(near_dst, 0)
+        out_off = (out[0] + OFF_PORT, out[1] + OFF_PORT)
+        in_off = (inp[0] - OFF_PORT, inp[1] - OFF_PORT)
+        away = (inp[0] + 80.0, inp[1] - 80.0)
+        hover(graph, away, in_off)
+        yield ("sleep", SETTLE_MS)
+        got = shown_connector_name(near_dst)
+        check(got == "Source", "connector-hit-area: hovering just outside the input dot names it (got %r)" % got)
+        hover(graph, in_off, away)
+        drag(graph, out_off, in_off)
+        yield ("sleep", SETTLE_MS)
+        shot(graph, "10b-hit-area-drag", [near_src, near_dst])
+        check(same(near_dst.getInput(0), near_src), "connector-hit-area: a drag from just outside the output dot to just "
+              "outside the input dot connects (GeoTransform <- %s)" % name(near_dst.getInput(0)))
+        near_dst.disconnectInput(0)
+        yield ("sleep", SETTLE_MS)
+        app.clearSelection()
+        click(graph, in_off)
+        hover(graph, in_off, out_off)
+        click(graph, out_off)
+        yield ("sleep", SETTLE_MS)
+        check(same(near_dst.getInput(0), near_src), "connector-hit-area: a click just outside the input dot carries its pipe, "
+              "and a click just outside the output dot connects it (GeoTransform <- %s)" % name(near_dst.getInput(0)))
+
         # ---- copy/paste keeps connections in vertical and mixed graphs.
         gt.section("copy-paste")
         a = create("GeoPrimitive", 8200, 0)
@@ -670,90 +700,6 @@ try:
         check(abs((cx + cw / 2.0) - (bx + bw / 2.0)) <= PLACE_TOLERANCE, "placement: a classic Blur is centred under the Constant")
         check(abs(by - (cy + ch + CLASSIC_GAP)) <= PLACE_TOLERANCE,
               "placement: a classic Blur lands %d below the Constant (gap %.1f)" % (CLASSIC_GAP, by - (cy + ch)))
-
-        # ---- Ports style: pipes from port rows, kiss onto a port node, placement to the right.
-        gt.section("ports")
-        set_pref("imageNodeStyle", STYLE_PORTS)
-        source = create("Constant", 12000, 0)
-        merge = create("Merge", 12400, 0)
-        grade = create("Grade", 12800, 0)
-        grade2 = create("Grade", 12800, 300)
-        made = [source, merge, grade, grade2]
-        ok = yield ("until", lambda: all(style_of(n) == "ports" for n in made), POLL_TIMEOUT_S)
-        require(ok, "ports: Constant, Merge and Grade are drawn with ports (got %r)" % [style_of(n) for n in made])
-        fresh(graph, made)
-        yield ("sleep", SETTLE_MS)
-        check(not output_stub_shown(merge), "ports: an unconnected Ports output draws no stub")
-        drag(graph, anchor(merge, -1), anchor(grade, 0))
-        yield ("sleep", SETTLE_MS)
-        check(same(grade.getInput(0), merge), "ports: Merge's output port dragged onto Grade's input row connects "
-              "(Grade <- %s)" % name(grade.getInput(0)))
-        drag(graph, anchor(merge, -1), anchor(grade2, 0))
-        yield ("sleep", SETTLE_MS)
-        shot(graph, "13-ports-output-drag", [source, merge, grade, grade2])
-        check(same(grade2.getInput(0), merge) and same(grade.getInput(0), merge),
-              "ports: a connected output port pulls a second pipe (second Grade <- %s, Grade <- %s)"
-              % (name(grade2.getInput(0)), name(grade.getInput(0))))
-        check(not output_stub_shown(merge), "ports: the output draws no stub after the drags")
-        start = anchor(merge, 0)
-        click(graph, start)
-        cursor = hover(graph, start, (start[0] - 60.0, start[1] + 60.0))
-        yield ("sleep", SETTLE_MS)
-        check_carried(merge, 0, cursor, "ports: a click on an unconnected input port picks its pipe up")
-        escape(graph)
-        yield ("sleep", SETTLE_MS)
-        check(merge.getInput(0) is None and not edge(merge, 0)[0], "ports: Escape connects nothing and hides the pipe again")
-        start = anchor(source, -1)
-        click(graph, start)
-        click(graph, hover(graph, start, anchor(merge, 1)))
-        yield ("sleep", SETTLE_MS)
-        check(same(merge.getInput(1), source) and not output_stub_shown(source),
-              "ports: a pipe carried from the Constant's output connects to the A row clicked (A <- %s)" % name(merge.getInput(1)))
-        merge.disconnectInput(1)
-        yield ("sleep", SETTLE_MS)
-        drag(graph, anchor(merge, 1), anchor(source, -1))
-        yield ("sleep", SETTLE_MS)
-        shot(graph, "14-ports-input-drag", [source, merge, grade, grade2])
-        check(same(merge.getInput(1), source), "ports: Merge's unconnected A port dragged onto the Constant's output connects "
-              "(A <- %s)" % name(merge.getInput(1)))
-        check(merge.getInput(0) is None, "ports: Merge's B input stays free")
-
-        feeder = create("Constant", 12000, 700)
-        target = create("Merge", 12400, 700)
-        ok = yield ("until", lambda: style_of(feeder) == "ports" and style_of(target) == "ports", POLL_TIMEOUT_S)
-        require(ok, "ports: the kiss nodes are drawn with ports")
-        fresh(graph, [feeder, target])
-        yield ("sleep", SETTLE_MS)
-        a_port = anchor(target, 1)
-        out = anchor(feeder, -1)
-        start = press(graph, classic_centre(feeder))
-        end = (start[0] + a_port[0] - KISS_GAP - out[0], start[1] + a_port[1] - out[1])
-        move(graph, start, end)
-        kiss_at(graph, end)
-        yield ("sleep", SETTLE_MS)
-        shot(graph, "15-ports-kiss", [feeder, target])
-        release(graph, end)
-        yield ("sleep", SETTLE_MS)
-        check(same(target.getInput(1), feeder) and target.getInput(0) is None,
-              "ports: a kiss onto a Ports Merge takes the A row nearest the dragged output (B %s, A %s)"
-              % (name(target.getInput(0)), name(target.getInput(1))))
-
-        anchor_node = create("Constant", 13600, 0)
-        fresh(graph, [anchor_node])
-        yield ("sleep", SETTLE_MS)
-        blur = yield from tab_create(graph, anchor_node, "Blur")
-        ok = yield ("until", lambda: style_of(blur) == "ports", POLL_TIMEOUT_S)
-        check(ok, "ports: the Blur made from the Tab menu is drawn with ports")
-        show(graph, [anchor_node, blur])
-        yield ("sleep", SETTLE_MS)
-        shot(graph, "16-ports-placement", [anchor_node, blur])
-        ax, ay, aw, ah = box(anchor_node)
-        bx, by, bw, bh = box(blur)
-        report("NOTE ports placement: Constant at %r, Blur at %r" % (box(anchor_node), box(blur)))
-        check(same(blur.getInput(0), anchor_node), "ports placement: the Blur is connected to the Constant")
-        check(bx >= ax + aw - PLACE_TOLERANCE, "ports placement: the Blur lands right of the Constant (Blur x %.1f, Constant right %.1f)"
-              % (bx, ax + aw))
-        check(abs(by - ay) <= PLACE_TOLERANCE, "ports placement: the Blur is top-aligned with the Constant (y %.1f and %.1f)" % (by, ay))
 
     gt.run(steps())
 except Exception:

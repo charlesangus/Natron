@@ -55,10 +55,8 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/MissingPluginNode.h"
-#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
-#include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Settings.h"
 
 #include "Gui/Edge.h"
@@ -73,8 +71,6 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const int kTextMinPixelHeight = 4;
 const double kPipeStubWidth = 2.;
-const double kHeaderIconMargin = 2.;
-const double kBadgeGap = 2.;
 
 double
 clamp01(double value)
@@ -768,7 +764,6 @@ PortNodeGui::PortNodeGui(QGraphicsItem* parent)
     , _hasSummaries(false)
     , _hasLabel(false)
     , _hidesPorts(false)
-    , _listFollowsConnections(false)
     , _revealing(false)
     , _revealedInputs()
     , _revealedOutputs(false)
@@ -1009,33 +1004,6 @@ PortNodeGui::refreshMissingPluginRows()
 }
 
 void
-PortNodeGui::refreshClassicRows()
-{
-    _listFollowsConnections = false;
-    NodePtr node = getNode();
-    EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
-    if (!effect) {
-        return;
-    }
-    const int inputCount = node->getNInputs();
-    const VariadicRun run = variadicRun(node);
-    _listFollowsConnections = run.first >= 0;
-
-    for (int i = 0; i < inputCount; ++i) {
-        PortNodeRow row;
-        row.name = node->getInputLabel(i);
-        row.label = QString::fromUtf8(row.name.c_str());
-        row.mask = effect->isInputMask(i);
-        row.listed = node->isInputVisible(i) && !effect->isInputRotoBrush(i) && !run.hides(i);
-        row.row = i;
-        _inputs.push_back(row);
-    }
-    if (!node->isOutputNode()) {
-        _outputs.push_back(PortNodeRow());
-    }
-}
-
-void
 PortNodeGui::refreshDownstreamPipes()
 {
     NodePtr node = getNode();
@@ -1103,8 +1071,6 @@ PortNodeGui::refreshPorts()
         }
     } else if (isMissingPlugin()) {
         refreshMissingPluginRows();
-    } else {
-        refreshClassicRows();
     }
 
     for (std::size_t i = 0; i < _outputs.size(); ++i) {
@@ -1210,8 +1176,8 @@ PortNodeGui::assignRows(NetworkNode* network)
             hideOnHeader(&row);
         }
     } else {
-        const auto shown = [this, fold, &connected](std::size_t inputNb) {
-            return _inputs[inputNb].listed && ((fold == NetworkPortFold::All) || connected(inputNb));
+        const auto shown = [fold, &connected](std::size_t inputNb) {
+            return (fold == NetworkPortFold::All) || connected(inputNb);
         };
         // Groups mirror the pages of the node's knobs, in their order; a node whose ports all
         // sit on one page has none.
@@ -1310,7 +1276,7 @@ PortNodeGui::rowCount() const
 bool
 PortNodeGui::rowsFollowConnections() const
 {
-    if (_listFollowsConnections || (getPortFold() == NetworkPortFold::Connected)) {
+    if (getPortFold() == NetworkPortFold::Connected) {
         return true;
     }
 
@@ -1787,7 +1753,7 @@ PortNodeGui::computeSize(int* w,
 
     // A long name widens the node up to the widest a node gets, then is elided.
     const double button = portLayout()->getNetworkNode() ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
-    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding() + button + headerIconsWidth();
+    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding() + button;
     width = std::max(width, std::min(titleWidth, (double)TO_DPIX(NODE_MAX_WIDTH)));
     width = std::max(width, (double)TO_DPIX(NODE_WIDTH) * 1.5);
 
@@ -1822,7 +1788,6 @@ PortNodeGui::resizeExtraContent(int /*w*/,
                                 bool /*forceResize*/)
 {
     refreshTitle();
-    placeHeaderIcons();
     if (_label) {
         const QRectF body = bodyRect();
         _label->setPos(body.left() + textPadding(), body.top() + getHeaderHeight());
@@ -1855,143 +1820,20 @@ PortNodeGui::getTitleText() const
     return node ? QString::fromUtf8(node->getLabel().c_str()) : QString();
 }
 
-QRectF
-PortNodeGui::titleRect() const
-{
-    const QRectF body = bodyRect();
-    // The fold button, or a classic node's icons, take the header's right end.
-    const double button = (_foldButton && _foldButton->isVisible()) ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
-    const double reserved = button + headerIconsWidth();
-
-    return QRectF(body.left() + textPadding(), body.top() + stripeHeight(), std::max(0., body.width() - 2 * textPadding() - reserved), getHeaderHeight() - stripeHeight());
-}
-
 void
 PortNodeGui::refreshTitle()
 {
     if (!_title) {
         return;
     }
+    const QRectF body = bodyRect();
+    // The fold button takes the header's right end.
+    const double button = (_foldButton && _foldButton->isVisible()) ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
+    const QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), std::max(0., body.width() - 2 * textPadding() - button), getHeaderHeight() - stripeHeight());
     NodePtr node = getNode();
     const MissingPluginNode* placeholder = node ? dynamic_cast<const MissingPluginNode*>(node->getEffectInstance().get()) : 0;
     _title->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
-    _title->setContent(titleRect(), getTitleText(), placeholder ? placeholder->getMissingSummary() : QString());
-}
-
-bool
-PortNodeGui::isClassicNode() const
-{
-    return !portLayout()->getNetworkPorts() && !isMissingPlugin();
-}
-
-std::vector<QGraphicsPixmapItem*>
-PortNodeGui::headerIcons() const
-{
-    std::vector<QGraphicsPixmapItem*> icons;
-    if (!isClassicNode()) {
-        return icons;
-    }
-    for (QGraphicsPixmapItem* icon : { static_cast<QGraphicsPixmapItem*>(getPluginIconItem()), getPresetIconItem() }) {
-        if (icon && icon->isVisible() && !icon->boundingRect().isEmpty()) {
-            icons.push_back(icon);
-        }
-    }
-
-    return icons;
-}
-
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
-// The scale that fits icon in the header under its stripe, never enlarging it.
-double
-headerIconScale(const QGraphicsPixmapItem* icon)
-{
-    const double space = PortListLayout::headerHeight() - stripeHeight() - 2 * TO_DPIY(kHeaderIconMargin);
-    const double height = icon->boundingRect().height();
-
-    return (height > space) ? (space / height) : 1.;
-}
-
-NATRON_NAMESPACE_ANONYMOUS_EXIT
-
-double
-PortNodeGui::headerIconsWidth() const
-{
-    double width = 0.;
-    for (const QGraphicsPixmapItem* icon : headerIcons()) {
-        width += icon->boundingRect().width() * headerIconScale(icon) + TO_DPIX(kHeaderIconMargin);
-    }
-
-    return width;
-}
-
-void
-PortNodeGui::placeHeaderIcons()
-{
-    const QRectF body = bodyRect();
-    const double top = body.top() + stripeHeight();
-    const double height = PortListLayout::headerHeight() - stripeHeight();
-    double right = body.right() - textPadding();
-    for (QGraphicsPixmapItem* icon : headerIcons()) {
-        const double scale = headerIconScale(icon);
-        const QRectF rect = icon->boundingRect();
-        icon->setScale(scale);
-        right -= rect.width() * scale;
-        icon->setPos(right - rect.left() * scale, top + (height - rect.height() * scale) / 2. - rect.top() * scale);
-        right -= TO_DPIX(kHeaderIconMargin);
-    }
-}
-
-QPointF
-PortNodeGui::badgeCenter(NodeBadgeEnum badge,
-                         const QRectF& bbox) const
-{
-    if (!isClassicNode()) {
-        return NodeGui::badgeCenter(badge, bbox);
-    }
-    // In a row resting on the header's top edge, right-aligned: on a classic node's corners and
-    // edges they would cover port rows and the title. Fixed slots: a badge turning on or off does
-    // not move the others.
-    static const NodeBadgeEnum order[] = {
-        eNodeBadgeMessage,
-        eNodeBadgeExpression,
-        eNodeBadgePassThrough,
-        eNodeBadgeAvailableViews,
-        eNodeBadgeStreamIssues,
-        eNodeBadgeLinkedNode,
-        eNodeBadgeTemplate,
-    };
-    const double gap = TO_DPIX(kBadgeGap);
-    double right = bbox.right();
-    for (NodeBadgeEnum candidate : order) {
-        const double diameter = badgeDiameter(candidate);
-        if (candidate == badge) {
-            // Whole pixels, as letter badges are laid out on them.
-            return QPointF(std::floor(right - diameter / 2.), std::floor(bbox.top() + stripeHeight() - gap - diameter / 2.));
-        }
-        right -= diameter + gap;
-    }
-
-    return NodeGui::badgeCenter(badge, bbox);
-}
-
-std::vector<NodeGui::DecorationRect>
-PortNodeGui::getContentSceneRects() const
-{
-    std::vector<DecorationRect> rects;
-    rects.push_back(DecorationRect { QString::fromUtf8("title"), true, mapRectToScene(titleRect()) });
-    if (_label && _hasLabel) {
-        rects.push_back(DecorationRect { QString::fromUtf8("label"), _label->isVisible(), _label->mapRectToScene(_label->boundingRect()) });
-    }
-    const QRectF body = bodyRect();
-    const double rowHeight = PortListLayout::rowHeight();
-    const int rows = rowCount();
-    for (int i = 0; i < rows; ++i) {
-        const QRectF row(body.left(), body.top() + getRowsTop() + rowHeight * i, body.width(), rowHeight);
-        rects.push_back(DecorationRect { QString::fromUtf8("row:%1").arg(i), true, mapRectToScene(row) });
-    }
-
-    return rects;
+    _title->setContent(header, getTitleText(), placeholder ? placeholder->getMissingSummary() : QString());
 }
 
 void

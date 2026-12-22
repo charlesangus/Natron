@@ -120,11 +120,6 @@ struct PortNodeRow {
     // Whether a port without a row of its own lands on the header's side rather than on its
     // group's row.
     bool onHeader = false;
-    // Whether the input has a port at all. A node that is not a network node lists neither its
-    // hidden inputs nor the variadic inputs past the one left free to connect next.
-    bool listed = true;
-    // Whether the input is a mask input.
-    bool mask = false;
 };
 
 /**
@@ -333,12 +328,6 @@ public:
     // Whether knob's value is shown as a swatch, written to *color in display space.
     static bool valueSummaryColor(const KnobIPtr& knob, QColor* color);
 
-    /**
-     * @brief The title's area as "title", the label as "label" and each row as "row:<n>", in
-     * scene coordinates; for GUI tests.
-     **/
-    std::vector<DecorationRect> getContentSceneRects() const;
-
 private:
     virtual void createGui() OVERRIDE FINAL;
 
@@ -369,23 +358,7 @@ private:
 
     void refreshTitle();
 
-    // The header's area left of the fold button and the header icons, which the title takes.
-    QRectF titleRect() const;
-
     virtual void nameItemTextChanged() OVERRIDE FINAL;
-
-    // Whether the node is a classic node drawn with ports rather than a network node.
-    bool isClassicNode() const;
-
-    // The plug-in and preset icons a classic node shows at the header's right end, rightmost first.
-    std::vector<QGraphicsPixmapItem*> headerIcons() const;
-
-    // The width the header icons take, with their gaps; 0 when there are none.
-    double headerIconsWidth() const;
-
-    void placeHeaderIcons();
-
-    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const OVERRIDE FINAL;
 
     void refreshLabel();
 
@@ -399,10 +372,6 @@ private:
     void connectPortKnobs();
 
     void refreshMissingPluginRows();
-
-    // The rows of a node that is not a network node: one per input, in input order, labelled
-    // with the input's label, and its single output, all in one neutral look.
-    void refreshClassicRows();
 
     void refreshDownstreamPipes();
 
@@ -448,8 +417,6 @@ private:
     bool _hasSummaries;
     bool _hasLabel;
     bool _hidesPorts;
-    // Whether the listed inputs follow the connections, as a variadic run's do.
-    bool _listFollowsConnections;
     bool _revealing;
     std::set<int> _revealedInputs;
     bool _revealedOutputs;

@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — test failure: NatronUtilityCancelTile retry-green (M578 gate)
+- type: change-request
+- refs: M906
+- from: natron-executor-3
+- body: ctest Backends/NatronUtilityCancelTile failed once and passed on retry in the M578 - Scene Diff Inspector And Writer gate (run 50992183412, fast build, 446716c568). M578 does not touch the utility backend.
+
 ### 2026-12-22 — retry flakes: OverlayPointMap release, Cycles projection tolerance
 - type: change-request
 - refs: M906

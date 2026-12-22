@@ -12,7 +12,8 @@ viewer shows the first (A), opened with no payload loaded; no viewer shows the s
     Attributes shows Value A and Value B, only the radius row is marked, and Differences Only
     leaves that one row; the Composition tab, which does not compare, carries the note saying so;
   - a Compare Path naming no prim reads "no prim" in every row's Value B and marks every row.
-Screenshot: scene_inspector_compare.png, the compare view with the radius row marked.
+Screenshots: scene_inspector_compare.png, the compare view with the radius row marked, and
+scene_inspector_compare_differences_only.png, the same with Differences Only on.
 
 Run through Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
 """
@@ -63,7 +64,8 @@ def write_city(directory):
 try:
     from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, QTimer
     from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QTabWidget, QTreeView
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHeaderView, QLabel, QLineEdit, QSplitter,
+                               QTabWidget, QTreeView)
 
     from guitest import OUT, check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
 
@@ -301,6 +303,35 @@ try:
         return (settled_on(sphere_prim) and inspector().property("natronSceneGraphInspectorComparePath") == MISSING_PRIM
                 and len(rows_now) > 1 and all(cells[VALUE_B] == "no prim" for cells, _ in rows_now))
 
+    def enlarge_inspector_pane():
+        """Gives the inspector nearly all of the window; returns the splitter sizes to restore."""
+        win = inspector().window()
+        win.resize(1920, 1080)
+        QApplication.processEvents()
+        saved = []
+        child = inspector()
+        while child is not None and child is not win:
+            parent = child.parentWidget()
+            if isinstance(parent, QSplitter):
+                index = parent.indexOf(child)
+                saved.append((parent, parent.sizes()))
+                parent.setSizes([4000 if i == index else 1 for i in range(parent.count())])
+            child = parent
+        QApplication.processEvents()
+        return saved
+
+    def show_radius_row():
+        """Fits every Attributes column to its text and scrolls the marked radius row into view, unselected."""
+        v = hold(inspector().findChild(QTreeView, ATTRIBUTES))
+        v.header().setSectionResizeMode(QHeaderView.ResizeToContents)
+        v.selectionModel().clearSelection()
+        m = attributes_model()
+        for r in range(m.rowCount()):
+            if m.index(r, 0).data() == "radius":
+                v.scrollTo(m.index(r, 0), QTreeView.PositionAtCenter)
+                break
+        QApplication.processEvents()
+
     def sphere_section():
         """Compares the sphere with the USDSetAttribute below it, then with a prim B lacks."""
         require(view_input(sphere), "switch the Viewer to the USDSphere")
@@ -334,10 +365,17 @@ try:
         check(bool(radius) and radius[0][2] != radius[0][VALUE_B], "radius reads differently on each side (got %r)" % (radius,))
         note = hold(inspector().findChild(QLabel, "sceneGraphInspectorCompareNote"))
         check(note is not None and not note.isVisible(), "Attributes compares, so no note says it does not")
+        saved_panes = enlarge_inspector_pane()
         yield ("sleep", SETTLE_MS)
+        show_radius_row()
         shot("scene_inspector_compare.png")
 
         differences_only.setChecked(True)
+        QApplication.processEvents()
+        show_radius_row()
+        shot("scene_inspector_compare_differences_only.png")
+        for splitter, sizes in saved_panes:
+            splitter.setSizes(sizes)
         QApplication.processEvents()
         check(bool(inspector().property("natronSceneGraphInspectorDifferencesOnly")), "the inspector publishes Differences Only")
         shown = attribute_rows()

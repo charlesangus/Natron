@@ -122,12 +122,17 @@ protected:
         setString(setAttribute, kUSDSetAttributeParamPrimPattern, "/World/Ball");
         setString(setAttribute, kUSDSetAttributeParamAttributeName, "radius");
         KnobChoice* valueType = getKnob<KnobChoice>(setAttribute, kUSDSetAttributeParamValueType);
-        KnobDouble* value = getKnob<KnobDouble>(setAttribute, kUSDSetAttributeParamValue);
-        EXPECT_TRUE(valueType && value);
-        if (!(valueType && value)) {
+        EXPECT_TRUE(valueType != NULL);
+        if (!valueType) {
             return NodePtr();
         }
         valueType->setValueFromID("double", 0);
+        // Changing the type replaces the value knob, so it is looked up only afterwards.
+        KnobDouble* value = getKnob<KnobDouble>(setAttribute, kUSDSetAttributeParamValue);
+        EXPECT_TRUE(value != NULL);
+        if (!value) {
+            return NodePtr();
+        }
         value->setValue(4.);
         setString(prune, kUSDPruneParamPrimPattern, "/World/Box");
         EXPECT_TRUE(setAttribute->connectInput(reader, 0));

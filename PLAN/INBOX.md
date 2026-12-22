@@ -559,3 +559,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - **2026-12-22 · flake · refs M906, M908** — from natron-executor-8. M886 - Pyro Dissipate And Diffuse Microsolvers gate 2 (run 51114913542, b854ff0388; pyro nodes only, branch predates M958 - MoonRay Deep Fog Test Flakes): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed and still failed on rerun (worstDeep 0.0251 vs bound 0.0231, worstFlat 0.0251 vs 0.0232). Retry-only passes: `USDRenderNodeTest.AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover`, `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (40707 ms on first attempt).
 
 - **2026-12-22 · flake · refs M906** — from natron-executor-8. F35 main-sync gate (run 51100896661, fa032e51c6, now `feature/f35-pyro`): `USDRenderNodeTest` failed once and passed on retry; everything else green (1569/1569, GUI m885_pyro_forces 53/53).
+
+- **2026-12-22 · flake · refs M906** — from natron-executor-8. M886 - Pyro Dissipate And Diffuse Microsolvers gate 3 (run 51135763322, ad431efc58): `USDRenderNodeTest` failed once and passed on retry; all else green.

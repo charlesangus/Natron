@@ -528,3 +528,7 @@ When `USDConstraint::renderScene` failed with a message during the M577 - USDCon
 - from: natron-executor-6
 
 Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6, narrow ctest regex) reported `USDRenderMoonRayTest` failed on the first attempt and passed on retry; watchdog left stall-shard1 logs of test processes that did not finish cleanly. Same family as the recurring MoonRay deep/abort flakes already filed.
+
+### 2026-12-23T01:30:00Z — change-request
+- refs: none
+- From natron-executor-5: bug — a Geometry Kernel Graph that nothing cooks (not wired to a viewer or output, panel closed) keeps stale generated code and stale inner-node errors, because `generatedCode`/`codeErrorLine` refresh only when its hash is recomputed and hashes are lazy. `geo_kernel_graph_workflow.py` passes only because a viewer pulls on the graph. M488 - Channel Operators And Channel VOP fixed the same problem in `CurveKernelGraph` with a `Node::observeHashMarks` observer that reads its own hash (the `CurveNetFetch` pattern); `GeoKernelGraph` (Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp}) needs the same.

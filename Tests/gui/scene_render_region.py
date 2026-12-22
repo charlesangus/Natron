@@ -92,7 +92,7 @@ try:
         return scene_drawn() and bool(prop("natronSceneRefineConverged"))
 
     def button():
-        for w in widgets_of("Button"):
+        for w in widgets_of("QPushButton"):
             if w.objectName() == KNOB and w.isVisible():
                 return hold(w)
         return None

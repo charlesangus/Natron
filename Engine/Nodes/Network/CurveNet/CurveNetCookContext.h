@@ -88,16 +88,21 @@ class CurveNetCookContext {
 public:
     /**
      * @brief cancelled is polled, null meaning never cancelled. progress receives fractions from 0
-     * to 1 on whichever thread the cook reports from, and may be empty.
+     * to 1 on whichever thread the cook reports from, and may be empty. warning receives the
+     * messages of a cook that succeeds with something the user should know, such as a value
+     * clamped into range; it may be empty, and may be called from any of the cook's threads at
+     * once.
      **/
     explicit CurveNetCookContext(const CurveNetCookSettings& settings,
                                  std::vector<CurveNetSampleSetConstPtr> inputs = std::vector<CurveNetSampleSetConstPtr>(),
                                  std::shared_ptr<const std::atomic<bool>> cancelled = nullptr,
-                                 std::function<void(double)> progress = nullptr)
+                                 std::function<void(double)> progress = nullptr,
+                                 std::function<void(const std::string&)> warning = nullptr)
         : _settings(settings)
         , _inputs(std::move(inputs))
         , _cancelled(std::move(cancelled))
         , _progress(std::move(progress))
+        , _warning(std::move(warning))
     {
     }
 
@@ -118,10 +123,10 @@ public:
         return _settings.startFrame + (double)index * _settings.fps / _settings.sampleRate;
     }
 
-    /// The same inputs and cancel flag over other settings, reporting no progress.
+    /// The same inputs, cancel flag and warnings over other settings, reporting no progress.
     CurveNetCookContext withSettings(const CurveNetCookSettings& settings) const
     {
-        return CurveNetCookContext(settings, _inputs, _cancelled);
+        return CurveNetCookContext(settings, _inputs, _cancelled, nullptr, _warning);
     }
 
     std::size_t inputCount() const { return _inputs.size(); }
@@ -160,11 +165,20 @@ public:
         }
     }
 
+    /// Reports a warning about the cook; a cook that fails reports through its error instead.
+    void addWarning(const std::string& text) const
+    {
+        if (_warning) {
+            _warning(text);
+        }
+    }
+
 private:
     CurveNetCookSettings _settings;
     std::vector<CurveNetSampleSetConstPtr> _inputs;
     std::shared_ptr<const std::atomic<bool>> _cancelled;
     std::function<void(double)> _progress;
+    std::function<void(const std::string&)> _warning;
 };
 
 NATRON_NAMESPACE_EXIT

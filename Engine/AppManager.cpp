@@ -174,20 +174,27 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetBlend.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetMath.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetMerge.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetRename.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetResample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShift.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
@@ -2383,6 +2390,13 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetStretchPlugin();
     registerCurveNetResamplePlugin();
     registerCurveNetCyclePlugin();
+    registerCurveNetRenamePlugin();
+    registerCurveNetDeletePlugin();
+    registerCurveNetSwitchPlugin();
+    registerCurveNetMergePlugin();
+    registerCurveNetMathPlugin();
+    registerCurveNetBlendPlugin();
+    registerCurveNetLayerMixPlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelParameterPlugin();

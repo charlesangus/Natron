@@ -117,6 +117,29 @@ void addInputAttributes(NetworkNodeLayout* layout,
                         int count,
                         int shown);
 
+/// The name of curve input index of addInputAttributes(): in for 0, in<index> for the others.
+std::string inputName(int index);
+
+/**
+ * @brief The sets of the count inputs addInputAttributes() added, by port name: element k is the
+ * set connected to inputName(k), null when that port is hidden or nothing is connected to it.
+ * ports are the node's shown ports in input order (NetworkNode::getPorts()), which is how context
+ * numbers its inputs: an input revealed through Show Port takes the next input number, whatever
+ * its name.
+ **/
+std::vector<CurveNetSampleSetConstPtr> inputsByPort(const CurveNetCookContext& context,
+                                                    const std::vector<std::string>& ports,
+                                                    int count);
+
+/// A number attribute of several dimensions, one default and one name per dimension.
+NetworkAttribute tupleAttribute(const std::string& name,
+                                const std::string& page,
+                                const std::vector<double>& defaults,
+                                const std::vector<std::string>& dimensionNames,
+                                double displayMinimum,
+                                double displayMaximum,
+                                const std::string& hint);
+
 /// A time of value units in sample steps of a curve at sampleRate samples per second, with fps
 /// project frames per second.
 double toSamples(double value,
@@ -184,6 +207,14 @@ bool sampleOverCurves(const CurveNetCookContext& context,
 
 /// A copy of everything a curve was built from, its samples included.
 CurveNetDescription describe(const CurveNetSampleSet::SampledCurve& curve);
+
+/**
+ * @brief describe() for a cook: the samples are copied a block at a time, and false is returned,
+ * leaving *description partly filled, when context is cancelled.
+ **/
+bool describe(const CurveNetCookContext& context,
+              const CurveNetSampleSet::SampledCurve& curve,
+              CurveNetDescription* description);
 
 /**
  * @brief Sets on description the settings of the operator's Curve page that are not From

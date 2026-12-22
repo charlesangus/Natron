@@ -243,6 +243,13 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetStretch.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetResample.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetCycle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetRename.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetDelete.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSwitch.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetMerge.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetMath.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetBlend.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetLayerMix.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribCreate.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPromote.md
@@ -320,6 +327,13 @@ set_source_files_properties("${nodeDocDir}/CurveNetTrim.md" PROPERTIES QT_RESOUR
 set_source_files_properties("${nodeDocDir}/CurveNetStretch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Stretch.md)
 set_source_files_properties("${nodeDocDir}/CurveNetResample.md" PROPERTIES QT_RESOURCE_ALIAS curve_Resample.md)
 set_source_files_properties("${nodeDocDir}/CurveNetCycle.md" PROPERTIES QT_RESOURCE_ALIAS curve_Cycle.md)
+set_source_files_properties("${nodeDocDir}/CurveNetRename.md" PROPERTIES QT_RESOURCE_ALIAS curve_Rename.md)
+set_source_files_properties("${nodeDocDir}/CurveNetDelete.md" PROPERTIES QT_RESOURCE_ALIAS curve_Delete.md)
+set_source_files_properties("${nodeDocDir}/CurveNetSwitch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Switch.md)
+set_source_files_properties("${nodeDocDir}/CurveNetMerge.md" PROPERTIES QT_RESOURCE_ALIAS curve_Merge.md)
+set_source_files_properties("${nodeDocDir}/CurveNetMath.md" PROPERTIES QT_RESOURCE_ALIAS curve_Math.md)
+set_source_files_properties("${nodeDocDir}/CurveNetBlend.md" PROPERTIES QT_RESOURCE_ALIAS curve_Blend.md)
+set_source_files_properties("${nodeDocDir}/CurveNetLayerMix.md" PROPERTIES QT_RESOURCE_ALIAS curve_LayerMix.md)
 qt_add_resources(NatronEngine NodeDocs
     PREFIX "/Docs/Nodes"
     FILES ${NatronEngine_NODE_DOCS}

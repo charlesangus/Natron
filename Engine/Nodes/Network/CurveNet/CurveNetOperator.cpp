@@ -31,6 +31,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -160,6 +161,47 @@ upDownAttribute(const std::string& name,
     return attribute;
 }
 
+NetworkAttribute
+tupleAttribute(const std::string& name,
+               const std::string& page,
+               const std::vector<double>& defaults,
+               const std::vector<std::string>& dimensionNames,
+               double displayMinimum,
+               double displayMaximum,
+               const std::string& hint)
+{
+    NetworkAttribute attribute = CurveNetGenerator::numberAttribute(name, page, defaults.empty() ? 0. : defaults.front(), displayMinimum, displayMaximum, hint);
+
+    attribute.dimensions = (int)defaults.size();
+    attribute.defaults = defaults;
+    attribute.dimensionNames = dimensionNames;
+
+    return attribute;
+}
+
+std::string
+inputName(int index)
+{
+    return (index == 0) ? std::string(kCurveNetOperatorParamInput) : std::string(kCurveNetOperatorParamInput) + std::to_string(index);
+}
+
+std::vector<CurveNetSampleSetConstPtr>
+inputsByPort(const CurveNetCookContext& context,
+             const std::vector<std::string>& ports,
+             int count)
+{
+    std::vector<CurveNetSampleSetConstPtr> ret((std::size_t)std::max(0, count));
+
+    for (int k = 0; k < count; ++k) {
+        const std::vector<std::string>::const_iterator found = std::find(ports.begin(), ports.end(), inputName(k));
+        if (found != ports.end()) {
+            ret[(std::size_t)k] = context.input((std::size_t)(found - ports.begin()));
+        }
+    }
+
+    return ret;
+}
+
 void
 addInputAttributes(NetworkNodeLayout* layout,
                    const std::string& page,
@@ -167,7 +209,7 @@ addInputAttributes(NetworkNodeLayout* layout,
                    int shown)
 {
     for (int i = 0; i < count; ++i) {
-        const std::string name = (i == 0) ? std::string(kCurveNetOperatorParamInput) : std::string(kCurveNetOperatorParamInput) + std::to_string(i);
+        const std::string name = inputName(i);
         NetworkAttribute in = portAttribute(name, page, (i == 0) ? "The curves the node changes." : "More curves the node combines with the first input's.");
         // Port-only attributes are always shown, so only the first one is: the others must be
         // hidden until the user shows them.
@@ -351,6 +393,16 @@ describe(const CurveNetSampleSet::SampledCurve& curve)
     description.samples = curve.samples();
 
     return description;
+}
+
+bool
+describe(const CurveNetCookContext& context,
+         const CurveNetSampleSet::SampledCurve& curve,
+         CurveNetDescription* description)
+{
+    *description = describeSettings(curve);
+
+    return copySamples(context, curve.samples(), &description->samples);
 }
 
 void

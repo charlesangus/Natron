@@ -41,19 +41,26 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetBlend.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetMath.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetMerge.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetRename.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetResample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShift.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
@@ -142,6 +149,13 @@ TEST_F(CurveNetwork, EveryKnobHasHintAndDocEntry)
     expectKnobsDocumented(PLUGINID_CURVE_STRETCH, "curve_Stretch.md");
     expectKnobsDocumented(PLUGINID_CURVE_RESAMPLE, "curve_Resample.md");
     expectKnobsDocumented(PLUGINID_CURVE_CYCLE, "curve_Cycle.md");
+    expectKnobsDocumented(PLUGINID_CURVE_RENAME, "curve_Rename.md");
+    expectKnobsDocumented(PLUGINID_CURVE_DELETE, "curve_Delete.md");
+    expectKnobsDocumented(PLUGINID_CURVE_SWITCH, "curve_Switch.md");
+    expectKnobsDocumented(PLUGINID_CURVE_MERGE, "curve_Merge.md");
+    expectKnobsDocumented(PLUGINID_CURVE_MATH, "curve_Math.md");
+    expectKnobsDocumented(PLUGINID_CURVE_BLEND, "curve_Blend.md");
+    expectKnobsDocumented(PLUGINID_CURVE_LAYERMIX, "curve_LayerMix.md");
     expectKnobsDocumented(PLUGINID_NATRON_CURVENETWORK, "CurveNetwork.md");
     expectKnobsDocumented(PLUGINID_CURVE_OUTPUT, nullptr);
 }

@@ -104,6 +104,14 @@ bool find(const std::string& id,
  **/
 std::string sceneDefaultFallback();
 
+/**
+ * @brief Whether the delegate of id renders UsdLux light links and shadow links. False for an unknown id.
+ * Scene Default answers for sceneDefaultFallback(): a caller with a stage resolves the renderer its
+ * render settings prim names first.
+ **/
+bool honoursLightLinks(const std::string& id);
+bool honoursShadowLinks(const std::string& id);
+
 // The error a consumer shows when id cannot render: not installed, or unavailable and why.
 std::string unavailableMessage(const std::string& id);
 

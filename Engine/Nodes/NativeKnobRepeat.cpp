@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <variant>
@@ -41,6 +42,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
+#include "Engine/KnobLinkGroup.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/UndoCommand.h"
@@ -108,6 +110,20 @@ applyNumeric(KNOB_TYPE& knob,
     }
 }
 
+std::string
+repeatedKnobName(const std::string& stem,
+                 int block,
+                 const std::string& groupName)
+{
+    if (groupName.empty() || stem.empty()) {
+        return NativeKnobRepeat::knobName(stem, block);
+    }
+    std::string capitalised = stem;
+    capitalised[0] = (char)std::toupper((unsigned char)capitalised[0]);
+
+    return groupName + capitalised;
+}
+
 KnobIPtr
 createRepeatedKnob(KnobHolder* holder,
                    const RepeatedKnobSpec& spec,
@@ -158,13 +174,7 @@ createRepeatedKnob(KnobHolder* holder,
     }
     }
 
-    if (groupName.empty() || spec.stem.empty()) {
-        knob->setName(NativeKnobRepeat::knobName(spec.stem, block));
-    } else {
-        std::string stem = spec.stem;
-        stem[0] = (char)std::toupper((unsigned char)stem[0]);
-        knob->setName(groupName + stem);
-    }
+    knob->setName(repeatedKnobName(spec.stem, block, groupName));
     if (!spec.hint.empty()) {
         knob->setHintToolTip(spec.hint);
     }
@@ -196,10 +206,145 @@ savedInt(const Serialization::KnobSerialization& knob)
     return std::nullopt;
 }
 
+// Without a saved default, loading leaves the knob the one it was created with.
+void
+dropSavedDefaults(NativeKnobRepeat::BlockState& block)
+{
+    for (Serialization::KnobSerialization& knob : block.knobs) {
+        for (Serialization::KnobDimensionSerialization& dimension : knob.dimensions) {
+            dimension.defaultValue.reset();
+        }
+    }
+}
+
+// Whether both hold the same state, links aside: those are compared and moved on their own.
+bool
+sameKnobState(Serialization::KnobSerialization a,
+              Serialization::KnobSerialization b)
+{
+    for (Serialization::KnobSerialization* knob : { &a, &b }) {
+        knob->name.clear();
+        knob->label.clear();
+        knob->tooltip.clear();
+        knob->masterIsAlias = false;
+        for (Serialization::KnobDimensionSerialization& dimension : knob->dimensions) {
+            dimension.defaultValue.reset();
+            dimension.master.reset();
+            dimension.linkGroup.reset();
+        }
+    }
+
+    return a == b;
+}
+
+void
+applyKnobState(const KnobIPtr& knob,
+               const Serialization::KnobSerialization& saved,
+               bool useDefaults)
+{
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        knob->resetToDefaultValueWithoutSecretNessAndEnabledNess(i);
+    }
+    if (!useDefaults) {
+        knob->fromSerialization(saved);
+    } else {
+        KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
+        for (int i = 0; helper && (i < knob->getDimension()); ++i) {
+            if (helper->getDriver(i)) {
+                helper->setDriver(i, KnobDriverPtr());
+            }
+        }
+        if ((knob->getDimension() > 1) && (saved.dimensions.size() == 1) && knob->hasDimensionsFoldState()) {
+            knob->restoreDimensionsUnfoldedInGui(false);
+        }
+    }
+    // A choice does not load these two.
+    knob->setSecret(saved.secret);
+    for (int i = 0; (i < knob->getDimension()) && !saved.dimensions.empty(); ++i) {
+        const bool enabled = saved.dimensions[std::min(i, (int)saved.dimensions.size() - 1)].enabled;
+        if (knob->isEnabled(i) != enabled) {
+            knob->setEnabled(i, enabled);
+        }
+    }
+}
+
+void
+insertBlockState(NativeKnobRepeat::State& state,
+                 int at,
+                 const NativeKnobRepeat::BlockState& block)
+{
+    const auto shift = [at](NativeKnobRepeat::KnobRef& ref) {
+        if (ref.block >= at) {
+            ++ref.block;
+        }
+    };
+    for (std::vector<NativeKnobRepeat::LinkMember>& group : state.linkGroups) {
+        for (NativeKnobRepeat::LinkMember& member : group) {
+            shift(member.knob);
+        }
+    }
+    for (NativeKnobRepeat::AliasLink& link : state.aliases) {
+        shift(link.alias);
+        shift(link.master);
+    }
+    for (NativeKnobRepeat::OneWayLink& link : state.oneWayLinks) {
+        shift(link.slave);
+        shift(link.master);
+    }
+    state.blocks.insert(state.blocks.begin() + at, block);
+    state.count = (int)state.blocks.size();
+    for (std::size_t b = at; b < state.blocks.size(); ++b) {
+        dropSavedDefaults(state.blocks[b]);
+    }
+}
+
+void
+eraseBlockState(NativeKnobRepeat::State& state,
+                int at)
+{
+    const auto shift = [at](NativeKnobRepeat::KnobRef& ref) {
+        if (ref.block > at) {
+            --ref.block;
+        }
+    };
+    for (std::vector<NativeKnobRepeat::LinkMember>& group : state.linkGroups) {
+        std::erase_if(group, [at](const NativeKnobRepeat::LinkMember& member) { return member.knob.block == at; });
+        for (NativeKnobRepeat::LinkMember& member : group) {
+            shift(member.knob);
+        }
+    }
+    std::erase_if(state.linkGroups, [](const std::vector<NativeKnobRepeat::LinkMember>& group) {
+        return (group.size() < 2) || std::none_of(group.begin(), group.end(), [](const NativeKnobRepeat::LinkMember& member) { return member.knob.block >= 0; });
+    });
+    std::erase_if(state.aliases, [at](const NativeKnobRepeat::AliasLink& link) { return (link.alias.block == at) || (link.master.block == at); });
+    for (NativeKnobRepeat::AliasLink& link : state.aliases) {
+        shift(link.alias);
+        shift(link.master);
+    }
+    std::erase_if(state.oneWayLinks, [at](const NativeKnobRepeat::OneWayLink& link) { return (link.slave.block == at) || (link.master.block == at); });
+    for (NativeKnobRepeat::OneWayLink& link : state.oneWayLinks) {
+        shift(link.slave);
+        shift(link.master);
+    }
+    state.blocks.erase(state.blocks.begin() + at);
+    state.count = (int)state.blocks.size();
+    for (std::size_t b = at; b < state.blocks.size(); ++b) {
+        dropSavedDefaults(state.blocks[b]);
+    }
+}
+
+template <typename T>
+bool
+contains(const std::vector<T>& list,
+         const T& value)
+{
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+
 } // anonymous namespace
 
 /**
- * @brief Undoes and redoes a count change, applying the blocks' states from before and after it.
+ * @brief Undoes and redoes a change of the number of blocks, applying the blocks' states from before and after it.
  **/
 class NativeKnobRepeatCommand
     : public UndoCommand {
@@ -272,6 +417,21 @@ NativeKnobRepeat::createCount(KnobHolder* holder)
     count->setMaximum(_spec.countMaximum);
     count->setDefaultValue(std::clamp(_spec.countDefault, _spec.countMinimum, _spec.countMaximum));
     _count = count;
+    if (_spec.rowButtons) {
+        // Linking or driving the count need not change its value, which is all onKnobChanged() hears of.
+        const std::weak_ptr<NativeKnobRepeat*> self = _self;
+        const auto refresh = [self]() {
+            const std::shared_ptr<NativeKnobRepeat*> repeat = self.lock();
+            if (repeat && *repeat && onMainThread()) {
+                (*repeat)->refreshRowButtons();
+            }
+        };
+        const KnobSignalSlotHandler* handler = count->getSignalSlotHandler().get();
+        QObject::connect(handler, &KnobSignalSlotHandler::expressionChanged, holder, refresh);
+        QObject::connect(handler, &KnobSignalSlotHandler::knobSlaved, holder, refresh);
+        QObject::connect(handler, &KnobSignalSlotHandler::linkChanged, holder, refresh);
+        QObject::connect(handler, &KnobSignalSlotHandler::driverChanged, holder, refresh);
+    }
 
     return count;
 }
@@ -368,6 +528,9 @@ NativeKnobRepeat::blockOfKnob(const KnobI* knob) const
                 return (int)b + 1;
             }
         }
+        if ((_blocks[b].addAfter.lock().get() == knob) || (_blocks[b].remove.lock().get() == knob)) {
+            return (int)b + 1;
+        }
     }
 
     return 0;
@@ -414,6 +577,9 @@ NativeKnobRepeat::insertionIndex() const
         if (!_blocks.empty()) {
             const Block& last = _blocks.back();
             after = last.group.lock();
+            if (!after) {
+                after = last.remove.lock();
+            }
             if (!after && !last.knobs.empty()) {
                 after = last.knobs.back().lock();
             }
@@ -454,9 +620,105 @@ NativeKnobRepeat::createBlock(int block)
         }
         created.knobs.push_back(knob);
     }
+    if (_spec.rowButtons) {
+        for (const bool addsRow : { true, false }) {
+            KnobButtonPtr button = createRowButton(block, group, addsRow);
+            if (group) {
+                group->addKnob(button);
+            } else {
+                insertInContainer(at++, button);
+            }
+            (addsRow ? created.addAfter : created.remove) = button;
+        }
+    }
 
     std::lock_guard<std::mutex> l(_lock);
     _blocks.push_back(created);
+}
+
+KnobButtonPtr
+NativeKnobRepeat::createRowButton(int block,
+                                  const KnobGroupPtr& group,
+                                  bool addsRow)
+{
+    const bool carriesGroup = _spec.knobNamesCarryGroup && group;
+    const std::string label = QCoreApplication::translate("NativeKnobRepeat", addsRow ? "Add After" : "Remove").toStdString();
+    KnobButtonPtr button = AppManager::createKnob<KnobButton>(_holder, numberedLabel(label, !carriesGroup, block));
+
+    const std::string stem = _spec.buttonStem.empty() ? std::string(addsRow ? "addAfter" : "remove") : (_spec.buttonStem + (addsRow ? "AddAfter" : "Remove"));
+    button->setName(repeatedKnobName(stem, block, carriesGroup ? group->getName() : std::string()));
+    button->setHintToolTip(QCoreApplication::translate("NativeKnobRepeat", addsRow ? "Inserts a row with default values below this one. The rows below it move down one, with their animation, expressions and links. Does nothing while the number of rows is animated, linked or set by an expression." : "Removes this row. The rows below it move up one, with their animation, expressions and links. Does nothing while the number of rows is animated, linked or set by an expression.").toStdString());
+    button->setIconLabel(addsRow ? NATRON_ICONS_PATH "lucide/plus.svg" : NATRON_ICONS_PATH "lucide/minus.svg");
+    button->setEvaluateOnChange(false);
+    button->setAddNewLine(!addsRow);
+
+    return button;
+}
+
+void
+NativeKnobRepeat::refreshRowButtons()
+{
+    if (!_spec.rowButtons) {
+        return;
+    }
+    std::vector<Block> blocks;
+    {
+        std::lock_guard<std::mutex> l(_lock);
+        blocks = _blocks;
+    }
+    const int count = (int)blocks.size();
+    const bool driven = isCountDriven();
+    for (const Block& block : blocks) {
+        // The default follows, or a disabled button would be saved with the project.
+        if (KnobButtonPtr addAfter = block.addAfter.lock()) {
+            addAfter->setDefaultAllDimensionsEnabled(!driven && (count < _spec.countMaximum));
+        }
+        if (KnobButtonPtr remove = block.remove.lock()) {
+            remove->setDefaultAllDimensionsEnabled(!driven && (count > _spec.countMinimum));
+        }
+    }
+}
+
+int
+NativeKnobRepeat::blockOfRowButton(const KnobI* k,
+                                   bool* addsRow) const
+{
+    if (!_spec.rowButtons) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> l(_lock);
+
+    for (std::size_t b = 0; b < _blocks.size(); ++b) {
+        *addsRow = (_blocks[b].addAfter.lock().get() == k);
+        if (*addsRow || (_blocks[b].remove.lock().get() == k)) {
+            return (int)b + 1;
+        }
+    }
+
+    return 0;
+}
+
+bool
+NativeKnobRepeat::isCountDriven() const
+{
+    KnobIntPtr count = _count.lock();
+
+    if (!count || count->isAnimated(0) || !count->getExpression(0).empty() || count->isSlave(0) || count->getDriver(0)) {
+        return true;
+    }
+    const KnobLinkGroupPtr group = count->getLinkGroup(0);
+    if (!group || !group->isMemberLinked(count.get(), 0)) {
+        return false;
+    }
+    const KnobIPtr master = count->getAliasMaster();
+    for (const KnobLinkGroup::Member& member : group->getMembers()) {
+        KnobIPtr knob = member.knob.lock();
+        if (knob && (knob != count) && (knob != master) && member.linked && !member.alias) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void
@@ -472,6 +734,11 @@ NativeKnobRepeat::deleteLastBlock()
         _blocks.pop_back();
     }
     // Children go first: deleting a group deletes its remaining children with their GUI at once.
+    for (const KnobButtonWPtr& weak : { removed.remove, removed.addAfter }) {
+        if (KnobButtonPtr button = weak.lock()) {
+            _holder->deleteKnob(button.get(), false);
+        }
+    }
     for (std::vector<KnobIWPtr>::reverse_iterator it = removed.knobs.rbegin(); it != removed.knobs.rend(); ++it) {
         if (KnobIPtr knob = it->lock()) {
             _holder->deleteKnob(knob.get(), false);
@@ -497,6 +764,7 @@ NativeKnobRepeat::setBlockCount(int count,
     for (int b = before; b > wanted; --b) {
         deleteLastBlock();
     }
+    refreshRowButtons();
     if (loading || (before == wanted)) {
         return;
     }
@@ -558,7 +826,16 @@ NativeKnobRepeat::onKnobChanged(KnobI* k)
 {
     KnobIntPtr count = _count.lock();
 
-    if (!k || !count || (k != count.get())) {
+    if (!k || !count) {
+        return false;
+    }
+    if (k != count.get()) {
+        bool addsRow = false;
+        const int block = blockOfRowButton(k, &addsRow);
+        if ((block > 0) && onMainThread()) {
+            onRowButtonPressed(block, addsRow, k->getLabel());
+        }
+
         return false;
     }
     if (!onMainThread()) {
@@ -589,6 +866,70 @@ NativeKnobRepeat::onKnobChanged(KnobI* k)
     return true;
 }
 
+void
+NativeKnobRepeat::onRowButtonPressed(int block,
+                                     bool addsRow,
+                                     const std::string& text)
+{
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(_holder);
+    NodePtr node = effect ? effect->getNode() : NodePtr();
+    const int count = getBlockCount();
+
+    if (_applyingState || !node || node->isRestoringKnobs() || isCountDriven() || (addsRow ? (count >= _spec.countMaximum) : (count <= _spec.countMinimum))) {
+        return;
+    }
+    AppInstancePtr app = _holder->getApp();
+    const UndoRecorderPtr recorder = app ? app->getRecordingUndoRecorder() : UndoRecorderPtr();
+    const State before = captureState();
+    State after = before;
+
+    _holder->beginChanges();
+    if (addsRow) {
+        setBlockCount(count + 1, false);
+        BlockState created = captureState().blocks.back();
+        created.useDefaults = true;
+        insertBlockState(after, block, created);
+    } else {
+        eraseBlockState(after, block - 1);
+    }
+    applyState(after);
+    _holder->endChanges();
+
+    if (!recorder) {
+        return;
+    }
+    UndoTouched touched;
+    touched.nodes.push_back(node);
+    recorder->record(std::make_shared<NativeKnobRepeatCommand>(_self, before, captureState(), text), touched);
+}
+
+bool
+NativeKnobRepeat::isMovingBlocks() const
+{
+    return _applyingState;
+}
+
+bool
+NativeKnobRepeat::KnobRef::operator==(const KnobRef& ref) const
+{
+    return (block == ref.block) && (knob == ref.knob) && ((block >= 0) || (other.lock() == ref.other.lock()));
+}
+
+KnobIPtr
+NativeKnobRepeat::resolve(const KnobRef& ref) const
+{
+    if (ref.block < 0) {
+        return ref.other.lock();
+    }
+    std::lock_guard<std::mutex> l(_lock);
+
+    if ((ref.block >= (int)_blocks.size()) || (ref.knob < 0) || (ref.knob >= (int)_blocks[ref.block].knobs.size())) {
+        return KnobIPtr();
+    }
+
+    return _blocks[ref.block].knobs[ref.knob].lock();
+}
+
 NativeKnobRepeat::State
 NativeKnobRepeat::captureState() const
 {
@@ -600,19 +941,191 @@ NativeKnobRepeat::captureState() const
     State state;
     state.count = (int)blocks.size();
     for (const Block& block : blocks) {
-        for (const KnobIWPtr& weak : block.knobs) {
-            KnobIPtr knob = weak.lock();
-            if (!knob) {
-                continue;
-            }
-            Serialization::KnobSerialization serialization;
-            knob->toSerialization(&serialization);
-            state.knobs.push_back(serialization);
+        BlockState blockState;
+        if (KnobGroupPtr group = block.group.lock()) {
+            blockState.groupOpen = group->getValue();
+            blockState.groupSecret = group->getIsSecret();
+            blockState.groupEnabled = group->isEnabled(0);
         }
+        for (const KnobIWPtr& weak : block.knobs) {
+            Serialization::KnobSerialization serialization;
+            if (KnobIPtr knob = weak.lock()) {
+                knob->toSerialization(&serialization);
+            }
+            blockState.knobs.push_back(serialization);
+        }
+        state.blocks.push_back(blockState);
     }
+    captureLinks(&state);
 
     return state;
 }
+
+void
+NativeKnobRepeat::captureLinks(State* state) const
+{
+    std::vector<std::pair<KnobIPtr, KnobRef>> knobs;
+    std::map<const KnobI*, KnobRef> refs;
+    {
+        std::lock_guard<std::mutex> l(_lock);
+        for (std::size_t b = 0; b < _blocks.size(); ++b) {
+            for (std::size_t i = 0; i < _blocks[b].knobs.size(); ++i) {
+                if (KnobIPtr knob = _blocks[b].knobs[i].lock()) {
+                    KnobRef ref;
+                    ref.block = (int)b;
+                    ref.knob = (int)i;
+                    refs[knob.get()] = ref;
+                    knobs.push_back(std::make_pair(knob, ref));
+                }
+            }
+        }
+    }
+    const auto refOf = [&refs](const KnobIPtr& knob) {
+        const std::map<const KnobI*, KnobRef>::const_iterator found = refs.find(knob.get());
+        if (found != refs.end()) {
+            return found->second;
+        }
+        KnobRef ref;
+        ref.other = UndoKnobRef(knob);
+
+        return ref;
+    };
+
+    std::set<KnobLinkGroupPtr> seen;
+    for (const std::pair<KnobIPtr, KnobRef>& entry : knobs) {
+        const KnobIPtr& knob = entry.first;
+        for (int d = 0; d < knob->getDimension(); ++d) {
+            const std::pair<int, KnobIPtr> master = knob->getMaster(d);
+            if (master.second) {
+                state->oneWayLinks.push_back({ entry.second, d, refOf(master.second), master.first, knob->isMastersPersistenceIgnored() });
+            }
+            const KnobLinkGroupPtr group = knob->getLinkGroup(d);
+            if (!group || !seen.insert(group).second) {
+                continue;
+            }
+            // Restoring a group takes the state of its first linked member, which must be a row's.
+            std::vector<LinkMember> rows;
+            std::vector<LinkMember> others;
+            for (const KnobLinkGroup::Member& member : group->getMembers()) {
+                KnobIPtr memberKnob = member.knob.lock();
+                if (!memberKnob || member.alias) {
+                    continue;
+                }
+                const KnobRef ref = refOf(memberKnob);
+                ((ref.block >= 0) ? rows : others).push_back({ ref, member.dimension, member.linked, member.nodeLink });
+            }
+            if (!rows.empty() && (rows.size() + others.size() > 1)) {
+                rows.insert(rows.end(), others.begin(), others.end());
+                state->linkGroups.push_back(rows);
+            }
+        }
+        if (KnobIPtr master = knob->getAliasMaster()) {
+            state->aliases.push_back({ entry.second, refOf(master) });
+        }
+        for (const KnobIPtr& alias : knob->getAliasesOfThis()) {
+            const KnobRef ref = refOf(alias);
+            if (ref.block < 0) {
+                state->aliases.push_back({ ref, entry.second });
+            }
+        }
+        KnobI::ListenerDimsMap listeners;
+        knob->getListeners(listeners);
+        for (const KnobI::ListenerDimsMap::value_type& listener : listeners) {
+            KnobIPtr slave = listener.first.lock();
+            // A slave in a row is listed from its own side.
+            if (!slave || refs.count(slave.get())) {
+                continue;
+            }
+            for (int d = 0; d < slave->getDimension(); ++d) {
+                const std::pair<int, KnobIPtr> master = slave->getMaster(d);
+                if (master.second == knob) {
+                    state->oneWayLinks.push_back({ refOf(slave), d, entry.second, master.first, slave->isMastersPersistenceIgnored() });
+                }
+            }
+        }
+    }
+} // NativeKnobRepeat::captureLinks
+
+void
+NativeKnobRepeat::dropLinks(const State& current,
+                            const State& wanted) const
+{
+    for (const AliasLink& link : current.aliases) {
+        KnobIPtr alias = resolve(link.alias);
+        KnobIPtr master = resolve(link.master);
+        if (alias && master && !contains(wanted.aliases, link)) {
+            alias->setKnobAsAliasOfThis(master, false);
+        }
+    }
+    for (const OneWayLink& link : current.oneWayLinks) {
+        KnobIPtr slave = resolve(link.slave);
+        if (slave && slave->isSlave(link.dimension) && !contains(wanted.oneWayLinks, link)) {
+            slave->unSlave(link.dimension, false);
+        }
+    }
+    for (const std::vector<LinkMember>& group : current.linkGroups) {
+        if (contains(wanted.linkGroups, group)) {
+            continue;
+        }
+        for (const LinkMember& member : group) {
+            KnobIPtr knob = (member.knob.block >= 0) ? resolve(member.knob) : KnobIPtr();
+            if (knob) {
+                knob->leaveLinkGroups(member.dimension);
+            }
+        }
+    }
+}
+
+void
+NativeKnobRepeat::restoreLinks(const State& current,
+                               const State& wanted) const
+{
+    KnobsVec members;
+    std::map<KnobIPtr, Serialization::KnobSerialization> stored;
+    int id = 0;
+    for (const std::vector<LinkMember>& group : wanted.linkGroups) {
+        if (contains(current.linkGroups, group)) {
+            continue;
+        }
+        const std::string groupId = std::to_string(id++);
+        for (const LinkMember& member : group) {
+            KnobIPtr knob = resolve(member.knob);
+            if (!knob || (member.dimension >= knob->getDimension())) {
+                continue;
+            }
+            Serialization::KnobSerialization& links = stored[knob];
+            if (links.dimensions.empty()) {
+                links.dimensions.resize(knob->getDimension());
+                members.push_back(knob);
+            }
+            std::optional<Serialization::KnobLinkGroupSerialization>& link = links.dimensions[member.dimension].linkGroup;
+            link.emplace();
+            link->id = groupId;
+            link->linked = member.linked;
+            link->nodeLink = member.nodeLink;
+        }
+    }
+    for (const std::pair<const KnobIPtr, Serialization::KnobSerialization>& entry : stored) {
+        entry.first->storeLinkGroupsFromSerialization(entry.second);
+    }
+    if (!members.empty()) {
+        KnobHelper::restoreLinkGroups(NodesList(), false, members);
+    }
+    for (const AliasLink& link : wanted.aliases) {
+        KnobIPtr alias = resolve(link.alias);
+        KnobIPtr master = resolve(link.master);
+        if (alias && master && !contains(current.aliases, link)) {
+            alias->setKnobAsAliasOfThis(master, true);
+        }
+    }
+    for (const OneWayLink& link : wanted.oneWayLinks) {
+        KnobIPtr slave = resolve(link.slave);
+        KnobIPtr master = resolve(link.master);
+        if (slave && master && !contains(current.oneWayLinks, link)) {
+            slave->slaveTo(link.dimension, master, link.masterDimension, link.persistenceIgnored);
+        }
+    }
+} // NativeKnobRepeat::restoreLinks
 
 void
 NativeKnobRepeat::applyState(const State& state)
@@ -624,25 +1137,80 @@ NativeKnobRepeat::applyState(const State& state)
     }
     const bool wasApplying = _applyingState;
     _applyingState = true;
+    _holder->beginChanges();
+
+    // Blocks are deleted last, once what the rest of the project links to in them has moved.
+    const int blocksBefore = std::min(getBlockCount(), count->getValue());
+    setBlockCount(std::max(getBlockCount(), state.count), false);
+    const State current = captureState();
+    dropLinks(current, state);
+
+    struct ChangedKnob {
+        KnobIPtr knob;
+        const Serialization::KnobSerialization* saved;
+        bool useDefaults;
+    };
+    std::vector<ChangedKnob> changed;
+    for (std::size_t b = 0; (b < state.blocks.size()) && (b < current.blocks.size()); ++b) {
+        const BlockState& block = state.blocks[b];
+        for (std::size_t i = 0; (i < block.knobs.size()) && (i < current.blocks[b].knobs.size()); ++i) {
+            KnobRef ref;
+            ref.block = (int)b;
+            ref.knob = (int)i;
+            KnobIPtr knob = resolve(ref);
+            if (knob && !block.knobs[i].typeName.empty() && (block.useDefaults || !sameKnobState(current.blocks[b].knobs[i], block.knobs[i]))) {
+                changed.push_back({ knob, &block.knobs[i], block.useDefaults });
+            }
+        }
+        if (KnobGroupPtr group = getGroup((int)b + 1)) {
+            if (group->getValue() != block.groupOpen) {
+                group->setValue(block.groupOpen);
+            }
+            group->setSecret(block.groupSecret);
+            if (group->isEnabled(0) != block.groupEnabled) {
+                group->setEnabled(0, block.groupEnabled);
+            }
+        }
+    }
+    // Before any value moves: an expression still in place would be evaluated against half-moved rows.
+    for (const ChangedKnob& change : changed) {
+        for (int i = 0; i < change.knob->getDimension(); ++i) {
+            change.knob->clearExpression(i, true);
+        }
+    }
+    for (const ChangedKnob& change : changed) {
+        applyKnobState(change.knob, *change.saved, change.useDefaults);
+    }
+    for (const ChangedKnob& change : changed) {
+        if (!change.useDefaults) {
+            change.knob->restoreExpressionsFromSerialization(*change.saved, std::map<std::string, std::string>());
+        }
+    }
+    restoreLinks(current, state);
+
+    AppInstancePtr app = _holder->getApp();
+    if (app && (state.count > blocksBefore)) {
+        // Expressions elsewhere that read a block while it was gone are invalid until rechecked.
+        std::set<std::string> names;
+        for (int b = blocksBefore; b < getBlockCount(); ++b) {
+            for (std::size_t i = 0; i < _spec.knobs.size(); ++i) {
+                KnobRef ref;
+                ref.block = b;
+                ref.knob = (int)i;
+                if (KnobIPtr knob = resolve(ref)) {
+                    names.insert(knob->getName());
+                }
+            }
+        }
+        app->recheckInvalidExpressionsReferencing(names);
+    }
+
     setBlockCount(state.count, false);
     if (count->getValue() != state.count) {
         count->setValue(state.count);
     }
-    for (const Serialization::KnobSerialization& saved : state.knobs) {
-        KnobIPtr knob = _holder->getKnobByName(saved.name);
-        if (!knob || (blockOfKnob(knob.get()) == 0)) {
-            continue;
-        }
-        knob->beginChanges();
-        for (int i = 0; i < knob->getDimension(); ++i) {
-            knob->clearExpression(i, true);
-            knob->resetToDefaultValueWithoutSecretNessAndEnabledNess(i);
-        }
-        knob->fromSerialization(saved);
-        knob->restoreExpressionsFromSerialization(saved, std::map<std::string, std::string>());
-        knob->endChanges();
-    }
+    _holder->endChanges();
     _applyingState = wasApplying;
-}
+} // NativeKnobRepeat::applyState
 
 NATRON_NAMESPACE_EXIT

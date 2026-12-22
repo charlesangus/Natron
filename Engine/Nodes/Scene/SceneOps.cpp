@@ -2328,6 +2328,14 @@ namespace {
         // Whether collection decides membership by its relationships rather than its expression.
         static bool usesRelationships(const PXR_NS::UsdCollectionAPI& collection)
         {
+            PXR_NS::TfToken mode;
+            collection.GetModeAttr().Get(&mode);
+            if (mode == PXR_NS::UsdTokens->expression) {
+                return false;
+            }
+            if (mode == PXR_NS::UsdTokens->relationship) {
+                return true;
+            }
             PXR_NS::SdfPathVector includes;
             PXR_NS::SdfPathVector excludes;
             collection.GetIncludesRel().GetTargets(&includes);

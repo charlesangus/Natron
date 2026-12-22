@@ -563,13 +563,27 @@ struct SceneCollectionSpec {
     // Outside expression mode, blocks a membershipExpression the prim composes, which USD would
     // otherwise use whenever the relationships and includeRoot leave the rule map empty.
     bool blockExpression = false;
+    // Authors the mode, relationship or expression as expressionMode says: see
+    // overrideCollectionMode().
+    bool writeMode = false;
 };
+
+/**
+ * @brief Sets spec->writeMode to whether collection:<spec->name> on prim, a prim of the scene the
+ * collection is authored over, has a mode under which USD would ignore what spec authors. Without
+ * one USD infers the mode from what else is authored: the expression counts only when the
+ * relationships and includeRoot give no rule. Call it once spec's name and expressionMode are set.
+ * prim may be invalid.
+ **/
+void overrideCollectionMode(const PXR_NS::UsdPrim& prim,
+                            SceneCollectionSpec* spec);
 
 /**
  * @brief Applies UsdCollectionAPI collection:<spec.name> on prim and authors its membership
  * there, replacing what a weaker layer gives it: the expansion rule, includes, excludes and
  * includeRoot, or in expression mode the membershipExpression with includes and excludes set to
- * no target and includeRoot off. Returns false with *errorMessage set, and nothing authored, when
+ * no target and includeRoot off. A mode from a weaker layer stays unless spec.writeMode is set.
+ * Returns false with *errorMessage set, and nothing authored, when
  * the name is not a valid namespaced identifier or the expression does not parse (USD's message);
  * false with *errorMessage set when authoring fails.
  **/

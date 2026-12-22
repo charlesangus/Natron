@@ -253,7 +253,13 @@ utilityPrimCategories(HdSceneDelegate* sceneDelegate,
     TfTokenVector categories(own.begin(), own.end());
 
     if (!instancerId.IsEmpty()) {
-        const VtArray<TfToken> inherited = sceneDelegate->GetCategories(instancerId);
+        SdfPath outermost = instancerId;
+
+        for (SdfPath parent = sceneDelegate->GetInstancerId(outermost); !parent.IsEmpty(); parent = sceneDelegate->GetInstancerId(outermost)) {
+            outermost = parent;
+        }
+
+        const VtArray<TfToken> inherited = sceneDelegate->GetCategories(outermost);
 
         categories.insert(categories.end(), inherited.begin(), inherited.end());
     }

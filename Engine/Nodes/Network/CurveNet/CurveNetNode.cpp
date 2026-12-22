@@ -476,6 +476,25 @@ CurveNetNode::resolveCookSettings(CurveNetCookSettings* settings,
         }
     }
 
+    if (!checkCookSettings(&ret, error)) {
+        return false;
+    }
+    *settings = ret;
+
+    return true;
+} // CurveNetNode::resolveCookSettings
+
+bool
+CurveNetNode::checkCookSettings(CurveNetCookSettings* settings,
+                                std::string* error)
+{
+    CurveNetCookSettings& ret = *settings;
+
+    if (!std::isfinite(ret.fps) || (ret.fps <= 0.)) {
+        setError(error, "The project frame rate must be above 0");
+
+        return false;
+    }
     if (!std::isfinite(ret.startFrame) || !std::isfinite(ret.endFrame)) {
         setError(error, "The range must start and end at finite frames");
 
@@ -506,10 +525,9 @@ CurveNetNode::resolveCookSettings(CurveNetCookSettings* settings,
         return false;
     }
     ret.sampleCount = (std::size_t)lastIndex + 1;
-    *settings = ret;
 
     return true;
-} // CurveNetNode::resolveCookSettings
+}
 
 bool
 CurveNetNode::dependsOnProjectFrameRange() const

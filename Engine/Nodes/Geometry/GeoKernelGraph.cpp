@@ -512,40 +512,12 @@ GeoKernelGraph::runOver() const
     return index >= 0 && index < int(std::size(kRunOverClasses)) ? kRunOverClasses[index] : eGeoAttribClassPoint;
 }
 
-namespace {
-
-/**
- * Appends the nodes of group, and of the Groups nested in it, whose content the kernel depends on
- * though no result reads them: Write Attributes and Parameters, the Group Inputs, whose type the
- * code converts to, and the graph's Input nodes, whose input number the code reads; the hashes of
- * the nodes reading those inputs skip them for what feeds the group.
- **/
-void
-appendExtraHashNodes(const NodeGroup& group,
-                     std::vector<NodePtr>* nodes)
-{
-    NodesList active;
-
-    group.getActiveNodes(&active);
-    for (const NodePtr& node : active) {
-        const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
-        if (dynamic_cast<const KernelWriteAttributeNode*>(effect) || dynamic_cast<const KernelParameterNode*>(effect)
-            || dynamic_cast<const KernelGroupInputNode*>(effect) || dynamic_cast<const KernelGraphInputNode*>(effect)) {
-            nodes->push_back(node);
-        } else if (const KernelGroup* nested = dynamic_cast<const KernelGroup*>(effect)) {
-            appendExtraHashNodes(*nested, nodes);
-        }
-    }
-}
-
-} // namespace
-
 std::vector<NodePtr>
 GeoKernelGraph::extraHashNodes() const
 {
     std::vector<NodePtr> ret;
 
-    appendExtraHashNodes(*this, &ret);
+    appendKernelExtraHashNodes(*this, &ret);
 
     return ret;
 }

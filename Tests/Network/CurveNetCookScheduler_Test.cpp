@@ -40,6 +40,7 @@
 
 #include <QCoreApplication>
 #include <QMetaObject>
+#include <QString>
 #include <QThread>
 #include <QThreadPool>
 
@@ -53,8 +54,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -62,6 +65,7 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 const char* const kSchedulerTestPluginID = "test.natron.network.CurveNetCookScheduler";
+const char* const kCookableTestPluginID = "test.natron.network.CurveNetCookable";
 
 // Holds the cooks of one node, and outlives it.
 class CookGate {
@@ -259,6 +263,84 @@ registerSchedulerTestPluginOnce()
     });
 }
 
+// A curve cookable that is no CurveNetNode: one curve, "plain", over the project range at the
+// project rate, every sample 5, and a warning.
+class PlainCookableTestNode
+    : public NetworkNode,
+      public CurveNetCookable {
+public:
+    static EffectInstance* build(NodePtr node)
+    {
+        return new PlainCookableTestNode(node);
+    }
+
+    explicit PlainCookableTestNode(NodePtr node)
+        : NetworkNode(node)
+    {
+    }
+
+    virtual bool resolveCookSettings(CurveNetCookSettings* settings,
+                                     std::string* /*error*/) const OVERRIDE
+    {
+        const ProjectPtr project = getApp()->getProject();
+        settings->fps = project->getProjectFrameRate();
+        settings->sampleRate = settings->fps;
+        project->getFrameRange(&settings->startFrame, &settings->endFrame);
+        settings->sampleCount = (std::size_t)(settings->endFrame - settings->startFrame) + 1;
+
+        return true;
+    }
+
+    virtual bool passesFirstInputThrough() const OVERRIDE
+    {
+        return false;
+    }
+
+    virtual bool cook(const CurveNetCookContext& context,
+                      CurveNetSampleSet* out,
+                      std::string* error) OVERRIDE
+    {
+        context.addWarning("plain warning");
+        CurveNetDescription curve = context.describeCurve("plain");
+        curve.samples.assign(context.sampleCount(), 5.);
+
+        return out->addCurve(std::move(curve), error);
+    }
+
+    virtual bool dependsOnProjectFrameRange() const OVERRIDE
+    {
+        return true;
+    }
+
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE
+    {
+        CurveNetCookScheduler::quitCooksOf(this, blocking);
+    }
+};
+
+void
+registerCookableTestPluginOnce()
+{
+    static std::once_flag once;
+
+    std::call_once(once, []() {
+        NetworkNodeLayout layout;
+        layout.pluginId = kCookableTestPluginID;
+        layout.label = "Test Curve Cookable";
+        layout.grouping = "Test/Network";
+        layout.targets = { kCurveNetTarget };
+        OutputPortDescriptor out;
+        out.name = "out";
+        out.type = kCurveNetPortType;
+        out.typeClass = PortTypeClass::Curve;
+        layout.outputs = { out };
+        layout.buildEffect = &PlainCookableTestNode::build;
+        const NetworkNodeLayout* added = NetworkNode::addLayout(layout);
+        testRegisteredPluginIds().insert(added->pluginId);
+        (void)NetworkNode::registerPlugin(*added);
+    });
+}
+
 // The global pool with one thread, until the end of the scope.
 class SingleThreadPool {
 public:
@@ -292,6 +374,7 @@ protected:
     virtual void SetUp() OVERRIDE
     {
         registerSchedulerTestPluginOnce();
+        registerCookableTestPluginOnce();
         BaseTest::SetUp();
         getApp()->getProject()->reset(false, true);
         setProjectRange(1, 10);
@@ -317,9 +400,9 @@ protected:
         knob->setValue(last, ViewSpec::all(), 1);
     }
 
-    NodePtr makeNode()
+    NodePtr makeNode(const char* pluginId = kSchedulerTestPluginID)
     {
-        CreateNodeArgs args(kSchedulerTestPluginID, getApp()->getProject());
+        CreateNodeArgs args(pluginId, getApp()->getProject());
         args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
@@ -789,4 +872,29 @@ TEST_F(CurveNetCookSchedulerTest, EvictedInputsOfFailedNodeSettle)
     EXPECT_EQ(1, effectOf(left)->gate->started());
     EXPECT_EQ(1, effectOf(right)->gate->started());
     scheduler().cache().refreshBudget();
+}
+
+TEST_F(CurveNetCookSchedulerTest, CooksNonNodeCookable)
+{
+    const NodePtr node = makeNode(kCookableTestPluginID);
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_TRUE(dynamic_cast<CurveNetNode*>(node->getEffectInstance().get()) == nullptr);
+    ASSERT_TRUE(dynamic_cast<CurveNetCookable*>(node->getEffectInstance().get()) != nullptr);
+
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && bool(scheduler().published(node).set); }));
+    const CurveNetCookScheduler::Published published = scheduler().published(node);
+    EXPECT_TRUE(published.error.empty());
+    ASSERT_EQ(1u, published.set->curveCount());
+    EXPECT_EQ(std::string("plain"), published.set->curve(0).name());
+    EXPECT_EQ(10u, published.set->curve(0).sampleCount());
+    EXPECT_EQ(5., published.set->curve(0).samples().front());
+    EXPECT_TRUE(scheduler().lookup(node) == published.set);
+
+    // The cook's warning is the node's persistent warning.
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_EQ(std::string("plain warning"), message.toStdString());
 }

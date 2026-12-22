@@ -30,9 +30,11 @@
 #include <condition_variable>
 #include <cstddef>
 #include <exception>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <new>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -43,7 +45,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/PoolQueueWait.h"
 #include "Engine/Project.h"
@@ -63,6 +65,9 @@ const int kFailuresToStand = 2;
 const std::size_t kMaxFailuresKept = 256;
 
 const double kProgressStep = 0.01;
+
+// A cook over many curves may warn about each; the node shows the first ones.
+const std::size_t kMaxWarningsKept = 16;
 
 // Brings the main thread back, once for any number of posts since the last time.
 struct Mailbox {
@@ -99,12 +104,17 @@ enum class Outcome {
 
 struct Job {
     // Set before the job is shared.
-    CurveNetNode* node = nullptr;
+    CurveNetCookable* node = nullptr;
     CurveNetCookSettings settings;
     Mailbox* mailbox = nullptr; //< valid until the job is Finished
 
     const std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
     std::atomic<double> progress { 0. };
+
+    // The distinct warnings of the cook, in the order they came. Under warningsLock until the job
+    // is Finished.
+    std::mutex warningsLock;
+    std::vector<std::string> warnings;
 
     // Under JobTable::mutex.
     Phase phase = Phase::Waiting;
@@ -203,12 +213,19 @@ runJob(const JobPtr& job)
     std::string error;
     try {
         Job* const raw = job.get();
-        const CurveNetCookContext context(job->settings, std::move(inputs), job->cancelled, [raw](double fraction) {
+        const auto progress = [raw](double fraction) {
             if (fraction >= raw->progress.load(std::memory_order_relaxed) + kProgressStep) {
                 raw->progress.store(fraction, std::memory_order_relaxed);
                 raw->mailbox->post();
             }
-        });
+        };
+        const auto warning = [raw](const std::string& text) {
+            std::lock_guard<std::mutex> lock(raw->warningsLock);
+            if ((raw->warnings.size() < kMaxWarningsKept) && (std::find(raw->warnings.begin(), raw->warnings.end(), text) == raw->warnings.end())) {
+                raw->warnings.push_back(text);
+            }
+        };
+        const CurveNetCookContext context(job->settings, std::move(inputs), job->cancelled, progress, warning);
         const std::shared_ptr<CurveNetSampleSet> set = std::make_shared<CurveNetSampleSet>();
         if (job->node->cook(context, set.get(), &error)) {
             result = set;
@@ -303,6 +320,8 @@ struct Record {
     TaskPtr task;
     CurveNetSampleSetConstPtr set;
     U64 setKey = 0;
+    // The warnings of the cook that made set, joined; empty for a set from elsewhere.
+    std::string setWarning;
     std::map<U64, Failure> failures;
 
     // The hashes cooked for since the last good set, and the running cooks cancelled for one of
@@ -312,7 +331,9 @@ struct Record {
 
     std::string error;
     std::string message; //< the one posted on the node
+    MessageTypeEnum messageType = eMessageTypeError;
     std::string wantedMessage;
+    MessageTypeEnum wantedMessageType = eMessageTypeError;
     bool cooking = false;
     bool subscribed = false;
     U64 pass = 0;
@@ -342,10 +363,22 @@ isSamePublished(const CurveNetCookScheduler::Published& a,
     return (a.set == b.set) && (a.cooking == b.cooking) && (a.progress == b.progress) && (a.error == b.error);
 }
 
-CurveNetNode*
+CurveNetCookable*
 curveNetNodeOf(const EffectInstancePtr& effect)
 {
-    return dynamic_cast<CurveNetNode*>(effect.get());
+    return dynamic_cast<CurveNetCookable*>(effect.get());
+}
+
+std::string
+joinedWarnings(const std::vector<std::string>& warnings)
+{
+    std::string joined;
+
+    for (const std::string& warning : warnings) {
+        joined += (joined.empty() ? std::string() : std::string("\n")) + warning;
+    }
+
+    return joined;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -518,6 +551,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
                 if (record) {
                     record->set = job.result;
                     record->setKey = task->key;
+                    record->setWarning = joinedWarnings(job.warnings);
                     record->restarts = 0;
                 }
             } else if (record && task->leftRunning) {
@@ -526,6 +560,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
                 // count: the next cook is left running at once rather than cancelled.
                 record->set = job.result;
                 record->setKey = 0;
+                record->setWarning = joinedWarnings(job.warnings);
             }
         } else if ((job.outcome == Outcome::Failed) && record) {
             noteFailure(record, task->key, job.error, marked);
@@ -580,11 +615,13 @@ CurveNetCookScheduler::Implementation::resolve(const NodePtr& node,
     record.cooking = (result.kind == Resolved::eCooking) || (result.kind == Resolved::eBlocked);
     if (result.kind == Resolved::eReady) {
         record.error.clear();
-        record.wantedMessage.clear();
+        record.wantedMessage = record.setWarning;
+        record.wantedMessageType = eMessageTypeWarning;
     } else if (result.kind == Resolved::eFailed) {
         const bool own = result.failedNode == node;
         record.error = own ? result.error : result.failedNode->getLabel_mt_safe() + ": " + result.error;
         record.wantedMessage = own ? result.error : std::string();
+        record.wantedMessageType = eMessageTypeError;
     }
     resolved[node.get()] = result;
 
@@ -604,6 +641,9 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
 
     result.set = (record->set && (record->setKey == key)) ? record->set : cache->lookup(key);
     if (result.set) {
+        if (result.set != record->set) {
+            record->setWarning.clear();
+        }
         record->set = result.set;
         record->setKey = key;
         record->task.reset();
@@ -691,6 +731,7 @@ CurveNetCookScheduler::Implementation::passInputThrough(const NodePtr& node,
     if (result.kind == Resolved::eReady) {
         const bool marked = node->getHashMarkCount() != marks;
         record->set = result.set;
+        record->setWarning.clear();
         // A set that may be newer than key is shown but never found again by it.
         record->setKey = marked ? 0 : key;
         if (!marked) {
@@ -710,7 +751,7 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
                                                   const std::vector<Resolved>& inputs)
 {
     Resolved result;
-    CurveNetNode* const curveNetNode = curveNetNodeOf(effect);
+    CurveNetCookable* const curveNetNode = curveNetNodeOf(effect);
     CurveNetCookSettings settings;
     std::string error;
     bool settled = false;
@@ -840,15 +881,16 @@ CurveNetCookScheduler::Implementation::updateMessages(const std::vector<Record>&
     }
     for (std::pair<const Node* const, Record>& entry : records) {
         Record& record = entry.second;
-        if (record.message == record.wantedMessage) {
+        if ((record.message == record.wantedMessage) && (record.message.empty() || (record.messageType == record.wantedMessageType))) {
             continue;
         }
         if (record.wantedMessage.empty()) {
             clearMessage(record);
         } else if (const NodePtr node = record.node.lock()) {
-            node->setPersistentMessage(eMessageTypeError, record.wantedMessage);
+            node->setPersistentMessage(record.wantedMessageType, record.wantedMessage);
         }
         record.message = record.wantedMessage;
+        record.messageType = record.wantedMessageType;
     }
 }
 
@@ -1053,7 +1095,7 @@ CurveNetCookScheduler::cancelAllAndWait()
 }
 
 void
-CurveNetCookScheduler::quitCooksOf(const CurveNetNode* node,
+CurveNetCookScheduler::quitCooksOf(const CurveNetCookable* node,
                                    bool wait)
 {
     std::vector<JobPtr> jobs;

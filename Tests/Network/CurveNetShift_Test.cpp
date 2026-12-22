@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShift.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 
@@ -276,6 +277,8 @@ TEST_F(CurveNetShift, ScrollOffset)
 
 TEST_F(CurveNetShift, ReferenceInputInterval)
 {
+    // Shown, the reference port takes input 1.
+    ASSERT_TRUE(effect->showPort(kCurveNetShiftParamReferenceInput));
     setChoice(kCurveNetOperatorParamUnits, (int)CurveNetUnits::Frames);
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", { 1., 2., 3. }, 24., 50.) });
     const CurveNetSampleSetConstPtr reference = makeSet({ makeCurve("a", std::vector<double>(5, 0.), 24., 10.),

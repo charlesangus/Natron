@@ -91,7 +91,8 @@ public:
  **/
 class GeoKernelGraph
     : public NetworkBuilder,
-      public KernelContextProvider {
+      public KernelContextProvider,
+      public KernelCodeSource {
 public:
     static EffectInstance* BuildEffect(NodePtr n)
     {
@@ -158,21 +159,12 @@ public:
     virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
-    /** @brief The generated source and where it came from, for showing it. */
-    struct CodeSnapshot {
-        std::string source;
-        // The lines, from 1, of each emitted node.
-        std::map<NodePtr, std::vector<int>> nodeLines;
-        // The line of source the last cook failed to compile, from 1; zero when it did not fail on this source.
-        int errorLine = 0;
-    };
-
     /**
      * @brief The source of the network as the last cook generated it while no edit has come since,
      * otherwise generated now at the current time, with the attributes the last cook's input
      * had (see useCookedAttributes()). Main thread.
      **/
-    CodeSnapshot getCodeSnapshot() const WARN_UNUSED_RETURN;
+    virtual CodeSnapshot getCodeSnapshot() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     // A persistent message a cook posted on an inner node.

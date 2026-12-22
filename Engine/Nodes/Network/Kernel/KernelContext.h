@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -98,6 +99,27 @@ public:
     virtual ~KernelContextProvider() = default;
 
     virtual const KernelContext& getKernelContext() const = 0;
+};
+
+/**
+ * @brief Implemented by a kernel graph that shows the code its network generates, through its
+ * View Code button.
+ **/
+class KernelCodeSource {
+public:
+    /** @brief The generated source and where it came from, for showing it. */
+    struct CodeSnapshot {
+        std::string source;
+        // The lines, from 1, of each emitted node.
+        std::map<NodePtr, std::vector<int>> nodeLines;
+        // The line of source the last cook failed to compile, from 1; zero when it did not fail on this source.
+        int errorLine = 0;
+    };
+
+    virtual ~KernelCodeSource() = default;
+
+    /** @brief The source of the network as the graph would run it now. Main thread. */
+    virtual CodeSnapshot getCodeSnapshot() const = 0;
 };
 
 /**

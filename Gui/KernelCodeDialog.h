@@ -75,7 +75,7 @@ class KernelCodeDialog
     Q_OBJECT
 
 public:
-    /** @brief Shows the dialog of graphNode, a GeoKernelGraph, or raises the one already open. */
+    /** @brief Shows the dialog of graphNode, a KernelCodeSource, or raises the one already open. */
     static void showFor(Gui* gui, const NodePtr& graphNode);
 
     virtual ~KernelCodeDialog();

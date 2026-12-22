@@ -173,11 +173,13 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetBlend.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
@@ -197,6 +199,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
@@ -2359,6 +2362,8 @@ AppManager::loadBuiltinNodePlugins()
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
     registerBuiltInPlugin<CurveNetwork>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/CurveNetwork.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_CURVENETWORK, CurveNetwork::builderTargets());
+    registerBuiltInPlugin<CurveKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, true);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_CURVE_KERNELGRAPH, CurveKernelGraph::builderTargets(), false, CurveKernelGraph::hostTargets());
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2397,6 +2402,8 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetMathPlugin();
     registerCurveNetBlendPlugin();
     registerCurveNetLayerMixPlugin();
+    registerCurveNetWranglePlugin();
+    registerCurveNetExpressionPlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelParameterPlugin();

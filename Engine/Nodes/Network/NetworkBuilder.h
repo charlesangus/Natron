@@ -61,15 +61,15 @@ public:
 
     /**
      * @brief Whether pluginId is a network node type (see NetworkNode::registerPlugin()) or a
-     * builder (see registerBuilderPlugin()) with one of this builder's targets: the types a user
-     * creates inside its graph, though they may be for internal use only.
+     * builder (see registerBuilderPlugin()) with one of this builder's targets or hosted by one of
+     * them: the types a user creates inside its graph, though they may be for internal use only.
      **/
     bool hostsPlugin(const std::string& pluginId) const;
 
     /**
      * @brief Whether a node of pluginId may live in this builder's graph: any network node type
      * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
-     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in and
+     * this builder's targets or hosted by one of them, plus Dots, Backdrops, the placeholder of a missing plug-in and
      * Inputs, which bring images in for image file ports. Compositing nodes do not.
      **/
     bool acceptsPlugin(const std::string& pluginId) const;
@@ -123,7 +123,9 @@ public:
      * getGraphInputCount(), and an Input where there are graph inputs; and, in a kernel-target builder, a
      * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Builders of other
      * targets, such as material builders, nest freely. A curve-target builder refuses Inputs, such
-     * nested builders and every network node of other targets only. *reason, if given, receives why.
+     * nested builders except those it hosts, and every network node of other targets only. A
+     * builder registered with hostTargets is refused outside its hosts. *reason, if given,
+     * receives why.
      **/
     bool refusesNewNode(const std::string& pluginId,
                         std::string* reason) const;
@@ -139,16 +141,20 @@ public:
      * @brief Records pluginId as a NetworkBuilder subclass building for targets, so that it can
      * be nested inside builders sharing one of them. Called once per builder type at startup.
      * inNetworkMenu lists it with the network node types (see networkMenuPlugins()), for a builder
-     * made to be created inside other builders, such as a Group.
+     * made to be created inside other builders, such as a Group. hostTargets are the targets of
+     * the builders it sits in when they are not the ones it builds for, such as a kernel graph
+     * that runs inside a curve network: it is accepted in those builders, refused in every other
+     * builder that would not take it anyway, and listed in the menus of the hosts.
      **/
     static void registerBuilderPlugin(const std::string& pluginId,
                                       const std::vector<std::string>& targets,
-                                      bool inNetworkMenu = false);
+                                      bool inNetworkMenu = false,
+                                      const std::vector<std::string>& hostTargets = std::vector<std::string>());
 
     /**
      * @brief The plug-in ID and targets of every type a builder's node menu lists: the network
      * node types (see NetworkNode::registerPlugin()), in their order, then the builders registered
-     * with inNetworkMenu.
+     * with inNetworkMenu, then those registered with hostTargets, listed with their host targets.
      **/
     static std::vector<std::pair<std::string, std::vector<std::string>>> networkMenuPlugins();
 
@@ -184,6 +190,9 @@ protected:
 private:
     // The active NetworkNodeLayout::graphInput nodes of the graph.
     int countGraphInputs() const;
+
+    // Whether pluginId is a builder registered with a host target this builder supports.
+    bool isHostedHere(const std::string& pluginId) const;
 
     const std::vector<std::string> _targets;
 };

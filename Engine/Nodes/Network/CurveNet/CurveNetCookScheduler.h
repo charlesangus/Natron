@@ -39,7 +39,7 @@
 
 NATRON_NAMESPACE_ENTER
 
-class CurveNetNode;
+class CurveNetCookable;
 
 /**
  * @brief Cooks the curve nodes somebody subscribed to, on the global thread pool, and keeps their
@@ -65,9 +65,12 @@ class CurveNetNode;
  *    by side. No worker ever waits for a job.
  *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
  *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
- *    the node's error and calls the subscribers.
+ *    the node's error, or else the warnings of the cook that made the set, and calls the
+ *    subscribers.
  *
- * Nodes that pass their first input through (CurveNetNode::passesFirstInputThrough()), such as
+ * The nodes it cooks are those whose effect is a CurveNetCookable.
+ *
+ * Nodes that pass their first input through (CurveNetCookable::passesFirstInputThrough()), such as
  * disabled ones
  *  - They get no job. Their set is the input's, shared and cached under their own hash too, so that
  *    lookup() finds it; a node reading one waits for the input's job.
@@ -170,7 +173,7 @@ public:
     /**
      * @brief Keeps node cooked for as long as the result lives, starting now. callback runs on the
      * main thread, from the event loop, each time published() changes for node; it may subscribe,
-     * unsubscribe, edit and delete nodes. A node that is not a CurveNetNode publishes nothing. The
+     * unsubscribe, edit and delete nodes. A node that is not a CurveNetCookable publishes nothing. The
      * node is held weakly, and is cooked again when its deletion is undone. Main thread.
      **/
     std::unique_ptr<Subscription> subscribe(const NodePtr& node,
@@ -205,7 +208,7 @@ public:
      * @brief Cancels the cooks of node, in every project, and with wait returns once none runs. Any
      * thread but one that cooks.
      **/
-    static void quitCooksOf(const CurveNetNode* node,
+    static void quitCooksOf(const CurveNetCookable* node,
                             bool wait);
 
 private:

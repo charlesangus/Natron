@@ -31,6 +31,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QThread>
@@ -200,9 +201,10 @@ CurveNetShift::cook(const CurveNetCookContext& context,
     const bool relative = CurveNetOperator::unitValuesFromChoice(unitValuesIndex) == CurveNetUnitValues::RelativeToStartEnd;
     const CurveNetUnits units = CurveNetOperator::unitsFromChoice(unitsIndex);
 
+    const std::vector<CurveNetSampleSetConstPtr> inputs = CurveNetOperator::inputsByPort(context, getPorts(), 2);
     bool hasReference = false;
     double referenceStart = 0., referenceEnd = 0.;
-    if (const CurveNetSampleSetConstPtr reference = context.input(1)) {
+    if (const CurveNetSampleSetConstPtr reference = inputs[1]) {
         for (std::size_t c = 0; c < reference->curveCount(); ++c) {
             const CurveNetSampleSet::SampledCurve& curve = reference->curve(c);
             referenceStart = hasReference ? std::min(referenceStart, curve.startFrame()) : curve.startFrame();
@@ -233,7 +235,7 @@ CurveNetShift::cook(const CurveNetCookContext& context,
         return !context.isCancelled();
     };
 
-    return CurveNetOperator::cookScopedCurves(context, context.input(0), scope, fn, out, error);
+    return CurveNetOperator::cookScopedCurves(context, inputs[0], scope, fn, out, error);
 }
 
 void

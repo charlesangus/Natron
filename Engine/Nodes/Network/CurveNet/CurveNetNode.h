@@ -34,6 +34,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
@@ -72,42 +73,12 @@ struct CurveNetKnobValues {
 
 /**
  * @brief The base of every node of a curve network: a network node that cooks a
- * CurveNetSampleSet over a range of frames.
- *
- * A cook has two steps, run by whoever schedules it:
- *  1. Main thread: note Node::getHashMarkCount(), then call resolveCookSettings(). It resolves
- *     what comes from the project (range, frame rate) and from the Curve page, all of which is
- *     one value for the whole cook.
- *  2. Any one worker thread, never a render thread: cook() with a CurveNetCookContext made of those
- *     settings and the upstream sets.
- * The result is good only if the hash mark count, read again on the main thread, has not moved.
- * The content hash covers all a cook reads: the knobs, the inputs, the project frame rate, and the
- * project range when dependsOnProjectFrameRange().
- *
- * What cook() may read of the node, live, from the worker:
- *  - Its attribute knobs, through readValue(), readText() and sampleKnob(). Each read is safe while
- *    the user edits, but two reads may fall on either side of an edit. A cook must therefore cope
- *    with any combination of values without crashing or looping forever; the wrong result it may
- *    give is dropped, since an edit moves the hash mark count.
- *  - Nothing else that the main thread changes. A node with state beyond its knobs, such as a list
- *    of knobs that grows or a resolved target, must publish it from the main thread as an
- *    immutable object swapped atomically, and take one copy of the pointer in cook().
- * Knob::getValue() is not allowed in a cook: it reads at the timeline's current frame, which the
- * content hash does not cover. Expressions take the Python lock, so nothing may wait for a cook
- * while holding it.
- *
- * A node that passesFirstInputThrough() is not cooked: its set is its first input's, shared.
- *
- * An expression that fails at some frames only changes its validity, which the content hash covers,
- * during every cook. Whoever schedules cooks must not start over for that alone: a failed cook
- * whose node was not edited stands.
- *
- * cook() sets no knob, posts no message and keeps nothing on the node; it reports through its
- * return value and *error only. Two cooks of a node may overlap when a cancelled one is still
- * winding down.
+ * CurveNetSampleSet over a range of frames, under the contract of CurveNetCookable. What cook()
+ * reads of its attribute knobs goes through readValue(), readText() and sampleKnob().
  **/
 class CurveNetNode
-    : public NetworkNode {
+    : public NetworkNode,
+      public CurveNetCookable {
 public:
     explicit CurveNetNode(NodePtr node);
 
@@ -141,8 +112,16 @@ public:
      * value that is not finite, more samples than can be numbered exactly, or a failing
      * expression. Main thread.
      **/
-    bool resolveCookSettings(CurveNetCookSettings* settings,
-                             std::string* error) const;
+    virtual bool resolveCookSettings(CurveNetCookSettings* settings,
+                                     std::string* error) const OVERRIDE;
+
+    /**
+     * @brief Checks settings, which hold a frame rate, a range and a sample rate, as
+     * resolveCookSettings() does and sets their sample count. False, with *error (may be null)
+     * set, when they cannot be cooked. Any thread.
+     **/
+    static bool checkCookSettings(CurveNetCookSettings* settings,
+                                  std::string* error);
 
     /**
      * @brief True when the node's set is the one its first input reads, or an empty one with
@@ -152,7 +131,7 @@ public:
      * when it has an expression. The lifetime is ignored: a cook covers all frames at once.
      * Main thread.
      **/
-    virtual bool passesFirstInputThrough() const WARN_UNUSED_RETURN;
+    virtual bool passesFirstInputThrough() const OVERRIDE WARN_UNUSED_RETURN;
 
     /**
      * @brief Computes the node's curves into *out, an empty set. False when it failed, with
@@ -163,7 +142,7 @@ public:
      **/
     virtual bool cook(const CurveNetCookContext& context,
                       CurveNetSampleSet* out,
-                      std::string* error)
+                      std::string* error) OVERRIDE
         = 0;
 
     /**
@@ -176,6 +155,18 @@ public:
      * @brief Cancels the node's cooks and, blocking, waits for them. Any thread but one that cooks.
      **/
     virtual void quitBackgroundWork(bool blocking) OVERRIDE;
+
+    /**
+     * @brief Reads a dimension of a numeric knob over the samples of context: at each sample's
+     * frame when it is animated, driven or has an expression, itself or through the knob it is
+     * linked to, and once otherwise. False when cancelled, or with *error set when knob is not
+     * numeric or its expression fails at a sample, the first of which ends the read.
+     **/
+    static bool sampleKnob(const CurveNetCookContext& context,
+                           const KnobIPtr& knob,
+                           int dimension,
+                           CurveNetKnobValues* values,
+                           std::string* error);
 
 protected:
     /**
@@ -224,18 +215,6 @@ protected:
     static bool readTextKnob(const KnobIPtr& knob,
                              std::string* text,
                              std::string* error);
-
-    /**
-     * @brief Reads a dimension of a numeric knob over the samples of context: at each sample's
-     * frame when it is animated, driven or has an expression, itself or through the knob it is
-     * linked to, and once otherwise. False when cancelled, or with *error set when knob is not
-     * numeric or its expression fails at a sample, the first of which ends the read.
-     **/
-    static bool sampleKnob(const CurveNetCookContext& context,
-                           const KnobIPtr& knob,
-                           int dimension,
-                           CurveNetKnobValues* values,
-                           std::string* error);
 
 private:
     void refreshCurvePageEnabled();

@@ -1,0 +1,25 @@
+# CurveKernelGraph
+
+Tolerance: none recorded.
+
+Curve Kernel Graph builds a curve kernel from a network of kernel nodes. It runs once for every sample of each curve, like a Curve Wrangle snippet, in the same kernel language: the network is turned into code and compiled once, and the code is what runs. It lives inside a curve network and nowhere else.
+
+The **in** input takes the curves to change. The curves that match Scope are run, keeping their names, ranges and sample rates; the others pass through. The **in1** input is optional: its curves are read by name.
+
+Inside, the Input 0 and Input 1 nodes stand for in and in1, and the Output node is where the network ends. A Read Attribute node named `V`, of type float, reads the sample's value, and a Write Attribute node named `V` changes the curve with the value connected to it. The built-in values a Wrangle snippet reads, such as `I`, `Frame` and `Time`, and the functions `curveName`, `curveSample` and `curveSampleAt` are reached through Code nodes. Parameter nodes add values the kernel reads by name; a number Parameter is read at every sample's own frame, so an animated one changes along the curve. An unconnected input of a node that is animated is read the same way.
+
+The kernel works in single precision: values are rounded to it on the way in, and stored back as they come out.
+
+## Controls
+
+**Scope** picks the curves to run by name: names separated by spaces, where `*` matches any run of characters and `?` any one character. The default `*` matches every curve.
+
+**View Code** shows the code the network generates, with the lines of the selected node and the line that failed to compile highlighted.
+
+## Errors
+
+A network that cannot be turned into code, or whose code does not compile, stops the cook. The message names the inner node at fault, and that node shows the problem too. An empty network passes the curves through.
+
+## Curve controls
+
+**Interpolation**, **Extend Left**, **Extend Right**, **Use Default Value** and **Default Value** are on the Curve page. Interpolation, Extend Left and Extend Right default to From Input, which keeps each input curve's own; any other choice replaces it on the curves that are run. **Use Default Value** gives those curves **Default Value** as their default value instead of the input's. Curves outside Scope pass through as they are.

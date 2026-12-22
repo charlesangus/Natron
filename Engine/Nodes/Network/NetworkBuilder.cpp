@@ -45,6 +45,7 @@ struct BuilderRegistry {
     std::mutex mutex;
     std::map<std::string, std::vector<std::string>> targets;
     std::vector<std::string> inNetworkMenu;
+    std::map<std::string, std::vector<std::string>> hostTargets;
 };
 
 BuilderRegistry&
@@ -64,6 +65,17 @@ isUnnestedBuilder(const std::string& pluginId)
 
     return registry.targets.count(pluginId)
         && (std::find(registry.inNetworkMenu.begin(), registry.inNetworkMenu.end(), pluginId) == registry.inNetworkMenu.end());
+}
+
+// The host targets pluginId was registered with; empty for a builder hosted by its own targets.
+std::vector<std::string>
+hostTargetsOf(const std::string& pluginId)
+{
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const std::map<std::string, std::vector<std::string>>::const_iterator found = registry.hostTargets.find(pluginId);
+
+    return (found == registry.hostTargets.end()) ? std::vector<std::string>() : found->second;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -100,6 +112,9 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 
         return false;
     }
+    if (isHostedHere(pluginId)) {
+        return true;
+    }
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
     const std::map<std::string, std::vector<std::string>>::const_iterator builder = registry.targets.find(pluginId);
@@ -108,6 +123,18 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
             if (supportsTarget(target)) {
                 return true;
             }
+        }
+    }
+
+    return false;
+}
+
+bool
+NetworkBuilder::isHostedHere(const std::string& pluginId) const
+{
+    for (const std::string& target : hostTargetsOf(pluginId)) {
+        if (supportsTarget(target)) {
+            return true;
         }
     }
 
@@ -125,6 +152,9 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
         if (registered.first == pluginId) {
             return true;
         }
+    }
+    if (isHostedHere(pluginId)) {
+        return true;
     }
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
@@ -296,10 +326,12 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         } else if (layout->builderResult && getResultNode()) {
             why = "A builder holds one " + layout->label + " node.";
         }
+    } else if (!hostTargetsOf(pluginId).empty() && !isHostedHere(pluginId)) {
+        why = "That node cannot be created inside a " + getPluginLabel() + ".";
     } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
         // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
         why = "Only Groups can be created inside this graph, not other builders.";
-    } else if (supportsTarget(kCurveNetTarget) && isUnnestedBuilder(pluginId)) {
+    } else if (supportsTarget(kCurveNetTarget) && isUnnestedBuilder(pluginId) && !isHostedHere(pluginId)) {
         why = "A curve network cannot be created inside another one.";
     }
     if (why.empty()) {
@@ -352,12 +384,18 @@ NetworkBuilder::getConnectableParameters(const KnobIPtr& knob) const
 void
 NetworkBuilder::registerBuilderPlugin(const std::string& pluginId,
                                       const std::vector<std::string>& targets,
-                                      bool inNetworkMenu)
+                                      bool inNetworkMenu,
+                                      const std::vector<std::string>& hostTargets)
 {
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
 
     registry.targets[pluginId] = targets;
+    if (hostTargets.empty()) {
+        registry.hostTargets.erase(pluginId);
+    } else {
+        registry.hostTargets[pluginId] = hostTargets;
+    }
     std::vector<std::string>& listed = registry.inNetworkMenu;
     const std::vector<std::string>::iterator found = std::find(listed.begin(), listed.end(), pluginId);
     if (inNetworkMenu && (found == listed.end())) {
@@ -379,6 +417,9 @@ NetworkBuilder::networkMenuPlugins()
         if (found != registry.targets.end()) {
             plugins.push_back(*found);
         }
+    }
+    for (const std::pair<const std::string, std::vector<std::string>>& hosted : registry.hostTargets) {
+        plugins.push_back(hosted);
     }
 
     return plugins;

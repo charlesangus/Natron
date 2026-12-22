@@ -42,7 +42,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Utils.h"
 
@@ -108,7 +108,7 @@ CurveNetEditorContext::isCurveNetHost(const NodePtr& node)
 {
     const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
 
-    return dynamic_cast<CurveNetNode*>(effect.get()) || dynamic_cast<CurveNetwork*>(effect.get());
+    return dynamic_cast<CurveNetCookable*>(effect.get()) || dynamic_cast<CurveNetwork*>(effect.get());
 }
 
 CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,

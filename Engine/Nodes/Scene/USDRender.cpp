@@ -68,6 +68,7 @@
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
+#include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/HydraHandoff.h"
@@ -2832,6 +2833,7 @@ USDRender::readSetupCamera(ActiveSettings* active,
     const PXR_NS::SdfPath& cameraPath = setup->cameraPath;
     setup->request.time = active->time;
     setup->request.frustum = PXR_NS::GfFrustum();
+    setup->request.exposureScale = 1.;
     setup->request.shutterOpen = 0.;
     setup->request.shutterClose = 0.;
     setup->request.cameraMotion.clear();
@@ -2846,6 +2848,9 @@ USDRender::readSetupCamera(ActiveSettings* active,
         return false;
     }
     const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
+    if (setup->request.renderer != kRenderDelegateUtilityId) {
+        setup->request.exposureScale = CameraExposureOps::read(camera, active->time).scale;
+    }
     double shutterOpen = 0.;
     double shutterClose = 0.;
     (void)camera.GetShutterOpenAttr().Get(&shutterOpen, active->time);
@@ -3075,6 +3080,11 @@ USDRender::readRenderSetup(double time,
     }
     setup->domes = RenderSettingsPrim::domeLights(stage);
     RenderSettingsPrim::addDomeLightCameraVisibility(stage, setup->domes, active.time, &setup->request.settings);
+    if (RenderDelegates::isStorm(active.renderer)) {
+        // Storm would expose its surfaces but neither its volumes nor a visible dome. Off whatever the
+        // camera's exposure is, as a changed setting makes the engine again.
+        setup->request.settings[PXR_NS::HdRenderSettingsTokens->enableExposureCompensation.GetString()] = PXR_NS::VtValue(false);
+    }
     setup->request.camera = cameraPath;
     setup->request.fit = fit;
     setup->request.pixelAspect = par;
@@ -3392,35 +3402,36 @@ USDRender::render(const RenderActionArgs& args)
 void
 USDRender::deepChannelPlan(const SpecAovs* spec,
                            bool opacityOnly,
-                           std::vector<std::pair<std::string, std::string>>* plan)
+                           std::vector<DeepChannel>* plan)
 {
     plan->clear();
     if (opacityOnly) {
-        plan->push_back(std::make_pair(std::string("A"), std::string("A")));
+        plan->push_back({ "A", "A", false });
 
         return;
     }
     for (const char* name : { "R", "G", "B", "A" }) {
-        plan->push_back(std::make_pair(std::string(name), std::string(name)));
+        plan->push_back({ name, name, name[0] != 'A' });
     }
     const auto addLayer = [plan](const PXR_NS::TfToken& aovName, const ImageLayerDesc& layer) {
         // The delegate names the deep channels of an AOV after the layer it gives the AOV itself.
         const std::string ownPrefix = layer.getLayerID() + ".";
         const std::string deepPrefix = AovLayers::layerName(aovName.GetString(), "") + ".";
+        const bool light = AovLayers::isLight(aovName.GetString());
         for (int c = 0; c < layer.getNumComponents(); ++c) {
             const std::string destination = DeepLayers::channelName(layer, c);
             if (destination.empty()) {
                 continue;
             }
             bool present = false;
-            for (const std::pair<std::string, std::string>& have : *plan) {
-                present = present || (have.first == destination);
+            for (const DeepChannel& have : *plan) {
+                present = present || (have.name == destination);
             }
             if (present) {
                 continue;
             }
             const std::string source = (destination.compare(0, ownPrefix.size(), ownPrefix) == 0) ? deepPrefix + destination.substr(ownPrefix.size()) : destination;
-            plan->push_back(std::make_pair(destination, source));
+            plan->push_back({ destination, source, light && (c < 3) });
         }
     };
     for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->aovs.size()); ++i) {
@@ -3451,11 +3462,11 @@ USDRender::getDeepLayers(double time,
 {
     layers->clear();
     const std::shared_ptr<const SpecAovs> spec = specAovs(time, view, nullptr);
-    std::vector<std::pair<std::string, std::string>> plan;
+    std::vector<DeepChannel> plan;
     deepChannelPlan(spec.get(), isOpacityOnlyOutput(), &plan);
     std::vector<std::string> names;
-    for (const std::pair<std::string, std::string>& channel : plan) {
-        names.push_back(channel.first);
+    for (const DeepChannel& channel : plan) {
+        names.push_back(channel.name);
     }
     DeepLayers::groupDeepChannels(names, layers);
 }
@@ -3546,15 +3557,17 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
         return fail(message.toStdString());
     }
 
-    std::vector<std::pair<std::string, std::string>> plan;
+    std::vector<DeepChannel> plan;
     deepChannelPlan(setup.spec.get(), opacityOnly, &plan);
     std::vector<std::string> channelNames;
     std::vector<int> sources;
+    std::vector<float> scales;
     int alphaChannelIndex = 0;
     for (std::size_t c = 0; c < plan.size(); ++c) {
-        channelNames.push_back(plan[c].first);
-        sources.push_back(deep.channelIndex(plan[c].second));
-        if (plan[c].first == "A") {
+        channelNames.push_back(plan[c].name);
+        sources.push_back(deep.channelIndex(plan[c].source));
+        scales.push_back(plan[c].light ? (float)request.exposureScale : 1.f);
+        if (plan[c].name == "A") {
             alphaChannelIndex = (int)c;
         }
     }
@@ -3590,8 +3603,10 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
                 continue;
             }
             const float* values = deep.channel(sources[(std::size_t)c], px, py);
+            const float scale = scales[(std::size_t)c];
             for (int s = 0; s < out.numSamples; ++s) {
-                out.channels[c][s] = values[s];
+                // An id's bits may read as a denormal or a NaN, which even a multiply by 1 can change.
+                out.channels[c][s] = (scale != 1.f) ? values[s] * scale : values[s];
             }
         } });
 } // USDRender::renderDeep

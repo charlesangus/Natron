@@ -242,6 +242,11 @@ struct Request {
     PXR_NS::SdfPath camera;
     FitModeEnum fit = eFitModeExpand;
     double pixelAspect = 1.;
+    // The camera's linear exposure scale: the light read back, in rgba, the colour plane and the AOVs
+    // AovLayers::isLight() names, is multiplied by it. The deep data is not, as its samples are shared with
+    // the delegate. Storm's own compensation is on by default, so a request that sets this turns off its
+    // enableExposureCompensation setting too.
+    double exposureScale = 1.;
     // Whether a light at the camera lights the scene too. Without it, only the scene's own lights
     // do, and a scene with none renders its lit surfaces black.
     bool headlight = false;
@@ -407,7 +412,7 @@ PXR_NS::CameraUtilFraming framing(const Request& request) WARN_UNUSED_RETURN;
 
 // The AOVs, width x height pixels each, the bottom row first as Natron's images.
 struct Result {
-    std::vector<float> rgba; // 4 per pixel, as Storm shades it, with no colour transform
+    std::vector<float> rgba; // 4 per pixel, as the delegate shades it times Request::exposureScale, with no colour transform
     std::vector<float> depth; // the distance along the camera's view axis, +inf where nothing was hit
     std::vector<float> primId; // hashToFloat(primPathHash(path)), 0 where nothing was hit
     std::map<std::uint32_t, std::string> primPaths; // the paths of the hashes primId holds

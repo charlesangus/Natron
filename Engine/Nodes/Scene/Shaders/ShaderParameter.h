@@ -44,13 +44,19 @@
 #define kShaderParameterParamVectorValue "vectorValue"
 #define kShaderParameterParamColorValue "colorValue"
 #define kShaderParameterParamStringValue "stringValue"
+#define kShaderParameterParamBooleanValue "booleanValue"
+#define kShaderParameterParamColor4Value "color4Value"
+#define kShaderParameterParamVector2Value "vector2Value"
+#define kShaderParameterParamVector4Value "vector4Value"
+#define kShaderParameterParamFilenameValue "filenameValue"
 
 // The name a Parameter falls back to when its node has no script name a USD identifier can start from.
 #define kShaderParameterFallbackName "parameter"
 
 NATRON_NAMESPACE_ENTER
 
-// In the order of the Type knob's entries.
+// In the order of the Type knob's entries. The last five feed MaterialX inputs, whose boolean,
+// colour4, vector2, vector4 and filename types no other target has.
 enum class ShaderParameterType {
     Float = 0,
     Int,
@@ -58,6 +64,11 @@ enum class ShaderParameterType {
     Vector,
     Color,
     String,
+    Boolean,
+    Color4,
+    Vector2,
+    Vector4,
+    Filename,
 };
 
 /**

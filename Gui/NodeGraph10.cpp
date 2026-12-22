@@ -66,6 +66,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortListLayout.h"
 #include "Gui/PortNodeGui.h"
+#include "Gui/VerticalLayout.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -765,6 +767,150 @@ NodeGraph::portNearbyMouse(const QPoint& viewportPos,
     return true;
 }
 
+double
+NodeGraph::connectorPressReach() const
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+
+    // Past the drawn port, so that a press need not land on it exactly.
+    return std::max(VerticalLayout::connectorHitRadius(), TO_DPIX(3) / zoomFactor);
+}
+
+void
+NodeGraph::refreshConnectorNameHover(const QPoint& viewportPos)
+{
+    // A node drag, pan or selection drag never lands on a connector, so it names none.
+    if ((_imp->_evtState != eEventStateNone) && (_imp->_evtState != eEventStateDraggingArrow)) {
+        if (const NodeGuiPtr previous = _imp->_connectorNameNode.lock()) {
+            if (VerticalNodeGui* shown = dynamic_cast<VerticalNodeGui*>(previous.get())) {
+                shown->hideConnectorName();
+            }
+        }
+        _imp->_connectorNameNode.reset();
+
+        return;
+    }
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    // A carried pipe is dropped from farther than a press on the port itself reaches, so its port is
+    // named from as far.
+    const bool carrying = (_imp->_evtState == eEventStateDraggingArrow) || getPickedUpArrow();
+    const double pressReach = connectorPressReach();
+    const double grabRadius = carrying ? std::max(Edge::grabRadiusPixels(false) / zoomFactor, pressReach) : pressReach;
+    const double danglingGrabRadius = carrying ? std::max(Edge::grabRadiusPixels(true) / zoomFactor, pressReach) : pressReach;
+    const double tolerance = std::max(Edge::grabRadiusPixels(true), std::ceil(std::max(grabRadius, danglingGrabRadius) * zoomFactor) + 1.);
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2. * tolerance, 2. * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
+    const QPointF scenePos = mapToScene(viewportPos);
+
+    std::set<NodeGui*> seen;
+    VerticalNodeGui* nearest = NULL;
+    ConnectorHit best;
+    for (QGraphicsItem* item : candidates) {
+        NodeGui* gui = isNodeGuiChild(item);
+        if (!gui || !gui->isVisible() || !seen.insert(gui).second) {
+            continue;
+        }
+        VerticalNodeGui* vertical = dynamic_cast<VerticalNodeGui*>(gui);
+        if (!vertical) {
+            continue;
+        }
+        const ConnectorHit hit = vertical->getConnectorLayout()->hitTest(scenePos, grabRadius, danglingGrabRadius);
+        if ((hit.kind == eConnectorKindNone) || (nearest && (hit.dist2 >= best.dist2))) {
+            continue;
+        }
+        nearest = vertical;
+        best = hit;
+    }
+
+    const NodeGuiPtr previous = _imp->_connectorNameNode.lock();
+    if (previous && (previous.get() != nearest)) {
+        if (VerticalNodeGui* shown = dynamic_cast<VerticalNodeGui*>(previous.get())) {
+            shown->hideConnectorName();
+        }
+    }
+    if (!nearest) {
+        _imp->_connectorNameNode.reset();
+
+        return;
+    }
+    nearest->showConnectorName(best);
+    _imp->_connectorNameNode = nearest->shared_from_this();
+}
+
+bool
+NodeGraph::bodyConnectorAt(const QPoint& viewportPos,
+                           double reach,
+                           NodeGuiPtr* node,
+                           ConnectorHit* hit)
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const int tolerance = (int)std::ceil(reach * zoomFactor) + 1;
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2 * tolerance, 2 * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
+    const QPointF scenePos = mapToScene(viewportPos);
+
+    std::set<NodeGui*> seen;
+    NodeGui* nearest = NULL;
+    ConnectorHit best;
+    for (QGraphicsItem* item : candidates) {
+        NodeGui* gui = isNodeGuiChild(item);
+        if (!gui || !gui->isVisible() || !seen.insert(gui).second) {
+            continue;
+        }
+        const ConnectorLayout* layout = gui->getConnectorLayout();
+        if (!dynamic_cast<const VerticalLayout*>(layout)) {
+            continue;
+        }
+        const ConnectorHit candidate = layout->hitTest(scenePos, reach, reach);
+        if ((candidate.kind == eConnectorKindNone) || (nearest && (candidate.dist2 >= best.dist2))) {
+            continue;
+        }
+        nearest = gui;
+        best = candidate;
+    }
+    if (!nearest) {
+        return false;
+    }
+    *node = nearest->shared_from_this();
+    *hit = best;
+
+    return true;
+}
+
+bool
+NodeGraph::beginConnectorDrag(const QPoint& viewportPos)
+{
+    NodeGuiPtr node;
+    ConnectorHit hit;
+    if (!bodyConnectorAt(viewportPos, connectorPressReach(), &node, &hit)) {
+        return false;
+    }
+    Edge* arrow = (hit.kind == eConnectorKindInput) ? node->getInputArrow(hit.inputNb) : node->getOutputArrow();
+    if (!arrow) {
+        return false;
+    }
+    hideCarriedEdge();
+    if (!arrow->isVisible()) {
+        // An unconnected input's edge is hidden because its port stands for it; a connected one's
+        // only when the node hides its inputs, which leaves nothing to drag.
+        if (!arrow->isOutputEdge() && arrow->hasSource()) {
+            return false;
+        }
+        showCarriedEdge(arrow);
+        if (!arrow->isOutputEdge()) {
+            dragArrowEnd(arrow, false, viewportPos);
+        }
+    }
+    _imp->_arrowSelected = arrow;
+
+    return true;
+}
+
 bool
 NodeGraph::portPressedAt(const QPoint& viewportPos,
                          NodeGuiPtr* node,
@@ -894,6 +1040,16 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         _imp->_evtState = eEventStateDraggingPortPipe;
 
         return;
+    }
+
+    // A modified press on a connector over the body keeps its selection meaning.
+    if (groupEdited && buttonDownIsLeft(e) && modCASIsNone(e) && !isPortGraph()) {
+        QPointF navigatorPos;
+        if (!isNearbyNavigator(e->pos(), navigatorPos) && beginConnectorDrag(e->pos())) {
+            _imp->_evtState = eEventStateDraggingArrow;
+
+            return;
+        }
     }
 
     NodeGui* nearbyNode = NULL;

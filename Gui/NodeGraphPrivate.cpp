@@ -246,7 +246,8 @@ NodeGraphPrivate::setNodesBendPointsVisible(bool visible)
         const std::vector<Edge*> & edges = (*it)->getInputsArrows();
         for (std::vector<Edge*>::const_iterator it2 = edges.begin(); it2 != edges.end(); ++it2) {
             if (visible) {
-                if ( !(*it2)->isOutputEdge() && (*it2)->hasSource() && ( (*it2)->line().length() > 50 ) ) {
+                const double length = (*it2)->isPipe() ? (*it2)->getPipePath().length() : (*it2)->line().length();
+                if (!(*it2)->isOutputEdge() && (*it2)->hasSource() && (length > 50)) {
                     (*it2)->setBendPointVisible(visible);
                 }
             } else {

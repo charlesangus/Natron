@@ -33,6 +33,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -79,14 +80,14 @@ class NodeGuiIndicator
 {
 public:
     /**
-     * @brief A badge filled with a radial gradient, showing a letter.
+     * @brief A badge filled with a flat colour, showing a letter.
      **/
     NodeGuiIndicator(NodeGuiDecorations* layer,
                      const QString& text,
                      const QPointF& topLeft,
                      int width,
                      int height,
-                     const QGradientStops& gradient,
+                     const QColor& fill,
                      const QColor& textColor);
 
     /**
@@ -114,6 +115,9 @@ public:
     // Whether the badge is shown and its disc, rim included, holds scenePos.
     bool containsScenePos(const QPointF& scenePos) const;
 
+    // The badge's ellipse, in the decorations item's coordinates.
+    QRectF rect() const;
+
 private:
     NodeGuiDecorations* _layer;
     std::size_t _index;
@@ -136,7 +140,6 @@ public:
         QRectF ellipseRect;
         QBrush ellipseBrush;
         QPen ellipsePen;
-        QGradientStops gradStops;
         bool hasText = false;
         QString text;
         QPointF textPos;
@@ -329,6 +332,19 @@ public:
 
     virtual void destroyGui() OVERRIDE FINAL;
 
+    /**
+     * @brief Tears down this item so that another item can draw the same node in its place: like
+     * destroyGui(), but the node keeps its group's graph and its place in the clipboard, and this
+     * item stops following the node and leaves the scene.
+     **/
+    void destroyGuiForRestyle();
+
+    // Takes over the viewer overlay of from, the item this one replaces, which drew the same node.
+    void adoptHostOverlay(NodeGui* from);
+
+    // Deletes every link line and builds them again, so that none still ends on a replaced item.
+    void rebuildLinkLines();
+
     ~NodeGui() OVERRIDE;
 
     virtual void restoreStateAfterCreation() OVERRIDE FINAL;
@@ -388,6 +404,9 @@ public:
     QRectF sceneFootprint() const;
     double messageCaptionDrop() const;
 
+    // sceneFootprint() and the name, which can reach past it when drawn beside the body.
+    QRectF sceneFootprintWithName() const;
+
     /*this function does the painting, using QPainter, you can overload it to change the aspect of
        the node.*/
     virtual void paint(QPainter* painter, const QStyleOptionGraphicsItem* options, QWidget* parent) OVERRIDE;
@@ -408,6 +427,9 @@ public:
     {
         return _connectorLayout.get();
     }
+
+    // Whether the node is drawn in the Classic style, the only one whose edges are not pipes.
+    bool usesRadialLayout() const;
 
     /*Returns true if the point is included in the rectangle +10px on all edges.*/
     bool isNearby(QPointF &point);
@@ -676,6 +698,29 @@ public:
     static QPen missingPluginOutline();
 
     /**
+     * @brief Which item draws a node: a DotGui, a BackdropGui, a PortNodeGui, a VerticalNodeGui
+     * or a plain NodeGui.
+     **/
+    enum StyleEnum {
+        eStyleClassic = 0,
+        eStylePorts,
+        eStyleVertical,
+        eStyleDot,
+        eStyleBackdrop
+    };
+
+    /**
+     * @brief The item style node gets. Dots and Backdrops keep their own; network nodes, and a
+     * shader whose plug-in is missing inside a network builder, always show their ports, and the
+     * other nodes of a builder's graph stay Classic. Any other node takes the preference of its
+     * family: USD 3D, geometry (native 3D) or image (every other category).
+     **/
+    static StyleEnum styleFor(const NodePtr& node);
+
+    // The style of the item this is, as styleFor() names it.
+    StyleEnum getStyle() const;
+
+    /**
      * @brief Recomputes the data-kind colour of this node's input and output edges; @p force
      * recomputes it even when the kind itself is unchanged, e.g. after its colour preference changed.
      **/
@@ -684,6 +729,22 @@ public:
     // Re-reads the pipe preferences (width, disconnected arrow and output stub lengths, output
     // style) into this node's input and output edges.
     void refreshEdgesPipeStyle();
+
+    // Called when Edge::getKindColor() may have changed for one of this node's input edges or its
+    // output edge.
+    virtual void onEdgeKindColorChanged() { }
+
+    /**
+     * @brief Sets the connector, an input number or -1 for the output, whose pipe a gesture
+     * carries. Its edge stays drawn, even unconnected in a layout without dangling edges, until
+     * another connector or none is set, when it goes back to its usual visibility.
+     **/
+    void setCarriedConnector(const std::optional<int>& inputNb);
+
+    bool isConnectorCarried(int inputNb) const
+    {
+        return _carriedConnector == inputNb;
+    }
 
     // Runs the refreshes, NodeGraph::DeferredRefreshEnum flags, this node left to a node refresh
     // batch.
@@ -701,7 +762,54 @@ protected:
 
     virtual bool wantsLabelWrap() const { return true; }
 
+    // The rounding of the body's corners, in pixels at zoom 1, read once when the body is made.
+    virtual int bodyCornerRadius() const { return 0; }
+
+    /**
+     * @brief True when the name and label sit to the right of the body rather than on it, read
+     * against the graph's background, with the message caption under them.
+     **/
+    virtual bool placesNameBesideBody() const { return false; }
+
     NodeGraphTextItem* getNameItem() const { return _nameItem; }
+
+    // Null when the node shows no plug-in icon.
+    NodeGraphPixmapItem* getPluginIconItem() const { return _pluginIcon; }
+
+    // The Merge operator icon, hidden on other nodes.
+    QGraphicsPixmapItem* getPresetIconItem() const { return _presetIcon; }
+
+    enum NodeBadgeEnum {
+        eNodeBadgeMessage = 0,
+        eNodeBadgeStreamIssues,
+        eNodeBadgeExpression,
+        eNodeBadgeAvailableViews,
+        eNodeBadgeLinkedNode,
+        eNodeBadgePassThrough,
+        eNodeBadgeTemplate,
+        eNodeBadgeMergeConflict,
+        eNodeBadgeChangeMarker,
+    };
+
+    static double badgeDiameter(NodeBadgeEnum badge);
+
+    /**
+     * @brief Where badge's centre sits, in node coordinates, for a body filling bbox. The default
+     * puts each on the body's edges and corners.
+     **/
+    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const;
+
+    /**
+     * @brief Whether badgeCenter() depends on which badges are shown, so that showing or hiding
+     * one has to place the others again.
+     **/
+    virtual bool packsShownBadges() const { return false; }
+
+    // Whether badge is on, also while the whole node is hidden.
+    bool isBadgeShown(NodeBadgeEnum badge) const;
+
+    // The colour the name item's text is picked to read against.
+    QColor getNameBackgroundColor() const;
 
     /**
      * @brief Text as the node graph draws it on a node: HTML for a text item, the font it is set
@@ -965,6 +1073,18 @@ protected:
     virtual QVariant itemChange(GraphicsItemChange change, const QVariant& value) OVERRIDE;
 
 public:
+    struct DecorationRect {
+        QString name;
+        bool shown = false;
+        QRectF sceneRect;
+    };
+
+    /**
+     * @brief The scene rects of the node's badges and of its plug-in and preset icons, shown or
+     * not, named "badge:<kind>" and "icon:<kind>"; for GUI tests.
+     **/
+    std::vector<DecorationRect> getDecorationSceneRects() const;
+
     // The halo drawn behind the pipes, or NULL when the node has none.
     NodeGraphRectItem* getStateIndicator() const
     {
@@ -977,6 +1097,10 @@ public:
 private:
     void syncStateIndicatorTransform();
     void syncStateIndicatorVisibility();
+
+    // The teardown destroyGui() and destroyGuiForRestyle() share; nodeDeleted also drops the
+    // group's graph and the clipboard entry.
+    void destroyGuiItems(bool nodeDeleted);
 
 private:
     /**
@@ -1032,11 +1156,26 @@ private:
     void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);
 
+    // Null for the message badge, and for a badge this node cannot show.
+    NodeGuiIndicator* badgeIndicator(NodeBadgeEnum badge) const;
+
+    // Places every badge but the message one, or those shown only.
+    void placeIndicators(const QRectF& bbox, bool shownOnly);
+
+    // Shows or hides any badge but the message one.
+    void setIndicatorActive(NodeBadgeEnum badge, bool active);
+
+    // Call after a badge was shown or hidden.
+    void onShownBadgesChanged();
+
     void refreshNameItemTextColor();
 
     void refreshPanelColorIndicator();
 
     void initializeInputsForInspector();
+
+    // Whether the node's radial layout unfolds its inputs, as an inspector node's.
+    bool unfoldsInputs() const;
 
     /**
      * @brief Pushes to the window's history as an entry owned by this node, whether or not its
@@ -1115,6 +1254,8 @@ private:
     /*the graphical input arrows*/
     std::vector<Edge*> _inputEdges;
     Edge* _outputEdge;
+    // By number rather than as an Edge*, since the input edges can be rebuilt meanwhile.
+    std::optional<int> _carriedConnector;
     std::unique_ptr<ConnectorLayout> _connectorLayout;
     NodeSettingsPanel* _settingsPanel;
 

@@ -122,6 +122,8 @@ def _natronAddMaterialBuilderPresets():
     presets = [
         ("USD Cycles Principled BSDF Builder", "USDCyclesPrincipledBSDFBuilder", "cycles_principled_bsdf", "cycles_surface"),
         ("USD MoonRay Dwa Base Builder", "USDMoonRayDwaBaseBuilder", "DwaBaseMaterial", "moonray_surface"),
+        ("USD MaterialX OpenPBR Builder", "USDMaterialXOpenPBRBuilder", "mtlx_open_pbr_surface", "mtlx_surface"),
+        ("USD MaterialX Standard Surface Builder", "USDMaterialXStandardSurfaceBuilder", "mtlx_standard_surface", "mtlx_surface"),
     ]
     presetProperty = "natronMaterialBuilderPreset"
     gap = 80

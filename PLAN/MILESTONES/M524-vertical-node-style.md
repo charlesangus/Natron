@@ -132,10 +132,31 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
   - verify: the Xvfb script asserts the four preferences are adjacent in one group and reads Pipe Shape's label and tooltip.
   - size: M
 
+## Phase 524.7: UAT Round 2
+
+- [ ] M524.P7.T1 — Every native geometry node counts as Geometry
+  - files: `Gui/NodeGui.cpp` or wherever the node→family mapping lives, `Tests/gui/node_style_prefs.py`
+  - approach: VDB/volume nodes, geometry loop nodes, the particle solver and any other native 3D node (pyro when it lands) belong to the Geometry family. Classify by a general rule from the plug-in's grouping or category (whatever already marks them as native 3D/volume/simulation), not by a list of plug-in IDs, so new native geometry nodes fall in without edits.
+  - verify: the Xvfb script creates a VDB node, a geometry loop node and the particle solver and asserts each follows Geometry Node Style.
+  - size: M
+
+- [ ] M524.P7.T2 — Bezier while dragging
+  - files: `Gui/Edge.cpp`, `Gui/NodeGraph10.cpp`/`NodeGraph15.cpp` (drag-connect), `Tests/gui/vertical_node_pipes.py`
+  - approach: a pipe being dragged from or to a connector draws with the shape it will have once connected: bezier with Pipe Shape = Bezier when the fixed end (or the hovered target) is a Vertical or builder-port node, using that end's tangent and a free-end tangent pointing toward the cursor; straight otherwise.
+  - verify: the Xvfb script starts dragging a pipe from a Vertical node's connector and asserts the drag edge's path is a curve under Bezier and straight under Straight.
+  - size: M
+
+- [ ] M524.P7.T3 — USD and Geometry default to Vertical
+  - files: `Engine/Settings.cpp`, `Tests/gui/node_style_prefs.py`
+  - approach: default `usdNodeStyle` and `geometryNodeStyle` to Vertical; Image stays Classic.
+  - verify: the Xvfb script asserts the defaults.
+  - size: S
+
 **Verification gate:** release gate green per `.local/build-mode`; `VerticalLayout_Test` passes; every `Tests/gui/vertical_node_*.py` and `node_style_prefs.py` pass under Xvfb at 1920x1080; M351 - Shader Graph Presentation's `graph_connector_goldens.py` passes unchanged; GUI bench rule (`tools/bench/gui/run.sh --xvfb` vs `baselines/xvfb.jsonl`) with no regression, recorded in `## Decisions`; the user OKs each screenshot.
 - 2026-12-22 — **UAT round 1 (user, 2026-12-22):** vertical connectors are too small and hard to click (M524.P6.T1). Nodes with many inputs, e.g. Viewer and Roto, should show only some by default and grow (M524.P6.T2); this replaces the "all inputs on top, no unfold" edge case for inspector-style nodes. Remove the Ports option for the main-graph families: Ports stays only for the graph types that used it before this milestone (M524.P6.T3, reverting M524.P3.T2's classic-family Ports). Pipe Shape should make its scope clear, and the related preferences should be grouped (M524.P6.T4).
 - 2026-12-22 — **UAT round 1 fixes (M524.P6.T1–T4, cf048f6312):** connectors are drawn at radius 7 and take presses within 12, at 24 px spacing, on a 38 px body. Nodes fold when they have 5 or more non-mask inputs, or when they are Viewer, Switch, Dissolve, Roto or the native Merge. A folded node shows its inputs up to the last connected one, plus one spare. Masks always show and don't count towards the 5. The three style preferences offer Classic and Vertical, and PortNodeGui/PortListLayout are back to their pre-milestone versions. A "Node Styles" separator groups Pipe Shape with the style preferences. main was merged in (36c6c73ab6); the KnobLabelExemptions conflict was resolved by keeping both sides.
 - 2026-12-22 — **Connector goldens re-recorded (314260c70a):** gate run 51054072518 failed 11 cases of `graph_connector_goldens.py`. In each, the only difference is the pass-through "P" badge, which is now flat blue under the user's "make the classic style badges flat too" (2026-12-21). The fix was in 2e5a2928d0, and no gate had run the goldens since. The new goldens are copies of the gate's captures. Nothing else in the M351 - Shader Graph Presentation goldens changed.
+- 2026-12-22 — **UAT round 2 (user, 2026-12-22):** VDB nodes, geometry loop nodes, the particle solver and the like (pyro once it lands) count as native geometry (M524.P7.T1). A pipe that will be a bezier should be drawn as one while it is dragged (M524.P7.T2). USD and Geometry should default to Vertical (M524.P7.T3; replaces the In default of Classic for USD). The user wants alternative names for "Vertical"; candidates were offered.
 
 ## Decisions
 

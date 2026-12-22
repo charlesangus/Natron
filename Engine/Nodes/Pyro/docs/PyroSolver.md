@@ -231,6 +231,8 @@ These controls say how the fields are carried along by the velocity. The default
 
 To bake the look of a fire you also need its flame: add an entry for `flame`.
 
+After the exported fields come the guide fields of the microsolvers whose **Export Guide Field** is on, such as [PyroDisturb](PyroDisturb.md), [PyroTurbulence](PyroTurbulence.md), [PyroShred](PyroShred.md) and [PyroVortexConfine](PyroVortexConfine.md). Each is named after its node with `_guide` appended, and is output whether or not **Export Fields** names it. Draw them with VolumeVisualize.
+
 ## Tips
 
 - Nothing rises? Check that a buoyancy microsolver is connected to Forces, and that something sources `temperature` or Emit Temperature From Flame is on.

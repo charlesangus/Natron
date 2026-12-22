@@ -2182,6 +2182,7 @@ PyroSolver::readExportFields(double time) const
 GeoDetailConstPtr
 PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
                          int frame,
+                         const std::vector<std::string>& guides,
                          std::string* note) const
 {
     note->clear();
@@ -2197,6 +2198,14 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
 
     GeoDetailBuilder builder;
     std::string missing;
+    std::unordered_set<std::string> exported;
+    const auto append = [&](GeoOffset prim, const GeoVDBGridConstPtr& grid, const std::string& name) {
+        const std::array<double, 3> position = solved->pointPosition(solved->vertexPoint(solved->primitiveVertices(prim).start));
+        const GeoOffset point = builder.appendPoints(1);
+        builder.setPointPosition(point, position[0], position[1], position[2]);
+        (void)geoAppendVDB(builder, point, grid, name);
+        (void)exported.insert(name);
+    };
     for (const PyroExportField& f : readExportFields((double)frame)) {
         const auto found = byName.find(f.field);
         if (found == byName.end()) {
@@ -2206,19 +2215,23 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
         const GeoOffset prim = found->second;
         const GeoVDBGridConstPtr& wrapped = geoVDB(*solved, prim);
         const GeoVDBGridBaseConstPtr& grid = wrapped->grid();
-        GeoVDBGridConstPtr exported = wrapped;
+        GeoVDBGridConstPtr shown = wrapped;
         const bool hide = (f.visualization == ePyroExportVisualizationInvisible) && grid->isType<openvdb::FloatGrid>();
         if (hide && (grid->getGridClass() != openvdb::GRID_UNKNOWN)) {
             // The metadata is copied whole and the tree shared, so only the class changes.
             openvdb::MetaMap meta(static_cast<const openvdb::MetaMap&>(*grid));
             meta.removeMeta(openvdb::GridBase::META_GRID_CLASS);
             meta.insertMeta(openvdb::GridBase::META_GRID_CLASS, openvdb::StringMetadata(openvdb::GridBase::gridClassToString(openvdb::GRID_UNKNOWN)));
-            exported = wrapped->withGrid(grid->copyGridReplacingMetadata(meta));
+            shown = wrapped->withGrid(grid->copyGridReplacingMetadata(meta));
         }
-        const std::array<double, 3> position = solved->pointPosition(solved->vertexPoint(solved->primitiveVertices(prim).start));
-        const GeoOffset point = builder.appendPoints(1);
-        builder.setPointPosition(point, position[0], position[1], position[2]);
-        (void)geoAppendVDB(builder, point, exported, f.field);
+        append(prim, shown, f.field);
+    }
+    // A guide exists only to be looked at, so it is output whatever Export Fields lists.
+    for (const std::string& guide : guides) {
+        const auto found = byName.find(guide);
+        if ((found != byName.end()) && (exported.find(guide) == exported.end())) {
+            append(found->second, geoVDB(*solved, found->second), guide);
+        }
     }
     if (!missing.empty()) {
         *note = getScriptName_mt_safe() + ": " + tr("the simulation has no field named %1 to export at frame %2.").arg(QString::fromUtf8(missing.c_str())).arg(frame).toStdString();
@@ -2234,7 +2247,7 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
                         GeoDetailConstPtr* outputDetail)
 {
     std::string missing;
-    *outputDetail = exportOutput(solved, frame, &missing);
+    *outputDetail = exportOutput(solved, frame, notes.guides, &missing);
     if (!*outputDetail) {
         *outputDetail = std::make_shared<const GeoDetail>();
     }
@@ -2253,7 +2266,7 @@ PyroSolver::rememberNotes(const GeoSimSeries& series,
                           const FrameNotes& notes)
 {
     std::lock_guard<std::mutex> lock(_frameNotesMutex);
-    if (notes.notes.empty()) {
+    if (notes.notes.empty() && notes.guides.empty()) {
         const auto found = _frameNotes.find(series);
         if (found != _frameNotes.end()) {
             found->second.erase(frame);
@@ -3235,6 +3248,8 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
 
         PyroStepStats stats;
         std::vector<std::string> stepNotes;
+        std::vector<std::string> guides;
+        const double secondsPerFrame = (step.framesPerSecond > 0.) ? step.timeScale / step.framesPerSecond : 0.;
         bool chainRan = false;
         bool chainMoves = false;
         bool sideInputAborted = false;
@@ -3248,6 +3263,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                     const std::shared_ptr<const PyroMicrosolverNode>& microsolver = chained.effect;
                     const std::string& name = chained.name;
                     PyroMicrosolverInputs inputs;
+                    inputs.secondsPerFrame = secondsPerFrame;
                     inputs.geometry.resize((std::size_t)microsolver->getNInputs());
                     inputs.tiles.resize(inputs.geometry.size());
                     for (const int side : microsolver->sideInputs()) {
@@ -3284,6 +3300,11 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                         if (!note.empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {
                             stepNotes.push_back(named);
                         }
+                        for (const std::string& guide : made->guideFields()) {
+                            if (std::find(guides.begin(), guides.end(), guide) == guides.end()) {
+                                guides.push_back(guide);
+                            }
+                        }
                     }
                     steps.push_back(made);
                 }
@@ -3292,7 +3313,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             };
         }
 
-        const double secondsPerFrame = (step.framesPerSecond > 0.) ? step.timeScale / step.framesPerSecond : 0.;
         const CollisionSettings collision = readCollisionSettings((double)h);
         std::vector<std::string> colliderNotes;
         hooks.collision = nullptr;
@@ -3420,6 +3440,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         state->stepNotes = std::move(stepNotes);
         state->stepWarning = expansionLost;
+        shown.guides = std::move(guides);
         postNotes();
         // Before the frame is kept, from when another render may show it.
         rememberNotes(series, h, shown);

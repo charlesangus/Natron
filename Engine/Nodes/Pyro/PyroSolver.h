@@ -479,15 +479,19 @@ private:
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The exported fields of the solved state @p solved, and an info message naming the fields it lacks.
+    // The exported fields of the solved state @p solved, then those of @p guides it holds, and an
+    // info message naming the exported fields it lacks.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
+                                   const std::vector<std::string>& guides,
                                    std::string* note) const;
 
     // What solving a frame reported.
     struct FrameNotes {
         std::vector<std::string> notes;
         bool warning = false;
+        // The guide fields the frame's microsolver steps wrote, output after Export Fields.
+        std::vector<std::string> guides;
     };
 
     // Outputs the exported fields of solved frame @p frame of @p solved, never null, and posts

@@ -43,12 +43,14 @@ NATRON_NAMESPACE_ENTER
 
 class PyroSolver;
 
-/** @brief What a microsolver's side inputs hold at the substep a step is made for. */
+/** @brief What the solver gives a microsolver for the substep a step is made for, besides its knobs. */
 struct PyroMicrosolverInputs {
     // Indexed by input number; null for an input that is not a side input or is not connected.
     std::vector<GeoDetailConstPtr> geometry;
     // Indexed alike and null alike: the geometry's volumes on the simulation's tiles at the substep.
     std::vector<PyroSideInputTilesConstPtr> tiles;
+    // The simulated seconds one frame spans, Time Scale included; 0 when the frame rate is unknown.
+    double secondsPerFrame = 0.;
 };
 
 /**

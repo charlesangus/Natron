@@ -124,8 +124,8 @@ PyroVortexConfine::initializeKnobs()
 
     _exportGuideField = geoAddBoolKnob(this, page, tr("Export Guide Field").toStdString(), kPyroVortexConfineParamExportGuideField,
                                        tr("Writes the vorticity magnitude, the size of the swirl the push works from, into a "
-                                          "scalar field of the solve named after this node with \"_guide\" appended. Name it in "
-                                          "the PyroSolver's Export Fields to output it.")
+                                          "scalar field of the solve named after this node with \"_guide\" appended. The "
+                                          "PyroSolver adds it to its output after Export Fields.")
                                            .toStdString(),
                                        false);
 } // PyroVortexConfine::initializeKnobs

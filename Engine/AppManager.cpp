@@ -183,9 +183,11 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetResample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShift.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
@@ -2378,6 +2380,8 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetSpringPlugin();
     registerCurveNetShiftPlugin();
     registerCurveNetTrimPlugin();
+    registerCurveNetStretchPlugin();
+    registerCurveNetResamplePlugin();
     registerCurveNetCyclePlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());

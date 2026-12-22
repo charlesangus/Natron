@@ -8,7 +8,7 @@ Tolerance:
 
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
-| NeuralUpscale | AI model | `1e-4` in the test | the nearest-neighbour test models through the sRGB Model Colourspace, at full scale, and a proxy render as the full-resolution render downscaled; the alpha filter within `1e-5` of `Resampler` cubic under both edge modes; the real models are checked only where installed (PSNR above cubic, highlights within 2%) |
+| NeuralUpscale | AI model | `1e-4` in the test | the nearest-neighbour test models through the sRGB Model Colourspace, at full and proxy scale; the alpha filter within `1e-5` of `Resampler` cubic under both edge modes; the real models are checked only where installed (PSNR above cubic, highlights within 2%) |
 
 1. **Into the model's space.** The RGB of the processed layer is converted by OpenColorIO from the
    project's working space into `modelColourspace`, the space the model was trained in.
@@ -53,11 +53,9 @@ by the factor, grown by the 16-pixel overlap at the render scale. The output met
 **Layers.** Only the processed layer is output. The Source's other layers keep the Source's size,
 so they are not passed through.
 
-**Proxy scale.** The node renders at full resolution only: at a proxy level, or with the viewer
-zoomed out, the model runs on the full-resolution Source and its output is downscaled to the render
-scale, so a proxy shows the full-resolution result. A model run on a Source shrunk to the render
-scale would paint smears that the full-resolution result does not have. The canonical format does
-not change.
+**Proxy scale.** The model runs on the Source at the render scale and outputs the render scale
+times the factor, so a proxy render shows the enlarged image at the right size; the canonical
+format does not change. It is not a downscaled full-resolution render: the model sees less detail.
 
 **Transforms.** The node is a hard concatenation break: Transforms before and after it never
 merge across it.

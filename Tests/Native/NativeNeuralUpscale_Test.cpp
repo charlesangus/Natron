@@ -637,7 +637,7 @@ TEST_F(NativeNeuralUpscaleTest, NearestModelRepeatsEachSourcePixel)
     expectNearest(pair, 4, 0, "4x");
 }
 
-TEST_F(NativeNeuralUpscaleTest, ProxyIsTheFullResolutionRenderDownscaled)
+TEST_F(NativeNeuralUpscaleTest, ProxyRendersAtTheRenderScaleTimesTheFactor)
 {
     const std::string unavailable = install();
     if (!unavailable.empty()) {
@@ -647,55 +647,20 @@ TEST_F(NativeNeuralUpscaleTest, ProxyIsTheFullResolutionRenderDownscaled)
     }
     ParityPair pair = makePair();
     ASSERT_TRUE(bool(pair.native));
-    // Pixel-level detail, which a Source fetched at the render scale would average away.
-    setParitySourceNoise(pair.source, true);
     NodeMetadataConstPtr metadata = pair.native->getEffectInstance()->getTimeInvariantMetadata();
     ASSERT_TRUE(bool(metadata));
     const RectI format = metadata->getOutputFormat();
 
+    // At mipmap 1 the output is the half-size Source enlarged, half the full-size output.
     for (int f : { 2, 4 }) {
         ASSERT_TRUE(setKnobValue(pair.native, kNeuralUpscaleParamScale, (f == 2) ? kNeuralUpscaleParamScale2x : kNeuralUpscaleParamScale4x));
-        const std::string what = std::to_string(f) + "x at mipmap 1";
         const double par = pair.native->getEffectInstance()->getTimeInvariantMetadata()->getPixelAspectRatio(-1);
-        const RectI window = scaled(paritySourceWindow(pair.source, kTime, 1), f);
-        EXPECT_EQ(window, regionOfDefinition(pair.native, 1).toPixelEnclosing(1, par)) << what;
-
-        const RectI fullWindow = scaled(paritySourceWindow(pair.source, kTime, 0), f);
-        RenderedPlane full;
-        ASSERT_TRUE(renderRGBA(pair.native, 0, fullWindow, &full)) << what;
-        RenderedPlane proxy;
-        ASSERT_TRUE(renderRGBA(pair.native, 1, window, &proxy)) << what;
-        ASSERT_EQ(window, proxy.window) << what;
-        ASSERT_EQ(4u, proxy.channels.size()) << what;
-        EXPECT_EQ(std::string(), errorOf(pair.native)) << what;
-
-        // Each proxy pixel is the mean of the 2x2 full-resolution pixels under it.
-        for (int y = window.y1; y < window.y2; ++y) {
-            for (int x = window.x1; x < window.x2; ++x) {
-                if ((2 * x < fullWindow.x1) || (2 * x + 2 > fullWindow.x2) || (2 * y < fullWindow.y1) || (2 * y + 2 > fullWindow.y2)) {
-                    continue;
-                }
-                for (int c = 0; c < 3; ++c) {
-                    const float expected = 0.25f * (planeValue(full, 2 * x, 2 * y, c) + planeValue(full, 2 * x + 1, 2 * y, c) + planeValue(full, 2 * x, 2 * y + 1, c) + planeValue(full, 2 * x + 1, 2 * y + 1, c));
-                    ASSERT_TRUE(matches(expected, planeValue(proxy, x, y, c), 1e-4))
-                        << what << " " << x << "," << y << " c=" << c << ": expected " << expected << ", got " << planeValue(proxy, x, y, c);
-                }
-            }
-        }
+        EXPECT_EQ(scaled(paritySourceWindow(pair.source, kTime, 1), f), regionOfDefinition(pair.native, 1).toPixelEnclosing(1, par)) << f;
+        expectNearest(pair, f, 1, std::to_string(f) + "x at mipmap 1");
     }
     ASSERT_TRUE(setKnobValue(pair.native, kNeuralUpscaleParamScale, kNeuralUpscaleParamScale2x));
     // Rendering at a render scale leaves the canonical format alone.
     EXPECT_EQ(format, pair.native->getEffectInstance()->getTimeInvariantMetadata()->getOutputFormat());
-}
-
-TEST_F(NativeNeuralUpscaleTest, ProxyFetchesTheSourceAtFullResolution)
-{
-    ParityPair pair = makePair();
-    ASSERT_TRUE(bool(pair.native));
-    const EffectInstancePtr effect = pair.native->getEffectInstance();
-
-    EXPECT_EQ(EffectInstance::eSupportsNo, effect->supportsRenderScaleMaybe());
-    EXPECT_TRUE(effect->pullsInputsAtScaleOne());
 }
 
 TEST_F(NativeNeuralUpscaleTest, CroppedWindowMatchesTheFullFrame)

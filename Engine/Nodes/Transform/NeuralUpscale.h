@@ -157,12 +157,6 @@ public:
 
     virtual void addAcceptedComponents(int inputNb, std::list<ImageLayerDesc>* comps) OVERRIDE FINAL;
 
-    // A Source fetched at the render scale and enlarged back would show the model a blurred image.
-    virtual bool pullsInputsAtScaleOne() const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return true;
-    }
-
     ModelKnob* modelKnob() const
     {
         return _model.get();

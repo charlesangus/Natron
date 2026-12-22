@@ -117,6 +117,12 @@ public:
     virtual bool writesVelocity() const;
 
     /**
+     * @brief Whether the step can set still air moving, rather than only reshape motion already
+     * there. writesVelocity() by default.
+     **/
+    virtual bool startsMotion() const;
+
+    /**
      * @brief Whether the step sets the velocity background, the air's velocity outside the active
      * tiles. The stepper puts it back to 0 in substeps where no step does. False by default.
      **/

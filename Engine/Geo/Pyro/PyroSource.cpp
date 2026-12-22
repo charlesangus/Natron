@@ -153,6 +153,21 @@ accumulateVectors(SparseTileField& values,
     return true;
 }
 
+// A topology reassigned to the tiles it already has still takes a new identity, which the side
+// input cache keys its conversions on: a static side input would convert again every substep.
+bool
+hasEveryTile(const SparseTileField& field,
+             const SparseTileTopology& tiles)
+{
+    for (const SparseTileCoord& c : tiles.coords()) {
+        if (field.topology().slotOf(c) < 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 bool
 activates(PyroSourceOperation op)
 {
@@ -568,7 +583,7 @@ pyroApplySource(SparseTileField& field,
         return false;
     }
     try {
-        if (activate && activates(entry.operation)) {
+        if (activate && activates(entry.operation) && !hasEveryTile(field, values.topology())) {
             field.addTiles(values.topology().coords());
         }
     } catch (const std::exception& e) {

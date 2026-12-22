@@ -2347,6 +2347,12 @@ PyroSolver::getGpuSolvedFrameCount() const
     return _gpuSolvedFrames.load();
 }
 
+std::uint64_t
+PyroSolver::getSideInputConversionCount() const
+{
+    return _sideInputConversions.load();
+}
+
 const GeoSimCache&
 PyroSolver::getSimCache() const
 {
@@ -2879,6 +2885,19 @@ PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
                         const std::vector<SparseTileCoord>& tiles)
 {
     SparseTileField field = pyroMakeField(voxelSize, velocityVoxelScale);
+    if (solved) {
+        // Wind lives in the velocity background. It must be back before the tiles are laid out and
+        // before the first substep grows them, or a resumed windy sim fills entering tiles with 0.
+        solved->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            if ((solved->primitiveType(prim) != eGeoPrimitiveVDB) || (geoVDBName(*solved, prim) != kSparseTileVelocityGridName)) {
+                return;
+            }
+            if (const openvdb::Vec3fGrid::ConstPtr vel = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(geoVDBGrid(*solved, prim))) {
+                const openvdb::Vec3f b = vel->background();
+                field.setVelocityBackground(SparseTileVec3f { b[0], b[1], b[2] });
+            }
+        });
+    }
     if (!tiles.empty()) {
         try {
             field.setActiveTiles(tiles);
@@ -3236,8 +3255,10 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                         std::string sideError;
                         // Bypassed once a frame: the later substeps read what the first one evaluated.
                         const bool byPassCache = args.byPassCache && (sub.index == 0);
+                        const std::uint64_t conversions = state->sideInputs.conversionCount();
                         const PyroSideInputStatus status = state->sideInputs.get(microsolver->getInput(side), (double)h, args.view, byPassCache,
                                                                                  getCurrentRenderContext(), field, &tiles, &sideError, hooks.aborted);
+                        _sideInputConversions += state->sideInputs.conversionCount() - conversions;
                         if (status == PyroSideInputStatus::eAborted) {
                             sideInputAborted = true;
                             throw std::runtime_error("aborted");
@@ -3257,7 +3278,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                         throw std::runtime_error(name + ": " + e.what());
                     }
                     if (made) {
-                        chainMoves = chainMoves || made->writesVelocity();
+                        chainMoves = chainMoves || made->startsMotion();
                         const std::string note = made->note(field);
                         const std::string named = name + ": " + note;
                         if (!note.empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {

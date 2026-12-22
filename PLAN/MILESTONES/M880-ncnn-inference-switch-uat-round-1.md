@@ -10,6 +10,10 @@ Fixes the F49 - ncnn Inference Switch UAT feedback from 2026-12-18, given by the
 - nind unet worked but gave junk data around frame edges
 - nafnet sidd worked (no action)
 
+## Feedback round 2 (user, 2026-12-22, verbatim)
+
+- ncnn uat - the upscalers create junk data/really weird images
+
 ## Scope
 
 **In:** the four defects above.
@@ -40,6 +44,12 @@ Fixes the F49 - ncnn Inference Switch UAT feedback from 2026-12-18, given by the
     - Check the package's `output_scale`. If it is not absolute, port the gain match as an `AiTileFinish` for linear denoise models.
   - verify: a unit test on the session options. The real-model test runs on OpenVINO and on lavapipe Vulkan with finite output within ±2 times the input range.
   - size: M
+
+- [ ] M880.P2.T1 — Upscalers give junk images
+  - files: `Engine/Nodes/Transform/NeuralUpscale.cpp`, `Engine/Ai/TiledInference.cpp`, `Engine/Ai/NcnnBackend.cpp`, tests
+  - approach: diagnose first. Prime suspect: P1.T3's mirrored frame-border context, which extends tiles past the frame and crops on unpack; for an upscaler the output tile is scaled, so the crop, offsets or blend weights may not be scaled. Also check each upscaler model's input/output range and channel order on ncnn against its manifest.
+  - verify: a real-model test per bundled upscaler (CPU, and lavapipe Vulkan where it fits) compares the output with a bicubic upscale of the input: finite, in range, and close in low frequencies (no tiling seams, no shifted or garbled tiles); and a TiledInference unit test with scale 2 and 4 on an edge-sensitive fixture.
+  - size: L
 
 ## Decisions
 - 2026-12-18 — Diagnosis (opus consultant), recorded as tasks above.

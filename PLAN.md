@@ -957,7 +957,7 @@ future core work has solid ground to build on.
 | M875 | Groups As Attributes | done | - | natron-executor-6 | E9 | F52 | | [M875-groups-as-attributes.md](PLAN/MILESTONES/M875-groups-as-attributes.md) |
 | M877 | Ctest Flake Retry | done | - | natron-executor-7 | E2 |  | | [M877-ctest-flake-retry.md](PLAN/MILESTONES/M877-ctest-flake-retry.md) |
 | M879 | Texture Painting UAT Round 2 | done | - | natron-executor-3 | E9 | F11 | | [M879-texture-painting-uat-round-2.md](PLAN/MILESTONES/M879-texture-painting-uat-round-2.md) |
-| M880 | ncnn Inference Switch UAT Round 1 | doing | - | natron-executor-3 | E16 | F49 | uat | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
+| M880 | ncnn Inference Switch UAT Round 1 | doing | - | natron-executor-3 | E16 | F49 | | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
 | M905 | Object Select Viewer Source | todo | - |  | E16 |  |  | [M905-object-select-viewer-source.md](PLAN/MILESTONES/M905-object-select-viewer-source.md) |
 | M898 | USDRead Metrics Warning Modes | todo | - |  | E9 |  |  | [M898-usdread-metrics-warning-modes.md](PLAN/MILESTONES/M898-usdread-metrics-warning-modes.md) |
 | M899 | Collapsible Viewer Warning Banner | todo | - |  | E10 |  |  | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |

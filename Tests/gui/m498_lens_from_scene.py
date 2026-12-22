@@ -296,6 +296,7 @@ try:
         if lens.getInput(0) is not None:
             lens.disconnectInput(0)
         require(lens.connectInput(0, pin), "connect LensDistortion1 Source to the CornerPin")
+        k1.removeAnimation(0)
         model_source.set("Scene")
         ok = yield ("until", lambda: near(k1.getValue(), OVERLAY_K1_FIRST), POLL_TIMEOUT_S)
         require(ok, "LensDistortion1's K1 shows the camera's %g (got %r)" % (OVERLAY_K1_FIRST, k1.getValue()))

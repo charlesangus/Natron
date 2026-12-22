@@ -38,25 +38,25 @@ Render only part of the frame: a crop drawn in the viewer for interactive delega
 
 ## Phase 572.1: Data Window in final renders
 
-- [ ] M572.P1.T1 — Data window math
+- [x] M572.P1.T1 — Data window math (eca6a92d27 on milestone/m572-render-region)
   - files: `Engine/Nodes/Scene/RenderSettingsPrim.{h,cpp}`, `Tests/Scene/RenderSettingsDataWindow_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: add `RenderSettingsPrim::dataWindowPixels(const GfVec4f& ndc, const GfVec2i& resolution)` returning the enclosing integer rectangle in Natron's bottom-up pixels (overscan allowed), and `RenderSettingsPrim::narrowFrustum(const GfFrustum& full, const GfVec4f& ndc)` returning the frustum whose window covers only that part (orthographic and perspective). Free of GL; check the NDC origin convention against the bundled `UsdRenderSettingsBase` documentation first.
   - verify: gtest — full window gives the full frustum and rectangle; a centred half window; a window with fractional edges rounded outward; an overscan window (-0.1 to 1.1); empty and inverted windows reported.
   - size: M
 
-- [ ] M572.P1.T2 — USDRender renders and reports the window
+- [x] M572.P1.T2 — USDRender renders and reports the window (de5d02e2ba on milestone/m572-render-region)
   - files: `Engine/Nodes/Scene/USDRender.{h,cpp}`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`
   - approach: USDRender takes `dataWindowNDC` from the active prim (as it takes the camera and resolution), builds the `Request` with the narrowed frustum and the window's `width` x `height`, and answers `getRegionOfDefinition()` with the window in canonical coordinates (`Format(...).toCanonicalFormat()` of the window rectangle) while `outputFormat()` stays the full format. `getRegionsOfInterest()` stays empty. The render cache key (the `Request` equality) includes the window.
   - verify: gtest — a scene with a data window of (0.25, 0.25, 0.75, 0.75) reports a RoD of half the format centred, and a format equal to the full one; an empty window sets the node error.
   - size: M
 
-- [ ] M572.P1.T3 — Windowed render equals a crop of the full render
+- [x] M572.P1.T3 — Windowed render equals a crop of the full render (6d36c7693d, 838954c509 on milestone/m572-render-region)
   - files: `Tests/Scene/USDRenderDataWindow_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: parametrised over delegates with `INSTANTIATE_TEST_CASE_P` (Storm, Cycles, MoonRay; absent ones return early as the other delegate tests do, no `GTEST_SKIP`): render a fixed scene at full size and with a data window, then compare the window's pixels with the same pixels of the full render within the delegate's tolerance (Storm exact; the path tracers with a fixed seed and enough samples, or compared on the depth and primId planes). Also an overscan window: the part outside the format is empty.
   - verify: release gate runs the test green for each available delegate.
   - size: L
 
-- [ ] M572.P1.T4 — Docs and knob tooltip
+- [x] M572.P1.T4 — Docs and knob tooltip (8dbb7a677e on milestone/m572-render-region)
   - files: `Engine/Nodes/Scene/docs/USDRenderSettings.md`, `Engine/Nodes/Scene/docs/USDRender.md`, `Engine/Nodes/Scene/USDRenderSettings.cpp`
   - approach: Data Window now says USDRender renders only that part, its output covers the window inside the full format, and overscan; the sentence that USDRender does not read it keeps Disable Motion Blur and Disable Depth Of Field only; the tooltip is aligned with the docs. No reference-app names.
   - verify: docs name Data Window as read; the tooltip matches.
@@ -64,25 +64,25 @@ Render only part of the frame: a crop drawn in the viewer for interactive delega
 
 ## Phase 572.2: Viewer region
 
-- [ ] M572.P2.T1 — Region geometry, hit testing and dragging
+- [x] M572.P2.T1 — Region geometry, hit testing and dragging (f52e2eabf3 on milestone/m572-render-region)
   - files: `Gui/SceneRenderRegion.{h,cpp}`, `Tests/Scene/SceneRenderRegion_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: a GL-free helper like `Gui/SceneGuides.h`: the region as a normalized rectangle, the eight handles and the body, hit test with a pixel tolerance, drag of a handle or the body clamped to the viewport and a minimum size, and the pixel rectangle for a viewport size. Includes no USD or Qt. Its coordinates are the Data Window's NDC (rectangle in the render camera's conformed frame), and it converts to and from viewport pixels given the frame's placement in the viewport.
   - verify: gtest — hit tests on each handle and the body, drags clamp, minimum size holds, pixel rectangle rounds outward.
   - size: M
 
-- [ ] M572.P2.T2 — Viewer toggle, overlay and the shared knob
+- [x] M572.P2.T2 — Viewer toggle, overlay and the shared knob (8b09ec2654, d098fc18e2, 8703947bb6 on milestone/m572-render-region)
   - files: `Engine/ViewerInstance.{h,cpp}` (knob `enableRenderRegion`), `Engine/Nodes/Scene/USDRenderSettings.{h,cpp}` (a setter for the viewer's edit), `Gui/ViewerTab.cpp` (a toggle in the scene render row), `Gui/SceneViewport.{h,cpp}` (draw and mouse handling)
   - approach: one Viewer node knob, saved with the project, shown as a toggle button next to Render Everything; the rectangle is read from the active settings node's `dataWindow` and written back to it as one undoable edit per drag, found through the active settings prim's node; the viewport draws the rectangle, its handles and a dimmed outside only while the toggle is on and the renderer is not Storm; the mouse drag uses `SceneRenderRegion` and writes the knob when the drag ends and live while it moves. The Region tool follows the viewer's existing mouse-mode conventions so it does not fight the camera and selection tools; the default shortcut is chosen to avoid the existing ones and listed in the docs.
   - verify: gtest of the knob default and serialization, and that a drag's write changes `dataWindow` once and an undo restores it, and that no settings node (or a file-sourced prim) disables the tool.
   - size: L
 
-- [ ] M572.P2.T3 — Progressive render on the region
+- [x] M572.P2.T3 — Progressive render on the region (2ad96c8758 on milestone/m572-render-region)
   - files: `Gui/SceneViewport.cpp`, `Engine/Nodes/Scene/HydraRenderImpl.cpp` (only if the progressive worker builds its frustum there)
   - approach: when the region is on and a delegate renders, the worker's frustum is narrowed with `RenderSettingsPrim::narrowFrustum()` (the active settings node's `dataWindowNDC`, the same value USDRender reads, so the viewer and a final render crop alike) and its buffer is the region's pixel size; the published buffer is composited at the region's offset; a region change restarts the render on the new region and cancels the one in flight quickly. The sample counter overlay and Max Samples apply to the region render as before. Never loads a payload.
   - verify: gtest on the frustum and offset math through `SceneViewport`'s existing test seams; the Xvfb check shows the render only inside the region and the region's pixels equal the same pixels of a full progressive render at equal samples.
   - size: L
 
-- [ ] M572.P2.T4 — Xvfb GUI check
+- [x] M572.P2.T4 — Xvfb GUI check (0d68b282ad, 8ef9f668e6, eb70438177, 2f0789bf67 on milestone/m572-render-region)
   - files: `Tests/gui/scene_render_region.py`
   - approach: build sphere → delegate viewer with a delegate chosen, enable the region, set it by the USDRenderSettings Data Window knob and by a simulated drag (and assert the drag changed the knob, and a knob edit moved the rectangle), assert the render restarts and covers only the region (pixel check outside and inside), toggle the renderer to Storm and assert the tool disables, remove the settings node and assert the tool disables with its tooltip, save and reload the project and assert the region persists. Screenshots go to the user.
   - verify: the script passes under Xvfb at 1920x1080; the user OKs the screenshots.

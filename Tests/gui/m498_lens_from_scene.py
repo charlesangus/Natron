@@ -293,6 +293,8 @@ try:
         knobs_lens = create(PLUGIN_LENS, 200, 60)
         param(knobs_lens, "k1").set(OVERLAY_K1_FIRST)
         require(knobs_lens.connectInput(0, pin), "connect the Knobs-mode LensDistortion to the CornerPin")
+        if lens.getInput(0) is not None:
+            lens.disconnectInput(0)
         require(lens.connectInput(0, pin), "connect LensDistortion1 Source to the CornerPin")
         model_source.set("Scene")
         ok = yield ("until", lambda: near(k1.getValue(), OVERLAY_K1_FIRST), POLL_TIMEOUT_S)

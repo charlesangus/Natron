@@ -1326,6 +1326,16 @@ LensDistortion::postSceneMessage(MessageTypeEnum type,
     }
     if (!message.empty()) {
         setPersistentMessage(type, message);
+        // A post made while the identity rule asks its metadata question is dropped; recording it
+        // as posted would make the render that follows skip the very message it should show.
+        if (node) {
+            QString shown;
+            int shownType = 0;
+            node->getPersistentMessage(&shown, &shownType, false);
+            if (shown != QString::fromUtf8(message.c_str())) {
+                _postedSceneMessage.clear();
+            }
+        }
     }
 }
 

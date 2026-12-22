@@ -329,3 +329,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T09:40:00Z — change-request
 - refs: none
 - From natron-executor-5: flakes passed on retry in gate run 50928360210 (M778 - USDLight Full Schema): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (122 s, failed then passed) and `USDRenderMoonRayDeepTest`; also `USDRenderMoonRayDeepTest` on retry in M486 - Channel Network Core's gate run for 72fae565c1. For the current gate-flakes milestone.
+
+### 2026-12-22T10:20:00Z — change-request
+- refs: none
+- From natron-executor-5: `Tests/gui/scene_viewer_guides.py` fails "[size] the resized camera guide has a pixel clear of the scene's geometry" on branches based on main 510484031a (gate runs 50928360210 for M778 - USDLight Full Schema and 50931055008 for M720 - Level-Set Isosurface Display). Cause: the empty viewer background is now (34,34,34) and the script's `is_background` accepts green 50-140 only. M778's branch lowers the floor to 30 (4d8ffd31d9), so it reaches main when M778 lands; worth checking what changed the background on main.

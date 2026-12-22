@@ -411,6 +411,13 @@ public:
         return effect;
     }
 
+    void publishEffect(const EffectInstancePtr& newEffect)
+    {
+        QMutexLocker l(&effectPointerMutex);
+
+        effect = newEffect;
+    }
+
     ///The accepted components in input and in output of the plug-in
     ///These two are also protected by inputsMutex
     std::vector<std::list<ImageLayerDesc>> inputsComponents;

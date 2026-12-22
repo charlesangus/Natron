@@ -37,9 +37,11 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QGraphicsItem>
+#include <QImage>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmapCache>
 #include <QPolygonF>
 #include <QStringList>
 #include <QTextCharFormat>
@@ -1895,6 +1897,21 @@ PortNodeGui::placeTitleIcon(QRectF* header)
     const QString iconPath = (node && node->getPlugin()) ? node->getPlugin()->getIconFilePath() : QString();
     if (ThemedIcon::isSvgPath(iconPath)) {
         icon->setPixmap(ThemedIcon::cachedPixmap(iconPath, std::max(1, qRound(side)), getTitleTextColor(), qApp->devicePixelRatio()));
+    } else if (!iconPath.isEmpty()) {
+        const int logicalSize = std::max(1, qRound(side));
+        const QColor color = getTitleTextColor();
+        const double dpr = qApp->devicePixelRatio();
+        const QString key = QString::fromUtf8("tint:") + ThemedIcon::pixmapCacheKey(iconPath, logicalSize, color, dpr);
+        QPixmap pix;
+        if (!QPixmapCache::find(key, &pix)) {
+            pix = ThemedIcon::tintPixmap(QImage(iconPath), logicalSize, color, dpr);
+            if (!pix.isNull()) {
+                QPixmapCache::insert(key, pix);
+            }
+        }
+        if (!pix.isNull()) {
+            icon->setPixmap(pix);
+        }
     }
     const QRectF natural = icon->boundingRect();
     const double scale = side / std::max(natural.width(), natural.height());

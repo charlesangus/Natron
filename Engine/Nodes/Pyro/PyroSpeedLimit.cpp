@@ -1,0 +1,229 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "PyroSpeedLimit.h"
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Engine/AppManager.h"
+#include "Engine/Geo/Pyro/PyroSource.h"
+#include "Engine/Geo/Pyro/PyroStep.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
+#include "Engine/Nodes/Image/CurveSnapshot.h"
+
+NATRON_NAMESPACE_ENTER
+
+PyroSpeedLimit::PyroSpeedLimit(NodePtr node)
+    : PyroMicrosolverNode(node)
+{
+}
+
+PyroSpeedLimit::~PyroSpeedLimit()
+{
+}
+
+const NodeSpec*
+PyroSpeedLimit::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+void
+PyroSpeedLimit::initializeKnobs()
+{
+    const PyroSpeedLimitSettings defaults;
+    const PyroControlSettings& control = defaults.control;
+    const KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+
+    _maxSpeed = geoAddDoubleKnob(this, page, tr("Max Speed").toStdString(), kPyroSpeedLimitParamMaxSpeed,
+                                 tr("The fastest the smoke may move, in world units per second, measured at the centre of each "
+                                    "velocity voxel.")
+                                     .toStdString(),
+                                 defaults.maxSpeed, 0., 20.);
+
+    // In PyroSpeedLimitMode order.
+    std::vector<ChoiceOption> modes;
+    modes.push_back(ChoiceOption("clamp", tr("Clamp").toStdString(),
+                                 tr("Scales any faster velocity down to Max Speed, leaving slower velocity exactly as it is.")
+                                     .toStdString()));
+    modes.push_back(ChoiceOption("soft", tr("Soft").toStdString(),
+                                 tr("Leaves velocity up to half of Max Speed as it is and eases faster velocity towards Max "
+                                    "Speed, which it never reaches, so the slowdown has no hard edge.")
+                                     .toStdString()));
+    _mode = geoAddChoiceKnob(this, page, tr("Mode").toStdString(), kPyroSpeedLimitParamMode,
+                             tr("How velocity over the limit is slowed down.").toStdString(), modes, (int)defaults.mode);
+
+    _useControlField = geoAddBoolKnob(this, page, tr("Use Control Field").toStdString(), kPyroSpeedLimitParamUseControlField,
+                                      tr("Scales the slowdown in each voxel by Control Field, mapped from Control Range and, "
+                                         "when Remap Control Field is on, passed through Control Ramp: 0 leaves the velocity "
+                                         "as it is, 1 limits it fully.")
+                                          .toStdString(),
+                                      control.use);
+    _controlField = geoAddStringKnob(this, page, tr("Control Field").toStdString(), kPyroSpeedLimitParamControlField,
+                                     tr("The scalar field that scales the slowdown. A field the solve does not hold leaves the "
+                                        "limit at full strength.")
+                                         .toStdString(),
+                                     control.field);
+
+    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Control Range").toStdString(), 2);
+    range->setName(kPyroSpeedLimitParamControlRange);
+    range->setHintToolTip(tr("The values of Control Field mapped to 0 and 1; values outside are clamped. With both equal, "
+                             "values from the first one up map to 1 and the rest to 0.")
+                              .toStdString());
+    range->setDefaultValue(control.remap.range[0], 0);
+    range->setDefaultValue(control.remap.range[1], 1);
+    page->addKnob(range);
+    _controlRange = range;
+
+    KnobButtonPtr compute = createKnob<KnobButton>(tr("Compute Control Range").toStdString());
+    compute->setName(kPyroSpeedLimitParamComputeControlRange);
+    compute->setHashExempt(true);
+    compute->setHintToolTip(tr("Sets Control Range to the smallest and largest value of Control Field in the last frame "
+                               "solved and held in memory by the PyroSolver this node's chain feeds.")
+                                .toStdString());
+    page->addKnob(compute);
+    _computeControlRange = compute;
+
+    _remapControlField = geoAddBoolKnob(this, page, tr("Remap Control Field").toStdString(), kPyroSpeedLimitParamRemapControlField,
+                                        tr("Passes Control Field, once mapped from Control Range, through Control Ramp. Off "
+                                           "uses the mapped value as it is.")
+                                            .toStdString(),
+                                        control.remap.remap);
+
+    KnobParametricPtr ramp = createKnob<KnobParametric>(tr("Control Ramp").toStdString(), 1);
+    ramp->setName(kPyroSpeedLimitParamControlRamp);
+    ramp->setHintToolTip(tr("The share of the slowdown a voxel gets, by its Control Field value mapped from Control Range.").toStdString());
+    ramp->setParametricRange(0., 1.);
+    ramp->setDisplayMinimumsAndMaximums(std::vector<double>(1, 0.), std::vector<double>(1, 1.));
+    for (const double key : { 0., 1. }) {
+        StatusEnum stat = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, key, key, eKeyframeTypeLinear);
+        Q_UNUSED(stat);
+    }
+    ramp->setDefaultCurvesFromCurves();
+    page->addKnob(ramp);
+    _controlRamp = ramp;
+} // PyroSpeedLimit::initializeKnobs
+
+PyroSpeedLimitSettings
+PyroSpeedLimit::readSettings(double time,
+                             ViewIdx view) const
+{
+    PyroSpeedLimitSettings s;
+    s.maxSpeed = geoKnobValueAt<double>(_maxSpeed, s.maxSpeed, time, view);
+    s.mode = (geoKnobValueAt<int>(_mode, (int)s.mode, time, view) == (int)PyroSpeedLimitMode::eSoft) ? PyroSpeedLimitMode::eSoft
+                                                                                                     : PyroSpeedLimitMode::eClamp;
+    PyroControlSettings& c = s.control;
+    c.use = geoKnobValueAt<bool>(_useControlField, c.use, time, view);
+    const std::vector<std::string> names = pyroSplitNames(geoKnobValueAt<std::string>(_controlField, c.field, time, view));
+    c.field = names.empty() ? std::string() : names.front();
+    c.remap.range[0] = geoKnobValueAt<double>(_controlRange, c.remap.range[0], time, view, 0);
+    c.remap.range[1] = geoKnobValueAt<double>(_controlRange, c.remap.range[1], time, view, 1);
+    c.remap.remap = geoKnobValueAt<bool>(_remapControlField, c.remap.remap, time, view);
+    if (const KnobParametricPtr ramp = _controlRamp.lock()) {
+        const CurveSnapshot curve(ramp->getParametricCurve(0));
+        c.remap.ramp.resize(kPyroControlRampSamples);
+        for (int i = 0; i < kPyroControlRampSamples; ++i) {
+            c.remap.ramp[static_cast<std::size_t>(i)] = (float)curve.valueAt((double)i / (double)(kPyroControlRampSamples - 1));
+        }
+    }
+
+    return s;
+} // PyroSpeedLimit::readSettings
+
+PyroMicrosolverStepConstPtr
+PyroSpeedLimit::makeStep(double substepTime,
+                         ViewIdx view,
+                         const PyroMicrosolverInputs& /*inputs*/) const
+{
+    return std::make_shared<PyroSpeedLimitStep>(readSettings(substepTime, view));
+}
+
+void
+PyroSpeedLimit::refreshEnabledKnobs()
+{
+    const KnobBoolPtr use = _useControlField.lock();
+    const KnobBoolPtr remap = _remapControlField.lock();
+    const bool controlled = use && use->getValue();
+    setKnobEnabled(_controlField, controlled);
+    setKnobEnabled(_controlRange, controlled);
+    setKnobEnabled(_computeControlRange, controlled);
+    setKnobEnabled(_remapControlField, controlled);
+    setKnobEnabled(_controlRamp, controlled && remap && remap->getValue());
+}
+
+void
+PyroSpeedLimit::computeControlRange()
+{
+    computeRangeOnDownstreamSolver(_controlField, _controlRange, _computeControlRange,
+                                   tr("Compute Control Range needs a PyroSolver downstream of this node, on whose solved frame "
+                                      "held in memory it reads the control field: connect the chain to a Forces input and solve a "
+                                      "frame first.")
+                                       .toStdString());
+}
+
+bool
+PyroSpeedLimit::knobChanged(KnobI* k,
+                            ValueChangedReasonEnum /*reason*/,
+                            ViewSpec /*view*/,
+                            double /*time*/,
+                            bool /*originatedFromMainThread*/)
+{
+    const KnobButtonPtr button = _computeControlRange.lock();
+    if (button && (k == button.get())) {
+        computeControlRange();
+
+        return true;
+    }
+    const KnobBoolPtr use = _useControlField.lock();
+    const KnobBoolPtr remap = _remapControlField.lock();
+    if ((use && (k == use.get())) || (remap && (k == remap.get()))) {
+        refreshEnabledKnobs();
+
+        return true;
+    }
+
+    return false;
+}
+
+void
+PyroSpeedLimit::onKnobsLoaded()
+{
+    refreshEnabledKnobs();
+}
+
+// A new node loads no knobs, so its enabled states come from the defaults here.
+void
+PyroSpeedLimit::onEffectCreated(bool /*mayCreateFileDialog*/,
+                                const CreateNodeArgs& /*args*/)
+{
+    refreshEnabledKnobs();
+}
+
+NATRON_NAMESPACE_EXIT

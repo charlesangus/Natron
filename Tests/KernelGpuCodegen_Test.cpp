@@ -146,6 +146,26 @@ TEST(KernelGpuCodegenTest, FullNoiseLowersToGlsl)
                                   << compiled->log;
     }
 }
+
+TEST(KernelGpuCodegenTest, CurlNoiseLowersToGlsl)
+{
+    const char* const sources[] = {
+        "v@c = curlnoise(@P);",
+        "v@c = curlnoise(@P.x, 2);",
+        "v@c = curlnoise(set(@P.x, @P.y), 3, 2.5);",
+        "v@c = curlnoise(set(@P.x, @P.y, @P.z, @Time), @ptnum % 5, 1.9, 0.4);",
+        "vector v = @P; v = curlnoise(v) + fullnoise(v, 1); @P = v;",
+    };
+    for (const char* source : sources) {
+        const KernelGpuPlan plan = planFor(source);
+        ASSERT_TRUE(plan.runsOnGpu()) << source << ": " << plan.cpuOnlyReason;
+        EXPECT_NE(std::string::npos, plan.source.find("kCurlNoise(")) << source;
+        const std::shared_ptr<const gpu::ShaderCompileResult> compiled = gpu::compileGlsl(plan.source, gpu::ShaderStage::Compute, "main");
+        ASSERT_NE(nullptr, compiled.get());
+        EXPECT_TRUE(compiled->ok) << source << "\n"
+                                  << compiled->log;
+    }
+}
 #endif
 
 TEST(KernelGpuCodegenTest, UnsupportedBuiltinsNameThemselves)

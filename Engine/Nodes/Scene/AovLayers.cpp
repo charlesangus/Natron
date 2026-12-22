@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <set>
 #include <utility>
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -339,6 +340,34 @@ layer(const std::string& rendererId,
     const std::string name = layerName(aovName, authoredLayer);
 
     return ImageLayerDesc(name, channelNames(aovName, layout(rendererId, aovName, dataType, formatChannels, warning)));
+}
+
+bool
+isLight(const std::string& aovName)
+{
+    static const std::string cyclesPrefix("cycles:");
+    static const std::string expressionPrefix("lpe:");
+    static const std::set<std::string> passes = {
+        "color", "beauty", "beauty_aux", "emission", "background", "diffuse", "glossy", "specular", "reflection", "refraction", "transmission", "volume"
+    };
+
+    if (aovName.compare(0, expressionPrefix.size(), expressionPrefix) == 0) {
+        return true;
+    }
+    // Only the renderer's own namespace is dropped: a primvar may be named emission.
+    std::string name = (aovName.compare(0, cyclesPrefix.size(), cyclesPrefix) == 0) ? aovName.substr(cyclesPrefix.size()) : aovName;
+    if (isLightGroupName(name)) {
+        return true;
+    }
+    for (const char* part : { "_direct", "_indirect" }) {
+        const std::string suffix(part);
+        if ((name.size() > suffix.size()) && (name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+            name.resize(name.size() - suffix.size());
+            break;
+        }
+    }
+
+    return passes.count(name) != 0;
 }
 
 int

@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 
 #include <QWaitCondition>
 #include <QReadWriteLock>
@@ -410,6 +411,13 @@ public:
         return effect;
     }
 
+    void publishEffect(const EffectInstancePtr& newEffect)
+    {
+        QMutexLocker l(&effectPointerMutex);
+
+        effect = newEffect;
+    }
+
     ///The accepted components in input and in output of the plug-in
     ///These two are also protected by inputsMutex
     std::vector<std::list<ImageLayerDesc>> inputsComponents;
@@ -473,7 +481,7 @@ public:
     mutable std::mutex offGraphViewersMutex; //< protects offGraphViewers; no other lock is taken under it
     std::vector<NodeWPtr> offGraphViewers;
 
-    mutable std::mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
+    mutable std::shared_mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;
 

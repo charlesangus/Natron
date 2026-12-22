@@ -143,13 +143,6 @@ struct ValueEquals {
     }
 };
 
-bool
-entryNameLess(const RenderContext::Entry& a,
-              const RenderContext::Entry& b)
-{
-    return a.first < b.first;
-}
-
 } // namespace
 
 RenderContextName
@@ -219,13 +212,19 @@ RenderContextName::oneUse(const std::string& owner,
 }
 
 bool
+RenderContextName::isOneUse() const
+{
+    return ns.compare(0, 7, "oneUse.") == 0;
+}
+
+bool
 renderContextHasOneUseVariables(const RenderContextPtr& context)
 {
     if (!context) {
         return false;
     }
     for (const RenderContext::Entry& entry : context->entries()) {
-        if (entry.first.ns.compare(0, 7, "oneUse.") == 0) {
+        if (entry.first.isOneUse()) {
             return true;
         }
     }
@@ -543,18 +542,17 @@ RenderContext::restrictTo(const RenderContextReadSet& reads) const
     if (isEmpty() || reads.empty()) {
         return empty();
     }
-    std::vector<Entry> kept;
-    for (const Entry& entry : _entries) {
-        if (reads.contains(entry.first)) {
-            kept.push_back(entry);
-        }
-    }
-    if (kept.size() == _entries.size()) {
+    const auto isRead = [&reads](const Entry& entry) { return reads.contains(entry.first); };
+    const std::size_t numKept = (std::size_t)std::count_if(_entries.begin(), _entries.end(), isRead);
+    if (numKept == _entries.size()) {
         return shared_from_this();
     }
-    if (kept.empty()) {
+    if (numKept == 0) {
         return empty();
     }
+    std::vector<Entry> kept;
+    kept.reserve(numKept);
+    std::copy_if(_entries.begin(), _entries.end(), std::back_inserter(kept), isRead);
 
     return create(std::move(kept));
 }
@@ -562,8 +560,8 @@ RenderContext::restrictTo(const RenderContextReadSet& reads) const
 const RenderContextValue*
 RenderContext::find(const RenderContextName& name) const
 {
-    Entry probe(name, RenderContextValue());
-    std::vector<Entry>::const_iterator it = std::lower_bound(_entries.begin(), _entries.end(), probe, entryNameLess);
+    std::vector<Entry>::const_iterator it = std::lower_bound(_entries.begin(), _entries.end(), name,
+                                                             [](const Entry& entry, const RenderContextName& wanted) { return entry.first < wanted; });
     if ((it == _entries.end()) || (it->first != name)) {
         return 0;
     }

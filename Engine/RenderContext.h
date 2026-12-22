@@ -80,6 +80,9 @@ struct RenderContextName {
     static RenderContextName oneUse(const std::string& owner,
                                     const std::string& name);
 
+    /** @brief Whether oneUse() made this name. */
+    bool isOneUse() const;
+
     bool operator<(const RenderContextName& other) const
     {
         return (ns < other.ns) || ((ns == other.ns) && (name < other.name));

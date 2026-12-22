@@ -1955,6 +1955,9 @@ struct EngineEntry {
     SdfPath camera;
     HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
     double pixelAspect = 1.;
+    // The last request's exposure scale. The delegate's buffers hold the light without it, so a change
+    // needs no new render, only the colour read back again.
+    float exposureScale = 1.f;
     bool showRender = false;
     bool showProxy = false;
     bool showGuides = false;
@@ -1998,6 +2001,7 @@ uniform int plane;
 uniform int nComps;
 uniform dvec4 inverseZ;
 uniform dvec4 inverseW;
+uniform float exposureScale;
 
 void main()
 {
@@ -2010,7 +2014,12 @@ void main()
     const bool inside = all(greaterThanEqual(pixel, ivec2(0))) && all(lessThan(pixel, renderSize));
     const uint base = uint(at.y * width + at.x) * uint(nComps);
     if (plane == 0) {
-        const vec4 rgba = inside ? texelFetch(colorAov, pixel, 0) : vec4(0.0);
+        vec4 rgba = inside ? texelFetch(colorAov, pixel, 0) : vec4(0.0);
+        if (exposureScale != 1.0) {
+            for (int c = 0; c < 3; ++c) {
+                rgba[c] = (isinf(rgba[c]) ? sign(rgba[c]) * 65504.0 : rgba[c]) * exposureScale;
+            }
+        }
         for (int c = 0; c < nComps; ++c) {
             const int channel = (nComps == 1) ? 3 : c;
             outPixels[base + uint(c)] = (channel < 4) ? rgba[channel] : 0.0;
@@ -3054,7 +3063,7 @@ private:
     std::string _packError;
     GLuint _packProgram = 0;
     GLuint _packSampler = 0;
-    GLint _packUniforms[6] = { -1, -1, -1, -1, -1, -1 };
+    GLint _packUniforms[7] = { -1, -1, -1, -1, -1, -1, -1 };
     // The accumulation program, as the pack program's state.
     int _accumulateState = 0;
     std::string _accumulateError;
@@ -3231,6 +3240,23 @@ saturatedHalvesF16c(const float* from,
 
 const TfToken kDeepAovName("deep");
 
+// The infinities of entry's light are replaced by this before it is exposed. Storm's colour is half
+// float: a highlight past the largest half has become infinite, which no exposure would bring back down.
+float
+infiniteLight(const EngineEntry& entry)
+{
+    return RenderDelegates::isStorm(entry.renderer) ? 65504.f : std::numeric_limits<float>::infinity();
+}
+
+// value times scale, in single precision as the pack shader computes it, so both give the same bits.
+inline float
+exposed(float value,
+        float scale,
+        float infinite)
+{
+    return (std::isinf(value) ? std::copysign(infinite, value) : value) * scale;
+}
+
 // Copies into *deep the HydraDeepBuffer the delegate's resource for AOV name holds; false, with *why
 // saying which step failed, when the delegate has no such buffer, its buffer is not a deep buffer,
 // or its resource is not a valid HydraDeepBuffer. *layoutVersion is set to the resource's layout
@@ -3388,6 +3414,8 @@ readAovs(const EngineEntry& entry,
             result->aovs.push_back(std::move(plane));
             continue;
         }
+        const bool expose = (entry.exposureScale != 1.f) && AovLayers::isLight(aov.name.GetString());
+        const float infinite = infiniteLight(entry);
         plane.pixels.resize(pixels * components);
         for (int y = 0; y < entry.height; ++y) {
             if (cancel && ((y % kRowsPerCancelCheck) == 0) && cancel->requested()) {
@@ -3397,7 +3425,8 @@ readAovs(const EngineEntry& entry,
             for (std::size_t i = rowStart; i < rowStart + (std::size_t)entry.width; ++i) {
                 const unsigned char* at = mapped.pixel(i);
                 for (std::size_t c = 0; c < components; ++c) {
-                    plane.pixels[i * components + c] = componentToFloat(componentFormat, at + c * componentSize);
+                    const float value = componentToFloat(componentFormat, at + c * componentSize);
+                    plane.pixels[i * components + c] = (expose && (c < 3)) ? exposed(value, entry.exposureScale, infinite) : value;
                 }
             }
         }
@@ -3718,6 +3747,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool cameraMoved = (entry.camera != request.camera) || (entry.fit != request.fit) || (entry.pixelAspect != request.pixelAspect);
     const U64 writeCount = SceneWriteBarrier::getWriteCount();
     entry.lastUse = ++_useSerial;
+    if (entry.exposureScale != (float)request.exposureScale) {
+        entry.exposureScale = (float)request.exposureScale;
+        entry.cpuResult.rgba.clear();
+        entry.cpuPlanes &= ~(1u << HydraRender::ePlaneColor);
+    }
     const bool sameRender = entry.rendered && !edited && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion) && (entry.subSamples == request.subSamples);
     // The windows of one request all copy the same pass of a frame still refining, as does a request that holds it.
     if (sameRender && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
@@ -4489,6 +4523,22 @@ RenderThread::cpuFrame(EngineEntry& entry,
     const std::size_t pixels = (std::size_t)width * (std::size_t)height;
     const int threads = conversionThreads();
     HydraRender::Result* result = &entry.cpuResult;
+    const auto exposeColor = [&]() {
+        const float scale = entry.exposureScale;
+        if (scale == 1.f) {
+            return;
+        }
+        const float infinite = infiniteLight(entry);
+        float* const rgba = result->rgba.data();
+        parallelForOnGlobalPool(height, threads, [&](int y) {
+            const std::size_t first = (std::size_t)y * (std::size_t)width;
+            for (std::size_t i = first; i < first + (std::size_t)width; ++i) {
+                for (std::size_t c = 0; c < 3; ++c) {
+                    rgba[i * 4 + c] = exposed(rgba[i * 4 + c], scale, infinite);
+                }
+            }
+        });
+    };
 
     if ((wanted & (1u << HydraRender::ePlaneColor)) && entry.accumulated) {
         result->rgba.resize(pixels * 4);
@@ -4505,6 +4555,7 @@ RenderThread::cpuFrame(EngineEntry& entry,
 
             return false;
         }
+        exposeColor();
         entry.cpuPlanes |= 1u << HydraRender::ePlaneColor;
     } else if (wanted & (1u << HydraRender::ePlaneColor)) {
         MappedAov color(entry, HdAovTokens->color, error);
@@ -4532,6 +4583,7 @@ RenderThread::cpuFrame(EngineEntry& entry,
                 }
             }
         });
+        exposeColor();
         entry.cpuPlanes |= 1u << HydraRender::ePlaneColor;
     }
 
@@ -4926,8 +4978,8 @@ RenderThread::packAvailable(std::string* error)
                 _packProgram = 0;
             }
         } else {
-            const char* const names[6] = { "windowRect", "renderSize", "plane", "nComps", "inverseZ", "inverseW" };
-            for (int i = 0; i < 6; ++i) {
+            const char* const names[7] = { "windowRect", "renderSize", "plane", "nComps", "inverseZ", "inverseW", "exposureScale" };
+            for (int i = 0; i < 7; ++i) {
                 _packUniforms[i] = glGetUniformLocation(_packProgram, names[i]);
             }
             glCreateSamplers(1, &_packSampler);
@@ -5143,6 +5195,7 @@ RenderThread::pack(EngineEntry& entry,
     glUniform1i(_packUniforms[3], window.nComps);
     glUniform4dv(_packUniforms[4], 1, inverseZ);
     glUniform4dv(_packUniforms[5], 1, inverseW);
+    glUniform1f(_packUniforms[6], entry.exposureScale);
     glBindTextureUnit(0, color);
     glBindTextureUnit(1, depth);
     glBindSampler(0, _packSampler);

@@ -350,9 +350,9 @@ protected:
         return node;
     }
 
-    // `micro` and then `rest`, in that order, on the Forces input of `solver`.
-    static void chain(const NodePtr& solver,
-                      const std::vector<NodePtr>& microsolvers)
+    // Chains `microsolvers` in order onto the Forces input of `solver`.
+    void chain(const NodePtr& solver,
+               const std::vector<NodePtr>& microsolvers)
     {
         for (std::size_t i = 1; i < microsolvers.size(); ++i) {
             connectNodes(microsolvers[i - 1], microsolvers[i], 0, true);

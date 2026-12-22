@@ -1046,6 +1046,12 @@ public:
     // Pauses the delegate where it is, keeping its samples; resume() continues from them.
     void stop();
     void resume();
+    /**
+     * @brief While hidden, the delegate is paused as by stop(), keeping its engine and samples, so
+     * that showing the view again resumes it rather than making the engine again. Apart from stop():
+     * neither clears the other, and getStatus().stopped reports stop() alone.
+     **/
+    void setViewHidden(bool hidden);
 
     Status getStatus() const;
 

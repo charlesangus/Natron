@@ -125,7 +125,8 @@ HandleEnum hitTest(const FrameRect& frame, const Rect& region, const Point& pixe
 
 // The region after dragging handle from startPixel to currentPixel, with startRegion the region
 // when the drag began. An edge or corner stops minSize (NDC) short of the opposite edge so the
-// region never goes empty; the body moves freely until it meets bounds.
+// region never goes empty, and goes no further out than bounds (or than its start, when that is
+// already past them); the body moves freely until it meets bounds.
 Rect drag(const FrameRect& frame,
           const Rect& startRegion,
           HandleEnum handle,

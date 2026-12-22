@@ -138,26 +138,6 @@ bool dataWindowPixels(const PXR_NS::GfVec4f& ndc,
                       std::string* errorMessage) WARN_UNUSED_RETURN;
 
 /**
- * @brief The frustum whose window covers only the pixels of rect of a full frame of resolution
- * rendered with full, so that its pixels line up with the full render. Works for orthographic and
- * perspective frustums: the window lies on the near plane and is narrowed linearly.
- **/
-PXR_NS::GfFrustum narrowFrustum(const PXR_NS::GfFrustum& full,
-                                const PXR_NS::GfVec2i& resolution,
-                                const PixelRect& rect);
-
-/**
- * @brief dataWindowPixels() and narrowFrustum() together: the rectangle to render and its
- * frustum. False with *errorMessage set when the data window is empty.
- **/
-bool narrowToDataWindow(const PXR_NS::GfFrustum& full,
-                        const PXR_NS::GfVec4f& ndc,
-                        const PXR_NS::GfVec2i& resolution,
-                        PixelRect* rect,
-                        PXR_NS::GfFrustum* narrowed,
-                        std::string* errorMessage) WARN_UNUSED_RETURN;
-
-/**
  * @brief The renderer the prim's natron:renderer attribute names. True with *rendererId empty when
  * it authors none; false with *errorMessage naming the id when no Hydra renderer plug-in has it.
  **/

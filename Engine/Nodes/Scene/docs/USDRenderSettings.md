@@ -44,6 +44,21 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   Fractional edges round outward to whole pixels. A window that is empty or
   inverted is an error, "Data Window is empty". The window is in the camera's
   conformed frame, so a windowed render equals a crop of the full render.
+
+  The scene viewer shows and edits this window as its render region. Turn on
+  the Viewer's Render Region button (Alt+R, the "Toggle Render Region"
+  shortcut) and look through this node's camera: the window is drawn over the
+  view with handles, and the outside is dimmed. Dragging a handle or the
+  centre writes this knob once, on release, as one undoable edit, and editing
+  the knob moves the rectangle. A drag keeps the window on the frame; overscan
+  is set by typing it here, and a window already past the frame keeps its
+  reach. While a renderer other than Storm refines in the view, it renders
+  only the region; a region with no pixels in the view pauses it, and an empty
+  window shows "Data Window is empty". The region applies to the active
+  render settings (Make Active). It does nothing and its tooltip says why
+  while Storm renders the view, while the view looks through another camera,
+  with no USDRenderSettings node, or with none of them active. When the active
+  render settings come from a file, the region is shown but cannot be dragged.
 - Disable Motion Blur (`disableMotionBlur`): authored as the prim's
   `disableMotionBlur`. It also closes the render camera's shutter at the
   frame (`shutter:open` and `shutter:close` both 0), which Cycles, MoonRay and

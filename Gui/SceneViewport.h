@@ -930,6 +930,9 @@ public:
         // Where the rendered frame lands in the view, in bottom-up view pixels; set when
         // lookingThrough.
         SceneRenderRegion::FrameRect frame;
+        // Why the data window renders nothing ("Data Window is empty", as a final render reports
+        // it), empty when it has an area.
+        std::string dataWindowError;
     };
 
     /**

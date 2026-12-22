@@ -31,112 +31,114 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_USING
 
-namespace {
-GfFrustum
-makeFrustum(bool perspective)
+TEST(RenderSettingsDataWindowTest, FullWindowIsFullFrame)
 {
-    GfFrustum f;
-
-    f.SetProjectionType(perspective ? GfFrustum::Perspective : GfFrustum::Orthographic);
-    f.SetWindow(GfRange2d(GfVec2d(-2., -1.), GfVec2d(2., 1.)));
-    f.SetNearFar(GfRange1d(1., 100.));
-
-    return f;
-}
-
-class DataWindowTest : public ::testing::TestWithParam<bool> {
-};
-} // namespace
-
-TEST_P(DataWindowTest, FullWindowIsFullFrame)
-{
-    const GfFrustum full = makeFrustum(GetParam());
     RenderSettingsPrim::PixelRect rect;
-    GfFrustum narrowed;
     std::string error;
 
-    ASSERT_TRUE(RenderSettingsPrim::narrowToDataWindow(full, GfVec4f(0.f, 0.f, 1.f, 1.f), GfVec2i(200, 100), &rect, &narrowed, &error));
+    ASSERT_TRUE(RenderSettingsPrim::dataWindowPixels(GfVec4f(0.f, 0.f, 1.f, 1.f), GfVec2i(200, 100), &rect, &error));
     EXPECT_EQ(0, rect.xmin);
     EXPECT_EQ(0, rect.ymin);
     EXPECT_EQ(200, rect.xmax);
     EXPECT_EQ(100, rect.ymax);
-    EXPECT_EQ(full.GetWindow(), narrowed.GetWindow());
-    EXPECT_EQ(full.GetProjectionType(), narrowed.GetProjectionType());
-    EXPECT_EQ(full.GetNearFar(), narrowed.GetNearFar());
 }
 
-TEST_P(DataWindowTest, CentredHalf)
+TEST(RenderSettingsDataWindowTest, CentredHalf)
 {
     RenderSettingsPrim::PixelRect rect;
-    GfFrustum narrowed;
     std::string error;
 
-    ASSERT_TRUE(RenderSettingsPrim::narrowToDataWindow(makeFrustum(GetParam()), GfVec4f(0.25f, 0.25f, 0.75f, 0.75f), GfVec2i(200, 100), &rect, &narrowed, &error));
+    ASSERT_TRUE(RenderSettingsPrim::dataWindowPixels(GfVec4f(0.25f, 0.25f, 0.75f, 0.75f), GfVec2i(200, 100), &rect, &error));
     EXPECT_EQ(50, rect.xmin);
     EXPECT_EQ(25, rect.ymin);
     EXPECT_EQ(150, rect.xmax);
     EXPECT_EQ(75, rect.ymax);
     EXPECT_EQ(100, rect.width());
     EXPECT_EQ(50, rect.height());
-    EXPECT_DOUBLE_EQ(-1., narrowed.GetWindow().GetMin()[0]);
-    EXPECT_DOUBLE_EQ(-0.5, narrowed.GetWindow().GetMin()[1]);
-    EXPECT_DOUBLE_EQ(1., narrowed.GetWindow().GetMax()[0]);
-    EXPECT_DOUBLE_EQ(0.5, narrowed.GetWindow().GetMax()[1]);
 }
 
-TEST_P(DataWindowTest, FractionalEdgesRoundOutwardAndFrustumFollows)
+TEST(RenderSettingsDataWindowTest, FractionalEdgesRoundOutward)
 {
     RenderSettingsPrim::PixelRect rect;
-    GfFrustum narrowed;
     std::string error;
 
     // 0.105 * 100 = 10.5, 0.395 * 100 = 39.5, 0.2 * 200 = 40 on a pixel, 0.601 * 200 = 120.2.
-    ASSERT_TRUE(RenderSettingsPrim::narrowToDataWindow(makeFrustum(GetParam()), GfVec4f(0.2f, 0.105f, 0.601f, 0.395f), GfVec2i(200, 100), &rect, &narrowed, &error));
+    ASSERT_TRUE(RenderSettingsPrim::dataWindowPixels(GfVec4f(0.2f, 0.105f, 0.601f, 0.395f), GfVec2i(200, 100), &rect, &error));
     EXPECT_EQ(40, rect.xmin);
     EXPECT_EQ(10, rect.ymin);
     EXPECT_EQ(121, rect.xmax);
     EXPECT_EQ(40, rect.ymax);
-    EXPECT_NEAR(-2. + 4. * (40. / 200.), narrowed.GetWindow().GetMin()[0], 1e-12);
-    EXPECT_NEAR(-1. + 2. * (10. / 100.), narrowed.GetWindow().GetMin()[1], 1e-12);
-    EXPECT_NEAR(-2. + 4. * (121. / 200.), narrowed.GetWindow().GetMax()[0], 1e-12);
-    EXPECT_NEAR(-1. + 2. * (40. / 100.), narrowed.GetWindow().GetMax()[1], 1e-12);
 }
 
-TEST_P(DataWindowTest, OverscanReachesPastTheFrame)
+TEST(RenderSettingsDataWindowTest, OverscanReachesPastTheFrame)
 {
     RenderSettingsPrim::PixelRect rect;
-    GfFrustum narrowed;
     std::string error;
 
-    ASSERT_TRUE(RenderSettingsPrim::narrowToDataWindow(makeFrustum(GetParam()), GfVec4f(-0.1f, -0.1f, 1.1f, 1.1f), GfVec2i(200, 100), &rect, &narrowed, &error));
+    ASSERT_TRUE(RenderSettingsPrim::dataWindowPixels(GfVec4f(-0.1f, -0.1f, 1.1f, 1.1f), GfVec2i(200, 100), &rect, &error));
     EXPECT_EQ(-20, rect.xmin);
     EXPECT_EQ(-10, rect.ymin);
     EXPECT_EQ(220, rect.xmax);
     EXPECT_EQ(110, rect.ymax);
-    EXPECT_NEAR(-2.4, narrowed.GetWindow().GetMin()[0], 1e-12);
-    EXPECT_NEAR(-1.2, narrowed.GetWindow().GetMin()[1], 1e-12);
-    EXPECT_NEAR(2.4, narrowed.GetWindow().GetMax()[0], 1e-12);
-    EXPECT_NEAR(1.2, narrowed.GetWindow().GetMax()[1], 1e-12);
 }
 
-TEST_P(DataWindowTest, EmptyAndInvertedAreReported)
+TEST(RenderSettingsDataWindowTest, EmptyAndInvertedAreReported)
 {
     const GfVec4f bad[] = { GfVec4f(0.5f, 0.f, 0.5f, 1.f), GfVec4f(0.f, 0.5f, 1.f, 0.5f), GfVec4f(0.8f, 0.f, 0.2f, 1.f), GfVec4f(0.f, 0.9f, 1.f, 0.1f) };
 
     for (const GfVec4f& ndc : bad) {
         RenderSettingsPrim::PixelRect rect;
-        GfFrustum narrowed;
         std::string error;
 
-        EXPECT_FALSE(RenderSettingsPrim::narrowToDataWindow(makeFrustum(GetParam()), ndc, GfVec2i(200, 100), &rect, &narrowed, &error));
+        EXPECT_FALSE(RenderSettingsPrim::dataWindowPixels(ndc, GfVec2i(200, 100), &rect, &error));
         EXPECT_NE(std::string::npos, error.find("Data Window is empty"));
     }
 }
 
-INSTANTIATE_TEST_CASE_P(Projections, DataWindowTest, ::testing::Values(false, true));
+TEST(RenderSettingsDataWindowTest, WindowFramingPlacesTheWindowInTheFrame)
+{
+    HydraRender::PixelWindow window;
+    window.frameWidth = 200;
+    window.frameHeight = 100;
+    window.x1 = 50;
+    window.y1 = 25;
+    window.x2 = 150;
+    window.y2 = 75;
+
+    const CameraUtilFraming framing = HydraRender::windowFraming(window);
+    EXPECT_EQ(0, framing.dataWindow.GetMinX());
+    EXPECT_EQ(0, framing.dataWindow.GetMinY());
+    EXPECT_EQ(100, framing.dataWindow.GetWidth());
+    EXPECT_EQ(50, framing.dataWindow.GetHeight());
+    // The display window is the whole frame, its top row 25 rows above the image's top row.
+    EXPECT_FLOAT_EQ(-50.f, framing.displayWindow.GetMin()[0]);
+    EXPECT_FLOAT_EQ(-25.f, framing.displayWindow.GetMin()[1]);
+    EXPECT_FLOAT_EQ(150.f, framing.displayWindow.GetMax()[0]);
+    EXPECT_FLOAT_EQ(75.f, framing.displayWindow.GetMax()[1]);
+}
+
+TEST(RenderSettingsDataWindowTest, WindowFramingOfOverscan)
+{
+    HydraRender::PixelWindow window;
+    window.frameWidth = 200;
+    window.frameHeight = 100;
+    window.x1 = -20;
+    window.y1 = -10;
+    window.x2 = 220;
+    window.y2 = 110;
+
+    const CameraUtilFraming framing = HydraRender::windowFraming(window);
+    EXPECT_EQ(240, framing.dataWindow.GetWidth());
+    EXPECT_EQ(120, framing.dataWindow.GetHeight());
+    EXPECT_FLOAT_EQ(20.f, framing.displayWindow.GetMin()[0]);
+    EXPECT_FLOAT_EQ(10.f, framing.displayWindow.GetMin()[1]);
+    EXPECT_FLOAT_EQ(220.f, framing.displayWindow.GetMax()[0]);
+    EXPECT_FLOAT_EQ(110.f, framing.displayWindow.GetMax()[1]);
+}

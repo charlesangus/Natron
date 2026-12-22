@@ -6,13 +6,20 @@ lit by a distant light; the cube spans about NDC x 0.31 to 0.69 and the region c
 
 - On Storm the Render Region button is on but disabled-looking: its tooltip says why, and the
   region's rectangle is inert.
+- On Storm, with the region off, the button is disabled; turned on, it stays enabled so that it can
+  be turned off.
 - On Cycles, with the region on (Alt+R, which checks the viewer's Enable Render Region), the Data
   Window knob set from Python moves the rectangle, and the render restarts and covers only the
   region: a point just inside it keeps the full render's colour, one just outside it is dimmed.
+- A region moved off the view pauses the delegate and keeps its engine: brought back, the render
+  goes on without a new engine. An empty Data Window shows "Data Window is empty" in the view.
 - A drag of the top-right handle writes the knob once, on release, and moves only that corner.
 - Back on Storm the tool disables with its tooltip, with the rectangle shown dimmed.
 - Save, reset and reload keep Enable Render Region and the Data Window.
-- Destroying the USDRenderSettings node disables the tool with its tooltip.
+- Destroying the USDRenderSettings node disables the tool with its tooltip, and the button with the
+  region off.
+
+Without Cycles the Region, Off view, Drag and Storm again sections are skipped; the others still run.
 
 Assumes the scene view publishes natronSceneRenderRegionFrame: where NDC 0..1 lands in the view,
 as [x, y, width, height] in bottom-up device pixels, empty unless it looks through the settings
@@ -40,6 +47,9 @@ STORM_ID = "HdStormRendererPlugin"
 CYCLES_ID = "HdCyclesPlugin"
 CAMERA = "/World/Cam"
 REGION = (0.5, 0.2, 0.8, 0.8)
+# Overscan three frame widths right of the frame, past any viewport the frame fits in.
+OFF_VIEW_REGION = (3.0, 0.2, 3.5, 0.8)
+EMPTY_REGION = (0.6, 0.2, 0.6, 0.8)
 # Half a probe pitch either side of the region's left edge, in NDC x, at the frame's vertical centre.
 PROBE_DX = 0.03
 # Off the cube, left of the region: the empty background the probes on the cube must stand out from.
@@ -108,6 +118,10 @@ try:
             if w.objectName() == KNOB and w.isVisible():
                 return hold(w)
         return None
+
+    def button_is(checked, enabled):
+        b = button()
+        return b is not None and b.isChecked() == checked and b.isEnabled() == enabled
 
     def tip():
         b = button()
@@ -237,47 +251,8 @@ try:
         QTest.keyClick(v, Qt.Key_R, Qt.AltModifier)
         QApplication.processEvents()
 
-    def steps():
-        gui = [w for w in widgets_of("Gui") if w.isVisible()]
-        if gui:
-            hold(gui[0]).resize(1920, 1080)
-        require(settings.connectInput(0, read), "connect the USDRenderSettings to the USDRead")
-        require(viewer.connectInput(0, settings), "connect the Viewer to the USDRenderSettings")
-        ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
-        require(ok, "the scene view shows the scene (%r)" % (prop("natronSceneError"),))
-
-        camera = settings.getParam("camera")
-        require(camera is not None, "USDRenderSettings has a camera parameter")
-        ok = yield ("until", lambda: CAMERA in [str(o) for o in camera.getOptions()], POLL_TIMEOUT_S)
-        require(ok, "the Camera menu lists %s" % CAMERA)
-        camera.set([str(o) for o in camera.getOptions()].index(CAMERA))
-        settings.getParam("makeActive").set(True)
-
-        section("Look through")
-        found = yield from pick_entry(lambda t: t == CAMERA)
-        require(found, "the context menu's Look Through lists %s" % CAMERA)
-        ok = yield ("until", lambda: prop("natronSceneLookThrough") == CAMERA and scene_drawn(), POLL_TIMEOUT_S)
-        require(ok, "the view looks through %s (%r)" % (CAMERA, prop("natronSceneLookThrough")))
-        ok = yield ("until", region_active, POLL_TIMEOUT_S)
-        require(ok, "the view looks through the settings camera and publishes the region's frame (%r, %r)"
-                % (prop("natronSceneRenderRegionLookingThrough"), frame()))
-
-        section("Storm")
-        check(prop("natronSceneRenderer") == STORM_ID, "the view starts on Storm (%r)" % (prop("natronSceneRenderer"),))
-        require(button() is not None, "the scene top bar has a Render Region button")
-        enable_region()
-        ok = yield ("until", lambda: bool(viewer.getParam(KNOB).get()), POLL_TIMEOUT_S)
-        check(ok, "Alt+R turns on the viewer's Enable Render Region")
-        check(button().isChecked(), "the Render Region button is checked")
-        ok = yield ("until", lambda: STORM_TIP in tip(), POLL_TIMEOUT_S)
-        check(ok, "on Storm the tool's tooltip says why it does nothing (%r)" % (tip(),))
-        yield ("sleep", SETTLE_MS)
-        shot("scene_render_region_storm.png")
-
-        found = yield from pick_entry(lambda t: t.startswith("Cycles") and "unavailable" not in t)
-        if not found:
-            report("SKIP the render checks: Cycles is not available in this build")
-            return
+    def cycles_steps():
+        """The checks that need a delegate render, starting just after Cycles was picked."""
         ok = yield ("until", lambda: prop("natronSceneRenderer") == CYCLES_ID and scene_drawn(), POLL_TIMEOUT_S)
         require(ok, "picking Cycles switches the view (%r)" % (prop("natronSceneRenderer"),))
         check(not prop("natronSceneRendererError"), "no renderer error (%r)" % (prop("natronSceneRendererError"),))
@@ -336,6 +311,28 @@ try:
         yield ("until", lambda: near(region_values(), REGION), POLL_TIMEOUT_S)
         ok = yield ("until", converged, REFINE_TIMEOUT_S)
 
+        section("Off view")
+        restarts = prop("natronSceneRestartCount")
+        set_region(OFF_VIEW_REGION)
+        yield ("until", lambda: near(region_values(), OFF_VIEW_REGION), POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
+        check(not prop("natronSceneRendererError"), "a region off the view is no error (%r)"
+              % (prop("natronSceneRendererError"),))
+        set_region(REGION)
+        ok = yield ("until", lambda: near(region_values(), REGION) and converged(), REFINE_TIMEOUT_S)
+        check(ok, "the region back in view renders again")
+        check(prop("natronSceneRestartCount") >= restarts,
+              "the delegate kept its engine while the region was off the view: the restart count went on "
+              "from %r (%r), where a new engine counts from 0" % (restarts, prop("natronSceneRestartCount")))
+
+        set_region(EMPTY_REGION)
+        ok = yield ("until", lambda: "Data Window is empty" in (prop("natronSceneRendererError") or ""), POLL_TIMEOUT_S)
+        check(ok, "an empty Data Window says so in the view (%r)" % (prop("natronSceneRendererError"),))
+        set_region(REGION)
+        ok = yield ("until", lambda: not prop("natronSceneRendererError") and converged(), REFINE_TIMEOUT_S)
+        check(ok, "a Data Window with an area again clears the message and renders (%r)"
+              % (prop("natronSceneRendererError"),))
+
         section("Drag")
         v = view()
         start = REGION
@@ -374,6 +371,58 @@ try:
         ok = yield ("until", lambda: prop("natronSceneRenderer") == CYCLES_ID and scene_drawn(), POLL_TIMEOUT_S)
         require(ok, "picking Cycles switches the view back")
 
+    def steps():
+        gui = [w for w in widgets_of("Gui") if w.isVisible()]
+        if gui:
+            hold(gui[0]).resize(1920, 1080)
+        require(settings.connectInput(0, read), "connect the USDRenderSettings to the USDRead")
+        require(viewer.connectInput(0, settings), "connect the Viewer to the USDRenderSettings")
+        ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
+        require(ok, "the scene view shows the scene (%r)" % (prop("natronSceneError"),))
+
+        camera = settings.getParam("camera")
+        require(camera is not None, "USDRenderSettings has a camera parameter")
+        ok = yield ("until", lambda: CAMERA in [str(o) for o in camera.getOptions()], POLL_TIMEOUT_S)
+        require(ok, "the Camera menu lists %s" % CAMERA)
+        camera.set([str(o) for o in camera.getOptions()].index(CAMERA))
+        settings.getParam("makeActive").set(True)
+
+        section("Look through")
+        found = yield from pick_entry(lambda t: t == CAMERA)
+        require(found, "the context menu's Look Through lists %s" % CAMERA)
+        ok = yield ("until", lambda: prop("natronSceneLookThrough") == CAMERA and scene_drawn(), POLL_TIMEOUT_S)
+        require(ok, "the view looks through %s (%r)" % (CAMERA, prop("natronSceneLookThrough")))
+        ok = yield ("until", region_active, POLL_TIMEOUT_S)
+        require(ok, "the view looks through the settings camera and publishes the region's frame (%r, %r)"
+                % (prop("natronSceneRenderRegionLookingThrough"), frame()))
+
+        section("Storm")
+        check(prop("natronSceneRenderer") == STORM_ID, "the view starts on Storm (%r)" % (prop("natronSceneRenderer"),))
+        require(button() is not None, "the scene top bar has a Render Region button")
+        enable_region()
+        ok = yield ("until", lambda: bool(viewer.getParam(KNOB).get()), POLL_TIMEOUT_S)
+        check(ok, "Alt+R turns on the viewer's Enable Render Region")
+        check(button().isChecked(), "the Render Region button is checked")
+        ok = yield ("until", lambda: STORM_TIP in tip(), POLL_TIMEOUT_S)
+        check(ok, "on Storm the tool's tooltip says why it does nothing (%r)" % (tip(),))
+        yield ("sleep", SETTLE_MS)
+        shot("scene_render_region_storm.png")
+
+        section("Disabled")
+        knob = viewer.getParam(KNOB)
+        knob.set(False)
+        ok = yield ("until", lambda: button_is(checked=False, enabled=False), POLL_TIMEOUT_S)
+        check(ok, "on Storm, with the region off, the Render Region button is disabled (%r)" % (tip(),))
+        knob.set(True)
+        ok = yield ("until", lambda: button_is(checked=True, enabled=True), POLL_TIMEOUT_S)
+        check(ok, "turned back on, the button is enabled so that it can be turned off")
+
+        found = yield from pick_entry(lambda t: t.startswith("Cycles") and "unavailable" not in t)
+        if found:
+            yield from cycles_steps()
+        else:
+            report("SKIP the Region, Off view, Drag and Storm again checks: Cycles is not available in this build")
+
         section("Persistence")
         saved = region_values()
         require(app.saveProjectAs(PROJECT_PATH), "save the project to " + PROJECT_PATH)
@@ -399,6 +448,10 @@ try:
         check(bool(loaded_viewer.getParam(KNOB).get()), "Enable Render Region stays on, shown disabled")
         yield ("sleep", SETTLE_MS)
         shot("scene_render_region_no_settings.png")
+        loaded_viewer.getParam(KNOB).set(False)
+        ok = yield ("until", lambda: button_is(checked=False, enabled=False), POLL_TIMEOUT_S)
+        check(ok, "with no USDRenderSettings node and the region off, the Render Region button is disabled (%r)"
+              % (tip(),))
 
     run(steps())
 except Exception:

@@ -6695,6 +6695,7 @@ struct ProgressiveRender::Implementation {
     // The settings of the stage's render settings prim for the renderer (setSettings()).
     RendererSettings settings;
     bool stopped = false;
+    bool viewHidden = false;
     bool quit = false;
     // A barrier write waits for the worker to park; parkedReport is the report still to make.
     bool parkAsked = false;
@@ -7585,7 +7586,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         status.active = true;
 
-        if (stopped) {
+        if (stopped || viewHidden) {
             if (!paused) {
                 if (parkPoint(lock)) {
                     continue;
@@ -7604,7 +7605,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 lock.lock();
                 continue;
             }
-            status.stopped = true;
+            status.stopped = stopped;
             status.paused = true;
             if (!quit) {
                 wake.wait(lock);
@@ -8319,6 +8320,18 @@ ProgressiveRender::resume()
     std::lock_guard<std::mutex> l(_imp->mutex);
 
     _imp->stopped = false;
+    _imp->wake.notify_all();
+}
+
+void
+ProgressiveRender::setViewHidden(bool hidden)
+{
+    std::lock_guard<std::mutex> l(_imp->mutex);
+
+    if (_imp->viewHidden == hidden) {
+        return;
+    }
+    _imp->viewHidden = hidden;
     _imp->wake.notify_all();
 }
 

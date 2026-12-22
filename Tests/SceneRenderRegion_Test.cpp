@@ -113,13 +113,45 @@ TEST(SceneRenderRegionTest, EdgeDragMovesOneEdge)
     EXPECT_DOUBLE_EQ(0.75, r.ymax);
 }
 
-TEST(SceneRenderRegionTest, EdgeDragMayEnterOverscan)
+TEST(SceneRenderRegionTest, EdgeDragClampsToBounds)
 {
     const Point start = pixelOf({ 0.75, 0.5 });
     Point end = start;
     end.x += 400.;
-    const Rect r = drag(testFrame(), testRegion(), eHandleRight, start, end, 0.01, overscanBounds());
-    EXPECT_DOUBLE_EQ(1.75, r.xmax);
+    Rect r = drag(testFrame(), testRegion(), eHandleRight, start, end, 0.01, Rect { 0., 0., 1., 1. });
+    EXPECT_DOUBLE_EQ(1., r.xmax);
+    EXPECT_DOUBLE_EQ(0.25, r.xmin);
+
+    r = drag(testFrame(), testRegion(), eHandleRight, start, end, 0.01, overscanBounds());
+    EXPECT_DOUBLE_EQ(1.5, r.xmax);
+}
+
+TEST(SceneRenderRegionTest, CornerDragClampsToBounds)
+{
+    const Point start = pixelOf({ 0.25, 0.25 });
+    Point end = start;
+    end.x -= 4000.;
+    end.y -= 4000.;
+    const Rect r = drag(testFrame(), testRegion(), eHandleBottomLeft, start, end, 0.01, Rect { 0., 0., 1., 1. });
+    EXPECT_DOUBLE_EQ(0., r.xmin);
+    EXPECT_DOUBLE_EQ(0., r.ymin);
+    EXPECT_DOUBLE_EQ(0.75, r.xmax);
+    EXPECT_DOUBLE_EQ(0.75, r.ymax);
+}
+
+TEST(SceneRenderRegionTest, EdgeDragKeepsAnOverscanStart)
+{
+    const Rect wide = { 0.25, 0.25, 1.25, 0.75 };
+    const Point start = pixelOf({ 1.25, 0.5 });
+    Point end = start;
+    end.x += 400.;
+    Rect r = drag(testFrame(), wide, eHandleRight, start, end, 0.01, Rect { 0., 0., 1., 1. });
+    EXPECT_DOUBLE_EQ(1.25, r.xmax);
+
+    end = start;
+    end.x -= 40.;
+    r = drag(testFrame(), wide, eHandleRight, start, end, 0.01, Rect { 0., 0., 1., 1. });
+    EXPECT_DOUBLE_EQ(1.15, r.xmax);
 }
 
 TEST(SceneRenderRegionTest, BodyDragTranslates)

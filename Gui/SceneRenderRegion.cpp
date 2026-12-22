@@ -244,17 +244,22 @@ drag(const FrameRect& frame,
     const bool movesRight = handle == eHandleRight || handle == eHandleBottomRight || handle == eHandleTopRight;
     const bool movesBottom = handle == eHandleBottom || handle == eHandleBottomLeft || handle == eHandleBottomRight;
     const bool movesTop = handle == eHandleTop || handle == eHandleTopLeft || handle == eHandleTopRight;
+    // An edge already past bounds may stay there; it is only kept from going further out.
+    const double lowX = std::min(bounds.xmin, startRegion.xmin);
+    const double highX = std::max(bounds.xmax, startRegion.xmax);
+    const double lowY = std::min(bounds.ymin, startRegion.ymin);
+    const double highY = std::max(bounds.ymax, startRegion.ymax);
     if (movesLeft) {
-        r.xmin = std::min(startRegion.xmin + dx, startRegion.xmax - minSize);
+        r.xmin = std::min(std::max(startRegion.xmin + dx, lowX), startRegion.xmax - minSize);
     }
     if (movesRight) {
-        r.xmax = std::max(startRegion.xmax + dx, startRegion.xmin + minSize);
+        r.xmax = std::max(std::min(startRegion.xmax + dx, highX), startRegion.xmin + minSize);
     }
     if (movesBottom) {
-        r.ymin = std::min(startRegion.ymin + dy, startRegion.ymax - minSize);
+        r.ymin = std::min(std::max(startRegion.ymin + dy, lowY), startRegion.ymax - minSize);
     }
     if (movesTop) {
-        r.ymax = std::max(startRegion.ymax + dy, startRegion.ymin + minSize);
+        r.ymax = std::max(std::min(startRegion.ymax + dy, highY), startRegion.ymin + minSize);
     }
     return r;
 }

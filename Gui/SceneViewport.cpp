@@ -2644,11 +2644,13 @@ struct SceneViewportRenderer::Implementation {
      * @brief The window of a width x height view a progressive render covers: the render region's
      * pixels while the region is on and the view looks through the active render settings prim's
      * camera, else unset, for the whole view. False when the region is on and effective but none of
-     * its pixels are in the view. Needs stageMutex.
+     * its pixels are in the view, with *error set when that is because the data window is empty.
+     * Needs stageMutex.
      **/
     bool progressiveWindow(int width,
                            int height,
-                           SceneRenderRegion::ViewWindow* window) const;
+                           SceneRenderRegion::ViewWindow* window,
+                           std::string* error) const;
 
     // The camera looked through at the shown time, drawn from the override when there is one.
     // Needs stageMutex.
@@ -8853,6 +8855,10 @@ SceneViewportRenderer::Implementation::renderRegionView(const UsdStageRefPtr& st
     view->primPath = prim.GetPath().GetString();
     view->cameraPath = standard.camera.IsEmpty() ? std::string() : standard.camera.GetString();
     view->dataWindow = { standard.dataWindowNDC[0], standard.dataWindowNDC[1], standard.dataWindowNDC[2], standard.dataWindowNDC[3] };
+    RenderSettingsPrim::PixelRect dataPixels;
+    if (RenderSettingsPrim::dataWindowPixels(standard.dataWindowNDC, standard.resolution, &dataPixels, &view->dataWindowError)) {
+        view->dataWindowError.clear();
+    }
     view->lookingThrough = !view->cameraPath.empty() && (lookThrough == view->cameraPath);
     if (!view->lookingThrough) {
         return;
@@ -8877,9 +8883,11 @@ SceneViewportRenderer::Implementation::renderRegionView(const UsdStageRefPtr& st
 bool
 SceneViewportRenderer::Implementation::progressiveWindow(int width,
                                                          int height,
-                                                         SceneRenderRegion::ViewWindow* window) const
+                                                         SceneRenderRegion::ViewWindow* window,
+                                                         std::string* error) const
 {
     *window = SceneRenderRegion::ViewWindow();
+    error->clear();
     const UsdStageRefPtr stage = currentStage();
     if (!renderRegionEnabled || !stage) {
         return true;
@@ -8888,6 +8896,11 @@ SceneViewportRenderer::Implementation::progressiveWindow(int width,
     renderRegionView(stage, width, height, &view);
     if (view.primPath.empty() || !view.lookingThrough) {
         return true;
+    }
+    if (!view.dataWindowError.empty()) {
+        *error = view.dataWindowError;
+
+        return false;
     }
 
     return SceneRenderRegion::viewWindow(width, height, view.frame, view.dataWindow, window);
@@ -10084,11 +10097,16 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     const GfFrustum& frustum = camera.frustum;
     const bool held = _imp->stageHeld;
     SceneRenderRegion::ViewWindow region;
-    // A region with none of its pixels in the view leaves nothing to render: the delegate idles.
-    const bool regionVisible = _imp->progressiveWindow(width, height, &region);
+    std::string regionError;
+    const bool regionVisible = _imp->progressiveWindow(width, height, &region, &regionError);
+    if (!held) {
+        // A region with none of its pixels in the view leaves nothing to render. Its engine is
+        // paused, not dropped, so that bringing the region back resumes it instead of paying the
+        // delegate's startup and scene sync again.
+        progressive.setViewHidden(!regionVisible);
+    }
     if (!held && !regionVisible) {
-        progressive.setRenderer(std::string());
-        _imp->refineRenderer.clear();
+        _imp->setRefineErrorCopy(regionError);
         _imp->uploadedFrame.reset();
     }
     HydraRender::ProgressiveRender::Status status;

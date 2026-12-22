@@ -618,40 +618,6 @@ dataWindowPixels(const GfVec4f& ndc,
     return true;
 }
 
-GfFrustum
-narrowFrustum(const GfFrustum& full,
-              const GfVec2i& resolution,
-              const PixelRect& rect)
-{
-    GfFrustum out = full;
-    const GfRange2d window = full.GetWindow();
-    const GfVec2d lo = window.GetMin();
-    const GfVec2d size = window.GetSize();
-    const double w = resolution[0];
-    const double h = resolution[1];
-
-    out.SetWindow(GfRange2d(GfVec2d(lo[0] + size[0] * (rect.xmin / w), lo[1] + size[1] * (rect.ymin / h)),
-                            GfVec2d(lo[0] + size[0] * (rect.xmax / w), lo[1] + size[1] * (rect.ymax / h))));
-
-    return out;
-}
-
-bool
-narrowToDataWindow(const GfFrustum& full,
-                   const GfVec4f& ndc,
-                   const GfVec2i& resolution,
-                   PixelRect* rect,
-                   GfFrustum* narrowed,
-                   std::string* errorMessage)
-{
-    if (!dataWindowPixels(ndc, resolution, rect, errorMessage)) {
-        return false;
-    }
-    *narrowed = narrowFrustum(full, resolution, *rect);
-
-    return true;
-}
-
 void
 addDomeLightCameraVisibility(const UsdStageRefPtr& stage,
                              const SdfPathVector& domes,

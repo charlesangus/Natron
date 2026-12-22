@@ -532,3 +532,8 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 ### 2026-12-23T01:30:00Z — change-request
 - refs: none
 - From natron-executor-5: bug — a Geometry Kernel Graph that nothing cooks (not wired to a viewer or output, panel closed) keeps stale generated code and stale inner-node errors, because `generatedCode`/`codeErrorLine` refresh only when its hash is recomputed and hashes are lazy. `geo_kernel_graph_workflow.py` passes only because a viewer pulls on the graph. M488 - Channel Operators And Channel VOP fixed the same problem in `CurveKernelGraph` with a `Node::observeHashMarks` observer that reads its own hash (the `CurveNetFetch` pattern); `GeoKernelGraph` (Engine/Nodes/Geometry/GeoKernelGraph.{h,cpp}) needs the same.
+
+### 2026-12-22T17:30:00Z — flake
+- refs: none
+- from: natron-executor-7
+- F26 - MaterialX Rendering PR CI (run 51042445839, a836501469, green): `NatronUtilityGoldenTest`, `USDRenderMoonRayLooksTest` and `USDRenderMoonRayTest` passed only on retry, the same three as run 50996307730. With M958 merged, `USDRenderMoonRayDeepTest` passed first time.

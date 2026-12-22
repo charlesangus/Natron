@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-22 — retry flakes in M885 - Pyro Force Microsolvers gate 6
+- type: change-request
+- refs: M906
+- from: natron-executor-8
+
+Gate 6 (run 51032260285, fast, a57bf57fba): `USDRenderNodeTest` (`AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover` and `FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory`, 61 s and 81 s) and `NatronUtilityRasterPart4` each failed once and passed on retry. M885 changes no USD render or Natron Utility code. USDRenderNodeTest has now retried in three gates in a row. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-22 — retry flake in M885 - Pyro Force Microsolvers gate 5
 - type: change-request
 - refs: M906

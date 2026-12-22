@@ -601,6 +601,7 @@ SceneReparentNode::renderScene(const SceneRenderActionArgs& args,
     reparent.autoRename = autoRenameKnob && autoRenameKnob->getValue();
     reparent.layerTag = getScriptName_mt_safe();
     reparent.author = getNode();
+    reparent.keepExplicitMetadata = true;
 
     // The overrides layer reads the knobs alone, so it is keyed as a layer that reads no upstream.
     SceneLayerReads reads;

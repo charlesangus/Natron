@@ -36,9 +36,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -93,6 +95,7 @@
 #include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
+#include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -3020,7 +3023,7 @@ TEST_F(USDWriteSaveRegionTest, SaveRegionMetadataIsAuthored)
     PXR_NS::VtValue axis;
     ASSERT_TRUE(layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis, &axis));
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::UsdGeomTokens->z), axis);
-    EXPECT_EQ(std::string("lighting pass"), layer->GetComment());
+    EXPECT_EQ(std::string("lighting pass"), layer->GetDocumentation());
     const PXR_NS::VtDictionary custom = layer->GetCustomLayerData();
     const PXR_NS::VtDictionary::const_iterator department = custom.find("department");
     ASSERT_TRUE(department != custom.end());
@@ -3031,9 +3034,641 @@ TEST_F(USDWriteSaveRegionTest, SaveRegionMetadataIsAuthored)
 
     PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
     ASSERT_TRUE(static_cast<bool>(root));
-    EXPECT_EQ(std::string("shot notes"), root->GetComment());
+    EXPECT_EQ(std::string("shot notes"), root->GetDocumentation());
     EXPECT_TRUE(hasEdit(root, "b"));
     EXPECT_FALSE(hasEdit(root, "a"));
+}
+
+class USDWriteExplicitMetadataTest
+    : public USDWriteSaveRegionTest {
+protected:
+    static void setNumber(const NodePtr& node,
+                          const char* name,
+                          double value)
+    {
+        KnobDouble* knob = getKnob<KnobDouble>(node, name);
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+        author(node, name);
+    }
+
+    static void setComment(const NodePtr& node,
+                           const char* comment)
+    {
+        setString(node, kUSDConfigureLayerParamComment, comment);
+        author(node, kUSDConfigureLayerParamComment);
+    }
+
+    static void setUpAxisZ(const NodePtr& node)
+    {
+        KnobChoice* knob = getKnob<KnobChoice>(node, kUSDConfigureLayerParamUpAxis);
+        ASSERT_TRUE(knob != NULL);
+        knob->setValueFromID("Z", 0);
+        author(node, kUSDConfigureLayerParamUpAxis);
+    }
+
+    static void setCustomStrings(const NodePtr& node,
+                                 const std::map<std::string, std::string>& values)
+    {
+        KnobLayerCustomData* knob = getKnob<KnobLayerCustomData>(node, kUSDConfigureLayerParamCustomData);
+        ASSERT_TRUE(knob != NULL);
+        std::list<std::vector<std::string>> rows;
+        for (const std::pair<const std::string, std::string>& value : values) {
+            rows.push_back({ value.first, "String", value.second });
+        }
+        knob->setTable(rows);
+    }
+
+    // The string LOOK and the integer TAKE.
+    static void setStageVariables(const NodePtr& node,
+                                  const char* look,
+                                  const char* take)
+    {
+        KnobLayerCustomData* knob = getKnob<KnobLayerCustomData>(node, kUSDConfigureLayerParamStageVariables);
+        ASSERT_TRUE(knob != NULL);
+        knob->setTable({ { "LOOK", "String", look }, { "TAKE", "Integer", take } });
+    }
+
+    static void expectStageVariables(const PXR_NS::SdfLayerRefPtr& layer,
+                                     const std::string& look,
+                                     std::int64_t take)
+    {
+        PXR_NS::VtDictionary expected;
+        expected["LOOK"] = PXR_NS::VtValue(look);
+        expected["TAKE"] = PXR_NS::VtValue(take);
+        EXPECT_TRUE(expected == layer->GetExpressionVariables()) << PXR_NS::TfStringify(layer->GetExpressionVariables());
+    }
+
+    // The fixture's float userProperties:<name>, animated from frame 1 to frame 2.
+    NodePtr animate(const NodePtr& input,
+                    const char* name)
+    {
+        NodePtr node = edit(input, name, 1.);
+        KnobDouble* knob = node ? getKnob<KnobDouble>(node, kUSDSetAttributeParamValue) : NULL;
+        EXPECT_TRUE(knob != NULL) << name;
+        if (knob) {
+            knob->setValueAtTime(1., 1., ViewSpec::all(), 0);
+            knob->setValueAtTime(2., 2., ViewSpec::all(), 0);
+        }
+
+        return node;
+    }
+
+    static ScenePayload evaluate(const NodePtr& node)
+    {
+        ScenePayload payload;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+            << error;
+
+        return payload;
+    }
+
+    // Writes input over frames 1 and 2 as shot.usda, in a directory of tmp of the mode's own.
+    PXR_NS::SdfLayerRefPtr writeShot(const NodePtr& input,
+                                     const QTemporaryDir& tmp,
+                                     USDWrite::ExportModeEnum mode)
+    {
+        const QString path = shotDir(tmp, mode) + QString::fromUtf8("/shot.usda");
+        if (!write(input, path, mode)) {
+            return PXR_NS::SdfLayerRefPtr();
+        }
+
+        return PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    }
+
+    static QString shotDir(const QTemporaryDir& tmp,
+                           USDWrite::ExportModeEnum mode)
+    {
+        return tmp.path() + QString::fromUtf8("/mode%1").arg((int)mode);
+    }
+
+    // The file name beside the shot written in layered mode.
+    static PXR_NS::SdfLayerRefPtr openRegion(const QTemporaryDir& tmp,
+                                             const char* name)
+    {
+        return PXR_NS::SdfLayer::FindOrOpen((shotDir(tmp, USDWrite::eExportModeLayered) + QString::fromUtf8("/") + QString::fromUtf8(name)).toStdString());
+    }
+
+    static std::string upAxisOf(const PXR_NS::SdfLayerRefPtr& layer)
+    {
+        PXR_NS::TfToken axis;
+        layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis, &axis);
+
+        return axis.GetString();
+    }
+
+    static double metersPerUnitOf(const PXR_NS::SdfLayerRefPtr& layer)
+    {
+        double metersPerUnit = 0.;
+        layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->metersPerUnit, &metersPerUnit);
+
+        return metersPerUnit;
+    }
+
+    // The string layer's custom data holds under name, empty when it holds none.
+    static std::string customStringOf(const PXR_NS::SdfLayerRefPtr& layer,
+                                      const char* name)
+    {
+        const PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
+
+        return PXR_NS::VtDictionaryIsHolding<std::string>(customData, name) ? PXR_NS::VtDictionaryGet<std::string>(customData, name) : std::string();
+    }
+
+    static void expectTimeRange(const PXR_NS::SdfLayerRefPtr& layer,
+                                double start,
+                                double end)
+    {
+        EXPECT_TRUE(layer->HasStartTimeCode());
+        EXPECT_DOUBLE_EQ(start, layer->GetStartTimeCode());
+        EXPECT_TRUE(layer->HasEndTimeCode());
+        EXPECT_DOUBLE_EQ(end, layer->GetEndTimeCode());
+    }
+
+    // Every field payload sets explicitly, as layer has it.
+    static void expectAgrees(const ScenePayload& payload,
+                             const PXR_NS::SdfLayerRefPtr& layer)
+    {
+        const SceneLayerRegionSettings& settings = SceneOps::getExplicitMetadata(payload);
+
+        EXPECT_FALSE(settings.isEmpty());
+        EXPECT_EQ(std::string((payload.getMetadata().upAxis == SceneMetadata::eUpAxisZ) ? "Z" : "Y"), upAxisOf(layer));
+        EXPECT_EQ(payload.getMetadata().metersPerUnit, metersPerUnitOf(layer));
+        if (settings.comment) {
+            EXPECT_EQ(*settings.comment, layer->GetDocumentation());
+        }
+        if (settings.startTime) {
+            EXPECT_EQ(*settings.startTime, layer->GetStartTimeCode());
+        }
+        if (settings.endTime) {
+            EXPECT_EQ(*settings.endTime, layer->GetEndTimeCode());
+        }
+        if (settings.framesPerSecond) {
+            EXPECT_EQ(*settings.framesPerSecond, layer->GetFramesPerSecond());
+        }
+        const PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
+        for (const SceneLayerCustomDatum& datum : settings.customData) {
+            const PXR_NS::VtDictionary::const_iterator found = customData.find(datum.name);
+            EXPECT_TRUE((found != customData.end()) && (found->second == datum.value)) << datum.name;
+        }
+        const PXR_NS::VtDictionary variables = layer->GetExpressionVariables();
+        for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+            const PXR_NS::VtDictionary::const_iterator found = variables.find(datum.name);
+            EXPECT_TRUE((found != variables.end()) && (found->second == datum.value)) << datum.name;
+        }
+    }
+
+    // Writes looks/red.usda and looks/blue.usda in tmp, whose default prims hold a child Red and
+    // Blue, and returns the expression that names one by the variable LOOK.
+    static std::string writeLooks(const QTemporaryDir& tmp)
+    {
+        const std::string dir = tmp.path().toStdString() + "/looks";
+        EXPECT_TRUE(QDir().mkpath(QString::fromStdString(dir)));
+        for (const std::pair<const char*, const char*>& look : { std::make_pair("red", "Red"), std::make_pair("blue", "Blue") }) {
+            PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateNew(dir + "/" + look.first + ".usda");
+            EXPECT_TRUE(layer && layer->ImportFromString(std::string("#usda 1.0\n(\n    defaultPrim = \"Look\"\n)\n\ndef Xform \"Look\"\n{\n    def Scope \"") + look.second + "\"\n    {\n    }\n}\n") && layer->Save());
+        }
+
+        return "`\"" + dir + "/${LOOK}.usda\"`";
+    }
+
+    // /Variable references a look through expression, and /Fixed always the red one.
+    static std::string expressionScene(const std::string& expression,
+                                       const QTemporaryDir& tmp)
+    {
+        return "#usda 1.0\n\n"
+               "def Xform \"Variable\" (\n"
+               "    prepend references = @"
+            + expression + "@\n"
+                           ")\n"
+                           "{\n"
+                           "    asset texture = @`\"./${LOOK}.png\"`@\n"
+                           "}\n\n"
+                           "def Xform \"Fixed\" (\n"
+                           "    prepend references = @"
+            + tmp.path().toStdString() + "/looks/red.usda@\n"
+                                         ")\n"
+                                         "{\n"
+                                         "}\n";
+    }
+
+    // The stage of root, whose variable LOOK is red, has the red look, and the blue one once LOOK is.
+    static void expectFollowsLook(const PXR_NS::SdfLayerRefPtr& root)
+    {
+        const PXR_NS::SdfPath red("/Variable/Red");
+        const PXR_NS::SdfPath blue("/Variable/Blue");
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(root);
+        ASSERT_TRUE(static_cast<bool>(stage));
+        EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(red)));
+        EXPECT_FALSE(static_cast<bool>(stage->GetPrimAtPath(blue)));
+        EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Fixed/Red"))));
+
+        const PXR_NS::VtDictionary written = root->GetExpressionVariables();
+        PXR_NS::VtDictionary changed = written;
+        changed["LOOK"] = PXR_NS::VtValue(std::string("blue"));
+        root->SetExpressionVariables(changed);
+        EXPECT_FALSE(static_cast<bool>(stage->GetPrimAtPath(red)));
+        EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(blue)));
+        root->SetExpressionVariables(written);
+    }
+
+    static const std::vector<USDWrite::ExportModeEnum> kModes;
+};
+
+const std::vector<USDWrite::ExportModeEnum> USDWriteExplicitMetadataTest::kModes = {
+    USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened, USDWrite::eExportModeFlattenLayers
+};
+
+TEST_F(USDWriteExplicitMetadataTest, TheRootHasTheProjectsValuesWhenNoNodeSetsThem)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    ASSERT_TRUE(reader && a);
+    ProjectPtr project = getApp()->getProject();
+
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(a, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        EXPECT_EQ(std::string(project->isProjectUpAxisZ() ? "Z" : "Y"), upAxisOf(root));
+        EXPECT_EQ(project->getProjectMetersPerUnit(), metersPerUnitOf(root));
+        EXPECT_EQ(project->getProjectFrameRate(), root->GetFramesPerSecond());
+        expectTimeRange(root, 1., 2.);
+        EXPECT_EQ(std::string(), root->GetDocumentation());
+    }
+}
+
+// The region lands in the root file, or in flattened mode is not written at all: either way the
+// root has the values the payload has.
+TEST_F(USDWriteExplicitMetadataTest, ExplicitMetadataLandsOnTheRoot)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr notes = configure(a, "preceding", "");
+    NodePtr b = edit(notes, "b", 2.);
+    ASSERT_TRUE(reader && a && notes && b);
+    setUpAxisZ(notes);
+    setNumber(notes, kUSDConfigureLayerParamMetersPerUnit, 0.5);
+    setNumber(notes, kUSDConfigureLayerParamStartTime, 10.);
+    setNumber(notes, kUSDConfigureLayerParamFramesPerSecond, 30.);
+    setComment(notes, "shot notes");
+    setCustomStrings(notes, { { "department", "lighting" } });
+
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(b, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        EXPECT_EQ(std::string("Z"), upAxisOf(root));
+        EXPECT_EQ(0.5, metersPerUnitOf(root));
+        // The end time is not set, so it stays the written range's.
+        expectTimeRange(root, 10., 2.);
+        EXPECT_EQ(30., root->GetFramesPerSecond());
+        EXPECT_EQ(std::string("shot notes"), root->GetDocumentation());
+        EXPECT_EQ(std::string("lighting"), customStringOf(root, "department"));
+        expectAgrees(evaluate(b), root);
+    }
+}
+
+TEST_F(USDWriteExplicitMetadataTest, SamplesOutsideAnExplicitTimeRangeAreWritten)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = animate(reader, "a");
+    NodePtr notes = configure(a, "preceding", "");
+    ASSERT_TRUE(reader && a && notes);
+    setNumber(notes, kUSDConfigureLayerParamStartTime, 10.);
+    setNumber(notes, kUSDConfigureLayerParamEndTime, 20.);
+
+    const PXR_NS::SdfPath attributePath("/World/Asset/Geo.userProperties:a");
+    const auto expectSamples = [&attributePath](const PXR_NS::SdfLayerRefPtr& layer) {
+        const std::set<double> times = layer->ListTimeSamplesForPath(attributePath);
+        ASSERT_FALSE(times.empty());
+        EXPECT_DOUBLE_EQ(1., *times.begin());
+        EXPECT_DOUBLE_EQ(2., *times.rbegin());
+    };
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(notes, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectTimeRange(root, 10., 20.);
+        expectSamples(root);
+    }
+
+    // The same, saved to a file of its own.
+    setString(notes, kUSDConfigureLayerParamSavePath, "region.usda");
+    QTemporaryDir saved;
+    ASSERT_TRUE(saved.isValid());
+    PXR_NS::SdfLayerRefPtr root = writeShot(notes, saved, USDWrite::eExportModeLayered);
+    PXR_NS::SdfLayerRefPtr region = openRegion(saved, "region.usda");
+    ASSERT_TRUE(root && region);
+    expectTimeRange(root, 10., 20.);
+    expectTimeRange(region, 10., 20.);
+    expectSamples(region);
+}
+
+TEST_F(USDWriteExplicitMetadataTest, ASavedRegionsMetadataIsOnItsFileAndOnTheRoot)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr region = configure(a, "preceding", "region.usda");
+    NodePtr b = edit(region, "b", 2.);
+    ASSERT_TRUE(reader && a && region && b);
+    setUpAxisZ(region);
+    setNumber(region, kUSDConfigureLayerParamStartTime, 10.);
+    setNumber(region, kUSDConfigureLayerParamEndTime, 20.);
+    setNumber(region, kUSDConfigureLayerParamFramesPerSecond, 30.);
+    setComment(region, "lighting pass");
+    setCustomStrings(region, { { "department", "lighting" } });
+
+    const auto expectConfigured = [](const PXR_NS::SdfLayerRefPtr& layer) {
+        EXPECT_EQ(std::string("Z"), upAxisOf(layer));
+        expectTimeRange(layer, 10., 20.);
+        EXPECT_EQ(30., layer->GetFramesPerSecond());
+        EXPECT_EQ(std::string("lighting pass"), layer->GetDocumentation());
+        EXPECT_EQ(std::string("lighting"), customStringOf(layer, "department"));
+    };
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(b, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectConfigured(root);
+    }
+    PXR_NS::SdfLayerRefPtr file = openRegion(tmp, "region.usda");
+    ASSERT_TRUE(static_cast<bool>(file));
+    EXPECT_TRUE(hasEdit(file, "a"));
+    expectConfigured(file);
+}
+
+TEST_F(USDWriteExplicitMetadataTest, StageVariablesLandOnTheRoot)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr variables = configure(a, "preceding", "");
+    NodePtr b = edit(variables, "b", 2.);
+    ASSERT_TRUE(reader && a && variables && b);
+    setStageVariables(variables, "red", "3");
+
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(b, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectStageVariables(root, "red", 3);
+        expectAgrees(evaluate(b), root);
+    }
+}
+
+TEST_F(USDWriteExplicitMetadataTest, ASavedRegionsStageVariablesAreOnItsFileAndOnTheRoot)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr region = configure(a, "preceding", "region.usda");
+    NodePtr b = edit(region, "b", 2.);
+    ASSERT_TRUE(reader && a && region && b);
+    setStageVariables(region, "red", "3");
+
+    PXR_NS::SdfLayerRefPtr root = writeShot(b, tmp, USDWrite::eExportModeLayered);
+    PXR_NS::SdfLayerRefPtr file = openRegion(tmp, "region.usda");
+    ASSERT_TRUE(root && file);
+    EXPECT_TRUE(hasEdit(file, "a"));
+    expectStageVariables(root, "red", 3);
+    expectStageVariables(file, "red", 3);
+}
+
+TEST_F(USDWriteExplicitMetadataTest, AReferenceThroughAnExpressionInAFileFollowsTheVariable)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string expression = writeLooks(tmp);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    PXR_NS::SdfLayerRefPtr scene = PXR_NS::SdfLayer::CreateNew(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(scene));
+    ASSERT_TRUE(scene->ImportFromString(expressionScene(expression, tmp)));
+    ASSERT_TRUE(scene->Save());
+    NodePtr reader = after(PLUGINID_NATRON_USDREAD, NodePtr());
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path.toStdString());
+    NodePtr variables = configure(reader, "preceding", "");
+    ASSERT_TRUE(bool(variables));
+    setStageVariables(variables, "red", "3");
+
+    for (const USDWrite::ExportModeEnum mode : { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattenLayers }) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(variables, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectStageVariables(root, "red", 3);
+        expectFollowsLook(root);
+    }
+}
+
+TEST_F(USDWriteExplicitMetadataTest, ASublayerThroughAnExpressionInAFileFollowsTheVariable)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string expression = writeLooks(tmp);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    PXR_NS::SdfLayerRefPtr scene = PXR_NS::SdfLayer::CreateNew(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(scene));
+    ASSERT_TRUE(scene->ImportFromString("#usda 1.0\n(\n    subLayers = [\n        @" + expression + "@\n    ]\n)\n"));
+    ASSERT_TRUE(scene->Save());
+    NodePtr reader = after(PLUGINID_NATRON_USDREAD, NodePtr());
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(path.toStdString());
+    NodePtr variables = configure(reader, "preceding", "");
+    ASSERT_TRUE(bool(variables));
+    setStageVariables(variables, "red", "3");
+
+    PXR_NS::SdfLayerRefPtr root = writeShot(variables, tmp, USDWrite::eExportModeLayered);
+    ASSERT_TRUE(static_cast<bool>(root));
+    expectStageVariables(root, "red", 3);
+    const std::vector<std::string> subLayers = scene->GetSubLayerPaths();
+    EXPECT_EQ(std::vector<std::string>(1, expression), subLayers);
+
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(root);
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Look/Red"))));
+    PXR_NS::VtDictionary changed = root->GetExpressionVariables();
+    changed["LOOK"] = PXR_NS::VtValue(std::string("blue"));
+    root->SetExpressionVariables(changed);
+    EXPECT_FALSE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Look/Red"))));
+    EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Look/Blue"))));
+}
+
+// A layer of the scene itself, whose asset paths the write rewrites in both modes.
+TEST_F(USDWriteExplicitMetadataTest, AReferenceThroughAnExpressionInTheSceneIsWrittenAsAuthored)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string expression = writeLooks(tmp);
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("expression");
+    ASSERT_TRUE(layer->ImportFromString(expressionScene(expression, tmp)));
+    NodePtr variables = configure(read(kLayerStackScene), "preceding", "");
+    ASSERT_TRUE(bool(variables));
+    setStageVariables(variables, "red", "3");
+    const ScenePayload scene = SceneOps::appendLayer(evaluate(variables), layer, 1);
+
+    for (const USDWrite::ExportModeEnum mode : { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattenLayers }) {
+        SCOPED_TRACE((int)mode);
+        ExportSettings settings;
+        settings.outputPath = shotDir(tmp, mode) + QString::fromUtf8("/shot.usda");
+        settings.exportMode = mode;
+        UsdExport::ExportReport report;
+        ASSERT_TRUE(UsdExport::writeScene(scene, settings, &report)) << report.error.toStdString();
+        PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::FindOrOpen(settings.outputPath.toStdString());
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectStageVariables(root, "red", 3);
+        expectFollowsLook(root);
+
+        const auto referenceOf = [&root](const char* path) {
+            PXR_NS::SdfReferenceListOp references;
+            root->HasField(PXR_NS::SdfPath(path), PXR_NS::SdfFieldKeys->References, &references);
+            const std::vector<PXR_NS::SdfReference> items = references.GetAppliedItems();
+
+            return (items.size() == 1) ? items[0].GetAssetPath() : std::string();
+        };
+        EXPECT_EQ(expression, referenceOf("/Variable"));
+        EXPECT_EQ(std::string("../looks/red.usda"), referenceOf("/Fixed"));
+        const PXR_NS::SdfAttributeSpecHandle texture = root->GetAttributeAtPath(PXR_NS::SdfPath("/Variable.texture"));
+        ASSERT_TRUE(static_cast<bool>(texture));
+        const PXR_NS::VtValue texturePath = texture->GetDefaultValue();
+        ASSERT_TRUE(texturePath.IsHolding<PXR_NS::SdfAssetPath>());
+        EXPECT_EQ(std::string("`\"./${LOOK}.png\"`"), texturePath.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+    }
+}
+
+TEST_F(USDWriteExplicitMetadataTest, ALayerBreakKeepsTheMetadataOnTheRoot)
+{
+    NodePtr reader = read(kLayerStackScene);
+    ASSERT_TRUE(bool(reader));
+
+    for (const bool breakFirst : { true, false }) {
+        SCOPED_TRACE(breakFirst ? "break, then configure" : "configure, then break");
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        NodePtr a = edit(reader, "a", 1.);
+        NodePtr above = (a && breakFirst) ? layerBreak(a) : a;
+        NodePtr notes = configure(above, "preceding", "");
+        NodePtr below = (notes && !breakFirst) ? layerBreak(notes) : notes;
+        NodePtr b = edit(below, "b", 2.);
+        ASSERT_TRUE(a && above && notes && below && b);
+        setUpAxisZ(notes);
+        setNumber(notes, kUSDConfigureLayerParamStartTime, 10.);
+        setComment(notes, "shot notes");
+        setCustomStrings(notes, { { "department", "lighting" } });
+
+        for (const USDWrite::ExportModeEnum mode : kModes) {
+            SCOPED_TRACE((int)mode);
+            PXR_NS::SdfLayerRefPtr root = writeShot(b, tmp, mode);
+            ASSERT_TRUE(static_cast<bool>(root));
+            EXPECT_TRUE(hasEdit(root, "b"));
+            EXPECT_FALSE(hasEdit(root, "a"));
+            EXPECT_EQ(std::string("Z"), upAxisOf(root));
+            expectTimeRange(root, 10., 2.);
+            EXPECT_EQ(std::string("shot notes"), root->GetDocumentation());
+            EXPECT_EQ(std::string("lighting"), customStringOf(root, "department"));
+        }
+    }
+}
+
+// The region with no Save Path is the root file's own, so its values win there over those of the
+// stronger region, which has a file. Only a layered write tells the two apart.
+TEST_F(USDWriteExplicitMetadataTest, ARegionOfTheRootWinsOverAStrongerSavedOne)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr notes = configure(a, "preceding", "");
+    NodePtr b = edit(notes, "b", 2.);
+    NodePtr saved = configure(b, "preceding", "region.usda");
+    NodePtr c = edit(saved, "c", 3.);
+    ASSERT_TRUE(reader && a && notes && b && saved && c);
+    setNumber(notes, kUSDConfigureLayerParamStartTime, 10.);
+    setComment(notes, "root notes");
+    setCustomStrings(notes, { { "owner", "root" } });
+    setNumber(saved, kUSDConfigureLayerParamStartTime, 20.);
+    setNumber(saved, kUSDConfigureLayerParamEndTime, 90.);
+    setComment(saved, "region notes");
+    setCustomStrings(saved, { { "owner", "region" }, { "department", "lighting" } });
+
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        const bool layered = (mode == USDWrite::eExportModeLayered);
+        PXR_NS::SdfLayerRefPtr root = writeShot(c, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        expectTimeRange(root, layered ? 10. : 20., 90.);
+        EXPECT_EQ(std::string(layered ? "root notes" : "region notes"), root->GetDocumentation());
+        EXPECT_EQ(std::string(layered ? "root" : "region"), customStringOf(root, "owner"));
+        EXPECT_EQ(std::string("lighting"), customStringOf(root, "department"));
+    }
+    PXR_NS::SdfLayerRefPtr file = openRegion(tmp, "region.usda");
+    ASSERT_TRUE(static_cast<bool>(file));
+    EXPECT_TRUE(hasEdit(file, "b"));
+    EXPECT_FALSE(hasEdit(file, "a"));
+    expectTimeRange(file, 20., 90.);
+    EXPECT_EQ(std::string("region notes"), file->GetDocumentation());
+    EXPECT_EQ(std::string("region"), customStringOf(file, "owner"));
+}
+
+TEST_F(USDWriteExplicitMetadataTest, MergedConfiguredBranchesReachTheRootFieldByField)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr weaker = configure(a, "preceding", "weaker.usda");
+    NodePtr stronger = configure(light("/Key"), "preceding", "stronger.usda");
+    ASSERT_TRUE(reader && a && weaker && stronger);
+    NodePtr merged = merge({ weaker, stronger });
+    NodePtr d = edit(merged, "d", 4.);
+    ASSERT_TRUE(merged && d);
+    setUpAxisZ(weaker);
+    setNumber(weaker, kUSDConfigureLayerParamStartTime, 10.);
+    setComment(weaker, "weaker");
+    setCustomStrings(weaker, { { "owner", "weaker" }, { "first", "1" } });
+    setNumber(stronger, kUSDConfigureLayerParamEndTime, 90.);
+    setComment(stronger, "stronger");
+    setCustomStrings(stronger, { { "owner", "stronger" }, { "second", "2" } });
+
+    for (const USDWrite::ExportModeEnum mode : kModes) {
+        SCOPED_TRACE((int)mode);
+        PXR_NS::SdfLayerRefPtr root = writeShot(d, tmp, mode);
+        ASSERT_TRUE(static_cast<bool>(root));
+        EXPECT_EQ(std::string("Z"), upAxisOf(root));
+        expectTimeRange(root, 10., 90.);
+        EXPECT_EQ(std::string("stronger"), root->GetDocumentation());
+        EXPECT_EQ(std::string("stronger"), customStringOf(root, "owner"));
+        EXPECT_EQ(std::string("1"), customStringOf(root, "first"));
+        EXPECT_EQ(std::string("2"), customStringOf(root, "second"));
+        expectAgrees(evaluate(d), root);
+    }
+
+    PXR_NS::SdfLayerRefPtr weakerFile = openRegion(tmp, "weaker.usda");
+    PXR_NS::SdfLayerRefPtr strongerFile = openRegion(tmp, "stronger.usda");
+    ASSERT_TRUE(weakerFile && strongerFile);
+    EXPECT_EQ(10., weakerFile->GetStartTimeCode());
+    EXPECT_FALSE(weakerFile->HasEndTimeCode());
+    EXPECT_EQ(std::string("weaker"), weakerFile->GetDocumentation());
+    EXPECT_EQ(std::string("weaker"), customStringOf(weakerFile, "owner"));
+    EXPECT_EQ(std::string(), customStringOf(weakerFile, "second"));
+    EXPECT_EQ(90., strongerFile->GetEndTimeCode());
+    EXPECT_FALSE(strongerFile->HasStartTimeCode());
+    EXPECT_EQ(std::string("stronger"), strongerFile->GetDocumentation());
+    EXPECT_EQ(std::string("stronger"), customStringOf(strongerFile, "owner"));
+    EXPECT_EQ(std::string(), customStringOf(strongerFile, "first"));
 }
 
 // Two branches each saving their layers to lights.usda.

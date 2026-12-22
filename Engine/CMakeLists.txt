@@ -278,6 +278,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDSetAttribute.md
 )
 # tools/shaders/audit_shader_nodes.py names each shader's page after its plug-in ID.
 file(GLOB NatronEngine_SHADER_NODE_DOCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/shaders/*/*.md")

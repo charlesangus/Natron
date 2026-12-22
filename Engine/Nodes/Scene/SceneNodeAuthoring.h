@@ -36,6 +36,7 @@
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
@@ -258,6 +259,16 @@ void appendUpstreamMetadata(const ScenePayload& upstream,
  * and metersPerUnit from edit.
  **/
 void authorLayerMetadata(const SceneLayerEdit& edit);
+
+/**
+ * @brief Authors edit.layer's stage metadata as authorLayerMetadata() does, then every field
+ * settings holds over it. The up axis and metres per unit settings does not hold stay upstream's,
+ * and the project's only on an empty upstream. The save path and the colour fields are not
+ * authored: they concern the files a write makes. The fields authored from settings are recorded in
+ * edit.explicitMetadata, so the layers of the nodes downstream do not override them.
+ **/
+void authorExplicitLayerMetadata(const SceneLayerEdit& edit,
+                                 const SceneLayerRegionSettings& settings);
 
 /**
  * @brief authorLayerMetadata(), then opens a stage on edit.layer alone, so the node can author

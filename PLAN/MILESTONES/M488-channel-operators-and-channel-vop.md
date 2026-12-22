@@ -12,6 +12,7 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Decisions
 
+- 2026-12-22 — Stretch/Resample defaults (implementer): Resample Method Linear, Resample's Method New Rate Same Time Range, Cycle Length 360 behind the Correct For Cycles toggle; Constant Area scales values by new rate over old so the area over time is kept.
 - 2026-12-22 — Stretch and Resample name their own method knob `resampleMethod` (Resample Method), since the Curve page already has `interpolation`; Resample's Cycle Length is a value range used to unwrap wrapping values, not a time (PM).
 - 2026-12-22 — Cycle: neighbouring cycles share their boundary sample; blending treats the cycles as endless, so the output loops; Add ramps the jump into the earlier cycle; Bias bends u to u + Bias·u·(1−u); Step offsets cycle c by c × (last − first) and is off with Mirror Cycles (implementer).
 - 2026-12-22 — Implementation departures (implementer): Spring's script name is `initialConditionsFromCurve` to match its label; Slope has the shared Units knob (default Seconds); Area's Unit Values defaults to Relative To Start End; Lag Magnitude uses the Up values only; input ports `in1` and up are curve ports without a knob so Show Port can reveal and hide them.
@@ -90,7 +91,7 @@ Every node task in this phase and the next two does the same set of things. It c
   - verify: `CurveNetShift.SamplesBitIdenticalStartMoves`, `.EndReference`, `.ScrollOffset`; `CurveNetTrim.ExteriorKeepsRange`, `.InteriorJoins`, `.RelativeUnits`.
   - size: M
 
-- [ ] M488.P3.T2 — `curve_Stretch` and `curve_Resample`
+- [x] M488.P3.T2 — `curve_Stretch` and `curve_Resample`
   - files: per the phase note, `CurveNetStretch`, `CurveNetResample`, a shared `Engine/Nodes/Network/CurveNet/CurveNetResampling.{h,cpp}`
   - approach: Category "Time". Shared interpolation for the new samples: No Interpolation, Linear, Cubic, Pulse Preserve, Constant Area (the area-preserving box average). Stretch: `interpolation`, `unitValues`, `start`, `end`, `lengthScale` (Length Scale, 1), `reverseInterval` (Reverse Interval, off). Resample: `method` (Method: Same Rate New Interval, New Rate Same Time Range, New Rate Same Index Range, New Rate New Interval), `sampleRate` (Sample Rate, 24), `unitValues`, `start`, `end`, `interpolation`, `correctForCycles` (off), `cycleLength` (Cycle Length, in `units`).
   - verify: `CurveNetResampling.ConstantAreaPreservesSum`, `.PulsePreserveKeepsPeaks`; `CurveNetStretch.DoubleLength`, `.Reverse`; `CurveNetResample.EachMethod`, `.SameRateSameRangeBitIdentical`, `.CycleCorrection`.
@@ -207,3 +208,4 @@ Every node task in this phase and the next two does the same set of things. It c
 **Verification gate:** One build per phase with the full ctest; PR CI green, including debug asserts. In `Tests`: `CurveNet*:CurveKernel*:KernelCodegen*:KernelCodegenGroup*:KernelGroup*:KernelContextNodes*:GeoKernelGraph*`. In `GuiTests`: `CurveNetCurveGui*:CurveNetworkUndo*`. GUI scripts with explicit `--gui`: `Tests/gui/curve_operators_workflow.py`, `Tests/gui/curve_kernel_graph_workflow.py`, `Tests/gui/curve_network_toolbar.py`, `Tests/gui/curve_network_workflow.py`, `Tests/gui/curve_net_view.py`, `Tests/gui/geo_kernel_graph_workflow.py`, `Tests/gui/kernel_group_ports.py`, `Tests/gui/node_icons_present.py`. P6.T3's screenshots, one file each, go to F32's collected UAT.
 - 2026-12-22 — P1 committed fa30c1cf4e, P2 committed 1497f4051d on milestone/m488-curve-operators (compile and tests pending in gate 2).
 - 2026-12-22 — P3.T1 and P3.T3 committed c25609c461.
+- 2026-12-22 — P3.T2 committed 72141d0bab.

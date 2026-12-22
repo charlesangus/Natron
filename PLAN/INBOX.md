@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-22 — MoonRay abort timing failure in M524 - Vertical Node Style PR CI
+- type: change-request
+- refs: M906, M908
+- from: natron-executor-4
+
+PR #738 CI (run 50947168222, debug Test job, 2e5a2928d0): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (18.3 s) and failed again on ctest's rerun (40.1 s). M524 changes only node-graph drawing. Failed jobs re-run. Evidence for M908 - MoonRay First Pass Blocks Cancel and M906 - Gate Flakes Round 2.
+
 ### 2026-12-21 — retry flake in M969 - LensDistortion Scene Mode Overlay And Chain Tests gate 1
 - type: change-request
 - refs: M906

@@ -106,7 +106,7 @@ Gate 7 (run 50914825596, fast, e08c283dc3): `Rows/EdgePolicyMatrixTest` timed ou
 - refs: M916
 - from: natron-executor-1
 
-Run 50892863177 (release preset, bd65c2492c): linking `Tests/Tests` died with "ld terminated with signal 9 [Killed]" on attempt 1 and again on the failed-jobs rerun (attempt 2). Every object had compiled. The gate moved to the fast preset. Evidence for M916 - Tests Link Runner OOM.
+Run 50892863177 (release preset, bd65c2492c): linking `Tests/Tests` died with "ld terminated with signal 9 [Killed]" on attempt 1 and again on the failed-jobs rerun (attempt 2). Every object had compiled. The gate moved to the fast preset. Evidence for M916 - Tests Link Runner OOM. Again in PR #724 CI run 50985230636 (release build job, 0c311b2e50, 2026-12-22).
 
 ### 2026-12-21 — retry flakes in M565 - USDConfigureLayer Node PR CI
 - type: change-request

@@ -39,18 +39,8 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Lists every notification of the session, newest first: severity icon, time, title, message
- * and repeat count. Unlike the bell's history it keeps the notifications dismissed there; only its own
- * Clear button drops them. The rows follow the application's NotificationCenter as notifications are
- * posted from any thread, and are narrowed by a severity filter and a text filter.
- *
- * Scripts find its widgets by object name: messagesPanel, messagesSeverityFilter (All, Warnings and
- * Errors, Errors), messagesTextFilter, messagesStatus, messagesClear, messagesShowErrorLog,
- * messagesList (whose layout holds the rows in display order), messagesEmpty, and one messagesRow per
- * notification with the labels messagesRowTitle, messagesRowTime, messagesRowCount and
- * messagesRowMessage. A row carries the notificationId and severity ("info", "warning" or "error")
- * properties; the panel mirrors the rows it shows and holds into natronMessagesShown and
- * natronMessagesTotal.
+ * @brief Unlike the bell's history, keeps the notifications dismissed there; only its own Clear button
+ * drops them from the NotificationCenter.
  **/
 class MessagesPanel
     : public QWidget,

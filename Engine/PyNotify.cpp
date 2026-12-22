@@ -59,6 +59,9 @@ takePythonError()
             PyErr_Clear();
         }
     }
+    if (text.empty() && type && PyType_Check(type)) {
+        text = reinterpret_cast<PyTypeObject*>(type)->tp_name;
+    }
     Py_XDECREF(type);
     Py_XDECREF(value);
     Py_XDECREF(traceback);
@@ -105,6 +108,7 @@ parseActions(PyObject* actions,
             action.label = QString::fromStdString(PyStringToStdString(label));
             std::shared_ptr<PyObject> held = holdPythonObject(callable);
             action.callback = [held]() {
+                bool failed = false;
                 std::string error;
                 {
                     PythonGILLocker pgl;
@@ -112,11 +116,12 @@ parseActions(PyObject* actions,
                     if (result) {
                         Py_DECREF(result);
                     } else {
+                        failed = true;
                         error = takePythonError();
                     }
                 }
-                if (!error.empty()) {
-                    throw std::runtime_error(error);
+                if (failed) {
+                    throw std::runtime_error(error.empty() ? std::string("Python exception") : error);
                 }
             };
             parsed->push_back(action);

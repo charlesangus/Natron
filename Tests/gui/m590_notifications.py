@@ -268,6 +268,17 @@ try:
               "the ones pushed out are in the history (got %r)" % nc.titles())
         yield from empty_history()
 
+        notify("info", "Held", "kept by the mouse at the limit")
+        ok = yield from shows("Held")
+        require(ok, "the card to hover is shown")
+        require(nc.hover("Held", True), "the mouse entered the card")
+        for title in ("H1", "H2", "H3", "H4"):
+            notify("error", title, "message of " + title)
+        ok = yield from shows("Held", "H2", "H3", "H4")
+        check(ok, "a full stack keeps the hovered card and drops the oldest other one (got %r)" % nc.titles())
+        require(nc.hover("Held", False), "the mouse left the card")
+        yield from empty_history()
+
         gt.section("other thread")
         durations = []
 

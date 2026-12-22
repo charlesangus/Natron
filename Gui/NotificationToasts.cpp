@@ -704,6 +704,12 @@ NotificationToastCard::refreshTime()
     _timeLabel->setText(ageText(_time));
 }
 
+bool
+NotificationToastCard::isHovered() const
+{
+    return _hovered;
+}
+
 void
 NotificationToastCard::setTimeout(int timeoutMs)
 {
@@ -829,13 +835,18 @@ NotificationToasts::NotificationToasts(Gui* gui,
 
     _gui->installEventFilter(this);
     _statusBar->installEventFilter(this);
+    _anchor->installEventFilter(this);
 
     scheduleRefresh();
 }
 
 NotificationToasts::~NotificationToasts()
 {
-    // The cards are children of the main window, which is being destroyed too and deletes them.
+    // The cards are children of the main window, which can outlive the anchor.
+    if (_historyShown) {
+        qApp->removeEventFilter(this);
+    }
+    discardAll();
 }
 
 bool
@@ -918,7 +929,7 @@ NotificationToasts::eventFilter(QObject* watched,
         default:
             break;
         }
-    } else if (watched == _statusBar) {
+    } else if ((watched == _statusBar) || (watched == _anchor)) {
         switch (event->type()) {
         case QEvent::Hide:
         case QEvent::Move:
@@ -1015,14 +1026,24 @@ NotificationToasts::addToast(const Notification& entry)
         return;
     }
     if (_toasts.size() >= (std::size_t)kMaxToasts) {
-        std::map<quint64, NotificationSeverityEnum>::iterator evicted = _toasts.begin();
+        // The oldest toast that would leave by itself makes room, else the oldest; never the one under the mouse.
+        std::map<quint64, NotificationSeverityEnum>::iterator evicted = _toasts.end();
         for (std::map<quint64, NotificationSeverityEnum>::iterator it = _toasts.begin(); it != _toasts.end(); ++it) {
+            const std::map<quint64, QPointer<NotificationToastCard>>::const_iterator card = _cards.find(it->first);
+            if ((card != _cards.end()) && card->second && card->second->isHovered()) {
+                continue;
+            }
+            if (evicted == _toasts.end()) {
+                evicted = it;
+            }
             if (timeoutFor(it->second) > 0) {
                 evicted = it;
                 break;
             }
         }
-        _toasts.erase(evicted);
+        if (evicted != _toasts.end()) {
+            _toasts.erase(evicted);
+        }
     }
     _toasts[entry.id] = entry.severity;
 }
@@ -1096,7 +1117,11 @@ NotificationToasts::arrange(const std::deque<Notification>& entries,
     const int margin = TO_DPIX(kWindowMargin);
     const int gap = TO_DPIY(kCardGap);
     const QWidget* menu = _gui->menuWidget();
-    const int right = _gui->width() - margin;
+    // Permanent status-bar widgets added later can sit right of the bell, which the stack stays aligned with.
+    int right = _gui->width() - margin;
+    if (_anchor->isVisible()) {
+        right = std::max(margin + 1, std::min(right, _anchor->mapTo(_gui, QPoint(_anchor->width(), 0)).x()));
+    }
     const int width = std::max(1, std::min((int)TO_DPIX(kCardWidth), right - margin));
     const int top = ((menu && menu->isVisible()) ? menu->geometry().bottom() + 1 : 0) + gap;
     int bottom = (_statusBar->isVisible() ? _statusBar->y() : _gui->height()) - gap;

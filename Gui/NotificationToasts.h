@@ -121,10 +121,6 @@ private:
     bool _leaving;
 };
 
-/**
- * @brief One notification: severity icon, title, message, age, repeat count, close button and its
- * action buttons.
- **/
 class NotificationToastCard
     : public NotificationFloat {
     GCC_DIAG_SUGGEST_OVERRIDE_OFF
@@ -139,6 +135,8 @@ public:
     void setOccurrences(int count, const QDateTime& time);
 
     void refreshTime();
+
+    bool isHovered() const;
 
     /**
      * @brief Emits expired() after timeoutMs without the mouse over the card, counting from now or

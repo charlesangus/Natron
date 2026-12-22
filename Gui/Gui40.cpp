@@ -652,6 +652,26 @@ Gui::getPropertiesPaneState() const
     return tab->currentWidget() == bin ? eShown : eHiddenTab;
 }
 
+static FloatingWidget*
+showFloatingWindowOf(TabWidget* pane)
+{
+    for (QWidget* p = pane->parentWidget(); p; p = p->parentWidget()) {
+        FloatingWidget* floating = dynamic_cast<FloatingWidget*>(p);
+        if (floating) {
+            if (floating->isMinimized()) {
+                floating->showNormal();
+            } else {
+                floating->show();
+            }
+            floating->raise();
+
+            return floating;
+        }
+    }
+
+    return 0;
+}
+
 void
 Gui::revealPropertiesPane()
 {
@@ -664,14 +684,8 @@ Gui::revealPropertiesPane()
         return;
     }
     tab->setCurrentWidget(bin);
-    for (QWidget* p = tab->parentWidget(); p; p = p->parentWidget()) {
-        FloatingWidget* floating = dynamic_cast<FloatingWidget*>(p);
-        if (floating) {
-            floating->show();
-            floating->raise();
-            floating->activateWindow();
-            break;
-        }
+    if (FloatingWidget* floating = showFloatingWindowOf(tab)) {
+        floating->activateWindow();
     }
 }
 
@@ -920,6 +934,7 @@ Gui::showMessagesPanel()
     TabWidget* pane = panel->getParentPane();
     if (pane) {
         pane->setCurrentWidget(panel);
+        showFloatingWindowOf(pane);
 
         return;
     }

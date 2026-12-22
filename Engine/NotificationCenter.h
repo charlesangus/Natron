@@ -101,9 +101,9 @@ public:
     virtual ~NotificationCenter();
 
     /**
-     * @brief Appends a notification, or merges it into the newest one when severity, title and message are all
-     * equal (count is incremented and the entry becomes unread and undismissed again, keeping the actions it was
-     * first posted with). The oldest entry is dropped past kMaxEntries.
+     * @brief Appends a notification, or merges it into the newest one when severity, title, message and action
+     * labels are all equal (count is incremented, the entry becomes unread and undismissed again, and its actions
+     * become the ones of this post). The oldest entry is dropped past kMaxEntries.
      * When writeToErrorLog is set the message is also written to the error log with the title as context.
      * @returns the id of the entry holding the notification.
      **/
@@ -128,12 +128,6 @@ public:
 
     // dismiss() for every entry.
     void dismissAll();
-
-    /**
-     * @brief Drops one notification altogether.
-     * @returns false when no entry has that id.
-     **/
-    bool remove(quint64 id);
 
     /**
      * @brief Runs the callback of the action at index of the notification id: at once on the main thread, else

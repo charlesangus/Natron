@@ -281,36 +281,41 @@ TEST_F(NotificationCenterTest, RunActionFromAWorkerThreadIsQueuedToTheMainThread
     EXPECT_FALSE(ranOnWorker.load());
 }
 
-TEST_F(NotificationCenterTest, MergedRepeatKeepsTheFirstActions)
+TEST_F(NotificationCenterTest, MergedRepeatRunsTheNewestActions)
 {
     NotificationCenter center;
     int first = 0;
     int second = 0;
     const QString title = QString::fromUtf8("a");
     const QString message = QString::fromUtf8("same");
-    center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("First", [&first]() { ++first; })), false, false);
-    const quint64 id = center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("Second", [&second]() { ++second; })), false, false);
+    center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("Retry", [&first]() { ++first; })), false, false);
+    const quint64 id = center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("Retry", [&second]() { ++second; })), false, false);
     const std::deque<Notification> entries = center.entries();
     ASSERT_EQ(entries.size(), (size_t)1);
     EXPECT_EQ(entries.back().count, 2);
     ASSERT_EQ(entries.back().actions.size(), (size_t)1);
-    EXPECT_EQ(entries.back().actions[0].label, QString::fromUtf8("First"));
+    EXPECT_EQ(entries.back().actions[0].label, QString::fromUtf8("Retry"));
     EXPECT_TRUE(center.runAction(id, 0));
-    EXPECT_EQ(first, 1);
-    EXPECT_EQ(second, 0);
+    EXPECT_EQ(first, 0);
+    EXPECT_EQ(second, 1);
 }
 
-TEST_F(NotificationCenterTest, RemoveDismissesOneNotification)
+TEST_F(NotificationCenterTest, PostsWithDifferentActionsDoNotMerge)
 {
     NotificationCenter center;
-    const quint64 a = center.post(eNotificationSeverityInfo, QString::fromUtf8("a"), QString::fromUtf8("1"), false, false);
-    const quint64 b = center.post(eNotificationSeverityError, QString::fromUtf8("b"), QString::fromUtf8("2"), false, false);
-    EXPECT_TRUE(center.remove(a));
-    EXPECT_FALSE(center.remove(a));
+    const QString title = QString::fromUtf8("a");
+    const QString message = QString::fromUtf8("same");
+    center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("First", []() { })), false, false);
+    center.post(eNotificationSeverityInfo, title, message, std::vector<NotificationAction>(1, makeAction("Second", []() { })), false, false);
+    center.post(eNotificationSeverityInfo, title, message, false, false);
     const std::deque<Notification> entries = center.entries();
-    ASSERT_EQ(entries.size(), (size_t)1);
-    EXPECT_EQ(entries.back().id, b);
-    EXPECT_EQ(center.unreadCount(), 1);
+    ASSERT_EQ(entries.size(), (size_t)3);
+    EXPECT_EQ(entries[0].actions[0].label, QString::fromUtf8("First"));
+    EXPECT_EQ(entries[1].actions[0].label, QString::fromUtf8("Second"));
+    EXPECT_TRUE(entries[2].actions.empty());
+    for (const Notification& e : entries) {
+        EXPECT_EQ(e.count, 1);
+    }
 }
 
 TEST_F(NotificationCenterTest, DismissedNotificationsStayInTheEntries)

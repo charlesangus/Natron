@@ -35,6 +35,26 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+
+bool
+sameActionLabels(const std::vector<NotificationAction>& a,
+                 const std::vector<NotificationAction>& b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].label != b[i].label) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+} // anon namespace
+
 NotificationCenter::NotificationCenter(QObject* parent)
     : QObject(parent)
     , _mutex()
@@ -70,11 +90,16 @@ NotificationCenter::post(NotificationSeverityEnum severity,
     // Dropped entries are destroyed after the lock is released: an action's callback may hold a Python
     // object whose release takes the GIL, which a Python thread posting right now holds while it waits for the lock.
     std::vector<Notification> dropped;
+    std::vector<NotificationAction> replacedActions;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (!_entries.empty()) {
             Notification& newest = _entries.back();
-            if ((newest.severity == severity) && (newest.title == title) && (newest.message == message)) {
+            if ((newest.severity == severity) && (newest.title == title) && (newest.message == message) && sameActionLabels(newest.actions, actions)) {
+                // Callbacks cannot be compared, so the newest post's are kept: the merged card must not run
+                // state captured by an earlier post. The replaced ones are released after the lock, like dropped.
+                replacedActions.swap(newest.actions);
+                newest.actions = actions;
                 ++newest.count;
                 newest.read = false;
                 newest.dismissed = false;
@@ -224,29 +249,6 @@ NotificationCenter::dismissAll()
     if (modified) {
         Q_EMIT changed();
     }
-}
-
-bool
-NotificationCenter::remove(quint64 id)
-{
-    bool removed = false;
-    Notification dropped;
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        for (std::deque<Notification>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
-            if (it->id == id) {
-                dropped = std::move(*it);
-                _entries.erase(it);
-                removed = true;
-                break;
-            }
-        }
-    }
-    if (removed) {
-        Q_EMIT changed();
-    }
-
-    return removed;
 }
 
 bool

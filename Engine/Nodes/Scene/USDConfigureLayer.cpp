@@ -25,19 +25,28 @@
 
 #include "USDConfigureLayer.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
 #include <QString>
+#include <QStringList>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CustomDataRows.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -56,6 +65,7 @@ struct USDConfigureLayer::Knobs {
     KnobStringWPtr colorManagementSystem;
     KnobStringWPtr renderSettingsPrimPath;
     KnobLayerCustomDataWPtr customData;
+    KnobLayerCustomDataWPtr stageVariables;
     AuthoredKnobSet authored;
 };
 
@@ -135,7 +145,9 @@ USDConfigureLayer::initializeKnobs()
         { &_knobs->startTime, kUSDConfigureLayerParamStartTime, tr("Start Time"), tr("The file's first time code."), 1. },
         { &_knobs->endTime, kUSDConfigureLayerParamEndTime, tr("End Time"), tr("The file's last time code."), 1. },
         { &_knobs->timeCodesPerSecond, kUSDConfigureLayerParamTimeCodesPerSecond, tr("Time Codes Per Second"),
-          tr("How many time codes make one second of the file's animation."), 24. },
+          tr("How many time codes make one second of the file's animation. It sets the rate of this layer and "
+             "the one later nodes see; existing samples are never rescaled."),
+          24. },
         { &_knobs->framesPerSecond, kUSDConfigureLayerParamFramesPerSecond, tr("Frames Per Second"),
           tr("The playback rate the file suggests."), 24. },
     };
@@ -199,6 +211,16 @@ USDConfigureLayer::initializeKnobs()
                                   "String Array item holding spaces is quoted."));
     page->addKnob(customData);
     _knobs->customData = customData;
+
+    KnobLayerCustomDataPtr stageVariables = createKnob<KnobLayerCustomData>(tr("Stage Variables"));
+    stageVariables->setName(kUSDConfigureLayerParamStageVariables);
+    stageVariables->setHintToolTip(tr("Variables that expressions in the scene's asset paths and variant selections read as ${NAME}, "
+                                      "one per row. Type is one of String, String Array, Token, Token Array, Integer and Boolean; "
+                                      "tokens are stored as strings. Array values are separated by spaces; a String Array item "
+                                      "holding spaces is quoted. They hold for the whole scene from this node on, and a later "
+                                      "node's value replaces an earlier one's of the same name."));
+    page->addKnob(stageVariables);
+    _knobs->stageVariables = stageVariables;
 } // USDConfigureLayer::initializeKnobs
 
 bool
@@ -241,7 +263,7 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
         } else if (KnobFile* file = dynamic_cast<KnobFile*>(knob.get())) {
             settings.colorConfiguration = file->getValue();
         } else if (KnobDouble* number = dynamic_cast<KnobDouble*>(knob.get())) {
-            const double value = number->getValueAtTime(args.time);
+            const double value = number->getValue();
             if (name == kUSDConfigureLayerParamStartTime) {
                 settings.startTime = value;
             } else if (name == kUSDConfigureLayerParamEndTime) {
@@ -258,12 +280,83 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
         }
     });
 
+    if (settings.metersPerUnit && (*settings.metersPerUnit <= 0.)) {
+        *errorMessage = tr("Meters Per Unit must be greater than zero.").toStdString();
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
     if (!CustomDataRows::parseRows(_knobs->customData.lock(), tr("Custom Data").toStdString(), &settings.customData, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    const std::string variablesLabel = tr("Stage Variables").toStdString();
+    if (!CustomDataRows::parseRows(_knobs->stageVariables.lock(), variablesLabel, &settings.expressionVariables, errorMessage)
+        || !CustomDataRows::toExpressionVariables(variablesLabel, &settings.expressionVariables, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
+    // Set once the layer is emitted, which can set an error of its own.
+    QStringList warnings;
+    {
+        AppInstancePtr app = getApp();
+        ProjectPtr project = app ? app->getProject() : ProjectPtr();
+        if (project && settings.upAxis) {
+            const SceneMetadata::UpAxisEnum projectAxis = project->isProjectUpAxisZ() ? SceneMetadata::eUpAxisZ : SceneMetadata::eUpAxisY;
+            if (*settings.upAxis != projectAxis) {
+                warnings << tr("Layer says %1-up; the project is %2-up; nothing is converted.")
+                                .arg(QLatin1Char((*settings.upAxis == SceneMetadata::eUpAxisZ) ? 'Z' : 'Y'))
+                                .arg(QLatin1Char((projectAxis == SceneMetadata::eUpAxisZ) ? 'Z' : 'Y'));
+            }
+        }
+        if (project && settings.metersPerUnit) {
+            const double projectUnits = project->getProjectMetersPerUnit();
+            if (std::abs(*settings.metersPerUnit - projectUnits) > 1e-9 * std::max(std::abs(*settings.metersPerUnit), std::abs(projectUnits))) {
+                warnings << tr("Layer says %1 meters per unit; the project is %2; nothing is converted.")
+                                .arg(*settings.metersPerUnit, 0, 'g', 9)
+                                .arg(projectUnits, 0, 'g', 9);
+            }
+        }
+    }
+    if (settings.startTime && settings.endTime && (*settings.startTime > *settings.endTime)) {
+        warnings << tr("Start Time %1 is after End Time %2; both are authored as given.")
+                        .arg(*settings.startTime, 0, 'g', 9)
+                        .arg(*settings.endTime, 0, 'g', 9);
+    }
+    if (settings.defaultPrim && !settings.defaultPrim->empty()) {
+        // Looked up on the evaluation's own load set, so that no payload is loaded for it.
+        std::string name = *settings.defaultPrim;
+        if (name.front() == '/') {
+            name.erase(0, 1);
+        }
+        bool found = false;
+        bool checked = false;
+        if (!input.isEmpty()) {
+            std::string lookupError;
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(input, args.getInputContext(0).loadSet, &lookupError);
+            const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+            if (stage) {
+                checked = true;
+                found = bool(stage->GetPrimAtPath(PXR_NS::SdfPath("/" + name)));
+            }
+        } else {
+            checked = true;
+        }
+        if (checked && !found) {
+            warnings << tr("Default Prim %1 is not found in the loaded scene; it is authored anyway.").arg(QString::fromStdString(*settings.defaultPrim));
+        }
+    }
+    const auto publishWarnings = [this, &warnings]() {
+        if (warnings.isEmpty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+        }
+    };
 
     KnobChoicePtr appliesTo = _knobs->appliesTo.lock();
     const bool following = appliesTo && (appliesTo->getValue() == (int)eAppliesToFollowing);
@@ -271,20 +364,63 @@ USDConfigureLayer::renderScene(const SceneRenderActionArgs& args,
     // A region a USDLayerBegin opened has no settings until a node inside it configures it.
     const bool openIsBare = open && open->settings.node.empty();
 
-    if (following) {
-        if (openIsBare && (SceneOps::countRegionEntries(input, open.get()) == 0)) {
-            *outputScene = SceneOps::setOpenRegionSettings(input, settings);
-        } else {
-            *outputScene = SceneOps::openRegion(input, node, settings);
+    // The colour fields and the save path concern only the files a write makes.
+    SceneLayerRegionSettings live = settings;
+    live.node.clear();
+    live.savePath.clear();
+    live.colorConfiguration.reset();
+    live.colorManagementSystem.reset();
+    const auto emitMetadataLayer = [this, &live, errorMessage](const ScenePayload& upstream, ScenePayload* emitted) {
+        if (live.isEmpty()) {
+            *emitted = upstream;
+
+            return true;
         }
+        ContentHasher facts;
+        SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
+        facts.appendU64(live.hash());
+        SceneLayerReads reads;
+        reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+        reads.factsDigest = facts.finalize();
+        reads.frameRange = false;
+        const SceneLayerMemo::AuthorFunc author = [live](const SceneLayerEdit& edit, std::string* /*error*/) {
+            SceneNodeAuthoring::authorExplicitLayerMetadata(edit, live);
+
+            return true;
+        };
+        if (!emitSceneLayer(upstream, reads, author, emitted, errorMessage)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return false;
+        }
+
+        return true;
+    };
+
+    // The metadata layer never counts towards which region is configured: both tests read the input.
+    const std::size_t openEntries = openIsBare ? SceneOps::countRegionEntries(input, open.get()) : 0;
+
+    if (following) {
+        const ScenePayload opened = (openIsBare && (openEntries == 0)) ? SceneOps::setOpenRegionSettings(input, settings)
+                                                                       : SceneOps::openRegion(input, node, settings);
+
+        // Emitted once the region is open, so that the layer belongs to it.
+        if (!emitMetadataLayer(opened, outputScene)) {
+            return eStatusFailed;
+        }
+        publishWarnings();
 
         return eStatusOK;
     }
-    if (openIsBare && (SceneOps::countRegionEntries(input, open.get()) == SceneOps::getPrecedingRun(input).size())) {
-        *outputScene = SceneOps::setOpenRegionSettings(input, settings);
-    } else {
-        *outputScene = SceneOps::claimPreceding(input, node, settings);
+
+    const bool configuresOpen = openIsBare && (openEntries == SceneOps::getPrecedingRun(input).size());
+    // Emitted first, so that the region gathers the layer with the ones it configures.
+    ScenePayload gathered;
+    if (!emitMetadataLayer(input, &gathered)) {
+        return eStatusFailed;
     }
+    *outputScene = configuresOpen ? SceneOps::setOpenRegionSettings(gathered, settings) : SceneOps::claimPreceding(gathered, node, settings);
+    publishWarnings();
 
     return eStatusOK;
 } // USDConfigureLayer::renderScene

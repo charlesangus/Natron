@@ -25,6 +25,8 @@
 
 #include "CustomDataRows.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <list>
 
 #include <QCoreApplication>
@@ -47,6 +49,19 @@ namespace {
             .arg((qulonglong)row)
             .arg(what)
             .toStdString();
+    }
+
+    // Whether ${name} in an expression parses as a reference to a variable: [A-Za-z_][A-Za-z0-9_]*.
+    bool
+    isExpressionVariableName(const std::string& name)
+    {
+        const auto startsName = [](char c) {
+            return ((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')) || (c == '_');
+        };
+
+        return !name.empty() && startsName(name[0]) && std::all_of(name.begin(), name.end(), [&startsName](char c) {
+            return startsName(c) || ((c >= '0') && (c <= '9'));
+        });
     }
 
     std::vector<std::string>
@@ -151,6 +166,45 @@ toDictionary(const std::vector<SceneLayerCustomDatum>& data,
                               QCoreApplication::translate("CustomDataRows", "%1 and the name of another row nest one under the other, "
                                                                             "but a key holds either a value or a dictionary.")
                                   .arg(QString::fromStdString(data[i].name)));
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+toExpressionVariables(const std::string& tableLabel,
+                      std::vector<SceneLayerCustomDatum>* data,
+                      std::string* error)
+{
+    for (std::size_t i = 0; i < data->size(); ++i) {
+        SceneLayerCustomDatum& datum = (*data)[i];
+        if (!isExpressionVariableName(datum.name)) {
+            *error = rowError(tableLabel, i + 1,
+                              QCoreApplication::translate("CustomDataRows", "an expression cannot refer to the name %1: use letters, digits and "
+                                                                            "underscores, not starting with a digit.")
+                                  .arg(QString::fromStdString(datum.name)));
+
+            return false;
+        }
+        if (datum.value.IsHolding<int>()) {
+            datum.value = PXR_NS::VtValue(static_cast<std::int64_t>(datum.value.UncheckedGet<int>()));
+        } else if (datum.value.IsHolding<PXR_NS::TfToken>()) {
+            datum.value = PXR_NS::VtValue(datum.value.UncheckedGet<PXR_NS::TfToken>().GetString());
+        } else if (datum.value.IsHolding<PXR_NS::VtTokenArray>()) {
+            PXR_NS::VtStringArray strings;
+            for (const PXR_NS::TfToken& token : datum.value.UncheckedGet<PXR_NS::VtTokenArray>()) {
+                strings.push_back(token.GetString());
+            }
+            datum.value = PXR_NS::VtValue(strings);
+        } else if (!datum.value.IsHolding<std::string>() && !datum.value.IsHolding<PXR_NS::VtStringArray>() && !datum.value.IsHolding<bool>()) {
+            *error = rowError(tableLabel, i + 1,
+                              QCoreApplication::translate("CustomDataRows", "%1 has the type %2, which an expression cannot read: use String, "
+                                                                            "String Array, Token, Token Array, Integer or Boolean.")
+                                  .arg(QString::fromStdString(datum.name))
+                                  .arg(QString::fromStdString(datum.type)));
 
             return false;
         }

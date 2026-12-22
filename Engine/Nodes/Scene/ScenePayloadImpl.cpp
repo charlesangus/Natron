@@ -172,7 +172,7 @@ SceneLayerRegionSettings::isEmpty() const
 {
     return savePath.empty() && !defaultPrim && !comment && !startTime && !endTime && !timeCodesPerSecond && !framesPerSecond
         && !upAxis && !metersPerUnit && !colorConfiguration && !colorManagementSystem && !renderSettingsPrimPath
-        && customData.empty();
+        && customData.empty() && expressionVariables.empty();
 }
 
 void
@@ -200,16 +200,20 @@ SceneLayerRegionSettings::mergeFrom(const SceneLayerRegionSettings& stronger)
     take(&colorConfiguration, stronger.colorConfiguration);
     take(&colorManagementSystem, stronger.colorManagementSystem);
     take(&renderSettingsPrimPath, stronger.renderSettingsPrimPath);
-    for (const SceneLayerCustomDatum& datum : stronger.customData) {
-        std::vector<SceneLayerCustomDatum>::iterator found = std::find_if(customData.begin(), customData.end(), [&datum](const SceneLayerCustomDatum& d) {
-            return d.name == datum.name;
-        });
-        if (found != customData.end()) {
-            *found = datum;
-        } else {
-            customData.push_back(datum);
+    const auto takeByName = [](std::vector<SceneLayerCustomDatum>* data, const std::vector<SceneLayerCustomDatum>& other) {
+        for (const SceneLayerCustomDatum& datum : other) {
+            std::vector<SceneLayerCustomDatum>::iterator found = std::find_if(data->begin(), data->end(), [&datum](const SceneLayerCustomDatum& d) {
+                return d.name == datum.name;
+            });
+            if (found != data->end()) {
+                *found = datum;
+            } else {
+                data->push_back(datum);
+            }
         }
-    }
+    };
+    takeByName(&customData, stronger.customData);
+    takeByName(&expressionVariables, stronger.expressionVariables);
 }
 
 U64
@@ -245,11 +249,13 @@ SceneLayerRegionSettings::hash() const
     appendString(colorConfiguration);
     appendString(colorManagementSystem);
     appendString(renderSettingsPrimPath);
-    h.appendU64(customData.size());
-    for (const SceneLayerCustomDatum& datum : customData) {
-        h.appendString(datum.name);
-        h.appendString(datum.type);
-        h.appendString(datum.text);
+    for (const std::vector<SceneLayerCustomDatum>* data : { &customData, &expressionVariables }) {
+        h.appendU64(data->size());
+        for (const SceneLayerCustomDatum& datum : *data) {
+            h.appendString(datum.name);
+            h.appendString(datum.type);
+            h.appendString(datum.text);
+        }
     }
 
     return h.finalize();

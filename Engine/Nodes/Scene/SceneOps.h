@@ -80,6 +80,9 @@ struct SceneLayerEdit {
     // What layer composes from outside the stack, such as the stack layer of another input it
     // references (createStackLayer()): the author sets it, and the layer's entry holds it.
     std::shared_ptr<const SceneLayerDependencies>* dependencies = nullptr;
+    // The metadata of layer the user set explicitly, which its entry holds. Null where a layer
+    // cannot hold any.
+    std::shared_ptr<const SceneLayerRegionSettings>* explicitMetadata = nullptr;
     // The node authoring the layer, which its entry records. Null for a layer no node owns.
     NodeWPtr author;
     std::string authorName;
@@ -105,6 +108,10 @@ struct SceneReparentArgs {
     // connections into it re-pointed there. Inputs sharing it compose, the later one stronger.
     // Empty grafts every root.
     std::string passThroughRoot;
+    // Each input's explicit metadata (getExplicitMetadata()) stays explicit in the result, but for
+    // the default prim and the render settings prim, whose paths the graft moves. Off for a graft
+    // that goes into another scene, which its inputs' metadata does not concern.
+    bool keepExplicitMetadata = false;
     // Optional: authors the destination's own opinions, such as its transform, into a layer of its
     // own, memoized on overridesKey. It may only author "over" specs, so an edit of it changes
     // properties without resyncing the grafted subtree. Handed no upstream: the key cannot see it.
@@ -501,6 +508,21 @@ SceneMetadata readLayerMetadata(const PXR_NS::SdfLayerRefPtr& layer,
                                 const SceneMetadata& weaker);
 
 /**
+ * @brief The layer metadata USDConfigureLayer nodes set explicitly in payload's stack, the stronger
+ * node winning field by field, and custom data and expression variables by name; empty when none
+ * did. The save path, the node and the colour fields are never set. Its up axis, metres per unit,
+ * time codes per second, default prim and render settings path are payload's own
+ * (ScenePayload::getMetadata()), whatever the layers above author. The last two are those of a node
+ * downstream that authors its own over an explicit one.
+ **/
+const SceneLayerRegionSettings& getExplicitMetadata(const ScenePayload& payload);
+
+/**
+ * @brief The expression variables of settings as the dictionary a layer holds them in.
+ **/
+PXR_NS::VtDictionary getExpressionVariables(const SceneLayerRegionSettings& settings);
+
+/**
  * @brief The identifiers of payload's layers in the order a root layer sublayers them, strongest
  * at index 0: the stack's order reversed.
  **/
@@ -514,6 +536,14 @@ std::vector<std::string> getSubLayerPaths(const ScenePayload& payload);
 void writeRootMetadata(const PXR_NS::SdfLayerRefPtr& root,
                        const SceneMetadata& metadata,
                        const SceneMetadata* applied);
+
+/**
+ * @brief Makes variables the expression variables of root, clearing them when there are none. USD
+ * reads a stage's from its root layer alone, so a payload's explicit ones (getExplicitMetadata())
+ * take effect only once written there.
+ **/
+void writeRootExpressionVariables(const PXR_NS::SdfLayerRefPtr& root,
+                                  const PXR_NS::VtDictionary& variables);
 
 /**
  * @brief Opens a stage on root with no session layer, its payloads loaded as load says. Every stage

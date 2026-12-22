@@ -50,13 +50,13 @@ A new Scene node, USDConstraint, that keeps the prims a pattern names (any `UsdG
 
 ## Phase 577.1: Constraint maths
 
-- [ ] M577.P1.T1 — Parent and aim matrix maths
+- [x] M577.P1.T1 — Parent and aim matrix maths (f24b5757f3, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/SceneConstraintMath.{h,cpp}` (new, free of node code), `Tests/Scene/SceneConstraintMath_Test.cpp`, `Tests/CMakeLists.txt`, `Engine/CMakeLists.txt`
   - approach: pure functions on `GfMatrix4d`/`GfVec3d`: `decompose`/`compose` (translate, rotate, scale, shear; `GfMatrix4d::Factor`); `parentWorld(sourceWorld, targetWorld, components, offset, targetOffset)` per the Parent edge cases; `aimWorld(sourceWorld, targetPoint, lookAtAxis, lookUpAxis, upVector, twistDegrees, previousRotation, *degenerate)` that keeps the source's translate and scale and builds the rotation from the signed axes; `axisVector(enum)`.
   - verify: gtest — parent with all components equals target x offset; position-only keeps the source's rotation and scale; maintain offset reproduces the source's world at the reference frame; aim with -Z/+Y at a target on +X gives a camera looking down +X; twist 90 rolls about the aim; a target at the source and an up parallel to aim report degenerate and return the previous rotation.
   - size: M
 
-- [ ] M577.P1.T2 — BasisCurves path sampler
+- [x] M577.P1.T2 — BasisCurves path sampler (d0b34a4197, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/SceneCurvePath.{h,cpp}` (new), `Tests/Scene/SceneCurvePath_Test.cpp`, `Tests/CMakeLists.txt`, `Engine/CMakeLists.txt`
   - approach: build from a `UsdGeomBasisCurves` at a time (its first curve, points in world space through a `UsdGeomXformCache`): evaluate position and tangent for linear and cubic bezier/bspline/catmullRom with nonperiodic, periodic and pinned wrap (USD BasisCurves rules); an arc-length table for Normalized Distance and the distances; Normalized Knots by vertex index; Distance Point Attribute by searching a float or float3 (X) primvar; interpolate vertex `vector3f` primvars (direction, up) at a parameter. Errors for NurbsCurves/HermiteCurves, empty and one-point curves.
   - verify: gtest on in-memory stages — a straight linear curve maps Normalized Distance 0.5 to its midpoint; Normalized Knots on a five-point polyline hits each vertex at 0, 0.25, ..., 1; a bezier arc's tangent at 0 points along its first control leg; periodic wrap of 1.25 equals 0.25; Distance From End measures from the last point; a non-monotonic distance primvar reports the warning flag; a NurbsCurves prim returns the error.
@@ -64,37 +64,37 @@ A new Scene node, USDConstraint, that keeps the prims a pattern names (any `UsdG
 
 ## Phase 577.2: Node
 
-- [ ] M577.P2.T1 — Share the free op name helper
+- [x] M577.P2.T1 — Share the free op name helper (218f16ab82, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/USDEditTransform.cpp`, `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`
   - approach: move `getFreeOpName(prim, base)` out of USDEditTransform's anonymous namespace into `SceneNodeAuthoring` unchanged, and call it from there.
   - verify: `USDEditTransform_Test` passes unchanged.
   - size: M
 
-- [ ] M577.P2.T2 — USDConstraint node with the Parent type
+- [x] M577.P2.T2 — USDConstraint node with the Parent type (acd5d0f16f, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/USDConstraint.{h,cpp,reg.inc}` (new), the native registry includes beside the other Scene nodes, `Engine/CMakeLists.txt`, `Tests/Scene/USDConstraint_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: a `NativeEffectBase` with the two inputs, every knob listed in Scope (all Types, so the panel is final), visibility updated in `knobChanged` from Type and the modes, and a user edit of Type resetting `maintainOffset` to that Type's default (on for Parent, off otherwise) as one undoable edit (not on project load, so a saved value is kept). `renderScene` follows USDEditTransform: validate, `matchPattern` with the xformable filter, borrow the input (and Target input) stages through `SceneQueryPool`, decide time variance, compute each match's world matrix per sample frame with `parentWorld` (checking the render's abort flag each frame), hash the matrices into the facts digest, and author `xformOp:transform:<name>` with `[!resetXformStack!, op]` through `authorValue`. All the Edge cases for targets and Parent apply; Aim and Follow Path set "not implemented yet" errors until the next tasks. Register in the USD Edit submenu; the label "USDConstraint".
   - verify: gtest on in-memory stages — a cube parented to an animated xform follows it at frames 1, 10, 20 (`ComputeLocalToWorldTransform` of the output); position-only keeps the cube's rotation; maintain offset holds the reference-frame offset; Relative Offset -5 frames lags; a static target authors a default value and no time samples; a missing target passes through with the warning; a target under the source errors; Second Input reads the second stage.
   - size: L
 
-- [ ] M577.P2.T3 — Aim type
+- [x] M577.P2.T3 — Aim type (c430ba836b, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/USDConstraint.cpp`, `Tests/Scene/USDConstraint_Test.cpp`
   - approach: evaluate Aim per frame with `aimWorld`: target point from the target prim's world origin plus Target Offset, or Target Position; up from the world axis, Custom vector, or the Up Prim's world origin minus the source's position; carry the previous frame's rotation for degenerate frames and collect them into the warning; the axis-equal and Position-with-wrong-Type errors.
   - verify: gtest — a `UsdGeomCamera` aimed at an animated sphere has the sphere on its -Z axis at every frame; a light with From Primitive up keeps its +Y towards the up prim; Target Position animated by keyframes time-samples; a degenerate frame warns and keeps the prior orientation.
   - size: M
 
-- [ ] M577.P2.T4 — Follow Path type
+- [x] M577.P2.T4 — Follow Path type (e133ad46e5, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/USDConstraint.cpp`, `Tests/Scene/USDConstraint_Test.cpp`
   - approach: build a `SceneCurvePath` per sample frame (once when the curve does not vary), place the source at Position under the chosen Parametrization, orient by Look At Mode and Look Up Mode with the Look At and Look Up axes and Roll through `aimWorld` (Along Path uses the tangent as the aim direction, the attribute modes the interpolated primvars, From Primitive the prim's world origin), and apply Maintain Offset at Reference Frame.
   - verify: gtest — a card on a linear path with Position keyed 0 to 1 over frames 1 to 25 sits at the curve's start, middle and end; Along Path points its -Z along the tangent; Roll 30 banks it; Look At Mode None keeps the card's rotation; maintain offset keeps the reference offset; a NurbsCurves target errors.
   - size: M
 
-- [ ] M577.P2.T5 — Hide Target
+- [x] M577.P2.T5 — Hide Target (acd5d0f16f, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/USDConstraint.cpp`, `Tests/Scene/USDConstraint_Test.cpp`
   - approach: when Hide Target is on and the target comes from the first input, also author `visibility = invisible` over the target prim in the node's layer (and hash it); ignored with Second Input and Position.
   - verify: gtest — the target's computed visibility is invisible with the knob on and inherited with it off; with Second Input the first stage's prim of the same path stays visible.
   - size: M
 
-- [ ] M577.P2.T6 — Node doc and params-to-knob audit
+- [x] M577.P2.T6 — Node doc and params-to-knob audit (e7200b37c4, milestone/m577-usdconstraint-node)
   - files: `Engine/Nodes/Scene/docs/USDConstraint.md` (new, in the style of `docs/USDEditTransform.md`), the milestone's PR body
   - approach: write the doc (Types, the knobs each uses, Replace-form authoring and how to offset after it, time sampling, warnings and errors, "Tolerance: none recorded."), naming no other application. Then audit every Solaris Parent, Look At and Follow Path Constraint parameter and every Gaffer ParentConstraint and AimConstraint plug against the knobs, recording each as a knob or as Out with its reason in the PR body; any gap not in Scope's Out goes back to the PM.
   - verify: the doc lists every knob in `initializeKnobs()` by its label; the audit table covers each parameter in `.local/docs/houdini/nodes/lop/{parentconstraint,lookatconstraint,followpathconstraint}.md` and the two Gaffer pages.
@@ -102,7 +102,7 @@ A new Scene node, USDConstraint, that keeps the prims a pattern names (any `UsdG
 
 ## Phase 577.3: GUI check
 
-- [ ] M577.P3.T1 — Xvfb check and panel screenshots
+- [x] M577.P3.T1 — Xvfb check and panel screenshots (3dea1dad98, milestone/m577-usdconstraint-node)
   - files: `Tests/gui/usd_constraint.py` (new)
   - approach: under Xvfb at 1920x1080, build USDCamera + an animated USDSphere through USDMerge into USDConstraint (Aim, Prim Pattern the camera, Target Prim the sphere); step frames and assert the viewer-side stage's camera matrix changes and keeps the sphere on -Z; switch Type to Parent and Follow Path and assert the hidden/shown knob sets; take one panel screenshot per Type and one viewer shot through the aimed camera.
   - verify: the script passes; the four screenshots go to the user, one file each.
@@ -116,3 +116,5 @@ A new Scene node, USDConstraint, that keeps the prims a pattern names (any `UsdG
 - 2026-11-24 — **Maintain Offset default per Type (user):** one `maintainOffset` knob, defaulting on for Parent and off for Follow Path, reset to the new Type's default when the user changes Type: it matches the reference defaults without a duplicate knob per Type.
 - 2026-11-24 — **World matrix behind a reset (user):** the result is authored as `xformOp:transform:<name>` after `!resetXformStack!`, holding the world matrix, as USDEditTransform's Replace mode does: it is correct whatever the parent hierarchy does, and a USDEditTransform in Append mode downstream offsets in constrained space.
 - 2026-12-21 — **Aim has no reference-position offset (follows the user's Maintain Offset decision):** the params audit found that the reference aim constraint's keep-reference-position and reference-frame options have no knob for Aim. That is because Maintain Offset is off and hidden for Aim. The audit records them as Out for Aim, citing the 2026-11-24 decision.
+- 2026-12-22 — **Hide Target shipped with the Parent task:** P2.T2's implementer did Hide Target too (acd5d0f16f), and its fix is 138ee3028e. Hide Target authors the visibility on the target's `over` through `OverridePrim`, because the schema wrapper tests false on a typeless over. Gates: run 50966071763 was full (build ok, GUI 55/55; the only own failure was Hide Target, plus the MoonRay flakes filed to the inbox), and the narrow re-gate after the fix passed 6/6 tests and GUI 55/55.
+- 2026-12-22 — **Normalized Knots places knots at segment joins:** that is every vertex on a linear curve and every third on bezier.

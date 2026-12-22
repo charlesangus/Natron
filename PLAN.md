@@ -1022,7 +1022,7 @@ future core work has solid ground to build on.
 | M966 | Graph VDB Map Export Follow-ups | todo | M897 |  | E22 |  |  | [M966-graph-vdb-map-export-follow-ups.md](PLAN/MILESTONES/M966-graph-vdb-map-export-follow-ups.md) |
 | M967 | Project Path Change Invalidates Anchored Nodes | todo | M569 |  | E27 |  |  | [M967-project-path-change-invalidates-anchored-nodes.md](PLAN/MILESTONES/M967-project-path-change-invalidates-anchored-nodes.md) |
 | M968 | hdMoonray Releases Dropped Volume Maps | todo | M897 |  | E22 |  |  | [M968-hdmoonray-releases-dropped-volume-maps.md](PLAN/MILESTONES/M968-hdmoonray-releases-dropped-volume-maps.md) |
-| M969 | LensDistortion Scene Mode Overlay And Chain Tests | todo | - |  | E9 | F34 |  | [M969-lensdistortion-scene-mode-overlay-and-chain-tests.md](PLAN/MILESTONES/M969-lensdistortion-scene-mode-overlay-and-chain-tests.md) |
+| M969 | LensDistortion Scene Mode Overlay And Chain Tests | doing | - | natron-executor-4 | E9 | F34 |  | [M969-lensdistortion-scene-mode-overlay-and-chain-tests.md](PLAN/MILESTONES/M969-lensdistortion-scene-mode-overlay-and-chain-tests.md) |
 | M970 | Pyro Side-Input GPU Buffer Eviction | todo | M882 |  | E22 |  |  | [M970-pyro-side-input-gpu-buffer-eviction.md](PLAN/MILESTONES/M970-pyro-side-input-gpu-buffer-eviction.md) |
 | M971 | Renderer Switch Mid-Render Leaves Viewer Stuck | todo | - |  | E9 |  |  | [M971-renderer-switch-mid-render-leaves-viewer-stuck.md](PLAN/MILESTONES/M971-renderer-switch-mid-render-leaves-viewer-stuck.md) |
 | M972 | Denoised MoonRay Grain And Cycles Dark Arc | todo | M513 |  | E9 |  |  | [M972-denoised-moonray-grain-and-cycles-dark-arc.md](PLAN/MILESTONES/M972-denoised-moonray-grain-and-cycles-dark-arc.md) |

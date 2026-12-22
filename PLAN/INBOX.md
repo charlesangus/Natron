@@ -574,3 +574,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - refs: none
 - from: natron-executor-7
 - F26 - MaterialX Rendering PR CI (run 51099277018, ff9d1a68f2): the release-link OOM of `Tests/Tests` (`ld terminated with signal 9`) again; `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (37.6 s) and `GeoDisplayMarkersTest.ServedFogVolumeGetsAVolumeGuideAtItsPath` passed only on retry.
+
+- **2026-12-22 · flake · refs M906** — from natron-executor-8. M887 - Pyro Shaping Microsolvers gate 2 (run 51158592746, 5948357f9a; pyro nodes only): `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed (101 s) and passed on retry.

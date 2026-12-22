@@ -12,6 +12,8 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Decisions
 
+- 2026-12-22 — Stretch and Resample name their own method knob `resampleMethod` (Resample Method), since the Curve page already has `interpolation`; Resample's Cycle Length is a value range used to unwrap wrapping values, not a time (PM).
+- 2026-12-22 — Cycle: neighbouring cycles share their boundary sample; blending treats the cycles as endless, so the output loops; Add ramps the jump into the earlier cycle; Bias bends u to u + Bias·u·(1−u); Step offsets cycle c by c × (last − first) and is off with Mirror Cycles (implementer).
 - 2026-12-22 — Implementation departures (implementer): Spring's script name is `initialConditionsFromCurve` to match its label; Slope has the shared Units knob (default Seconds); Area's Unit Values defaults to Relative To Start End; Lag Magnitude uses the Up values only; input ports `in1` and up are curve ports without a knob so Show Port can reveal and hide them.
 - 2026-12-22 — Operators keep each input curve's own range and sample rate (user); their Curve page hides range and rate, and interpolation and extend default to From Input.
 - 2026-12-22 — Multi-input nodes have a fixed 8 input ports, 2 or 3 shown, the rest revealed through Show Port (user).
@@ -82,7 +84,7 @@ Every node task in this phase and the next two does the same set of things. It c
 
 ## Phase 488.3: Time Operators
 
-- [ ] M488.P3.T1 — `curve_Shift` and `curve_Trim`
+- [x] M488.P3.T1 — `curve_Shift` and `curve_Trim`
   - files: per the phase note, `CurveNetShift`, `CurveNetTrim`
   - approach: Category "Time". Shift: `reference` (Reference: Start Position, End Position), `unitValues` (Absolute, Relative To Start End), `start`, `end`, `scrollOffset` (Scroll Offset), in `units`; samples are kept and only the start moves. Trim: `unitValues`, `start`, `end`, `discard` (Discard: Exterior, Interior; default Exterior). Interior joins the two outer parts. The output curve's range comes from these knobs.
   - verify: `CurveNetShift.SamplesBitIdenticalStartMoves`, `.EndReference`, `.ScrollOffset`; `CurveNetTrim.ExteriorKeepsRange`, `.InteriorJoins`, `.RelativeUnits`.
@@ -94,7 +96,7 @@ Every node task in this phase and the next two does the same set of things. It c
   - verify: `CurveNetResampling.ConstantAreaPreservesSum`, `.PulsePreserveKeepsPeaks`; `CurveNetStretch.DoubleLength`, `.Reverse`; `CurveNetResample.EachMethod`, `.SameRateSameRangeBitIdentical`, `.CycleCorrection`.
   - size: L
 
-- [ ] M488.P3.T3 — `curve_Cycle`
+- [x] M488.P3.T3 — `curve_Cycle`
   - files: per the phase note, `CurveNetCycle`
   - approach: Category "Time". `cyclesBefore`, `cyclesAfter` (0, fractional allowed), `mirrorCycles` (off), `blendStartToEnd` (off), `blendMethod` (Blend Method: Preserve Length, Overlap Sequences, Insert Blend Region), `shape` (Shape: Linear, Ease In, Ease Out, Ease In Ease Out, Cubic, Add), `region` (Region, in `units`, 0), `bias` (Bias, -1..1, 0), `step` (Step, off), `stepScope` (Step Scope, a curve pattern, `*`). The output range grows by the cycles. Extend modes come from the Curve page.
   - verify: `CurveNetCycle.TwoAfterRepeatsBitIdentical`, `.Mirror`, `.FractionalCycles`, `.BlendRegionContinuous` (value and slope continuous at the seam), `.StepAccumulates`.
@@ -204,3 +206,4 @@ Every node task in this phase and the next two does the same set of things. It c
 
 **Verification gate:** One build per phase with the full ctest; PR CI green, including debug asserts. In `Tests`: `CurveNet*:CurveKernel*:KernelCodegen*:KernelCodegenGroup*:KernelGroup*:KernelContextNodes*:GeoKernelGraph*`. In `GuiTests`: `CurveNetCurveGui*:CurveNetworkUndo*`. GUI scripts with explicit `--gui`: `Tests/gui/curve_operators_workflow.py`, `Tests/gui/curve_kernel_graph_workflow.py`, `Tests/gui/curve_network_toolbar.py`, `Tests/gui/curve_network_workflow.py`, `Tests/gui/curve_net_view.py`, `Tests/gui/geo_kernel_graph_workflow.py`, `Tests/gui/kernel_group_ports.py`, `Tests/gui/node_icons_present.py`. P6.T3's screenshots, one file each, go to F32's collected UAT.
 - 2026-12-22 — P1 committed fa30c1cf4e, P2 committed 1497f4051d on milestone/m488-curve-operators (compile and tests pending in gate 2).
+- 2026-12-22 — P3.T1 and P3.T3 committed c25609c461.

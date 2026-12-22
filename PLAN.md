@@ -863,7 +863,7 @@ future core work has solid ground to build on.
 | M819 | Texture Painting UAT Round 1 | done | - | natron-executor-3 | E9 | F11 | | [M819-texture-painting-uat-round-1.md](PLAN/MILESTONES/M819-texture-painting-uat-round-1.md) |
 | M768 | Debug Tests Link Memory | done | - | | E2 |  | | [M768-debug-tests-link-memory.md](PLAN/MILESTONES/M768-debug-tests-link-memory.md) |
 | M783 | Scene Ray Cast | done | - | natron-executor-7 | E30 |  | | [M783-scene-ray-cast.md](PLAN/MILESTONES/M783-scene-ray-cast.md) |
-| M784 | Viewer Instance Picking | todo | M576 |  | E30 | F50 | | [M784-viewer-instance-picking.md](PLAN/MILESTONES/M784-viewer-instance-picking.md) |
+| M784 | Viewer Instance Picking | doing | M576 | natron-executor-5 | E30 | F50 | | [M784-viewer-instance-picking.md](PLAN/MILESTONES/M784-viewer-instance-picking.md) |
 | M785 | Viewer Surface Snapping | todo | - |  | E30 | F50 | | [M785-viewer-surface-snapping.md](PLAN/MILESTONES/M785-viewer-surface-snapping.md) |
 | M786 | Drop To Surface | todo | M783, M576, M788 |  | E30 | F50 | | [M786-drop-to-surface.md](PLAN/MILESTONES/M786-drop-to-surface.md) |
 | M787 | Align And Distribute | todo | M784, M788 |  | E30 | F50 | | [M787-align-and-distribute.md](PLAN/MILESTONES/M787-align-and-distribute.md) |

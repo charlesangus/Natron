@@ -190,6 +190,15 @@ public:
                                                      const RectD& window) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
+     * @brief With Model Source set to Scene, builds its maps on the model the scene gives as the
+     * chain is put together, and declines when the scene gives none; getInverseWarpMap() otherwise.
+     **/
+    virtual InverseWarpChain::MapFactory getInverseWarpMapFactory(double time,
+                                                                  ViewIdx view,
+                                                                  const RenderScale& scale,
+                                                                  bool draftRender) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
      * @brief The Source in Image output mode, on the conditions canOfferInverseWarp() has, since
      * the stages would blend the image upstream of the warps: each Source coordinate the model
      * gives is taken on through the warps concatenated upstream.
@@ -354,6 +363,9 @@ private:
     // The lens a render uses: the knobs', or, with Model Source set to Scene, the scene's, whose
     // maps are not loaded. False when the scene's lens cannot be used.
     bool renderModel(double time, ViewIdx view, const Geometry& geometry, RenderLens* lens) WARN_UNUSED_RETURN;
+
+    // getInverseWarpMap() of model over geometry.
+    InverseWarpMapConstPtr inverseWarpMap(double time, ViewIdx view, const RenderScale& scale, const Geometry& geometry, const LensModels::Model& model) WARN_UNUSED_RETURN;
 
     // Loads the map renders read under direction, and posts the outcome on the node. False when it
     // cannot be read, or when the render was aborted. Not for the main thread.

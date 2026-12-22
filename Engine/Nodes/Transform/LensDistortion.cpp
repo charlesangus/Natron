@@ -1324,18 +1324,10 @@ LensDistortion::postSceneMessage(MessageTypeEnum type,
             node->clearPersistentMessage(false);
         }
     }
-    if (!message.empty()) {
-        setPersistentMessage(type, message);
-        // A post made while the identity rule asks its metadata question is dropped; recording it
-        // as posted would make the render that follows skip the very message it should show.
-        if (node) {
-            QString shown;
-            int shownType = 0;
-            node->getPersistentMessage(&shown, &shownType, false);
-            if (shown != QString::fromUtf8(message.c_str())) {
-                _postedSceneMessage.clear();
-            }
-        }
+    // A post made while the identity rule asks its metadata question is dropped; recording it as
+    // posted would make the render that follows skip the very message it should show.
+    if (!message.empty() && !setPersistentMessage(type, message)) {
+        _postedSceneMessage.clear();
     }
 }
 
@@ -1578,15 +1570,53 @@ LensDistortion::getInverseWarpMap(double time,
                                   bool /*draftRender*/,
                                   const RectD& /*window*/)
 {
-    Settings settings;
-    readSettings(time, view, &settings);
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
-    // Only a model reaches here from a scene lens: canOfferInverseWarp() declines the others.
     RenderLens lens;
     if (!renderModel(time, view, geometry, &lens) || lens.mapped) {
         return InverseWarpMapConstPtr();
     }
+
+    return inverseWarpMap(time, view, scale, geometry, lens.model);
+}
+
+InverseWarpChain::MapFactory
+LensDistortion::getInverseWarpMapFactory(double time,
+                                         ViewIdx view,
+                                         const RenderScale& scale,
+                                         bool draftRender)
+{
+    if (!modelFromScene(time, view)) {
+        return EffectInstance::getInverseWarpMapFactory(time, view, scale, draftRender);
+    }
+    // The scene is evaluated again when the chain is prepared, which can give another status
+    // than the one the step was offered on, and a chain with no map there renders black instead
+    // of failing as an unchained render does: the map is built on the model resolved now.
+    Geometry geometry;
+    getGeometry(time, view, false, &geometry);
+    const SceneLensSource::Resolved resolved = sceneModel(time, view, geometry);
+    if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
+        return InverseWarpChain::MapFactory();
+    }
+    const std::weak_ptr<LensDistortion> provider = std::dynamic_pointer_cast<LensDistortion>(shared_from_this());
+    const LensModels::Model model = resolved.model;
+
+    return InverseWarpChain::MapFactory([provider, time, view, scale, geometry, model](const RectD& /*window*/) {
+        const std::shared_ptr<LensDistortion> effect = provider.lock();
+
+        return effect ? effect->inverseWarpMap(time, view, scale, geometry, model) : InverseWarpMapConstPtr();
+    });
+}
+
+InverseWarpMapConstPtr
+LensDistortion::inverseWarpMap(double time,
+                               ViewIdx view,
+                               const RenderScale& scale,
+                               const Geometry& geometry,
+                               const LensModels::Model& model)
+{
+    Settings settings;
+    readSettings(time, view, &settings);
     const LensModels::Direction inverse = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
     const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
     const double par = metadata ? metadata->getPixelAspectRatio(-1) : geometry.par;
@@ -1597,7 +1627,7 @@ LensDistortion::getInverseWarpMap(double time,
     }
     const RectI crop = rod.isNull() ? RectI() : rod.toPixelEnclosing(scale, par);
 
-    return std::make_shared<const LensInverseWarpMap>(scale, par, lens.model, inverse, geometry.par / geometry.sourcePar, crop, settings.edgeMode);
+    return std::make_shared<const LensInverseWarpMap>(scale, par, model, inverse, geometry.par / geometry.sourcePar, crop, settings.edgeMode);
 }
 
 bool

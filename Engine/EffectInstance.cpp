@@ -3188,6 +3188,7 @@ namespace {
 struct ConcatenatedStep {
     Transform::Matrix3x3 matrix;
     EffectInstancePtr provider;
+    InverseWarpChain::MapFactory factory;
     // The node the step goes through, and the redirection before it.
     EffectInstancePtr node;
     EffectInstancePtr previousEffect;
@@ -3350,9 +3351,14 @@ EffectInstance::tryConcatenateTransforms(double time,
                         if (input->canOfferInverseWarp(time, view, draftRender, &sourceNb) && (sourceNb >= 0)) {
                             source = input->getInput(sourceNb);
                         }
+                        InverseWarpChain::MapFactory factory;
                         if (source) {
+                            factory = input->getInverseWarpMapFactory(time, view, scale, draftRender);
+                        }
+                        if (source && factory) {
                             ConcatenatedStep step;
                             step.provider = input;
+                            step.factory = factory;
                             step.node = input;
                             step.previousEffect = im.newInputEffect;
                             step.previousInputNb = im.newInputNbToFetchFrom;
@@ -3430,17 +3436,10 @@ EffectInstance::tryConcatenateTransforms(double time,
                             chain->appendMatrix(step.matrix);
                             continue;
                         }
-                        // Weak, so a chain held by a render does not keep a deleted provider alive.
-                        const EffectInstanceWPtr provider = step.provider;
                         const unsigned gpuStep = step.provider->getInverseWarpGpuStep();
                         const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(step.provider.get());
                         const std::optional<GpuWeight> gpuWeight = native ? std::optional<GpuWeight>(native->gpuWeight(time, view, scale.toMipmapLevel())) : std::nullopt;
-                        chain->appendMap(InverseWarpChain::MapFactory([provider, time, view, scale, draftRender](const RectD& window) {
-                                             const EffectInstancePtr effect = provider.lock();
-
-                                             return effect ? effect->getInverseWarpMap(time, view, scale, draftRender, window) : InverseWarpMapConstPtr();
-                                         }),
-                                         gpuStep, gpuWeight);
+                        chain->appendMap(step.factory, gpuStep, gpuWeight);
                     }
                     const EffectInstancePtr chainSource = im.newInputEffect->getInput(im.newInputNbToFetchFrom);
                     chain->setSourceInfinite(chainSource && chainSource->isRegionOfDefinitionInfinite(time, view));
@@ -3452,6 +3451,22 @@ EffectInstance::tryConcatenateTransforms(double time,
         } //  for (std::list<int>::iterator it = inputHoldingTransforms.begin(); it != inputHoldingTransforms.end(); ++it)
     } // if ((canTransform && getTransformSucceeded) || (canApplyTransform && !inputHoldingTransforms.empty()))
 } // EffectInstance::tryConcatenateTransforms
+
+InverseWarpChain::MapFactory
+EffectInstance::getInverseWarpMapFactory(double time,
+                                         ViewIdx view,
+                                         const RenderScale& scale,
+                                         bool draftRender)
+{
+    // Weak, so a chain held by a render does not keep a deleted provider alive.
+    const EffectInstanceWPtr provider = shared_from_this();
+
+    return InverseWarpChain::MapFactory([provider, time, view, scale, draftRender](const RectD& window) {
+        const EffectInstancePtr effect = provider.lock();
+
+        return effect ? effect->getInverseWarpMap(time, view, scale, draftRender, window) : InverseWarpMapConstPtr();
+    });
+}
 
 InverseWarpChainConstPtr
 EffectInstance::getConcatenatedWarpChain(int inputNb) const
@@ -4829,21 +4844,24 @@ namespace {
 bool isCheckingIdentityForMetadata(const EffectInstance* effect);
 }
 
-void
+bool
 EffectInstance::setPersistentMessage(MessageTypeEnum type,
-                                     const std::string & content)
+                                     const std::string& content)
 {
     // The identity rule asks a metadata question at every current-frame refresh, not a render's:
     // a plug-in error posted from it would overwrite the host's own report, which nothing then
     // clears. A render asking the same identity still posts it.
     if (isCheckingIdentityForMetadata(this)) {
-        return;
+        return false;
     }
     // No node once it is destroyed while a scene worker's job still evaluates this effect.
     NodePtr node = getNode();
-    if (node) {
-        node->setPersistentMessage(type, content);
+    if (!node) {
+        return false;
     }
+    node->setPersistentMessage(type, content);
+
+    return true;
 }
 
 bool

@@ -1070,8 +1070,6 @@ TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensMapsOverlayPoints
     }
 }
 
-// Not a lens at all: the node passes the Source through, and the consumer reads that as it reads
-// the Source, under the Transforms alone.
 TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensChainsAsTheSource)
 {
     const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
@@ -1100,10 +1098,18 @@ TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensChainsAsTheSource
     }
 }
 
-// The lens names a model that does not exist, which resolves to an error, not a pass-through.
 TEST_F(NativeLensDistortionSceneChainTest, UnresolvedSceneLensFailsInAChainAsUnchained)
 {
     const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
+    const std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
+
+    NodePtr unchainedSource = makeSource();
+    ASSERT_TRUE(bool(unchainedSource));
+    setParitySourceOrigin(unchainedSource, 0, 0);
+    NodePtr unchainedFirst = makeTranslate(unchainedSource, 2.5, -1.5);
+    NodePtr unchained = makeSceneNode(unchainedFirst, kUnknownModelLens);
+    ASSERT_TRUE(unchainedFirst && unchained);
+
     NodePtr source = makeSource();
     ASSERT_TRUE(bool(source));
     setParitySourceOrigin(source, 0, 0);
@@ -1113,26 +1119,71 @@ TEST_F(NativeLensDistortionSceneChainTest, UnresolvedSceneLensFailsInAChainAsUnc
     NodePtr consumer = makeTranslate(scene, -1.25, 0.75);
     ASSERT_TRUE(bool(consumer));
 
-    int sourceNb = -1;
-    EXPECT_FALSE(scene->getEffectInstance()->canOfferInverseWarp(kTime, ViewIdx(0), false, &sourceNb));
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    EXPECT_FALSE(renderNodePlanesDirect(unchained, kTime, ViewIdx(0), 0, window, layers, &planes, &error));
+    QString unchainedMessage;
+    int unchainedType = 0;
+    unchained->getPersistentMessage(&unchainedMessage, &unchainedType, false);
+    EXPECT_FALSE(unchainedMessage.isEmpty());
+    EXPECT_EQ((int)eMessageTypeError, unchainedType);
+
+    planes.clear();
+    EXPECT_FALSE(renderNodePlanesDirect(consumer, kTime, ViewIdx(0), 0, window, layers, &planes, &error));
+    QString chainedMessage;
+    int chainedType = 0;
+    scene->getPersistentMessage(&chainedMessage, &chainedType, false);
+    EXPECT_EQ(unchainedMessage.toStdString(), chainedMessage.toStdString());
+    EXPECT_EQ(unchainedType, chainedType);
+
+    EXPECT_FALSE(bool(scene->getEffectInstance()->getInverseWarpMapFactory(kTime, ViewIdx(0), RenderScale::identity, false)));
     InputMatrixMap transforms;
     consumer->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
     if (transforms.count(0) && transforms[0].newInputEffect) {
+        EXPECT_FALSE(bool(transforms[0].warpChain));
         EXPECT_NE(first->getEffectInstance(), transforms[0].newInputEffect->getInput(transforms[0].newInputNbToFetchFrom));
     }
+}
 
-    const std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
-    std::vector<RenderedPlane> planes;
-    std::string error;
-    EXPECT_FALSE(renderNodePlanesDirect(scene, kTime, ViewIdx(0), 0, window, layers, &planes, &error));
-    planes.clear();
-    EXPECT_FALSE(renderNodePlanesDirect(consumer, kTime, ViewIdx(0), 0, window, layers, &planes, &error));
+TEST_F(NativeLensDistortionSceneChainTest, ASceneLensChainBuildsItsMapOnTheModelItWasOfferedOn)
+{
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    NodePtr scene = makeSceneNode(source, kStaticLens);
+    NodePtr knobs = makeKnobsNode(source, kSceneK1);
+    ASSERT_TRUE(scene && knobs);
+    setLens(scene, kLensDistortionDirectionDistort);
+    setLens(knobs, kLensDistortionDirectionDistort);
 
-    QString message;
-    int type = 0;
-    scene->getPersistentMessage(&message, &type, false);
-    EXPECT_FALSE(message.isEmpty());
-    EXPECT_EQ((int)eMessageTypeError, type);
+    const RectD window = WarpChainSampling::canonicalOf(RectI(0, 0, kParitySourceWidth, kParitySourceHeight));
+    const InverseWarpChain::MapFactory factory = scene->getEffectInstance()->getInverseWarpMapFactory(kTime, ViewIdx(0), RenderScale::identity, false);
+    ASSERT_TRUE(bool(factory));
+
+    // The camera is gone by the time the chain is prepared: the scene now passes the Source through.
+    ASSERT_TRUE(setKnobValue(scene, kLensDistortionParamCameraPath, std::string("/World/NoSuchCamera")));
+    EXPECT_FALSE(bool(WarpChainSampling::offeredMap(scene, kTime, window)));
+    EXPECT_FALSE(bool(scene->getEffectInstance()->getInverseWarpMapFactory(kTime, ViewIdx(0), RenderScale::identity, false)));
+
+    const InverseWarpMapConstPtr offered = factory(window);
+    const InverseWarpMapConstPtr expected = WarpChainSampling::offeredMap(knobs, kTime, window);
+    ASSERT_TRUE(bool(offered));
+    ASSERT_TRUE(bool(expected));
+    std::vector<double> ax, ay, bx, by;
+    for (int y = 4; y < kParitySourceHeight; y += 8) {
+        for (int x = 4; x < kParitySourceWidth; x += 8) {
+            ax.push_back(x + 0.5);
+            ay.push_back(y + 0.5);
+        }
+    }
+    bx = ax;
+    by = ay;
+    offered->mapRow(ax.size(), ax.data(), ay.data(), nullptr);
+    expected->mapRow(bx.size(), bx.data(), by.data(), nullptr);
+    for (std::size_t i = 0; i < ax.size(); ++i) {
+        ASSERT_FALSE(std::isnan(bx[i]) || std::isnan(by[i])) << i;
+        EXPECT_NEAR(bx[i], ax[i], 1e-6) << i;
+        EXPECT_NEAR(by[i], ay[i], 1e-6) << i;
+    }
 }
 
 TEST_F(NativeLensDistortionSceneMapTest, AMapOnlyLensOffersNoInverseWarp)

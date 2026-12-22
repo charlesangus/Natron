@@ -1395,6 +1395,7 @@
     <object-type name="App" copyable="false">
         <inject-code class="native" position="beginning">
         #include &lt;limits&gt;
+        #include "Engine/PyNotify.h"
         </inject-code>
         <modify-function signature="waitForSceneQueries(int)">
             <inject-documentation format="target">
@@ -1461,6 +1462,22 @@
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
+        <modify-function signature="notify(QString,QString,QString)">
+            <inject-code class="target" position="beginning">
+                %CPPSELF.%FUNCTION_NAME(%1, %2, %3);
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+            </inject-code>
+        </modify-function>
+        <add-function signature="notify(QString,QString,QString,PyObject*)">
+            <inject-code class="target" position="beginning">
+                Natron::Python::notifyFromPython(%1, %2, %3, %PYARG_4);
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+            </inject-code>
+        </add-function>
         <modify-function signature="addProjectLayer(QString,QStringList)">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>

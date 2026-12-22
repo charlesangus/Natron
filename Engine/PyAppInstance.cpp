@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/OverlayWarpBench.h"
 #include "Engine/Project.h"
+#include "Engine/PyNotify.h"
 #include "Engine/PyParameter.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/Settings.h"
@@ -532,6 +533,14 @@ void
 App::writeToScriptEditor(const QString& message)
 {
     getInternalApp()->appendToScriptEditor( message.toStdString() );
+}
+
+void
+App::notify(const QString& severity,
+            const QString& title,
+            const QString& message)
+{
+    notifyFromPython(severity, title, message, nullptr);
 }
 
 void

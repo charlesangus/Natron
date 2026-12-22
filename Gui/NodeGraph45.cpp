@@ -77,7 +77,7 @@ NodeGraph::toggleHideInputs()
     const NodesGuiList& selectedNodes = getSelectedNodes();
 
     if ( selectedNodes.empty() ) {
-        Dialogs::warningDialog( tr("Hide Inputs").toStdString(), tr("You must select a node first").toStdString() );
+        Notifications::warning(tr("Hide Inputs").toStdString(), tr("You must select a node first").toStdString());
 
         return;
     }
@@ -214,7 +214,7 @@ NodeGraph::renameNode()
     if (_imp->_selection.size() == 1) {
         node = _imp->_selection.front();
     } else {
-        Dialogs::errorDialog( tr("Rename node").toStdString(), tr("You must select exactly 1 node to rename.").toStdString() );
+        Notifications::error(tr("Rename node").toStdString(), tr("You must select exactly 1 node to rename.").toStdString());
 
         return;
     }
@@ -544,7 +544,7 @@ NodeGraph::onNodeNameEditDialogFinished()
         if (code == QDialog::Accepted) {
             QString newName = dialog->getTypedName();
             if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName.toStdString()) ) {
-                Dialogs::errorDialog(dialog->getNode()->getNode()->getLabel(), newName.toStdString() + " is a Python keyword");
+                Notifications::error(dialog->getNode()->getNode()->getLabel(), newName.toStdString() + " is a Python keyword");
             } else {
                 QString oldName = QString::fromUtf8( dialog->getNode()->getNode()->getLabel().c_str() );
                 pushUndoCommand(new RenameNodeUndoRedoCommand(dialog->getNode(), oldName, newName), NodesGuiList(1, dialog->getNode()));
@@ -584,7 +584,7 @@ NodeGraph::expandSelectedGroups()
     if ( !nodes.empty() ) {
         pushUndoCommand(new InlineGroupCommand(this, nodes), nodes);
     } else {
-        Dialogs::warningDialog( tr("Expand group").toStdString(), tr("You must select a group to expand first").toStdString() );
+        Notifications::warning(tr("Expand group").toStdString(), tr("You must select a group to expand first").toStdString());
     }
 }
 
@@ -620,7 +620,7 @@ NodeGraph::onGroupScriptNameChanged(const QString& /*name*/)
     }
     std::string newName = isGrp->getNode()->getFullyQualifiedName();
     if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName) ) {
-        Dialogs::errorDialog(isGrp->getNode()->getLabel(), newName + " is a Python keyword");
+        Notifications::error(isGrp->getNode()->getLabel(), newName + " is a Python keyword");
 
         return;
     }

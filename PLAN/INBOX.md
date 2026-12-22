@@ -586,3 +586,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - **2026-12-22 · flake · refs M906, M908** — F11 - Texture Painting PR CI 51156556371 (debug ctest, job 158004621090): `USDTexturePaintPrepareTest` and `USDTexturePaintTest` timed out on the first pass and passed on retry; `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.8 s) and passed on retry. (`ModalDialogSites` also failed there, but that was a real F11 issue, being fixed.)
 
 - **2026-12-22 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers gate 1 (run 51177802918, 93a405cee7; pyro nodes only): retry-only passes for `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (35201 ms) and `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` (101 s).
+
+- **2026-12-22 · flake · refs M916, M906** — F33 - Graph Diff And Merge PR CI 51147101039 (1359314948, main merged): release `Tests/Tests` link killed by runner OOM (`ld terminated with signal 9`, more M916 evidence); debug ctest `USDRenderMoonRayTest` failed once, passed on ctest's retry.

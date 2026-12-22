@@ -1,0 +1,218 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Network_CurveNet_CurveNetCookScheduler_h
+#define Engine_Nodes_Network_CurveNet_CurveNetCookScheduler_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCache.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
+
+NATRON_NAMESPACE_ENTER
+
+class CurveNetNode;
+
+/**
+ * @brief Cooks the curve nodes somebody subscribed to, on the global thread pool, and keeps their
+ * sets up to date as the project is edited. An AppInstance owns one. The interface never waits for
+ * a cook, except to tear nodes down, and a render thread never starts one.
+ *
+ * Who owns what
+ *  - The main thread alone owns the subscriptions, the per-node records (last good set, failures,
+ *    the message posted on the node) and the tasks. A task holds the NodePtr and EffectInstancePtr
+ *    of the node it cooks.
+ *  - A job is the part of a task a worker sees: a raw node pointer, the settings, the input sets,
+ *    the phase and the result. Its phase, inputs, dependents and result are under one process-wide
+ *    mutex, which is never held while cooking, waiting for a thread or calling out of this file.
+ *    The cancel flag and the progress are atomics.
+ *  - CurveNetCache has its own lock and is all a render thread touches, through lookup().
+ *
+ * Life of a job
+ *  - The main thread notes the hash mark count, then the content hash, resolves the settings and
+ *    submits. A node whose inputs also need cooking gets a job for each of them, once however many
+ *    nodes read it, and waits as Waiting. A node already cooking for the same state is joined.
+ *  - Waiting becomes Queued when the last input is cooked. The worker finishing that input submits
+ *    it, so a chain cooks without going through the main thread and independent branches run side
+ *    by side. No worker ever waits for a job.
+ *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
+ *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
+ *    the node's error and calls the subscribers.
+ *
+ * Nodes that pass their first input through (CurveNetNode::passesFirstInputThrough()), such as
+ * disabled ones
+ *  - They get no job. Their set is the input's, shared and cached under their own hash too, so that
+ *    lookup() finds it; a node reading one waits for the input's job.
+ *  - Their other inputs, their settings and an earlier failure of their own do not count, and an
+ *    error upstream passes on. Enabled again, a node finds the set or failure of that state.
+ *
+ * Superseded results
+ *  - On every batch of hash marks the wanted state is worked out again from the subscriptions, and
+ *    each job no longer part of it is cancelled: a Waiting or Queued one finishes on the spot, a
+ *    Cooking one at its next poll of the flag.
+ *  - A finished result counts only if the hash mark count still is the one noted at the start.
+ *    Comparing hashes alone would accept a cook that read B during an edit from A to B and back.
+ *  - The previous set stays published until a good one replaces it, through cooks and errors alike.
+ *
+ * Node references
+ *  - A worker does not touch the node after the job is Finished, and only then does the main thread
+ *    drop the task. A cancelled task is kept until that point, so no node dies on a worker.
+ *
+ * Waiting for cooks
+ *  - Only quitCooksOf() and cancelAllAndWait() wait. A job not yet picked up by a thread has already
+ *    finished by then, so they wait for running cooks only and never for a place in the pool.
+ *  - They release the Python lock meanwhile, since a cook may need it for an expression, and hold
+ *    no lock a cook takes.
+ *
+ * Small or busy pools
+ *  - One thread is enough, as no job occupies a thread while it waits for another.
+ *  - Cooks queue ahead of interactive renders, so in a pool full of renders the next thread to come
+ *    free takes one. A render never waits for a cook.
+ *
+ * Failures
+ *  - A failed cook stands for its content hash until the hash changes, if the node was not marked
+ *    meanwhile. An expression failing at some frames only marks the node during every cook, by
+ *    changing its validity, which looks like an edit. A marked failure is therefore cooked again,
+ *    and stands the second time the same hash fails.
+ *  - Such an expression also makes the hash alternate while the cook runs, and each change would
+ *    cancel the cook before it could fail. After a few cancelled cooks of a node over hashes that
+ *    keep coming back, the running one is left to finish.
+ *  - An exception thrown by a cook, running out of memory included, is a failure.
+ *  - A node downstream of a failed one is not cooked, and reports that node's error.
+ **/
+class CurveNetCookScheduler {
+public:
+    /**
+     * @brief What a subscriber shows of a node.
+     **/
+    struct Published {
+        /// The last good set, null before the first. Outdated while cooking or failed.
+        CurveNetSampleSetConstPtr set;
+
+        /// A newer set is on its way.
+        bool cooking = false;
+
+        /// Of the node's own cook, from 0 to 1; 0 while its inputs cook.
+        double progress = 0.;
+
+        /// Why the last cook failed, empty when it did not. Stays until the next outcome.
+        std::string error;
+    };
+
+    typedef std::function<void()> Callback;
+
+private:
+    struct Implementation;
+
+public:
+    /**
+     * @brief Keeps a subscription alive. Destroy it on the main thread; it may outlive the node and
+     * the scheduler, and may be destroyed inside a callback.
+     **/
+    class Subscription {
+    public:
+        ~Subscription();
+
+        Subscription(const Subscription&) = delete;
+        Subscription& operator=(const Subscription&) = delete;
+
+    private:
+        friend class CurveNetCookScheduler;
+
+        Subscription(const std::shared_ptr<Implementation>& scheduler,
+                     std::uint64_t id);
+
+        std::weak_ptr<Implementation> _scheduler;
+        std::uint64_t _id;
+    };
+
+    /**
+     * @brief app owns the scheduler and outlives it. Main thread.
+     **/
+    explicit CurveNetCookScheduler(AppInstance* app);
+
+    /**
+     * @brief Cancels every cook and waits for the running ones. Main thread.
+     **/
+    ~CurveNetCookScheduler();
+
+    CurveNetCookScheduler(const CurveNetCookScheduler&) = delete;
+    CurveNetCookScheduler& operator=(const CurveNetCookScheduler&) = delete;
+
+    /**
+     * @brief Keeps node cooked for as long as the result lives, starting now. callback runs on the
+     * main thread, from the event loop, each time published() changes for node; it may subscribe,
+     * unsubscribe, edit and delete nodes. A node that is not a CurveNetNode publishes nothing. The
+     * node is held weakly, and is cooked again when its deletion is undone. Main thread.
+     **/
+    std::unique_ptr<Subscription> subscribe(const NodePtr& node,
+                                            const Callback& callback) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief What node has to show now. Without a subscription that involves it, only the set cached
+     * for its current state, if any. Main thread.
+     **/
+    Published published(const NodePtr& node) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The set cooked for the node's current state, null when there is none. It never cooks
+     * and never waits for a cook. Any thread.
+     **/
+    CurveNetSampleSetConstPtr lookup(const NodePtr& node) const WARN_UNUSED_RETURN;
+
+    CurveNetCache& cache() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Cancels every cook without waiting. Main thread.
+     **/
+    void cancelAll();
+
+    /**
+     * @brief Cancels every cook, waits for the running ones, then forgets every node and set.
+     * Subscriptions stay. Main thread.
+     **/
+    void cancelAllAndWait();
+
+    /**
+     * @brief Cancels the cooks of node, in every project, and with wait returns once none runs. Any
+     * thread but one that cooks.
+     **/
+    static void quitCooksOf(const CurveNetNode* node,
+                            bool wait);
+
+private:
+    const std::unique_ptr<CurveNetCache> _cache;
+    const std::shared_ptr<Implementation> _imp;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Network_CurveNet_CurveNetCookScheduler_h

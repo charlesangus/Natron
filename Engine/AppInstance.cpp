@@ -91,8 +91,8 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Merge/Switch.h"
-#include "Engine/Nodes/Network/Channel/ChannelCookScheduler.h"
-#include "Engine/Nodes/Network/Channel/ChannelKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -182,8 +182,8 @@ struct AppInstancePrivate
 public:
     AppInstance* _publicInterface;
     ProjectPtr _currentProject; //< ptr to the project
-    std::unique_ptr<ChannelCookScheduler> channelCookScheduler;
-    std::unique_ptr<ChannelKnobDrivers> channelKnobDrivers;
+    std::unique_ptr<CurveNetCookScheduler> curveNetCookScheduler;
+    std::unique_ptr<CurveNetKnobDrivers> curveNetKnobDrivers;
     int _appID; //< the unique ID of this instance (or window)
     std::atomic<const Node*> _viewerActiveForRenders { nullptr };
     mutable QMutex creatingGroupMutex;
@@ -416,28 +416,28 @@ AppInstance::AppInstance(int appID)
     : QObject()
     , _imp( new AppInstancePrivate(appID, this) )
 {
-    _imp->channelCookScheduler.reset(new ChannelCookScheduler(this));
-    _imp->channelKnobDrivers.reset(new ChannelKnobDrivers);
+    _imp->curveNetCookScheduler.reset(new CurveNetCookScheduler(this));
+    _imp->curveNetKnobDrivers.reset(new CurveNetKnobDrivers);
 }
 
 AppInstance::~AppInstance()
 {
     _imp->endLiveSessionQuietly();
-    _imp->channelCookScheduler.reset();
-    _imp->channelKnobDrivers.reset();
+    _imp->curveNetCookScheduler.reset();
+    _imp->curveNetKnobDrivers.reset();
     _imp->_currentProject->clearNodesBlocking();
 }
 
-ChannelCookScheduler*
-AppInstance::getChannelCookScheduler() const
+CurveNetCookScheduler*
+AppInstance::getCurveNetCookScheduler() const
 {
-    return _imp->channelCookScheduler.get();
+    return _imp->curveNetCookScheduler.get();
 }
 
-ChannelKnobDrivers*
-AppInstance::getChannelKnobDrivers() const
+CurveNetKnobDrivers*
+AppInstance::getCurveNetKnobDrivers() const
 {
-    return _imp->channelKnobDrivers.get();
+    return _imp->curveNetKnobDrivers.get();
 }
 
 const ProjectBeingLoadedInfo&

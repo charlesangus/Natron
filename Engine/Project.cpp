@@ -104,7 +104,7 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
-#include "Engine/Nodes/Network/Channel/ChannelCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlayMapFetch.h"
@@ -3778,7 +3778,7 @@ Project::reset(bool aboutToQuit, bool blocking)
         _imp->projectClosing = true;
     }
     OverlayMapFetch::abortAppFetches(getApp().get(), false);
-    getApp()->getChannelCookScheduler()->cancelAll();
+    getApp()->getCurveNetCookScheduler()->cancelAll();
     getApp()->aboutToDestroyProjectNodes();
 
     if (!blocking) {
@@ -3808,7 +3808,7 @@ Project::closeProject_blocking(bool aboutToQuit)
         _imp->projectClosing = true;
     }
     OverlayMapFetch::abortAppFetches(getApp().get(), false);
-    getApp()->getChannelCookScheduler()->cancelAll();
+    getApp()->getCurveNetCookScheduler()->cancelAll();
     getApp()->aboutToDestroyProjectNodes();
     NodesList nodesToWatch;
     getNodes_recursive(nodesToWatch, false);
@@ -3848,7 +3848,7 @@ Project::doResetEnd(bool aboutToQuit)
     // A fetch started after the nodes quit their processing must not render on cleared nodes.
     OverlayMapFetch::abortAppFetches(getApp().get(), true);
     // Its tasks hold nodes, which must be free to go with the project.
-    getApp()->getChannelCookScheduler()->cancelAllAndWait();
+    getApp()->getCurveNetCookScheduler()->cancelAllAndWait();
     if (aboutToQuit) {
         clearNodesBlocking();
     } else {

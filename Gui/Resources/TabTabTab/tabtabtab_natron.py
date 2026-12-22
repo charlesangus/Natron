@@ -109,7 +109,7 @@ _UTILITY_PLUGIN_IDS = frozenset(("Backdrop", "Dot", "Input"))
 # An input of this kind takes any kind.
 _ANY_KIND = "polymorphic"
 
-# Network nodes (shaders, kernel and channel nodes) join only other network
+# Network nodes (shaders, kernel and curve nodes) join only other network
 # nodes, so they are listed only where the menu is filtered for that kind.
 _NETWORK_KIND = "network"
 

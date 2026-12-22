@@ -43,7 +43,7 @@ enum class PortTypeClass {
     Closure,
     Displacement,
     Texture,
-    Channel,
+    Curve,
     Custom,
 };
 

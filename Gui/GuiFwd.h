@@ -129,7 +129,7 @@ class BackdropGui;
 class BezierCPCurveGui;
 class BoundAction;
 class Button;
-class ChannelCurveEditorContext;
+class CurveNetEditorContext;
 class ChannelsComboBox;
 class ClickableLabel;
 class ColoredFrame;

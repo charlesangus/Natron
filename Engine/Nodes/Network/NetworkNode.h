@@ -199,7 +199,7 @@ struct NetworkNodeLayout {
 
 /**
  * @brief The one class every network plug-in builds: a node of a port network (shaders,
- * kernels, channels), reading its layout from its plug-in ID. Every attribute with a value is a
+ * kernels, curves), reading its layout from its plug-in ID. Every attribute with a value is a
  * knob; the shown ones are also inputs, in the order of the ports knob, and the output each
  * input reads is named on the downstream node. A network node joins network nodes only and is
  * never rendered: what reads the network walks it.

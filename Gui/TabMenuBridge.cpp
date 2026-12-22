@@ -47,7 +47,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
-#include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/PortTypes.h"
@@ -686,7 +686,7 @@ networkFilterOf(NodeGraph* graph)
     if (anyRefused) {
         filter.pluginIds = creatable;
     }
-    filter.withInputNode = !(builder->supportsTarget(kChannelTarget) && builder->refusesNewNode(PLUGINID_NATRON_INPUT, nullptr));
+    filter.withInputNode = !(builder->supportsTarget(kCurveNetTarget) && builder->refusesNewNode(PLUGINID_NATRON_INPUT, nullptr));
 
     return filter;
 }

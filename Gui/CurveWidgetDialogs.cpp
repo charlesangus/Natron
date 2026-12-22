@@ -197,7 +197,7 @@ ImportExportCurveDialog::ImportExportCurveDialog(bool isExportDialog,
     }
 
     ////curves columns
-    // A node can show hundreds of channels, which would push the buttons off the screen.
+    // A node can show hundreds of curves, which would push the buttons off the screen.
     QWidget* columnsParent = this;
     QVBoxLayout* columnsLayout = _mainLayout;
     if (curves.size() > kMaxColumnsWithoutScrolling) {

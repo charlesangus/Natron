@@ -415,7 +415,7 @@ public:
     void removeNode(NodeGui* node);
 
     /**
-     * @brief Shows the parameters node has now. The rows of its channels stay as they are.
+     * @brief Shows the parameters node has now. The rows of its curves stay as they are.
      **/
     void refreshNode(const NodeGuiPtr& node);
 
@@ -493,9 +493,9 @@ private:
     virtual void showEvent(QShowEvent* e) OVERRIDE FINAL;
     virtual void hideEvent(QHideEvent* e) OVERRIDE FINAL;
 
-    void setChannelsShown(bool shown);
+    void setCurveNetsShown(bool shown);
 
-    void addNodeRows(const NodeGuiPtr& node, std::unique_ptr<ChannelCurveEditorContext> channels);
+    void addNodeRows(const NodeGuiPtr& node, std::unique_ptr<CurveNetEditorContext> curveNet);
 
     void removeNodeRows(NodeGui* node);
 

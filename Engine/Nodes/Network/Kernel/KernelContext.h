@@ -50,7 +50,7 @@ struct KernelContextAttribute {
 };
 
 /**
- * @brief What a kind of kernel graph (geometry, and later particles, images and channels) tells
+ * @brief What a kind of kernel graph (geometry, and later particles, images and curves) tells
  * the nodes inside it: how a program compiles against the context, which names it reads for free
  * and which attributes the Context and Output nodes list. Immutable and thread-safe.
  **/

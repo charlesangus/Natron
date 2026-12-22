@@ -60,8 +60,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/ViewIdx.h"
 
 #include "Gui/ActionShortcuts.h"
-#include "Gui/ChannelCurveEditorContext.h"
 #include "Gui/CurveGui.h"
+#include "Gui/CurveNetEditorContext.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -126,7 +126,7 @@ struct CurveEditorPrivate
     // Where each node's contexts sit in the lists above, oldest first: a node added twice has two.
     std::unordered_map<const NodeGui*, std::deque<std::list<NodeCurveEditorContext*>::iterator>> nodesByGui;
     std::unordered_map<const NodeGui*, std::deque<std::list<RotoCurveEditorContext*>::iterator>> rotosByGui;
-    std::unordered_map<const NodeGui*, std::deque<std::unique_ptr<ChannelCurveEditorContext>>> channelsByGui;
+    std::unordered_map<const NodeGui*, std::deque<std::unique_ptr<CurveNetEditorContext>>> curveNetsByGui;
     int removalBatchDepth;
     bool recenterAfterRemovalBatch;
     QVBoxLayout* mainLayout;
@@ -181,7 +181,7 @@ struct CurveEditorPrivate
         , rotos()
         , nodesByGui()
         , rotosByGui()
-        , channelsByGui()
+        , curveNetsByGui()
         , removalBatchDepth(0)
         , recenterAfterRemovalBatch(false)
         , mainLayout(0)
@@ -296,7 +296,7 @@ CurveEditor::~CurveEditor()
     }
     _imp->rotos.clear();
     _imp->rotosByGui.clear();
-    _imp->channelsByGui.clear();
+    _imp->curveNetsByGui.clear();
 
     for (std::list<NodeCurveEditorContext*>::iterator it = _imp->nodes.begin();
          it != _imp->nodes.end(); ++it) {
@@ -338,10 +338,10 @@ CurveEditor::onFilterTextChanged(const QString& filter)
         }
     }
 
-    for (const auto& channelsOfNode : _imp->channelsByGui) {
-        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
-            const NodeGuiPtr node = channels->getNodeGui();
-            channels->setVisible(filter.isEmpty() || (node && QString::fromUtf8(node->getNode()->getLabel().c_str()).contains(filter, Qt::CaseInsensitive)));
+    for (const auto& curveNetsOfNode : _imp->curveNetsByGui) {
+        for (const std::unique_ptr<CurveNetEditorContext>& curveNet : curveNetsOfNode.second) {
+            const NodeGuiPtr node = curveNet->getNodeGui();
+            curveNet->setVisible(filter.isEmpty() || (node && QString::fromUtf8(node->getNode()->getLabel().c_str()).contains(filter, Qt::CaseInsensitive)));
         }
     }
 }
@@ -357,7 +357,7 @@ CurveEditor::recursiveSelect(QTreeWidgetItem* cur,
     if ( !cur->isSelected() ) {
         cur->setSelected(true);
     }
-    if (ChannelCurveEditorContext::recursiveSelect(cur, curves)) {
+    if (CurveNetEditorContext::recursiveSelect(cur, curves)) {
         return;
     }
     for (std::list<NodeCurveEditorContext*>::const_iterator it = _imp->nodes.begin();
@@ -393,7 +393,7 @@ CurveEditor::addNode(NodeGuiPtr node)
 
 void
 CurveEditor::addNodeRows(const NodeGuiPtr& node,
-                         std::unique_ptr<ChannelCurveEditorContext> channels)
+                         std::unique_ptr<CurveNetEditorContext> curveNet)
 {
     const KnobsVec & knobs = node->getNode()->getKnobs();
 
@@ -408,8 +408,8 @@ CurveEditor::addNodeRows(const NodeGuiPtr& node,
             break;
         }
     }
-    const bool hasChannels = ChannelCurveEditorContext::isChannelHost(node->getNode());
-    if (!hasKnobsAnimating && !hasChannels) {
+    const bool hasCurveNet = CurveNetEditorContext::isCurveNetHost(node->getNode());
+    if (!hasKnobsAnimating && !hasCurveNet) {
         return;
     }
 
@@ -423,12 +423,12 @@ CurveEditor::addNodeRows(const NodeGuiPtr& node,
         _imp->rotos.push_back(rotoEditorCtx);
         _imp->rotosByGui[rotoEditorCtx->getNode().get()].push_back(std::prev(_imp->rotos.end()));
     }
-    if (hasChannels) {
-        if (!channels) {
-            channels = std::make_unique<ChannelCurveEditorContext>(_imp->curveWidget, _imp->tree, node, node->getNode(), isVisible());
+    if (hasCurveNet) {
+        if (!curveNet) {
+            curveNet = std::make_unique<CurveNetEditorContext>(_imp->curveWidget, _imp->tree, node, node->getNode(), isVisible());
         }
-        channels->attach(nodeContext->getItem());
-        _imp->channelsByGui[node.get()].push_back(std::move(channels));
+        curveNet->attach(nodeContext->getItem());
+        _imp->curveNetsByGui[node.get()].push_back(std::move(curveNet));
     }
 }
 
@@ -446,22 +446,22 @@ CurveEditor::removeNode(NodeGui* node)
 void
 CurveEditor::refreshNode(const NodeGuiPtr& node)
 {
-    const auto found = _imp->channelsByGui.find(node.get());
-    if (found == _imp->channelsByGui.end()) {
+    const auto found = _imp->curveNetsByGui.find(node.get());
+    if (found == _imp->curveNetsByGui.end()) {
         removeNode(node.get());
         addNode(node);
 
         return;
     }
-    std::unique_ptr<ChannelCurveEditorContext> channels = std::move(found->second.front());
+    std::unique_ptr<CurveNetEditorContext> curveNet = std::move(found->second.front());
     found->second.pop_front();
     if (found->second.empty()) {
-        _imp->channelsByGui.erase(found);
+        _imp->curveNetsByGui.erase(found);
     }
     // The view is not recentred, as the plots stay.
-    channels->detach();
+    curveNet->detach();
     removeNodeRows(node.get());
-    addNodeRows(node, std::move(channels));
+    addNodeRows(node, std::move(curveNet));
 }
 
 void
@@ -472,12 +472,12 @@ CurveEditor::removeNodeRows(NodeGui* node)
     // once after they are gone.
     const int selectedBefore = _imp->tree->selectedItems().size();
     const bool wasBlocked = _imp->tree->blockSignals(true);
-    // The item and channel rows hang under the node's row, so they go first.
-    const auto channels = _imp->channelsByGui.find(node);
-    if (channels != _imp->channelsByGui.end()) {
-        channels->second.pop_front();
-        if (channels->second.empty()) {
-            _imp->channelsByGui.erase(channels);
+    // The item and curve rows hang under the node's row, so they go first.
+    const auto curveNet = _imp->curveNetsByGui.find(node);
+    if (curveNet != _imp->curveNetsByGui.end()) {
+        curveNet->second.pop_front();
+        if (curveNet->second.empty()) {
+            _imp->curveNetsByGui.erase(curveNet);
         }
     }
     std::unordered_map<const NodeGui*, std::deque<std::list<RotoCurveEditorContext*>::iterator>>::iterator roto = _imp->rotosByGui.find(node);
@@ -1143,9 +1143,9 @@ CurveEditor::centerOn(const std::vector<CurvePtr> & curves)
             }
         }
     }
-    for (const auto& channelsOfNode : _imp->channelsByGui) {
-        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
-            channels->clearSelection();
+    for (const auto& curveNetsOfNode : _imp->curveNetsByGui) {
+        for (const std::unique_ptr<CurveNetEditorContext>& curveNet : curveNetsOfNode.second) {
+            curveNet->clearSelection();
         }
     }
     _imp->curveWidget->centerOn(curvesGuis, true);
@@ -1231,10 +1231,10 @@ CurveEditor::onItemDoubleClicked(QTreeWidgetItem* item,
         }
     }
 
-    for (const auto& channelsOfNode : _imp->channelsByGui) {
-        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
-            if (channels->ownsItem(item)) {
-                node = channels->getNodeGui();
+    for (const auto& curveNetsOfNode : _imp->curveNetsByGui) {
+        for (const std::unique_ptr<CurveNetEditorContext>& curveNet : curveNetsOfNode.second) {
+            if (curveNet->ownsItem(item)) {
+                node = curveNet->getNodeGui();
             }
         }
     }
@@ -2094,7 +2094,7 @@ void
 CurveEditor::showEvent(QShowEvent* e)
 {
     QWidget::showEvent(e);
-    setChannelsShown(true);
+    setCurveNetsShown(true);
 }
 
 void
@@ -2102,15 +2102,15 @@ CurveEditor::hideEvent(QHideEvent* e)
 {
     QWidget::hideEvent(e);
     // A minimized window hides its widgets this way too, though isVisible() stays true.
-    setChannelsShown(false);
+    setCurveNetsShown(false);
 }
 
 void
-CurveEditor::setChannelsShown(bool shown)
+CurveEditor::setCurveNetsShown(bool shown)
 {
-    for (const auto& channelsOfNode : _imp->channelsByGui) {
-        for (const std::unique_ptr<ChannelCurveEditorContext>& channels : channelsOfNode.second) {
-            channels->setEditorShown(shown);
+    for (const auto& curveNetsOfNode : _imp->curveNetsByGui) {
+        for (const std::unique_ptr<CurveNetEditorContext>& curveNet : curveNetsOfNode.second) {
+            curveNet->setEditorShown(shown);
         }
     }
 }

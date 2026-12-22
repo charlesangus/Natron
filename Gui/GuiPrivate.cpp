@@ -79,7 +79,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
-#include "Engine/Nodes/Network/Channel/ChannelPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -1005,7 +1005,7 @@ networkCategoryIconPath(const std::string& target,
         const char* category;
         const char* iconPath;
     } kCategoryIcons[] = {
-        { kChannelTarget, "Generators", NATRON_ICONS_PATH "natron/channel-generators.svg" },
+        { kCurveNetTarget, "Generators", NATRON_ICONS_PATH "natron/curve-generators.svg" },
         { kKernelTarget, "Arithmetic", NATRON_ICONS_PATH "natron/kernel-arithmetic.svg" },
         { kKernelTarget, "Constant", NATRON_ICONS_PATH "natron/kernel-constant.svg" },
         { kKernelTarget, "Context", NATRON_ICONS_PATH "natron/kernel-context.svg" },

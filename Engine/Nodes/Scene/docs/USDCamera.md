@@ -5,6 +5,12 @@ input and is a scene source; combine it with other scenes through USDMerge, or p
 under a USDXformPrim.
 The node does not touch colour.
 
+The panel has three tabs. Controls holds Prim Path and the File (Read From File, File,
+Reload, Camera Prim, Frame Offset) and Transform groups. Lens holds Edit Lens, Projection
+and Focal Length, then the Aperture, Depth Of Field and Clipping groups; Clipping starts
+closed. Shutter And Exposure holds the Shutter and Exposure groups. A closed group only
+hides its knobs: they keep their values and still author.
+
 Lens knobs are in millimetres and are written in USD's camera units, tenths of a
 scene unit: a USD value is `mm / (100 x metersPerUnit)`, with metersPerUnit
 0.01 (centimetres), so a 50 mm lens
@@ -33,6 +39,21 @@ one.
 With Read From File on, the file camera's shutter is kept until Edit Shutter
 (`editShutter`) is on; Edit Lens covers projection to Focus Distance only. Turning
 Edit Shutter on starts from the file's shutter at the current frame, under Custom.
+
+Exposure (`exposure`, default 0, in stops), Exposure Time (`exposureTime`, 1), Exposure
+Iso (`exposureIso`, 100), Exposure F Stop (`exposureFStop`, 1) and Exposure
+Responsivity (`exposureResponsivity`, 1) author the camera's `exposure`,
+`exposure:time`, `exposure:iso`, `exposure:fStop` and `exposure:responsivity`. Together
+they scale the light a render and the viewer show by responsivity x time x (iso / 100) x
+2^exposure / fStop^2, which is 1 at the defaults. Exposure F Stop sets brightness; F Stop
+sets depth of field, and the shutter is separate. An attribute is authored only when the
+file camera authors it, or its knob is animated or off its default, so an untouched
+camera authors no exposure and the viewer's camera exposure control stays off for it.
+
+With Read From File on, the file camera's exposure is kept until Edit Exposure
+(`editExposure`) is on, which starts from the file's values at the current frame and
+replaces only the attributes whose knob is changed. Edit Lens does not cover exposure,
+and Edit Exposure does not unlock the lens.
 
 The transform is translate (double), rotate in the chosen order (degrees) and scale
 (scale x Uniform Scale), authored as the prim's xformOpOrder.

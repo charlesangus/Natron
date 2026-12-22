@@ -88,3 +88,4 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
 - 2026-12-21 — (user) Viewer guides approved; the panel needs better organisation, with twirldowns and possibly tabs, following the approved USDCamera layout. Reorganisation under way.
 - 2026-12-21 — Review round 1 (Claude opus; Codex out of quota): 7 fixed in 762e00cbbd, 1 declined (shaping script names already pass the group-prefix label rule). Panel reorganised in 3555464fd4: Controls tab with Shape, Color Temperature, Contribution (closed) and Transform groups; Shaping And Shadow tab. Gate 4 (3555464fd4) green: 1530 tests, m778_usdlight_full_schema 593, scene_viewer_guides 46.
 - 2026-12-23 — User approved the reorganized light panel. F38 merged in (304e2b0c9a); PR #756 ready, PR CI 51116171007.
+- 2026-12-23 — Merged into F38 - Scene Authoring And Lighting as 3aafaef441 (PR #756; PR CI 51159842183 green after an OOM rerun).

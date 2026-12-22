@@ -1,23 +1,15 @@
-# M487 - Channel Export And chop()
+# M487 - Curve Export And <fn>()
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
-
-Channels drive knobs. An Export node, or an export flag on any channel node, maps channels to knobs by path with globbing, as Houdini's Export CHOP does. An active export overrides the target knob's value at every time. The knob's keys and expression are kept but inactive, and the knob draws in a distinct "driven" colour with a jump-to-network action. Expressions gain `chop("<network>/<node>/<channel>")`, in Python and, once it exists, in M265 - Native Expression Evaluator. Exported values feed the knob's hash, so renders and caches see the driven value.
-
-Blocked on: M486 - Channel Network Core.
-
-Acceptance sketch:
-- Exporting a Noise channel to a Transform's `translate.x` animates it on render, Python reads and viewer overlays, and turning the export off restores the original keys untouched.
-- `chop("net1/wave1/chan1")` in an expression matches the exported value at sub-frames.
-- Save and load keep the exports. Deleting the network un-drives its knobs and warns once.
+Curves drive knobs. An Export node (`curve_Export`), or the export flag on any curve node, maps a Curve Network's curves to knobs by path with globbing. An active export overrides the target knob's value at every time. The knob keeps its keys and expression, but they stop having any effect. It draws in a distinct "driven" colour and offers a Go To Curve Network action. Python expressions gain `<fn>("<network>/<node>/<curve>")`. Exported values and `<fn>` reads feed the reading knob's content hash, so renders and caches see the driven value. M486 already supplies the pieces: `CurveNetKnobDrivers` (who drives what, used for Fetch cycle refusal), `KnobHelper::setReadDependencies()` (follows renames and deletions of named targets), and `CurveNetCookScheduler` (background cooks, `lookup()` from any thread). The new engine hook mirrors the context-variable `KnobDriver` (`Engine/KnobDriver.h`): an immutable per-dimension object, checked ahead of the expression in `Knob<T>::getValue`/`getValueAtTime` (`Engine/KnobImpl.h:877-882`, `1064-1069`) and folded in `KnobHelper::getOwnDimensionContentHash` (`Engine/Knob.cpp:10005-10012`).
 
 ## Scope
 
 **In:**
-- Export overrides, the driven-knob state in the GUI, the curve editor and the Dope Sheet, `chop()`, hashing, and serialisation.
+- Export overrides, the driven-knob state in the GUI, the curve editor and the Dope Sheet, `<fn>()`, hashing, and serialisation.
 
 **Out:**
-- Roto control points as export targets: M489 - Channel Sources From Shapes, Tracks And Cameras.
+- Roto control points as export targets: M489 - Curve Sources From Shapes, Tracks And Cameras.
+- `<fn>()` in the native expression path: M265 - Native Expression Evaluator (parked). This milestone wires `<fn>` into Python expressions only.
 
 **Edge cases:**
 - Two exports on one knob: the later in board order of the network's nodes wins, with a warning on both.
@@ -25,4 +17,122 @@ Acceptance sketch:
 - User edits on a driven knob: refused, with a message pointing to the network.
 
 **Assumptions:**
-- Unconfirmed: `chop()` evaluates through the cook cache with no Python on render threads once M265 - Native Expression Evaluator lands; until then it takes the Python path.
+- Unconfirmed: `<fn>()` evaluates through the cook cache with no Python on render threads once M265 - Native Expression Evaluator lands; until then it takes the Python path.
+
+## Decisions
+
+- 2026-12-21 — Renamed Channel Network to Curve Network (user): Natron's channels are image channels. Types use `CurveNet*`, the port type is `curves`, plugin ids are `curve_*`.
+- 2026-12-22 — Driven values come from a pinned published set, not from `lookup()` (planner): every reader of a source node (export or `<fn>`) reads one immutable (set, cook hash) pin. The main thread swaps it when the scheduler publishes, then invalidates the readers' content hashes. Value and hash always come from the same set, so a render that runs while a recook is in flight never caches a stale value under a new hash. Before the first publish the pin is empty and the knob reads its own value.
+- 2026-12-22 — Conflicts across networks (planner): "board order" extends to the project. Networks are taken in project node order, depth first, and nodes inside each network in that network's node order. The last binding wins, with a persistent warning on every loser and on the winner.
+
+## Phase 487.1: Override Hook In The Knob Core
+
+- [ ] M487.P1.T1 — Publish the cook hash with each set, and add the read pins
+  - files: `Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.{h,cpp}` (add `U64 hash` to `Published`, the content hash the set was cooked for), new `Engine/Nodes/Network/CurveNet/CurveNetReadPins.{h,cpp}`, `Engine/AppInstance.{h,cpp}` (own one beside `getCurveNetKnobDrivers()`, ~line 341 / 420), new `Tests/Network/CurveNetReadPins_Test.cpp` (globbed)
+  - approach: `CurveNetReadPins` keeps one pin for each source node that some reader wants. The pin is an immutable `{CurveNetSampleSetConstPtr set; U64 cookHash; U64 serial}`, swapped atomically (`std::atomic<std::shared_ptr<const Pin>>`, C++20). `acquire(node, reader)` subscribes to the node through `CurveNetCookScheduler::subscribe()`, which keeps it cooking, and returns a handle. On each callback the main thread reads `published(node)`. If `set` and `hash` differ from the pin's, it swaps the pin and calls each reader's invalidate callback. A reader is a `std::function<void()>`, held weakly. `pin(node)` works from any thread, never cooks and never waits. A failed cook keeps the last good pin, matching the scheduler's rule. Main-thread-only API, except `pin()`.
+  - verify: `CurveNetReadPins.EmptyUntilFirstPublish`, `.SwapsOnPublishAndInvalidatesReaders`, `.FailedCookKeepsLastPin`, `.ConcurrentPinReadDuringSwap` (TSan-clean loop), `.HandleDropUnsubscribes`; `CurveNetCookScheduler.PublishedCarriesCookHash`. Old gtest rules: no GTEST_SKIP, no ASSERT_TRUE(ptr).
+  - size: L
+
+- [ ] M487.P1.T2 — Add per-dimension value overrides to `KnobHelper`
+  - files: new `Engine/KnobValueOverride.h` (abstract, no CurveNet include), `Engine/Knob.h`, `Engine/Knob.cpp`, `Engine/KnobImpl.h`, new `Tests/KnobValueOverride_Test.cpp`, `Tests/CMakeLists.txt` if not globbed
+  - approach: `class KnobValueOverride { virtual bool valueAt(double time, double* out) const = 0; virtual void appendContentHash(ContentHasher&) const = 0; }`. It is immutable and MT-safe. Change it by setting a new one, as with `KnobDriver`. `KnobHelper::setValueOverride(int dim, const KnobValueOverridePtr&)` and `getValueOverride(dim)` are guarded by a mutex, with an atomic `hasValueOverrides` fast path mirroring `hasDrivers` (`Knob.cpp:654-656`). `Knob<T>::getValue` and `getValueAtTime` check the override first, before `getValueFromDriver`. Int and bool round as `getValueFromDriver` does (`KnobImpl.h:924-948`), and string knobs ignore overrides. `getValueAtWithExpression` and `getRawCurveValueAt` stay raw, because the curve editor plots the keys. Fold `appendBool(has)` plus `override->appendContentHash` into `getOwnDimensionContentHash` next to the driver block (`Knob.cpp:10005-10012`). `isKnobValueTimeIndependent` (`Knob.cpp:4791`) returns false while an override exists. `getContentHashDependencies` reports `readsOutsideKnob`. Setting or clearing calls `invalidateContentHash()`, recomputes animation level and emits a new `KnobSignalSlotHandler::s_valueOverrideChanged(int dimension)`. Overrides are never saved. Keys, expression and the static value are never written.
+  - verify: `KnobValueOverride.WinsOverKeysExpressionDriverAndLink`, `.ClearRestoresKeysBitwise`, `.HashMovesAndReturns` (hash with override ≠ without; clearing restores the original hash exactly), `.IntAndBoolRound`, `.StringKnobIgnores`, `.NotTimeIndependent`; existing `KnobContentHash*`, `LazyHash*`, `HashInvariants*` still pass.
+  - size: L
+
+- [ ] M487.P1.T3 — Refuse user edits on overridden dimensions in the engine
+  - files: `Engine/KnobImpl.h` (`setValue` ~1281, `setValueAtTime` ~1716, `setKeyFrame` ~2509, delete-key and remove-animation paths), `Engine/Knob.cpp` (remove-animation helpers, `setExpression`), `Tests/KnobValueOverride_Test.cpp`
+  - approach: For a dimension with an override, writes whose reason is `eValueChangedReasonUserEdited` or `eValueChangedReasonNatronGuiEdited` return `eValueChangedReturnCodeNothingChanged` and change nothing. One message goes through a new `KnobHolder` hook, `onDrivenEditRefused(knob, dim)`, which by default calls `getApp()->showStatusMessage(...)` with "<Node.knob> is driven by <network>; edit it in the network or turn the export off". The text gets the driver path from `CurveNetKnobDrivers::getDriver()`. Plugin, internal and load writes still reach the stored value, which has no effect while the override stands. First find out which reason viewer overlay drags use (`Engine/OverlaySupport*`, `Gui/HostOverlay*`, OFX `OfxParamInstance`). If it is the plugin reason, refuse at the overlay's write entry instead of widening the rule.
+  - verify: `KnobValueOverride.UserEditRefusedKeysUntouched`, `.GuiEditRefused`, `.InternalWriteStillStored`, `.SetExpressionRefusedForUser`.
+  - size: M
+
+- [ ] M487.P1.T4 — Python side of the driven state
+  - files: `Engine/PyParameter.{h,cpp}`, `Engine/typesystem_engine.xml`, new `Tests/Network/CurveNetDrivenPython_Test.cpp`
+  - approach: `Param.setValue*`, `setValueAtTime*`, `setExpression` and key edits on a driven dimension raise `RuntimeError` with the T3 message. They do not fall silent. Note that Python currently writes with `eValueChangedReasonNatronInternalEdited` (`PyParameter.cpp:1411`), so the check belongs here, not in T3. Add `Param.getCurveDriver(dimension=0)`, which returns the driving node's fully qualified name or None, read from `CurveNetKnobDrivers`. Reads (`getValue`, `get`) return the overridden value through T2 with no change. Refusing through a define-ownership binding clears the Python error, so raise via inject-code early return in the typesystem.
+  - verify: `CurveNetDrivenPython.SetValueRaises`, `.GetValueReturnsDriven`, `.GetCurveDriverNamesNode` (test-only override plus `setDriven`).
+  - size: M
+
+## Phase 487.2: Exports
+
+- [ ] M487.P2.T1 — Move Fetch's knob-path parsing and resolution into a shared helper
+  - files: new `Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.{h,cpp}`, `Engine/Nodes/Network/CurveNet/CurveNetFetch.{h,cpp}`, new `Tests/Network/CurveNetKnobPaths_Test.cpp`
+  - approach: This is a pure refactor. Move into free functions, or a small class taking the reading node: path parsing (`Node.knob[.dim]`, `Group.Node...`, `app.`), the scope walk (`CurveNetFetch::scopes`/`findNode`/`locate`), `*`/`?` expansion over animatable numeric knobs in node order, dimension naming (`translate_x`), and the rename rewrite. Fetch's behaviour, errors and docs stay byte-identical. The cycle search stays in Fetch.
+  - verify: all `CurveNetFetch*` tests pass unchanged; `CurveNetKnobPaths.ParsesAndResolvesLikeFetch`, `.WildcardsInParameterOnly`, `.NearestScopeWins`, `.RenameRewritesText`.
+  - size: L
+
+- [ ] M487.P2.T2 — Add the project export registry
+  - files: new `Engine/Nodes/Network/CurveNet/CurveNetExports.{h,cpp}`, `Engine/AppInstance.{h,cpp}`, `Engine/Project.cpp` (load end and close, beside the scheduler calls ~3781-3851), new `Tests/Network/CurveNetExports_Test.cpp`
+  - approach: Main-thread registry. An exporting node registers a binding: its node, a list of (curve name, target knob, dimension), and whether it is active. Recompute is batched through the event loop. It (1) orders bindings by project order and resolves conflicts by the board-order rule, posting a persistent warning on both nodes (`Node::setPersistentMessage`, warning type) that names the other. (2) It refuses a target whose node is inside the exporting network, or whose dimension already depends on that network: an expression or link that reads any of its nodes, a `<fn>` read once P3 exists, found via `Node::hashDependsOn` and the dimension's expression dependencies. The refusal is a persistent error naming the knob. (3) It calls `CurveNetKnobDrivers::setDriven(node, dims)` before installing overrides, per that class's contract. (4) It installs a `KnobValueOverride` whose `valueAt` reads `CurveNetReadPins::pin(node)->set->sample(curve, time)`, falling back to false while the pin is empty, and whose hash folds (driver node script path, curve name, pin cookHash, pin serial). It holds a `CurveNetReadPins` handle whose callback re-sets the override and so invalidates the hash. Deactivating or deleting the network clears its overrides, and posts one status message plus an error-log line: "Deleting <net> stopped driving N parameters". Undoing the deletion restores them through the `CurveNetKnobDrivers` restore path. Nothing is saved: the bindings come from the exporting nodes' knobs.
+  - verify: with a test-only exporting node: `CurveNetExports.OverridesAndRestores`, `.LaterInBoardOrderWinsWarnsBoth`, `.ExpressionReadingNetworkRefused`, `.TargetInsideNetworkRefused`, `.DeleteNetworkUndrivesWarnsOnceUndoRestores`, `.HashFollowsPublish`, `.FetchOfDrivenKnobStillRefused` (the M486 path sees `setDriven`).
+  - size: L
+
+- [ ] M487.P2.T3 — Add the Export node `curve_Export`
+  - files: new `Engine/Nodes/Network/CurveNet/CurveNetExport.{h,cpp}`, `Engine/AppManager.cpp` (~2358-2363 registration), new `Tests/Network/CurveNetExport_Test.cpp`
+  - approach: A `CurveNetNode` with one input, passing that input's set through (`passesFirstInputThrough()` true; its cook copies nothing). Knobs, with labels in the readable form of the script names: `active` (Active, default on), `targets` (Targets, a list of paths in Fetch syntax via P2.T1, with wildcards in the parameter part; it takes no expression, as Fetch's knobs does), `curves` (Curves, a name pattern over the input's curves, default `*`), and `match` (Match: By Name, the default, pairs a curve with the target dimension of the same Fetch-style name such as `translate_x`; In Order pairs them positionally, and a count mismatch is an error stating both counts). Registers its binding with `CurveNetExports` on knob change, load and publish. Follows renames and deletions through `setReadDependencies()` and `onReadDependenciesChanged()`, as `CurveNetFetch` does.
+  - verify: `CurveNetExport.ByNameMapsTranslateX`, `.InOrderCountMismatchErrors`, `.InactiveRestoresKeys`, `.RenameTargetRewritesTargets`, `.PassesInputThrough`, `.SaveLoadKeepsExport` (project round trip through the existing Tests/Network load helper; driven again after load, keys untouched).
+  - size: L
+
+- [ ] M487.P2.T4 — Docs, icon and menus for `curve_Export`
+  - files: new `Engine/Nodes/Network/CurveNet/docs/CurveNetExport.md`, `Engine/CMakeLists.txt` (~230 and ~297-300 doc resource alias `curve_Export.md`), new `tools/icons/src/CurveNetExport.svg`, `Gui/Resources/Images/NativeNodes/CurveNetExport.png`, `Gui/Resources/TabTabTab/tabtabtab_natron.py`, `Tests/Network/CurveNetDocs_Test.cpp` if it lists nodes
+  - approach: Mirror `CurveNetFetch.md` sections: what it does, Knobs, Matching, Conflicts, Cycles, Errors, quoting each error string verbatim from P2.T2/T3. Never mention other applications. Icon drawn in the style of the five M486 icons. Node in the network's tab menu.
+  - verify: `CurveNetDocs*` passes; `Tests/gui/node_icons_present.py` and `curve_network_toolbar.py` pass with the new node.
+  - size: M
+
+- [ ] M487.P2.T5 — Export flag on every curve node
+  - files: `Engine/Nodes/Network/CurveNet/CurveNetNode.{h,cpp}` (`addCurvePage` ~300-330, `knobChanged`, `onKnobsLoaded`), `Engine/Nodes/Network/CurveNet/docs/*.md` (one shared paragraph each), `Tests/Network/CurveNetNode_Test.cpp`
+  - approach: The Curve page gains `export` (Export, bool, default off, not animatable) and `exportPrefix` (Export Prefix, a node path resolved like a Fetch path's node part). While on, the node registers a By Name binding: every curve of its published set goes to `<prefix>.<knob dimension of that name>`, and names with no match are listed in a warning. Neither knob counts towards the cook hash. Hide both on `curve_Output` and `curve_Export`, which has its own.
+  - verify: `CurveNetNode.ExportFlagDrivesByName`, `.ExportFlagOffRestores`, `.UnmatchedNamesWarn`, `.ExportKnobsDoNotRecook`.
+  - size: M
+
+- [ ] M487.P2.T6 — Command-line renders wait for driven values
+  - files: `Engine/AppInstance.cpp` (`startWritersRendering` ~2373, `startWritersRenderingFromNames` ~2293), `Engine/Nodes/Network/CurveNet/CurveNetReadPins.{h,cpp}`, `Tests/Network/CurveNetExports_Test.cpp`
+  - approach: Render threads never cook and never wait. So, before a render starts in background mode, the main thread waits until every acquired pin is published for its node's current hash or has failed, running the event loop and releasing the GIL (as `quitCooksOf` does). A failure aborts the render with the node's error. Interactive renders do not wait: the viewer updates on publish via the hash change.
+  - verify: `CurveNetExports.BackgroundRenderSeesDrivenValueOnFirstFrame` (load, then render one frame immediately; the pixel equals the exported value).
+  - size: M
+
+## Phase 487.3: <fn>() In Python Expressions
+
+- [ ] M487.P3.T1 — Add `<fn>(path, frame=None)` to the expression namespace
+  - files: new `Engine/PyCurveNet.{h,cpp}` (C-API callable, mirroring `PyRFV::ensureDeclared`, `Engine/PyRFV.cpp:403-412`), `Engine/Knob.cpp` (`declarePythonVariables` ~3355: bind `<fn>` beside `rfv`), `Engine/CMakeLists.txt` if not globbed, new `Tests/Network/CurveNetExprFunction_Test.cpp`
+  - approach: The path is `<network>/<node>/<curve>`, or `<network>/<curve>` for the network's Output. `<network>` is a node path, `Group.net1` allowed, resolved from the evaluating knob's group outwards as in P2.T1. `frame` defaults to the evaluation time, sub-frames included, so `<fn>("net1/wave1/tx", frame - 2)` works. The function finds the evaluating knob through `ExpressionReadRecorder`'s thread-local (`Engine/Knob.cpp:3425`) and reads `CurveNetReadPins::pin()`. Before the first publish it returns the curve node's default value, documented as such. Unknown network, node or curve raises `NameError` naming the missing part. It does not shadow `curve` (`Knob.cpp:3375/3383`).
+  - verify: `CurveNetExprFunction.MatchesExportAtSubFrames` (0.25 steps, bitwise equal to `CurveNetSampleSet::sample`), `.OutputShortForm`, `.FrameArgument`, `.UnknownPathRaisesNameError`, `.GroupQualifiedNetwork`.
+  - size: L
+
+- [ ] M487.P3.T2 — `<fn>` reads feed the hash and refuse cycles
+  - files: `Engine/Knob.cpp` (`Expr` struct ~491, `parseListenersFromExpression` ~3591, `getDimensionContentHashRecursive` ~9014, dependency removal ~5223), `Engine/Knob.h` (`ExpressionReadRecorder`), `Engine/PyCurveNet.cpp`, `Engine/Nodes/Network/CurveNet/CurveNetExports.cpp` (cycle check gains `<fn>` reads), `Tests/Network/CurveNetExprFunction_Test.cpp`
+  - approach: `Expr` gains `curveReads`, a list of (NodeWPtr source, pin handle). Literal `<fn>("...")` calls are registered at parse time, mirroring `extractMetadataReads` (`Knob.cpp:3169`). Non-literal paths are registered at evaluation through a new `ExpressionReadRecorder::recordCurveRead(node)`. `getDimensionContentHashRecursive` folds each source's pin cookHash and serial, like `metadataDependencies` (`Knob.cpp:9083`). The pin callback invalidates the knob. `<fn>` reads make `isKnobValueTimeIndependent` false. Refuse as an expression error: a `<fn>` read of a network that drives this same dimension (export plus `<fn>` on one knob), or a `<fn>` read from a knob inside the read network. Clearing the expression drops the pins.
+  - verify: `CurveNetExprFunction.HashMovesOnRecook`, `.CachedFrameInvalidatedOnPublish` (render, edit the Wave, render again, different hash and value), `.DynamicPathRegistered`, `.ReadOfDrivingNetworkRefused`, `.ClearExpressionReleasesPin`; `HashInvariants*` and `HashPluginSweep*` pass.
+  - size: L
+
+## Phase 487.4: Driven State In The GUI
+
+- [ ] M487.P4.T1 — Driven colour and read-only fields
+  - files: `Engine/Settings.{h,cpp}` (`drivenColor`, Driven Color, beside `_exprColor` ~901), `Gui/Gui20.cpp` (~163-232: new `%14`), `Gui/Resources/Stylesheets/mainstyle.qss` (`[animation="4"]` for `ClickableLabel`, `SpinBox`, `LineEdit`, combo and check box, mirroring the `="3"` rules ~265-273, 626-628, 654), `Gui/KnobGui.{h,cpp}` (~312), `Gui/KnobGui20.cpp` (~543, ~680), `Gui/KnobGuiValue.cpp` (`setBoxAnimation`/`setBoxReadOnly` ~244-260), `Gui/KnobGuiBool.cpp`, `Gui/KnobGuiChoice.cpp`, `Gui/KnobGuiPrivate.h`
+  - approach: Animation value 4 means driven, and it wins over 3 (expression) and the key levels. KnobGui connects `s_valueOverrideChanged` and reflects it per dimension: colour 4, read-only fields, and a tooltip line "Driven by <net>/<node>". Clearing the override restores the previous level from `getAnimationLevel` and expression state. The default colour is distinct from expression, keyframe and link colours. Engine values are shown exactly.
+  - verify: new GuiTests `DrivenKnobGui.ColourAndReadOnlyFollowOverride`, `.ClearRestoresExpressionColour` (test-only override; the property `animation` reads 4 and then 3).
+  - size: M
+
+- [ ] M487.P4.T2 — Go To Curve Network action
+  - files: `Gui/KnobGui.cpp` (`createAnimationMenu` ~559, beside "Show in curve editor" ~689), `Gui/KnobGui.h`
+  - approach: Shown only for a driven dimension. It selects the driving node inside its network, opens the network in the node graph as entering a group does, and opens the node's settings panel. Driven dimensions also hide or disable the keyframe and expression menu items that would edit.
+  - verify: GuiTests `DrivenKnobGui.MenuHasGoToNetworkOnlyWhenDriven`, `.GoToSelectsDriver`.
+  - size: M
+
+- [ ] M487.P4.T3 — Curve editor shows the driven curve over inactive keys
+  - files: `Gui/CurveGui.{h,cpp}` (`KnobCurveGui`), `Gui/CurveWidget.cpp`, `Gui/CurveNetCurveGui.{h,cpp}` (reuse `buildCurveNetPlot`), `Gui/CurveEditor.cpp`
+  - approach: For a driven dimension, `KnobCurveGui` draws the pinned curve with `buildCurveNetPlot` in the driven colour, and draws the knob's own keys and segments dimmed (the M486 dimmed-plot treatment). `isEditable()` returns false while driven, so key selection, moves, adds and deletes skip it, as for read-only plots. Repaint on `s_valueOverrideChanged` and on pin swaps.
+  - verify: GuiTests `DrivenKnobGui.CurveEditorKeysNotEditableWhileDriven`, `.CurveEditorEvaluateIsDriven` (sampled y equals `getValueAtTime`).
+  - size: L
+
+- [ ] M487.P4.T4 — Dope Sheet treats driven keys as inactive
+  - files: `Gui/DopeSheetView.cpp`, `Gui/DopeSheet.{h,cpp}` (`DSKnob`), `Gui/DopeSheetEditorUndoRedo.cpp`
+  - approach: A driven dimension's row label takes the driven colour. Its keys draw dimmed and are skipped by selection, move, warp and delete commands, as locked rows are. The keys are still shown, untouched.
+  - verify: GuiTests `DrivenKnobGui.DopeSheetMoveSkipsDrivenKeys` (select all, move; driven keys unchanged).
+  - size: M
+
+- [ ] M487.P4.T5 — End-to-end GUI script and screenshots
+  - files: new `Tests/gui/curve_export_driven.py`
+  - approach: Under the GUI harness at 1920x1080: build CurveNetwork → Noise → Export targeting `Transform1.translate.x`. Assert the spin box property `animation` is 4 and read-only. Assert the viewer overlay handle position equals the driven value at two frames. Check that a drag on the handle is refused and the keys are unchanged. Check the curve editor and Dope Sheet rows. Check that Go To Curve Network enters the network. Set Active off and confirm the keys are bitwise restored. Delete the network and check for one status message. Undo and check the knob is driven again. Save one screenshot per state (knob panel driven, curve editor, Dope Sheet, context menu) as separate files for F32's UAT. Do not use `parentItem()`, and use `.set(x, y)` for 2D knobs.
+  - verify: the script passes in the gate with explicit `--gui Tests/gui/curve_export_driven.py`; four screenshots produced.
+  - size: M
+
+**Verification gate:** One build per phase, with the full ctest. At the end, PR CI must be green, including debug asserts. In the `Tests` executable, `CurveNet*:KnobValueOverride*:KnobContentHash*:LazyHash*:HashInvariants*:HashPluginSweep*` must pass. In `GuiTests`, `DrivenKnobGui*:CurveNetCurveGui*:CurveNetworkUndo*` must pass. GUI scripts run with explicit `--gui`: `Tests/gui/curve_export_driven.py`, `Tests/gui/curve_network_workflow.py`, `Tests/gui/curve_editor_rows.py`, `Tests/gui/curve_net_view.py`, `Tests/gui/node_icons_present.py`, `Tests/gui/m424_python_set_expression.py`. `tools/bench/hash_bench.py` and `tools/bench/gui/run.sh --xvfb` are compared A/B against a fresh main AppImage. Both are required because `Engine/Knob*` changes, and the result goes in `## Decisions`. P4.T5's screenshots go one file each into F32's collected UAT.

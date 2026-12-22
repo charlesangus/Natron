@@ -1039,6 +1039,7 @@ future core work has solid ground to build on.
 | M977 | Stage Variable Paths In USDReference | todo |  |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
 | M978 | Prim Patterns Drop Text After A Newline | todo |  |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |
 | M980 | Cancel Loads In Inspector Compare Mode | todo |  |  |  |  |  | [M980-cancel-loads-in-inspector-compare-mode.md](PLAN/MILESTONES/M980-cancel-loads-in-inspector-compare-mode.md) |
+| M981 | Icons For CardProject25D And Cryptomatte | todo |  |  |  |  |  | [M981-icons-for-cardproject25d-and-cryptomatte.md](PLAN/MILESTONES/M981-icons-for-cardproject25d-and-cryptomatte.md) |
 | M979 | GeoSolverEnd Reports A Cache-Served Frame As Kept | todo |  |  |  |  |  | [M979-geosolverend-cache-served-frame-kept.md](PLAN/MILESTONES/M979-geosolverend-cache-served-frame-kept.md) |
 
 # Epics

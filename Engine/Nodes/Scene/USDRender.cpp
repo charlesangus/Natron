@@ -201,6 +201,25 @@ withOverscan(const RectD& canonical,
     return RectD(canonical.x1 - overscan * par, canonical.y1 - overscan, canonical.x2 + overscan * par, canonical.y2 + overscan);
 }
 
+bool
+isFullDataWindow(const std::array<float, 4>& window)
+{
+    return (window[0] == 0.f) && (window[1] == 0.f) && (window[2] == 1.f) && (window[3] == 1.f);
+}
+
+PXR_NS::GfVec4f
+toVec4(const std::array<float, 4>& window)
+{
+    return PXR_NS::GfVec4f(window[0], window[1], window[2], window[3]);
+}
+
+RectD
+windowCanonical(const RenderSettingsPrim::PixelRect& window,
+                double par)
+{
+    return Format(RectI(window.xmin, window.ymin, window.xmax, window.ymax), par).toCanonicalFormat();
+}
+
 // How many frames' settings summaries are kept under one hash.
 const std::size_t kMaxSettingsSummaries = 64;
 
@@ -1227,6 +1246,9 @@ USDRender::summarizeSettings(double time,
             summary.width = active.standard.resolution[0];
             summary.height = active.standard.resolution[1];
             summary.pixelAspectRatio = active.standard.pixelAspectRatio;
+            for (int i = 0; i < 4; ++i) {
+                summary.dataWindow[(std::size_t)i] = active.standard.dataWindowNDC[i];
+            }
             summary.overscan = utilityOverscan(active.renderer, RenderSettingsPrim::settings(active.prim.GetPrim(), active.renderer, active.time));
             const RenderSettingsPrim::Values values = RenderSettingsPrim::settings(active.prim.GetPrim(), kRenderDelegateUtilityId, active.time);
             const RenderSettingsPrim::Values::const_iterator device = values.find(kUtilitySettingDevice);
@@ -2196,6 +2218,17 @@ USDRender::getRegionOfDefinition(U64 /*hash*/,
     if (!outputFormat(time, view, &format, &par, &overscan) && aborted()) {
         return eStatusFailed;
     }
+    const SettingsSummary summary = getSettingsSummary(time, view);
+    if (summary.read && summary.hasPrim && !isFullDataWindow(summary.dataWindow)) {
+        // An empty window leaves the full frame here: the render reports it.
+        RenderSettingsPrim::PixelRect window;
+        std::string windowError;
+        if (RenderSettingsPrim::dataWindowPixels(toVec4(summary.dataWindow), PXR_NS::GfVec2i(format.width(), format.height()), &window, &windowError)) {
+            *rod = windowCanonical(window, par);
+
+            return eStatusOK;
+        }
+    }
     *rod = withOverscan(Format(format, par).toCanonicalFormat(), overscan, par);
 
     return eStatusOK;
@@ -2461,6 +2494,10 @@ struct USDRender::RenderSetup {
     // The settings prim's storm:samples and storm:motionBlur.
     int stormSamples = 1;
     bool stormMotionBlur = false;
+    // The settings prim's dataWindowNDC and resolution when it narrows the render to part of the frame.
+    bool windowed = false;
+    PXR_NS::GfVec4f dataWindow = PXR_NS::GfVec4f(0.f, 0.f, 1.f, 1.f);
+    PXR_NS::GfVec2i resolution = PXR_NS::GfVec2i(0, 0);
     // Kept apart from warning because a camera-only change reads it again on a kept setup.
     std::string shutterWarning;
 
@@ -2823,6 +2860,29 @@ USDRender::prepareRender(double time,
     return true;
 }
 
+namespace {
+// frustum, the full frame's, as the render of setup's data window sees it; unchanged without one.
+bool
+narrowToSetupWindow(bool windowed,
+                    const PXR_NS::GfVec4f& dataWindow,
+                    const PXR_NS::GfVec2i& resolution,
+                    PXR_NS::GfFrustum* frustum,
+                    std::string* error)
+{
+    if (!windowed) {
+        return true;
+    }
+    RenderSettingsPrim::PixelRect rect;
+    PXR_NS::GfFrustum narrowed;
+    if (!RenderSettingsPrim::narrowToDataWindow(*frustum, dataWindow, resolution, &rect, &narrowed, error)) {
+        return false;
+    }
+    *frustum = narrowed;
+
+    return true;
+}
+} // namespace
+
 bool
 USDRender::readSetupCamera(ActiveSettings* active,
                            RenderSetup* setup,
@@ -2845,6 +2905,9 @@ USDRender::readSetupCamera(ActiveSettings* active,
     if (!HydraRender::cameraFrustum(stage, cameraPath, active->time, aspect, fit, &setup->request.frustum, error)) {
         return false;
     }
+    if (!narrowToSetupWindow(setup->windowed, setup->dataWindow, setup->resolution, &setup->request.frustum, error)) {
+        return false;
+    }
     const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
     double shutterOpen = 0.;
     double shutterClose = 0.;
@@ -2860,6 +2923,9 @@ USDRender::readSetupCamera(ActiveSettings* active,
             const double t = shutter[0] + (shutter[1] - shutter[0]) * i / (kCameraMotionSamples - 1);
             PXR_NS::GfFrustum frustum;
             if (!HydraRender::cameraFrustum(stage, cameraPath, PXR_NS::UsdTimeCode(active->time.GetValue() + t), aspect, fit, &frustum, error)) {
+                return false;
+            }
+            if (!narrowToSetupWindow(setup->windowed, setup->dataWindow, setup->resolution, &frustum, error)) {
                 return false;
             }
             setup->request.cameraMotion.push_back(std::make_pair(t, frustum));
@@ -2914,6 +2980,9 @@ USDRender::readSetupSubSamples(const ActiveSettings& active,
         if ((entry.timeOffset == 0.) || (i + 1 < schedule.size())) {
             sub.frustum = setup->request.frustum;
         } else if (!HydraRender::cameraFrustum(active.stage, setup->cameraPath, sub.time, setup->cameraAspect, setup->fit, &sub.frustum, error)) {
+            return false;
+        }
+        if ((entry.timeOffset != 0.) && (i + 1 == schedule.size()) && !narrowToSetupWindow(setup->windowed, setup->dataWindow, setup->resolution, &sub.frustum, error)) {
             return false;
         }
         subSamples.push_back(sub);
@@ -3007,6 +3076,26 @@ USDRender::readRenderSetup(double time,
     setup->request.overscanBottom = shown.y1 - setup->pixels.y1;
     setup->request.overscanRight = setup->pixels.x2 - shown.x2;
     setup->request.overscanTop = setup->pixels.y2 - shown.y2;
+    setup->windowed = false;
+    if (active.prim && (active.standard.dataWindowNDC != PXR_NS::GfVec4f(0.f, 0.f, 1.f, 1.f))) {
+        // The window is the whole render, overscan included, so the renderer's own overscan is not added.
+        RenderSettingsPrim::PixelRect window;
+        std::string windowError;
+        if (!RenderSettingsPrim::dataWindowPixels(active.standard.dataWindowNDC, active.standard.resolution, &window, &windowError)) {
+            return failWith(windowError);
+        }
+        setup->windowed = true;
+        setup->dataWindow = active.standard.dataWindowNDC;
+        setup->resolution = active.standard.resolution;
+        setup->pixels = windowCanonical(window, par).toPixelEnclosing(level, par);
+        if (setup->pixels.isNull()) {
+            return failWith(tr("The Data Window is empty.").toStdString());
+        }
+        setup->request.overscanLeft = 0;
+        setup->request.overscanBottom = 0;
+        setup->request.overscanRight = 0;
+        setup->request.overscanTop = 0;
+    }
 
     // A bake's texels look at the surface along its normals, so it needs no camera: one the scene
     // lacks is left out rather than failing an asset that has none.

@@ -578,3 +578,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - F26 - MaterialX Rendering PR CI (run 51099277018, ff9d1a68f2): the release-link OOM of `Tests/Tests` (`ld terminated with signal 9`) again; `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (37.6 s) and `GeoDisplayMarkersTest.ServedFogVolumeGetsAVolumeGuideAtItsPath` passed only on retry.
 
 - **2026-12-22 · flake · refs M906** — from natron-executor-8. M887 - Pyro Shaping Microsolvers gate 2 (run 51158592746, 5948357f9a; pyro nodes only): `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed (101 s) and passed on retry.
+
+- **2026-12-22 · flake · refs M906** — PR CI release `Tests/Tests` link killed by runner OOM (`collect2: ld terminated with signal 9`) twice the same day: F11 - Texture Painting run 51108092228 (job 157821041669, 19:00Z) and M578 - Scene Diff Inspector And Writer run 51128447265 (job 157926608142, 20:18Z). Debug legs passed in both. If it recurs, the release Tests link needs less memory (split the binary or limit link parallelism).

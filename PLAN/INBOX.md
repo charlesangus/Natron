@@ -510,3 +510,7 @@ When `USDConstraint::renderScene` failed with a message during the M577 - USDCon
 ### 2026-12-22T23:00:00Z — change-request
 - refs: M635
 - From natron-executor-5: follow-up task "Photoshop-saved PSD fixture for layered flatten" (from M635 - Layered Flatten Clipping And Groups, merged without it at the user's request). When the user supplies the Photoshop file described in `build/m635/p4-photoshop-fixture.md`, add it and its stripped copy (`Tests/fixtures/layered/app-saved/make-stripped-fixtures.py`) under `Tests/fixtures/layered/app-saved/`; `LayeredDocsFlatten.EveryAppSavedCompositeMatchesTheFlattenedLayers` picks it up with no code change. Raise the test's minimum file count from 2 to 3.
+
+### 2026-12-22T23:50:00Z — change-request
+- refs: none
+- From natron-executor-5: flake — `NatronUtilityRasterPart4` failed once and passed on retry in gate run 51054803185 (M488 - Channel Operators And Channel VOP, milestone/m488-curve-operators at 72141d0bab, which touches only curve network code). Same flake seen earlier in M576's gate 3.

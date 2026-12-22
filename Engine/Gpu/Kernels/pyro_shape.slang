@@ -86,7 +86,7 @@ struct PyroShapePush {
 [[vk::binding(16, 0)]] RWStructuredBuffer<float> shapeGuide;
 [[vk::push_constant]] ConstantBuffer<PyroShapePush> shapePush;
 
-// pyroRemapLinear and pyroRampAt in PyroControlField.cpp, as pyro_fields.slang's fieldsRemap.
+// pyroRemapLinear and pyroRampAt in PyroControlField.cpp.
 float shapeRemap(float value, float low, float invRange, bool step, uint ramp)
 {
     float t;
@@ -316,29 +316,6 @@ float shapeFinish(float v, float accel, float shred, float dt)
 uint shapeThreadIndex(uint3 gid, uint3 lid)
 {
     return (gid.y * shapePush.groupsX + gid.x) * kShapeThreads + lid.x;
-}
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void pyro_shape_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
-{
-    const uint voxel = shapeThreadIndex(gid, lid);
-    if (voxel >= shapePush.velocityTiles * kSparseTileVoxels)
-        return;
-    const PyroShapeParams prm = shapeParams[0];
-    const uint axis = shapePush.axis;
-    const ShapeFace face = shapeFaceOf(prm, voxel, axis);
-    const SparseTileLattice lattice = { shapeCoords, shapeNeighbours, shapePush.scalarTiles };
-
-    float accel = 0.0;
-    float shred = 0.0;
-    if (prm.disturbance.active != 0u)
-        accel = accel + shapeDisturb(prm, lattice, axis, face.index, face.x, prm.time);
-    if (prm.turbulence.active != 0u)
-        accel = accel + shapeTurbulence(prm, lattice, axis, face.index, face.x, prm.time);
-    if (prm.shredding.active != 0u)
-        shred = shapeShred(prm, lattice, axis, face.index, face.x, prm.time);
-    shapeVelocity[voxel] = shapeFinish(shapeVelocity[voxel], accel, shred, prm.dt);
 }
 
 [shader("compute")]

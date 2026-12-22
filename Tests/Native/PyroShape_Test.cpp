@@ -26,8 +26,10 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -249,8 +251,9 @@ TEST(PyroShape, AllForcesAtZeroLeaveTheVelocityIdentical)
     s.turbulence.useAsRange = true;
     s.shredding.control.use = true;
     s.shredding.control.remap.range = { 0.2, 0.8 };
-    EXPECT_FALSE(pyroShapeActive(s));
-    pyroApplyShape(field, kStep, kTime, s);
+    pyroApplyDisturbance(field, kStep, kTime, s.disturbance);
+    pyroApplyTurbulence(field, kStep, kTime, s.turbulence);
+    pyroApplyShredding(field, kStep, kTime, s.shredding);
 
     ASSERT_EQ(before.velocityTileCount(), field.velocityTileCount());
     const std::size_t bytes = field.velocityTileCount() * kSparseTileVoxels * sizeof(float);
@@ -267,8 +270,7 @@ TEST(PyroShape, AThresholdRangeExcludesCellsOutsideIt)
     s.disturbance.noise.scale = 0.4f;
     s.disturbance.thresholdField = kPyroDensityField;
     s.disturbance.thresholdRange = { 0.5, 0.6 };
-    ASSERT_TRUE(pyroShapeActive(s));
-    pyroApplyShape(field, kStep, kTime, s);
+    pyroApplyDisturbance(field, kStep, kTime, s.disturbance);
 
     int outsideMoved = 0;
     int insideMoved = 0;
@@ -307,7 +309,7 @@ TEST(PyroShape, TurbulenceRaisesVorticityOnlyInTheInfluenceRange)
     s.turbulence.thresholdField = kPyroDensityField;
     s.turbulence.influenceRange = { 0.5, 1. };
     s.turbulence.useAsRange = true;
-    pyroApplyShape(field, kStep, kTime, s);
+    pyroApplyTurbulence(field, kStep, kTime, s.turbulence);
 
     EXPECT_EQ(0., vorticity(field, outsideLow, outsideHigh));
     EXPECT_GT(vorticity(field, insideLow, insideHigh), 1e-6);
@@ -324,8 +326,8 @@ TEST(PyroShape, ShreddingIsTheSameForTwoTileLayouts)
     SparseTileField a = shiftedShreddingField(tileBox(3), 0);
     SparseTileField b = shiftedShreddingField(tileBox(4), shift);
     const SparseTileField before = a;
-    pyroApplyShape(a, kStep, kTime, s);
-    pyroApplyShape(b, kStep, kTime, s);
+    pyroApplyShredding(a, kStep, kTime, s.shredding);
+    pyroApplyShredding(b, kStep, kTime, s.shredding);
 
     int mismatched = 0;
     int changed = 0;
@@ -352,7 +354,7 @@ TEST(PyroShape, ShreddingLeavesAUniformThresholdFieldAlone)
     SparseTileField field = rampField(tileBox(3), 0.5f, 0.f);
     fillVelocity(field);
     const SparseTileField before = field;
-    pyroApplyShape(field, kStep, kTime, shredding());
+    pyroApplyShredding(field, kStep, kTime, shredding().shredding);
 
     int changed = 0;
     for (int i = 0; i < kExtent; ++i) {
@@ -377,8 +379,7 @@ TEST(PyroShape, ShreddingWithoutItsThresholdFieldLeavesTheVelocityIdentical)
     const SparseTileField before = field;
     PyroShapeSettings s = shredding();
     s.shredding.thresholdField = "missing";
-    ASSERT_TRUE(pyroShapeActive(s));
-    pyroApplyShape(field, kStep, kTime, s);
+    pyroApplyShredding(field, kStep, kTime, s.shredding);
 
     const std::size_t bytes = field.velocityTileCount() * kSparseTileVoxels * sizeof(float);
     for (int a = 0; a < 3; ++a) {
@@ -393,7 +394,7 @@ TEST(PyroShape, ShreddingStretchesBelowTheRangeAndSquashesAboveIt)
     SparseTileField field = rampField(tileBox(3), 0.f, 0.05f);
     const float speed = 0.3f;
     fillUniformAxis(field, 0, speed);
-    pyroApplyShape(field, kStep, kTime, shredding());
+    pyroApplyShredding(field, kStep, kTime, shredding().shredding);
 
     int stretched = 0;
     int squashed = 0;
@@ -427,7 +428,7 @@ TEST(PyroShape, ShreddingLeavesVelocityAcrossTheGradientAlone)
     SparseTileField field = rampField(tileBox(3), 0.f, 0.05f);
     fillUniformAxis(field, 1, 0.3f);
     const SparseTileField before = field;
-    pyroApplyShape(field, kStep, kTime, shredding());
+    pyroApplyShredding(field, kStep, kTime, shredding().shredding);
 
     int changed = 0;
     for (int i = 0; i < kExtent; ++i) {
@@ -552,7 +553,6 @@ enum PyroShapeStepCase {
 
 struct StepCase {
     PyroShapeForceKind force = PyroShapeForceKind::eDisturbance;
-    // Only force's amount is non-zero, so pyroApplyShape() with these runs that force alone.
     PyroShapeSettings settings;
 };
 
@@ -622,6 +622,191 @@ makeStep(PyroShapeForceKind force,
     }
 
     return std::make_shared<const PyroShreddingStep>(s.shredding, kSecondsPerFrame, guide);
+}
+
+// A scalar reference for the three forces on fields whose velocity lattice matches the scalar one,
+// written from the formulas in PyroShape.h.
+
+double
+referenceScalar(const SparseTileField& field,
+                int index,
+                int axis,
+                std::array<int, 3> cell,
+                int offsetAxis = 0,
+                int offset = 0)
+{
+    cell[static_cast<std::size_t>(offsetAxis)] += offset;
+    const double above = field.scalarValue(index, cell[0], cell[1], cell[2]);
+    cell[static_cast<std::size_t>(axis)] -= 1;
+
+    return 0.5 * (above + (double)field.scalarValue(index, cell[0], cell[1], cell[2]));
+}
+
+double
+referenceRange(double value,
+               const std::array<double, 2>& range)
+{
+    return std::clamp((value - range[0]) / (range[1] - range[0]), 0., 1.);
+}
+
+double
+referenceControl(const SparseTileField& field,
+                 const PyroControlSettings& control,
+                 int axis,
+                 const std::array<int, 3>& cell)
+{
+    const int index = control.use ? field.scalarFieldIndex(control.field) : -1;
+    if (index < 0) {
+        return 1.;
+    }
+    const double t = referenceRange(referenceScalar(field, index, axis, cell), control.remap.range);
+    if (!control.remap.remap) {
+        return t;
+    }
+    const std::vector<float>& ramp = control.remap.ramp;
+    const double x = t * (double)(ramp.size() - 1);
+    const std::size_t i0 = std::min((std::size_t)x, ramp.size() - 2);
+    const double f = x - (double)i0;
+
+    return (1. - f) * (double)ramp[i0] + f * (double)ramp[i0 + 1];
+}
+
+std::array<double, 3>
+referenceBlocks(PyroNoiseSettings noise,
+                const std::array<float, 3>& p,
+                float time)
+{
+    // The seed distance between block layers.
+    constexpr std::uint32_t stride = 0x632BE5ABu;
+    std::array<double, 3> sum = { 0., 0., 0. };
+    double total = 0.;
+    double amplitude = 1.;
+    const std::uint32_t seed = noise.seed;
+    for (int octave = 0; octave < noise.octaves; ++octave) {
+        if ((octave > 0) && ((double)noise.blockSize < kVoxel)) {
+            break;
+        }
+        noise.seed = seed + (std::uint32_t)octave * stride;
+        const PyroNoiseVec3 n = pyroNoiseBlock(noise, p[0], p[1], p[2], time);
+        sum[0] += amplitude * n.x;
+        sum[1] += amplitude * n.y;
+        sum[2] += amplitude * n.z;
+        total += amplitude;
+        amplitude *= noise.roughness;
+        noise.blockSize /= noise.lacunarity;
+    }
+    for (double& s : sum) {
+        s /= total;
+    }
+
+    return sum;
+}
+
+double
+referenceFace(const SparseTileField& field,
+              PyroShapeForceKind force,
+              const PyroShapeSettings& s,
+              double dt,
+              double time,
+              int axis,
+              const std::array<int, 3>& cell)
+{
+    // In the passes' float arithmetic, since a face can lie exactly on a block's edge.
+    const float h = (float)kVoxel;
+    std::array<float, 3> p;
+    for (int a = 0; a < 3; ++a) {
+        const float q = (a == axis) ? ((float)cell[a] - 0.5f) : (float)cell[a];
+        p[a] = ((float)field.origin()[a] - 0.5f * h) + (q + 0.5f) * h;
+    }
+    const float t = (float)time;
+    const double v = field.velocityValue(axis, cell[0], cell[1], cell[2]);
+
+    if (force == PyroShapeForceKind::eDisturbance) {
+        PyroNoiseSettings noise = s.disturbance.noise;
+        noise.voxelSize = h;
+        double n;
+        if (noise.mode == kPyroNoiseBlockBased) {
+            n = referenceBlocks(noise, p, t)[static_cast<std::size_t>(axis)];
+        } else {
+            const PyroNoiseVec3 c = pyroNoiseVector(noise, p[0], p[1], p[2], t);
+            n = (axis == 0) ? c.x : ((axis == 1) ? c.y : c.z);
+        }
+        const int threshold = field.scalarFieldIndex(s.disturbance.thresholdField);
+        const double w = (threshold < 0) ? 1. : referenceRange(referenceScalar(field, threshold, axis, cell), s.disturbance.thresholdRange);
+
+        return v + s.disturbance.amount * w * referenceControl(field, s.disturbance.control, axis, cell) * n * dt;
+    }
+    if (force == PyroShapeForceKind::eTurbulence) {
+        PyroNoiseSettings noise = s.turbulence.noise;
+        noise.voxelSize = h;
+        const PyroNoiseVec3 c = pyroNoiseCurl(noise, p[0], p[1], p[2], t);
+        const double n = (axis == 0) ? c.x : ((axis == 1) ? c.y : c.z);
+        const double value = referenceScalar(field, field.scalarFieldIndex(s.turbulence.thresholdField), axis, cell);
+        const double w = s.turbulence.useAsRange ? referenceRange(value, s.turbulence.influenceRange) : ((value > s.turbulence.influenceRange[0]) ? 1. : 0.);
+
+        return v + s.turbulence.amount * w * referenceControl(field, s.turbulence.control, axis, cell) * n * dt;
+    }
+
+    PyroNoiseSettings noise = s.shredding.noise;
+    noise.voxelSize = h;
+    const int threshold = field.scalarFieldIndex(s.shredding.thresholdField);
+    std::array<double, 3> normal;
+    double length = 0.;
+    for (int a = 0; a < 3; ++a) {
+        normal[a] = 0.5 * (referenceScalar(field, threshold, axis, cell, a, 1) - referenceScalar(field, threshold, axis, cell, a, -1));
+        length += normal[a] * normal[a];
+    }
+    length = std::sqrt(length);
+    if (length <= 1e-6) {
+        return v;
+    }
+    // Each component of the velocity across the face is the mean of the four faces around it.
+    double along = 0.;
+    for (int a = 0; a < 3; ++a) {
+        double u = v;
+        if (a != axis) {
+            u = 0.;
+            for (int corner = 0; corner < 4; ++corner) {
+                std::array<int, 3> at = cell;
+                at[axis] -= corner & 1;
+                at[a] += corner >> 1;
+                u += 0.25 * (double)field.velocityValue(a, at[0], at[1], at[2]);
+            }
+        }
+        along += u * normal[a] / length;
+    }
+    const double m = (noise.mode == kPyroNoiseBlockBased) ? referenceBlocks(noise, p, t)[0] : (double)pyroNoiseScalar(noise, p[0], p[1], p[2], t);
+    const double stretch = 1. - 2. * referenceRange(referenceScalar(field, threshold, axis, cell), s.shredding.thresholdRange);
+    const double rate = s.shredding.amount * stretch * (1. + m) * referenceControl(field, s.shredding.control, axis, cell);
+
+    return v + std::clamp(rate * dt, -1., 1.) * along * normal[axis] / length;
+}
+
+// @p after is @p before with one oneSubstep() of @p force applied.
+void
+expectMatchesReference(const SparseTileField& before,
+                       const SparseTileField& after,
+                       PyroShapeForceKind force,
+                       const PyroShapeSettings& s)
+{
+    const PyroSubstep sub = oneSubstep();
+    // Frame 31, half way through: 30.5 frames at 24 frames per second.
+    const double time = 30.5 / 24.;
+    double worst = 0.;
+    double moved = 0.;
+    for (int i = 0; i < kExtent; ++i) {
+        for (int j = 0; j < kExtent; ++j) {
+            for (int k = 0; k < kExtent; ++k) {
+                for (int a = 0; a < 3; ++a) {
+                    const double expected = referenceFace(before, force, s, sub.dt, time, a, { i, j, k });
+                    worst = std::max(worst, std::abs(expected - (double)after.velocityValue(a, i, j, k)));
+                    moved = std::max(moved, std::abs(expected - (double)before.velocityValue(a, i, j, k)));
+                }
+            }
+        }
+    }
+    EXPECT_LT(worst, 1e-6);
+    EXPECT_GT(moved, 1e-3);
 }
 
 std::uint32_t&
@@ -852,14 +1037,13 @@ TEST(PyroShapeStep, AMissingThresholdFieldLeavesTheForceUngatedWithANote)
 {
     PyroShapeSettings s = stepCase(ePyroShapeStepDisturbanceContinuous).settings;
     s.disturbance.thresholdField = "missing";
-    SparseTileField oracle = noisyField();
-    SparseTileField field = noisyField();
+    const SparseTileField before = noisyField();
+    SparseTileField field = before;
     const PyroSubstep sub = oneSubstep();
-    pyroApplyShape(oracle, sub.dt, pyroShapeNoiseTime(sub, kSecondsPerFrame), s);
     const std::shared_ptr<const PyroShapeStep> step = makeStep(PyroShapeForceKind::eDisturbance, s, std::string());
     step->applyCpu(field, sub);
 
-    EXPECT_TRUE(sameVelocity(oracle, field));
+    expectMatchesReference(before, field, PyroShapeForceKind::eDisturbance, s);
     EXPECT_LT(field.scalarFieldIndex("missing"), 0);
     EXPECT_NE(std::string::npos, step->note(field).find("missing"));
 }
@@ -908,24 +1092,20 @@ class PyroShapeStepTest
     : public ::testing::TestWithParam<int> {
 };
 
-TEST_P(PyroShapeStepTest, EachStepEqualsTheOracleWithOnlyItActive)
+TEST_P(PyroShapeStepTest, EachStepMatchesAScalarReference)
 {
     const StepCase c = stepCase(GetParam());
-    ASSERT_TRUE(pyroShapeActive(c.settings));
     const PyroSubstep sub = oneSubstep();
-    SparseTileField oracle = noisyField();
-    const SparseTileField before = oracle;
-    pyroApplyShape(oracle, sub.dt, pyroShapeNoiseTime(sub, kSecondsPerFrame), c.settings);
-    EXPECT_FALSE(sameVelocity(before, oracle));
-
-    SparseTileField plain = noisyField();
+    const SparseTileField before = noisyField();
+    SparseTileField plain = before;
     makeStep(c.force, c.settings, std::string())->applyCpu(plain, sub);
-    EXPECT_TRUE(sameVelocity(oracle, plain));
+    EXPECT_FALSE(sameVelocity(before, plain));
     EXPECT_LT(plain.scalarFieldIndex(kGuide), 0);
+    expectMatchesReference(before, plain, c.force, c.settings);
 
-    SparseTileField guided = noisyField();
+    SparseTileField guided = before;
     makeStep(c.force, c.settings, kGuide)->applyCpu(guided, sub);
-    EXPECT_TRUE(sameVelocity(oracle, guided));
+    EXPECT_TRUE(sameVelocity(plain, guided));
     EXPECT_GE(guided.scalarFieldIndex(kGuide), 0);
 }
 
@@ -1092,12 +1272,13 @@ TEST_P(PyroShapeGpuTest, GpuMatchesCpu)
         return;
     }
     const PyroShapeSettings s = parityCase(GetParam());
-    ASSERT_TRUE(pyroShapeActive(s));
 
     SparseTileField cpu = noisyField();
     SparseTileField gpu = noisyField();
     const SparseTileField before = cpu;
-    pyroApplyShape(cpu, kStep, kTime, s);
+    pyroApplyDisturbance(cpu, kStep, kTime, s.disturbance);
+    pyroApplyTurbulence(cpu, kStep, kTime, s.turbulence);
+    pyroApplyShredding(cpu, kStep, kTime, s.shredding);
 
     gpu::GpuRuntime& vk = rt->runtime();
     SparseTileFieldGpu device;
@@ -1106,8 +1287,10 @@ TEST_P(PyroShapeGpuTest, GpuMatchesCpu)
     std::unique_ptr<gpu::GpuRecordContext> context;
     const gpu::GpuStatus created = vk.newRecordContext(context);
     ASSERT_TRUE(bool(created)) << created.message;
-    const gpu::GpuStatus recorded = pyroApplyShapeGpu(*context, gpu, device, kStep, kTime, s);
-    ASSERT_TRUE(bool(recorded)) << recorded.message;
+    for (const PyroShapeForceKind force : { PyroShapeForceKind::eDisturbance, PyroShapeForceKind::eTurbulence, PyroShapeForceKind::eShredding }) {
+        const gpu::GpuStatus recorded = pyroApplyShapePassGpu(*context, gpu, device, force, kStep, kTime, s);
+        ASSERT_TRUE(bool(recorded)) << recorded.message;
+    }
     const gpu::GpuStatus submitted = context->submitAndWait();
     ASSERT_TRUE(bool(submitted)) << submitted.message;
     const gpu::GpuStatus downloaded = device.download(vk, gpu);

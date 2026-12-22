@@ -4,8 +4,6 @@ Tolerance: none recorded.
 
 PyroBakeVolume turns the volumes of a pyro simulation into volumes a renderer can draw. It writes the smoke density and its colour, a scatter volume (the glow of the fire in the smoke around it) and an emission volume (scatter plus the fires), and it can tag the volumes with a material, so that GeoToUSD binds it. Put it after PyroSolver and before GeoToUSD. Volumes it does not write pass through unchanged.
 
-The Look controls of PyroSolver's Look tab are the same controls on the same bake, so a look made here can be moved to the solver.
-
 ## Input
 
 - **Source** holds the VDB primitives to bake, usually PyroSolver's output. Volumes are read by name; the Bindings page says which.

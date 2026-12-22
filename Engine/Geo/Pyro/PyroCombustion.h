@@ -44,8 +44,8 @@ NATRON_NAMESPACE_ENTER
 
 /*
  * The flame field holds the remaining lifetime of the reactants: sourcing replenishes it and each
- * substep burns dt / lifespan of it, down to 0. On the way it emits density and temperature (see
- * PyroFields.h) and, with expansion, a goal divergence the pressure projection makes the velocity
+ * substep burns dt / lifespan of it, down to 0. On the way it emits density and temperature and,
+ * with expansion, a goal divergence the pressure projection makes the velocity
  * follow, pushing the gas outward where the flame burns.
  */
 
@@ -84,25 +84,16 @@ void pyroValidateCombustionSettings(const PyroCombustionSettings& settings);
 double pyroFlameBurn(double dt,
                      const PyroCombustionSettings& settings);
 
-/**
- * @brief Writes expansionRate times the remapped flame into the divergence field, adding it when
- * missing, and returns its index; -1 when expansion is off. Without a flame field the divergence
- * is 0.
- **/
-int pyroApplyExpansion(SparseTileField& field,
-                       const PyroCombustionSettings& settings);
-
 /*
- * The expansion and the emission read the flame before it burns, which makes the pass equal
- * pyroApplyExpansion() followed by the flame part of pyroApplyFieldsPointwise(). Without a flame
- * field the emission does nothing and the divergence is 0.
+ * The expansion and the emission read the flame before it burns. Without a flame field the emission
+ * does nothing and the divergence is 0.
  */
 
 struct PyroCombustionPassSettings {
     PyroCombustionSettings flame;
-    bool emitDensity = false;
+    bool emitDensity = true;
     PyroDensityEmission densityOperation = PyroDensityEmission::eMax;
-    double densityScale = 1.;
+    double densityScale = 0.5;
     PyroRemapSettings densityFlame;
     bool emitTemperature = false;
     PyroTemperatureEmission temperatureOperation = PyroTemperatureEmission::ePull;
@@ -149,7 +140,7 @@ public:
 
     const PyroCombustionPassSettings& settings() const { return _settings; }
 
-    std::string note(const SparseTileField& field) const;
+    std::string note(const SparseTileField& field) const override;
 
     std::vector<PyroResidentField> residentFields() const override;
 

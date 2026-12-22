@@ -40,7 +40,7 @@ namespace {
 struct ChainWalk {
     double time;
     std::set<const Node*> reached;
-    std::vector<const PyroMicrosolverNode*>* out;
+    std::vector<PyroChainedMicrosolver>* out;
     std::string* reason;
 
     bool fail(const std::string& why)
@@ -105,14 +105,14 @@ struct ChainWalk {
 
             return walk(output);
         }
-        const PyroMicrosolverNode* const microsolver = dynamic_cast<const PyroMicrosolverNode*>(node->getEffectInstance().get());
+        const std::shared_ptr<const PyroMicrosolverNode> microsolver = std::dynamic_pointer_cast<const PyroMicrosolverNode>(node->getEffectInstance());
         if (!microsolver) {
             return fail(name + " is not a pyro microsolver");
         }
         if (!walk(node->getInput(0))) {
             return false;
         }
-        out->push_back(microsolver);
+        out->push_back({ microsolver, node->getScriptName_mt_safe() });
 
         return true;
     }
@@ -123,7 +123,7 @@ struct ChainWalk {
 bool
 pyroCollectMicrosolvers(const NodePtr& head,
                         double time,
-                        std::vector<const PyroMicrosolverNode*>* out,
+                        std::vector<PyroChainedMicrosolver>* out,
                         std::string* reason)
 {
     out->clear();

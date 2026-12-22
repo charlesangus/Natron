@@ -499,12 +499,33 @@ TEST(PyroSourceNode, GroupLimitsTheSourcedPrimitives)
     PyroSourceParams params;
     params.particleSeparation = 0.05;
     params.group = "0-1";
-    params.groupType = ePyroSourceGroupPrimitives;
+    params.groupType = eGeoSelectionClassPrimitives;
     const GeoDetail result = run(plane(2, 1.), nullptr, params);
     ASSERT_GT(result.pointCount(), 0);
     for (const std::array<double, 3>& p : positions(result)) {
         EXPECT_LE(p[1], 0.5 + 1e-6);
     }
+}
+
+TEST(PyroSourceNode, GuessReadsPlainNumbersAsPointsOnlyWhenKeepingTheInput)
+{
+    PyroSourceParams params;
+    params.particleSeparation = 0.05;
+    params.group = "0-1";
+    const GeoDetail source = plane(2, 1.);
+
+    params.mode = ePyroSourceModeKeepInput;
+    EXPECT_EQ(2, run(source, nullptr, params).pointCount());
+
+    params.mode = ePyroSourceModeSurfaceScatter;
+    const GeoDetail scattered = run(source, nullptr, params);
+    ASSERT_GT(scattered.pointCount(), 0);
+    bool reachesTheSecondQuad = false;
+    for (const std::array<double, 3>& p : positions(scattered)) {
+        EXPECT_LE(p[1], 0.5 + 1e-6);
+        reachesTheSecondQuad = reachesTheSecondQuad || p[0] > 0.5;
+    }
+    EXPECT_TRUE(reachesTheSecondQuad);
 }
 
 namespace {
@@ -567,6 +588,21 @@ TEST_F(PyroSourceAttributesTest, FreshNodeListsDensityAndTemperature)
         EXPECT_DOUBLE_EQ(1., value->getValue());
         EXPECT_DOUBLE_EQ(1., scale->getValue());
     }
+}
+
+TEST_F(PyroSourceAttributesTest, TheGroupKnobGuessesAsTheModeDoes)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_PYROSOURCE));
+    ASSERT_TRUE(node != nullptr);
+    const KnobStringPtr group = knob<KnobString>(node, kPyroSourceParamGroup);
+    const KnobChoicePtr mode = knob<KnobChoice>(node, kPyroSourceParamMode);
+    ASSERT_TRUE(group != nullptr);
+    ASSERT_TRUE(mode != nullptr);
+    EXPECT_EQ((int)eGeoSelectionClassPrimitives, group->getGeoGroupRuleFallback());
+    mode->setValue((int)ePyroSourceModeKeepInput);
+    EXPECT_EQ((int)eGeoSelectionClassPoints, group->getGeoGroupRuleFallback());
+    mode->setValue((int)ePyroSourceModeVolumeScatter);
+    EXPECT_EQ((int)eGeoSelectionClassPrimitives, group->getGeoGroupRuleFallback());
 }
 
 TEST_F(PyroSourceAttributesTest, EditedListSurvivesSaveAndLoad)

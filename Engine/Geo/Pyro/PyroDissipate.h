@@ -108,7 +108,7 @@ public:
 
     const PyroDissipateSettings& settings() const { return _settings; }
 
-    std::string note(const SparseTileField& field) const;
+    std::string note(const SparseTileField& field) const override;
 
     std::vector<PyroResidentField> residentFields() const override;
 

@@ -2,7 +2,7 @@ import sparse_tiles;
 
 // The speed field of Engine/Geo/Pyro/PyroFields.cpp's pyroCalculateSpeed: |vel| at each scalar
 // voxel centre, each staggered component interpolated on its own face lattice. One thread per
-// scalar voxel. Its own file because its bindings differ from pyro_fields.slang's shared list.
+// scalar voxel.
 
 static const uint kSpeedThreads = 256u;
 

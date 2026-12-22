@@ -22,7 +22,6 @@ struct PyroForcesParams {
     // With an empty Density Range: the remapped density is 1 at or above densityLow, else 0.
     uint densityStep;
     uint rampCount;
-    uint useWind;
     float dt;
     // The velocity voxel in scalar voxels.
     float latticeScale;
@@ -132,20 +131,6 @@ float forcesBuoyancyDelta(float3 p, float v)
 uint forcesVoxel(uint3 gid, uint3 lid)
 {
     return (gid.y * forcesParams.groupsX + gid.x) * kForcesThreads + lid.x;
-}
-
-[numthreads(256, 1, 1)]
-void pyro_forces_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
-{
-    const uint voxel = forcesVoxel(gid, lid);
-    if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
-        return;
-    const float3 p = forcesFacePosition(voxel);
-    float v = forcesVelocity[voxel];
-    v += forcesBuoyancyDelta(p, v);
-    if (forcesParams.useWind != 0u)
-        v += (forcesParams.windComponent - v) * forcesParams.windWeight;
-    forcesVelocity[voxel] = v;
 }
 
 [numthreads(256, 1, 1)]

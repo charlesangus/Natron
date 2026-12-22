@@ -39,105 +39,29 @@
 #include <gtest/gtest.h>
 
 #include "Native/NativeGpuParity.h"
+#include "Native/PyroMicrosolverTestSupport.h"
 
+#include "Engine/Geo/Pyro/PyroForces.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
+#include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileFilter.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
-#include "Engine/Gpu/GpuKernel.h"
+#include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
-
-#include "pyro_microsolver_test_add_spirv.h"
 #endif
 
 NATRON_NAMESPACE_USING
+using namespace pyrotest;
 
 namespace {
 
 constexpr double kVoxel = 0.1;
 constexpr double kDt = 1. / 24.;
-
-// The CPU twin of pyro_microsolver_test.slang: each value gains value + slope * c, c being the
-// voxel's coordinate inside its tile along the axis.
-void
-addRamp(float* data,
-        std::size_t count,
-        int axis,
-        float value,
-        float slope)
-{
-    const unsigned shift = static_cast<unsigned>(2 - axis) * 3u;
-    for (std::size_t i = 0; i < count; ++i) {
-        const unsigned voxel = static_cast<unsigned>(i % static_cast<std::size_t>(kSparseTileVoxels));
-        const float c = static_cast<float>((voxel >> shift) & 7u);
-        data[i] = data[i] + (value + slope * c);
-    }
-}
-
-#ifdef NATRON_HAVE_GPU
-// pyro_microsolver_test.slang's PyroMicrosolverTestParams.
-struct PyroMicrosolverTestParams {
-    std::uint32_t count = 0;
-    std::uint32_t groupsX = 0;
-    std::uint32_t axis = 0;
-    float value = 0.f;
-    float slope = 0.f;
-};
-static_assert(sizeof(PyroMicrosolverTestParams) == 20, "must match pyro_microsolver_test.slang");
-
-// Registered on each runtime createRampRuntime() makes.
-gpu::GpuKernelId gRampKernel = gpu::GpuKernelId::Count;
-
-bool
-createRampRuntime(std::unique_ptr<GpuParityRuntime>& rt)
-{
-    if (!createRuntime(rt)) {
-        return false;
-    }
-    gpu::GpuKernelDesc d;
-    d.spirv = pyro_microsolver_test_add_spirv;
-    d.spirvWords = pyro_microsolver_test_add_spirv_words;
-    d.entry = pyro_microsolver_test_add_entry;
-    d.storageBufferCount = pyro_microsolver_test_add_storage_buffers;
-    d.pushConstantBytes = pyro_microsolver_test_add_push_bytes;
-    d.groupSize = { pyro_microsolver_test_add_group_size[0], pyro_microsolver_test_add_group_size[1], pyro_microsolver_test_add_group_size[2] };
-    gRampKernel = rt->runtime().registerKernel(d);
-
-    return true;
-}
-
-constexpr std::uint32_t kThreads = 256;
-constexpr std::uint64_t kMaxGroupsX = 65535;
-
-gpu::GpuStatus
-recordRamp(gpu::GpuRecordContext& ctx,
-           const gpu::GpuBuffer& data,
-           std::uint64_t count,
-           int axis,
-           float value,
-           float slope)
-{
-    if (count == 0) {
-        return {};
-    }
-    PyroMicrosolverTestParams p;
-    p.count = static_cast<std::uint32_t>(count);
-    p.axis = static_cast<std::uint32_t>(axis);
-    p.value = value;
-    p.slope = slope;
-    const std::uint64_t groups = std::max<std::uint64_t>((count + kThreads - 1) / kThreads, 1);
-    const std::uint64_t x = std::min(groups, kMaxGroupsX);
-    p.groupsX = static_cast<std::uint32_t>(x);
-    const std::uint64_t y = (groups + x - 1) / x;
-
-    return ctx.dispatch(gRampKernel, { &data }, p,
-                        { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u });
-}
-#endif // NATRON_HAVE_GPU
 
 // Adds a constant to a scalar field.
 class AddConstantStep : public PyroMicrosolverStep {
@@ -224,46 +148,6 @@ private:
     SparseTileBlurSettings _settings;
 };
 
-// Adds value + slope * c to one velocity component, c being the face's coordinate inside its
-// tile along that axis: with a slope the added velocity diverges.
-class AddVelocityStep : public PyroMicrosolverStep {
-public:
-    AddVelocityStep(int axis,
-                    float value,
-                    float slope)
-        : _axis(axis)
-        , _value(value)
-        , _slope(slope)
-    {
-    }
-
-    bool writesVelocity() const override { return true; }
-
-    bool gpuRuns(std::string* /*why*/) const override { return true; }
-
-    void applyCpu(SparseTileField& field,
-                  const PyroSubstep& /*sub*/) const override
-    {
-        addRamp(field.velocityData(_axis), field.velocityTileCount() * kSparseTileVoxels, _axis, _value, _slope);
-    }
-
-#ifdef NATRON_HAVE_GPU
-    gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
-                             const SparseTileField& /*field*/,
-                             SparseTileFieldGpu& device,
-                             const PyroSubstep& /*sub*/) const override
-    {
-        return recordRamp(recorder.context(), device.velocityData(_axis), static_cast<std::uint64_t>(device.velocityTileCount()) * kSparseTileVoxels, _axis,
-                          _value, _slope);
-    }
-#endif
-
-private:
-    int _axis;
-    float _value;
-    float _slope;
-};
-
 // Asks for a field the field may lack, and records whether it was there each time it ran.
 class EnsureFieldStep : public PyroMicrosolverStep {
 public:
@@ -340,17 +224,6 @@ public:
 
 private:
     std::shared_ptr<int> _runs;
-};
-
-// A step with no GPU form: gpuRuns() keeps its default.
-class CpuOnlyStep : public PyroMicrosolverStep {
-public:
-    void applyCpu(SparseTileField& field,
-                  const PyroSubstep& /*sub*/) const override
-    {
-        const int density = field.scalarFieldIndex(kPyroDensityField);
-        addRamp(field.scalarData(density), field.tileCount() * kSparseTileVoxels, 0, 0.25f, 0.f);
-    }
 };
 
 // A dense 2x2x2-tile box around the origin, so the tiles never change between substeps.
@@ -604,9 +477,9 @@ TEST(PyroMicrosolverStep, StepOrderChangesTheResult)
     const PyroStepSettings settings = boxSettings();
     const float c = 0.5f;
     PyroStepHooks addThenBlur;
-    addThenBlur.microsolvers = { std::make_shared<AddConstantStep>(kPyroDensityField, c), std::make_shared<BlurStep>(kPyroDensityField, 2.) };
+    addThenBlur.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<AddConstantStep>(kPyroDensityField, c), std::make_shared<BlurStep>(kPyroDensityField, 2.) });
     PyroStepHooks blurThenAdd;
-    blurThenAdd.microsolvers = { std::make_shared<BlurStep>(kPyroDensityField, 2.), std::make_shared<AddConstantStep>(kPyroDensityField, c) };
+    blurThenAdd.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<BlurStep>(kPyroDensityField, 2.), std::make_shared<AddConstantStep>(kPyroDensityField, c) });
 
     const std::pair<float, float> blurred = densityRange(stepOnce(emptyBox(), settings, addThenBlur));
     EXPECT_NEAR(c, blurred.second, 1e-6);
@@ -623,7 +496,7 @@ TEST(PyroMicrosolverStep, AnEmptyListIsBitIdenticalToNoSlot)
     settings.maxSubsteps = 3;
     PyroStepHooks none;
     PyroStepHooks empty;
-    empty.microsolvers.reserve(4);
+    empty.makeMicrosolvers = fixedMicrosolvers({});
 
     PyroStepper a(patternedField());
     PyroStepper b(patternedField());
@@ -636,7 +509,7 @@ TEST(PyroMicrosolverStep, AnEmptyListIsBitIdenticalToNoSlot)
 
     // A step that changes nothing leaves the solve as it was too.
     PyroStepHooks noOp;
-    noOp.microsolvers = { std::make_shared<CountingStep>(std::make_shared<int>(0)) };
+    noOp.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<CountingStep>(std::make_shared<int>(0)) });
     PyroStepper c(patternedField());
     for (int frame = 1; frame <= 3; ++frame) {
         std::string error;
@@ -656,7 +529,7 @@ TEST(PyroMicrosolverStep, ANewFieldExistsAtItsDefaultBeforeTheStepRuns)
     vector.defaultValue = { 1.f, -2.f, 3.f };
     const std::shared_ptr<int> missing = std::make_shared<int>(0);
     PyroStepHooks hooks;
-    hooks.microsolvers = { std::make_shared<EnsureFieldStep>(scalar, missing), std::make_shared<EnsureFieldStep>(vector, missing) };
+    hooks.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<EnsureFieldStep>(scalar, missing), std::make_shared<EnsureFieldStep>(vector, missing) });
 
     const SparseTileField out = stepOnce(emptyBox(), boxSettings(), hooks);
     EXPECT_EQ(0, *missing);
@@ -678,6 +551,32 @@ TEST(PyroMicrosolverStep, ANewFieldExistsAtItsDefaultBeforeTheStepRuns)
     }
 }
 
+TEST(PyroMicrosolverStep, TheVelocityBackgroundIsZeroOnceNoStepSetsIt)
+{
+    PyroWindSettings wind;
+    wind.windSpeed = 2.;
+    PyroStepHooks windy;
+    windy.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<PyroWindStep>(wind) });
+    const PyroStepSettings settings = boxSettings();
+    PyroStepper stepper(patternedField());
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, settings, windy, NULL, &error)) << error;
+    EXPECT_FLOAT_EQ(2.f, stepper.field().velocityBackground()[0]);
+
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(2, settings, PyroStepHooks(), NULL, &error)) << error;
+    const SparseTileVec3f calm = stepper.field().velocityBackground();
+    EXPECT_EQ(0.f, calm[0]);
+    EXPECT_EQ(0.f, calm[1]);
+    EXPECT_EQ(0.f, calm[2]);
+
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(3, settings, windy, NULL, &error)) << error;
+    ASSERT_FLOAT_EQ(2.f, stepper.field().velocityBackground()[0]);
+    wind.windSpeed = 0.;
+    windy.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<PyroWindStep>(wind) });
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(4, settings, windy, NULL, &error)) << error;
+    EXPECT_EQ(0.f, stepper.field().velocityBackground()[0]);
+}
+
 TEST(PyroMicrosolverStep, AFieldAskedForAsBothKindsFailsTheFrame)
 {
     PyroResidentField scalar;
@@ -685,7 +584,7 @@ TEST(PyroMicrosolverStep, AFieldAskedForAsBothKindsFailsTheFrame)
     PyroResidentField vector = scalar;
     vector.type = PyroResidentField::Type::eVector;
     PyroStepHooks hooks;
-    hooks.microsolvers = { std::make_shared<EnsureFieldStep>(scalar, nullptr), std::make_shared<EnsureFieldStep>(vector, nullptr) };
+    hooks.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<EnsureFieldStep>(scalar, nullptr), std::make_shared<EnsureFieldStep>(vector, nullptr) });
     PyroStepper stepper(emptyBox());
     std::string error;
     EXPECT_EQ(PyroStepResult::eFailed, stepper.step(1, boxSettings(), hooks, NULL, &error));
@@ -701,9 +600,8 @@ TEST(PyroMicrosolverStep, AnAbortBetweenStepsKeepsTheSubstepCountConsistent)
     settings.fixedSubsteps = true;
     const std::shared_ptr<int> runs = std::make_shared<int>(0);
     PyroStepHooks hooks;
-    for (int i = 0; i < 3; ++i) {
-        hooks.microsolvers.push_back(std::make_shared<CountingStep>(runs));
-    }
+    const PyroMicrosolverStepConstPtr counting = std::make_shared<CountingStep>(runs);
+    hooks.makeMicrosolvers = fixedMicrosolvers({ counting, counting, counting });
     hooks.aborted = [runs]() {
         return *runs >= 4;
     };
@@ -726,7 +624,7 @@ TEST(PyroMicrosolverStep, TheProjectionRemovesTheVelocityStepsDivergence)
     EXPECT_GT(maxDivergence(pushed, -7, 7), 0.4);
 
     PyroStepHooks hooks;
-    hooks.microsolvers = { push };
+    hooks.makeMicrosolvers = fixedMicrosolvers({ push });
     const SparseTileField out = stepOnce(emptyBox(), boxSettings(), hooks);
     double moved = 0.;
     for (int i = -4; i < 4; ++i) {
@@ -768,8 +666,8 @@ TEST(PyroMicrosolverStep, TheStepperRunsTheSlotOnTheGpu)
     fuel.defaultValue = { 0.25f, 0.f, 0.f };
     const std::shared_ptr<int> missing = std::make_shared<int>(0);
     PyroStepHooks hooks;
-    hooks.microsolvers = { std::make_shared<EnsureFieldStep>(fuel, missing), std::make_shared<AddConstantStep>(kPyroDensityField, 0.5f),
-                           std::make_shared<BlurStep>(kPyroDensityField, 2.) };
+    hooks.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<EnsureFieldStep>(fuel, missing), std::make_shared<AddConstantStep>(kPyroDensityField, 0.5f),
+                                                 std::make_shared<BlurStep>(kPyroDensityField, 2.) });
     PyroStepSettings settings = boxSettings();
     settings.maxSubsteps = 2;
     settings.fixedSubsteps = true;
@@ -805,7 +703,7 @@ TEST(PyroMicrosolverStep, TheGpuProjectionRemovesTheVelocityStepsDivergence)
     settings.project.pressure.tolerance = 1e-6;
     settings.project.pressure.maxIterations = 200;
     PyroStepHooks hooks;
-    hooks.microsolvers = { std::make_shared<AddVelocityStep>(0, 0.1f, 0.05f) };
+    hooks.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<AddVelocityStep>(0, 0.1f, 0.05f) });
 
     PyroStepper cpu(emptyBox());
     PyroStepper gpu(emptyBox());
@@ -843,7 +741,7 @@ TEST(PyroMicrosolverStep, AStepWithoutAGpuFormSolvesTheFrameOnTheCpu)
         return;
     }
     PyroStepHooks hooks;
-    hooks.microsolvers = steps;
+    hooks.makeMicrosolvers = fixedMicrosolvers(steps);
     const PyroStepSettings settings = boxSettings();
     PyroStepper cpu(patternedField());
     PyroStepper gpu(patternedField());
@@ -855,5 +753,114 @@ TEST(PyroMicrosolverStep, AStepWithoutAGpuFormSolvesTheFrameOnTheCpu)
     EXPECT_EQ(why, stats.cpuReason);
     ASSERT_TRUE(gpu.syncHost(&error)) << error;
     EXPECT_TRUE(bitIdentical(cpu.field(), gpu.field()));
+#endif
+}
+
+TEST(PyroMicrosolverStep, ARefusalWithoutAReasonStillNamesTheStep)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRampRuntime(rt)) {
+        return;
+    }
+    PyroStepHooks hooks;
+    hooks.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<AddConstantStep>(kPyroDensityField, 1.f), std::make_shared<SilentCpuOnlyStep>() });
+    PyroStepper stepper(patternedField());
+    stepper.setGpu(&rt->runtime());
+    std::string error;
+    PyroStepStats stats;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, boxSettings(), hooks, &stats, &error)) << error;
+    EXPECT_EQ(1, stats.cpuMicrosolver);
+    EXPECT_TRUE(stats.cpuReason.empty()) << stats.cpuReason;
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// A force from a side input whose upload the device refuses with `kind`.
+class FaultyUploadStep : public PyroFieldForceStep {
+public:
+    FaultyUploadStep(PyroSideInputTilesConstPtr volumes,
+                     gpu::GpuFaultPlan::Kind kind)
+        : PyroFieldForceStep(PyroFieldForceSettings(), std::move(volumes))
+        , _kind(kind)
+    {
+    }
+
+    gpu::GpuStatus uploadSideInputs(gpu::GpuRuntime& runtime,
+                                    const SparseTileField& field) const override
+    {
+        runtime.device().injectFault(_kind, 1);
+        const gpu::GpuStatus status = PyroFieldForceStep::uploadSideInputs(runtime, field);
+        runtime.device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
+
+        return status;
+    }
+
+private:
+    gpu::GpuFaultPlan::Kind _kind;
+};
+
+PyroSideInputTilesConstPtr
+upwardForce()
+{
+    SparseTileField field = pyroMakeField(kVoxel, 1.);
+    (void)field.addVectorField("force", { 0.f, 5.f, 0.f });
+    field.setActiveTiles(tileBox(0, 3));
+
+    return std::make_shared<const PyroSideInputTiles>(GeoDetailConstPtr(), std::move(field));
+}
+
+} // namespace
+#endif
+
+TEST(PyroMicrosolverStep, ASideInputTheDeviceCannotHoldSolvesOnlyItsFrameOnTheCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRampRuntime(rt)) {
+        return;
+    }
+    const PyroMicrosolverStepConstPtr first = std::make_shared<AddVelocityStep>(1, 0.1f, 0.f);
+    const PyroMicrosolverStepConstPtr refused = std::make_shared<FaultyUploadStep>(upwardForce(), gpu::GpuFaultPlan::Kind::OutOfMemory);
+    const PyroMicrosolverStepConstPtr accepted = std::make_shared<PyroFieldForceStep>(PyroFieldForceSettings(), upwardForce());
+    PyroStepHooks hooks;
+    hooks.makeMicrosolvers = [&](const SparseTileField& /*field*/,
+                                 const PyroSubstep& sub) {
+        return std::vector<PyroMicrosolverStepConstPtr> { first, (sub.frame == 1) ? refused : accepted };
+    };
+    const PyroStepSettings settings = boxSettings();
+    PyroStepper cpu(patternedField());
+    PyroStepper gpu(patternedField());
+    gpu.setGpu(&rt->runtime());
+    std::string error;
+    PyroStepStats stats;
+    ASSERT_EQ(PyroStepResult::eOk, cpu.step(1, settings, hooks, NULL, &error)) << error;
+    ASSERT_EQ(PyroStepResult::eOk, gpu.step(1, settings, hooks, &stats, &error)) << error;
+    EXPECT_EQ(1, stats.cpuMicrosolver);
+    EXPECT_NE(std::string::npos, stats.cpuReason.find("GPU memory")) << stats.cpuReason;
+    ASSERT_TRUE(gpu.syncHost(&error)) << error;
+    EXPECT_TRUE(bitIdentical(cpu.field(), gpu.field()));
+
+    ASSERT_EQ(PyroStepResult::eOk, gpu.step(2, settings, hooks, &stats, &error)) << error;
+    EXPECT_EQ(-1, stats.cpuMicrosolver) << stats.cpuReason;
+#endif
+}
+
+TEST(PyroMicrosolverStep, ADeviceLostWhileCopyingASideInputFailsTheFrame)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRampRuntime(rt)) {
+        return;
+    }
+    PyroStepHooks hooks;
+    hooks.makeMicrosolvers = fixedMicrosolvers({ std::make_shared<FaultyUploadStep>(upwardForce(), gpu::GpuFaultPlan::Kind::DeviceLost) });
+    PyroStepper stepper(patternedField());
+    stepper.setGpu(&rt->runtime());
+    std::string error;
+    EXPECT_EQ(PyroStepResult::eFailed, stepper.step(1, boxSettings(), hooks, NULL, &error));
+    EXPECT_NE(std::string::npos, error.find("side input")) << error;
 #endif
 }

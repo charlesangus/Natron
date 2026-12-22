@@ -35,6 +35,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
+#include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/ViewIdx.h"
 
@@ -44,6 +45,8 @@ NATRON_NAMESPACE_ENTER
 struct PyroMicrosolverInputs {
     // Indexed by input number; null for an input that is not a side input or is not connected.
     std::vector<GeoDetailConstPtr> geometry;
+    // Indexed alike and null alike: the geometry's volumes on the simulation's tiles at the substep.
+    std::vector<PyroSideInputTilesConstPtr> tiles;
 };
 
 /**

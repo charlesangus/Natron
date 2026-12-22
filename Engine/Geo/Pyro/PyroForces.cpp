@@ -272,32 +272,6 @@ forEachFace(SparseTileField& field,
     });
 }
 
-bool
-prepareList(const SparseTileField& like,
-            const std::string& names,
-            const std::vector<PyroSourceVolume>& volumes,
-            std::vector<PyroPreparedSource>* out,
-            std::vector<std::string>* missing,
-            std::string* error)
-{
-    for (const std::string& name : pyroSplitNames(names)) {
-        PyroSourceEntry entry;
-        entry.operation = PyroSourceOperation::eAdd;
-        entry.rank = PyroSourceRank::eVector;
-        entry.sourceVolume = name;
-        entry.targetField = kSparseTileVelocityGridName;
-        PyroPreparedSource prepared;
-        if (!pyroPrepareSource(like, entry, volumes, &prepared, missing, error)) {
-            return false;
-        }
-        if (prepared.ready && (prepared.values.tileCount() > 0)) {
-            out->push_back(std::move(prepared));
-        }
-    }
-
-    return true;
-}
-
 } // anonymous namespace
 
 SparseTileVec3f
@@ -312,44 +286,6 @@ pyroWindVelocity(const PyroWindSettings& settings)
 
     return { static_cast<float>(d[0] * k), static_cast<float>(d[1] * k), static_cast<float>(d[2] * k) };
 }
-
-bool
-pyroForcesActive(const PyroForceSettings& settings)
-{
-    const BuoyancyTerms b = buoyancyTerms(settings);
-
-    return (b.buoyancy != 0.) || b.useDensity || windTerms(settings, 0.).useWind;
-}
-
-void
-pyroApplyForces(SparseTileField& field,
-                double dt,
-                const PyroForceSettings& settings)
-{
-    const BuoyancyTerms t = buoyancyTerms(settings);
-    const WindTerms w = windTerms(settings, dt);
-    field.setVelocityBackground(w.wind);
-    const int temperature = (t.buoyancy != 0.) ? field.scalarFieldIndex(kTemperatureField) : -1;
-    const int density = t.useDensity ? field.scalarFieldIndex(settings.densityField) : -1;
-    if ((temperature < 0) && (density < 0) && !w.useWind) {
-        return;
-    }
-    const double scale = field.velocityVoxelScale();
-    for (int a = 0; a < 3; ++a) {
-        const double g = t.gravityDirection[static_cast<std::size_t>(a)];
-        const double wind = w.wind[static_cast<std::size_t>(a)];
-        float* data = field.velocityData(a);
-        forEachFace(field, [&](int i, int j, int k, std::size_t at) {
-            const SparseTileVec3d p = faceIndex(a, i, j, k, scale);
-            double v = data[at];
-            v += buoyancyDelta(field, t, settings, temperature, density, p, v, g, dt);
-            if (w.useWind) {
-                v += (wind - v) * w.windWeight;
-            }
-            data[at] = static_cast<float>(v);
-        });
-    }
-} // pyroApplyForces
 
 void
 pyroApplyBuoyancy(SparseTileField& field,
@@ -508,6 +444,12 @@ PyroWindStep::writesVelocity() const
 }
 
 bool
+PyroWindStep::setsVelocityBackground() const
+{
+    return true;
+}
+
+bool
 PyroWindStep::gpuRuns(std::string* why) const
 {
 #ifdef NATRON_HAVE_GPU
@@ -524,6 +466,13 @@ PyroWindStep::applyCpu(SparseTileField& field,
                        const PyroSubstep& sub) const
 {
     pyroApplyWind(field, sub.dt, _settings);
+}
+
+void
+PyroWindStep::prepareGpu(SparseTileField& field,
+                         const PyroSubstep& /*sub*/) const
+{
+    field.setVelocityBackground(velocityBackground());
 }
 
 PyroFieldForceStep::PyroFieldForceStep(PyroFieldForceSettings settings,
@@ -584,58 +533,20 @@ PyroFieldForceStep::applyCpu(SparseTileField& field,
     }
 }
 
-bool
-pyroPrepareForceVolumes(const SparseTileField& like,
-                        const std::string& scaled,
-                        const std::string& absolute,
-                        const std::vector<PyroSourceVolume>& volumes,
-                        PyroForceVolumes* prepared,
-                        std::vector<std::string>* missing,
-                        std::string* error)
-{
-    prepared->scaled.clear();
-    prepared->absolute.clear();
-
-    return prepareList(like, scaled, volumes, &prepared->scaled, missing, error) && prepareList(like, absolute, volumes, &prepared->absolute, missing, error);
-}
-
-void
-pyroApplyForceVolumes(SparseTileField& field,
-                      double dt,
-                      const PyroForceVolumes& forces,
-                      const std::string& densityField)
-{
-    if (forces.scaled.empty() && forces.absolute.empty()) {
-        return;
-    }
-    const int density = forces.scaled.empty() ? -1 : field.scalarFieldIndex(densityField);
-    for (int a = 0; a < 3; ++a) {
-        float* data = field.velocityData(a);
-        forEachFace(field, [&](int i, int j, int k, std::size_t at) {
-            const SparseTileVec3d world = field.velocityFaceToWorld(a, i, j, k);
-            double acceleration = 0.;
-            for (const PyroPreparedSource& f : forces.absolute) {
-                acceleration += f.values.sampleScalar(a, world);
-            }
-            if (density >= 0) {
-                double scaled = 0.;
-                for (const PyroPreparedSource& f : forces.scaled) {
-                    scaled += f.values.sampleScalar(a, world);
-                }
-                if (scaled != 0.) {
-                    acceleration += scaled * field.sampleScalar(density, world);
-                }
-            }
-            if (acceleration != 0.) {
-                data[at] = static_cast<float>(data[at] + acceleration * dt);
-            }
-        });
-    }
-}
-
 #ifdef NATRON_HAVE_GPU
 
 namespace {
+
+// Whether the step changes the velocity of @p field, given active tiles.
+bool
+fieldForceActs(const SparseTileField& field,
+               const PyroFieldForceSettings& settings,
+               const SparseTileField& volumes)
+{
+    const bool scalable = (settings.mode != PyroFieldForceMode::eScaled) || (field.scalarFieldIndex(settings.densityField) >= 0);
+
+    return scalable && (settings.scale != 0.) && !resolveForceVolumes(volumes, settings.volumes, nullptr).empty();
+}
 
 constexpr std::uint32_t kThreads = 256;
 constexpr std::uint64_t kMaxGroupsX = 65535;
@@ -652,7 +563,6 @@ struct PyroForcesParams {
     std::uint32_t useDensity = 0;
     std::uint32_t densityStep = 0;
     std::uint32_t rampCount = 0;
-    std::uint32_t useWind = 0;
     float dt = 0.f;
     float latticeScale = 1.f;
     float buoyancy = 0.f;
@@ -677,7 +587,7 @@ struct PyroForcesParams {
 };
 
 static_assert(std::is_trivially_copyable<PyroForcesParams>::value, "pushed to the GPU");
-static_assert(sizeof(PyroForcesParams) == 120, "must match pyro_forces.slang");
+static_assert(sizeof(PyroForcesParams) == 116, "must match pyro_forces.slang");
 
 std::array<std::uint32_t, 3>
 groupGrid(std::uint64_t cells,
@@ -691,20 +601,19 @@ groupGrid(std::uint64_t cells,
     return { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u };
 }
 
-// A null @p wind records pyro_buoyancy_apply.
+} // anonymous namespace
+
 gpu::GpuStatus
-recordBuoyancy(gpu::GpuRecordContext& ctx,
-               const SparseTileField& field,
-               SparseTileFieldGpu& device,
-               double dt,
-               const PyroBuoyancySettings& settings,
-               const WindTerms* wind)
+pyroApplyBuoyancyGpu(gpu::GpuRecordContext& ctx,
+                     const SparseTileField& field,
+                     SparseTileFieldGpu& device,
+                     double dt,
+                     const PyroBuoyancySettings& settings)
 {
     const BuoyancyTerms t = buoyancyTerms(settings);
-    const bool useWind = wind && wind->useWind;
     const int temperature = (t.buoyancy != 0.) ? field.scalarFieldIndex(kTemperatureField) : -1;
     const int density = t.useDensity ? field.scalarFieldIndex(settings.densityField) : -1;
-    if (((temperature < 0) && (density < 0) && !useWind) || (device.velocityTileCount() == 0)) {
+    if (((temperature < 0) && (density < 0)) || (device.velocityTileCount() == 0)) {
         return {};
     }
 
@@ -731,7 +640,6 @@ recordBuoyancy(gpu::GpuRecordContext& ctx,
     p.useDensity = (density >= 0) ? 1u : 0u;
     p.densityStep = t.densityStep ? 1u : 0u;
     p.rampCount = (density >= 0) ? static_cast<std::uint32_t>(table.size()) : 0u;
-    p.useWind = useWind ? 1u : 0u;
     p.dt = static_cast<float>(dt);
     p.latticeScale = static_cast<float>(field.velocityVoxelScale());
     p.buoyancy = static_cast<float>(t.buoyancy);
@@ -739,18 +647,15 @@ recordBuoyancy(gpu::GpuRecordContext& ctx,
     p.densityLow = static_cast<float>(t.densityLow);
     p.densityInvRange = static_cast<float>(t.densityInvRange);
     p.terminalVelocity = static_cast<float>(settings.terminalVelocity);
-    p.windWeight = useWind ? static_cast<float>(wind->windWeight) : 0.f;
     p.temperatureBackground = (temperature >= 0) ? field.scalarBackground(temperature) : 0.f;
     p.densityBackground = (density >= 0) ? field.scalarBackground(density) : 0.f;
     const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(p.velocityTiles) * static_cast<std::uint64_t>(kSparseTileVoxels), &p.groupsX);
     const gpu::GpuBuffer* temperatureData = (temperature >= 0) ? &device.scalarData(temperature) : empty;
     const gpu::GpuBuffer* densityData = (density >= 0) ? &device.scalarData(density) : empty;
-    const gpu::GpuKernelId kernel = wind ? gpu::GpuKernelId::pyro_forces_apply : gpu::GpuKernelId::pyro_buoyancy_apply;
     for (std::uint32_t a = 0; a < 3; ++a) {
         p.axis = a;
         p.gravityComponent = static_cast<float>(t.gravityDirection[a]);
-        p.windComponent = useWind ? wind->wind[a] : 0.f;
-        if (gpu::GpuStatus s = ctx.dispatch(kernel,
+        if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_buoyancy_apply,
                                             { &device.coords(), &device.neighbours(), &device.velocityCoords(), temperatureData, densityData, ramp,
                                               &device.velocityData(static_cast<int>(a)), empty, empty, empty },
                                             p, threads);
@@ -761,31 +666,7 @@ recordBuoyancy(gpu::GpuRecordContext& ctx,
     ctx.computeBarrier();
 
     return {};
-} // recordBuoyancy
-
-} // anonymous namespace
-
-gpu::GpuStatus
-pyroApplyForcesGpu(gpu::GpuRecordContext& ctx,
-                   const SparseTileField& field,
-                   SparseTileFieldGpu& device,
-                   double dt,
-                   const PyroForceSettings& settings)
-{
-    const WindTerms wind = windTerms(settings, dt);
-
-    return recordBuoyancy(ctx, field, device, dt, settings, &wind);
-}
-
-gpu::GpuStatus
-pyroApplyBuoyancyGpu(gpu::GpuRecordContext& ctx,
-                     const SparseTileField& field,
-                     SparseTileFieldGpu& device,
-                     double dt,
-                     const PyroBuoyancySettings& settings)
-{
-    return recordBuoyancy(ctx, field, device, dt, settings, nullptr);
-}
+} // pyroApplyBuoyancyGpu
 
 gpu::GpuStatus
 pyroApplyWindGpu(gpu::GpuRecordContext& ctx,
@@ -805,7 +686,6 @@ pyroApplyWindGpu(gpu::GpuRecordContext& ctx,
     PyroForcesParams p;
     p.scalarTiles = device.tileCount();
     p.velocityTiles = device.velocityTileCount();
-    p.useWind = 1u;
     p.dt = static_cast<float>(dt);
     p.windWeight = static_cast<float>(w.windWeight);
     const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(p.velocityTiles) * static_cast<std::uint64_t>(kSparseTileVoxels), &p.groupsX);
@@ -835,12 +715,11 @@ pyroApplyFieldForceGpu(gpu::GpuRuntime& runtime,
                        const PyroSideInputTiles& volumes)
 {
     const SparseTileField& host = volumes.field();
-    const std::vector<ForceVolume> list = resolveForceVolumes(host, settings.volumes, nullptr);
-    const bool scaled = settings.mode == PyroFieldForceMode::eScaled;
-    const int density = scaled ? field.scalarFieldIndex(settings.densityField) : -1;
-    if (list.empty() || (settings.scale == 0.) || (scaled && (density < 0)) || (device.velocityTileCount() == 0)) {
+    if ((device.velocityTileCount() == 0) || !fieldForceActs(field, settings, host)) {
         return {};
     }
+    const std::vector<ForceVolume> list = resolveForceVolumes(host, settings.volumes, nullptr);
+    const int density = (settings.mode == PyroFieldForceMode::eScaled) ? field.scalarFieldIndex(settings.densityField) : -1;
     gpu::GpuBuffer* empty = nullptr;
     if (gpu::GpuStatus s = ctx.scratch(kMinBufferBytes, empty); !s) {
         return s;
@@ -929,6 +808,18 @@ PyroWindStep::recordGpu(PyroMicrosolverGpu& recorder,
     }
 
     return pyroApplyWindGpu(recorder.context(), field, device, sub.dt, _settings);
+}
+
+gpu::GpuStatus
+PyroFieldForceStep::uploadSideInputs(gpu::GpuRuntime& runtime,
+                                     const SparseTileField& field) const
+{
+    if (!_volumes || (field.velocityTileCount() == 0) || (_volumes->field().tileCount() == 0) || !fieldForceActs(field, _settings, _volumes->field())) {
+        return {};
+    }
+    const SparseTileFieldGpu* uploaded = nullptr;
+
+    return _volumes->device(runtime, &uploaded);
 }
 
 gpu::GpuStatus

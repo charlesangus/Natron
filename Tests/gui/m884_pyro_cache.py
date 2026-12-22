@@ -1,6 +1,8 @@
 """The timeline's cache line and the info widget read a PyroSolver's kept frames.
 
-Solved on the CPU: it is deterministic and needs no device.
+Solved on the CPU: it is deterministic and needs no device. Nothing is connected to the PyroMerge
+on the solver's Forces input, so the chain runs no microsolver and the solver's note that nothing
+moves the smoke is expected.
 """
 import os
 import sys
@@ -17,8 +19,8 @@ LAST_FRAME = 24
 KEPT_FRAME = 10
 SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
-EDITED_BUOYANCY = 0.5
 SHAPE_SPHERE = 3
+SCRUB_FRAMES = (5, 17, 3, 24, 12)
 USE_GPU_OFF = 2
 
 try:
@@ -56,28 +58,29 @@ try:
     sphere = make("GeoPrimitive", 0, 0)
     param(sphere, "type").setValue(SHAPE_SPHERE)
     param(sphere, "sphereRadius").setValue(SPHERE_RADIUS)
-    fog = make("VDBFromPolygons", 0, 100)
-    require(fog.connectInput(0, sphere), "connect the GeoPrimitive into the VDBFromPolygons")
-    param(fog, "fogVDB").setValue(True)
-    param(fog, "distanceVDB").setValue(False)
-    param(fog, "fogName").setValue("density")
-    param(fog, "voxelSize").setValue(VOXEL_SIZE)
-    solver = make("PyroSolver", 0, 200)
-    require(solver.connectInput(0, fog), "connect the VDBFromPolygons into the PyroSolver")
+    source = make("PyroSource", 0, 100)
+    require(source.connectInput(0, sphere), "connect the GeoPrimitive into the PyroSource")
+    raster = make("VolumeRasterizeAttributes", 0, 200)
+    require(raster.connectInput(0, source), "connect the PyroSource into the VolumeRasterizeAttributes")
+    param(raster, "attributes").setValue("density temperature")
+    param(raster, "voxelSize").setValue(VOXEL_SIZE)
+    forces = make("PyroMerge", 200, 200)
+    solver = make("PyroSolver", 0, 300)
+    require(solver.connectInput(0, raster), "connect the VolumeRasterizeAttributes into the PyroSolver Sourcing input")
+    require(solver.connectInput(2, forces), "connect the PyroMerge into the PyroSolver Forces input")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
-    param(solver, "source2SourceVolume").setValue("density")
     param(solver, "useGpu").setValue(USE_GPU_OFF)
-    to_usd = make("GeoToUSD", 0, 300)
+    to_usd = make("GeoToUSD", 0, 400)
     require(to_usd.connectInput(0, solver), "connect the PyroSolver into the GeoToUSD")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
-    viewer.setPosition(0, 400)
+    viewer.setPosition(0, 500)
     py_viewer = app.getViewer(viewer.getScriptName())
     require(py_viewer is not None, "the viewer has a Python handle")
-    buoyancy = param(solver, "buoyancyScale")
+    bypass = param(forces, "disableNode")
     reset_button = param(solver, "resetSimulation")
 
     def view():
@@ -133,11 +136,16 @@ try:
         check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
 
     def play(first_asked_ms=None):
+        # Returns the frames shown without the kept-frame label, which a frame solved to be shown
+        # does not have.
         started = time.monotonic()
-        yield from show(1, first_asked_ms)
-        for frame in range(2, LAST_FRAME + 1):
-            yield from show(frame)
+        solved = []
+        for frame in range(1, LAST_FRAME + 1):
+            yield from show(frame, first_asked_ms if frame == 1 else None)
+            if not kept_label_shown():
+                solved.append(frame)
         report("NOTE frames 1 to %d shown in %.2f s" % (LAST_FRAME, time.monotonic() - started))
+        return solved
 
     def line_covers_all():
         return all(f in cached_frames() for f in range(1, LAST_FRAME + 1))
@@ -154,14 +162,15 @@ try:
         require(ok, "the scene view and the timeline are up")
 
         section("playback")
-        yield from play(connected_ms)
+        solved = yield from play(connected_ms)
+        check(solved, "the first playback solves frames, shown without the kept-frame label (%r)" % (solved,))
         ok = yield ("until", line_covers_all, POLL_TIMEOUT_S)
         check(ok, "the cache line holds frames 1 to %d (%r)" % (LAST_FRAME, cached_frames()))
         ram = ram_frames()
         check(all(f in ram for f in range(1, LAST_FRAME + 1)),
               "frames 1 to %d are all in the RAM set (%r)" % (LAST_FRAME, ram))
         yield ("sleep", SETTLE_MS)
-        shot("m841_pyro_timeline_cache_f24.png")
+        shot("m884_pyro_cache_f24.png")
 
         section("kept frame")
         yield from show(KEPT_FRAME)
@@ -169,15 +178,22 @@ try:
         check(ok, "the info widget flags frame %d as a kept simulation frame" % KEPT_FRAME)
         check(KEPT_FRAME in cached_frames(), "frame %d stays on the cache line" % KEPT_FRAME)
 
-        section("edit")
-        buoyancy.setValue(EDITED_BUOYANCY)
+        section("scrub")
+        for frame in SCRUB_FRAMES:
+            yield from show(frame)
+            check(kept_label_shown(), "scrubbing to frame %d shows the kept frame rather than solving it again" % frame)
+            check(line_covers_all(), "scrubbing to frame %d leaves frames 1 to %d cached (%r)" % (frame, LAST_FRAME, cached_frames()))
+
+        section("bypass")
+        yield from show(KEPT_FRAME)
+        bypass.setValue(True)
         ok = yield ("until", lambda: line_at_most(KEPT_FRAME), POLL_TIMEOUT_S)
-        check(ok, "a new Buoyancy Scale clears the cache line to at most frame %d (%r)" % (KEPT_FRAME, cached_frames()))
+        check(ok, "bypassing the PyroMerge clears the cache line to at most frame %d (%r)" % (KEPT_FRAME, cached_frames()))
 
         section("reset")
         yield from play()
         ok = yield ("until", line_covers_all, POLL_TIMEOUT_S)
-        check(ok, "after the edit, playing again fills the cache line to frame %d (%r)" % (LAST_FRAME, cached_frames()))
+        check(ok, "after the bypass, playing again fills the cache line to frame %d (%r)" % (LAST_FRAME, cached_frames()))
         yield from show(KEPT_FRAME)
         reset_button.trigger()
         ok = yield ("until", lambda: line_at_most(KEPT_FRAME), POLL_TIMEOUT_S)

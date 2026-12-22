@@ -278,7 +278,7 @@ namespace {
             } else if (const SetNodeUiOp* ui = std::get_if<SetNodeUiOp>(&op)) {
                 uiChanged(*ui);
             } else if (const SetUserKnobsOp* userKnobs = std::get_if<SetUserKnobsOp>(&op)) {
-                add(changed(userKnobs->nodeId), "user knobs changed");
+                add(userKnobs->nodeId ? changed(*userKnobs->nodeId) : &_project, "user knobs changed");
             } else if (const SetRotoDataOp* roto = std::get_if<SetRotoDataOp>(&op)) {
                 add(changed(roto->nodeId), roto->roto ? "roto items changed" : "roto items removed");
             } else if (const SetTrackerDataOp* tracker = std::get_if<SetTrackerDataOp>(&op)) {

@@ -504,9 +504,9 @@ try:
         check(str(hook("connectorColors", usd_merge, -1)[0]) != fills[1], "a new Scene Edges colour reaches the ports")
         check_port_colours(usd_merge, "USDMerge with a new Scene Edges colour")
 
-        yield from badge_checks(image_merge)
+        yield from badge_checks(image_merge, viewer)
 
-    def badge_checks(merge):
+    def badge_checks(merge, viewer):
         section("badges and the operator icon")
         ok = yield ("until", lambda: shown_badges(merge) == ["passThrough"], POLL_TIMEOUT_S)
         check(ok, "Merge with only B connected shows its pass-through badge alone (got %r)" % shown_badges(merge))

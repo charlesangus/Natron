@@ -14,7 +14,12 @@ Checks, per document:
  2. every channel of every pixel of the synthesized flatten is within 1/255 of the stored composite.
  3. the stored composite holds at least three distinct colours, so the clipped layer or the group
     is visible in it and the comparison is not between two flat images.
- 4. the viewer shows the side-by-side comp: two coloured regions, one in each half.
+ 4. the stored Read reports a stored composite and the stripped Read a flattened one, so the
+    comparison cannot pass by reading the stored composite twice. The flatten is decoded to the
+    layers' 8-bit type like the stored composite, so a flatten within half a step of it rounds to
+    the same bytes and an exact match is expected.
+ 5. the viewer, set to the colour plane, shows the side-by-side comp: two coloured regions, one in
+    each half.
 
 Screenshots: m635_flatten_side_by_side.png (clip-run) and m635_flatten_pass_through.png
 (pass-through-group), both crops of the viewer.
@@ -39,12 +44,17 @@ TARGET_HEIGHT = 384
 GAP = 16
 MIN_COLOURS = 3
 MIN_VIEWER_COLUMNS = 400
+MENU_TIMEOUT_S = 40.0
+NO_LAYER_ITEM = "-"
+COLOUR_PLANE_ITEM = "rgba"
+COMPOSITE_KEY = "layered/composite"
 DOCUMENTS = (
     ("clip-run.psd", "m635_flatten_side_by_side"),
     ("pass-through-group.psd", "m635_flatten_pass_through"),
 )
 
 try:
+    from PySide6.QtCore import Q_ARG, QMetaObject
     from PySide6.QtGui import QGuiApplication, QImage
     from PySide6.QtWidgets import QApplication
 
@@ -142,6 +152,36 @@ try:
         grab = QGuiApplication.primaryScreen().grabWindow(0).toImage()
         return grab.copy(origin.x(), origin.y(), w.width(), w.height()).convertToFormat(QImage.Format_RGB888)
 
+    def layer_combo():
+        for w in gt.widgets_of("ComboBox"):
+            try:
+                if w.isVisible() and "Layer:" in (w.toolTip() or ""):
+                    items = [str(i) for i in (w.property("natronItems") or [])]
+                    if items and items[0] == NO_LAYER_ITEM:
+                        return w, items
+            except RuntimeError:
+                continue
+        return None, []
+
+    def current_layer():
+        combo, _items = layer_combo()
+        return None if combo is None else str(combo.property("natronCurrentText"))
+
+    def choose_colour_plane():
+        combo, items = layer_combo()
+        if combo is None or COLOUR_PLANE_ITEM not in items:
+            return False
+        QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, items.index(COLOUR_PLANE_ITEM)))
+        QApplication.processEvents()
+        return True
+
+    def fit_viewer():
+        for tab in gt.widgets_of("ViewerTab"):
+            if tab.isVisible():
+                QMetaObject.invokeMethod(tab, "centerViewer")
+                break
+        QApplication.processEvents()
+
     def coloured_columns(image):
         """The viewer columns that hold a clearly coloured pixel on the middle row band."""
         columns = set()
@@ -199,6 +239,12 @@ try:
 
             stored_pixels = render_pfm(stored)
             stripped_pixels = render_pfm(stripped)
+            stored_kind = stored.metadata(COMPOSITE_KEY)
+            stripped_kind = stripped.metadata(COMPOSITE_KEY)
+            check(stored_kind == "stored",
+                  "%s: the Read of the original file uses its stored composite (%s is %r)" % (filename, COMPOSITE_KEY, stored_kind))
+            check(stripped_kind == "flattened",
+                  "%s: the Read of the stripped file flattens the layers (%s is %r)" % (filename, COMPOSITE_KEY, stripped_kind))
             compare(filename, stored_pixels, stripped_pixels)
 
             width, height = stored_pixels[0], stored_pixels[1]
@@ -223,6 +269,14 @@ try:
 
             viewer.disconnectInput(0)
             connect(viewer, 0, merge)
+            # The layered Reads put every document layer out as a plane beside the colour plane,
+            # and the viewer may open on one of those layers instead of the composite.
+            ok = yield ("until", lambda: COLOUR_PLANE_ITEM in layer_combo()[1], MENU_TIMEOUT_S)
+            check(ok and choose_colour_plane(), "%s: the viewer's layer menu offers %r (%r)" % (filename, COLOUR_PLANE_ITEM, layer_combo()[1]))
+            yield ("sleep", SETTLE_MS)
+            check(current_layer() == COLOUR_PLANE_ITEM,
+                  "%s: the viewer shows the %r plane (got %r)" % (filename, COLOUR_PLANE_ITEM, current_layer()))
+            fit_viewer()
             seen = {"count": -1, "since": time.time()}
 
             def steady():

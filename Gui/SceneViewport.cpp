@@ -6698,6 +6698,11 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
     const std::lock_guard<std::mutex> syncLock(_imp->syncMutex);
     // The stage composes what the editor stacks over the payload, so that is what it is synced to.
     const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
+    if (editor) {
+        const double fps = (framesPerSecond > 0.) ? framesPerSecond : _imp->framesPerSecond.load();
+        const double shownFrame = (framesPerSecond > 0.) ? frame : _imp->frame.load();
+        editor->setTimeCode((fps > 0.) ? (shownFrame * payload.getMetadata().timeCodesPerSecond / fps) : shownFrame);
+    }
     std::string stagedError;
     const ScenePayload staged = editor ? editor->stagedPayload(payload, &stagedError) : payload;
     if (!stagedError.empty()) {
@@ -6886,12 +6891,15 @@ SceneViewportRenderer::setScene(const ScenePayload& payload,
     return true;
 }
 
-void
+bool
 SceneViewportRenderer::setFrame(double frame,
                                 double framesPerSecond)
 {
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
+
+    return editor && editor->setTimeCode(_imp->timeCode());
 }
 
 void
@@ -16457,7 +16465,9 @@ SceneViewport::setFrame(double frame,
 
         return;
     }
-    _imp->renderer.setFrame(frame, framesPerSecond);
+    if (_imp->renderer.setFrame(frame, framesPerSecond)) {
+        _imp->requestGuideEdit();
+    }
     update();
 }
 

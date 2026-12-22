@@ -104,6 +104,17 @@ public:
     // Whether editStage() would change anything now: the sync skips the exclusive lock otherwise.
     virtual bool hasPendingEdits() const = 0;
 
+    /**
+     * @brief The time code the view shows, for what the editor authors from time-varying data.
+     * True when editStage() would author something else at it. Any thread.
+     **/
+    virtual bool setTimeCode(double timeCode)
+    {
+        (void)timeCode;
+
+        return false;
+    }
+
     // Whether what the editor adds is guide-purpose geometry the view must draw. Any thread.
     virtual bool showsGuidePurpose() const = 0;
 

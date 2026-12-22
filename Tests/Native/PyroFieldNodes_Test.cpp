@@ -495,8 +495,10 @@ protected:
         return node;
     }
 
+    // The import only fills fields the target already holds, so any beyond density and temperature are named here.
     SparseTileField fieldAt(const NodePtr& node,
-                            double time)
+                            double time,
+                            const std::vector<std::string>& extraScalars = std::vector<std::string>())
     {
         ParallelRenderArgsSetter frameRenderArgs(time,
                                                  ViewIdx(0),
@@ -516,6 +518,9 @@ protected:
                   node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), false), &detail, &error))
             << error;
         SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+        for (const std::string& name : extraScalars) {
+            (void)field.addScalarField(name, 0.f);
+        }
         EXPECT_TRUE(detail != NULL);
         if (detail) {
             EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
@@ -860,9 +865,9 @@ TEST_F(PyroFieldNodesTest, AlphaFromPyroSourceFadesWithColorDissipation)
 
         return (double)*std::max_element(data, data + field.tileCount() * kSparseTileVoxels);
     };
-    const double plainPeak = alphaPeak(fieldAt(plain, 3.));
+    const double plainPeak = alphaPeak(fieldAt(plain, 3., { kPyroDissipateAlphaField }));
     appPTR->removeAllCacheEntriesForHolder(plain.get(), true);
-    const double fadedPeak = alphaPeak(fieldAt(faded, 3.));
+    const double fadedPeak = alphaPeak(fieldAt(faded, 3., { kPyroDissipateAlphaField }));
 
     EXPECT_GT(plainPeak, 0.01);
     EXPECT_GE(fadedPeak, 0.);

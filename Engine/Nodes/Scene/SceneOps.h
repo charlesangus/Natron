@@ -970,7 +970,8 @@ struct ScenePrimDiff {
         // "typeName", "specifier" or "active" of the prim, "propertyType" when one side's property
         // is an attribute and the other's a relationship, "default", "timeSamples", "targets",
         // "connections", or a metadata key of the prim or the property (such as "kind" or
-        // "interpolation"). Added and removed metadata are authored on one side only.
+        // "interpolation"). Added and removed metadata are authored on one side only. diffStages()
+        // adds "primOrder" when the order of the prim's children differs.
         std::string field;
         // For "timeSamples", the earliest compared time code at which the values differ.
         double timeCode = 0.;
@@ -998,6 +999,80 @@ bool diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
               const std::string& pathB,
               const SceneDiffTimes& times,
               ScenePrimDiff* diff);
+
+/**
+ * @brief How a Layer stage differs from a Base stage, as diffStages() finds it: A is Base and B
+ * is Layer in each prim's diff.
+ **/
+struct SceneStageDiff {
+    struct Prim {
+        // The prim's path, or "/" for the pseudo-root, whose only entry is "primOrder".
+        std::string path;
+        ScenePrimDiff diff;
+    };
+
+    // The stage metadata that differs, of "upAxis", "metersPerUnit", "timeCodesPerSecond",
+    // "defaultPrim" and "renderSettingsPrimPath".
+    std::vector<std::string> stageFields;
+    // The prims with entries, parents before their children. A prim on one side only is listed
+    // alone, without its descendants.
+    std::vector<Prim> prims;
+
+    bool empty() const
+    {
+        return stageFields.empty() && prims.empty();
+    }
+};
+
+/**
+ * @brief Compares the composed Layer stage with the composed Base stage, prim by prim with
+ * diffPrim(), walking both together from the pseudo-root, instance proxies included: each prim's
+ * children in Layer's order, then the ones only Base has. Differs from diffPrim() in that:
+ * - A prim inactive on one side and absent on the other is no difference, since a removal is
+ *   written as a deactivation; the children of a prim inactive in Layer are not compared.
+ * - Instancing is compared through what the instance proxies hold, so the "instanceable" field is
+ *   left out, and "apiSchemas" is reported only when the applied schemas differ. Instances of the
+ *   same pair of prototypes are compared once.
+ * - A "primOrder" entry is added on a prim (or "/") when Layer's children are not in the order
+ *   Base's are followed by the ones only Layer has. Prims inactive on one side and absent on the
+ *   other are left out of that order.
+ * Calls aborted, when set, once per prim, and returns false as soon as it returns true. Fails when
+ * a stage is null. Never loads a payload. Caller holds both stages' locks.
+ **/
+bool diffStages(const PXR_NS::UsdStageRefPtr& base,
+                const PXR_NS::UsdStageRefPtr& layer,
+                const SceneDiffTimes& times,
+                const std::function<bool()>& aborted,
+                SceneStageDiff* diff);
+
+/**
+ * @brief Authors on layer the opinions that, laid over base as its strongest layer, reproduce
+ * layerStage where diff (from diffStages(base, layerStage, times, ...)) finds them different:
+ * - a prim only in Layer as a def subtree with its type, metadata, authored properties and
+ *   children flattened from Layer's composed prims, instance proxies included;
+ * - a prim only in Base as an over with active = false;
+ * - an attribute only in Base as a value block, a relationship only in Base as an explicit empty
+ *   target list, unless Base authors no opinion on it;
+ * - changed fields from Layer: the default when it differs, and the values at the compared times
+ *   (as diffPrim() picks them, or every authored sample time when times compare defaults only)
+ *   when either side is animated; targets and connections as explicit lists; applied API
+ *   schemas as an explicit list; "primOrder" as Layer's full order of children;
+ * - instanceable = false on every Base instance a written prim lies in, with a warning naming it;
+ * - the differing stage metadata, from Layer.
+ * Appends a warning "<field> on <path> cannot be removed by a layer" for metadata only Base
+ * authors (and dictionary keys only Base has), a type name or def specifier Layer lacks, and a
+ * property that is an attribute on one side and a relationship on the other. Stage metadata only
+ * applies when layer is the stage's root layer. Calls aborted, when set, once per prim written,
+ * and returns false as soon as it returns true, leaving layer partly written. Fails when a stage or
+ * layer is null. Caller holds both stages' locks.
+ **/
+bool authorDelta(const PXR_NS::UsdStageRefPtr& base,
+                 const PXR_NS::UsdStageRefPtr& layerStage,
+                 const SceneStageDiff& diff,
+                 const SceneDiffTimes& times,
+                 const PXR_NS::SdfLayerRefPtr& layer,
+                 std::vector<std::string>* warnings,
+                 const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief The node whose layer holds the opinion attribute resolves to at time: the strongest spec

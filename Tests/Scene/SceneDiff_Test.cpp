@@ -27,6 +27,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -39,6 +41,7 @@ NATRON_NAMESPACE_USING
 
 using SceneOps::SceneDiffTimes;
 using SceneOps::ScenePrimDiff;
+using SceneOps::SceneStageDiff;
 
 namespace {
 PXR_NS::UsdStageRefPtr
@@ -277,4 +280,514 @@ TEST(SceneDiff, InvalidPathFails)
     EXPECT_FALSE(SceneOps::diffPrim(stage, "P", stage, "/P", SceneDiffTimes(), &diff));
     EXPECT_FALSE(SceneOps::diffPrim(stage, "/P.x", stage, "/P", SceneDiffTimes(), &diff));
     EXPECT_TRUE(diff.entries.empty());
+}
+
+namespace {
+std::string
+describe(const SceneStageDiff& diff)
+{
+    std::ostringstream text;
+
+    for (const std::string& field : diff.stageFields) {
+        text << "{stage " << field << "} ";
+    }
+    for (const SceneStageDiff::Prim& prim : diff.prims) {
+        text << prim.path << ": " << describe(prim.diff);
+    }
+
+    return text.str();
+}
+
+const SceneStageDiff::Prim*
+primOf(const SceneStageDiff& diff,
+       const std::string& path)
+{
+    for (const SceneStageDiff::Prim& prim : diff.prims) {
+        if (prim.path == path) {
+            return &prim;
+        }
+    }
+
+    return nullptr;
+}
+
+bool
+hasWarning(const std::vector<std::string>& warnings,
+           const std::string& text)
+{
+    return std::find(warnings.begin(), warnings.end(), text) != warnings.end();
+}
+
+bool
+mentions(const std::vector<std::string>& warnings,
+         const std::string& text)
+{
+    for (const std::string& warning : warnings) {
+        if (warning.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::string
+joined(const std::vector<std::string>& warnings)
+{
+    std::string text;
+
+    for (const std::string& warning : warnings) {
+        text += warning + "; ";
+    }
+
+    return text;
+}
+
+struct Delta {
+    PXR_NS::UsdStageRefPtr base;
+    PXR_NS::UsdStageRefPtr layer;
+    SceneStageDiff diff;
+    PXR_NS::SdfLayerRefPtr delta;
+    std::vector<std::string> warnings;
+};
+
+Delta
+deltaOf(const std::string& baseBody,
+        const std::string& layerBody,
+        const SceneDiffTimes& times)
+{
+    Delta result;
+
+    result.base = stageOf(baseBody);
+    result.layer = stageOf(layerBody);
+    EXPECT_TRUE(SceneOps::diffStages(result.base, result.layer, times, std::function<bool()>(), &result.diff));
+    result.delta = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    EXPECT_TRUE(SceneOps::authorDelta(result.base, result.layer, result.diff, times, result.delta, &result.warnings));
+
+    return result;
+}
+
+// The delta is the root of the composed stage, so the stage metadata it authors applies.
+SceneStageDiff
+roundTrip(const Delta& delta,
+          const SceneDiffTimes& times)
+{
+    const PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+
+    root->TransferContent(delta.delta);
+    root->InsertSubLayerPath(delta.base->GetRootLayer()->GetIdentifier());
+
+    const PXR_NS::UsdStageRefPtr composed = PXR_NS::UsdStage::Open(root, PXR_NS::UsdStage::LoadNone);
+    SceneStageDiff diff;
+    EXPECT_TRUE(SceneOps::diffStages(composed, delta.layer, times, std::function<bool()>(), &diff));
+
+    return diff;
+}
+
+std::string
+exported(const PXR_NS::SdfLayerRefPtr& layer)
+{
+    std::string text;
+
+    layer->ExportToString(&text);
+
+    return text;
+}
+
+const char* const kAddedBase = R"(
+def Xform "World"
+{
+    def Sphere "A"
+    {
+    }
+}
+)";
+
+const char* const kAddedLayer = R"(
+def Xform "World"
+{
+    def Sphere "A"
+    {
+    }
+
+    def Xform "New" (
+        kind = "group"
+    )
+    {
+        def Cube "C2"
+        {
+            double size = 2
+            double x.timeSamples = {
+                1: 1,
+                3: 5,
+            }
+        }
+
+        def Sphere "C1"
+        {
+            rel link = </World/New/C2>
+        }
+    }
+}
+)";
+
+const char* const kRemovedBase = R"(
+def Xform "World"
+{
+    def Sphere "A"
+    {
+    }
+
+    def Xform "B"
+    {
+        def Sphere "C"
+        {
+        }
+    }
+}
+)";
+
+const char* const kRemovedLayer = R"(
+def Xform "World"
+{
+    def Sphere "A"
+    {
+    }
+}
+)";
+
+const char* const kChangedBase = R"(
+def Xform "World"
+{
+    def Sphere "A" (
+        kind = "component"
+    )
+    {
+        double radius = 1
+        double x.timeSamples = {
+            1: 1,
+            2: 2,
+            3: 3,
+        }
+        double y = 4
+        double z.timeSamples = {
+            1: 1,
+            3: 3,
+        }
+        float primvars:w = 0.5 (
+            interpolation = "constant"
+        )
+        rel link = </World/A>
+    }
+}
+)";
+
+const char* const kChangedLayer = R"(
+def Xform "World"
+{
+    def Sphere "A" (
+        kind = "assembly"
+    )
+    {
+        double radius = 2
+        double x.timeSamples = {
+            1: 1,
+            2: 5,
+            3: 3,
+        }
+        double y.timeSamples = {
+            1: 4,
+            3: 8,
+        }
+        double z = 7
+        float primvars:w = 0.5 (
+            interpolation = "vertex"
+        )
+        rel link = </World>
+        custom double fresh = 1
+    }
+}
+)";
+
+const char* const kInstancedBase = R"(
+def Xform "Proto"
+{
+    def Sphere "Ball"
+    {
+        double radius = 1
+    }
+}
+
+def Xform "World"
+{
+    def Xform "I1" (
+        instanceable = true
+        prepend references = </Proto>
+    )
+    {
+    }
+
+    def Xform "I2" (
+        instanceable = true
+        prepend references = </Proto>
+    )
+    {
+    }
+}
+)";
+
+const char* const kInstancedLayer = R"(
+def Xform "Proto"
+{
+    def Sphere "Ball"
+    {
+        double radius = 1
+    }
+}
+
+def Xform "Proto2"
+{
+    def Sphere "Ball"
+    {
+        double radius = 3
+    }
+}
+
+def Xform "World"
+{
+    def Xform "I1" (
+        instanceable = true
+        prepend references = </Proto2>
+    )
+    {
+    }
+
+    def Xform "I2" (
+        instanceable = true
+        prepend references = </Proto>
+    )
+    {
+    }
+}
+)";
+
+const char* const kOrderBase = R"(
+def Xform "World"
+{
+    def Xform "A"
+    {
+    }
+
+    def Xform "B"
+    {
+    }
+
+    def Xform "C"
+    {
+    }
+}
+)";
+
+const char* const kOrderLayer = R"(
+def Xform "World"
+{
+    def Xform "C"
+    {
+    }
+
+    def Xform "A"
+    {
+    }
+
+    def Xform "D"
+    {
+    }
+
+    def Xform "B"
+    {
+    }
+}
+)";
+} // anonymous namespace
+
+TEST(SceneDiffStages, IdenticalStagesGiveAnEmptyDiff)
+{
+    const Delta delta = deltaOf(kChangedBase, kChangedBase, rangeOf(1., 3.));
+
+    EXPECT_TRUE(delta.diff.empty()) << describe(delta.diff);
+    EXPECT_TRUE(delta.warnings.empty()) << joined(delta.warnings);
+    EXPECT_TRUE(delta.delta->GetRootPrims().empty()) << exported(delta.delta);
+    EXPECT_FALSE(delta.delta->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis));
+
+    SceneStageDiff same;
+    ASSERT_TRUE(SceneOps::diffStages(delta.base, delta.base, rangeOf(1., 3.), std::function<bool()>(), &same));
+    EXPECT_TRUE(same.empty()) << describe(same);
+}
+
+TEST(SceneDiffStages, AddedPrimTreeRoundTrips)
+{
+    const SceneDiffTimes times = rangeOf(1., 3.);
+    const Delta delta = deltaOf(kAddedBase, kAddedLayer, times);
+
+    ASSERT_EQ(1u, delta.diff.prims.size()) << describe(delta.diff);
+    EXPECT_EQ("/World/New", delta.diff.prims.front().path);
+    EXPECT_TRUE(hasEntry(delta.diff.prims.front().diff, "", ScenePrimDiff::eAdded, "")) << describe(delta.diff);
+
+    const PXR_NS::SdfPrimSpecHandle added = delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/New"));
+    ASSERT_TRUE(bool(added)) << exported(delta.delta);
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, added->GetSpecifier());
+    EXPECT_EQ("Xform", added->GetTypeName().GetString());
+    EXPECT_TRUE(bool(delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/New/C1")))) << exported(delta.delta);
+    EXPECT_EQ(2u, delta.delta->GetNumTimeSamplesForPath(PXR_NS::SdfPath("/World/New/C2.x"))) << exported(delta.delta);
+    EXPECT_FALSE(bool(delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/A")))) << exported(delta.delta);
+
+    const SceneStageDiff check = roundTrip(delta, times);
+    EXPECT_TRUE(check.empty()) << describe(check) << exported(delta.delta);
+}
+
+TEST(SceneDiffStages, RemovedPrimIsDeactivated)
+{
+    const SceneDiffTimes times = rangeOf(1., 3.);
+    const Delta delta = deltaOf(kRemovedBase, kRemovedLayer, times);
+
+    ASSERT_EQ(1u, delta.diff.prims.size()) << describe(delta.diff);
+    EXPECT_EQ("/World/B", delta.diff.prims.front().path);
+    EXPECT_TRUE(hasEntry(delta.diff.prims.front().diff, "", ScenePrimDiff::eRemoved, "")) << describe(delta.diff);
+
+    const PXR_NS::SdfPrimSpecHandle removed = delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/B"));
+    ASSERT_TRUE(bool(removed)) << exported(delta.delta);
+    EXPECT_EQ(PXR_NS::SdfSpecifierOver, removed->GetSpecifier());
+    EXPECT_TRUE(removed->HasActive());
+    EXPECT_FALSE(removed->GetActive());
+    EXPECT_FALSE(bool(delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/B/C")))) << exported(delta.delta);
+
+    const SceneStageDiff check = roundTrip(delta, times);
+    EXPECT_TRUE(check.empty()) << describe(check) << exported(delta.delta);
+}
+
+TEST(SceneDiffStages, ChangedAndAnimatedAttributesRoundTrip)
+{
+    const SceneDiffTimes times = rangeOf(1., 3.);
+    const Delta delta = deltaOf(kChangedBase, kChangedLayer, times);
+
+    ASSERT_EQ(1u, delta.diff.prims.size()) << describe(delta.diff);
+    const ScenePrimDiff& diff = delta.diff.prims.front().diff;
+    EXPECT_TRUE(hasEntry(diff, "", ScenePrimDiff::eChanged, "kind")) << describe(diff);
+    EXPECT_TRUE(hasEntry(diff, "radius", ScenePrimDiff::eChanged, "default")) << describe(diff);
+    EXPECT_TRUE(hasEntry(diff, "x", ScenePrimDiff::eChanged, "timeSamples")) << describe(diff);
+    EXPECT_TRUE(hasEntry(diff, "fresh", ScenePrimDiff::eAdded, "")) << describe(diff);
+    EXPECT_TRUE(delta.warnings.empty()) << joined(delta.warnings);
+
+    const PXR_NS::SdfPrimSpecHandle changed = delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/A"));
+    ASSERT_TRUE(bool(changed)) << exported(delta.delta);
+    EXPECT_EQ(PXR_NS::SdfSpecifierOver, changed->GetSpecifier());
+
+    // Static in Base and animated in Layer: samples, with the default Layer lacks blocked.
+    const PXR_NS::SdfPath y("/World/A.y");
+    EXPECT_EQ(2u, delta.delta->GetNumTimeSamplesForPath(y)) << exported(delta.delta);
+    const PXR_NS::SdfAttributeSpecHandle ySpec = delta.delta->GetAttributeAtPath(y);
+    ASSERT_TRUE(bool(ySpec)) << exported(delta.delta);
+    EXPECT_TRUE(ySpec->GetDefaultValue().IsHolding<PXR_NS::SdfValueBlock>()) << exported(delta.delta);
+
+    // Animated in Base and static in Layer: Layer's value as samples over Base's.
+    const PXR_NS::SdfPath z("/World/A.z");
+    EXPECT_EQ(2u, delta.delta->GetNumTimeSamplesForPath(z)) << exported(delta.delta);
+    const PXR_NS::SdfAttributeSpecHandle zSpec = delta.delta->GetAttributeAtPath(z);
+    ASSERT_TRUE(bool(zSpec)) << exported(delta.delta);
+    EXPECT_TRUE(zSpec->GetDefaultValue() == PXR_NS::VtValue(7.)) << exported(delta.delta);
+
+    EXPECT_EQ(3u, delta.delta->GetNumTimeSamplesForPath(PXR_NS::SdfPath("/World/A.x"))) << exported(delta.delta);
+
+    const SceneStageDiff check = roundTrip(delta, times);
+    EXPECT_TRUE(check.empty()) << describe(check) << exported(delta.delta);
+}
+
+TEST(SceneDiffStages, ChangeInsideAnInstanceDeinstancesIt)
+{
+    const SceneDiffTimes times = rangeOf(1., 3.);
+    const Delta delta = deltaOf(kInstancedBase, kInstancedLayer, times);
+
+    const SceneStageDiff::Prim* ball = primOf(delta.diff, "/World/I1/Ball");
+    ASSERT_TRUE(ball != nullptr) << describe(delta.diff);
+    EXPECT_TRUE(hasEntry(ball->diff, "radius", ScenePrimDiff::eChanged, "default")) << describe(delta.diff);
+    EXPECT_TRUE(primOf(delta.diff, "/World/I2") == nullptr) << describe(delta.diff);
+    EXPECT_TRUE(primOf(delta.diff, "/World/I2/Ball") == nullptr) << describe(delta.diff);
+    EXPECT_TRUE(primOf(delta.diff, "/Proto2") != nullptr) << describe(delta.diff);
+
+    const PXR_NS::SdfPrimSpecHandle instance = delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/I1"));
+    ASSERT_TRUE(bool(instance)) << exported(delta.delta);
+    EXPECT_TRUE(instance->HasInstanceable());
+    EXPECT_FALSE(instance->GetInstanceable());
+    EXPECT_TRUE(bool(delta.delta->GetAttributeAtPath(PXR_NS::SdfPath("/World/I1/Ball.radius")))) << exported(delta.delta);
+    EXPECT_FALSE(bool(delta.delta->GetPrimAtPath(PXR_NS::SdfPath("/World/I2")))) << exported(delta.delta);
+    EXPECT_TRUE(mentions(delta.warnings, "/World/I1")) << joined(delta.warnings);
+    EXPECT_FALSE(mentions(delta.warnings, "/World/I2")) << joined(delta.warnings);
+
+    const SceneStageDiff check = roundTrip(delta, times);
+    EXPECT_TRUE(check.empty()) << describe(check) << exported(delta.delta);
+}
+
+TEST(SceneDiffStages, ReorderedChildrenWritePrimOrder)
+{
+    const SceneDiffTimes times = rangeOf(1., 3.);
+    const Delta delta = deltaOf(kOrderBase, kOrderLayer, times);
+
+    const SceneStageDiff::Prim* world = primOf(delta.diff, "/World");
+    ASSERT_TRUE(world != nullptr) << describe(delta.diff);
+    EXPECT_TRUE(hasEntry(world->diff, "", ScenePrimDiff::eChanged, "primOrder")) << describe(delta.diff);
+    EXPECT_TRUE(primOf(delta.diff, "/World/D") != nullptr) << describe(delta.diff);
+
+    std::vector<PXR_NS::TfToken> order;
+    ASSERT_TRUE(delta.delta->HasField(PXR_NS::SdfPath("/World"), PXR_NS::SdfFieldKeys->PrimOrder, &order)) << exported(delta.delta);
+    const std::vector<PXR_NS::TfToken> expected = { PXR_NS::TfToken("C"), PXR_NS::TfToken("A"), PXR_NS::TfToken("D"), PXR_NS::TfToken("B") };
+    EXPECT_TRUE(order == expected) << exported(delta.delta);
+
+    const SceneStageDiff check = roundTrip(delta, times);
+    EXPECT_TRUE(check.empty()) << describe(check) << exported(delta.delta);
+}
+
+TEST(SceneDiffStages, StageMetadataComesFromLayer)
+{
+    const SceneDiffTimes times = rangeOf(1., 3.);
+    const Delta delta = deltaOf(kOrderBase, std::string("(\n    metersPerUnit = 1\n    upAxis = \"Z\"\n)\n") + kOrderBase, times);
+
+    EXPECT_TRUE(delta.diff.prims.empty()) << describe(delta.diff);
+    ASSERT_EQ(2u, delta.diff.stageFields.size()) << describe(delta.diff);
+    PXR_NS::TfToken upAxis;
+    ASSERT_TRUE(delta.delta->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis, &upAxis)) << exported(delta.delta);
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->z, upAxis);
+    EXPECT_FALSE(delta.delta->HasDefaultPrim());
+
+    const SceneStageDiff check = roundTrip(delta, times);
+    EXPECT_TRUE(check.empty()) << describe(check) << exported(delta.delta);
+}
+
+TEST(SceneDiffStages, RemovedMetadataAndPropertiesWarnOrBlock)
+{
+    const Delta delta = deltaOf("def Xform \"P\" (\n    kind = \"component\"\n)\n{\n    custom double old = 1\n    rel gone = </P>\n}\n",
+                                "def Xform \"P\"\n{\n}\n",
+                                rangeOf(1., 3.));
+
+    EXPECT_TRUE(hasWarning(delta.warnings, "kind on /P cannot be removed by a layer")) << joined(delta.warnings);
+
+    const PXR_NS::SdfAttributeSpecHandle old = delta.delta->GetAttributeAtPath(PXR_NS::SdfPath("/P.old"));
+    ASSERT_TRUE(bool(old)) << exported(delta.delta);
+    EXPECT_TRUE(old->GetDefaultValue().IsHolding<PXR_NS::SdfValueBlock>()) << exported(delta.delta);
+
+    PXR_NS::SdfPathListOp targets;
+    ASSERT_TRUE(delta.delta->HasField(PXR_NS::SdfPath("/P.gone"), PXR_NS::SdfFieldKeys->TargetPaths, &targets)) << exported(delta.delta);
+    EXPECT_TRUE(targets.IsExplicit());
+    EXPECT_TRUE(targets.GetExplicitItems().empty());
+}
+
+TEST(SceneDiffStages, AbortStopsTheWalk)
+{
+    const PXR_NS::UsdStageRefPtr base = stageOf(kOrderBase);
+    const PXR_NS::UsdStageRefPtr layer = stageOf(kOrderLayer);
+    SceneStageDiff diff;
+
+    EXPECT_FALSE(SceneOps::diffStages(base, layer, rangeOf(1., 3.), [] { return true; }, &diff));
+
+    EXPECT_FALSE(SceneOps::diffStages(base, PXR_NS::UsdStageRefPtr(), rangeOf(1., 3.), std::function<bool()>(), &diff));
+    EXPECT_TRUE(diff.empty());
 }

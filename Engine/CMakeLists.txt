@@ -289,10 +289,13 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBakeVolume.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBuoyancy.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroFieldForce.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroMerge.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroPostProcess.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSolver.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSource.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroWind.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/VolumeRasterizeAttributes.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md

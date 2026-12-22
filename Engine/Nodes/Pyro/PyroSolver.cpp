@@ -2347,6 +2347,12 @@ PyroSolver::getGpuSolvedFrameCount() const
     return _gpuSolvedFrames.load();
 }
 
+std::uint64_t
+PyroSolver::getSideInputConversionCount() const
+{
+    return _sideInputConversions.load();
+}
+
 const GeoSimCache&
 PyroSolver::getSimCache() const
 {
@@ -3236,8 +3242,10 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                         std::string sideError;
                         // Bypassed once a frame: the later substeps read what the first one evaluated.
                         const bool byPassCache = args.byPassCache && (sub.index == 0);
+                        const std::uint64_t conversions = state->sideInputs.conversionCount();
                         const PyroSideInputStatus status = state->sideInputs.get(microsolver->getInput(side), (double)h, args.view, byPassCache,
                                                                                  getCurrentRenderContext(), field, &tiles, &sideError, hooks.aborted);
+                        _sideInputConversions += state->sideInputs.conversionCount() - conversions;
                         if (status == PyroSideInputStatus::eAborted) {
                             sideInputAborted = true;
                             throw std::runtime_error("aborted");

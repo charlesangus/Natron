@@ -342,6 +342,18 @@ public:
     /** @brief Frames solved on the GPU since the node was created. */
     std::uint64_t getGpuSolvedFrameCount() const WARN_UNUSED_RETURN;
 
+    /** @brief Side input details converted onto the simulation's tiles since the node was created. */
+    std::uint64_t getSideInputConversionCount() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Starts a range job for the solved field @p fieldName held in memory; @p range, which
+     * may belong to another node, is set later on the main thread, or left with a message posted
+     * on this node when there is none or it is empty. Main thread only.
+     **/
+    void computeFieldRange(const std::string& fieldName,
+                           const KnobDoubleWPtr& range,
+                           const KnobButtonPtr& button);
+
     const GeoSimCache& getSimCache() const WARN_UNUSED_RETURN;
 
     /**
@@ -438,11 +450,6 @@ private:
                                 double time) const WARN_UNUSED_RETURN;
     void enableRemapKnobs(const RemapKnobs& group,
                           bool enabled);
-    // Starts a range job for the solved field @p fieldName held in memory; the range is set later
-    // on the main thread, or left with a message posted when there is none or it is empty.
-    void computeFieldRange(const std::string& fieldName,
-                           const KnobDoubleWPtr& range,
-                           const KnobButtonPtr& button);
     using RangeCompute = std::function<bool(const GeoDetail& solved,
                                             const Settings& settings,
                                             const std::atomic<bool>* cancelled,
@@ -646,6 +653,7 @@ private:
     std::atomic<std::uint64_t> _resetGeneration { 0 };
     std::atomic<std::uint64_t> _solvedFrames { 0 };
     std::atomic<std::uint64_t> _gpuSolvedFrames { 0 };
+    std::atomic<std::uint64_t> _sideInputConversions { 0 };
 
     std::unique_ptr<GeoSimCache> _simCache;
 

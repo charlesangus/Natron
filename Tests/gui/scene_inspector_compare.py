@@ -64,7 +64,7 @@ def write_city(directory):
 try:
     from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, QTimer
     from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHeaderView, QLabel, QLineEdit, QSplitter,
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QSplitter,
                                QTabWidget, QTreeView)
 
     from guitest import OUT, check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
@@ -321,9 +321,8 @@ try:
         return saved
 
     def show_radius_row():
-        """Fits every Attributes column to its text and scrolls the marked radius row into view, unselected."""
+        """Scrolls the marked radius row into view, unselected, with the columns as the widget sizes them."""
         v = hold(inspector().findChild(QTreeView, ATTRIBUTES))
-        v.header().setSectionResizeMode(QHeaderView.ResizeToContents)
         v.selectionModel().clearSelection()
         m = attributes_model()
         for r in range(m.rowCount()):
@@ -368,6 +367,12 @@ try:
         saved_panes = enlarge_inspector_pane()
         yield ("sleep", SETTLE_MS)
         show_radius_row()
+        attributes_view = hold(inspector().findChild(QTreeView, ATTRIBUTES))
+        header = attributes_view.header()
+        value_b_end = header.sectionViewportPosition(VALUE_B) + header.sectionSize(VALUE_B)
+        check(value_b_end <= attributes_view.viewport().width(),
+              "Value B fits in the Attributes viewport beside Value A (ends at %d of %d, widths %r)"
+              % (value_b_end, attributes_view.viewport().width(), [header.sectionSize(c) for c in range(header.count())]))
         shot("scene_inspector_compare.png")
 
         differences_only.setChecked(True)

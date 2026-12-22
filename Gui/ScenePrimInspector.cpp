@@ -49,6 +49,7 @@
 #include <QDialog>
 #include <QDynamicPropertyChangeEvent>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
@@ -1781,6 +1782,11 @@ public:
         }
     }
 
+    bool isCompared() const
+    {
+        return _compared;
+    }
+
 private:
     bool isFiltered(bool compared) const
     {
@@ -1843,6 +1849,46 @@ public:
     }
 };
 
+// A compared value starts with what tells the sides apart, so its end is the part to drop.
+class ElideRightDelegate
+    : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+protected:
+    void initStyleOption(QStyleOptionViewItem* option,
+                         const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        option->textElideMode = Qt::ElideRight;
+    }
+};
+
+class ResizeWatcher
+    : public QObject {
+public:
+    ResizeWatcher(QWidget* watched,
+                  const std::function<void()>& resized)
+        : QObject(watched)
+        , _resized(resized)
+    {
+        watched->installEventFilter(this);
+    }
+
+    bool eventFilter(QObject* watched,
+                     QEvent* event) override
+    {
+        if (event->type() == QEvent::Resize) {
+            _resized();
+        }
+
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    std::function<void()> _resized;
+};
+
 class InspectorTableTab
     : public ScenePrimInspectorTab {
 public:
@@ -1892,6 +1938,23 @@ public:
         _view->setEditTriggers(QAbstractItemView::NoEditTriggers);
         _view->setSelectionBehavior(QAbstractItemView::SelectRows);
         _view->header()->setSectionResizeMode(QHeaderView::Interactive);
+        _valueDelegate = new ElideRightDelegate(_view);
+        QObject::connect(_model, &QAbstractItemModel::modelReset, _view, [this]() {
+            _userSized = false;
+            fitComparedColumns();
+        });
+        QObject::connect(_view->header(), &QHeaderView::sectionResized, _view, [this](int logicalIndex, int, int) {
+            const QHeaderView* header = _view->header();
+            const bool stretched = header->stretchLastSection() && (header->visualIndex(logicalIndex) == header->count() - 1);
+            if (!_fitting && !stretched && _model->isCompared()) {
+                _userSized = true;
+            }
+        });
+        new ResizeWatcher(_view->viewport(), [this]() {
+            if (!_userSized) {
+                fitComparedColumns();
+            }
+        });
         QObject::connect(_view, &QTreeView::doubleClicked, _view, [this](const QModelIndex& index) {
             const InspectorCell* cell = _model->cellAt(index);
             if (!cell) {
@@ -1928,10 +1991,17 @@ public:
         _rowSelected = rowSelected;
     }
 
-    // The columns of the rows read in compare mode; with none, the tab reads only the shown prim.
-    void setCompareHeaders(const QStringList& headers)
+    /**
+     * @brief The columns of the rows read in compare mode; with none, the tab reads only the shown
+     * prim. valueColumns are those holding either side's value, authorColumns either side's author.
+     **/
+    void setCompareHeaders(const QStringList& headers,
+                           const std::vector<int>& valueColumns,
+                           const std::vector<int>& authorColumns)
     {
         _compareHeaders = headers;
+        _compareValueColumns = valueColumns;
+        _compareAuthorColumns = authorColumns;
     }
 
     bool compares() const
@@ -2075,6 +2145,51 @@ private:
         }
     }
 
+    /**
+     * @brief In compare mode, sizes the columns so both sides show side by side in the viewport:
+     * one array value fitted to its text would push the other side out of view. The value columns
+     * share what the other columns, each capped at a share of the viewport, leave.
+     **/
+    void fitComparedColumns()
+    {
+        const bool compared = _model->isCompared();
+        for (const int column : _compareValueColumns) {
+            _view->setItemDelegateForColumn(column, compared ? _valueDelegate : nullptr);
+        }
+        if (!compared || _compareValueColumns.empty()) {
+            return;
+        }
+        QHeaderView* header = _view->header();
+        const int available = _view->viewport()->width();
+        const int columns = header->count();
+        const int kMinValueWidth = 80;
+        const int kPadding = 12;
+        std::vector<int> widths(columns, 0);
+        int used = 0;
+
+        for (int column = 0; column < columns; ++column) {
+            if (std::find(_compareValueColumns.begin(), _compareValueColumns.end(), column) != _compareValueColumns.end()) {
+                continue;
+            }
+            const bool author = std::find(_compareAuthorColumns.begin(), _compareAuthorColumns.end(), column) != _compareAuthorColumns.end();
+            const int cap = available / (author ? 8 : 5);
+            const int wanted = std::max(header->sectionSizeHint(column), static_cast<const QAbstractItemView*>(_view)->sizeHintForColumn(column)) + kPadding;
+            widths[column] = std::max(header->sectionSizeHint(column), std::min(wanted, cap));
+            used += widths[column];
+        }
+        const int valueWidth = std::max(kMinValueWidth, (available - used) / (int)_compareValueColumns.size());
+        for (const int column : _compareValueColumns) {
+            if (column < columns) {
+                widths[column] = valueWidth;
+            }
+        }
+        _fitting = true;
+        for (int column = 0; column < columns; ++column) {
+            header->resizeSection(column, widths[column]);
+        }
+        _fitting = false;
+    }
+
     // The first cell's text of the selected row; *selected says whether one is.
     QString selectedFirstText(bool* selected) const
     {
@@ -2112,6 +2227,13 @@ private:
     QString _title;
     QStringList _headers;
     QStringList _compareHeaders;
+    std::vector<int> _compareValueColumns;
+    std::vector<int> _compareAuthorColumns;
+    QStyledItemDelegate* _valueDelegate = nullptr;
+    // Set while fitComparedColumns() sizes the columns, which is not the user resizing them.
+    bool _fitting = false;
+    // The user sized a compared column since the last reset; fitting again would undo it.
+    bool _userSized = false;
     ReadTableFunc _readTable;
     bool _readsAtFrame;
     bool _readsWithoutPrim = false;
@@ -3116,7 +3238,7 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
         return readAttributes(read, *decompose, boundsCache.get(), showFirst, rows);
     };
     InspectorTableTab* attributes = addTableTab(new InspectorTableTab(tr("Attributes"), QString::fromUtf8("sceneGraphAttributes"), QStringList() << tr("Attribute") << tr("Type") << tr("Value") << tr("Source") << tr("Authored By"), readAttributeRows, true));
-    attributes->setCompareHeaders(QStringList() << tr("Attribute") << tr("Type") << tr("Value A") << tr("Authored By A") << tr("Value B") << tr("Authored By B"));
+    attributes->setCompareHeaders(QStringList() << tr("Attribute") << tr("Type") << tr("Value A") << tr("Authored By A") << tr("Value B") << tr("Authored By B"), { 2, 4 }, { 3, 5 });
     *attributesTab = attributes;
     _imp->attributesPage = attributes->getWidget();
     // Long computed names keep both ends, which tell them apart.
@@ -3139,7 +3261,7 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
 
     InspectorTableTab* relationships = addTableTab(new InspectorTableTab(tr("Relationships"), QString::fromUtf8("sceneGraphRelationships"),
                                                                          QStringList() << tr("Relationship") << tr("Targets") << tr("Authored By"), readRelationships, false));
-    relationships->setCompareHeaders(QStringList() << tr("Relationship") << tr("Targets A") << tr("Authored By A") << tr("Targets B") << tr("Authored By B"));
+    relationships->setCompareHeaders(QStringList() << tr("Relationship") << tr("Targets A") << tr("Authored By A") << tr("Targets B") << tr("Authored By B"), { 1, 3 }, { 2, 4 });
     const std::shared_ptr<TimeSamplesCache> timeSamplesCache = std::make_shared<TimeSamplesCache>();
     InspectorTableTab* timeSamples = addTableTab(new InspectorTableTab(tr("Time Samples"), QString::fromUtf8("sceneGraphTimeSamples"), QStringList() << tr("Frame") << tr("Time Code") << tr("Value"), [timeSamplesCache](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) { return readTimeSamples(read, rows, timeSamplesCache.get()); }, true));
     QTreeView* samplesView = timeSamples->getView();
@@ -3175,7 +3297,7 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
 
     InspectorTableTab* metadata = addTableTab(new InspectorTableTab(tr("Metadata"), QString::fromUtf8("sceneGraphMetadata"), QStringList() << tr("Field") << tr("Value") << tr("Authored By"),
                                                                     readMetadata, false, "sceneGraphMetadataHeader"));
-    metadata->setCompareHeaders(QStringList() << tr("Field") << tr("Value A") << tr("Authored By A") << tr("Value B") << tr("Authored By B"));
+    metadata->setCompareHeaders(QStringList() << tr("Field") << tr("Value A") << tr("Authored By A") << tr("Value B") << tr("Authored By B"), { 1, 3 }, { 2, 4 });
     _imp->comparedTabs = { attributes, relationships, metadata };
     QObject::connect(_imp->differencesOnly, &QCheckBox::toggled, this, [this](bool on) {
         for (InspectorTableTab* tab : _imp->comparedTabs) {

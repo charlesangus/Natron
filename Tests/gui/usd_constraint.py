@@ -49,8 +49,8 @@ TYPE_PARENT, TYPE_AIM, TYPE_FOLLOW_PATH = 0, 1, 2
 PARENT_ONLY = ("position", "rotation", "scale", "shear")
 
 try:
-    from PySide6.QtCore import Q_ARG, QMetaObject, Qt, QTimer
-    from PySide6.QtGui import QContextMenuEvent, QGuiApplication
+    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
+    from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
     from pxr import Usd, UsdGeom
@@ -235,19 +235,53 @@ try:
                 return w, items
         return None, []
 
+    def type_shown():
+        combo, _ = type_combo()
+        shown = str(combo.property("natronCurrentText") or "").strip() if combo is not None else None
+        del combo_holder[:]
+        return shown
+
     def pick_type(label):
         """Picks label in the Type menu as a user would, so the edit goes through the undo stack."""
         combo, items = type_combo()
         require(combo is not None, "the panel has the Type menu")
-        index = items.index(label)
-        try:
-            QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, index))
-        except RuntimeError:
-            # Changing Type rebuilds the panel, so the combo can be destroyed inside its own
-            # slot; the caller verifies the edit landed through the Type value and undo state.
-            if not combo_gone(combo):
-                raise
+        require(label in items, "the Type menu lists %r" % label, repr(items))
         del combo_holder[:]
+        state = {}
+
+        def press():
+            # The press runs the menu's own exec() loop, so it must not run inside this generator.
+            target, _ = type_combo()
+            try:
+                if target is not None:
+                    centre = QPointF(target.rect().center())
+                    event = QMouseEvent(QEvent.MouseButtonPress, centre, QPointF(target.mapToGlobal(centre)),
+                                        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+                    QApplication.sendEvent(target, event)
+            except RuntimeError:
+                # The pick can rebuild the panel, destroying the combo before exec() returns.
+                if target is None or not combo_gone(target):
+                    raise
+            del combo_holder[:]
+            state["closed"] = True
+
+        QTimer.singleShot(0, press)
+        ok = yield ("until", lambda: QApplication.activePopupWidget() is not None, POLL_TIMEOUT_S)
+        if not ok:
+            yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
+        require(ok, "the Type menu opens on a click")
+        popup = QApplication.activePopupWidget()
+        action = find_action(popup, label)
+        enabled = action is not None and action.isEnabled()
+        if enabled:
+            # Return on the active entry goes through QMenu's own activation, which is what makes
+            # exec() hand the entry back to the combo; QAction.trigger() leaves exec() returning nothing.
+            popup.setActiveAction(action)
+            QTest.keyClick(popup, Qt.Key_Return)
+        del popup, action
+        close_menus()
+        yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
+        require(enabled, "the Type menu has an enabled %r" % label)
         QApplication.processEvents()
 
     def edit_menu_action(prefix):
@@ -274,8 +308,9 @@ try:
         type_param = constraint.getParam("type")
         type_param.setValue(TYPE_PARENT)
         maintain.setValue(offset_before)
-        yield ("sleep", SETTLE_MS)
-        pick_type("Follow Path")
+        ok = yield ("until", lambda: type_shown() == "Parent", POLL_TIMEOUT_S)
+        check(ok, "the Type menu shows Parent before the pick (%r)" % type_shown())
+        yield from pick_type("Follow Path")
         yield ("sleep", SETTLE_MS)
         check(type_param.getValue() == TYPE_FOLLOW_PATH, "picking Follow Path sets Type (%r)" % type_param.getValue())
         check(maintain.getValue() == offset_after,

@@ -29,14 +29,14 @@ Today (F34 tree): `canOfferInverseWarp` (~l.1546) calls `renderModel` but tests 
 
 ## Phase 969.1: Engine tests and chain error
 
-- [ ] M969.P1.T1 — Test scene-mode overlay map and chain concatenation against knob mode
+- [x] M969.P1.T1 — Test scene-mode overlay map and chain concatenation against knob mode
   - files: Tests/Native/NativeLensDistortionScene_Test.cpp (new cases; reuse the WarpChainSampling helpers from Tests/Native/NativeLensDistortion_Test.cpp and the OverlayPointMap usage in Tests/OverlayPointMap_Test.cpp ~l.910)
   - approach: one LensDistortion with Model Source = Scene from a camera whose lens is a known model, and a Knobs-mode twin with the same values. (a) Overlay: map a grid of points forward and back through `prepareOverlayMap` on each and compare (1e-6), Distort and Undistort. (b) Chain: Transform → scene LensDistortion → consumer; assert `tryConcatenateTransforms` gives a warpChain, compare `WarpChainSampling::offeredMap` sampling with the knob twin (1e-4), as in `TransformsAroundItResampleTheSourceOnce`. (c) Pass-through lens: identity leg, chained output equals the Source. (d) Map-only lens: `canOfferInverseWarp` false, overlay leg pending then mapped after `OverlayMapFetch::waitForFetches`. Old bundled gtest: no GTEST_SKIP, ASSERT_TRUE(bool(ptr)).
   - verify: the new cases pass in ctest on the F34 tree without engine changes
   - size: M
 - [ ] M969.P1.T2 — Scene-lens error inside a chain behaves per the user's pick, pinned by a test
   - files: Engine/Nodes/Transform/LensDistortion.cpp (`canOfferInverseWarp`, the `getInverseWarpMap` comment), Tests/Native/NativeLensDistortionScene_Test.cpp
-  - approach: option A (recommended): in `canOfferInverseWarp`, return false when `renderModel` returns false as well as when `lens.mapped`; reword the `getInverseWarpMap` comment. Test: a scene-mode LensDistortion whose scene lens fails to resolve, under a Transform consumer: no warpChain through it, the consumer render fails, the error is LensDistortion's persistent message, same result as an unchained render. (B: extend InverseWarpChain with a step error posted on the consumer. C: no engine change; assert black plus the message on LensDistortion only.) The existing tests may lack an Error-status fixture; build one if so.
+  - approach: option A (user, 2026-12-21): in `canOfferInverseWarp`, return false when `renderModel` returns false as well as when `lens.mapped`; reword the `getInverseWarpMap` comment. Test: a scene-mode LensDistortion whose scene lens fails to resolve, under a Transform consumer: no warpChain through it, the consumer render fails, the error is LensDistortion's persistent message, same result as an unchained render. (B: extend InverseWarpChain with a step error posted on the consumer. C: no engine change; assert black plus the message on LensDistortion only.) The existing tests may lack an Error-status fixture; build one if so.
   - verify: the new test passes; existing NativeLensDistortionChainTest cases still pass
   - size: M
 
@@ -51,3 +51,5 @@ Today (F34 tree): `canOfferInverseWarp` (~l.1546) calls `renderModel` but tests 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/m132_lens_distortion.py Tests/gui/m435_overlays_through_warps.py Tests/gui/m498_lens_from_scene.py"` green, and the user's pick of the chain-error option recorded in `## Decisions`.
 
 ## Decisions
+- 2026-12-21 — **Chain error (user):** option A. A Model Source = Scene LensDistortion whose scene lens fails to resolve leaves the warp chain, so the render fails exactly as it does unchained; the error stays on LensDistortion. Rejected: carrying the error down the chain (B) and keeping black (C).
+- 2026-12-21 — **P1.T1 done** (b19a1d6886, milestone/m969-lensdistortion-scene-chain-tests): six cases. `PassThroughSceneLensChainsAsTheSource` is expected to fail until P1.T2: a pass-through scene lens offers an inverse warp built on an invalid model, which writes NaN; P1.T2 also makes a pass-through lens leave the chain or offer an identity map.

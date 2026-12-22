@@ -1,5 +1,11 @@
 ## Pending
 
+- type: change-request
+  refs: M906
+  from: natron-executor-4
+  date: 2026-12-22
+  body: Tests/gui/m55_input_pipes.py fails 15 checks on main without M524 - Vertical Node Style (same failures on the m778 and f26-sync gate AppImages). Cause is the test: close_all_panels() leaves focus on the root NodeGraph, so each new Group opens its graph as the current tab; copy/paste, Backspace and pipe checks then hit the group graph or no graph. Fixed in the test on milestone/m524-vertical-node-style (5658c82d82); lands with PR #738. Any lane gating this script before that merges will see the same 15 failures.
+
 ### 2026-12-22 — MoonRay abort test in M578 - Scene Diff Inspector And Writer PR CI (second run)
 - type: change-request
 - refs: M906, M908

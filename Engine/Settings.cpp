@@ -474,9 +474,10 @@ Settings::initializeKnobsGPU()
     _gpuTextureBudget->setName("GPUTextureBudget");
     _gpuTextureBudget->setHintToolTip(tr("How much GPU memory the textures of the 3D viewers and renders may take together. "
                                          "A texture that does not fit is not loaded, and its material uses the texture's fallback value.\n"
-                                         "0 is automatic: textures load while the graphics card keeps a sixteenth of its memory free, and never less than 1024 MB "
-                                         "(1536 MB on a 24 GB card), whatever else takes up the rest. "
-                                         "Where the driver does not tell how much is free, the textures are kept within half the card's memory.\n"
+                                         "0 is automatic: textures load while the graphics card keeps a sixteenth of its memory free, and never more than 1024 MB, "
+                                         "whatever else takes up the rest. "
+                                         "Where the driver does not tell how much is free, the textures are kept within half the card's memory. "
+                                         "A software renderer gets 512 MB.\n"
                                          "Any other value is a fixed budget in megabytes for the textures alone: it does not look at what else is on the card.\n"
                                          "Changing this applies to the textures loaded from then on."));
     _gpuTextureBudget->setMinimum(0);

@@ -144,7 +144,7 @@ make()
     c.groups.push_back(groupSpec("sampling", "", true, "How many samples the render takes. More samples mean less noise and more time. Each value is a square root, so doubling it takes four times the samples."));
     c.groups.push_back(groupSpec("depth", "", true, "How many times light may bounce. Lower is faster, but less light reaches the image."));
     c.groups.push_back(groupSpec("filtering", "", true, "How samples blend into pixels, trading sharpness against softness."));
-    c.groups.push_back(groupSpec("denoise", "", true, "Asks MoonRay to remove noise from the image. In this build the denoiser it asks for is missing, so expect the image to stay noisy."));
+    c.groups.push_back(groupSpec("denoise", "", true, "Removes noise from the finished image with OpenImageDenoise, on the CPU. The first image MoonRay shows while it refines is not denoised."));
     c.groups.push_back(groupSpec("deep", "", false, "How the deep image keeps surfaces apart. It changes deep output only, never the flat image."));
     c.groups.push_back(groupSpec("sceneToggles", "", false, "Switches that change how the scene is read, mostly to speed up a render or track down a problem."));
     c.groups.push_back(groupSpec("prune", "sceneToggles", false, "Removes kinds of geometry from the render. Mostly useful for scenes that use MoonRay's studio geometry types."));
@@ -182,20 +182,20 @@ make()
     }
     add("filtering", sceneVariable("pixel_filter_width", "pixelFilterWidth", "The width of the pixel filter, in pixels. Wider is softer with fewer jagged edges, and narrower is sharper; 3 is a good start.", VtValue(3.f), 0, 8));
 
-    add("denoise", declared("enableDenoise", "Asks MoonRay to remove noise from the image, for cleaner previews and low sample counts at some risk to fine detail. In this build MoonRay still asks for its OptiX denoiser, which it lacks, so expect the image to stay noisy and a message in the log.", VtValue(false)));
+    add("denoise", declared("enableDenoise", "Removes noise from the finished image with OpenImageDenoise, for cleaner results at low sample counts at some risk to fine detail. The first image MoonRay shows while it refines is not denoised. If the denoiser cannot start, the render returns the noisy image and an error is logged.", VtValue(false)));
     {
-        RenderSettingsKnobs::CuratedSetting s = declared("enableOIDN", "Meant to choose OpenImageDenoise rather than OptiX. MoonRay reads it only as another way to turn denoising on, so it does not change the denoiser.", VtValue(false));
+        RenderSettingsKnobs::CuratedSetting s = declared("enableOIDN", "Turns denoising on with OpenImageDenoise, the only denoiser in this build. It has the same effect as Enable Denoise.", VtValue(false));
         s.follows = "enableDenoise";
-        s.disabledReason = "OpenImageDenoise is the only denoiser: OptiX needs CUDA, which this build of MoonRay lacks. "
+        s.disabledReason = "OpenImageDenoise is the only denoiser, and it runs whenever denoising is on. "
                            "It follows Enable Denoise.";
         add("denoise", s);
     }
     {
-        RenderSettingsKnobs::CuratedSetting s = declared("denoiseAlbedoGuiding", "Guides the denoiser with the surface colours, which keeps texture detail at some cost in time. It needs a render output marked as the albedo input, which nothing sets up today, so expect no effect.", VtValue(false));
+        RenderSettingsKnobs::CuratedSetting s = declared("denoiseAlbedoGuiding", "Guides the denoiser with the surface colours, which keeps texture detail at some cost in time. MoonRay renders the colours itself, so no output is needed and none is added to the image. It acts only while denoising is on.", VtValue(false));
         s.sameRowAsNext = true;
         add("denoise", s);
     }
-    add("denoise", declared("denoiseNormalGuiding", "Guides the denoiser with the surface normals, which keeps shape detail at some cost in time. It needs a render output marked as the normal input, which nothing sets up today, so expect no effect.", VtValue(false)));
+    add("denoise", declared("denoiseNormalGuiding", "Guides the denoiser with the surface normals, which keeps shape detail at some cost in time. MoonRay renders the normals itself, so no output is needed and none is added to the image. It acts only while denoising is on.", VtValue(false)));
 
     {
         // MoonRay's own default, 2, merges presence layers less than 1 apart, such as cards stacked

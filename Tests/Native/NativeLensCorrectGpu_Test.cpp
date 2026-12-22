@@ -523,6 +523,7 @@ TEST_F(NativeLensCorrectGpuTest, SmallWindowsReadWhatTheCpuReads)
     }
 }
 
+#ifdef NATRON_HAVE_GPU
 // An alpha Source stays one channel under "All": renderEndToEnd() compares RGBA, so the kernel runs
 // directly.
 TEST_F(NativeLensCorrectGpuTest, OneChannelVignetteMaskMatchesTheCpu)
@@ -588,3 +589,4 @@ TEST_F(NativeLensCorrectGpuTest, OneChannelVignetteMaskMatchesTheCpu)
     EXPECT_EQ(0u, diff.mismatches) << "worst " << diff.worstAbsolute << ", first at float " << diff.firstMismatchIndex;
     EXPECT_FALSE(cpuPlanes[0].pixels == image.pixels);
 }
+#endif // NATRON_HAVE_GPU

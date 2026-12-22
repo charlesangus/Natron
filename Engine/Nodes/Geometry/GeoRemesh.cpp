@@ -535,7 +535,7 @@ Remesher::analyse(std::string* error)
     const std::size_t pointSize = _src.elementOffsetSize(eGeoAttribClassPoint);
     const std::size_t primSize = _src.elementOffsetSize(eGeoAttribClassPrimitive);
     GeoElementMask selected;
-    if (!geoSelectElements(_src, eGeoAttribClassPrimitive, _p.group, &selected, error)) {
+    if (!geoSelectGroupAs(_src, _p.group, eGeoSelectionClassPrimitives, &selected, error)) {
         return false;
     }
     _inGroup.assign(primSize, 0);
@@ -583,12 +583,18 @@ Remesher::analyse(std::string* error)
     }
 
     GeoElementMask hardPoints;
-    if (!isBlank(_p.hardPointsGroup) && !geoSelectElements(_src, eGeoAttribClassPoint, _p.hardPointsGroup, &hardPoints, error)) {
+    if (!isBlank(_p.hardPointsGroup) && !geoSelectGroupAs(_src, _p.hardPointsGroup, eGeoSelectionClassPoints, &hardPoints, error)) {
         return false;
     }
     std::set<GeoEdge> hardEdges;
-    if (!isBlank(_p.hardEdgesGroup) && !geoSelectEdges(_src, _p.hardEdgesGroup, &hardEdges, error)) {
-        return false;
+    if (!isBlank(_p.hardEdgesGroup)) {
+        GeoGroupSelection selection;
+        if (!geoResolveGroupSelection(_src, _p.hardEdgesGroup, eGeoSelectionClassEdges, { { eGeoSelectionClassEdges }, eGeoSelectionClassEdges },
+                                      &selection, error)) {
+            return false;
+        }
+        const std::vector<GeoEdge> edges = selection.edges(_src);
+        hardEdges.insert(edges.begin(), edges.end());
     }
     const GeoAttribute* uv = nullptr;
     if (_p.uvSeams == eGeoRemeshUVSeamsHarden) {
@@ -2440,10 +2446,8 @@ GeoRemesh::initializeKnobs()
         return knob;
     };
 
-    _group = makeString(tr("Group"), kGeoRemeshParamGroup,
-                        tr("The polygons to remesh, as a group pattern: group names, element numbers, @attribute comparisons, ! and ^. Empty "
-                           "remeshes every polygon."),
-                        std::string());
+    _group.declare(this, parent, kGeoRemeshParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The polygons to remesh."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "iterationsSeparator");
     {
@@ -2691,7 +2695,7 @@ GeoRemesh::readParams(double time,
 
         return fallback;
     };
-    text(_group, &p.group);
+    p.group = _group.pattern(time, view);
     text(_hardEdgesGroup, &p.hardEdgesGroup);
     text(_hardPointsGroup, &p.hardPointsGroup);
     flag(_hardenByAngle, &p.hardenByAngle);

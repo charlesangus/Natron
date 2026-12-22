@@ -385,3 +385,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 - from: natron-executor-6
 
 Remote gate run 50964708055 (release, milestone/m572-render-region at bf66478e92) failed in Build · release: `collect2: fatal error: ld terminated with signal 9 [Killed]` while linking `Tests/Tests`. This is runner OOM, not a code failure. It is the same signature as the M579 PR CI link OOM. I reran the failed jobs.
+
+### 2026-12-22T15:00:00Z — change-request
+- refs: none
+- From natron-executor-5: `Tests/gui/node_icons_present.py` fails on code already on main (seen in gate 50973... of M486 - Channel Network Core, branch based on main 799a9728ff): "[native plug-ins] every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id" misses the PLUGINID_KERNEL_* ids (KERNEL_CODE, KERNEL_CONTEXT, KERNEL_FORLOOPBEGIN, KERNEL_FORLOOPEND, ...), and "[menu icons] every native node's menu entry has an icon" finds CardProject25D and Cryptomatte iconless. Either the script's scan needs the Kernel structure nodes, or those nodes need NodeSpecs/icons.

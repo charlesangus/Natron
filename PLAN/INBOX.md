@@ -410,3 +410,10 @@ Unrelated failures on the release gate at 40ed9e7685 (F38-based):
 - `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed again on the ctest rerun: worst 0.115 vs 0.01. This is the known MoonRay deep flake, its 3rd recorded occurrence.
 - `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` took 1.19 s against a 1 s limit and passed on retry. It is the known uncancellable MoonRay first pass.
 - `NatronUtilityRasterPart4` timed out once and passed on retry.
+
+### 2026-12-22 — follow-up: evaluateScene drops the node's render error
+- type: change-request
+- refs: M577
+- from: natron-executor-6
+
+When `USDConstraint::renderScene` failed with a message during the M577 - USDConstraint Node gate, the `error` string from `EffectInstance::evaluateScene` (`Engine/EffectInstanceRenderScene.cpp` ~:174) came back empty, as the test output showed. The message was lost somewhere between the node's failure and the caller. Proposed small milestone: trace where a Scene node's render error is dropped, propagate it into `evaluateScene`'s `error` out-param, and add a gtest using a node that fails with a known message.

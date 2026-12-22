@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — test failures in the F34 - Scene Lens Distortion main-sync gate
+- type: change-request
+- refs: M906, M908
+- from: natron-executor-4
+- body: Remote gate run 51018419884 (feature/f34-scene-lens-distortion 7d530ee2ca, after merging main). (1) USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed on run and on retry: 1.057 s and 1.269 s after the abort vs 1 s (first pass 1.37/1.58 s). This is the same cancel-timing failure as the M524 PR CI. (2) WarpChainAbortLatencyTest.STMapReturnsPromptlyAfterAnAbort passed only on retry: 49.5 ms vs a 48.9 ms limit (25% of 195 ms). (3) Rows/EdgePolicyMatrixTest and OverlayPointMapTest passed only on retry.
+
 ### 2026-12-22 — retry flakes in M885 - Pyro Force Microsolvers gate 6
 - type: change-request
 - refs: M906

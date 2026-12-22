@@ -150,13 +150,25 @@ CurveKernelGraph::hostTargets()
     return { kCurveNetTarget };
 }
 
+void
+CurveKernelGraph::registerOutputPlugin()
+{
+    registerKernelOutputPlugin(PLUGINID_KERNEL_CURVEOUTPUT,
+                               "The result of the curve kernel: the value connected to V becomes the value of the sample "
+                               "the kernel runs on. With nothing connected the sample keeps its value.",
+                               CurveKernelContext::instance(),
+                               [](const KernelContextAttribute& attribute) {
+                                   return "The sample's new " + attribute.name + " when connected; with nothing connected the sample keeps its value.";
+                               });
+}
+
 std::string
 CurveKernelGraph::getPluginDescription() const
 {
     return "Builds a curve kernel from a network of nodes. Dive into the node to add nodes and connect their "
            "ports. The kernel runs once for every sample of each curve of in whose name Scope matches, with "
-           "the attribute V the sample's value, and in1 supplies more curves to read by name. A Write "
-           "Attribute of V changes the curve; the other curves pass through. Kernel arithmetic is single "
+           "the attribute V the sample's value, and in1 supplies more curves to read by name. The value "
+           "connected to the Output's V changes the curve; the other curves pass through. Kernel arithmetic is single "
            "precision: a sample the kernel changes comes out within float rounding of its result (about 7 "
            "significant digits); a sample it leaves unchanged keeps its full precision.";
 }
@@ -356,7 +368,7 @@ CurveKernelGraph::populateNewGraph()
             inputs.push_back(input);
         }
     }
-    const NodePtr output = create(PLUGINID_KERNEL_OUTPUT, std::string());
+    const NodePtr output = create(PLUGINID_KERNEL_CURVEOUTPUT, std::string());
 
     // Without a GUI the nodes have no size, so a typical one keeps them apart.
     const double fallbackWidth = 120.;
@@ -385,6 +397,12 @@ int
 CurveKernelGraph::getGraphInputCount() const
 {
     return CurveKernelContext::instance().getInputCount();
+}
+
+bool
+CurveKernelGraph::acceptsResultPlugin(const std::string& pluginId) const
+{
+    return pluginId == PLUGINID_KERNEL_CURVEOUTPUT;
 }
 
 std::string

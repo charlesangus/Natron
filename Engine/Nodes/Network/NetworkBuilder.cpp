@@ -323,6 +323,8 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         } else if (layout->builderResult && group) {
             // A Group's result is its Group Outputs; nothing would read this node.
             why = "A Group passes its result on through Group Output nodes, not " + layout->label + " nodes.";
+        } else if (layout->builderResult && !acceptsResultPlugin(pluginId)) {
+            why = "This " + getPluginLabel() + " takes its own kind of " + layout->label + " node, not this one.";
         } else if (layout->builderResult && getResultNode()) {
             why = "A builder holds one " + layout->label + " node.";
         }

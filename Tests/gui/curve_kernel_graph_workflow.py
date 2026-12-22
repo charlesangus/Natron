@@ -1,9 +1,10 @@
 """Curve kernels inside a Curve Network, used at 1920x1080.
 
 Builds a Wave feeding a Curve Wrangle whose snippet is @V *= 2, and a Curve Kernel Graph that the
-script dives into to build Read Attribute V -> Multiply by 2 -> Write Attribute V, in a column between
-the graph's Input nodes and its Output, none overlapping another; Input 0 offers the curve
-builtins and V, Input 1 only Frame, Time and V, and neither geometry attributes. Both curves are
+script dives into to build Input 0's V -> Multiply by 2 -> the Output's V, the Multiply between the
+graph's Input nodes and its Output, none overlapping another; Input 0 offers the curve builtins and
+V, Input 1 only Frame, Time and V, and neither geometry attributes; the Output draws exactly one
+input port, V. Both curves are
 read off the curve editor's pixels against twice the wave's own formula, so the graph's curve
 equals the wrangle's. The kernel graph's View Code then opens on the generated code, and selecting
 the Multiply highlights lines within it.
@@ -29,6 +30,8 @@ FIRST, LAST = 1, 25
 FACTOR = 2.0
 SNIPPET = "@V *= 2;"
 ATTRIBUTE = "V"
+# The code the Output emits for its V.
+OUTPUT_WRITE = "f@V = "
 CURVE_OUTPUTS = ["I", "C", "NumSamples", "NumCurves", "Frame", "Time", "V"]
 # Input 1 cannot read its counts in the curve kernel language.
 SECOND_INPUT_OUTPUTS = ["Frame", "Time", "V"]
@@ -88,12 +91,6 @@ try:
         return (list(dialog.property("highlightedLines") or []),
                 int(dialog.property("errorLine") or 0),
                 int(dialog.property("lineCount") or 0))
-
-    def attribute_node(builder, plugin_id, x, y):
-        node = sgu.create(app, plugin_id, x, y, builder)
-        node.getParam("name").setValue(ATTRIBUTE)
-        node.getParam("type").set("float")
-        return hold(node)
 
     def multiplier_knob(multiply):
         """The knob behind Multiply's unconnected input2: a typed knob per signature type when the
@@ -172,43 +169,52 @@ try:
         graph = yield from pg.show_builder(app, S.kernel)
         inputs = children_of(S.kernel, "kernel_GraphInput")
         check(len(inputs) == 2, "the kernel graph holds two Input nodes (got %d)" % len(inputs))
-        outputs = children_of(S.kernel, "kernel_Output")
-        require(len(outputs) == 1, "the kernel graph holds an Output (got %d)" % len(outputs))
+        check(not children_of(S.kernel, "kernel_Output"), "the kernel graph holds no geometry Output")
+        outputs = children_of(S.kernel, "kernel_CurveOutput")
+        require(len(outputs) == 1, "the kernel graph holds a curve Output (got %d)" % len(outputs))
+        output = outputs[0]
         yield ("sleep", SETTLE_MS)
-        drawn = []
-        for node in inputs:
-            drawn.append(pg.names(graph, "output", "%s.%s" % (pg.full_name(S.network, S.kernel), node.getScriptName())))
+        inner_name = lambda node: "%s.%s" % (pg.full_name(S.network, S.kernel), node.getScriptName())
+        drawn = [pg.names(graph, "output", inner_name(node)) for node in inputs]
         check(sorted(drawn) == sorted([CURVE_OUTPUTS, SECOND_INPUT_OUTPUTS]),
               "one Input offers the curve builtins and V, the other only Frame, Time and V (%r)" % (drawn,))
+        first = [node for node, names in zip(inputs, drawn) if names == CURVE_OUTPUTS]
+        require(len(first) == 1, "one Input is Input 0")
+        first = first[0]
+        output_ports = pg.names(graph, "input", inner_name(output))
+        check(output_ports == [ATTRIBUTE], "the Output tile draws exactly one input port, V (%r)" % (output_ports,))
+        check(list(output.getPorts()) == [ATTRIBUTE], "the Output's ports are exactly V (%r)" % (list(output.getPorts()),))
         built_ins = inputs + outputs
         for i, a in enumerate(built_ins):
             for b in built_ins[i + 1:]:
                 check(not overlapping(a, b), "the new graph's %s and %s do not overlap" % (a.getLabel(), b.getLabel()))
 
+        # The Multiply sits in its own column between the Inputs and the Output, which moves right when it would touch it.
         column_x = max(bounds(n)[0] + bounds(n)[2] for n in inputs) + COLUMN_GAP
         row_y = min(bounds(n)[1] for n in inputs)
-        read = attribute_node(S.kernel, "kernel_ReadAttribute", column_x, row_y)
-        yield ("sleep", SETTLE_MS)
-        row_y += bounds(read)[3] + ROW_GAP
         S.multiply = hold(sgu.create(app, "kernel_Multiply", column_x, row_y, S.kernel))
         S.multiply.getParam("signature").set("float")
         yield ("sleep", SETTLE_MS)
-        row_y += bounds(S.multiply)[3] + ROW_GAP
-        write = attribute_node(S.kernel, "kernel_WriteAttribute", column_x, row_y)
+        output_x = bounds(S.multiply)[0] + bounds(S.multiply)[2] + COLUMN_GAP
+        if bounds(output)[0] < output_x:
+            output.setPosition(output_x, row_y)
+            yield ("sleep", SETTLE_MS)
+        sgu.connect(first, ATTRIBUTE, S.multiply, "input1")
+        sgu.connect(S.multiply, "product", output, ATTRIBUTE)
         yield ("sleep", SETTLE_MS)
-        sgu.connect(read, "value", S.multiply, "input1")
-        sgu.connect(S.multiply, "product", write, "value")
         knob = multiplier_knob(S.multiply)
         require(knob is not None, "the Multiply has a knob for input2")
         knob.setValue(FACTOR)
-        check(sgu.input_source(S.multiply, "input1") == read.getScriptName(), "the Multiply reads Read Attribute V")
-        check(sgu.input_source(write, "value") == S.multiply.getScriptName(), "Write Attribute V reads the Multiply")
+        check(sgu.input_source(S.multiply, "input1") == first.getScriptName(), "the Multiply reads Input 0's V")
+        check(sgu.input_source(output, ATTRIBUTE) == S.multiply.getScriptName(), "the Output's V reads the Multiply")
 
-        ok = yield ("until", lambda: ATTRIBUTE in str(S.kernel.getParam("generatedCode").get()), cp.WAIT_S)
-        check(ok, "the kernel graph generates code that writes %s" % ATTRIBUTE)
+        ok = yield ("until", lambda: OUTPUT_WRITE in str(S.kernel.getParam("generatedCode").get()), cp.WAIT_S)
+        check(ok, "the kernel graph generates code in which the Output writes %s" % ATTRIBUTE)
         check(int(S.kernel.getParam("codeErrorLine").get()) == 0, "the generated code has no error line")
         check(not gt.node_error(S.kernel), "the kernel graph has no error (%r)" % gt.node_error(S.kernel))
-        everything = built_ins + [read, S.multiply, write]
+        output_ports = pg.names(graph, "input", inner_name(output))
+        check(output_ports == [ATTRIBUTE], "the connected Output tile still draws exactly one input port, V (%r)" % (output_ports,))
+        everything = built_ins + [S.multiply]
         for i, a in enumerate(everything):
             for b in everything[i + 1:]:
                 check(not overlapping(a, b), "%s and %s do not overlap" % (a.getLabel(), b.getLabel()))

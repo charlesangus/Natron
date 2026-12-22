@@ -149,6 +149,9 @@ public:
 
     virtual int getGraphInputCount() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // Its result is the kernel Output, never the curve kernel graph's.
+    virtual bool acceptsResultPlugin(const std::string& pluginId) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     // The label of the Input node, which the inherited label would strip of its "Input".
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 

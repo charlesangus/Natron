@@ -101,6 +101,16 @@ public:
     virtual bool isResultNode(const NetworkNode& node) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether a result node of pluginId, a NetworkNodeLayout::builderResult type this
+     * builder hosts, may be its result: builders of one target whose results differ each take
+     * their own only. True by default.
+     **/
+    virtual bool acceptsResultPlugin(const std::string& /*pluginId*/) const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    /**
      * @brief The active nodes of the graph the result is read from (see isResultNode()), in graph
      * order. Any thread.
      **/
@@ -120,7 +130,7 @@ public:
 
     /**
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
-     * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
+     * result node acceptsResultPlugin() refuses, or when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
      * Input or a result node, elsewhere a Group connector; a graph input beyond
      * getGraphInputCount(), and an Input where there are graph inputs; and, in a kernel-target builder, a
      * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Builders of other

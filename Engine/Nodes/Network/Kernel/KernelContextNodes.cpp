@@ -30,7 +30,9 @@
 #include <cctype>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
+#include <string>
 
 #include <QCoreApplication>
 #include <QThread>
@@ -307,16 +309,16 @@ graphInputLayout(const KernelContext& context)
 }
 
 NetworkNodeLayout
-outputLayout(const KernelContext& context)
+outputLayout(const char* pluginId,
+             const char* description,
+             const KernelContext& context,
+             const std::function<std::string(const KernelContextAttribute&)>& portHint)
 {
-    NetworkNodeLayout layout = baseLayout(PLUGINID_KERNEL_OUTPUT, "Output",
-                                          "The result of the kernel: each standard attribute connected here is written back to the "
-                                          "element the kernel runs on. An attribute with nothing connected is left as it is.",
-                                          &KernelOutputNode::BuildEffect);
+    NetworkNodeLayout layout = baseLayout(pluginId, "Output", description, &KernelOutputNode::BuildEffect);
 
     layout.builderResult = true;
     for (const KernelContextAttribute& attribute : context.getStandardAttributes()) {
-        layout.attributes.push_back(portAttribute(attribute.name, attribute.type, "Written to the " + attribute.name + " attribute when connected."));
+        layout.attributes.push_back(portAttribute(attribute.name, attribute.type, portHint(attribute)));
         layout.defaultPorts.push_back(attribute.name);
     }
     layout.searchAliases = { "result", "export", "write" };
@@ -559,7 +561,11 @@ registerKernelContextPlugins(const KernelContext& context)
         const NetworkNodeLayout layouts[] = {
             contextLayout(context),
             graphInputLayout(context),
-            outputLayout(context),
+            outputLayout(PLUGINID_KERNEL_OUTPUT,
+                         "The result of the kernel: each standard attribute connected here is written back to the "
+                         "element the kernel runs on. An attribute with nothing connected is left as it is.",
+                         context,
+                         [](const KernelContextAttribute& attribute) { return "Written to the " + attribute.name + " attribute when connected."; }),
             readAttributeLayout(),
             writeAttributeLayout(),
             readFromInputLayout(context),
@@ -570,6 +576,24 @@ registerKernelContextPlugins(const KernelContext& context)
             }
         }
     });
+}
+
+void
+registerKernelOutputPlugin(const char* pluginId,
+                           const char* description,
+                           const KernelContext& context,
+                           const std::function<std::string(const KernelContextAttribute&)>& portHint)
+{
+    static std::mutex lock;
+    static std::set<std::string> registered;
+    std::lock_guard<std::mutex> guard(lock);
+
+    if (!registered.insert(pluginId).second) {
+        return;
+    }
+    if (const NetworkNodeLayout* added = NetworkNode::addLayout(outputLayout(pluginId, description, context, portHint))) {
+        (void)NetworkNode::registerPlugin(*added);
+    }
 }
 
 KernelContextNode::KernelContextNode(NodePtr node)

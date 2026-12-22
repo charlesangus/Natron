@@ -494,6 +494,12 @@ GeoKernelGraph::getGraphInputCount() const
     return GeoKernelContext::instance().getInputCount();
 }
 
+bool
+GeoKernelGraph::acceptsResultPlugin(const std::string& pluginId) const
+{
+    return pluginId == PLUGINID_KERNEL_OUTPUT;
+}
+
 std::string
 GeoKernelGraph::getInputLabel(int inputNb) const
 {

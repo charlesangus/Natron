@@ -96,6 +96,13 @@ textPadding()
     return TO_DPIX(6);
 }
 
+// The space kept between the plug-in icon and the header's edges.
+double
+titleIconPadding()
+{
+    return TO_DPIY(3);
+}
+
 double
 columnGap()
 {
@@ -1753,7 +1760,9 @@ PortNodeGui::computeSize(int* w,
 
     // A long name widens the node up to the widest a node gets, then is elided.
     const double button = portLayout()->getNetworkNode() ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
-    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding() + button;
+    const double iconSide = titleIconSide();
+    const double icon = (iconSide > 0.) ? (iconSide + textPadding() / 2.) : 0.;
+    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding() + button + icon;
     width = std::max(width, std::min(titleWidth, (double)TO_DPIX(NODE_MAX_WIDTH)));
     width = std::max(width, (double)TO_DPIX(NODE_WIDTH) * 1.5);
 
@@ -1829,11 +1838,58 @@ PortNodeGui::refreshTitle()
     const QRectF body = bodyRect();
     // The fold button takes the header's right end.
     const double button = (_foldButton && _foldButton->isVisible()) ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
-    const QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), std::max(0., body.width() - 2 * textPadding() - button), getHeaderHeight() - stripeHeight());
+    QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), std::max(0., body.width() - 2 * textPadding() - button), getHeaderHeight() - stripeHeight());
     NodePtr node = getNode();
+    placeTitleIcon(&header);
     const MissingPluginNode* placeholder = node ? dynamic_cast<const MissingPluginNode*>(node->getEffectInstance().get()) : 0;
     _title->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
     _title->setContent(header, getTitleText(), placeholder ? placeholder->getMissingSummary() : QString());
+}
+
+double
+PortNodeGui::titleIconSide() const
+{
+    const NodeGraphPixmapItem* icon = getPluginIconItem();
+    if (!icon || icon->pixmap().isNull()) {
+        return 0.;
+    }
+
+    return std::max(0., PortListLayout::headerHeight() - stripeHeight() - 2 * titleIconPadding());
+}
+
+void
+PortNodeGui::placeTitleIcon(QRectF* header)
+{
+    // The icon sits in the header here, so the full-height strip a main graph node frames it
+    // with has no place on the tile.
+    if (QGraphicsRectItem* frame = getPluginIconFrame()) {
+        frame->hide();
+    }
+    NodeGraphPixmapItem* icon = getPluginIconItem();
+    if (!icon) {
+        return;
+    }
+    NodePtr node = getNode();
+    icon->setData(kPortItemDataSide, QString::fromUtf8(kPortNodeIconSide));
+    icon->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
+    const double side = titleIconSide();
+    const QRectF natural = icon->boundingRect();
+    const double gap = textPadding() / 2.;
+    // A header too narrow for the icon and as much again of the name goes without the icon.
+    const bool fits = (side > 0.) && !natural.isEmpty() && (header->width() - side - gap >= side);
+    icon->setVisible(fits);
+    if (!fits) {
+        return;
+    }
+    const double scale = side / std::max(natural.width(), natural.height());
+    icon->setTransformationMode(Qt::SmoothTransformation);
+    icon->setScale(scale);
+    // Centred on the name's line, which stays the first line when a missing plug-in's caption
+    // makes the header taller.
+    const double lineHeight = PortListLayout::headerHeight() - stripeHeight();
+    icon->setPos(header->left() + (side - natural.width() * scale) / 2. - natural.left() * scale,
+                 header->top() + (lineHeight - natural.height() * scale) / 2. - natural.top() * scale);
+    header->setLeft(header->left() + side + gap);
 }
 
 void

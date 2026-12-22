@@ -48,6 +48,8 @@
 #include "Engine/Nodes/Network/NetworkPorts.h"
 
 #define PLUGINID_CURVE_KERNELGRAPH "curve_KernelGraph"
+// The Output inside a curve kernel graph: one input, V, the sample's new value.
+#define PLUGINID_KERNEL_CURVEOUTPUT "kernel_CurveOutput"
 
 #define kCurveKernelGraphParamScope "scope"
 // The names the View Code dialog finds the button and the code knobs by, shared with every kernel graph.
@@ -61,7 +63,8 @@ NATRON_NAMESPACE_ENTER
  * @brief A curve kernel built from a network of kernel nodes, sitting in a curve network. Its
  * ports are in and in1, standing for the Input 0 and Input 1 nodes inside, and out. The kernel
  * runs once for each sample of each curve of in whose name Scope matches, as a Curve Wrangle
- * snippet does (CurveKernelBinding); the other curves pass through.
+ * snippet does (CurveKernelBinding); the other curves pass through. The graph ends in a curve
+ * Output whose V input, when connected, is the sample's new value.
  *
  * The code is generated and compiled on the main thread, when a cook is resolved, and published
  * to the cook as one immutable object. Messages about the network go on the inner nodes.
@@ -87,6 +90,12 @@ public:
 
     // The targets of the graphs it sits in: curve networks.
     static std::vector<std::string> hostTargets();
+
+    /**
+     * @brief Registers the Output plug-in its graph ends in, PLUGINID_KERNEL_CURVEOUTPUT. Main
+     * thread, after registerKernelPortTypes(); once, later calls do nothing.
+     **/
+    static void registerOutputPlugin();
 
     virtual int getMajorVersion() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -131,6 +140,9 @@ public:
     virtual void populateNewGraph() OVERRIDE FINAL;
 
     virtual int getGraphInputCount() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // Its result is the curve Output, never the geometry kernel graph's.
+    virtual bool acceptsResultPlugin(const std::string& pluginId) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // The port name of the input: in, then in1.
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;

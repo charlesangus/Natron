@@ -99,6 +99,18 @@ bool isKernelAttributeName(const std::string& name);
 void registerKernelContextPlugins(const KernelContext& context);
 
 /**
+ * @brief Registers pluginId as an Output plug-in of its own, for a builder whose context is
+ * another than registerKernelContextPlugins()'s: labelled Output, a KernelOutputNode with an input
+ * for each standard attribute of context, portHint giving each input's hint. The builder creates
+ * it as its result and refuses the other Outputs (NetworkBuilder::acceptsResultPlugin()). Main
+ * thread, after registerKernelPortTypes(); once per plug-in ID, later calls do nothing.
+ **/
+void registerKernelOutputPlugin(const char* pluginId,
+                                const char* description,
+                                const KernelContext& context,
+                                const std::function<std::string(const KernelContextAttribute&)>& portHint);
+
+/**
  * @brief The Context node: an output for every builtin and every standard attribute of the
  * kernel context it sits in, so one inside a curve kernel graph outputs the curve builtins and V.
  **/
@@ -185,6 +197,7 @@ private:
 /**
  * @brief The Output node, the builder's result: an input for every standard attribute of the
  * kernel context, written back only when connected. A builder holds one and it cannot be deleted.
+ * It is emitted after every Write Attribute, so it wins an attribute one of them also writes.
  **/
 class KernelOutputNode
     : public KernelNode {

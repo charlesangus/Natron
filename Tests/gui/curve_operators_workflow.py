@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 WATCHDOG_S = 400
 SETTLE_MS = 500
+ICON_TOLERANCE = 0.5
 FPS = 24.0
 FIRST, LAST = 1, 25
 LAG = 0.25
@@ -158,6 +159,30 @@ try:
         yield ("sleep", SETTLE_MS)
         cp.check_fits("network")
         gt.shot("curve_operators_network.png")
+        yield from check_title_icons(graph)
+
+    def check_title_icons(graph):
+        gt.section("title icons")
+        drawn = 0
+        for node, label in ((S.wave, "Wave"), (S.lag, "Lag"), (S.math_node, "Math"), (S.layer_mix, "Layer Mix")):
+            name = pg.full_name(S.network, node)
+            titles = pg.items(graph, "title", name)
+            require(bool(titles), "%s has a title item" % label)
+            title = titles[0].sceneBoundingRect()
+            ports = pg.items(graph, "input", name) + pg.items(graph, "output", name)
+            for icon in pg.items(graph, "icon", name):
+                drawn += 1
+                rect = icon.sceneBoundingRect()
+                check(rect.top() >= title.top() - ICON_TOLERANCE and rect.bottom() <= title.bottom() + ICON_TOLERANCE,
+                      "%s's icon %r lies within the title bar %r" % (label, rect, title))
+                check(rect.right() <= title.left() + ICON_TOLERANCE,
+                      "%s's icon %r is left of the name %r" % (label, rect, title))
+                hit = [port.data(1) for port in ports if port.sceneBoundingRect().intersects(rect)]
+                check(not hit, "%s's icon overlaps no port (%r)" % (label, hit))
+        check(drawn > 0, "the operators draw their icons in the title bar")
+        pg.frame(graph, S.math_node)
+        yield ("sleep", SETTLE_MS)
+        gt.shot("curve_operators_title_icons.png")
 
     def check_plot(node, label, value_at):
         ok, control, missed = yield from cp.show(node, "wave", value_at, FIRST, LAST)

@@ -2406,6 +2406,7 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetExpressionPlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
+    CurveKernelGraph::registerOutputPlugin();
     registerKernelParameterPlugin();
     registerKernelStructurePlugins();
     registerKernelGroupPlugins();

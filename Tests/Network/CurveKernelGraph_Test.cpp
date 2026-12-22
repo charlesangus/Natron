@@ -45,6 +45,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelBinding.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
@@ -55,6 +56,7 @@
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
 #include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
 #include "Engine/Nodes/Network/Kernel/KernelParameter.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
@@ -249,13 +251,26 @@ protected:
         }
     }
 
-    static bool hasError(const NodePtr& node)
+    static bool hasMessage(const NodePtr& node,
+                           MessageTypeEnum messageType)
     {
         QString message;
         int type = -1;
         node->getPersistentMessage(&message, &type, false);
 
-        return !message.isEmpty() && (type == (int)eMessageTypeError);
+        return !message.isEmpty() && (type == (int)messageType);
+    }
+
+    static bool hasError(const NodePtr& node)
+    {
+        return hasMessage(node, eMessageTypeError);
+    }
+
+    static std::vector<std::string> outputPortsOf(const NodePtr& output)
+    {
+        const NetworkNode* const effect = networkOf(output);
+
+        return effect ? effect->getPorts() : std::vector<std::string>();
     }
 
     NodePtr _container;
@@ -267,7 +282,9 @@ TEST_F(CurveKernelGraphTest, Shell)
     EXPECT_EQ(2, _graph->getNInputs());
     EXPECT_EQ(std::vector<std::string>({ "in", "in1" }), graph()->getPorts());
     EXPECT_TRUE(bool(innerOf(PLUGINID_KERNEL_GRAPHINPUT)));
-    EXPECT_TRUE(bool(innerOf(PLUGINID_KERNEL_OUTPUT)));
+    EXPECT_TRUE(bool(innerOf(PLUGINID_KERNEL_CURVEOUTPUT)));
+    EXPECT_FALSE(bool(innerOf(PLUGINID_KERNEL_OUTPUT)));
+    EXPECT_EQ(innerOf(PLUGINID_KERNEL_CURVEOUTPUT), graph()->getResultNode());
     EXPECT_EQ(&CurveKernelContext::instance(), &graph()->getKernelContext());
 
     const KnobStringPtr scope = std::dynamic_pointer_cast<KnobString>(_graph->getKnobByName(kCurveKernelGraphParamScope));
@@ -525,4 +542,131 @@ TEST_F(CurveKernelGraphTest, SaveLoadRoundTrip)
     CurveNetSampleSet loaded;
     ASSERT_TRUE(cookGraph({ input }, &loaded, &error)) << error;
     expectBitwiseEqual(saved, loaded);
+}
+
+TEST_F(CurveKernelGraphTest, OutputHasOnlyV)
+{
+    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    ASSERT_TRUE(bool(output));
+    const NetworkNode* const effect = networkOf(output);
+    ASSERT_TRUE(effect != nullptr);
+    EXPECT_EQ(std::vector<std::string>({ "V" }), outputPortsOf(output));
+    EXPECT_EQ("Output", output->getPluginLabel());
+    const NetworkAttribute* const v = effect->findAttribute("V");
+    ASSERT_TRUE(v != nullptr);
+    EXPECT_EQ("V", v->label);
+    EXPECT_EQ("float", v->port.type);
+    EXPECT_TRUE(effect->getOutputPorts().empty());
+
+    std::string reason;
+    EXPECT_TRUE(graph()->refusesNewNode(PLUGINID_KERNEL_CURVEOUTPUT, &reason));
+    EXPECT_FALSE(reason.empty());
+    reason.clear();
+    EXPECT_TRUE(graph()->refusesNewNode(PLUGINID_KERNEL_OUTPUT, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(bool(createInner(PLUGINID_KERNEL_OUTPUT)));
+}
+
+TEST_F(CurveKernelGraphTest, GeometryKernelGraphOutputUnchanged)
+{
+    const NodePtr geometry = create(PLUGINID_NATRON_GEOKERNELGRAPH, getApp()->getProject());
+    ASSERT_TRUE(bool(geometry));
+    const NodeGroupPtr inner = std::dynamic_pointer_cast<NodeGroup>(geometry->getEffectInstance());
+    const NetworkBuilder* const builder = dynamic_cast<const NetworkBuilder*>(geometry->getEffectInstance().get());
+    ASSERT_TRUE(inner && builder);
+    NodePtr output;
+    for (const NodePtr& node : inner->getNodes()) {
+        EXPECT_NE(std::string(PLUGINID_KERNEL_CURVEOUTPUT), node->getPluginID());
+        if (node->getPluginID() == PLUGINID_KERNEL_OUTPUT) {
+            output = node;
+        }
+    }
+    ASSERT_TRUE(bool(output));
+    EXPECT_EQ(output, builder->getResultNode());
+    EXPECT_EQ(std::vector<std::string>({ "P", "N", "Cd", "v", "force", "id" }), outputPortsOf(output));
+
+    std::string reason;
+    EXPECT_TRUE(builder->refusesNewNode(PLUGINID_KERNEL_CURVEOUTPUT, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(bool(create(PLUGINID_KERNEL_CURVEOUTPUT, inner)));
+}
+
+TEST_F(CurveKernelGraphTest, OutputVDoublesEachSample)
+{
+    const std::vector<double> samples = { 0.15625, -3.75, 65536.5, -7., 0. };
+    const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples) });
+    const NodePtr multiply = createInner("kernel_Multiply");
+    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    ASSERT_TRUE(bool(multiply) && bool(output));
+    choose(multiply, kKernelNodeParamSignature, "float");
+    ASSERT_TRUE(connect(multiply, "input1", graph()->getGroupInputNode(0), "V"));
+    ASSERT_TRUE(connect(output, "V", multiply, "product"));
+    const KnobDoublePtr knob = multiplierKnob(multiply);
+    ASSERT_TRUE(bool(knob));
+    knob->setValue(2.);
+
+    CurveNetSampleSet out;
+    std::string error;
+    ASSERT_TRUE(cookGraph({ input }, &out, &error)) << error;
+    ASSERT_EQ(1u, out.curveCount());
+    const std::vector<double>& got = out.curve(0).samples();
+    ASSERT_EQ(samples.size(), got.size());
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        EXPECT_EQ(2. * samples[i], got[i]) << i;
+    }
+    EXPECT_FALSE(hasError(output));
+}
+
+TEST_F(CurveKernelGraphTest, UnconnectedOutputLeavesV)
+{
+    // Values a float cannot hold, so that a sample sent through the kernel would come back changed.
+    const std::vector<double> samples = { 0.1, -3.3, 123.456, 2. / 3. };
+    const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples, 48., 3.), makeCurve("ty", { 7. }) });
+    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    ASSERT_TRUE(bool(output));
+    ASSERT_EQ(std::vector<std::string>({ "V" }), outputPortsOf(output));
+    ASSERT_FALSE(bool(networkInputOf(*output, 0)));
+
+    CurveNetSampleSet out;
+    std::string error;
+    ASSERT_TRUE(cookGraph({ input }, &out, &error)) << error;
+    expectBitwiseEqual(*input, out);
+}
+
+TEST_F(CurveKernelGraphTest, OutputWinsOverWriteAttributeV)
+{
+    const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", { 1., 2., 4., 8. }, 24., 3.) });
+    const NodePtr multiply = createInner("kernel_Multiply");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "V");
+    const NodePtr contextNode = createInner(PLUGINID_KERNEL_CONTEXT);
+    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    ASSERT_TRUE(multiply && write && contextNode && output);
+    choose(multiply, kKernelNodeParamSignature, "float");
+    ASSERT_TRUE(connect(multiply, "input1", graph()->getGroupInputNode(0), "V"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+    const KnobDoublePtr knob = multiplierKnob(multiply);
+    ASSERT_TRUE(bool(knob));
+    knob->setValue(3.);
+    ASSERT_TRUE(connect(output, "V", contextNode, "Frame"));
+
+    CurveNetSampleSet out;
+    std::string error;
+    ASSERT_TRUE(cookGraph({ input }, &out, &error)) << error;
+    ASSERT_EQ(1u, out.curveCount());
+    const CurveNetSampleSet::SampledCurve& curve = out.curve(0);
+    ASSERT_EQ(4u, curve.sampleCount());
+    for (std::size_t i = 0; i < curve.sampleCount(); ++i) {
+        EXPECT_EQ((double)(float)curve.frameAtIndex((double)i), curve.samples()[i]) << i;
+    }
+    EXPECT_TRUE(hasMessage(output, eMessageTypeWarning));
+    EXPECT_FALSE(hasError(write));
+
+    // With the Output's V disconnected, the Write Attribute's value is the result again.
+    NetworkNode* const outputEffect = networkOf(output);
+    ASSERT_TRUE(outputEffect != nullptr);
+    ASSERT_TRUE(outputEffect->connectPort(0, NodePtr(), std::string()));
+    CurveNetSampleSet written;
+    ASSERT_TRUE(cookGraph({ input }, &written, &error)) << error;
+    EXPECT_EQ(std::vector<double>({ 3., 6., 12., 24. }), written.curve(0).samples());
+    EXPECT_FALSE(hasMessage(output, eMessageTypeWarning));
 }

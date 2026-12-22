@@ -890,6 +890,17 @@ protected:
 
     virtual void createGui();
 
+    // The plug-in icon and the frame behind it, or NULL when the node has none.
+    NodeGraphPixmapItem* getPluginIconItem() const
+    {
+        return _pluginIcon;
+    }
+
+    QGraphicsRectItem* getPluginIconFrame() const
+    {
+        return _pluginIconFrame;
+    }
+
     // Call before the inputs are initialized, which is when a layout places them.
     void setConnectorLayout(std::unique_ptr<ConnectorLayout> layout);
     // The panel is created hidden and outside the properties bin; buildPanel() docks an open one.

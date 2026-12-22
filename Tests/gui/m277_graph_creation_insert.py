@@ -2,8 +2,8 @@
 places and connects like the tab menu while App.createNode() stays raw, and that dragging a node onto
 a pipe highlights and splices into Viewer pipes, enters a node whose main input is already connected through its first
 free input, and undoes and redoes as one step. Also checks that nodes with a run of numbered scene
-inputs (USDMerge, USDXformPrim) show the compact Merge-like stub layout and still take Y bulk
-connections.
+inputs (USDMerge, USDXformPrim) show the compact Merge-like stub layout in the classic node style and
+still take Y bulk connections.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     NATRON_GUI_TEST_OUT=build/m277-gui/out Tests/gui/run-gui-test.sh Tests/gui/m277_graph_creation_insert.py build/release/App/Natron
@@ -32,6 +32,7 @@ MERGE_ID = "Merge"
 VIEWER_ID = "Viewer"
 USD_READ_ID = "USDRead"
 VARIADIC_IDS = ("USDMerge", "USDXformPrim")
+NODE_STYLE_CLASSIC = 0
 
 try:
     import faulthandler
@@ -475,8 +476,20 @@ try:
                         break
         return hits
 
+    def set_usd_node_style(value):
+        settings = NatronEngine.natron.getSettings()
+        param = settings.getParam("usdNodeStyle")
+        require(param is not None, "Preferences have a parameter named usdNodeStyle")
+        before = param.getValue()
+        param.setValue(value)
+        settings.saveSettings()
+        QApplication.processEvents()
+        return before
+
     def layout_section(graph):
         gt.section("variadic layout")
+        # The radial stub layout under test is the classic style's; USD nodes default to another.
+        usd_style_before = set_usd_node_style(NODE_STYLE_CLASSIC)
         x0, y0 = 4400, 0
         for plugin_id in VARIADIC_IDS:
             if plugin_id not in NatronGui.natron.getPluginIDs():
@@ -509,6 +522,7 @@ try:
                   % (plugin_id, [input_name(node, i) for i in range(3)]))
             app.clearSelection()
             x0 += 1200
+        set_usd_node_style(usd_style_before)
 
     def steps():
         ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)

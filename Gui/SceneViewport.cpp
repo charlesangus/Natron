@@ -18859,6 +18859,11 @@ SceneViewport::refreshRenderRegion()
     inputs.lookingThroughSettingsCamera = view.lookingThrough;
     inputs.storm = (_imp->renderer.getActiveRendererId() == kRenderDelegateStormId);
     _imp->regionFrame = view.frame;
+    const SceneRenderRegion::FrameRect& published = _imp->regionFrame;
+    setProperty("natronSceneRenderRegionFrame",
+                ((published.width > 0.) && (published.height > 0.))
+                    ? QVariantList { published.x, published.y, published.width, published.height }
+                    : QVariantList());
     if (_imp->regionHandle != SceneRenderRegion::eHandleNone) {
         _imp->regionShown = _imp->regionDragLast;
     } else if (!node || !SceneRenderRegionEdit::readDataWindow(node, &_imp->regionShown)) {

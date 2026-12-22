@@ -514,3 +514,10 @@ When `USDConstraint::renderScene` failed with a message during the M577 - USDCon
 ### 2026-12-22T23:50:00Z — change-request
 - refs: none
 - From natron-executor-5: flake — `NatronUtilityRasterPart4` failed once and passed on retry in gate run 51054803185 (M488 - Channel Operators And Channel VOP, milestone/m488-curve-operators at 72141d0bab, which touches only curve network code). Same flake seen earlier in M576's gate 3.
+
+### 2026-12-22 — flake: USDRenderMoonRayTest passed only on retry (M572 - Render Region gate)
+- type: info
+- refs: M572
+- from: natron-executor-6
+
+Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6, narrow ctest regex) reported `USDRenderMoonRayTest` failed on the first attempt and passed on retry; watchdog left stall-shard1 logs of test processes that did not finish cleanly. Same family as the recurring MoonRay deep/abort flakes already filed.

@@ -504,6 +504,7 @@ USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     if (result.unsearched > 0) {
         options.push_back(makeSceneUnsearchedOption(result.unsearched, job->hasNoViewer()));
     }
+    const std::string chosenBefore = getChosenCameraPath();
     // Repopulating an unchanged menu would move the hash and come back here.
     const std::vector<ChoiceOption> current = camera->getEntries_mt_safe();
     bool same = current.size() == options.size();
@@ -517,6 +518,11 @@ USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     // it is when nothing was chosen.
     if (!options.empty() && !isSceneUnsearchedOption(options[0].id) && isSceneUnsearchedOption(camera->getActiveEntry().id)) {
         camera->setValue(0);
+    } else if (getChosenCameraPath() != chosenBefore) {
+        // An unchosen menu's active entry follows the index onto the first camera listed, which
+        // changes no value: without a value change the scene already shown keeps the prim
+        // authored with no camera.
+        camera->setActiveEntryAndNotify(camera->getActiveEntry(), eValueChangedReasonPluginEdited);
     }
 
     return true;

@@ -18858,8 +18858,11 @@ SceneViewport::refreshRenderRegion()
     inputs.hasAuthoringNode = bool(node);
     inputs.lookingThroughSettingsCamera = view.lookingThrough;
     inputs.storm = (_imp->renderer.getActiveRendererId() == kRenderDelegateStormId);
-    _imp->regionFrame = view.frame;
+    // A default FrameRect is a unit rectangle, not an empty one: only a view looking through the
+    // settings camera has a frame the region is placed in.
+    _imp->regionFrame = view.lookingThrough ? view.frame : SceneRenderRegion::FrameRect { 0., 0., 0., 0. };
     const SceneRenderRegion::FrameRect& published = _imp->regionFrame;
+    setProperty("natronSceneRenderRegionLookingThrough", view.lookingThrough);
     setProperty("natronSceneRenderRegionFrame",
                 ((published.width > 0.) && (published.height > 0.))
                     ? QVariantList { published.x, published.y, published.width, published.height }

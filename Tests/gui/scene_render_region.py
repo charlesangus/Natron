@@ -14,7 +14,8 @@ The view looks through /World/Cam. The fixture has a cube at the origin, which t
 - Destroying the USDRenderSettings node disables the tool with its tooltip.
 
 Assumes the scene view publishes natronSceneRenderRegionFrame: where NDC 0..1 lands in the view,
-as [x, y, width, height] in bottom-up device pixels.
+as [x, y, width, height] in bottom-up device pixels, empty unless it looks through the settings
+camera; and natronSceneRenderRegionLookingThrough, whether it does.
 
 Screenshots, one file each: scene_render_region_over_render.png, scene_render_region_storm.png and
 scene_render_region_no_settings.png.
@@ -104,6 +105,12 @@ try:
     def region_knob():
         return settings.getParam("dataWindow")
 
+    def set_region(values):
+        settings.beginChanges()
+        for i, v in enumerate(values):
+            region_knob().setValue(v, i)
+        settings.endChanges()
+
     def region_values():
         k = region_knob()
         return tuple(k.get(i) for i in range(4))
@@ -114,6 +121,9 @@ try:
     def frame():
         f = prop("natronSceneRenderRegionFrame")
         return [float(x) for x in f] if f is not None and len(f) == 4 else None
+
+    def region_active():
+        return bool(prop("natronSceneRenderRegionLookingThrough")) and frame() is not None
 
     def to_widget(nx, ny):
         """The view's widget point of an NDC point, rounded."""
@@ -237,8 +247,9 @@ try:
         require(found, "the context menu's Look Through lists %s" % CAMERA)
         ok = yield ("until", lambda: prop("natronSceneLookThrough") == CAMERA and scene_drawn(), POLL_TIMEOUT_S)
         require(ok, "the view looks through %s (%r)" % (CAMERA, prop("natronSceneLookThrough")))
-        ok = yield ("until", lambda: frame() is not None, POLL_TIMEOUT_S)
-        require(ok, "the view publishes the frame the region is placed in")
+        ok = yield ("until", region_active, POLL_TIMEOUT_S)
+        require(ok, "the view looks through the settings camera and publishes the region's frame (%r, %r)"
+                % (prop("natronSceneRenderRegionLookingThrough"), frame()))
 
         section("Storm")
         check(prop("natronSceneRenderer") == STORM_ID, "the view starts on Storm (%r)" % (prop("natronSceneRenderer"),))
@@ -259,12 +270,12 @@ try:
         ok = yield ("until", lambda: prop("natronSceneRenderer") == CYCLES_ID and scene_drawn(), POLL_TIMEOUT_S)
         require(ok, "picking Cycles switches the view (%r)" % (prop("natronSceneRenderer"),))
         check(not prop("natronSceneRendererError"), "no renderer error (%r)" % (prop("natronSceneRendererError"),))
-        ok = yield ("until", lambda: STORM_TIP not in tip(), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: region_active() and STORM_TIP not in tip(), POLL_TIMEOUT_S)
         check(ok, "on Cycles the tool's Storm tooltip is gone (%r)" % (tip(),))
         check(button().isEnabled(), "on Cycles the Render Region button is enabled")
 
         section("Region")
-        region_knob().set(0.0, 0.0, 1.0, 1.0)
+        set_region((0.0, 0.0, 1.0, 1.0))
         ok = yield ("until", converged, REFINE_TIMEOUT_S)
         check(ok, "the full render refines to its cap")
         yield ("sleep", SETTLE_MS)
@@ -275,7 +286,7 @@ try:
         check(similar(full_left, full_right, 40), "the full render shows the cube across both probes")
 
         restarts = prop("natronSceneRestartCount")
-        region_knob().set(*REGION)
+        set_region(REGION)
         ok = yield ("until", lambda: frame() is not None and prop("natronSceneRestartCount") > restarts, POLL_TIMEOUT_S)
         check(ok, "setting the Data Window restarts the render (%r, was %r)" % (prop("natronSceneRestartCount"), restarts))
         ok = yield ("until", converged, REFINE_TIMEOUT_S)
@@ -294,13 +305,13 @@ try:
         shot("scene_render_region_over_render.png")
 
         moved_to = (0.55, 0.3, 0.85, 0.7)
-        region_knob().set(*moved_to)
+        set_region(moved_to)
         ok = yield ("until", lambda: near(region_values(), moved_to), POLL_TIMEOUT_S)
         require(ok, "the Data Window takes the new values")
         yield ("sleep", SETTLE_MS)
         check(not similar(colour_at(0.52, 0.5), colour_at(0.6, 0.5), 10),
               "the rectangle moved: a point between the old and new left edges is now dimmed")
-        region_knob().set(*REGION)
+        set_region(REGION)
         yield ("until", lambda: near(region_values(), REGION), POLL_TIMEOUT_S)
         ok = yield ("until", converged, REFINE_TIMEOUT_S)
 
@@ -326,7 +337,7 @@ try:
         check(near(got, want, TOLERANCE), "only the dragged corner moved: %r, wanted about %r" % (got, want))
         ok = yield ("until", converged, REFINE_TIMEOUT_S)
         check(ok, "the render restarted for the dragged region and refined")
-        region_knob().set(*REGION)
+        set_region(REGION)
         yield ("until", lambda: near(region_values(), REGION), POLL_TIMEOUT_S)
 
         section("Storm again")

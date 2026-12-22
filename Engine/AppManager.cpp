@@ -180,8 +180,13 @@
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/MoonRayMaterialSettings.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -797,6 +802,11 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    // Every MaterialX backend must be registered before this, as it registers each renderer once.
+    registerMtlxCyclesBackend();
+    registerMtlxMoonRayBackend();
+    EngineLifecycle::addSceneIndexRegistration(&MtlxSceneIndex::registerForRenderers);
+    EngineLifecycle::addSceneIndexRegistration(&MoonRayMaterialSettings::registerForMoonRay);
     // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
     // when first used.
     EngineLifecycle::registerAllSceneIndices();
@@ -2330,6 +2340,8 @@ AppManager::loadBuiltinNodePlugins()
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
     registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
+    registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-wrangle.svg"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
@@ -2348,6 +2360,7 @@ AppManager::loadBuiltinNodePlugins()
     registerKernelPortTypes();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
+    registerKernelContextPlugins(ParticleKernelContext::instance());
     registerKernelParameterPlugin();
     registerKernelStructurePlugins();
     registerKernelGroupPlugins();
@@ -3493,6 +3506,12 @@ AppManager::getErrorLog_mt_safe(std::list<LogEntry>* entries) const
     *entries = _imp->errorLog;
 }
 
+NotificationCenter&
+AppManager::getNotificationCenter() const
+{
+    return *_imp->notificationCenter;
+}
+
 void
 AppManager::writeToErrorLog_mt_safe(const QString& context,
                                     const QDateTime& date,
@@ -4391,6 +4410,57 @@ GPUContextPool*
 AppManager::getGPUContextPool() const
 {
     return _imp->renderingContextPool.get();
+}
+
+static void
+postNotification(NotificationSeverityEnum severity,
+                 const char* consolePrefix,
+                 const std::string& title,
+                 const std::string& message,
+                 const std::vector<NotificationAction>& actions,
+                 bool useHtml,
+                 bool writeToErrorLog)
+{
+    if (appPTR->isBackground() || !appPTR->getTopLevelInstance()) {
+        std::cout << consolePrefix << ": " << title << ": " << message << std::endl;
+    }
+    appPTR->getNotificationCenter().post(severity, QString::fromStdString(title), QString::fromStdString(message), actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, actions, useHtml, writeToErrorLog);
 }
 
 void

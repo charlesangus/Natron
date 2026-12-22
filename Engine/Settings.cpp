@@ -1735,9 +1735,9 @@ Settings::initializeKnobsNodeGraph()
 
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>(this, tr("Merge Connect To A"));
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
-    _useInputAForMergeAutoConnect->setHintToolTip( tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
-                                                      "A and B, input A is be preferred "
-                                                      "for auto-connection. When the node is disabled, B is always output, whether this is checked or not.") );
+    _useInputAForMergeAutoConnect->setHintToolTip(tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
+                                                     "A and B, input A is be preferred "
+                                                     "for auto-connection. When the node is disabled, B is always output, whether this is checked or not."));
     _nodegraphTab->addKnob(_useInputAForMergeAutoConnect);
 
     _showLinkLines = AppManager::createKnob<KnobBool>(this, tr("Show Link Lines"));
@@ -1763,6 +1763,53 @@ Settings::initializeKnobsNodeGraph()
                                        "or no GPU, it draws nothing. The \"Show GPU Regions\" action of the node graph "
                                        "toggles the same setting."));
     _nodegraphTab->addKnob(_showGpuRegions);
+
+    _nodeStylesSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Node Styles"));
+    _nodeStylesSeparator->setName("nodeStylesSeparator");
+    _nodegraphTab->addKnob(_nodeStylesSeparator);
+
+    _pipeShape = AppManager::createKnob<KnobChoice>(this, tr("Pipe Shape"));
+    _pipeShape->setName("pipeShape");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("straight", "Straight", tr("A straight line between the two connectors.").toStdString()));
+        entries.push_back(ChoiceOption("bezier", "Bezier", tr("A curve that leaves and enters each connector along its direction.").toStdString()));
+        _pipeShape->populateChoices(entries);
+    }
+    _pipeShape->setHintToolTip(tr("How a pipe is drawn when either of its nodes is drawn in the Flow style, or shows its "
+                                  "ports inside a shader or material network. Pipes between two Classic nodes are always "
+                                  "straight."));
+    _nodegraphTab->addKnob(_pipeShape);
+
+    {
+        std::vector<ChoiceOption> styles;
+        styles.push_back(ChoiceOption("classic", "Classic", tr("A box holding the name, with inputs arriving from around it and the "
+                                                               "output leaving from below.")
+                                                                .toStdString()));
+        styles.push_back(ChoiceOption("vertical", "Flow", tr("A compact body with the name beside it, inputs entering from the "
+                                                             "top, masks from the right and the output leaving from the bottom.")
+                                                              .toStdString()));
+        const struct {
+            KnobChoicePtr* knob;
+            const char* name;
+            QString label;
+            QString family;
+        } families[] = {
+            { &_imageNodeStyle, "imageNodeStyle", tr("Image Node Style"), tr("image nodes, and every node that is neither a USD nor a geometry node") },
+            { &_usdNodeStyle, "usdNodeStyle", tr("USD Node Style"), tr("USD nodes") },
+            { &_geometryNodeStyle, "geometryNodeStyle", tr("Geometry Node Style"), tr("geometry nodes: meshes, curves, points, volumes, particles and the loops and solvers that work on them") },
+        };
+        for (const auto& family : families) {
+            *family.knob = AppManager::createKnob<KnobChoice>(this, family.label);
+            (*family.knob)->setName(family.name);
+            (*family.knob)->populateChoices(styles);
+            (*family.knob)->setHintToolTip(tr("How the node graph draws %1. Dots and Backdrops keep their own look, and the "
+                                              "nodes inside a shader or material network always show their ports. Changing it "
+                                              "redraws the open graphs; node positions are kept.")
+                                               .arg(family.family));
+            _nodegraphTab->addKnob(*family.knob);
+        }
+    }
 
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");
@@ -2210,6 +2257,10 @@ Settings::setDefaultValues()
     _disconnectedArrowLength->setDefaultValue(35);
     _outputStubLength->setDefaultValue(20);
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
+    _pipeShape->setDefaultValue((int)ePipeShapeBezier);
+    _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
+    _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -2446,7 +2497,7 @@ Settings::warnChangedKnobs(const std::vector<KnobI*>& knobs)
                ( knobs[i] == _systemFontChoice.get() ) )
              && !didFontWarn ) {
             didFontWarn = true;
-            Dialogs::warningDialog(tr("Font change").toStdString(),
+            Notifications::warning(tr("Font change").toStdString(),
                                    tr("Changing the font requires a restart of %1.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         } else if ( knobs[i] == _texturesMode.get() ) {
             AppInstanceVec apps = appPTR->getAppInstances();
@@ -2464,8 +2515,8 @@ Settings::warnChangedKnobs(const std::vector<KnobI*>& knobs)
                     && !didOFXCacheWarn ) {
             didOFXCacheWarn = true;
             appPTR->clearPluginsLoadedCache(); // clear the cache for next restart
-            Dialogs::warningDialog( tr("OpenFX plugins path changed").toStdString(),
-                                    tr("The OpenFX plugins path change requires a restart of %1 to be effective.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).toStdString() );
+            Notifications::warning(tr("OpenFX plugins path changed").toStdString(),
+                                   tr("The OpenFX plugins path change requires a restart of %1 to be effective.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         }
     }
 } // Settings::warnChangedKnobs
@@ -2802,12 +2853,12 @@ Settings::tryLoadOpenColorIOConfig()
     if (isBuiltinOcioConfig(configFile)) {
         QString error;
         if (!loadBuiltinOcioConfig(configFile, &error)) {
-            Dialogs::errorDialog("OpenColorIO", tr("%1: %2").arg(configFile).arg(error).toStdString());
+            Notifications::error("OpenColorIO", tr("%1: %2").arg(configFile).arg(error).toStdString());
 
             return false;
         }
     } else if (!QFile::exists(configFile)) {
-        Dialogs::errorDialog("OpenColorIO", tr("%1: No such file.").arg(configFile).toStdString());
+        Notifications::error("OpenColorIO", tr("%1: No such file.").arg(configFile).toStdString());
 
         return false;
     }
@@ -2990,7 +3041,7 @@ Settings::onKnobValueChanged(KnobI* k,
     }
     if (ret) {
         if ( ( ( k == _hostName.get() ) || ( k == _customHostName.get() ) ) && !_restoringSettings ) {
-            Dialogs::warningDialog( tr("Host-name change").toStdString(), tr("Changing this requires a restart of %1 and clearing the OpenFX plug-ins load cache from the Cache menu.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).toStdString() );
+            Notifications::warning(tr("Host-name change").toStdString(), tr("Changing this requires a restart of %1 and clearing the OpenFX plug-ins load cache from the Cache menu.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         }
     }
 
@@ -4196,6 +4247,26 @@ Settings::OutputStyleEnum
 Settings::getOutputStyle() const
 {
     return (OutputStyleEnum)_outputStyle->getValue();
+}
+
+Settings::PipeShapeEnum
+Settings::getPipeShape() const
+{
+    return (PipeShapeEnum)_pipeShape->getValue();
+}
+
+Settings::NodeStyleEnum
+Settings::getNodeStyle(NodeFamilyEnum family) const
+{
+    switch (family) {
+    case eNodeFamilyUsd:
+        return (NodeStyleEnum)_usdNodeStyle->getValue();
+    case eNodeFamilyGeometry:
+        return (NodeStyleEnum)_geometryNodeStyle->getValue();
+    case eNodeFamilyImage:
+    default:
+        return (NodeStyleEnum)_imageNodeStyle->getValue();
+    }
 }
 
 std::string

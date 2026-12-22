@@ -34,6 +34,7 @@
 
 #include <QGraphicsScene>
 #include <QHBoxLayout>
+#include <QStatusBar>
 
 #ifdef DEBUG
 #include "Global/FloatingPointExceptions.h"
@@ -59,6 +60,7 @@
 #include "Gui/Histogram.h"
 #include "Gui/LiveSessionPresenceTracker.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/NotificationButton.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/Splitter.h"
@@ -129,6 +131,7 @@ Gui::setupUi()
     _imp->createLiveSessionUsersPanelGui();
     _imp->createGeoSpreadsheetPanelGui();
     _imp->createAssetGalleryPanelGui();
+    _imp->createMessagesPanelGui();
     ///Must be absolutely called once _nodeGraphArea has been initialized.
     _imp->createPropertiesBinGui();
 
@@ -141,6 +144,8 @@ Gui::setupUi()
 
     _imp->_errorLog = new LogWindow(0);
     _imp->_errorLog->hide();
+
+    statusBar()->addPermanentWidget(new NotificationButton(this, statusBar()));
 
     createDefaultLayoutInternal(false);
     noteDefaultLayout();

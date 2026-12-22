@@ -35,6 +35,9 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Kernel/KernelBinding.h"
 
+// The id of the geometry context, whose Context, Input, Output and Read From Input keep the plain plug-in IDs.
+#define kKernelContextIdGeometry "geo"
+
 NATRON_NAMESPACE_ENTER
 
 /** @brief A name a kernel reads without declaring it, with the kernel port type of its value. */
@@ -50,7 +53,7 @@ struct KernelContextAttribute {
 };
 
 /**
- * @brief What a kind of kernel graph (geometry, and later particles, images and channels) tells
+ * @brief What a kind of kernel graph (geometry, particles, and later images and channels) tells
  * the nodes inside it: how a program compiles against the context, which names it reads for free
  * and which attributes the Context and Output nodes list. Immutable and thread-safe.
  **/
@@ -60,6 +63,12 @@ public:
 
     // A readable name of the kind of graph, for messages.
     virtual std::string getName() const = 0;
+
+    /**
+     * @brief A short identifier of the kind of graph, such as "geo" or "particle", unique among
+     * contexts: it names the context's own Context, Input, Output and Read From Input plug-ins.
+     **/
+    virtual std::string getId() const = 0;
 
     /**
      * @brief The binding a program compiles against when it runs over the element class domain,

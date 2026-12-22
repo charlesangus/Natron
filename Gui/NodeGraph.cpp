@@ -77,6 +77,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/PortNodeGui.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -285,6 +286,11 @@ NodeGraph::~NodeGraph()
     QObject::disconnect(&_imp->_refreshCacheTextTimer, SIGNAL(timeout()), this, SLOT(updateCacheSizeText()));
 }
 
+namespace {
+// Whether gui no longer has the style its node's preference asks for.
+bool needsRestyle(const NodeGuiPtr& gui);
+} // anonymous namespace
+
 void
 NodeGraph::onSettingsSaved()
 {
@@ -313,6 +319,16 @@ NodeGraph::onSettingsSaved()
     _imp->invalidateLowDetailLayers(false);
     if (scene()) {
         scene()->update();
+    }
+
+    // Deferred: a save can come from code running in one of the items a restyle replaces.
+    const auto stale = [](const IndexedNodeGuiList& nodes) {
+        return std::any_of(nodes.begin(), nodes.end(), needsRestyle);
+    };
+    if (stale(_imp->_nodes) || stale(_imp->_nodesTrash)) {
+        QTimer::singleShot(0, this, [this]() {
+            restyleNodes();
+        });
     }
 }
 
@@ -721,31 +737,218 @@ private:
     NodeGraph* _graph;
     bool _userMovedFocus = false;
 };
+
+NodeGuiPtr
+makeNodeItem(NodeGui::StyleEnum style,
+             QGraphicsItem* root)
+{
+    switch (style) {
+    case NodeGui::eStyleDot:
+        return NodeGuiPtr(new DotGui(root));
+    case NodeGui::eStyleBackdrop:
+        return NodeGuiPtr(new BackdropGui(root));
+    case NodeGui::eStylePorts:
+        return NodeGuiPtr(new PortNodeGui(root));
+    case NodeGui::eStyleVertical:
+        return NodeGuiPtr(new VerticalNodeGui(root));
+    case NodeGui::eStyleClassic:
+    default:
+        return NodeGuiPtr(new NodeGui(root));
+    }
+}
+
+// Multi-instance nodes keep their item: their children follow the parent's.
+bool
+needsRestyle(const NodeGuiPtr& gui)
+{
+    NodePtr node = gui ? gui->getNode() : NodePtr();
+    if (!node || node->isMultiInstance() || !node->getParentMultiInstanceName().empty()) {
+        return false;
+    }
+
+    return NodeGui::styleFor(node) != gui->getStyle();
+}
+
+const char*
+styleName(NodeGui::StyleEnum style)
+{
+    switch (style) {
+    case NodeGui::eStylePorts:
+        return "ports";
+    case NodeGui::eStyleVertical:
+        return "vertical";
+    case NodeGui::eStyleDot:
+        return "dot";
+    case NodeGui::eStyleBackdrop:
+        return "backdrop";
+    case NodeGui::eStyleClassic:
+    default:
+        return "classic";
+    }
+}
 } // anonymous namespace
+
+void
+NodeGraph::restyleNodes()
+{
+    std::vector<NodeGuiPtr> stale;
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        if (needsRestyle(gui)) {
+            stale.push_back(gui);
+        }
+    }
+    QStringList dropped;
+    for (const NodeGuiPtr& gui : _imp->_nodesTrash) {
+        if (needsRestyle(gui)) {
+            dropped.push_back(QString::fromUtf8(gui->getNode()->getNodeId().c_str()));
+        }
+    }
+    if (stale.empty() && dropped.empty()) {
+        return;
+    }
+
+    for (const NodeGuiPtr& old : stale) {
+        NodePtr node = old->getNode();
+        const QPointF position = old->pos();
+        const bool selected = _imp->_selection.contains(old);
+        NodeSettingsPanel* panel = old->getSettingPanel();
+        const bool hadPanel = panel != 0;
+        const bool panelClosed = panel && panel->isClosed();
+        const bool panelFloating = panel && panel->isFloating();
+        const bool panelMinimized = old->isSettingsPanelMinimized();
+        const bool holdsPickedUpArrow = hasPickedUpArrow() && (_imp->_pickedUpArrowNode.lock() == old);
+        const int pickedUpInput = _imp->_pickedUpArrowInput;
+        const PickUpEndEnum pickedUpArrowEnd = _imp->_pickedUpArrowEnd;
+        if (holdsPickedUpArrow) {
+            forgetPickedUpArrow();
+        }
+
+        old->destroyGuiForRestyle();
+
+        NodeGuiPtr fresh = makeNodeItem(NodeGui::styleFor(node), _imp->_nodeRoot);
+        fresh->initialize(this, node);
+        {
+            QMutexLocker l(&_imp->_nodesMutex);
+            _imp->_nodes.push_back(fresh);
+        }
+        noteNodeAdded(fresh.get());
+        fresh->adoptHostOverlay(old.get());
+        fresh->refreshPosition(position.x(), position.y(), true);
+        fresh->initializeInputs();
+        const NodesWList& outputs = node->getGuiOutputs();
+        for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+            NodePtr output = it->lock();
+            if (output) {
+                output->doRefreshEdgesGUI();
+            }
+        }
+        Edge* pickedUp = holdsPickedUpArrow ? fresh->getInputArrow(pickedUpInput) : 0;
+        if (pickedUp) {
+            pickUpArrow(pickedUp, pickedUpArrowEnd);
+        }
+        if (selected && _imp->_selection.push_back(fresh)) {
+            fresh->setUserSelected(true);
+        }
+        if (hadPanel) {
+            if (panelFloating) {
+                fresh->ensurePanelCreatedFloating();
+            } else {
+                fresh->ensurePanelCreated(panelMinimized);
+            }
+            NodeSettingsPanel* freshPanel = fresh->getSettingPanel();
+            if (panelClosed && freshPanel && !freshPanel->isClosed()) {
+                freshPanel->setClosed(true);
+            }
+        }
+        dropped.push_back(QString::fromUtf8(node->getNodeId().c_str()));
+    }
+
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        gui->rebuildLinkLines();
+    }
+    scheduleLoopBlockRefresh(true);
+    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : 0;
+    if (history) {
+        history->dropEntriesTouchingNodes(dropped);
+    }
+    _imp->invalidateLowDetailLayers(false);
+    if (scene()) {
+        scene()->update();
+    }
+} // NodeGraph::restyleNodes
+
+QVariantList
+NodeGraph::nodeItemState(const QString& scriptName) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        const QPointF position = gui->pos();
+
+        return QVariantList() << QString::fromUtf8(styleName(gui->getStyle())) << position.x() << position.y() << gui->getIsSelected();
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::inputEdgeState(const QString& scriptName,
+                          int inputNb) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        Edge* edge = gui->getInputArrow(inputNb);
+        if (!edge) {
+            return QVariantList();
+        }
+        const NodeGuiPtr source = edge->getSource();
+        const NodePtr sourceNode = source ? source->getNode() : NodePtr();
+        const QString sourceName = sourceNode ? QString::fromStdString(sourceNode->getScriptName()) : QString();
+
+        return QVariantList() << sourceName << (source && _imp->_nodes.contains(source)) << edge->isVisible();
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::nodeDecorationRects(const QString& scriptName) const
+{
+    QVariantList rects;
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        std::vector<NodeGui::DecorationRect> all = gui->getDecorationSceneRects();
+        std::vector<NodeGui::DecorationRect> covered;
+        if (const VerticalNodeGui* vertical = dynamic_cast<const VerticalNodeGui*>(gui.get())) {
+            covered = vertical->getConnectorSceneRects();
+        }
+        all.insert(all.end(), covered.begin(), covered.end());
+        for (const NodeGui::DecorationRect& rect : all) {
+            rects.push_back(QVariant(QVariantList() << rect.name << rect.shown << rect.sceneRect.x() << rect.sceneRect.y() << rect.sceneRect.width() << rect.sceneRect.height()));
+        }
+
+        return rects;
+    }
+
+    return rects;
+}
 
 NodeGuiPtr
 NodeGraph::createNodeGUI(const NodePtr & node,
                          const CreateNodeArgs& args)
 {
-    NodeGuiPtr node_ui;
     Dot* isDot = dynamic_cast<Dot*>( node->getEffectInstance().get() );
     Backdrop* isBd = dynamic_cast<Backdrop*>( node->getEffectInstance().get() );
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( node->getEffectInstance().get() );
-    // Network nodes, and Groups nested in a network, draw their ports as rows.
-    const NetworkPorts* isNetwork = networkPortsOf(node);
-    // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
-    const bool isMissingShader = dynamic_cast<MissingPluginNode*>(node->getEffectInstance().get()) && dynamic_cast<NetworkBuilder*>(node->getGroup().get());
-
-    if (isDot) {
-        node_ui.reset( new DotGui(_imp->_nodeRoot) );
-    } else if (isBd) {
-        node_ui.reset( new BackdropGui(_imp->_nodeRoot) );
-    } else if (isNetwork || isMissingShader) {
-        node_ui.reset(new PortNodeGui(_imp->_nodeRoot));
-    } else {
-        node_ui.reset( new NodeGui(_imp->_nodeRoot) );
-    }
-    assert(node_ui);
+    NodeGuiPtr node_ui = makeNodeItem(NodeGui::styleFor(node), _imp->_nodeRoot);
     node_ui->initialize(this, node);
 
     // A backdrop from a serialization already has the layout it was saved with.

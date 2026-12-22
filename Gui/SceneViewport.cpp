@@ -107,6 +107,7 @@
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUVProject.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -2553,20 +2554,7 @@ struct SceneViewportRenderer::Implementation {
     // Needs stageMutex.
     void readCameraExposure()
     {
-        CameraExposure exposure;
-        if (const UsdGeomCamera camera = lookThroughCamera()) {
-            for (const UsdAttribute& attribute : { camera.GetExposureAttr(), camera.GetExposureTimeAttr(), camera.GetExposureIsoAttr(),
-                                                   camera.GetExposureFStopAttr(), camera.GetExposureResponsivityAttr() }) {
-                exposure.authored = exposure.authored || (attribute && attribute.HasAuthoredValue());
-            }
-            if (exposure.authored) {
-                const double scale = camera.ComputeLinearExposureScale(UsdTimeCode(timeCode()));
-                if (std::isfinite(scale) && (scale > 0.)) {
-                    exposure.scale = scale;
-                    exposure.stops = std::log2(scale);
-                }
-            }
-        }
+        const CameraExposure exposure = CameraExposureOps::read(lookThroughCamera(), UsdTimeCode(timeCode()));
         std::lock_guard<std::mutex> l(cameraExposureMutex);
         cameraExposure = exposure;
     }
@@ -6698,6 +6686,11 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
     const std::lock_guard<std::mutex> syncLock(_imp->syncMutex);
     // The stage composes what the editor stacks over the payload, so that is what it is synced to.
     const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
+    if (editor) {
+        const double fps = (framesPerSecond > 0.) ? framesPerSecond : _imp->framesPerSecond.load();
+        const double shownFrame = (framesPerSecond > 0.) ? frame : _imp->frame.load();
+        editor->setTimeCode((fps > 0.) ? (shownFrame * payload.getMetadata().timeCodesPerSecond / fps) : shownFrame);
+    }
     std::string stagedError;
     const ScenePayload staged = editor ? editor->stagedPayload(payload, &stagedError) : payload;
     if (!stagedError.empty()) {
@@ -6720,6 +6713,10 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         // Playback and draw rule edits sync the stack the stage has: these leave the stage as it
         // is, so the paints that read it go on meanwhile.
         std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+        if (editor && _imp->sceneStage && _imp->sceneStage->isValid()) {
+            const Implementation::Span span(_imp.get(), "prepareSharedEdits");
+            editor->prepareSharedEdits(*_imp->sceneStage);
+        }
         unchanged = _imp->sceneStage && _imp->sceneStage->isValid() && _imp->loadRulesMade && (_imp->shown == !payload.isEmpty())
             && !((serial != 0) && (serial > _imp->previewClearAfter.load())) && _imp->sceneStage->isSyncedTo(staged)
             && (_imp->sceneStage->getEditCount() == _imp->stageEditCount) && !(editor && editor->hasPendingEdits());
@@ -6837,7 +6834,14 @@ SceneViewportRenderer::refreshStageEdits()
     SceneWriteBarrier::ReadScope read;
     {
         std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
-        if (!_imp->sceneStage || !_imp->sceneStage->isValid() || !editor->hasPendingEdits()) {
+        if (!_imp->sceneStage || !_imp->sceneStage->isValid()) {
+            return false;
+        }
+        {
+            const Implementation::Span span(_imp.get(), "prepareSharedEdits");
+            editor->prepareSharedEdits(*_imp->sceneStage);
+        }
+        if (!editor->hasPendingEdits()) {
             return false;
         }
     }
@@ -6886,12 +6890,15 @@ SceneViewportRenderer::setScene(const ScenePayload& payload,
     return true;
 }
 
-void
+bool
 SceneViewportRenderer::setFrame(double frame,
                                 double framesPerSecond)
 {
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    const std::shared_ptr<SceneStageEditor> editor = _imp->getStageEditor();
+
+    return editor && editor->setTimeCode(_imp->timeCode());
 }
 
 void
@@ -10755,6 +10762,12 @@ SceneViewportRenderer::getBackgroundColor(float rgb[3]) const
     for (int c = 0; c < 3; ++c) {
         rgb[c] = _imp->backgroundShown[c];
     }
+}
+
+void
+SceneViewportRenderer::setMtlxColour(const std::shared_ptr<const MtlxColour>& colour)
+{
+    _imp->progressive->setMtlxColour(colour);
 }
 
 void
@@ -16457,7 +16470,9 @@ SceneViewport::setFrame(double frame,
 
         return;
     }
-    _imp->renderer.setFrame(frame, framesPerSecond);
+    if (_imp->renderer.setFrame(frame, framesPerSecond)) {
+        _imp->requestGuideEdit();
+    }
     update();
 }
 
@@ -19523,6 +19538,12 @@ SceneViewport::paintGL()
     _imp->renderer.setRecordDrawnGuides(property("natronSceneRecordGuides").toBool());
     _imp->renderer.setRecordDrawnBoxes(property("natronSceneRecordBoxes").toBool());
     _imp->renderer.setRecordBudget(property("natronSceneRecordBudget").toBool());
+    {
+        // Read at every paint: the project's colour can change without the scene changing.
+        const NodePtr viewed = _imp->sceneNode.lock();
+        const AppInstancePtr app = viewed ? viewed->getApp() : AppInstancePtr();
+        _imp->renderer.setMtlxColour(HydraRender::mtlxColourOf(app ? app->getProject().get() : nullptr));
+    }
     SceneViewportRenderer::RenderStatusEnum status = SceneViewportRenderer::eRenderStatusBusy;
     // Whether this paint shows a Storm frame no paint showed before.
     bool newStormFrame = false;

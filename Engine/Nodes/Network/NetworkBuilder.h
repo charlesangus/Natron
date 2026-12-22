@@ -62,7 +62,9 @@ public:
     /**
      * @brief Whether pluginId is a network node type (see NetworkNode::registerPlugin()) or a
      * builder (see registerBuilderPlugin()) with one of this builder's targets: the types a user
-     * creates inside its graph, though they may be for internal use only.
+     * creates inside its graph, though they may be for internal use only. A network node type
+     * another kernel context owns (see kernelContextHostsPlugin()) is not, judged by the context
+     * of the innermost kernel graph holding this builder or being it.
      **/
     bool hostsPlugin(const std::string& pluginId) const;
 
@@ -120,7 +122,8 @@ public:
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
      * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
      * Input or a result node, elsewhere a Group connector; a graph input beyond
-     * getGraphInputCount(), and an Input where there are graph inputs; and, in a kernel-target builder, a
+     * getGraphInputCount(), and an Input where there are graph inputs; a network node type another
+     * kernel context owns, as hostsPlugin() judges; and, in a kernel-target builder, a
      * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Builders of other
      * targets, such as material builders, nest freely. *reason, if given, receives why.
      **/
@@ -183,6 +186,9 @@ protected:
 private:
     // The active NetworkNodeLayout::graphInput nodes of the graph.
     int countGraphInputs() const;
+
+    // False for a network node type another kernel context than this builder's owns.
+    bool hostsKernelContextOf(const std::string& pluginId) const;
 
     const std::vector<std::string> _targets;
 };

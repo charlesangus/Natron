@@ -104,3 +104,18 @@ Shows and publishes the difference between two scenes. A `USDDiffWrite` node tak
 
 - 2026-11-24 — **Both (user):** an inspector mode that compares one prim across two nodes' stages, and a node that writes only the delta between two input stages as a layer, with USDLayerWriter semantics.
 - 2026-11-24 — One milestone in three phases, sharing one diff core. It depends on M571 - Prim Inspector Value Sources so the inspector rewrite lands once, and on M520 for the new node's submenu (planner).
+- 2026-12-22 — Params→knob audit (P2.T3), no gaps:
+  | Control | Scope | Knob / input / reason | Label | Status |
+  |---|---|---|---|---|
+  | base | In | input 0 "Base" (kInputs[0], scene) | Base | OK |
+  | layer | In | input 1 "Layer" (kInputs[1], scene) | Layer | OK |
+  | fileName | In | KnobOutputFile `filename` (as USDWrite, for NatronRenderer -w) | File | OK (intended script name) |
+  | out | In | output scene = args.getInputScene(1), USDDiffWrite.cpp:275 | n/a | OK |
+  | preTasks/postTasks/task/dispatcher.* | Out | render queue / Render button / NatronRenderer -w | n/a | OK, no knobs |
+  | user | Out | built-in user knobs | n/a | OK |
+  | Frame Range | In | KnobChoice `frameRange`, Project/Manual, default Project; same ids, labels, tooltips as USDWrite | Frame Range | OK |
+  | First Frame / Last Frame | In | KnobInt `firstFrame`/`lastFrame`, default 0, shown only when Manual, seeded from project range on switch | First Frame / Last Frame | OK |
+  | Asset Paths | In | KnobChoice `assetPaths`, relative/absolute, default Relative; same as USDWrite | Asset Paths | OK |
+  | Export Live Textures | In | KnobBool `exportLiveTextures`, default on | Export Live Textures | OK |
+  | USDWrite exportMode, stripLayersAboveBreaks, saveCollisions, preview | not listed In (Layered/collision/preview modes) | none | n/a | OK, absent |
+- 2026-12-22 — USDDiffWrite's File knob is `filename` (label File), as USDWrite's, because the command-line renderer looks for that name. The written file takes Layer's time codes per second and the project's frames per second, as USDWrite does. Its doc page is not in the bundled node help, as USDWrite's is not (PM).

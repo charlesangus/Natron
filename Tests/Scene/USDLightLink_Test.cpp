@@ -38,6 +38,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
 #include <QString>
 
 #include <pxr/usd/usd/collectionAPI.h>
@@ -891,6 +892,54 @@ TEST_F(USDLightLinkTest, RowButtonsOfTheTwoListsDoNotMix)
     KnobString* name = dynamic_cast<KnobString*>(node->getKnobByName(rowKnob(kUSDLightLinkCollectionName, 1)).get());
     ASSERT_TRUE(name != nullptr);
     EXPECT_EQ(std::string(), name->getValue());
+}
+
+// In the GUI a viewer render usually holds the node when a row is added and filled in, so its edits
+// are queued and reach the render threads only once that render ends.
+TEST_F(USDLightLinkTest, ARowAddedAfterAnotherAndThenEditedReachesTheStage)
+{
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+
+    for (const bool whileRendering : { false, true }) {
+        SCOPED_TRACE(whileRendering ? "edited while a render holds the node" : "edited with no render");
+        NodePtr node = linker(readUsda(kWorld), 1);
+        ASSERT_TRUE(node != nullptr);
+        setRule(node, 1, kKey, kHero, "");
+        PXR_NS::UsdStageRefPtr stage = composed(node);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(Paths({ kHero }), includesOf(stage, kKey));
+
+        {
+            const QueueWritesScope queueWrites;
+            std::unique_ptr<RenderingFlagSetter> rendering(whileRendering ? new RenderingFlagSetter(node) : nullptr);
+            press(node, "addAfter1");
+            ASSERT_TRUE(bool(node->getKnobByName(rowKnob(kUSDLightLinkRuleLight, 2))));
+            setRule(node, 2, kKey, kFloor, "");
+            rendering.reset();
+        }
+        QCoreApplication::processEvents();
+        stage = composed(node);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(Paths({ kFloor, kHero }), includesOf(stage, kKey));
+        EXPECT_TRUE(reaches(stage, kKey, kHead));
+        EXPECT_TRUE(reaches(stage, kKey, kFloor));
+
+        {
+            const QueueWritesScope queueWrites;
+            std::unique_ptr<RenderingFlagSetter> rendering(whileRendering ? new RenderingFlagSetter(node) : nullptr);
+            setString(node, rowKnob(kUSDLightLinkRuleExcludes, 2), kHero);
+            rendering.reset();
+        }
+        QCoreApplication::processEvents();
+        stage = composed(node);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(Paths({ kHero }), excludesOf(stage, kKey));
+        EXPECT_FALSE(reaches(stage, kKey, kHead));
+        EXPECT_TRUE(reaches(stage, kKey, kFloor));
+    }
 }
 
 TEST_F(USDLightLinkTest, WithNoInputTheRulesWarnAndTheSceneStaysEmpty)

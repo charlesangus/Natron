@@ -75,7 +75,9 @@ expressionLayout()
     layout.label = "Expression";
     layout.description = "Sets every sample of each curve to a kernel expression of its value @V, its index @I, its frame "
                          "@Frame, its time @Time and the second input's curve of the same name @opinput1_V. The curves "
-                         "take up to six expressions in turn.";
+                         "take up to six expressions in turn. Kernel arithmetic is single precision: a sample an "
+                         "expression changes comes out within float rounding of its result (about 7 significant "
+                         "digits); a sample it leaves unchanged keeps its full precision.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetExpression.png";
     layout.category = "Kernels";

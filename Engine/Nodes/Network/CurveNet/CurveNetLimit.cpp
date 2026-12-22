@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -322,11 +323,17 @@ CurveNetLimit::cook(const CurveNetCookContext& context,
         if (quantizeIndex != CurveNetQuantize::Off) {
             const double step = CurveNetOperator::toSamples(indexStep, units, in);
             const double offset = CurveNetOperator::toSamples(indexOffset, units, in);
+            // A fractional or out-of-range index reads the curve under the Curve page's modes.
+            CurveNetSampleSet holder;
+            if (!holder.addCurve(CurveNetDescription(*outCurve), curveError)) {
+                return false;
+            }
+            const CurveNetSampleSet::SampledCurve& resolved = holder.curve(0);
             for (std::size_t i = 0; i < n; ++i) {
                 if (cancelledAt(i)) {
                     return false;
                 }
-                y[i] = in.sampleAtIndex(offset + step * quantize(quantizeIndex, ((double)i - offset) / step));
+                y[i] = resolved.sampleAtIndex(offset + step * quantize(quantizeIndex, ((double)i - offset) / step));
             }
         }
         if (quantizeValue != CurveNetQuantize::Off) {

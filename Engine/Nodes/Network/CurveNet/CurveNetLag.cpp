@@ -73,7 +73,8 @@ lagLayout()
                                            (int)CurveNetLagMethod::LagValue,
                                            "What counts as moving up: a rising value, or a value moving away from 0. Lag "
                                            "Magnitude moves all the scoped curves together as one vector with only the up "
-                                           "values, and its curves must share their range and rate."),
+                                           "values, limiting the length of its speed and acceleration, and its curves must "
+                                           "share their range and rate."),
         CurveNetOperator::upDownAttribute(kCurveNetLagParamLag, page, 0.1, 0., 1.,
                                           "The time, in Units, the curves take to cover 90% of a jump, moving up and "
                                           "moving down. 0 follows the input exactly."),
@@ -113,6 +114,77 @@ struct LagSettings {
     bool clampAcceleration = false;
     CurveNetUnits units = CurveNetUnits::Seconds;
 };
+
+/*
+ * Limits the step and the change of step of the components ys, taken together as one vector, to the
+ * lengths maxSlope and maxAcceleration allow, scaling every component alike so the direction is kept.
+ */
+bool
+clampMagnitude(const CurveNetCookContext& context,
+               const LagSettings& settings,
+               const CurveNetKnobValues& maxSlope,
+               const CurveNetKnobValues& maxAcceleration,
+               const std::string& name,
+               double samplesPerUnit,
+               std::vector<std::vector<double>>* ys,
+               std::string* error)
+{
+    const std::size_t components = ys->size();
+    const std::size_t n = components ? (*ys)[0].size() : 0;
+    const auto scaleToLength = [](std::vector<double>* v, double limit) {
+        double squared = 0.;
+        for (const double x : *v) {
+            squared += x * x;
+        }
+        const double length = std::sqrt(squared);
+        if (length > limit) {
+            const double scale = limit / length;
+            for (double& x : *v) {
+                x *= scale;
+            }
+        }
+    };
+    std::vector<double> speed(components, 0.), step(components);
+    for (std::size_t i = 1; i < n; ++i) {
+        if ((i % kCurveNetCookCancelInterval == 0) && context.isCancelled()) {
+            return false;
+        }
+        for (std::size_t c = 0; c < components; ++c) {
+            step[c] = (*ys)[c][i] - (*ys)[c][i - 1];
+        }
+        if (settings.clampAcceleration) {
+            const double limit = maxAcceleration[i];
+            if (!(limit >= 0.)) {
+                *error = "The maximum acceleration of the curve " + name + " must be 0 or more";
+
+                return false;
+            }
+            std::vector<double> change(components);
+            for (std::size_t c = 0; c < components; ++c) {
+                change[c] = step[c] - speed[c];
+            }
+            scaleToLength(&change, limit / (samplesPerUnit * samplesPerUnit));
+            for (std::size_t c = 0; c < components; ++c) {
+                step[c] = speed[c] + change[c];
+            }
+        }
+        if (settings.clampSlope) {
+            const double limit = maxSlope[i];
+            if (!(limit >= 0.)) {
+                *error = "The maximum slope of the curve " + name + " must be 0 or more";
+
+                return false;
+            }
+            scaleToLength(&step, limit / samplesPerUnit);
+        }
+        for (std::size_t c = 0; c < components; ++c) {
+            (*ys)[c][i] = (*ys)[c][i - 1] + step[c];
+        }
+        speed = step;
+    }
+
+    return true;
+}
 
 /*
  * Lags the components xs, all with the timing of curve, into ys. One component unless the method
@@ -175,6 +247,9 @@ lagComponents(const CurveNetCookContext& context,
     if (!settings.clampSlope && !settings.clampAcceleration) {
         return true;
     }
+    if (magnitude) {
+        return clampMagnitude(context, settings, *maxSlope[0], *maxAcceleration[0], name, samplesPerUnit, ys, error);
+    }
     for (std::size_t c = 0; c < components; ++c) {
         std::vector<double>& y = (*ys)[c];
         double speed = 0.;
@@ -185,7 +260,7 @@ lagComponents(const CurveNetCookContext& context,
             double step = y[i] - y[i - 1];
             if (settings.clampAcceleration) {
                 const double up = (*maxAcceleration[0])[i];
-                const double down = (*maxAcceleration[magnitude ? 0 : 1])[i];
+                const double down = (*maxAcceleration[1])[i];
                 if (!(up >= 0.) || !(down >= 0.)) {
                     *error = "The maximum acceleration of the curve " + name + " must be 0 or more";
 
@@ -196,7 +271,7 @@ lagComponents(const CurveNetCookContext& context,
             }
             if (settings.clampSlope) {
                 const double up = (*maxSlope[0])[i];
-                const double down = (*maxSlope[magnitude ? 0 : 1])[i];
+                const double down = (*maxSlope[1])[i];
                 if (!(up >= 0.) || !(down >= 0.)) {
                     *error = "The maximum slope of the curve " + name + " must be 0 or more";
 

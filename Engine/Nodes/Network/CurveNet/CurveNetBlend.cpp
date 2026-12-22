@@ -114,7 +114,7 @@ blendLayout()
     return layout;
 }
 
-typedef const CurveNetSampleSet::SampledCurve* CurvePtr;
+typedef const CurveNetSampleSet::SampledCurve* SampledCurvePtr;
 
 const double kDegrees = 57.295779513082320876798154814105;
 
@@ -244,8 +244,8 @@ struct BlendSettings {
 // A source curve, or rotation triple, with the weight curve of its input; null weighs 0.
 struct BlendSource {
     int port = 0;
-    CurvePtr curves[3] = { nullptr, nullptr, nullptr };
-    CurvePtr weight = nullptr;
+    SampledCurvePtr curves[3] = { nullptr, nullptr, nullptr };
+    SampledCurvePtr weight = nullptr;
 };
 
 // One unit of work: a base curve, or a rotation triple of base curves, and its sources, the base first.
@@ -257,8 +257,8 @@ struct BlendUnit {
 
 // Reads curve at sample i of the output frame, which is frameCurve's grid.
 double
-valueAt(CurvePtr curve,
-        CurvePtr frameCurve,
+valueAt(SampledCurvePtr curve,
+        SampledCurvePtr frameCurve,
         std::size_t i,
         double frame)
 {
@@ -519,17 +519,17 @@ CurveNetBlend::cook(const CurveNetCookContext& context,
     if (!base) {
         return !context.isCancelled();
     }
-    std::vector<std::map<std::string, CurvePtr>> byName(inputs.size());
+    std::vector<std::map<std::string, SampledCurvePtr>> byName(inputs.size());
     for (std::size_t j = 1; j < inputs.size(); ++j) {
         for (std::size_t c = 0; inputs[j] && c < inputs[j]->curveCount(); ++c) {
             byName[j][inputs[j]->curve(c).name()] = &inputs[j]->curve(c);
         }
     }
-    const auto weightOf = [&](int port) -> CurvePtr {
+    const auto weightOf = [&](int port) -> SampledCurvePtr {
         const int index = port - (settings.omitFirstWeight ? 2 : 1);
         return (weights && (index >= 0) && (index < (int)weights->curveCount())) ? &weights->curve(index) : nullptr;
     };
-    const CurvePtr firstWeight = (weights && (weights->curveCount() > 0)) ? &weights->curve(0) : nullptr;
+    const SampledCurvePtr firstWeight = (weights && (weights->curveCount() > 0)) ? &weights->curve(0) : nullptr;
 
     std::vector<std::string> names;
     for (std::size_t c = 0; c < base->curveCount(); ++c) {
@@ -567,7 +567,7 @@ CurveNetBlend::cook(const CurveNetCookContext& context,
                 source.weight = weightOf(port);
                 bool complete = true;
                 for (int a = 0; a < 3; ++a) {
-                    const std::map<std::string, CurvePtr>::const_iterator found = byName[port].find(axes[a]);
+                    const std::map<std::string, SampledCurvePtr>::const_iterator found = byName[port].find(axes[a]);
                     complete = complete && (found != byName[port].end());
                     source.curves[a] = complete ? found->second : nullptr;
                 }
@@ -585,7 +585,7 @@ CurveNetBlend::cook(const CurveNetCookContext& context,
         BlendUnit unit;
         unit.outputs[0] = c;
         for (int port = 1; port < (int)inputs.size(); ++port) {
-            const std::map<std::string, CurvePtr>::const_iterator found = byName[port].find(names[c]);
+            const std::map<std::string, SampledCurvePtr>::const_iterator found = byName[port].find(names[c]);
             if (found != byName[port].end()) {
                 BlendSource source;
                 source.port = port;
@@ -606,8 +606,8 @@ CurveNetBlend::cook(const CurveNetCookContext& context,
     }
     CurveNetGenerator::forEachCurve(units.size(), [&](std::size_t u) {
         const BlendUnit& unit = units[u];
-        const CurvePtr baseCurve = unit.sources[0].curves[0];
-        const CurvePtr frameCurve = firstWeight ? firstWeight : baseCurve;
+        const SampledCurvePtr baseCurve = unit.sources[0].curves[0];
+        const SampledCurvePtr frameCurve = firstWeight ? firstWeight : baseCurve;
         const std::size_t count = frameCurve->sampleCount();
         const std::size_t sourceCount = unit.sources.size();
         for (int a = 0; a < unit.size; ++a) {
@@ -628,7 +628,7 @@ CurveNetBlend::cook(const CurveNetCookContext& context,
             }
             const double frame = frameCurve->frameAtIndex((double)i);
             for (std::size_t s = 0; s < sourceCount; ++s) {
-                const CurvePtr weight = unit.sources[s].weight;
+                const SampledCurvePtr weight = unit.sources[s].weight;
                 weightValues[s] = weight ? valueAt(weight, frameCurve, i, frame) : 0.;
             }
             if (unit.size == 1) {

@@ -40,7 +40,7 @@ Maximum, Minimum, Value Step and Value Offset can be animated or driven by an ex
 
 The steps run in this order: Quantize Index, then Quantize Value, then Normalize, then Positive Only, then Type.
 
-With s the Index Step and o the Index Offset in samples, sample i takes the input at o + s x q((i - o) / s), where q is the ceiling, floor or rounding; a position between two samples reads the curve through its interpolation, and one past the ends reads through its extend modes. With step v and offset w, a value x becomes w + v x q((x - w) / v).
+With s the Index Step and o the Index Offset in samples, sample i takes the input at o + s x q((i - o) / s), where q is the ceiling, floor or rounding; a position between two samples reads the curve through the interpolation the Curve page gives it, and one past the ends through the extend modes it gives it (the input's own under From Input). With step v and offset w, a value x becomes w + v x q((x - w) / v).
 
 Loop maps x to Minimum + the remainder of (x - Minimum) over (Maximum - Minimum). Zigzag does the same over twice that width and folds the second half back down.
 

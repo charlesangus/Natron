@@ -174,6 +174,28 @@ TEST_F(CurveKernelBinding, VTimesTwo)
     EXPECT_EQ(3., out.curve(1).startFrame());
 }
 
+TEST_F(CurveKernelBinding, UnchangedSamplesKeepDoublePrecision)
+{
+    const std::vector<double> samples = { 0.1, 1. / 3., 1e-300, -2.5 };
+    const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("a", samples) });
+
+    CurveNetSampleSet identity;
+    runOk("@V = @V;", input, &identity);
+    ASSERT_EQ(1u, identity.curveCount());
+    EXPECT_EQ(samples, identity.curve(0).samples());
+
+    CurveNetSampleSet partial;
+    runOk("if (@I == 1) @V *= 2;", input, &partial);
+    ASSERT_EQ(1u, partial.curveCount());
+    const std::vector<double>& out = partial.curve(0).samples();
+    ASSERT_EQ(samples.size(), out.size());
+    EXPECT_EQ(samples[0], out[0]);
+    EXPECT_EQ(double(float(samples[1]) * 2.f), out[1]);
+    EXPECT_NE(samples[1] * 2., out[1]);
+    EXPECT_EQ(samples[2], out[2]);
+    EXPECT_EQ(samples[3], out[3]);
+}
+
 TEST_F(CurveKernelBinding, BuiltinsPerSample)
 {
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("a", { 0., 0., 0. }, 24., 10.), makeCurve("b", { 0., 0. }, 48., 0.) });

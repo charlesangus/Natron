@@ -64,7 +64,9 @@ wrangleLayout()
     layout.label = "Wrangle";
     layout.description = "Runs a snippet of kernel code once for every sample of each curve, with @V the sample's value. "
                          "Its user parameters are read with ch and its relatives, at every sample when they are "
-                         "animated.";
+                         "animated. Kernel arithmetic is single precision: a sample the snippet changes comes out within "
+                         "float rounding of its result (about 7 significant digits); a sample it leaves unchanged "
+                         "keeps its full precision.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetWrangle.png";
     layout.category = "Kernels";

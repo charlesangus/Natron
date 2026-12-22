@@ -151,7 +151,9 @@ CurveKernelGraph::getPluginDescription() const
     return "Builds a curve kernel from a network of nodes. Dive into the node to add nodes and connect their "
            "ports. The kernel runs once for every sample of each curve of in whose name Scope matches, with "
            "the attribute V the sample's value, and in1 supplies more curves to read by name. A Write "
-           "Attribute of V changes the curve; the other curves pass through.";
+           "Attribute of V changes the curve; the other curves pass through. Kernel arithmetic is single "
+           "precision: a sample the kernel changes comes out within float rounding of its result (about 7 "
+           "significant digits); a sample it leaves unchanged keeps its full precision.";
 }
 
 void

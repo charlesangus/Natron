@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cfloat>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -76,10 +78,11 @@ protected:
     }
 };
 
-// Samples a float holds exactly, so that the kernel's single precision computes what Math does.
+// The kernel's V is single precision: samples a float holds exactly match Math bitwise, the others round to
+// the float product and lie within float rounding of Math.
 TEST_F(CurveNetWrangle, VTimesTwoEqualsMathMultiplyBitwise)
 {
-    const std::vector<double> samples = { 0.15625, -0., -3.75, 65536.5, (double)(1.f / 3.f), 1e-30f, -7. };
+    const std::vector<double> samples = { 0.15625, -0., -3.75, 65536.5, (double)(1.f / 3.f), 1e-30f, -7., 0.1, 1. / 3., 1e-300 };
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples, 48., 3.), makeCurve("ty", samples) });
 
     setText(kCurveNetWrangleParamSnippet, "@V *= 2;");
@@ -109,7 +112,13 @@ TEST_F(CurveNetWrangle, VTimesTwoEqualsMathMultiplyBitwise)
         const std::vector<double>& actual = wrangled.curve(c).samples();
         ASSERT_EQ(expected.size(), actual.size());
         for (std::size_t i = 0; i < expected.size(); ++i) {
-            EXPECT_EQ(0, std::memcmp(&expected[i], &actual[i], sizeof(double))) << c << " " << i;
+            if (double(float(samples[i])) == samples[i]) {
+                EXPECT_EQ(0, std::memcmp(&expected[i], &actual[i], sizeof(double))) << c << " " << i;
+            } else {
+                EXPECT_EQ(float(samples[i]) * 2.f, float(actual[i])) << c << " " << i;
+                EXPECT_NE(expected[i], actual[i]) << c << " " << i;
+                EXPECT_LE(std::abs(expected[i] - actual[i]), std::abs(expected[i]) * FLT_EPSILON + FLT_MIN) << c << " " << i;
+            }
         }
         EXPECT_EQ(multiplied.curve(c).sampleRate(), wrangled.curve(c).sampleRate());
         EXPECT_EQ(multiplied.curve(c).startFrame(), wrangled.curve(c).startFrame());

@@ -279,6 +279,10 @@ TEST_F(CurveNetLimit, QuantizeValueAndIndex)
     // Past the last sample the curve holds.
     setChoice(kCurveNetLimitParamQuantizeIndex, (int)CurveNetQuantize::Ceiling);
     expectSamples({ 0., 30., 30., 30., 60., 60., 60., 80., 80. }, cookSamples(ramp), "index ceiling");
+    // Slope set on the Curve page carries the ramp on past the last sample instead.
+    setChoice(kCurveNetNodeParamExtendRight, 1 + (int)NATRON_NAMESPACE::CurveNetExtend::Slope);
+    expectSamples({ 0., 30., 30., 30., 60., 60., 60., 90., 90. }, cookSamples(ramp), "index ceiling with Curve page slope");
+    setChoice(kCurveNetNodeParamExtendRight, 0);
     setNumber(kCurveNetLimitParamIndexOffset, 1.);
     setChoice(kCurveNetLimitParamQuantizeIndex, (int)CurveNetQuantize::Floor);
     expectSamples({ 0., 10., 10., 10., 40., 40., 40., 70., 70. }, cookSamples(ramp), "index floor with offset");

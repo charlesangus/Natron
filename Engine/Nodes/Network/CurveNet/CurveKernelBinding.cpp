@@ -25,6 +25,7 @@
 
 #include "CurveKernelBinding.h"
 
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -470,7 +471,12 @@ CurveKernelWorker::scatter(std::size_t first,
         }
         const float* in = registers.f(b.registers[0]);
         for (int l = 0; l < laneCount; ++l) {
-            samples[first + std::size_t(l)] = double(in[l]);
+            double& sample = samples[first + std::size_t(l)];
+            // V is single precision in the kernel; a lane that still holds the value gathered from it keeps the
+            // double sample, so only the values the program changes are rounded to float.
+            if (std::bit_cast<std::uint32_t>(in[l]) != std::bit_cast<std::uint32_t>(float(sample))) {
+                sample = double(in[l]);
+            }
         }
     }
 }

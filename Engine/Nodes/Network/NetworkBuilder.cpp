@@ -112,8 +112,8 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 
         return false;
     }
-    if (isHostedHere(pluginId)) {
-        return true;
+    if (!hostTargetsOf(pluginId).empty()) {
+        return isHostedHere(pluginId);
     }
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
@@ -153,8 +153,8 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
             return true;
         }
     }
-    if (isHostedHere(pluginId)) {
-        return true;
+    if (!hostTargetsOf(pluginId).empty()) {
+        return isHostedHere(pluginId);
     }
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);

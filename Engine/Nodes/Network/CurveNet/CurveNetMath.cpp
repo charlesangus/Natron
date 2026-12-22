@@ -141,13 +141,13 @@ mathLayout()
     return layout;
 }
 
-typedef const CurveNetSampleSet::SampledCurve* CurvePtr;
+typedef const CurveNetSampleSet::SampledCurve* SampledCurvePtr;
 
 // One output curve: a source curve passed through, or groups combined, one group per input.
 struct MathPlan {
     std::string name;
-    CurvePtr passThrough = nullptr;
-    std::vector<std::vector<CurvePtr>> groups;
+    SampledCurvePtr passThrough = nullptr;
+    std::vector<std::vector<SampledCurvePtr>> groups;
 };
 
 struct MathSettings {
@@ -161,11 +161,11 @@ struct MathSettings {
 };
 
 // The curves of input whose names scope matches, in input order.
-std::vector<CurvePtr>
+std::vector<SampledCurvePtr>
 scopedCurves(const CurveNetSampleSetConstPtr& input,
              const std::string& scope)
 {
-    std::vector<CurvePtr> ret;
+    std::vector<SampledCurvePtr> ret;
     if (!input) {
         return ret;
     }
@@ -215,16 +215,16 @@ planMath(const std::vector<CurveNetSampleSetConstPtr>& inputs,
             taking.push_back(j);
         }
     }
-    std::vector<std::vector<CurvePtr>> scoped(inputs.size());
+    std::vector<std::vector<SampledCurvePtr>> scoped(inputs.size());
     for (int j : taking) {
         scoped[j] = scopedCurves(inputs[j], scope);
     }
     const CurveNetSampleSetConstPtr& first = inputs[0];
-    const std::set<CurvePtr> firstScoped(scoped[0].begin(), scoped[0].end());
+    const std::set<SampledCurvePtr> firstScoped(scoped[0].begin(), scoped[0].end());
 
     // Each scoped curve of the in input maps to the computed plan that takes its place, or to none.
     std::vector<MathPlan> computed;
-    std::map<CurvePtr, int> placeOf;
+    std::map<SampledCurvePtr, int> placeOf;
 
     if (settings.combineCurves != CurveNetMathCombine::Off) {
         MathPlan plan;
@@ -243,7 +243,7 @@ planMath(const std::vector<CurveNetSampleSetConstPtr>& inputs,
             computed.push_back(plan);
         }
     } else if ((settings.combineInputs == CurveNetMathCombine::Off) || (settings.matchBy == CurveNetMathMatchBy::CurveName)) {
-        for (CurvePtr curve : scoped[0]) {
+        for (SampledCurvePtr curve : scoped[0]) {
             MathPlan plan;
             plan.name = curve->name();
             plan.groups.push_back({ curve });
@@ -251,8 +251,8 @@ planMath(const std::vector<CurveNetSampleSetConstPtr>& inputs,
                 if (j == 0) {
                     continue;
                 }
-                CurvePtr match = nullptr;
-                for (CurvePtr candidate : scoped[j]) {
+                SampledCurvePtr match = nullptr;
+                for (SampledCurvePtr candidate : scoped[j]) {
                     if (candidate->name() == curve->name()) {
                         match = candidate;
                         break;
@@ -301,13 +301,13 @@ planMath(const std::vector<CurveNetSampleSetConstPtr>& inputs,
     std::vector<bool> placed(computed.size(), false);
     std::set<std::string> used;
     for (std::size_t c = 0; first && c < first->curveCount(); ++c) {
-        CurvePtr curve = &first->curve(c);
+        SampledCurvePtr curve = &first->curve(c);
         if (!firstScoped.count(curve)) {
             used.insert(curve->name());
         }
     }
     for (std::size_t c = 0; first && c < first->curveCount(); ++c) {
-        CurvePtr curve = &first->curve(c);
+        SampledCurvePtr curve = &first->curve(c);
         if (!firstScoped.count(curve)) {
             MathPlan plan;
             plan.name = curve->name();
@@ -315,7 +315,7 @@ planMath(const std::vector<CurveNetSampleSetConstPtr>& inputs,
             ret.push_back(plan);
             continue;
         }
-        const std::map<CurvePtr, int>::const_iterator place = placeOf.find(curve);
+        const std::map<SampledCurvePtr, int>::const_iterator place = placeOf.find(curve);
         if (place != placeOf.end()) {
             MathPlan plan = computed[place->second];
             plan.name = uniqueName(plan.name, &used);
@@ -580,8 +580,8 @@ CurveNetMath::cook(const CurveNetCookContext& context,
 
             return;
         }
-        std::vector<CurvePtr> curves;
-        for (const std::vector<CurvePtr>& group : plan.groups) {
+        std::vector<SampledCurvePtr> curves;
+        for (const std::vector<SampledCurvePtr>& group : plan.groups) {
             curves.insert(curves.end(), group.begin(), group.end());
         }
         CurveNetAlignment aligned;

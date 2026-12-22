@@ -20,7 +20,7 @@ The **in** input takes the curves to set. The curves that match Scope are change
 
 Counting the curves in Scope from 0 in their order on in, curve c takes expression ((c / Curves Per Expression) mod Expression Count) + 1, with the division rounded down. With the defaults every curve takes Expression 1.
 
-Each expression is compiled once, as the kernel snippet `@V = expression;`, and runs for every sample of its curves exactly as a Curve Wrangle with that snippet would. It reads what a Wrangle snippet reads: `@V`, `@I`, `@C`, `@NumSamples`, `@NumCurves`, `@Frame`, `@Time`, `@opinput1_V`, `curveName()`, `curveSample(input, curve, index)`, `curveSampleAt(input, curve, frame)` and the node's user parameters through `ch`, `chf`, `chi`, `chv`, `chs` and `chramp`. Numbers are read at every sample's own frame, so an animated parameter changes along the curve. The kernel works in single precision.
+Each expression is compiled once, as the kernel snippet `@V = expression;`, and runs for every sample of its curves exactly as a Curve Wrangle with that snippet would. It reads what a Wrangle snippet reads: `@V`, `@I`, `@C`, `@NumSamples`, `@NumCurves`, `@Frame`, `@Time`, `@opinput1_V`, `curveName()`, `curveSample(input, curve, index)`, `curveSampleAt(input, curve, frame)` and the node's user parameters through `ch`, `chf`, `chi`, `chv`, `chs` and `chramp`. Numbers are read at every sample's own frame, so an animated parameter changes along the curve. The kernel works in single precision: a sample an expression changes is stored as it comes out, and a sample left as it was read keeps its full precision.
 
 ## Errors
 

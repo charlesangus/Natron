@@ -832,6 +832,7 @@ TEST_F(CurveNetworkTest, AcceptsCurveKernelGraph)
     ASSERT_TRUE(materialBuilder != nullptr);
     reason.clear();
     EXPECT_TRUE(materialBuilder->refusesNewNode(PLUGINID_CURVE_KERNELGRAPH, &reason) || !materialBuilder->acceptsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_FALSE(materialBuilder->hostsPlugin(PLUGINID_CURVE_KERNELGRAPH));
     EXPECT_FALSE(bool(create(PLUGINID_CURVE_KERNELGRAPH, std::dynamic_pointer_cast<NodeCollection>(material->getEffectInstance()))));
 }
 
@@ -854,6 +855,12 @@ TEST_F(CurveNetworkTest, StillRefusesNestedCurveNetwork)
         EXPECT_TRUE(kernelGraph->refusesNewNode(pluginId, &reason) || !kernelGraph->acceptsPlugin(pluginId)) << pluginId;
         EXPECT_FALSE(bool(create(pluginId, inside))) << pluginId;
     }
+    reason.clear();
+    EXPECT_TRUE(kernelGraph->refusesNewNode(PLUGINID_CURVE_KERNELGRAPH, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(kernelGraph->hostsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_FALSE(kernelGraph->acceptsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_TRUE(network->acceptsPlugin(PLUGINID_CURVE_KERNELGRAPH));
     EXPECT_FALSE(kernelGraph->refusesNewNode(PLUGINID_KERNEL_GROUP, nullptr));
     EXPECT_TRUE(bool(create(PLUGINID_KERNEL_GROUP, inside)));
 }

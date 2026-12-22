@@ -62,7 +62,8 @@ public:
     /**
      * @brief Whether pluginId is a network node type (see NetworkNode::registerPlugin()) or a
      * builder (see registerBuilderPlugin()) with one of this builder's targets or hosted by one of
-     * them: the types a user creates inside its graph, though they may be for internal use only.
+     * them: the types a user creates inside its graph, though they may be for internal use only. A
+     * builder registered with hostTargets is hosted only by builders of those targets.
      **/
     bool hostsPlugin(const std::string& pluginId) const;
 
@@ -70,7 +71,8 @@ public:
      * @brief Whether a node of pluginId may live in this builder's graph: any network node type
      * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
      * this builder's targets or hosted by one of them, plus Dots, Backdrops, the placeholder of a missing plug-in and
-     * Inputs, which bring images in for image file ports. Compositing nodes do not.
+     * Inputs, which bring images in for image file ports. Compositing nodes do not. A builder registered
+     * with hostTargets is accepted only by builders of those targets.
      **/
     bool acceptsPlugin(const std::string& pluginId) const;
 

@@ -122,11 +122,11 @@ kernelWeights(CurveNetFilterType type,
 }
 
 /*
- * x with radius samples on each side read from a curve holding x under the input's interpolation
- * and extend modes; padded[k] is sample k - radius.
+ * x with radius samples on each side read from a curve holding x under the timing, interpolation,
+ * extend modes and default value of resolved; padded[k] is sample k - radius.
  */
 bool
-padWithExtend(const CurveNetSampleSet::SampledCurve& in,
+padWithExtend(const CurveNetDescription& resolved,
               const std::vector<double>& x,
               std::size_t radius,
               std::vector<double>* padded,
@@ -141,14 +141,14 @@ padWithExtend(const CurveNetSampleSet::SampledCurve& in,
     }
 
     CurveNetDescription description;
-    description.name = in.name();
-    description.startFrame = in.startFrame();
-    description.sampleRate = in.sampleRate();
-    description.fps = in.fps();
-    description.interpolation = in.interpolation();
-    description.extendLeft = in.extendLeft();
-    description.extendRight = in.extendRight();
-    description.defaultValue = in.defaultValue();
+    description.name = resolved.name;
+    description.startFrame = resolved.startFrame;
+    description.sampleRate = resolved.sampleRate;
+    description.fps = resolved.fps;
+    description.interpolation = resolved.interpolation;
+    description.extendLeft = resolved.extendLeft;
+    description.extendRight = resolved.extendRight;
+    description.defaultValue = resolved.defaultValue;
     description.samples = x;
     CurveNetSampleSet holder;
     if (!holder.addCurve(std::move(description), error)) {
@@ -290,7 +290,7 @@ CurveNetFilter::cook(const CurveNetCookContext& context,
         std::vector<double> x, padded, window;
         for (int pass = 0; pass < passes; ++pass) {
             x = y;
-            if (!padWithExtend(in, x, radius, &padded, curveError)) {
+            if (!padWithExtend(*outCurve, x, radius, &padded, curveError)) {
                 return false;
             }
             for (std::size_t i = 0; i < n; ++i) {

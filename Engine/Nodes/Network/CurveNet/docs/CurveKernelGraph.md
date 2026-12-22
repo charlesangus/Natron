@@ -8,7 +8,7 @@ The **in** input takes the curves to change. The curves that match Scope are run
 
 Inside, the Input 0 and Input 1 nodes stand for in and in1, and the Output node is where the network ends. A Read Attribute node named `V`, of type float, reads the sample's value, and a Write Attribute node named `V` changes the curve with the value connected to it. The built-in values a Wrangle snippet reads, such as `I`, `Frame` and `Time`, and the functions `curveName`, `curveSample` and `curveSampleAt` are reached through Code nodes. Parameter nodes add values the kernel reads by name; a number Parameter is read at every sample's own frame, so an animated one changes along the curve. An unconnected input of a node that is animated is read the same way.
 
-The kernel works in single precision: values are rounded to it on the way in, and stored back as they come out.
+The kernel works in single precision: values are rounded to it on the way in, and a sample whose value the kernel changes is stored back as it comes out. A sample left as it was read keeps its full precision.
 
 ## Controls
 

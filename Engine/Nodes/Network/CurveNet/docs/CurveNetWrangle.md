@@ -31,7 +31,7 @@ The **in** input takes the curves to change. The curves that match Scope are run
 
 `ch`, `chf`, `chi`, `chv`, `chs` and `chramp` read the node's user parameters by name; the name must be a quoted string. Numbers are read at every sample's own frame, so an animated parameter changes along the curve. Strings are read at the first sample's frame. `chramp(name, position)` reads a curve parameter at a position.
 
-The kernel works in single precision: values are rounded to it on the way in, and stored back as they come out.
+The kernel works in single precision: values are rounded to it on the way in, and a sample whose value the snippet changes is stored back as it comes out. A sample left as it was read, such as under `@V = @V;`, keeps its full precision.
 
 ## Errors
 

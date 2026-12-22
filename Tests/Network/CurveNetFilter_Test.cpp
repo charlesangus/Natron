@@ -399,4 +399,12 @@ TEST_F(CurveNetFilter, CycledCurveFiltersSeamlessly)
     for (int i = 0; i <= period; ++i) {
         EXPECT_NEAR(gain * samples[i], filtered[i], 1e-12) << "sample " << i;
     }
+
+    // Cycle set on the Curve page pads the same way for an input that holds its ends.
+    setChoice(kCurveNetNodeParamExtendLeft, 1 + (int)NATRON_NAMESPACE::CurveNetExtend::Cycle);
+    setChoice(kCurveNetNodeParamExtendRight, 1 + (int)NATRON_NAMESPACE::CurveNetExtend::Cycle);
+    CurveNetSampleSet overridden;
+    ASSERT_TRUE(cook({ makeCurve("tx", samples) }, &overridden, &error)) << error;
+    ASSERT_EQ(1u, overridden.curveCount());
+    EXPECT_EQ(filtered, overridden.curve(0).samples());
 }

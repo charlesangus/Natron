@@ -360,6 +360,50 @@ TEST_F(CurveNetLag, MagnitudeMixedRangesError)
     }
 }
 
+TEST_F(CurveNetLag, MagnitudeClampsVectorLength)
+{
+    setChoice(kCurveNetLagParamMethod, (int)CurveNetLagMethod::LagMagnitude);
+    setUpDown(kCurveNetLagParamLag, 0., 0.);
+    setChoice(kCurveNetOperatorParamUnits, (int)CurveNetUnits::Samples);
+    setSwitch(kCurveNetLagParamClampSlope, true);
+    setUpDown(kCurveNetLagParamMaxSlope, 0.05, 1.);
+    CurveNetSampleSet out;
+    std::string error;
+    ASSERT_TRUE(cook({ makeCurve("tx", step(150, 1, 0., 3.)), makeCurve("ty", step(150, 1, 0., 4.)) }, &out, &error)) << error;
+    ASSERT_EQ(2u, out.curveCount());
+    const std::vector<double>& x = out.curve(0).samples();
+    const std::vector<double>& y = out.curve(1).samples();
+    ASSERT_EQ(150u, x.size());
+    ASSERT_EQ(150u, y.size());
+    // The diagonal move of length 5 goes at 0.05 a sample along (0.6, 0.8), not 0.05 on each axis.
+    for (std::size_t i = 1; i < x.size(); ++i) {
+        EXPECT_NEAR(std::min(3., 0.03 * i), x[i], 1e-12) << "sample " << i;
+        EXPECT_NEAR(std::min(4., 0.04 * i), y[i], 1e-12) << "sample " << i;
+    }
+
+    setSwitch(kCurveNetLagParamClampSlope, false);
+    setSwitch(kCurveNetLagParamClampAcceleration, true);
+    setUpDown(kCurveNetLagParamMaxAcceleration, 0.01, 1.);
+    CurveNetSampleSet accelerated;
+    ASSERT_TRUE(cook({ makeCurve("tx", step(150, 1, 0., 3.)), makeCurve("ty", step(150, 1, 0., 4.)) }, &accelerated, &error)) << error;
+    ASSERT_EQ(2u, accelerated.curveCount());
+    const std::vector<double>& ax = accelerated.curve(0).samples();
+    const std::vector<double>& ay = accelerated.curve(1).samples();
+    ASSERT_EQ(150u, ax.size());
+    ASSERT_EQ(150u, ay.size());
+    EXPECT_NEAR(0.006, ax[1], 1e-15);
+    EXPECT_NEAR(0.008, ay[1], 1e-15);
+    double speedX = 0., speedY = 0.;
+    for (std::size_t i = 1; i < ax.size(); ++i) {
+        const double nextX = ax[i] - ax[i - 1];
+        const double nextY = ay[i] - ay[i - 1];
+        EXPECT_LE(std::hypot(nextX - speedX, nextY - speedY), 0.01 + 1e-12) << "sample " << i;
+        EXPECT_NEAR(ax[i] * 4., ay[i] * 3., 1e-12) << "sample " << i;
+        speedX = nextX;
+        speedY = nextY;
+    }
+}
+
 TEST_F(CurveNetLag, ZeroLagIsIdentity)
 {
     setUpDown(kCurveNetLagParamLag, 0., 0.);

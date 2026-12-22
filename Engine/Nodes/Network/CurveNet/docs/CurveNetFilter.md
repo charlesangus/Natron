@@ -30,7 +30,7 @@ With w the Filter Width in samples, the Gaussian weights are exp(-j^2 / (2 sigma
 
 Edge Detect is x minus its Gaussian, and Sharpen is x plus its Edge Detect. Despike compares each sample with the median of the samples from i - R to i + R, with R = w / 2 rounded down but at least 1.
 
-Samples beyond the curve's ends are read through the input curve's interpolation and extend modes, so a cycled curve filters seamlessly. Effect then blends: x + Effect x (filtered - x).
+Samples beyond the curve's ends are read through the interpolation and extend modes the Curve page gives the curve (the input's own under From Input), so a cycled curve filters seamlessly. Effect then blends: x + Effect x (filtered - x).
 
 ## Errors
 

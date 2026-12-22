@@ -10,7 +10,7 @@ The **in** input takes a set of curves. The curves that match Scope are changed,
 
 **Scope** picks the curves to change by name: names separated by spaces, where `*` matches any run of characters and `?` any one character. The default `*` matches every curve.
 
-**Method** decides what counts as moving up. Lag Value (the default): the input is above the output. Lag Amplitude: the input is further from 0 than the output. Lag Magnitude moves all the scoped curves together as one vector, with only the up values of the controls below; its curves must share their range and sample rate. It cannot be animated.
+**Method** decides what counts as moving up. Lag Value (the default): the input is above the output. Lag Amplitude: the input is further from 0 than the output. Lag Magnitude moves all the scoped curves together as one vector, with only the up values of the controls below, and its clamps limit the length of the vector's change and of its change of speed, keeping its direction; its curves must share their range and sample rate. It cannot be animated.
 
 **Lag** is the time, in Units, the curves take to cover 90% of a jump, moving up and moving down. The default is 0.1 and 0.1. 0 follows the input exactly.
 
@@ -34,7 +34,7 @@ With h one sample and L the Lag in the same units, a = exp(-h ln 10 / L), or 0 w
 
 With Overshoot o, y runs through the same lag again into y2, and the output is y + o x (y - y2).
 
-The clamps then limit the change from one sample to the next: first its change from the previous change (Max Acceleration), then the change itself (Max Slope), using the up value for a rise and the down value for a fall. The speed before the first sample is 0.
+The clamps then limit the change from one sample to the next: first its change from the previous change (Max Acceleration), then the change itself (Max Slope), using the up value for a rise and the down value for a fall. Under Lag Magnitude both clamps scale the whole step vector alike so its length stays within the up value. The speed before the first sample is 0.
 
 ## Errors
 

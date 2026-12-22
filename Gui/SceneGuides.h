@@ -59,6 +59,7 @@ enum GuideKindEnum {
     eGuideKindDistantLight,
     eGuideKindSphereLight,
     eGuideKindRectLight,
+    eGuideKindPortalLight,
     eGuideKindDiskLight,
     eGuideKindCylinderLight,
     eGuideKindDomeLight,
@@ -199,7 +200,10 @@ std::vector<PXR_NS::SdfPath> sortInTraversalOrder(const PXR_NS::UsdStageRefPtr& 
 // orthographic), with the film-back rectangle at the far end and a triangle above it marking up.
 void buildCameraLines(const PXR_NS::GfCamera& camera, double length, std::vector<PXR_NS::GfVec3d>* segments);
 
-// The icon of a light of kind, in world space through localToWorld. length sets the size of the
+// The icon of a light of kind, in world space through localToWorld; a light with the shaping API
+// and a cone angle below 90 degrees also gets its cone: a circle at length down -Z, joined to the
+// origin by four lines, and a dashed circle inside it at the softness's inner angle when the
+// softness is not zero. length sets the size of the
 // parts the light's own attributes do not size (arrows, the dome icon).
 void buildLightLines(const PXR_NS::UsdPrim& prim,
                      GuideKindEnum kind,

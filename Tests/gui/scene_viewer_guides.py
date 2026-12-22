@@ -190,8 +190,9 @@ try:
         return False
 
     def is_background(c):
-        """The empty view and its grid: neutral greys, lighter than the box's black faces."""
-        return max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) < 16 and 50 <= c.green() <= 140
+        """The empty view and its grid: neutral greys, lighter than the box's black faces. The floor sits
+        under the darkest empty background the display transform gives (34 of 255 under some views)."""
+        return max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) < 16 and 30 <= c.green() <= 140
 
     def clear_point(image, anchor, test):
         """The pixel nearest anchor that passes test with only guide pixels or background within

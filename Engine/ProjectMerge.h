@@ -252,7 +252,8 @@ struct NodeChange {
 struct ChangeSummary {
     // Added and changed nodes in the live graph's order, then the removed ones in the other's.
     std::vector<NodeChange> nodes;
-    // The project knobs that differ, by name, and whether its formats, layers or variables do.
+    // The project knobs that differ, by name, and whether its formats, layers, variables or user
+    // pages do.
     std::vector<std::string> projectKnobs;
     bool projectData = false;
     // The two snapshots compared, in their editable state with knobs in their saved form: the

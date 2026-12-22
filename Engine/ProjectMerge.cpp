@@ -2770,7 +2770,9 @@ namespace {
                     }
                 }
             } else if (const Serialization::SetUserKnobsOp* userKnobs = std::get_if<Serialization::SetUserKnobsOp>(&op)) {
-                if (NodeChange* change = changeFor(userKnobs->nodeId)) {
+                if (!userKnobs->nodeId) {
+                    summary.projectData = true;
+                } else if (NodeChange* change = changeFor(*userKnobs->nodeId)) {
                     change->userKnobs = true;
                 }
             } else if (const Serialization::SetRotoDataOp* roto = std::get_if<Serialization::SetRotoDataOp>(&op)) {

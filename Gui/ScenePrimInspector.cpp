@@ -50,9 +50,11 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
 #include <QPalette>
 #include <QPlainTextEdit>
@@ -1932,6 +1934,45 @@ private:
     std::thread _worker;
 };
 
+// Compare To: None, then the nodes it may compare with, listed afresh each time the list opens.
+class CompareNodeChooser
+    : public QComboBox {
+public:
+    explicit CompareNodeChooser(QWidget* parent)
+        : QComboBox(parent)
+    {
+        addItem(ScenePrimInspector::tr("None"), QString());
+    }
+
+    std::function<QStringList()> candidates;
+
+    // Lists None and the candidates, keeping the current node, without announcing a change.
+    void populate()
+    {
+        const QString current = currentData().toString();
+        const bool blocked = blockSignals(true);
+
+        clear();
+        addItem(ScenePrimInspector::tr("None"), QString());
+        QStringList names = candidates ? candidates() : QStringList();
+        if (!current.isEmpty() && !names.contains(current)) {
+            names << current;
+        }
+        names.sort();
+        for (const QString& name : names) {
+            addItem(name, name);
+        }
+        setCurrentIndex(std::max(0, findData(current)));
+        blockSignals(blocked);
+    }
+
+    void showPopup() override
+    {
+        populate();
+        QComboBox::showPopup();
+    }
+};
+
 } // anon namespace
 
 void
@@ -1951,7 +1992,8 @@ ScenePrimInspectorRead::ScenePrimInspectorRead(const SceneGraphStageSourcePtr& s
                                                const NodePtr& node,
                                                const ViewerInstancePtr& viewer,
                                                const std::atomic<bool>& rereadOwed,
-                                               const std::function<bool(const std::function<void()>& show)>& showFirst)
+                                               const std::function<bool(const std::function<void()>& show)>& showFirst,
+                                               const ScenePrimInspectorCompare& compare)
     : _source(source)
     , _path(path)
     , _property(property)
@@ -1963,6 +2005,7 @@ ScenePrimInspectorRead::ScenePrimInspectorRead(const SceneGraphStageSourcePtr& s
     , _viewer(viewer)
     , _rereadOwed(rereadOwed)
     , _showFirst(showFirst)
+    , _compare(compare)
 {
 }
 
@@ -2053,6 +2096,35 @@ ScenePrimInspectorRead::readStage(const std::function<void(const SceneStage* sta
     return ran;
 }
 
+bool
+ScenePrimInspectorRead::isComparing() const
+{
+    return (bool)_compare.source;
+}
+
+const ScenePrimInspectorCompare&
+ScenePrimInspectorRead::getCompare() const
+{
+    return _compare;
+}
+
+bool
+ScenePrimInspectorRead::readCompareStage(const std::function<void(const SceneStage* stage)>& read) const
+{
+    if (!_compare.source || isCancelled()) {
+        return false;
+    }
+    bool ran = false;
+    _compare.source->readStage([&](const SceneStage* stage) {
+        if (!isCancelled()) {
+            ran = true;
+            read(stage);
+        }
+    });
+
+    return ran;
+}
+
 struct ScenePrimInspector::Implementation {
     struct Request {
         SceneGraphStageSourcePtr source;
@@ -2064,10 +2136,14 @@ struct ScenePrimInspector::Implementation {
         ViewerInstancePtr viewer;
         ScenePrimInspectorTab* tab = nullptr;
         U64 generation = 0;
+        ScenePrimInspectorCompare compare;
     };
 
     ScenePrimInspector* inspector;
     QLabel* primLabel = nullptr;
+    CompareNodeChooser* compareChooser = nullptr;
+    QLineEdit* comparePathEdit = nullptr;
+    QLabel* compareStatus = nullptr;
     QTabWidget* tabWidget = nullptr;
     std::vector<std::unique_ptr<ScenePrimInspectorTab>> tabs;
     QTimer greyTimer;
@@ -2081,9 +2157,13 @@ struct ScenePrimInspector::Implementation {
     std::function<void(const NodePtr&)> openNode;
     double frame = 0.;
     double framesPerSecond = 24.;
+    // The compared stage and node; its path is the Compare Path field's, read at each read.
+    ScenePrimInspectorCompare compare;
+    std::function<void(const QString&)> compareChosen;
     // What the read under way was asked for, with no tab when none is under way.
     Request running;
     U64 runningEditCount = 0;
+    U64 runningCompareEditCount = 0;
     bool rereadWhenDone = false;
     // rereadWhenDone for the worker.
     std::atomic<bool> rereadOwed { false };
@@ -2124,6 +2204,25 @@ struct ScenePrimInspector::Implementation {
         inspector->setProperty("natronSceneGraphInspectorReadsCancelled", readsCancelled);
         inspector->setProperty("natronSceneGraphInspectorCompositionQueries", compositionQueries.load());
         inspector->setProperty("natronSceneGraphInspectorDefinitionReads", definitionReads.load());
+        inspector->setProperty("natronSceneGraphInspectorCompareNode", compareChooser ? compareChooser->currentData().toString() : QString());
+        inspector->setProperty("natronSceneGraphInspectorComparePath", compare.source ? comparePath() : QString());
+        inspector->setProperty("natronSceneGraphInspectorCompareStatus", compareStatus ? compareStatus->text() : QString());
+    }
+
+    // The prim compared: the Compare Path field's, or the shown prim's when it is empty.
+    QString comparePath() const
+    {
+        const QString typed = comparePathEdit ? comparePathEdit->text().trimmed() : QString();
+
+        return typed.isEmpty() ? path : typed;
+    }
+
+    void setCompareStatus(const QString& message)
+    {
+        compareStatus->setText(message);
+        compareStatus->setToolTip(message);
+        compareStatus->setVisible(!message.isEmpty());
+        publishState();
     }
 
     void setStale(bool newStale)
@@ -2191,7 +2290,14 @@ struct ScenePrimInspector::Implementation {
 
     bool readUnderWayIsFor(const ScenePrimInspectorTab* tab) const
     {
-        return running.tab && (running.tab == tab) && (running.source == source) && (running.path == path) && (running.property == property) && (running.node == node) && (running.viewer == viewer.lock()) && (runningEditCount == source->getEditCount());
+        if (!running.tab || (running.tab != tab) || (running.source != source) || (running.path != path) || (running.property != property) || (running.node != node) || (running.viewer != viewer.lock()) || (runningEditCount != source->getEditCount())) {
+            return false;
+        }
+        if (running.compare.source != compare.source) {
+            return false;
+        }
+
+        return !compare.source || ((running.compare.node == compare.node) && (running.compare.path == comparePath()) && (runningCompareEditCount == compare.source->getEditCount()));
     }
 
     void startRead()
@@ -2245,10 +2351,15 @@ struct ScenePrimInspector::Implementation {
             request.framesPerSecond = framesPerSecond;
             request.tab = tabs[current].get();
             request.generation = generation;
+            request.compare = compare;
+            if (compare.source) {
+                request.compare.path = comparePath();
+            }
             hasRequest = true;
             running = request;
         }
         runningEditCount = source->getEditCount();
+        runningCompareEditCount = compare.source ? compare.source->getEditCount() : 0;
         queueChanged.notify_one();
         publishState();
     }
@@ -2331,12 +2442,13 @@ struct ScenePrimInspector::Implementation {
                 const U64 readGeneration = next.generation;
                 const QString readPath = next.path;
                 const std::function<bool(const std::function<void()>& show)> showRowsFirst = [this, readGeneration, readPath](const std::function<void()>& show) { return showFirst(readGeneration, readPath, show); };
-                const ScenePrimInspectorRead read(next.source, next.path, next.property, next.frame, next.framesPerSecond, generation, next.generation, next.node, next.viewer, rereadOwed, showRowsFirst);
+                const ScenePrimInspectorRead read(next.source, next.path, next.property, next.frame, next.framesPerSecond, generation, next.generation, next.node, next.viewer, rereadOwed, showRowsFirst, next.compare);
                 show = next.tab->read(read);
             }
             next.source.reset();
             next.node.reset();
             next.viewer.reset();
+            next.compare = ScenePrimInspectorCompare();
             const U64 readGeneration = next.generation;
             const QString readPath = next.path;
             QMetaObject::invokeMethod(inspector, [this, readGeneration, readPath, show]() { onReadEnded(readGeneration, readPath, show); }, Qt::QueuedConnection);
@@ -2359,6 +2471,50 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     // A long prim path must not set the panel's minimum width.
     _imp->primLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(_imp->primLabel);
+
+    QHBoxLayout* compareRow = new QHBoxLayout;
+    compareRow->setContentsMargins(4, 0, 4, 0);
+    compareRow->setSpacing(4);
+    QLabel* compareLabel = new QLabel(tr("Compare To"), this);
+    compareRow->addWidget(compareLabel);
+    _imp->compareChooser = new CompareNodeChooser(this);
+    _imp->compareChooser->setObjectName(QString::fromUtf8("sceneGraphInspectorCompareNode"));
+    _imp->compareChooser->setToolTip(tr("The node whose scene the prim is compared with, at the same frame. None compares nothing."));
+    // Long node names must not set the panel's minimum width.
+    _imp->compareChooser->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    _imp->compareChooser->setMinimumContentsLength(10);
+    compareLabel->setBuddy(_imp->compareChooser);
+    compareRow->addWidget(_imp->compareChooser, 1);
+    QLabel* comparePathLabel = new QLabel(tr("Compare Path"), this);
+    compareRow->addWidget(comparePathLabel);
+    _imp->comparePathEdit = new QLineEdit(this);
+    _imp->comparePathEdit->setObjectName(QString::fromUtf8("sceneGraphInspectorComparePath"));
+    _imp->comparePathEdit->setPlaceholderText(tr("Selected prim"));
+    _imp->comparePathEdit->setToolTip(tr("The prim of the compared scene. Empty compares the prim of the same path as the selected one."));
+    _imp->comparePathEdit->setClearButtonEnabled(true);
+    comparePathLabel->setBuddy(_imp->comparePathEdit);
+    compareRow->addWidget(_imp->comparePathEdit, 1);
+    layout->addLayout(compareRow);
+    _imp->compareStatus = new QLabel(this);
+    _imp->compareStatus->setObjectName(QString::fromUtf8("sceneGraphInspectorCompareStatus"));
+    _imp->compareStatus->setContentsMargins(4, 0, 4, 0);
+    _imp->compareStatus->setWordWrap(true);
+    _imp->compareStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    _imp->compareStatus->setVisible(false);
+    layout->addWidget(_imp->compareStatus);
+    QObject::connect(_imp->compareChooser, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        const QString name = _imp->compareChooser->itemData(index).toString();
+        _imp->publishState();
+        if (_imp->compareChosen) {
+            _imp->compareChosen(name);
+        }
+    });
+    QObject::connect(_imp->comparePathEdit, &QLineEdit::editingFinished, this, [this]() {
+        if (_imp->compare.source) {
+            _imp->startRead();
+        }
+        _imp->publishState();
+    });
 
     _imp->tabWidget = new QTabWidget(this);
     _imp->tabWidget->setObjectName(QString::fromUtf8("sceneGraphInspectorTabs"));
@@ -2505,6 +2661,48 @@ void
 ScenePrimInspector::setNodeOpener(const std::function<void(const NodePtr& node)>& openNode)
 {
     _imp->openNode = openNode;
+}
+
+void
+ScenePrimInspector::setCompareCandidates(const std::function<QStringList()>& candidates)
+{
+    _imp->compareChooser->candidates = candidates;
+}
+
+void
+ScenePrimInspector::setCompareChosen(const std::function<void(const QString& name)>& chosen)
+{
+    _imp->compareChosen = chosen;
+}
+
+void
+ScenePrimInspector::setCompare(const SceneGraphStageSourcePtr& source,
+                               const NodePtr& node)
+{
+    _imp->compare.source = source;
+    _imp->compare.node = source ? node : NodePtr();
+    _imp->publishState();
+}
+
+void
+ScenePrimInspector::endCompare(const QString& message)
+{
+    const bool blocked = _imp->compareChooser->blockSignals(true);
+
+    _imp->compareChooser->setCurrentIndex(0);
+    _imp->compareChooser->blockSignals(blocked);
+    const bool compared = (bool)_imp->compare.source;
+    _imp->compare = ScenePrimInspectorCompare();
+    _imp->setCompareStatus(message);
+    if (compared) {
+        _imp->startRead();
+    }
+}
+
+void
+ScenePrimInspector::setCompareStatus(const QString& message)
+{
+    _imp->setCompareStatus(message);
 }
 
 void

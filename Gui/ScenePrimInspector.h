@@ -34,12 +34,23 @@
 
 #include <QWidget>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include "Engine/EngineFwd.h"
 #include "Global/GlobalDefines.h"
 #include "Gui/SceneGraphModel.h"
 
 NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief The second side of a comparison: a prim of another node's stage, read beside the shown
+ * one. A null source compares nothing.
+ **/
+struct ScenePrimInspectorCompare {
+    SceneGraphStageSourcePtr source;
+    QString path;
+    NodePtr node;
+};
 
 /**
  * @brief One read of one prim for one tab, on the inspector's worker. readStage() takes the stage
@@ -58,7 +69,8 @@ public:
                            const NodePtr& node,
                            const ViewerInstancePtr& viewer,
                            const std::atomic<bool>& rereadOwed,
-                           const std::function<bool(const std::function<void()>& show)>& showFirst);
+                           const std::function<bool(const std::function<void()>& show)>& showFirst,
+                           const ScenePrimInspectorCompare& compare);
 
     const QString& getPath() const;
 
@@ -91,6 +103,15 @@ public:
     // read, when the read is cancelled, also after waiting for the lock.
     bool readStage(const std::function<void(const SceneStage* stage)>& read) const;
 
+    // Whether a prim of a second stage is read beside the first.
+    bool isComparing() const;
+
+    const ScenePrimInspectorCompare& getCompare() const;
+
+    // readStage() on the compared stage. Returns false, without calling read, when nothing is
+    // compared or the read is cancelled, also after waiting for the lock.
+    bool readCompareStage(const std::function<void(const SceneStage* stage)>& read) const;
+
 private:
     const SceneGraphStageSourcePtr& _source;
     const QString& _path;
@@ -103,6 +124,7 @@ private:
     const ViewerInstancePtr& _viewer;
     const std::atomic<bool>& _rereadOwed;
     const std::function<bool(const std::function<void()>& show)>& _showFirst;
+    const ScenePrimInspectorCompare& _compare;
 };
 
 /**
@@ -181,7 +203,13 @@ void openScenePrimFullValue(QWidget* parent,
  * double-click opens the whole of it in a window, whose text arrives a slice at a time, as the Layer
  * tab's does.
  *
+ * Compare mode reads a prim of a second node's stage beside the shown one, at the same frame: the
+ * Compare To chooser above the tabs picks the node, None for no comparison, and the Compare Path
+ * field the prim, empty for the shown prim's path. Whoever owns the inspector makes the stage
+ * (setCompare()) and ends the comparison when the node goes (endCompare()).
+ *
  * Scripts find its widgets by object name: sceneGraphInspector, sceneGraphInspectorTabs,
+ * sceneGraphInspectorCompareNode, sceneGraphInspectorComparePath, sceneGraphInspectorCompareStatus,
  * sceneGraphInspectorPrim, sceneGraphAttributes, sceneGraphInspectorDecompose, sceneGraphInspectorLegend,
  * sceneGraphRelationships, sceneGraphMetadata, sceneGraphMetadataHeader, sceneGraphComposition, sceneGraphOpinions,
  * sceneGraphLayerMode, sceneGraphLayerText, sceneGraphTimeSamples (its Copy CSV action is
@@ -194,7 +222,9 @@ void openScenePrimFullValue(QWidget* parent,
  * natronSceneGraphInspectorReadsCancelled, natronSceneGraphInspectorCompositionQueries (how many
  * UsdPrimCompositionQuery the Composition tab has run) and
  * natronSceneGraphInspectorDefinitionReads (how many times the Layer tab has flattened a prim)
- * properties. A script sets natronSceneGraphInspectorHoldReads to true to keep every read from
+ * properties, and the compare row's into natronSceneGraphInspectorCompareNode (the node chosen,
+ * empty for None), natronSceneGraphInspectorComparePath (the prim compared, empty when nothing is)
+ * and natronSceneGraphInspectorCompareStatus. A script sets natronSceneGraphInspectorHoldReads to true to keep every read from
  * starting until it sets it back, which holds one under way for as long as a test needs, and
  * natronSceneGraphInspectorHoldComputed to true to hold an Attributes read once its rows other than
  * the bounds have shown.
@@ -225,6 +255,24 @@ public:
                  const QString& path,
                  double frame,
                  double framesPerSecond);
+
+    // Lists, by fully qualified name, the nodes Compare To offers, each time its list opens.
+    void setCompareCandidates(const std::function<QStringList()>& candidates);
+
+    // Called on the main thread with the node name Compare To is set to, empty for None.
+    void setCompareChosen(const std::function<void(const QString& name)>& chosen);
+
+    // The stage of the compared node; a null source compares nothing. Takes effect with the next
+    // setPrim().
+    void setCompare(const SceneGraphStageSourcePtr& source,
+                    const NodePtr& node);
+
+    // Sets Compare To back to None, compares nothing from now on and reads the prim again,
+    // showing message under the compare row; an empty message clears it.
+    void endCompare(const QString& message);
+
+    // Shows message under the compare row; empty hides it.
+    void setCompareStatus(const QString& message);
 
     // Waits for the read under way. Nothing is read after this.
     void stop();

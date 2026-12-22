@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-22 — retry flakes and a link OOM in M565 - USDConfigureLayer Node PR CI, second run
+- type: change-request
+- refs: M906
+- from: natron-executor-3
+
+PR #746 CI run 50906926213 (ca55f94334): the release build's link of `Tests/Tests` was killed (`ld terminated with signal 9`, runner OOM) and was rerun. In debug ctest, `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (122 s), `NatronUtilityLights` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (60 s, also in the first run) failed and passed on retry. M565 changes layer metadata only. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — retry flake in M884 - PyroSolver Core With Forces Input gate 4
 - type: change-request
 - refs: M906

@@ -485,6 +485,7 @@ gradeFragmentShader(const std::string& displayFunction)
                          "uniform bool hasDepth;\n"
                          "uniform bool stretched;\n"
                          "uniform vec2 viewSize;\n"
+                         "uniform vec2 origin;\n"
                          "uniform float gain;\n"
                          "uniform float gamma;\n"
                          "uniform float backgroundLinear;\n"
@@ -506,8 +507,9 @@ gradeFragmentShader(const std::string& displayFunction)
               "}\n"
               "\n"
               "void main() {\n"
-              "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
-              "    vec2 uv = gl_FragCoord.xy / viewSize;\n"
+              "    vec2 at = gl_FragCoord.xy - origin;\n"
+              "    ivec2 p = ivec2(at);\n"
+              "    vec2 uv = at / viewSize;\n"
               "    vec4 c = finiteOnly(stretched ? texture(colorAov, uv) : texelFetch(colorAov, p, 0));\n"
               "    float a = clamp(c.a, 0.0, 1.0);\n"
               "    if ((a <= 0.0) && (max(max(c.r, c.g), c.b) <= 0.0)) {\n"
@@ -1956,6 +1958,8 @@ struct SceneViewportRenderer::Implementation {
     GLuint refineDepthTexture = 0;
     int refineWidth = 0;
     int refineHeight = 0;
+    // Enable Render Region, which crops the progressive render to the region where it applies.
+    bool renderRegionEnabled = false;
     // The frame in the texture. Kept alive, so that a later frame cannot have its address, and not
     // told apart by its serial, which starts over with each delegate.
     std::shared_ptr<const HydraRender::ProgressiveRender::Frame> uploadedFrame;
@@ -2629,6 +2633,22 @@ struct SceneViewportRenderer::Implementation {
 
         return camera;
     }
+
+    // getRenderRegionView() of stage, with stageMutex held.
+    void renderRegionView(const UsdStageRefPtr& stage,
+                          int width,
+                          int height,
+                          RenderRegionView* view) const;
+
+    /**
+     * @brief The window of a width x height view a progressive render covers: the render region's
+     * pixels while the region is on and the view looks through the active render settings prim's
+     * camera, else unset, for the whole view. False when the region is on and effective but none of
+     * its pixels are in the view. Needs stageMutex.
+     **/
+    bool progressiveWindow(int width,
+                           int height,
+                           SceneRenderRegion::ViewWindow* window) const;
 
     // The camera looked through at the shown time, drawn from the override when there is one.
     // Needs stageMutex.
@@ -3786,9 +3806,10 @@ struct SceneViewportRenderer::Implementation {
 
     /**
      * Grades the texture color, and the window depth in the texture depth (0 for none) when it is
-     * of the view's size, onto fbo's width by height pixels. A stretched colour is of another size
-     * and writes no depth, leaving the grid and guides in front of it. Needs the GL context
-     * current; changes its program, vertex array and texture bindings.
+     * of the target's size, onto the width by height pixels of fbo whose lower-left one is at
+     * (originX, originY). A stretched colour is of another size and writes no depth, leaving the
+     * grid and guides in front of it. Needs the GL context current; changes its program, vertex
+     * array and texture bindings.
      **/
     void drawGrade(unsigned int fbo,
                    int width,
@@ -3798,7 +3819,9 @@ struct SceneViewportRenderer::Implementation {
                    bool stretched,
                    const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
                    double gain,
-                   double gamma)
+                   double gamma,
+                   int originX = 0,
+                   int originY = 0)
     {
         ensureGrade(processor);
         if (!gradeProgram || !color) {
@@ -3806,10 +3829,11 @@ struct SceneViewportRenderer::Implementation {
         }
 
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glViewport(0, 0, width, height);
+        glViewport(originX, originY, width, height);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glDisable(GL_SCISSOR_TEST);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(originX, originY, width, height);
         glDisable(GL_CULL_FACE);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_ALPHA_TEST);
@@ -3835,6 +3859,7 @@ struct SceneViewportRenderer::Implementation {
         glUniform1i(glGetUniformLocation(gradeProgram, "hasDepth"), depth ? 1 : 0);
         glUniform1i(glGetUniformLocation(gradeProgram, "stretched"), stretched ? 1 : 0);
         glUniform2f(glGetUniformLocation(gradeProgram, "viewSize"), (GLfloat)width, (GLfloat)height);
+        glUniform2f(glGetUniformLocation(gradeProgram, "origin"), (GLfloat)originX, (GLfloat)originY);
         glUniform1f(glGetUniformLocation(gradeProgram, "gain"), (GLfloat)gain);
         glUniform1f(glGetUniformLocation(gradeProgram, "gamma"), (GLfloat)gamma);
         glUniform1f(glGetUniformLocation(gradeProgram, "backgroundLinear"), kBackgroundLinear);
@@ -3879,6 +3904,7 @@ struct SceneViewportRenderer::Implementation {
         glBindTexture(GL_TEXTURE_2D, 0);
         glUseProgram(0);
         glDisable(GL_BLEND);
+        glDisable(GL_SCISSOR_TEST);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
         glDisable(GL_DEPTH_TEST);
@@ -8774,7 +8800,98 @@ renderConformPolicy(const TfToken& policy)
 
     return CameraUtilFit;
 }
+
+HydraRender::PixelWindow
+toPixelWindow(const SceneRenderRegion::ViewWindow& window)
+{
+    HydraRender::PixelWindow out;
+    if (!window.isSet()) {
+        return out;
+    }
+    out.frameWidth = window.viewWidth;
+    out.frameHeight = window.viewHeight;
+    out.x1 = window.pixels.x0;
+    out.y1 = window.pixels.y0;
+    out.x2 = window.pixels.x1;
+    out.y2 = window.pixels.y1;
+
+    return out;
+}
+
+// Where a progressive frame lands in a width x height view, as it was placed when it rendered.
+SceneRenderRegion::PixelRect
+framePlacement(const HydraRender::ProgressiveRender::Frame& frame,
+               int width,
+               int height)
+{
+    SceneRenderRegion::ViewWindow window;
+    if (frame.window.isSet()) {
+        window.viewWidth = frame.window.frameWidth;
+        window.viewHeight = frame.window.frameHeight;
+        window.pixels.x0 = frame.window.x1;
+        window.pixels.y0 = frame.window.y1;
+        window.pixels.x1 = frame.window.x2;
+        window.pixels.y1 = frame.window.y2;
+    }
+
+    return SceneRenderRegion::compositeRect(window, width, height);
+}
 } // anon namespace
+
+void
+SceneViewportRenderer::Implementation::renderRegionView(const UsdStageRefPtr& stage,
+                                                        int width,
+                                                        int height,
+                                                        RenderRegionView* view) const
+{
+    *view = RenderRegionView();
+    const UsdRenderSettings prim = RenderSettingsPrim::activePrim(stage, std::string(), nullptr);
+    if (!prim) {
+        return;
+    }
+    const RenderSettingsPrim::StandardAttributes standard = RenderSettingsPrim::standardAttributes(prim);
+    view->primPath = prim.GetPath().GetString();
+    view->cameraPath = standard.camera.IsEmpty() ? std::string() : standard.camera.GetString();
+    view->dataWindow = { standard.dataWindowNDC[0], standard.dataWindowNDC[1], standard.dataWindowNDC[2], standard.dataWindowNDC[3] };
+    view->lookingThrough = !view->cameraPath.empty() && (lookThrough == view->cameraPath);
+    if (!view->lookingThrough) {
+        return;
+    }
+    const UsdGeomCamera camera = lookThroughCamera();
+    if (!camera) {
+        view->lookingThrough = false;
+
+        return;
+    }
+    const GfCamera base = lookThroughGfCamera(camera);
+    GfCamera shown = base;
+    CameraUtilConformWindow(&shown, CameraUtilMatchVertically, double(std::max(width, 1)) / double(std::max(height, 1)));
+    GfCamera rendered = base;
+    const double imageAspect = double(std::max(standard.resolution[0], 1)) * double(standard.pixelAspectRatio) / double(std::max(standard.resolution[1], 1));
+    CameraUtilConformWindow(&rendered, renderConformPolicy(standard.aspectRatioConformPolicy), imageAspect);
+    view->frame = SceneRenderRegion::frameInViewport(width, height,
+                                                     rendered.GetHorizontalAperture(), rendered.GetVerticalAperture(),
+                                                     shown.GetHorizontalAperture(), shown.GetVerticalAperture());
+}
+
+bool
+SceneViewportRenderer::Implementation::progressiveWindow(int width,
+                                                         int height,
+                                                         SceneRenderRegion::ViewWindow* window) const
+{
+    *window = SceneRenderRegion::ViewWindow();
+    const UsdStageRefPtr stage = currentStage();
+    if (!renderRegionEnabled || !stage) {
+        return true;
+    }
+    RenderRegionView view;
+    renderRegionView(stage, width, height, &view);
+    if (view.primPath.empty() || !view.lookingThrough) {
+        return true;
+    }
+
+    return SceneRenderRegion::viewWindow(width, height, view.frame, view.dataWindow, window);
+}
 
 bool
 SceneViewportRenderer::getRenderRegionView(int width,
@@ -8793,35 +8910,15 @@ SceneViewportRenderer::getRenderRegionView(int width,
     if (!stage) {
         return false;
     }
-    const UsdRenderSettings prim = RenderSettingsPrim::activePrim(stage, std::string(), nullptr);
-    if (!prim) {
-        return true;
-    }
-    const RenderSettingsPrim::StandardAttributes standard = RenderSettingsPrim::standardAttributes(prim);
-    view->primPath = prim.GetPath().GetString();
-    view->cameraPath = standard.camera.IsEmpty() ? std::string() : standard.camera.GetString();
-    view->dataWindow = { standard.dataWindowNDC[0], standard.dataWindowNDC[1], standard.dataWindowNDC[2], standard.dataWindowNDC[3] };
-    view->lookingThrough = !view->cameraPath.empty() && (_imp->lookThrough == view->cameraPath);
-    if (!view->lookingThrough) {
-        return true;
-    }
-    const UsdGeomCamera camera = _imp->lookThroughCamera();
-    if (!camera) {
-        view->lookingThrough = false;
-
-        return true;
-    }
-    const GfCamera base = _imp->lookThroughGfCamera(camera);
-    GfCamera shown = base;
-    CameraUtilConformWindow(&shown, CameraUtilMatchVertically, double(std::max(width, 1)) / double(std::max(height, 1)));
-    GfCamera rendered = base;
-    const double imageAspect = double(std::max(standard.resolution[0], 1)) * double(standard.pixelAspectRatio) / double(std::max(standard.resolution[1], 1));
-    CameraUtilConformWindow(&rendered, renderConformPolicy(standard.aspectRatioConformPolicy), imageAspect);
-    view->frame = SceneRenderRegion::frameInViewport(width, height,
-                                                     rendered.GetHorizontalAperture(), rendered.GetVerticalAperture(),
-                                                     shown.GetHorizontalAperture(), shown.GetVerticalAperture());
+    _imp->renderRegionView(stage, width, height, view);
 
     return true;
+}
+
+void
+SceneViewportRenderer::setRenderRegionEnabled(bool enabled)
+{
+    _imp->renderRegionEnabled = enabled;
 }
 
 bool
@@ -9986,8 +10083,16 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
     const GfFrustum& frustum = camera.frustum;
     const bool held = _imp->stageHeld;
+    SceneRenderRegion::ViewWindow region;
+    // A region with none of its pixels in the view leaves nothing to render: the delegate idles.
+    const bool regionVisible = _imp->progressiveWindow(width, height, &region);
+    if (!held && !regionVisible) {
+        progressive.setRenderer(std::string());
+        _imp->refineRenderer.clear();
+        _imp->uploadedFrame.reset();
+    }
     HydraRender::ProgressiveRender::Status status;
-    if (!held) {
+    if (!held && regionVisible) {
         // The prim's settings for the renderer first, so that its engine is made under them; the
         // view's own sample cap applies over its samples.
         progressive.setSettings(_imp->sceneSettingsFor(_imp->rendererId));
@@ -10002,6 +10107,11 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         view.pixelAspect = camera.pixelAspect;
         view.width = width;
         view.height = height;
+        view.window = toPixelWindow(region);
+        if (view.window.isSet()) {
+            view.width = view.window.width();
+            view.height = view.window.height();
+        }
         view.time = UsdTimeCode(_imp->timeCode());
         view.showRender = _imp->showRender;
         view.showProxy = _imp->showProxy;
@@ -10017,8 +10127,11 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
             return eRenderStatusDone;
         }
     }
-    const std::shared_ptr<const HydraRender::ProgressiveRender::Frame> frame = held ? std::shared_ptr<const HydraRender::ProgressiveRender::Frame>() : progressive.getFrame();
-    if (frame && (frame->width > 0) && (frame->height > 0)) {
+    const std::shared_ptr<const HydraRender::ProgressiveRender::Frame> frame = (held || !regionVisible) ? std::shared_ptr<const HydraRender::ProgressiveRender::Frame>() : progressive.getFrame();
+    const SceneRenderRegion::PixelRect placed = frame ? framePlacement(*frame, width, height) : SceneRenderRegion::PixelRect();
+    const int placedWidth = placed.x1 - placed.x0;
+    const int placedHeight = placed.y1 - placed.y0;
+    if (frame && (frame->width > 0) && (frame->height > 0) && (placedWidth > 0) && (placedHeight > 0)) {
         const GLsizei frameWidth = frame->width;
         const GLsizei frameHeight = frame->height;
         if (!_imp->refineTexture) {
@@ -10090,9 +10203,9 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
             _imp->uploadPixels = frameWidth * frameHeight;
             _imp->uploadedFrame = frame;
         }
-        // A frame of another size, while the one of this size renders, is stretched to the view.
-        const bool stretched = (frameWidth != width) || (frameHeight != height);
-        _imp->drawGrade(fbo, width, height, _imp->refineTexture, stretched ? 0 : _imp->refineDepthTexture, stretched, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma);
+        // A frame of another size, while the one of this size renders, is stretched over its place.
+        const bool stretched = (frameWidth != placedWidth) || (frameHeight != placedHeight);
+        _imp->drawGrade(fbo, placedWidth, placedHeight, _imp->refineTexture, stretched ? 0 : _imp->refineDepthTexture, stretched, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma, placed.x0, placed.y0);
         _imp->drawnSamples = frame->samples;
     } else {
         _imp->drawnSamples = -1;
@@ -10104,7 +10217,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
     _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
-    if (held) {
+    if (held || !regionVisible) {
         return eRenderStatusDone;
     }
 
@@ -10130,9 +10243,15 @@ SceneViewportRenderer::pick(int x,
         // What is under the pixel and its window depth; a prim without one is behind everything.
         std::string path;
         double nearest = std::numeric_limits<double>::infinity();
-        if (frame && (frame->width > 0) && (frame->height > 0)) {
-            const int fx = (int)((x + 0.5) * frame->width / width);
-            const int fy = frame->height - 1 - (int)((y + 0.5) * frame->height / height);
+        const SceneRenderRegion::PixelRect placed = frame ? framePlacement(*frame, width, height) : SceneRenderRegion::PixelRect();
+        const int placedWidth = placed.x1 - placed.x0;
+        const int placedHeight = placed.y1 - placed.y0;
+        // y counts down from the top; the placement up from the bottom.
+        const int up = height - 1 - y;
+        const bool inside = (x >= placed.x0) && (x < placed.x1) && (up >= placed.y0) && (up < placed.y1);
+        if (frame && (frame->width > 0) && (frame->height > 0) && inside) {
+            const int fx = (int)((x - placed.x0 + 0.5) * frame->width / placedWidth);
+            const int fy = (int)((up - placed.y0 + 0.5) * frame->height / placedHeight);
             path = _imp->progressive->pick(*frame, fx, fy);
             const std::size_t pixel = (std::size_t)fy * (std::size_t)frame->width + (std::size_t)fx;
             if (!path.empty() && (pixel < frame->depth.size())) {
@@ -18701,6 +18820,7 @@ SceneViewport::setRenderRegionEnabled(bool enabled)
         endRegionDrag(false);
     }
     _imp->renderRegionEnabled = enabled;
+    _imp->renderer.setRenderRegionEnabled(enabled);
     update();
 }
 

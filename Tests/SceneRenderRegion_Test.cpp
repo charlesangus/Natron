@@ -228,3 +228,103 @@ TEST(SceneRenderRegionTest, FrameInViewportCentresTheConformedFrame)
     EXPECT_DOUBLE_EQ(800., empty.width);
     EXPECT_DOUBLE_EQ(400., empty.height);
 }
+
+namespace {
+// A 36 x 24 camera conformed to a 3:2 image, shown in a viewport that keeps its vertical aperture.
+FrameRect
+cameraFrameIn(int viewportWidth,
+              int viewportHeight)
+{
+    const double viewVertical = 24.;
+    const double viewHorizontal = viewVertical * viewportWidth / viewportHeight;
+
+    return frameInViewport(viewportWidth, viewportHeight, 36., 24., viewHorizontal, viewVertical);
+}
+
+void
+expectPixels(const PixelRect& expected,
+             const PixelRect& actual)
+{
+    EXPECT_EQ(expected.x0, actual.x0);
+    EXPECT_EQ(expected.y0, actual.y0);
+    EXPECT_EQ(expected.x1, actual.x1);
+    EXPECT_EQ(expected.y1, actual.y1);
+}
+} // namespace
+
+TEST(SceneRenderRegionTest, ViewWindowIsTheRegionsPixelsInTheViewport)
+{
+    const FrameRect frame = cameraFrameIn(800, 400);
+    ViewWindow window;
+    ASSERT_TRUE(viewWindow(800, 400, frame, testRegion(), &window));
+    EXPECT_EQ(800, window.viewWidth);
+    EXPECT_EQ(400, window.viewHeight);
+    expectPixels({ 250, 100, 550, 300 }, window.pixels);
+}
+
+TEST(SceneRenderRegionTest, ViewWindowKeepsDataWindowCoordinatesOnResize)
+{
+    const int sizes[][2] = { { 800, 400 }, { 1200, 400 }, { 800, 800 }, { 1921, 1079 } };
+    for (const int* size : sizes) {
+        const FrameRect frame = cameraFrameIn(size[0], size[1]);
+        ViewWindow window;
+        ASSERT_TRUE(viewWindow(size[0], size[1], frame, testRegion(), &window));
+        // The window encloses the region's pixels by less than one pixel on each side.
+        const Rect exact = ndcToPixelRect(frame, testRegion());
+        EXPECT_LE(window.pixels.x0, exact.xmin);
+        EXPECT_GT(window.pixels.x0, exact.xmin - 1.);
+        EXPECT_LE(window.pixels.y0, exact.ymin);
+        EXPECT_GT(window.pixels.y0, exact.ymin - 1.);
+        EXPECT_GE(window.pixels.x1, exact.xmax);
+        EXPECT_LT(window.pixels.x1, exact.xmax + 1.);
+        EXPECT_GE(window.pixels.y1, exact.ymax);
+        EXPECT_LT(window.pixels.y1, exact.ymax + 1.);
+    }
+    const FrameRect wide = cameraFrameIn(1200, 400);
+    ViewWindow window;
+    ASSERT_TRUE(viewWindow(1200, 400, wide, testRegion(), &window));
+    expectPixels({ 450, 100, 750, 300 }, window.pixels);
+    const FrameRect tall = cameraFrameIn(800, 800);
+    ASSERT_TRUE(viewWindow(800, 800, tall, testRegion(), &window));
+    expectPixels({ 100, 200, 700, 600 }, window.pixels);
+}
+
+TEST(SceneRenderRegionTest, ViewWindowRendersOverscanPastTheFrame)
+{
+    const FrameRect frame = cameraFrameIn(800, 400);
+    const Rect overscan { -0.125, 0., 1.125, 1. };
+    ViewWindow window;
+    ASSERT_TRUE(viewWindow(800, 400, frame, overscan, &window));
+    expectPixels({ 25, 0, 775, 400 }, window.pixels);
+    EXPECT_LT(window.pixels.x0, frame.x);
+    EXPECT_GT(window.pixels.x1, frame.x + frame.width);
+}
+
+TEST(SceneRenderRegionTest, ViewWindowClipsToTheViewport)
+{
+    const FrameRect frame = cameraFrameIn(800, 400);
+    const Rect partly { -0.5, -0.25, 0.5, 0.5 };
+    ViewWindow window;
+    ASSERT_TRUE(viewWindow(800, 400, frame, partly, &window));
+    expectPixels({ 0, 0, 400, 200 }, window.pixels);
+
+    const Rect outside { 1.5, 0., 2., 1. };
+    EXPECT_FALSE(viewWindow(800, 400, frame, outside, &window));
+    EXPECT_FALSE(window.isSet());
+
+    EXPECT_FALSE(viewWindow(0, 400, frame, testRegion(), &window));
+    EXPECT_FALSE(window.isSet());
+}
+
+TEST(SceneRenderRegionTest, CompositeRectPlacesTheRender)
+{
+    expectPixels({ 0, 0, 800, 400 }, compositeRect(ViewWindow(), 800, 400));
+
+    ViewWindow window;
+    window.viewWidth = 800;
+    window.viewHeight = 400;
+    window.pixels = { 250, 100, 550, 300 };
+    expectPixels({ 250, 100, 550, 300 }, compositeRect(window, 800, 400));
+    // A render from before the viewport doubled is stretched with it until the next one lands.
+    expectPixels({ 500, 200, 1100, 600 }, compositeRect(window, 1600, 800));
+}

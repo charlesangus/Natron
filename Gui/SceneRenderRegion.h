@@ -92,6 +92,30 @@ Rect pixelToNdcRect(const FrameRect& frame, const Rect& pixels);
 // The smallest whole-pixel rectangle that contains the region; x1 and y1 are exclusive.
 PixelRect pixelRect(const FrameRect& frame, const Rect& region);
 
+// The part of a viewWidth x viewHeight viewport a render covers, in its bottom-up pixels; x1 and y1
+// are exclusive. With no viewport size it covers the whole viewport.
+struct ViewWindow {
+    int viewWidth = 0;
+    int viewHeight = 0;
+    PixelRect pixels;
+
+    bool isSet() const { return (viewWidth > 0) && (viewHeight > 0); }
+};
+
+/**
+ * @brief The window of a viewportWidth x viewportHeight viewport a render of region shows, frame
+ * placing region's NDC: region's enclosing pixels, clipped to the viewport, since the pixels past
+ * its edges are never seen. False, with *window unset, when none of them are in the viewport.
+ **/
+bool viewWindow(int viewportWidth, int viewportHeight, const FrameRect& frame, const Rect& region, ViewWindow* window);
+
+/**
+ * @brief Where a render of window lands in a viewWidth x viewHeight viewport: its pixels, or the
+ * whole viewport when window is unset. A window of a viewport of another size, one rendered
+ * before a resize, is scaled with the viewport, as a whole-viewport render is stretched over it.
+ **/
+PixelRect compositeRect(const ViewWindow& window, int viewWidth, int viewHeight);
+
 // The handle's position in NDC; the body's is the region's centre.
 Point handlePosition(const Rect& region, HandleEnum handle);
 

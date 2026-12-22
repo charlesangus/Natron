@@ -855,8 +855,12 @@ class ProgressiveRender {
 public:
     struct View {
         PXR_NS::GfFrustum frustum;
+        // The size of the image rendered: the window's when it is set.
         int width = 0;
         int height = 0;
+        // The pixels of the frame the frustum frames that the image holds, as Request's; unset for
+        // the whole frame.
+        PixelWindow window;
         PXR_NS::UsdTimeCode time;
         // The scene camera rendered through, as Request's.
         PXR_NS::SdfPath camera;
@@ -879,6 +883,8 @@ public:
     struct Frame {
         int width = 0;
         int height = 0;
+        // The view's window when the frame's pass rendered, which places it in the frame.
+        PixelWindow window;
         // 4 per pixel, the bottom row first: the colour AOV, scene-linear and premultiplied, with
         // its alpha, 0 where nothing was hit. Nothing is composited under it and nothing clamped.
         std::vector<PXR_NS::GfHalf> rgba;

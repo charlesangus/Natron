@@ -115,6 +115,49 @@ pixelRect(const FrameRect& frame, const Rect& region)
     return out;
 }
 
+bool
+viewWindow(int viewportWidth, int viewportHeight, const FrameRect& frame, const Rect& region, ViewWindow* window)
+{
+    *window = ViewWindow();
+    if ((viewportWidth <= 0) || (viewportHeight <= 0)) {
+        return false;
+    }
+    const PixelRect enclosing = pixelRect(frame, region);
+    PixelRect clipped;
+    clipped.x0 = std::max(enclosing.x0, 0);
+    clipped.y0 = std::max(enclosing.y0, 0);
+    clipped.x1 = std::min(enclosing.x1, viewportWidth);
+    clipped.y1 = std::min(enclosing.y1, viewportHeight);
+    if ((clipped.x1 <= clipped.x0) || (clipped.y1 <= clipped.y0)) {
+        return false;
+    }
+    window->viewWidth = viewportWidth;
+    window->viewHeight = viewportHeight;
+    window->pixels = clipped;
+    return true;
+}
+
+PixelRect
+compositeRect(const ViewWindow& window, int viewWidth, int viewHeight)
+{
+    PixelRect out;
+    if (!window.isSet()) {
+        out.x1 = viewWidth;
+        out.y1 = viewHeight;
+        return out;
+    }
+    if ((window.viewWidth == viewWidth) && (window.viewHeight == viewHeight)) {
+        return window.pixels;
+    }
+    const double sx = static_cast<double>(viewWidth) / window.viewWidth;
+    const double sy = static_cast<double>(viewHeight) / window.viewHeight;
+    out.x0 = static_cast<int>(std::lround(window.pixels.x0 * sx));
+    out.y0 = static_cast<int>(std::lround(window.pixels.y0 * sy));
+    out.x1 = static_cast<int>(std::lround(window.pixels.x1 * sx));
+    out.y1 = static_cast<int>(std::lround(window.pixels.y1 * sy));
+    return out;
+}
+
 Point
 handlePosition(const Rect& region, HandleEnum handle)
 {

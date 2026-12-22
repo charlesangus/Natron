@@ -939,6 +939,12 @@ public:
     bool getRenderRegionView(int width, int height, RenderRegionView* view, bool* busy = nullptr) const;
 
     /**
+     * @brief Enable Render Region: while on, a delegate other than Storm renders only the region,
+     * when the view looks through the active render settings prim's camera.
+     **/
+    void setRenderRegionEnabled(bool enabled);
+
+    /**
      * @brief True once, when the camera looked through was in the stage and no longer is. Clears the
      * look-through then, so the view is the free camera again. A path never seen in the stage is
      * left alone: its payload may not have loaded yet.

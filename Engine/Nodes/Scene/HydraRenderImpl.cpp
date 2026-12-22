@@ -6560,7 +6560,7 @@ contextDescription(std::string* error)
 bool
 ProgressiveRender::View::operator==(const View& other) const
 {
-    return (width == other.width) && (height == other.height) && (time == other.time) && (showRender == other.showRender) && (showProxy == other.showProxy) && (showGuides == other.showGuides) && (headlight == other.headlight) && (frustum.ComputeViewMatrix() == other.frustum.ComputeViewMatrix()) && (frustum.ComputeProjectionMatrix() == other.frustum.ComputeProjectionMatrix()) && (camera == other.camera) && (fit == other.fit) && (pixelAspect == other.pixelAspect);
+    return (width == other.width) && (height == other.height) && (time == other.time) && (showRender == other.showRender) && (showProxy == other.showProxy) && (showGuides == other.showGuides) && (headlight == other.headlight) && (frustum.ComputeViewMatrix() == other.frustum.ComputeViewMatrix()) && (frustum.ComputeProjectionMatrix() == other.frustum.ComputeProjectionMatrix()) && (camera == other.camera) && (fit == other.fit) && (pixelAspect == other.pixelAspect) && (window.frameWidth == other.window.frameWidth) && (window.frameHeight == other.window.frameHeight) && (window.x1 == other.window.x1) && (window.y1 == other.window.y1) && (window.x2 == other.window.x2) && (window.y2 == other.window.y2);
 }
 
 namespace {
@@ -7045,6 +7045,7 @@ struct ProgressiveRender::Implementation {
         const std::size_t pixels = (std::size_t)width * (std::size_t)height;
         out->width = width;
         out->height = height;
+        out->window = v.window;
 #ifdef NATRON_HAVE_GPU
         if (deviceColor.load() && (engineRenderer == kRenderDelegateUtilityId)) {
             HdRenderBuffer* buffer = engine->GetAovRenderBuffer(HdAovTokens->color);
@@ -7778,6 +7779,9 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     camera.frustum = v.frustum;
                     camera.width = v.width;
                     camera.height = v.height;
+                    if (v.window.isSet()) {
+                        camera.framing = windowFraming(v.window);
+                    }
                     setEngineCamera(engine.get(), camera, &engineThroughCamera);
                     engineView = v;
                     engineHasView = true;

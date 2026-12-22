@@ -44,7 +44,14 @@ Adds the `PyroDisturb`, `PyroTurbulence` and `PyroShred` microsolvers, each with
     - GPU matches CPU.
   - size: M
 
+- [ ] M887.P1.T3 — GUI check
+  - files: `Tests/gui/m887_pyro_shape.py` (new)
+  - approach: build PyroSource → PyroSolver with PyroBuoyancy → PyroDisturb (Export Guide Field on) on Forces, view the solver output in VolumeVisualize (M891 landed), save a screenshot; follow `Tests/gui/m885_pyro_forces.py` and `m886_pyro_fire.py`.
+  - verify: passes under Xvfb in the remote gate; the output lists `<scriptName>_guide`; with Disturb's amount at 0 the framed bounds differ from amount on.
+  - size: M
+
 **Verification gate:** full ctest green including `PyroShapeNodes_Test`; `Tests/gui/m887_pyro_shape.py` passes under Xvfb (Disturb with Export Guide Field → output into VolumeVisualize once M891 has landed, else the viewer's VDB display); screenshot to the user.
 
 ## Decisions
 - 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.
+- 2026-12-22 — Freshness check at claim: M883 steps, M884 solver (Forces input, `startsMotion`), M885 guide naming (`<scriptName>_guide`, guide name in the hash) and M891 VolumeVisualize are all on `feature/f35-pyro` (fa032e51c6). PyroSolver does not yet export guide fields, so T2 owns it for every microsolver, including PyroVortexConfine. Added T3 for the gate's GUI script.

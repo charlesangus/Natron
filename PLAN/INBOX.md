@@ -466,3 +466,8 @@ When `USDConstraint::renderScene` failed with a message during the M577 - USDCon
 ### 2026-12-22T21:00:00Z — change-request
 - refs: M487
 - From natron-executor-5: follow-up milestone "Curve Node Export Tile Flag" (F32 - Channel Networks). The user chose (2026-12-22) to keep M487's export flag to the Export and Export Prefix knobs on a curve node's Curve page; a clickable export flag on the node tile in the node graph, which toggles Export and shows the state at a glance, is the follow-up. It touches `Gui/NodeGui*` and so the node-graph GUI bench.
+
+### 2026-12-22T11:20:00Z — flake
+- refs: none
+- from: natron-executor-7
+- F26 - MaterialX Rendering PR CI (PR #635, run 50996307730, 1c610513db, debug) had first-pass failures that passed on serial retry: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (122 s), `USDRenderMoonRayLooksTest` (timeout 300 s), `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (42.5 s; second time on this branch, see the earlier entry), and `GeoDisplayMarkersTest.ServedFogVolumeGetsAVolumeGuideAtItsPath`. `USDRenderMoonRayDeepTest` failed on both passes (`OpacityOnlyGivesFogTheCoverageOfFull`, then `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`); both are fixed on main by M958 - MoonRay Deep Fog Test Flakes, which the branch is now merging.

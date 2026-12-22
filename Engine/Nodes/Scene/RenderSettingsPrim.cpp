@@ -26,6 +26,7 @@
 #include "RenderSettingsPrim.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 #include <pxr/imaging/hd/tokens.h>
@@ -589,6 +590,66 @@ transparentBackground(const std::string& rendererId)
     }
 
     return out;
+}
+
+bool
+dataWindowPixels(const GfVec4f& ndc,
+                 const GfVec2i& resolution,
+                 PixelRect* rect,
+                 std::string* errorMessage)
+{
+    if ((resolution[0] <= 0) || (resolution[1] <= 0) || !(ndc[2] > ndc[0]) || !(ndc[3] > ndc[1])) {
+        if (errorMessage) {
+            *errorMessage = "Data Window is empty: (" + std::to_string(ndc[0]) + ", " + std::to_string(ndc[1]) + ", " + std::to_string(ndc[2]) + ", " + std::to_string(ndc[3]) + ") at " + std::to_string(resolution[0]) + " x " + std::to_string(resolution[1]);
+        }
+
+        return false;
+    }
+    // An edge a float's rounding leaves a hair off a whole pixel (0.1f of 100) is on it.
+    const double snap = 1e-4;
+    const auto lower = [snap](double v) { return (int)std::floor(v + snap); };
+    const auto upper = [snap](double v) { return (int)std::ceil(v - snap); };
+
+    rect->xmin = lower((double)ndc[0] * resolution[0]);
+    rect->ymin = lower((double)ndc[1] * resolution[1]);
+    rect->xmax = upper((double)ndc[2] * resolution[0]);
+    rect->ymax = upper((double)ndc[3] * resolution[1]);
+
+    return true;
+}
+
+GfFrustum
+narrowFrustum(const GfFrustum& full,
+              const GfVec2i& resolution,
+              const PixelRect& rect)
+{
+    GfFrustum out = full;
+    const GfRange2d window = full.GetWindow();
+    const GfVec2d lo = window.GetMin();
+    const GfVec2d size = window.GetSize();
+    const double w = resolution[0];
+    const double h = resolution[1];
+
+    out.SetWindow(GfRange2d(GfVec2d(lo[0] + size[0] * (rect.xmin / w), lo[1] + size[1] * (rect.ymin / h)),
+                            GfVec2d(lo[0] + size[0] * (rect.xmax / w), lo[1] + size[1] * (rect.ymax / h))));
+
+    return out;
+}
+
+bool
+narrowToDataWindow(const GfFrustum& full,
+                   const GfVec4f& ndc,
+                   const GfVec2i& resolution,
+                   PixelRect* rect,
+                   GfFrustum* narrowed,
+                   std::string* errorMessage)
+{
+    if (!dataWindowPixels(ndc, resolution, rect, errorMessage)) {
+        return false;
+    }
+    *narrowed = narrowFrustum(full, resolution, *rect);
+
+    return true;
 }
 
 void

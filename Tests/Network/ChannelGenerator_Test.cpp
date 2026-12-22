@@ -190,14 +190,15 @@ TEST(ChannelGenerator, CookRunsOnTheCallerAndGlobalPoolThreads)
     EXPECT_TRUE(foreign.empty()) << foreign.size() << " channels were filled on a thread of no pool";
 }
 
-TEST(ChannelGenerator, ThreadCountLeavesTheMainThreadACore)
+TEST(ChannelGenerator, ThreadCountIsAtMostTheChannelsAndThePoolBudget)
 {
-    const int cores = appPTR->getHardwareIdealThreadCount();
     {
-        const PoolThreads threads(cores + 2);
+        const PoolThreads threads(allPoolThreads() + 2);
+        const int budget = std::max(1, appPTR->getNCPUsAvailableForEffect());
         const int count = ChannelGenerator::cookThreadCount(1000);
         EXPECT_GE(count, 1);
-        EXPECT_LE(count, std::max(1, cores - 1));
+        EXPECT_LE(count, budget);
+        EXPECT_EQ(std::min(3, budget), ChannelGenerator::cookThreadCount(3));
         EXPECT_EQ(1, ChannelGenerator::cookThreadCount(1));
     }
     {
@@ -210,8 +211,7 @@ TEST(ChannelGenerator, ThreadCountLeavesTheMainThreadACore)
 // still cooks on two threads.
 TEST(ChannelGenerator, CookOnTheOnlyPoolThreadAlsoUsesAnother)
 {
-    const int cores = appPTR->getHardwareIdealThreadCount();
-    const int expected = std::min(2, std::max(1, cores - 1));
+    const int expected = 2;
     const PoolThreads threads(1);
     const ChannelCookContext context(settingsFor(3000));
     std::mutex mutex;

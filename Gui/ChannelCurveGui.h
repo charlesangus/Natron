@@ -71,14 +71,18 @@ struct ChannelPlotView {
  * position after the other, and strides of 4 floats split it into the two edges. A band runs from
  * starts[i] to starts[i + 1] (or the end), counted in positions.
  *
- * strokes is what is drawn: one smoothed vertical segment per position, x, from, x, to, one pixel
- * wide, so that the segments of neighbouring columns abut and fill the band. Each is lengthened
- * about its middle to at least the width of a line, so that a flat stretch still shows as a line.
+ * What is drawn is one vertical segment per position, x, from, x, to, one pixel wide, so that the
+ * segments of neighbouring columns abut and fill the band. Each is lengthened about its middle to
+ * at least the width of a line, so that a flat stretch still shows as a line. Those up to
+ * kChannelPlotSolidStrokePixels long are in strokes, drawn smoothed; the longer ones are in
+ * solidStrokes, drawn neither smoothed nor blended when opaque. Every position has its segment in
+ * exactly one of them.
  **/
 struct ChannelPlotBands {
     std::vector<float> vertices;
     std::vector<std::size_t> starts;
     std::vector<float> strokes;
+    std::vector<float> solidStrokes;
 
     std::size_t positionCount() const
     {
@@ -90,8 +94,17 @@ struct ChannelPlotBands {
         vertices.clear();
         starts.clear();
         strokes.clear();
+        solidStrokes.clear();
     }
 };
+
+/**
+ * @brief In widget pixels, the length above which a band's segment is drawn solid. Software GL
+ * smooths a segment by blending a coverage over a quad wider than the line, at several times the
+ * cost per pixel of a solid one, and the plot of a dense noisy channel is mostly long segments,
+ * whose smoothed ends would be a small part of them.
+ **/
+const double kChannelPlotSolidStrokePixels = 4.;
 
 /**
  * @brief What to draw of a channel: x, y pairs in screen pixels from the bottom left corner. Two

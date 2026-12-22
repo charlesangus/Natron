@@ -344,7 +344,7 @@ TEST(ChannelPlot, OneSampleSpikeShowsZoomedOut)
               std::size_t(4 * (view.columns + 24)));
 }
 
-TEST(ChannelPlot, StrokesSpanEachBandPositionAndShowFlatStretches)
+TEST(ChannelPlot, StrokesSpanEachBandPositionShowFlatStretchesAndSplitByLength)
 {
     std::vector<double> samples(1000000, 0.);
     samples[654321] = 1.;
@@ -355,11 +355,22 @@ TEST(ChannelPlot, StrokesSpanEachBandPositionAndShowFlatStretches)
 
     buildChannelPlot(set->channel(0), view, &geometry);
 
+    const float solidLength = static_cast<float>(kChannelPlotSolidStrokePixels * view.pixelRatio);
     for (const ChannelPlotBands* bands : { &geometry.bands, &geometry.extendBands }) {
-        ASSERT_EQ(bands->vertices.size(), bands->strokes.size());
+        ASSERT_EQ(bands->vertices.size(), bands->strokes.size() + bands->solidStrokes.size());
+        std::size_t smoothed = 0, solid = 0;
         for (std::size_t p = 0; p < bands->positionCount(); ++p) {
             const float* const at = &bands->vertices[4 * p];
-            const float* const stroke = &bands->strokes[4 * p];
+            const float* stroke = nullptr;
+            if (std::max(at[3] - at[1], 3.f) <= solidLength) {
+                ASSERT_LT(smoothed, bands->strokes.size()) << "position " << p;
+                stroke = &bands->strokes[smoothed];
+                smoothed += 4;
+            } else {
+                ASSERT_LT(solid, bands->solidStrokes.size()) << "position " << p;
+                stroke = &bands->solidStrokes[solid];
+                solid += 4;
+            }
             EXPECT_EQ(at[0], stroke[0]);
             EXPECT_EQ(at[2], stroke[2]);
             EXPECT_LE(stroke[1], at[1]);
@@ -367,8 +378,11 @@ TEST(ChannelPlot, StrokesSpanEachBandPositionAndShowFlatStretches)
             EXPECT_GE(stroke[3] - stroke[1], 3.f - 1e-3f) << "position " << p;
             EXPECT_NEAR(0.5f * (at[1] + at[3]), 0.5f * (stroke[1] + stroke[3]), 1e-3f);
         }
+        EXPECT_EQ(bands->strokes.size(), smoothed);
+        EXPECT_EQ(bands->solidStrokes.size(), solid);
     }
     ASSERT_FALSE(geometry.bands.strokes.empty());
+    ASSERT_FALSE(geometry.bands.solidStrokes.empty());
 }
 
 TEST(ChannelPlot, DimmedColourIsOpaqueAndNearerTheBackground)

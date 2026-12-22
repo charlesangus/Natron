@@ -229,12 +229,6 @@ cookThreadCount(std::size_t channels)
         ++threads;
     }
 
-    if (appPTR) {
-        // Pool threads run at the main thread's priority: a cook on every core would leave it
-        // waiting for a time slice to draw what the cook publishes.
-        threads = std::min(threads, std::max(1, appPTR->getHardwareIdealThreadCount() - 1));
-    }
-
     return static_cast<int>(std::max<std::size_t>(1, std::min<std::size_t>(channels, static_cast<std::size_t>(std::max(1, threads)))));
 }
 

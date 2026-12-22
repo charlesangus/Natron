@@ -351,24 +351,27 @@ private:
                 bands.vertices.push_back(lowRow);
                 bands.vertices.push_back(x);
                 bands.vertices.push_back(highRow);
-                addStroke(bands.strokes, x, lowRow, highRow);
+                addStroke(bands, x, lowRow, highRow);
             }
             edge = nextEdge;
             u0 = u1;
         }
     }
 
-    void addStroke(std::vector<float>& strokes,
+    void addStroke(ChannelPlotBands& bands,
                    float x,
                    float low,
                    float high) const
     {
         const float half = static_cast<float>(0.5 * kLineWidth * _view.pixelRatio);
         const float middle = 0.5f * (low + high);
+        const float from = std::min(low, middle - half);
+        const float to = std::max(high, middle + half);
+        std::vector<float>& strokes = (to - from > kChannelPlotSolidStrokePixels * _view.pixelRatio) ? bands.solidStrokes : bands.strokes;
         strokes.push_back(x);
-        strokes.push_back(std::min(low, middle - half));
+        strokes.push_back(from);
         strokes.push_back(x);
-        strokes.push_back(std::max(high, middle + half));
+        strokes.push_back(to);
     }
 
     void mergeSamples(std::int64_t first,
@@ -464,16 +467,28 @@ drawVertices(GLenum mode,
     }
 }
 
-// One smoothed segment per column, as many as a line through the columns takes. Filling the band
-// and smoothing both of its edges as lines costs over twice that on software GL, which sets up
-// smoothed segments on the calling thread.
+// One segment per column, as many as a line through the columns takes. Filling the band and
+// smoothing both of its edges as lines costs over twice that on software GL, which sets up
+// smoothed segments on the calling thread. An unsmoothed opaque segment covers each pixel fully,
+// so blending it would give the same pixels at a higher cost.
 void
-drawBands(const ChannelPlotBands& bands)
+drawBands(const ChannelPlotBands& bands,
+          bool opaque)
 {
-    if (!bands.strokes.empty()) {
-        glLineWidth(1.f);
-        drawVertices(GL_LINES, bands.strokes);
+    if (bands.strokes.empty() && bands.solidStrokes.empty()) {
+        return;
     }
+    glLineWidth(1.f);
+    if (!bands.solidStrokes.empty()) {
+        glDisable(GL_LINE_SMOOTH);
+        if (opaque) {
+            glDisable(GL_BLEND);
+        }
+        drawVertices(GL_LINES, bands.solidStrokes);
+        glEnable(GL_BLEND);
+        glEnable(GL_LINE_SMOOTH);
+    }
+    drawVertices(GL_LINES, bands.strokes);
 }
 
 void
@@ -505,11 +520,11 @@ drawGeometryWith(const ChannelPlotGeometry& geometry,
     glColor4d(color.redF(), color.greenF(), color.blueF(), color.alphaF() * kExtendAlpha);
     glLineWidth(lineWidth);
     drawVertices(GL_LINES, geometry.extendLines);
-    drawBands(geometry.extendBands);
+    drawBands(geometry.extendBands, false);
     glColor4d(color.redF(), color.greenF(), color.blueF(), color.alphaF());
     glLineWidth(lineWidth);
     drawVertices(GL_LINES, geometry.lines);
-    drawBands(geometry.bands);
+    drawBands(geometry.bands, color.alpha() == 255);
     drawVertices(GL_POINTS, geometry.points);
 
     glPopClientAttrib();

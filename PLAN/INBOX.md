@@ -423,3 +423,8 @@ Unrelated failures on the release gate at 40ed9e7685 (F38-based):
 - from: natron-executor-6
 
 When `USDConstraint::renderScene` failed with a message during the M577 - USDConstraint Node gate, the `error` string from `EffectInstance::evaluateScene` (`Engine/EffectInstanceRenderScene.cpp` ~:174) came back empty, as the test output showed. The message was lost somewhere between the node's failure and the caller. Proposed small milestone: trace where a Scene node's render error is dropped, propagate it into `evaluateScene`'s `error` out-param, and add a gtest using a node that fails with a known message.
+
+### 2026-12-22T09:00:00Z — flake
+- refs: F26
+- from: natron-executor-7
+- F26 - MaterialX Rendering ship gate g6 (run 50961390661, bc08e89627, main incl. M513 - MoonRay OIDN Denoiser merged): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (44 s) failed first time and passed on retry. Abort-promptly is new since the OIDN merge; check whether the denoiser pass delays abort.

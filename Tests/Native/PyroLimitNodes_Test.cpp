@@ -255,6 +255,48 @@ sameVelocities(const SparseTileField& a,
     return true;
 }
 
+// Empty when @p a and @p b hold equal values, else the first differing count and the largest
+// difference. Compares values, not bits: a zero weight turns -0 into +0, which is no change.
+std::string
+valueDifference(const char* what,
+                const float* a,
+                const float* b,
+                std::size_t count)
+{
+    std::size_t differing = 0;
+    double worst = 0.;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!(a[i] == b[i])) {
+            ++differing;
+            const double d = std::fabs((double)a[i] - (double)b[i]);
+            worst = std::isnan(d) ? d : std::max(worst, d);
+        }
+    }
+    if (differing == 0) {
+        return std::string();
+    }
+
+    return std::string(what) + ": " + std::to_string(differing) + " of " + std::to_string(count) + " values differ, max difference " + std::to_string(worst);
+}
+
+std::string
+velocityValueDifference(const SparseTileField& a,
+                        const SparseTileField& b)
+{
+    if (a.velocityTileCount() != b.velocityTileCount()) {
+        return "velocity tile count " + std::to_string(a.velocityTileCount()) + " became " + std::to_string(b.velocityTileCount());
+    }
+    const std::size_t faces = a.velocityTileCount() * kSparseTileVoxels;
+    const char* names[3] = { "velocity x", "velocity y", "velocity z" };
+    std::string out;
+    for (int axis = 0; axis < 3; ++axis) {
+        const std::string d = valueDifference(names[axis], a.velocityData(axis), b.velocityData(axis), faces);
+        out += (out.empty() || d.empty()) ? d : "; " + d;
+    }
+
+    return out;
+}
+
 // The largest speed at a velocity voxel centre, averaging the two faces of each axis.
 double
 maxCentreSpeed(const SparseTileField& field)
@@ -653,9 +695,11 @@ TEST(PyroSharpen, AControlFieldAtZeroLeavesTheFieldsAlone)
     ASSERT_GE(field.addScalarField("mask", 0.f), 0);
     const SparseTileField before = field;
     PyroSharpenStep(s).applyCpu(field, limitSubstep());
-    EXPECT_TRUE(sameVelocities(before, field));
+    EXPECT_EQ(std::string(), velocityValueDifference(before, field));
+    ASSERT_EQ(before.tileCount(), field.tileCount());
     const int density = field.scalarFieldIndex(kPyroDensityField);
-    EXPECT_TRUE(sameFloats(before.scalarData(density), field.scalarData(density), field.tileCount() * kSparseTileVoxels));
+    EXPECT_EQ(std::string(),
+              valueDifference(kPyroDensityField, before.scalarData(density), field.scalarData(density), field.tileCount() * kSparseTileVoxels));
 }
 
 TEST(PyroSpeedLimit, NoCentreIsFasterThanTheLimitAfterTheStep)

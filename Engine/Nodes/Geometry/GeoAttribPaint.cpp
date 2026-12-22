@@ -1366,7 +1366,7 @@ GeoAttribPaint::resetAttribute()
     StrokeSet strokes;
     std::string error;
     if (!currentStrokes(&strokes, &error)) {
-        Dialogs::errorDialog(tr("Reset Attribute").toStdString(), error);
+        Notifications::error(tr("Reset Attribute").toStdString(), error);
 
         return;
     }
@@ -1396,7 +1396,7 @@ GeoAttribPaint::clearStrokeHistory()
 {
     CacheEntry committed;
     if (!currentCommittedCache(&committed)) {
-        Dialogs::errorDialog(tr("Clear Stroke History").toStdString(),
+        Notifications::error(tr("Clear Stroke History").toStdString(),
                              tr("The node has not cooked yet, so there is no point cache to keep. View it first.").toStdString());
 
         return;
@@ -1589,7 +1589,7 @@ GeoAttribPaint::runFileButton(bool (GeoAttribPaint::*action)(std::string*),
 {
     std::string error;
     if (!(this->*action)(&error)) {
-        Dialogs::errorDialog(title, error);
+        Notifications::error(title, error);
     }
 }
 

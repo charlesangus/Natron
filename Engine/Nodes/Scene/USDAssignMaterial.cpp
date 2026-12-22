@@ -966,7 +966,8 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         } else if (!materialConnected && stage) {
             const PXR_NS::UsdPrim materialPrim = stage->GetPrimAtPath(PXR_NS::SdfPath(materialPath));
             if (!materialPrim || !materialPrim.IsA<PXR_NS::UsdShadeMaterial>()) {
-                warnings += tr("%1 is not a material in the input scene; the binding is authored anyway.").arg(QString::fromStdString(materialPath));
+                warnings += tr("%1 is not a material in the input scene; the binding is authored anyway.").arg(QString::fromStdString(materialPath))
+                    + QString::fromStdString(SceneNodeAuthoring::describeGraftedMaterials(SceneNodeAuthoring::findGraftedMaterials(stage, materialPath, scope), scope));
             }
             SceneNodeAuthoring::readGeometryProjection(materialPrim, &projection);
         }

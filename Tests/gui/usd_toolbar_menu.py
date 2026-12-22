@@ -27,13 +27,13 @@ SUBMENUS = [
     ("Lights", ["USDLight"]),
     ("Cameras", ["USDCamera", "USDProject3D", "USDProjectUV"]),
     ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDBakeTextures", "USDEmissiveMaterial",
-                   "USDLayerTexturePaint", "USDMaterialBuilder", "USDPreviewSurface", "USDShaderTweak",
-                   "USDTexturePaint", "USDVolumeMaterial"]),
+                   "USDLayerTexturePaint", "USDMaterialBuilder", "USDMaterialSettings", "USDOpenPBR",
+                   "USDPreviewSurface", "USDShaderTweak", "USDTexturePaint", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
                      "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
     ("Edit", ["USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
-    ("Render", ["USDRender", "USDRenderSettings"]),
+    ("Render", ["USDRender", "USDRenderGeometrySettings", "USDRenderSettings"]),
     ("IO", ["USDRead", "USDWrite"]),
 ]
 DISPLAY_TITLES = {"IO": "I/O"}

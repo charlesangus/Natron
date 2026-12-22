@@ -48,7 +48,6 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
-#include <QRadialGradient>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -62,6 +61,7 @@ CLANG_DIAG_ON(uninitialized)
 #include <ofxNatron.h>
 
 #include "Engine/Backdrop.h"
+#include "Engine/Dot.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
@@ -71,6 +71,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobLinkGroup.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Lut.h" // Color::floatToInt
 #include "Engine/MergingEnum.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
@@ -78,6 +79,8 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/Plugin.h"
@@ -99,6 +102,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/CurveEditor.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/DotGui.h"
 #include "Gui/Edge.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -120,6 +124,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PortNodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/PythonPanels.h"
 #include "Gui/QtEnumConvert.h"
@@ -128,6 +133,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/SpinBox.h"
 #include "Gui/ThemedIcon.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/VerticalNodeGui.h"
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
@@ -154,6 +160,7 @@ static const double kStateIndicatorZ = 14;
 #define NATRON_MESSAGE_BADGE_DIAMETER 14
 #define NATRON_MESSAGE_BORDER_WIDTH 2
 #define NATRON_MESSAGE_CAPTION_GAP 4
+#define NATRON_NAME_BESIDE_BODY_GAP 6
 
 #define NATRON_PLUGIN_ICON_SIZE 20
 #define PLUGIN_ICON_OFFSET 2
@@ -549,7 +556,8 @@ NodeGui::initialize(NodeGraph* dag,
 
     OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( internalNode->getEffectInstance().get() );
     if (isOutput) {
-        QObject::connect ( isOutput->getRenderEngine().get(), SIGNAL(refreshAllKnobs()), _graph, SLOT(refreshAllKnobsGui()) );
+        // Unique: a restyled node is initialized again with the same graph.
+        QObject::connect(isOutput->getRenderEngine().get(), SIGNAL(refreshAllKnobs()), _graph, SLOT(refreshAllKnobsGui()), Qt::UniqueConnection);
     }
 
     InspectorNode* isInspector = dynamic_cast<InspectorNode*>( internalNode.get() );
@@ -593,6 +601,10 @@ NodeGui::initialize(NodeGraph* dag,
     Backdrop* isBd = dynamic_cast<Backdrop*>( iseffect.get() );
     if (!isBd && !internalNode->isOutputNode() && _connectorLayout->hasOutputEdge()) {
         _outputEdge = new Edge(thisAsShared, edgeParent());
+        if (!_connectorLayout->drawsDanglingEdges()) {
+            _outputEdge->setActive(false);
+            _outputEdge->hide();
+        }
     }
 
     restoreStateAfterCreation();
@@ -769,6 +781,74 @@ NodeGui::invalidateGraphNavigator()
         _graph->noteNodeGeometryChanged(this);
         _graph->invalidateNavigatorImage();
     }
+}
+
+// The node's own grouping decides first; any other node whose declared output is geometry (a
+// volume, a particle or loop node filed under a non-geometry menu) is drawn as geometry too. The
+// declared kind, not the resolved one, so a node keeps its style whatever is connected to it.
+static Settings::NodeFamilyEnum
+nodeFamilyOf(const NodePtr& node,
+             const EffectInstancePtr& effect)
+{
+    switch (node->getNodeCategory()) {
+    case eNodeCategoryUsd3D:
+        return Settings::eNodeFamilyUsd;
+    case eNodeCategoryNative3D:
+    case eNodeCategoryVDB:
+        return Settings::eNodeFamilyGeometry;
+    default:
+        break;
+    }
+
+    return effect->getOutputDataKind() == eDataKindGeometry ? Settings::eNodeFamilyGeometry : Settings::eNodeFamilyImage;
+}
+
+NodeGui::StyleEnum
+NodeGui::styleFor(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!effect) {
+        return eStyleClassic;
+    }
+    if (dynamic_cast<Dot*>(effect.get())) {
+        return eStyleDot;
+    }
+    if (dynamic_cast<Backdrop*>(effect.get())) {
+        return eStyleBackdrop;
+    }
+    if (networkPortsOf(node)) {
+        return eStylePorts;
+    }
+    if (dynamic_cast<NetworkBuilder*>(node->getGroup().get())) {
+        // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
+        return dynamic_cast<MissingPluginNode*>(effect.get()) ? eStylePorts : eStyleClassic;
+    }
+    switch (appPTR->getCurrentSettings()->getNodeStyle(nodeFamilyOf(node, effect))) {
+    case Settings::eNodeStyleVertical:
+        return eStyleVertical;
+    case Settings::eNodeStyleClassic:
+    default:
+        return eStyleClassic;
+    }
+}
+
+NodeGui::StyleEnum
+NodeGui::getStyle() const
+{
+    if (dynamic_cast<const DotGui*>(this)) {
+        return eStyleDot;
+    }
+    if (dynamic_cast<const BackdropGui*>(this)) {
+        return eStyleBackdrop;
+    }
+    if (dynamic_cast<const PortNodeGui*>(this)) {
+        return eStylePorts;
+    }
+    if (dynamic_cast<const VerticalNodeGui*>(this)) {
+        return eStyleVertical;
+    }
+
+    return eStyleClassic;
 }
 
 bool
@@ -1166,7 +1246,7 @@ NodeGui::createGui()
     if (!node) {
         return; // throw exception instead?
     }
-    int cornerRadiusPx = 0;
+    const int cornerRadiusPx = bodyCornerRadius();
     _boundingBox = new NodeGraphRectItem(this, cornerRadiusPx);
     _boundingBox->setZValue(depth);
     if (node->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN) {
@@ -1280,10 +1360,6 @@ NodeGui::createGui()
     }
 
     QRectF bbox = boundingRect();
-    QGradientStops bitDepthGrad;
-    bitDepthGrad.push_back( qMakePair( 0., QColor(Qt::white) ) );
-    bitDepthGrad.push_back( qMakePair( 0.3, QColor(Qt::yellow) ) );
-    bitDepthGrad.push_back( qMakePair( 1., QColor(243, 137, 0) ) );
 
     double ellipseDiam = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER);
 
@@ -1292,20 +1368,16 @@ NodeGui::createGui()
 
     _streamIssuesWarning.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("C"), QPointF(bbox.x() + bbox.width() / 2, bbox.y()),
                                                     ellipseDiam, ellipseDiam,
-                                                    bitDepthGrad, QColor(0, 0, 0, 255)));
+                                                    QColor(Qt::yellow), QColor(0, 0, 0, 255)));
     _streamIssuesWarning->setActive(false);
 
-
-    QGradientStops exprGrad;
-    exprGrad.push_back( qMakePair( 0., QColor(Qt::white) ) );
-    exprGrad.push_back( qMakePair( 0.3, QColor(Qt::green) ) );
-    exprGrad.push_back( qMakePair( 1., QColor(69, 96, 63) ) );
-    _expressionIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("E"), bbox.topRight(), ellipseDiam, ellipseDiam, exprGrad, QColor(255, 255, 255)));
+    const QColor exprColor(Qt::green);
+    _expressionIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("E"), bbox.topRight(), ellipseDiam, ellipseDiam, exprColor, QColor(255, 255, 255)));
     _expressionIndicator->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("This node has one or several expression(s) involving values of parameters of other "
                                                                         "nodes in the project. Hover the mouse on the green connections to see what are the effective links."), NATRON_NAMESPACE::WhiteSpaceNormal) );
     _expressionIndicator->setActive(false);
 
-    _availableViewsIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("V"), bbox.topLeft(), ellipseDiam, ellipseDiam, exprGrad, QColor(255, 255, 255)));
+    _availableViewsIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("V"), bbox.topLeft(), ellipseDiam, ellipseDiam, exprColor, QColor(255, 255, 255)));
     _availableViewsIndicator->setActive(false);
 
     // Shown whatever the line preferences, so a Linked Node stays recognisable when its partners are
@@ -1336,11 +1408,7 @@ NodeGui::createGui()
     GroupOutput* isGroupOutput = dynamic_cast<GroupOutput*>( node->getEffectInstance().get() );
 
     if (!isGroupInput && !isGroupOutput) {
-        QGradientStops ptGrad;
-        ptGrad.push_back( qMakePair( 0., QColor(0, 0, 255) ) );
-        ptGrad.push_back( qMakePair( 0.5, QColor(0, 50, 200) ) );
-        ptGrad.push_back( qMakePair( 1., QColor(0, 100, 150) ) );
-        _passThroughIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("P"), bbox.topRight(), ellipseDiam, ellipseDiam, ptGrad, QColor(255, 255, 255)));
+        _passThroughIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("P"), bbox.topRight(), ellipseDiam, ellipseDiam, QColor(0, 50, 200), QColor(255, 255, 255)));
         _passThroughIndicator->setActive(false);
     }
 
@@ -1448,9 +1516,7 @@ NodeGui::refreshTemplateIndicator()
     }
     NodePtr node = getNode();
     const bool shown = node && node->isTemplateDisplayEnabled();
-    if (_templateIndicator->isActive() != shown) {
-        _templateIndicator->setActive(shown);
-    }
+    setIndicatorActive(eNodeBadgeTemplate, shown);
 }
 
 bool
@@ -1616,6 +1682,11 @@ NodeGui::adjustSizeToContent(int* w,
 int
 NodeGui::getPluginIconWidth() const
 {
+    // A body with its name beside it holds the icon alone, so the icon takes no width from text.
+    if (placesNameBesideBody()) {
+        return 0;
+    }
+
     return _pluginIcon  && _pluginIcon->isVisible() ? TO_DPIX(NATRON_PLUGIN_ICON_SIZE + PLUGIN_ICON_OFFSET * 2) : 0;
 }
 
@@ -1653,7 +1724,10 @@ NodeGui::refreshPreviewAndLabelPosition(const QRectF& bbox)
         double textX = bbox.x() + iconWidth + ((bbox.width() - iconWidth) / 2) - (nameWidth / 2);
         //double textY = topLeft.y() + labelHeight * 0.1;
         double textY;
-        if ( mustFrameName() ) {
+        if (placesNameBesideBody()) {
+            textX = bbox.right() + TO_DPIX(NATRON_NAME_BESIDE_BODY_GAP);
+            textY = bbox.center().y() - labelHeight / 2;
+        } else if (mustFrameName()) {
             double frameHeight = 1.5 * labelHeight;
             QRectF nameFrameBox(bbox.x(), bbox.y(), bbox.width(), frameHeight);
             _nameFrame->setRect(nameFrameBox);
@@ -1694,8 +1768,6 @@ NodeGui::resize(int width,
     }
     const QPointF topLeft = mapFromParent( pos() );
     const QPointF bottomRight(topLeft.x() + width, topLeft.y() + height);
-    const QPointF bottomLeft = topLeft + QPointF(0, height);
-    const QPointF topRight = topLeft + QPointF(width, 0);
 
     QRectF bbox(topLeft.x(), topLeft.y(), width, height);
 
@@ -1711,6 +1783,7 @@ NodeGui::resize(int width,
         int iconsYOffset = _presetIcon  && _presetIcon->isVisible() ? (height - 2 * iconSize) / 3. : (height - iconSize) / 2.;
         _pluginIcon->setY(topLeft.y() + iconsYOffset);
         _pluginIconFrame->setRect(topLeft.x(), topLeft.y(), iconWidth, height);
+        _pluginIconFrame->setVisible(iconWidth > 0);
     }
 
     if ( _presetIcon  && _presetIcon->isVisible() ) {
@@ -1730,25 +1803,7 @@ NodeGui::resize(int width,
         _resizeHandle->setPolygon(poly);
     }
 
-    int midNodeX = topLeft.x() + iconWidth + (width - iconWidth) / 2;
-    QPointF bitDepthPos(midNodeX, 0);
-    _streamIssuesWarning->refreshPosition(bitDepthPos);
-
-    if (_expressionIndicator) {
-        _expressionIndicator->refreshPosition(topRight);
-    }
-    if (_availableViewsIndicator) {
-        _availableViewsIndicator->refreshPosition(topLeft);
-    }
-    if (_linkedNodeIndicator) {
-        _linkedNodeIndicator->refreshPosition(bottomLeft);
-    }
-    if (_passThroughIndicator) {
-        _passThroughIndicator->refreshPosition(bottomRight);
-    }
-    if (_templateIndicator) {
-        _templateIndicator->refreshPosition(QPointF(midNodeX, bottomLeft.y()));
-    }
+    placeIndicators(bbox, false);
 
     refreshUserColorBorderGeometry();
     refreshMessageGeometry(_boundingBox->rect());
@@ -2259,6 +2314,30 @@ NodeGui::setConnectorLayout(std::unique_ptr<ConnectorLayout> layout)
     _connectorLayout = std::move(layout);
 }
 
+QColor
+NodeGui::getNameBackgroundColor() const
+{
+    if (!placesNameBesideBody()) {
+        return getDrawnBodyColor();
+    }
+    double r, g, b;
+    appPTR->getCurrentSettings()->getBaseColor(&r, &g, &b);
+
+    return QColor(Color::floatToInt<256>(r), Color::floatToInt<256>(g), Color::floatToInt<256>(b));
+}
+
+bool
+NodeGui::usesRadialLayout() const
+{
+    return dynamic_cast<const RadialLayout*>(_connectorLayout.get()) != 0;
+}
+
+bool
+NodeGui::unfoldsInputs() const
+{
+    return usesRadialLayout() && RadialLayout::unfoldsInputs(getNode());
+}
+
 void
 NodeGui::initializeInputsForInspector()
 {
@@ -2323,7 +2402,7 @@ NodeGui::initializeInputs()
 
     refreshDashedStateOfEdges();
 
-    if (RadialLayout::unfoldsInputs(node)) {
+    if (unfoldsInputs()) {
         initializeInputsForInspector();
     } else {
         _connectorLayout->layoutInputs();
@@ -2404,7 +2483,7 @@ NodeGui::refreshEdgesVisility()
     }
 
     NodePtr node = getNode();
-    if (RadialLayout::unfoldsInputs(node)) {
+    if (unfoldsInputs()) {
         bool isViewer = node->isEffectViewer() != 0;
         int maxInitiallyOnTopVisibleInputs = isViewer ? 1 : 2;
         bool inputAsideDisplayed = false;
@@ -2542,7 +2621,7 @@ NodeGui::refreshNameItemTextColor()
     if (!_nameItem || _nameItemHasUserFontColor) {
         return;
     }
-    _nameItem->setDefaultTextColor(contrastingLabelTextColor(getDrawnBodyColor()));
+    _nameItem->setDefaultTextColor(contrastingLabelTextColor(getNameBackgroundColor()));
 }
 
 bool
@@ -2672,10 +2751,7 @@ NodeGui::refreshMessageGeometry(const QRectF& bbox)
     const double half = TO_DPIX(NATRON_MESSAGE_BORDER_WIDTH) / 2.;
     _messageBorder->setRect(bbox.adjusted(half, half, -half, -half));
 
-    // One expression badge's width in from the corner, so the two stay side by side.
-    const double badgeDiameter = TO_DPIX(NATRON_MESSAGE_BADGE_DIAMETER);
-    const double expressionRadius = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2.;
-    _messageBadge->setCenter(QPointF(bbox.right() - expressionRadius - badgeDiameter / 2., bbox.top()));
+    _messageBadge->setCenter(badgeCenter(eNodeBadgeMessage, bbox));
 
     if (_messageCaptionLine.isEmpty()) {
         _messageCaption->setText(QString());
@@ -2683,12 +2759,185 @@ NodeGui::refreshMessageGeometry(const QRectF& bbox)
         return;
     }
     const QFontMetricsF metrics(_messageCaption->font());
-    const QString elided = metrics.elidedText(_messageCaptionLine, Qt::ElideRight, 2. * bbox.width());
+    const bool besideBody = placesNameBesideBody() && _nameItem;
+    const double maxWidth = besideBody ? std::max(2. * bbox.width(), (double)TO_DPIX(NODE_MAX_WIDTH)) : 2. * bbox.width();
+    const QString elided = metrics.elidedText(_messageCaptionLine, Qt::ElideRight, maxWidth);
     if (_messageCaption->text() != elided) {
         _messageCaption->setText(elided);
     }
+    if (besideBody) {
+        // Lined up with the name's text rather than its item, which starts at the document margin.
+        const QRectF name = _nameItem->mapRectToParent(_nameItem->boundingRect());
+        const double margin = _nameItem->document()->documentMargin();
+        _messageCaption->setPos(name.left() + margin, std::max(name.bottom() - margin, bbox.bottom()) + TO_DPIY(NATRON_MESSAGE_CAPTION_GAP));
+
+        return;
+    }
     const double textWidth = _messageCaption->boundingRect().width();
     _messageCaption->setPos(bbox.center().x() - textWidth / 2., bbox.bottom() + TO_DPIY(NATRON_MESSAGE_CAPTION_GAP));
+}
+
+double
+NodeGui::badgeDiameter(NodeBadgeEnum badge)
+{
+    switch (badge) {
+    case eNodeBadgeMessage:
+        return TO_DPIX(NATRON_MESSAGE_BADGE_DIAMETER);
+    case eNodeBadgeLinkedNode:
+    case eNodeBadgeTemplate:
+        return TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
+    case eNodeBadgeStreamIssues:
+    case eNodeBadgeExpression:
+    case eNodeBadgeAvailableViews:
+    case eNodeBadgePassThrough:
+    default:
+        // Letter badges take a whole number of pixels.
+        return (int)TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER);
+    }
+}
+
+QPointF
+NodeGui::badgeCenter(NodeBadgeEnum badge,
+                     const QRectF& bbox) const
+{
+    const int iconWidth = getPluginIconWidth();
+    const int width = (int)bbox.width();
+    const int midNodeX = (int)(bbox.left() + iconWidth + (width - iconWidth) / 2);
+
+    switch (badge) {
+    case eNodeBadgeMessage: {
+        // One expression badge's width in from the corner, so the two stay side by side.
+        const double expressionRadius = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2.;
+
+        return QPointF(bbox.right() - expressionRadius - badgeDiameter(eNodeBadgeMessage) / 2., bbox.top());
+    }
+    case eNodeBadgeStreamIssues:
+        return QPointF(midNodeX, 0);
+    case eNodeBadgeExpression:
+        return bbox.topRight();
+    case eNodeBadgeAvailableViews:
+        return bbox.topLeft();
+    case eNodeBadgeLinkedNode:
+        return bbox.bottomLeft();
+    case eNodeBadgePassThrough:
+        return bbox.bottomRight();
+    case eNodeBadgeTemplate:
+    default:
+        return QPointF(midNodeX, bbox.bottom());
+    }
+}
+
+NodeGuiIndicator*
+NodeGui::badgeIndicator(NodeBadgeEnum badge) const
+{
+    switch (badge) {
+    case eNodeBadgeStreamIssues:
+        return _streamIssuesWarning.get();
+    case eNodeBadgeExpression:
+        return _expressionIndicator.get();
+    case eNodeBadgeAvailableViews:
+        return _availableViewsIndicator.get();
+    case eNodeBadgeLinkedNode:
+        return _linkedNodeIndicator.get();
+    case eNodeBadgePassThrough:
+        return _passThroughIndicator.get();
+    case eNodeBadgeTemplate:
+        return _templateIndicator.get();
+    case eNodeBadgeMessage:
+    default:
+        return NULL;
+    }
+}
+
+bool
+NodeGui::isBadgeShown(NodeBadgeEnum badge) const
+{
+    if (badge == eNodeBadgeMessage) {
+        return _messageBadge && _messageBadge->isVisibleTo(this);
+    }
+    const NodeGuiIndicator* indicator = badgeIndicator(badge);
+
+    return indicator && indicator->isActive();
+}
+
+void
+NodeGui::placeIndicators(const QRectF& bbox,
+                         bool shownOnly)
+{
+    static const NodeBadgeEnum badges[] = {
+        eNodeBadgeStreamIssues,
+        eNodeBadgeExpression,
+        eNodeBadgeAvailableViews,
+        eNodeBadgeLinkedNode,
+        eNodeBadgePassThrough,
+        eNodeBadgeTemplate,
+    };
+    for (NodeBadgeEnum badge : badges) {
+        NodeGuiIndicator* indicator = badgeIndicator(badge);
+        if (indicator && (!shownOnly || indicator->isActive())) {
+            indicator->refreshPosition(badgeCenter(badge, bbox));
+        }
+    }
+}
+
+void
+NodeGui::setIndicatorActive(NodeBadgeEnum badge,
+                            bool active)
+{
+    NodeGuiIndicator* indicator = badgeIndicator(badge);
+    if (!indicator || (indicator->isActive() == active)) {
+        return;
+    }
+    indicator->setActive(active);
+    onShownBadgesChanged();
+}
+
+void
+NodeGui::onShownBadgesChanged()
+{
+    if (!packsShownBadges()) {
+        return;
+    }
+    // Not resize(): the body and its pipes stay as they are, and it would raise the node.
+    placeIndicators(bodyRect(), true);
+    if (_graph) {
+        // The badges reach outside the body, so the area the graph finds this node in changes.
+        _graph->noteNodeGeometryChanged(this);
+    }
+}
+
+std::vector<NodeGui::DecorationRect>
+NodeGui::getDecorationSceneRects() const
+{
+    std::vector<DecorationRect> rects;
+    const std::pair<const char*, const NodeGuiIndicatorPtr*> indicators[] = {
+        { "badge:streamIssues", &_streamIssuesWarning },
+        { "badge:expression", &_expressionIndicator },
+        { "badge:availableViews", &_availableViewsIndicator },
+        { "badge:linkedNode", &_linkedNodeIndicator },
+        { "badge:passThrough", &_passThroughIndicator },
+        { "badge:template", &_templateIndicator },
+    };
+    for (const auto& indicator : indicators) {
+        const NodeGuiIndicatorPtr& badge = *indicator.second;
+        if (badge && _indicatorLayer) {
+            rects.push_back(DecorationRect { QString::fromUtf8(indicator.first), badge->isActive(), _indicatorLayer->mapRectToScene(badge->rect()) });
+        }
+    }
+    if (_messageBadge) {
+        rects.push_back(DecorationRect { QString::fromUtf8("badge:message"), _messageBadge->isVisible(), _messageBadge->mapRectToScene(_messageBadge->shape().boundingRect()) });
+    }
+    const std::pair<const char*, const QGraphicsPixmapItem*> icons[] = {
+        { "icon:plugin", _pluginIcon },
+        { "icon:preset", _presetIcon },
+    };
+    for (const auto& icon : icons) {
+        if (icon.second) {
+            rects.push_back(DecorationRect { QString::fromUtf8(icon.first), icon.second->isVisible(), icon.second->mapRectToScene(icon.second->boundingRect()) });
+        }
+    }
+
+    return rects;
 }
 
 QRectF
@@ -2707,6 +2956,17 @@ QRectF
 NodeGui::sceneFootprint() const
 {
     return mapToScene(withMessageCaption(boundingRect())).boundingRect();
+}
+
+QRectF
+NodeGui::sceneFootprintWithName() const
+{
+    QRectF footprint = sceneFootprint();
+    if (_nameItem && _nameItem->isVisible()) {
+        footprint |= _nameItem->sceneBoundingRect();
+    }
+
+    return footprint;
 }
 
 double
@@ -2831,8 +3091,10 @@ NodeGui::connectEdge(int edgeNumber)
     }
 
     assert(node);
-    if (RadialLayout::unfoldsInputs(node)) {
+    if (unfoldsInputs()) {
         initializeInputsForInspector();
+    } else if (_connectorLayout->layoutFollowsConnections()) {
+        _connectorLayout->layoutInputs();
     }
 
     refreshEdgesVisility();
@@ -3127,10 +3389,14 @@ NodeGui::onPersistentMessageChanged()
         } else {
             _messageCaptionLine.clear();
         }
+        const bool badgeToggled = isBadgeShown(eNodeBadgeMessage) != showMessage;
         _messageBadge->setVisible(showMessage);
         _messageBorder->setVisible(showMessage);
         _messageCaption->setVisible(showMessage && !_messageCaptionLine.isEmpty());
         refreshMessageGeometry(_boundingBox->rect());
+        if (badgeToggled) {
+            onShownBadgesChanged();
+        }
     }
     refreshStateIndicator();
 
@@ -3841,14 +4107,9 @@ NodeGui::onKnobsLinksChanged()
 
     refreshLinkLinesAppearance();
 
-    if (_expressionIndicator->isActive() != hasExpression) {
-        _expressionIndicator->setActive(hasExpression);
-    }
+    setIndicatorActive(eNodeBadgeExpression, hasExpression);
     if (_linkedNodeIndicator) {
-        const bool isLinkedNode = node->isLinkedNode();
-        if (_linkedNodeIndicator->isActive() != isLinkedNode) {
-            _linkedNodeIndicator->setActive(isLinkedNode);
-        }
+        setIndicatorActive(eNodeBadgeLinkedNode, node->isLinkedNode());
     }
 } // onKnobsLinksChanged
 
@@ -3857,8 +4118,13 @@ NodeGui::refreshOutputEdgeVisibility()
 {
     if (_outputEdge) {
         NodePtr node = getNode();
-        // The nub stays on a connected output too, as the handle for pulling another pipe from it.
-        const bool showStub = node && (node->getGuiOutputs().empty() || (appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub));
+        // A classic node's nub stays on a connected output too, as the handle for pulling another
+        // pipe from it. A layout without dangling edges draws no stub at all: its output
+        // connector is the handle.
+        const bool classic = dynamic_cast<RadialLayout*>(_connectorLayout.get()) != 0;
+        const bool nubStyle = appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub;
+        const bool restingStub = node && _connectorLayout->drawsDanglingEdges() && (node->getGuiOutputs().empty() || (classic && nubStyle));
+        const bool showStub = restingStub || (node && isConnectorCarried(-1));
         if (showStub && isVisibleTo(parentItem())) {
             if ( !_outputEdge->isVisible() ) {
                 _outputEdge->setActive(true);
@@ -3874,7 +4140,84 @@ NodeGui::refreshOutputEdgeVisibility()
 }
 
 void
+NodeGui::setCarriedConnector(const std::optional<int>& inputNb)
+{
+    const std::optional<int> previous = _carriedConnector;
+    if (previous == inputNb) {
+        return;
+    }
+    _carriedConnector = inputNb;
+    if (!getNode()) {
+        return;
+    }
+    for (const std::optional<int>& changed : { previous, _carriedConnector }) {
+        if (!changed) {
+            continue;
+        }
+        if (*changed < 0) {
+            refreshOutputEdgeVisibility();
+        } else if (Edge* edge = getInputArrow(*changed)) {
+            edge->refreshState();
+        }
+    }
+}
+
+void
 NodeGui::destroyGui()
+{
+    destroyGuiItems(true);
+}
+
+void
+NodeGui::destroyGuiForRestyle()
+{
+    NodePtr internalNode = _internalNode.lock();
+    if (internalNode) {
+        QObject::disconnect(internalNode.get(), 0, this, 0);
+        KnobBoolPtr disabledKnob = internalNode->getDisabledKnob();
+        KnobSignalSlotHandler* disabledHandler = disabledKnob ? disabledKnob->getSignalSlotHandler().get() : 0;
+        if (disabledHandler) {
+            QObject::disconnect(disabledHandler, 0, this, 0);
+        }
+    }
+    destroyGuiItems(false);
+    // Whatever still holds this item, a pipe of a node in the undo history for one, must not draw it.
+    hide();
+    if (isStateIndicatorSibling()) {
+        _stateIndicator->hide();
+        if (_stateIndicator->scene()) {
+            _stateIndicator->scene()->removeItem(_stateIndicator);
+        }
+    }
+    setParentItem(0);
+    if (scene()) {
+        scene()->removeItem(this);
+    }
+}
+
+void
+NodeGui::adoptHostOverlay(NodeGui* from)
+{
+    if (!from || !from->_hostOverlay) {
+        return;
+    }
+    _hostOverlay = from->_hostOverlay;
+    from->_hostOverlay.reset();
+    _hostOverlay->setNode(shared_from_this());
+}
+
+void
+NodeGui::rebuildLinkLines()
+{
+    for (LinkLines::iterator it = _linkLines.begin(); it != _linkLines.end(); ++it) {
+        delete it->arrow;
+    }
+    _linkLines.clear();
+    onKnobsLinksChanged();
+}
+
+void
+NodeGui::destroyGuiItems(bool nodeDeleted)
 {
     Gui* guiObj = getDagGui()->getGui();
 
@@ -3906,7 +4249,7 @@ NodeGui::destroyGui()
 
 
     //Remove nodegraph if group
-    if ( internalNode->getEffectInstance() ) {
+    if (nodeDeleted && internalNode->getEffectInstance()) {
         NodeGroup* isGrp = internalNode->isEffectGroup();
         if (isGrp) {
             NodeGraphI* graph_i = isGrp->getNodeGraph();
@@ -3920,9 +4263,8 @@ NodeGui::destroyGui()
         }
     }
 
-
     // remove from clipboard if existing
-    if (internalNode) {
+    if (nodeDeleted && internalNode) {
         ///remove the node from the clipboard if it is
         NodeClipBoard &cb = appPTR->getNodeClipBoard();
         std::list<Serialization::NodeSerializationPtr>::iterator itNode = cb.nodes.begin();
@@ -3972,7 +4314,7 @@ NodeGui::destroyGui()
     delete _settingsPanel;
     _settingsPanel = 0;
     _panelViewerStepPending = false;
-} // NodeGui::destroyGui
+} // NodeGui::destroyGuiItems
 
 QSize
 NodeGui::getSize() const
@@ -4070,7 +4412,7 @@ NodeGui::onStreamWarningsChanged()
     }
     node->getStreamWarnings(&warnings);
     if ( warnings.empty() ) {
-        _streamIssuesWarning->setActive(false);
+        setIndicatorActive(eNodeBadgeStreamIssues, false);
 
         return;
     }
@@ -4085,7 +4427,7 @@ NodeGui::onStreamWarningsChanged()
     }
     setToolTip(tooltip);
     _streamIssuesWarning->setToolTip(tooltip);
-    _streamIssuesWarning->setActive( !tooltip.isEmpty() );
+    setIndicatorActive(eNodeBadgeStreamIssues, !tooltip.isEmpty());
 }
 
 ////////////////////////////////////////// NodeGuiIndicator ////////////////////////////////////////////////////////
@@ -4148,7 +4490,7 @@ NodeGuiIndicator::NodeGuiIndicator(NodeGuiDecorations* layer,
                                    const QPointF& topLeft,
                                    int width,
                                    int height,
-                                   const QGradientStops& gradient,
+                                   const QColor& fill,
                                    const QColor& textColor)
     : _layer(layer)
     , _index(0)
@@ -4157,10 +4499,7 @@ NodeGuiIndicator::NodeGuiIndicator(NodeGuiDecorations* layer,
     int ellipseRad = width / 2;
     QPoint ellipsePos(topLeft.x() + (width / 2) - ellipseRad, -ellipseRad);
     b.ellipseRect = QRectF(ellipsePos.x(), ellipsePos.y(), width, height);
-    b.gradStops = gradient;
-    QRadialGradient radialGrad(b.ellipseRect.center(), ellipseRad);
-    radialGrad.setStops(gradient);
-    b.ellipseBrush = QBrush(radialGrad);
+    b.ellipseBrush = QBrush(fill);
     b.hasText = true;
     b.text = text;
     b.textBrush = QBrush(textColor);
@@ -4222,6 +4561,14 @@ NodeGuiIndicator::isActive() const
     return _layer->badge(_index).active;
 }
 
+QRectF
+NodeGuiIndicator::rect() const
+{
+    const NodeGuiDecorations* layer = _layer;
+
+    return layer->badge(_index).ellipseRect;
+}
+
 void
 NodeGuiIndicator::refreshPosition(const QPointF & center)
 {
@@ -4239,9 +4586,6 @@ NodeGuiIndicator::refreshPosition(const QPointF & center)
     QPoint ellipsePos(center.x() - ellipseRad, center.y() - ellipseRad);
     b.ellipseRect = QRectF(ellipsePos.x(), ellipsePos.y(), r.width(), r.height());
 
-    QRadialGradient radialGrad(b.ellipseRect.center(), ellipseRad);
-    radialGrad.setStops(b.gradStops);
-    b.ellipseBrush = QBrush(radialGrad);
     b.textPos = b.ellipseRect.center() - QPointF(b.textRect.width() * NODEGUI_BADGE_TEXT_SCALE / 2., b.textRect.height() * NODEGUI_BADGE_TEXT_SCALE / 2.);
     _layer->badgeGeometryChanged();
 }
@@ -4741,7 +5085,7 @@ NodeGui::setNameItemHtmlNow(const QString& name,
     inputs.applicationFont = QApplication::font();
     if (_nameItemInputsSet && (inputs == _nameItemInputs)) {
         // Same text, font and layout: only the body colour the text contrasts with may have moved.
-        const QColor color = _nameItemHasUserFontColor ? _nameItemInputs.userFontColor : contrastingLabelTextColor(getDrawnBodyColor());
+        const QColor color = _nameItemHasUserFontColor ? _nameItemInputs.userFontColor : contrastingLabelTextColor(getNameBackgroundColor());
         if (_nameItem->defaultTextColor() != color) {
             _nameItem->setDefaultTextColor(color);
             // A faded node's label ignores its own update().
@@ -4758,7 +5102,7 @@ NodeGui::setNameItemHtmlNow(const QString& name,
     _nameItemInputs = inputs;
     _nameItemInputsSet = true;
 
-    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getDrawnBodyColor()));
+    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getNameBackgroundColor()));
     _nameItem->setFont(text.font);
     _nameItem->setHtml(text.html);
     if (!mustFrameName()) {
@@ -5711,9 +6055,7 @@ NodeGui::onAvailableViewsChanged()
     const std::vector<std::string>& views = node->getCreatedViews();
 
     if ( views.empty() || (views.size() == 1) ) {
-        if ( _availableViewsIndicator->isActive() ) {
-            _availableViewsIndicator->setActive(false);
-        }
+        setIndicatorActive(eNodeBadgeAvailableViews, false);
 
         return;
     }
@@ -5742,7 +6084,7 @@ NodeGui::onAvailableViewsChanged()
         }
     }
     _availableViewsIndicator->setToolTip(toolTip);
-    _availableViewsIndicator->setActive(true);
+    setIndicatorActive(eNodeBadgeAvailableViews, true);
 }
 
 void
@@ -5779,8 +6121,7 @@ NodeGui::onIdentityStateChanged(int inputNb)
     identityStateSet = true;
     _identityInput = ptInput;
 
-
-    _passThroughIndicator->setActive(ptInput.get() != 0);
+    setIndicatorActive(eNodeBadgePassThrough, ptInput.get() != 0);
     if (ptInput) {
         QString tooltip = tr("This node is a pass-through and produces the same results as %1.").arg( QString::fromUtf8( ptInput->getLabel().c_str() ) );
         _passThroughIndicator->setToolTip(tooltip);

@@ -2,7 +2,7 @@
 
   - Clone and eraser under a paused viewer: no render can reach the screen, so anything drawn under
     the pen comes from the overlay. Their result cannot be previewed, so after each pen move every
-    sample of the stroke must stay dark (no white footprint).
+    sample of the stroke, its ends aside, must stay dark (no white footprint).
   - Multi-Stroke off: a red solid brush paints several strokes in quick succession, some with no
     pause between them. After every pen move, each sample of the strokes painted so far must be red
     on screen: an earlier stroke that vanishes, flickers, turns black or shows half-drawn fails.
@@ -98,7 +98,10 @@ try:
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         pts = line(gl, 0.5)
-        check(all(is_dark(rg.Grab(gl).colour(p.x(), p.y())) for p in pts), "%s: the viewer is dark before the stroke" % label)
+        # The paused viewer still shows the previous phase's stroke along this line, with its RoD
+        # corner labels at the line's ends.
+        inner = interior(pts)
+        check(all(is_dark(rg.Grab(gl).colour(p.x(), p.y())) for p in inner), "%s: the viewer is dark before the stroke" % label)
         rg.press(gl, pts[0])
         lit = []
         for i in range(1, len(pts)):
@@ -106,10 +109,10 @@ try:
             rg.move(gl, pts[i], Qt.LeftButton)
             gl.repaint()
             grab = rg.Grab(gl)
-            for j in range(i + 1):
-                c = grab.colour(pts[j].x(), pts[j].y())
+            for k, p in enumerate(inner[:max(0, i - 1)]):
+                c = grab.colour(p.x(), p.y())
                 if not is_dark(c):
-                    lit.append((i, j, c))
+                    lit.append((i, k + 2, c))
         rg.release(gl, pts[-1])
         check(not lit, "%s: nothing is drawn under the pen (lit samples: %s)" % (label, lit[:5]))
         if lit:

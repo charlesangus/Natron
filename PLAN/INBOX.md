@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — MoonRay flakes in M578 - Scene Diff Inspector And Writer PR CI
+- type: change-request
+- refs: M906, M908
+- from: natron-executor-3
+- body: PR #760 CI run 51015524701 (debug ctest, 0c3e89204e, F38 - Scene Authoring And Lighting branch): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (1.074 s after the abort vs 1 s) and `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed (worst 0.116 vs 0.01, USDRenderMoonRay_Test.cpp:3738); both passed on the in-job retry and the run concluded success. M578 touches no MoonRay code. Add to M906 - Gate Flakes Round 2 evidence; the fog-coverage miss is large for a flake and may be worth a look under M908 - MoonRay First Pass Blocks Cancel or its own row.
+
 ### 2026-12-22 — test failures in the F34 - Scene Lens Distortion main-sync gate
 - type: change-request
 - refs: M906, M908

@@ -58,6 +58,10 @@ NATRON_NAMESPACE_ENTER
  * settings its Keep knobs name, and prunes the highest prims off every kept path instead. A
  * pattern that matches no prim leaves the scene as it is and sets a node warning, unless Prune
  * Unselected is on: then everything but what the Keep knobs name is pruned.
+ *
+ * Entries such as /World/Trees<1 3> (InstanceSelector) name single instances of a point
+ * instancer, which are removed by id (InstanceAuthoring) and leave the instancer in place. With
+ * Prune Unselected, the instancer and its prototypes are kept and its other instances removed.
  **/
 class USDPrune
     : public NativeEffectBase {
@@ -77,7 +81,8 @@ public:
         .description = "Remove the prims a pattern selects (a USD path expression: paths with * and ? wildcards, // for any "
                        "depth, set operators) from the input scene. "
                        "Deactivate drops them and their descendants from the stage; Hide keeps them but makes them "
-                       "invisible. With Prune Unselected on, it isolates the selection instead: it keeps the "
+                       "invisible. Indices in angle brackets after a point instancer's path, such as "
+                       "/World/Trees<1 3 5-7>, remove single instances of it. With Prune Unselected on, it isolates the selection instead: it keeps the "
                        "matches and prunes the rest of the scene, keeping lights, cameras, materials and render "
                        "settings as the Keep checkboxes say; a pattern that matches nothing prunes everything else.",
         .grouping = PLUGIN_GROUP_USD_COMPOSITION,
@@ -118,8 +123,8 @@ private:
 
     void refreshKeepKnobs();
 
-    // The prims isolating prunes, per evaluation context; defined in USDPrune.cpp.
-    struct IsolateCache;
+    // What was read of the input, per evaluation context; defined in USDPrune.cpp.
+    struct Caches;
 
     PrimSelector _primPattern;
     KnobChoiceWPtr _mode;
@@ -129,7 +134,7 @@ private:
     KnobBoolWPtr _keepMaterials;
     KnobBoolWPtr _keepRenderSettings;
     PrimPatternCache _matches;
-    std::unique_ptr<IsolateCache> _isolateCache;
+    std::unique_ptr<Caches> _caches;
 };
 
 NATRON_NAMESPACE_EXIT

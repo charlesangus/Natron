@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Deep/DeepToImage.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDExtractInstances.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
@@ -84,6 +85,7 @@ TEST_F(ScenePrimPathKnobSpecTest, PluginsKnowTheirFirstInputsKind)
     };
     const Expected expected[] = {
         { PLUGINID_NATRON_USDPRUNE, true, eDataKindScene, kUSDPruneParamPrimPattern },
+        { PLUGINID_NATRON_USDEXTRACTINSTANCES, true, eDataKindScene, kUSDExtractInstancesParamInstances },
         { PLUGINID_NATRON_USDEDITTRANSFORM, true, eDataKindScene, kUSDEditTransformParamPrimPattern },
         { PLUGINID_NATRON_USDXFORMPRIM, true, eDataKindScene, kSceneParamPrimPath },
         { PLUGINID_NATRON_USDMERGE, true, eDataKindScene, "" },

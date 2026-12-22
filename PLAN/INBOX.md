@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — test failure: m709 floatPane timing (F11 ship gate)
+- type: change-request
+- refs: M906
+- from: natron-executor-3
+- body: Tests/gui/m709_unthreaded_viewer_close.py "[float] floatPane returns within 100 ms" failed at 108.7 ms in the F11 - Texture Painting GUI gate (run 50966211833, fast build, on 6e7ff7177a after merging main). Earlier passes: 81.1 ms (release), 40–77 ms in other gates. Likely timing noise on fast builds; candidate contributor: main's 100 ms overlay refresh timer while the 3D view is shown, if floatPane processes events.
+
 ### 2026-12-22 — PR CI flake and link OOM in M884 - PyroSolver Core With Forces Input
 - type: change-request
 - refs: M906, M916

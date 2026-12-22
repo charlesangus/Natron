@@ -384,7 +384,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 - refs: M572
 - from: natron-executor-6
 
-Remote gate run 50964708055 (release, milestone/m572-render-region at bf66478e92) failed in Build · release: `collect2: fatal error: ld terminated with signal 9 [Killed]` while linking `Tests/Tests`. This is runner OOM, not a code failure. It is the same signature as the M579 PR CI link OOM. I reran the failed jobs.
+Remote gate run 50964708055 (release, milestone/m572-render-region at bf66478e92) failed in Build · release: `collect2: fatal error: ld terminated with signal 9 [Killed]` while linking `Tests/Tests`. This is runner OOM, not a code failure. It is the same signature as the M579 PR CI link OOM. I reran the failed jobs, and the rerun hit the same OOM (`[3204/3207]`, with GuiTests TUs still compiling at -j4 beside the single link job). This is recurring on F38-based branches. Possible fix: make the Tests link wait for the compiles, or pass `-Wl,--no-keep-memory`; `tools/ci/local/measure-link-memory.sh` exists for sizing it.
 
 ### 2026-12-22T15:00:00Z — change-request
 - refs: none

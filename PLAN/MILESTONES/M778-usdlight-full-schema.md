@@ -73,7 +73,7 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
   - approach: Add `eGuideKindPortalLight` drawn as the rect guide's outline with inward ticks, and a cone overlay on any light with `ShapingAPI` and Cone Angle below 90: a circle at the guide's display length joined to the light's origin by four lines, with the softness drawn as a second, dashed circle when non-zero. Guides read the stage, not the node, so imported lights get them too.
   - verify: ctest SceneGuides: guide geometry for a portal and for a shaped sphere at two cone angles; no cone at 90.
   - size: M
-- [ ] M778.P3.T2 — Docs and GUI script
+- [x] M778.P3.T2 — Docs and GUI script
   - files: `Engine/Nodes/Scene/docs/USDLight.md`, `Tests/gui/m778_usdlight_full_schema.py` (new)
   - approach: Rewrite the doc for every type, input and group, naming each attribute; note that MoonRay has no portal light. The GUI script builds one light of each type plus a shaped spotlight on a ground card under Storm, at 1920x1080, and saves screenshots of the parameters panel per type and the viewer guides. Docs never name other applications.
   - verify: the GUI script runs under Xvfb, its screenshots are shared with the user, who OKs them.
@@ -84,3 +84,4 @@ USDLight authors only Distant, Sphere, Rect and Dome lights, with Color, Intensi
 - 2026-12-21 — Schema check: every assumed input exists. `UsdLuxDomeLight_1`'s pole axis is the uniform token `poleAxis` (no `inputs:` prefix), so Pole Axis is not animatable; `guideRadius`, `treatAsPoint` and `treatAsLine` have no `inputs:` prefix either.
 - 2026-12-21 — Portals (PM): the node has no inputs, so it sees only its own layer. Plain paths are authored as relationship targets as given, since portals normally come from other nodes; a plain path that exists in the node's layer but is not a PortalLight is skipped with a warning; wildcard patterns match only the node's own layer.
 - 2026-12-21 — Normalize keeps its existing default (on), though the schema default is off: the milestone adds inputs and does not revisit existing knobs.
+- 2026-12-21 — Gate 2 (4d8ffd31d9) green: 1526 tests, m778_usdlight_full_schema 502, scene_viewer_guides 46, usd_toolbar_menu 58. Gate 1's three failures were test bugs (shadow test used a default-valued edit rather than a reset; the dashed-circle sample window spanned the gaps at that size; scene_viewer_guides' background floor excluded the current (34,34,34) background, also failing on main). Screenshots sent to the user.

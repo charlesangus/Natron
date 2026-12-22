@@ -776,7 +776,7 @@ future core work has solid ground to build on.
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
-| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
+| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | response | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
 | M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
@@ -1137,6 +1137,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M778 - USDLight Full Schema, screenshots (natron-executor-5, 2026-12-21):** the viewer guides for every light type (portal outline, spotlight cone with its dashed softness circle) and the Sphere and Dome panels sent. OK?
 
 
 - **M635 - Layered Flatten Clipping And Groups, design and fixtures (natron-executor-5, 2026-12-21):** design sent (`.local/tmp/m635/flatten-design.md`). (1) PSD ground truth for group opacity over overlapping children, a hidden base, clipping inside an isolated group and clipping onto a group: no corpus covers them. (a) someone with Photoshop saves the 64x64 P4 file from the design (recommended), (b) a Photopea-saved PSD, or (c) psd-tools' composite as the reference, labelled as such. (2) Krita fixtures K1/K2 need Krita, which this host cannot download (kde.org unreachable): your desktop, the GPU host or a cloud VM, or build them in Krita from the design. (3) A clipping run whose PSD base is a layer we cannot draw (text, shape, adjustment): leave the clipped layers out of the flatten (recommended) instead of drawing them unclipped?

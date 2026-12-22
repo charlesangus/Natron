@@ -106,7 +106,34 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
   - verify: the Xvfb script asserts the preset icon is inside the body, the nearest shown badge touches the body, hidden badges leave no gap, and nothing covers a connector, the name, the plugin icon or another badge.
   - size: L
 
+## Phase 524.6: UAT Round 1
+
+- [ ] M524.P6.T1 — Bigger, easier-to-click vertical connectors
+  - files: `Gui/VerticalLayout.{h,cpp}`, `Gui/VerticalNodeGui.{h,cpp}`, `Tests/gui/vertical_node_style.py`, `Tests/gui/vertical_node_gestures.py`, `Tests/VerticalLayout_Test.cpp`
+  - approach: enlarge the drawn connectors on Vertical nodes and give them a hit area noticeably larger than the drawn shape, keeping the minimum connector spacing in step so neighbours don't overlap; drag-connect, hover names and kiss connect use the larger hit area.
+  - verify: the unit test asserts the new connector size and spacing; the Xvfb scripts click and drag-connect from a point just outside the drawn connector and the connection lands.
+  - size: M
+
+- [ ] M524.P6.T2 — Vertical nodes with many inputs grow on demand
+  - files: `Gui/VerticalLayout.{h,cpp}`, `Gui/VerticalNodeGui.{h,cpp}`, `Tests/VerticalLayout_Test.cpp`, `Tests/gui/vertical_node_style.py`
+  - approach: on nodes with many inputs (Viewer, Roto, Switch and other nodes whose input count passes a threshold), show only the connected inputs plus one spare after the last connected one, in input order, like the variadic spare. Connecting the spare reveals the next; disconnecting hides the trailing unconnected ones again. Mask inputs stay on the right edge. The body width follows the shown connectors.
+  - verify: the unit test lays out a 10-input node with 0, 1 and 3 connected inputs and asserts the shown connectors; the Xvfb script connects a Viewer's inputs one by one and checks the next spare appears and the body widens, then disconnects and checks it shrinks.
+  - size: L
+
+- [ ] M524.P6.T3 — Ports style off the main-graph preferences
+  - files: `Engine/Settings.{h,cpp}`, `Gui/NodeGraph.cpp`, `Gui/NodeGui.cpp`, `Gui/PortNodeGui.cpp`, `Gui/PortListLayout.cpp`, `Tests/gui/node_style_prefs.py`
+  - approach: the three node-style preferences offer Classic and Vertical only (defaults unchanged); Ports stays only for the port networks inside builders, as before this milestone. Remove the classic-family Ports path added by M524.P3.T2 and anything only it used.
+  - verify: the Xvfb script asserts each style preference offers exactly Classic and Vertical and that a builder's port network still draws Ports.
+  - size: M
+
+- [ ] M524.P6.T4 — Group the node-style preferences and say what Pipe Shape covers
+  - files: `Engine/Settings.{h,cpp}`, `Tests/gui/node_style_prefs.py`
+  - approach: put the three style preferences and Pipe Shape together under one group/separator on the Node Graph page. Label and tooltip Pipe Shape so its scope is clear: it applies to pipes touching a Vertical (or builder Ports) node, and Classic-to-Classic pipes stay straight. The label stays the readable script name.
+  - verify: the Xvfb script asserts the four preferences are adjacent in one group and reads Pipe Shape's label and tooltip.
+  - size: M
+
 **Verification gate:** release gate green per `.local/build-mode`; `VerticalLayout_Test` passes; every `Tests/gui/vertical_node_*.py` and `node_style_prefs.py` pass under Xvfb at 1920x1080; M351 - Shader Graph Presentation's `graph_connector_goldens.py` passes unchanged; GUI bench rule (`tools/bench/gui/run.sh --xvfb` vs `baselines/xvfb.jsonl`) with no regression, recorded in `## Decisions`; the user OKs each screenshot.
+- 2026-12-22 — **UAT round 1 (user, 2026-12-22):** vertical connectors are too small and hard to click (M524.P6.T1). Nodes with many inputs, e.g. Viewer and Roto, should show only some by default and grow (M524.P6.T2); this replaces the "all inputs on top, no unfold" edge case for inspector-style nodes. Remove the Ports option for the main-graph families: Ports stays only for the graph types that used it before this milestone (M524.P6.T3, reverting M524.P3.T2's classic-family Ports). Pipe Shape should make its scope clear, and the related preferences should be grouped (M524.P6.T4).
 
 ## Decisions
 

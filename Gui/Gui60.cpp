@@ -155,9 +155,9 @@ Gui::importTemplate()
     QString error;
     const std::string key = MergeConflictResolve::importTemplate(this, QString::fromStdString(path), &error);
     if (key.empty()) {
-        errorDialog(tr("Import Template").toStdString(), error.toStdString(), false);
+        Notifications::error(tr("Import Template").toStdString(), error.toStdString());
     } else if (!error.isEmpty()) {
-        warningDialog(tr("Import Template").toStdString(), tr("Only part of the template could be imported: %1").arg(error).toStdString(), false);
+        Notifications::warning(tr("Import Template").toStdString(), tr("Only part of the template could be imported: %1").arg(error).toStdString());
     }
 }
 
@@ -767,7 +767,7 @@ Gui::compareWithFile()
     ProjectMerge::ChangeSummary summary;
     QString error;
     if (!ProjectMerge::compareWithFile(getApp()->getProject(), QString::fromStdString(path), &summary, &error)) {
-        errorDialog(tr("Compare with File").toStdString(), error.toStdString(), false);
+        Notifications::error(tr("Compare with File").toStdString(), error.toStdString());
 
         return;
     }

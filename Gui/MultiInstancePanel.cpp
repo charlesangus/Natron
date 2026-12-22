@@ -1340,7 +1340,7 @@ MultiInstancePanel::onItemDataChanged(TableItem* item)
         try {
             node->setScriptName(data.toString().toStdString());
         } catch (const std::exception& e) {
-            Dialogs::errorDialog(node->getScriptName_mt_safe(), e.what());
+            Notifications::error(node->getScriptName_mt_safe(), e.what());
         }
     }
 

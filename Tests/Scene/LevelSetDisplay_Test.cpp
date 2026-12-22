@@ -337,14 +337,17 @@ protected:
         return node;
     }
 
-    static UsdStageRefPtr compose(const NodePtr& node)
+    // As a 3D view stages it: the display's layer on top of the node's, since composed stages
+    // have no session layer.
+    static UsdStageRefPtr compose(const NodePtr& node,
+                                  const SdfLayerRefPtr& displayLayer)
     {
         ScenePayload payload;
         std::string error;
         const bool evaluated = node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error) == EffectInstance::eRenderRoIRetCodeOk;
         EXPECT_TRUE(evaluated) << error;
 
-        return evaluated ? SceneOps::compose(payload) : UsdStageRefPtr();
+        return evaluated ? SceneOps::compose(SceneOps::appendLayer(payload, displayLayer, 0x4c53446973706c79ULL)) : UsdStageRefPtr();
     }
 };
 
@@ -355,13 +358,15 @@ TEST_F(LevelSetDisplayNodeTest, LevelSetVolumeShowsAsCachedMesh)
     const std::string file = writeGrid(dir, "sphere.vdb", *sphere(1.f), "surface");
     const NodePtr node = createVolume(file);
     ASSERT_TRUE(bool(node));
-    const UsdStageRefPtr stage = compose(node);
+    const SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("level-set-display");
+    ASSERT_TRUE(bool(layer));
+    const UsdStageRefPtr stage = compose(node, layer);
     ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(stage->HasLocalLayer(layer));
     const SdfPath path("/" + node->getScriptName());
     ASSERT_EQ(TfToken("Volume"), stage->GetPrimAtPath(path).GetTypeName());
 
     LevelSetDisplay display;
-    const SdfLayerHandle layer = stage->GetSessionLayer();
     EXPECT_TRUE(display.hasPendingEdits());
     ASSERT_TRUE(settle(display, stage, layer));
     EXPECT_EQ(1, display.getSurfaceCount());

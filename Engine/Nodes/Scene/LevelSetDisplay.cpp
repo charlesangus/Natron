@@ -334,7 +334,9 @@ bool
 LevelSetDisplay::edit(const UsdStageRefPtr& stage,
                       const SdfLayerHandle& layer)
 {
-    if (!stage || !layer) {
+    // Overs in a layer the stage does not compose would never be drawn, yet would be counted
+    // as shown.
+    if (!stage || !layer || !stage->HasLocalLayer(layer)) {
         _imp->forget();
 
         return false;

@@ -82,7 +82,8 @@ public:
     /**
      * @brief Authors in @p layer, a layer @p stage composes and that nothing else edits, the
      * meshes of the level-set volumes of @p stage, and removes those of volumes gone. True if
-     * the layer changed. Holds the stage as the caller's exclusive lock on it lets it.
+     * the layer changed, false and nothing authored when @p layer is null or not in the local
+     * layer stack of @p stage. Holds the stage as the caller's exclusive lock on it lets it.
      **/
     bool edit(const PXR_NS::UsdStageRefPtr& stage,
               const PXR_NS::SdfLayerHandle& layer);

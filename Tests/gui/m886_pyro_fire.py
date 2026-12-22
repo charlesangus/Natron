@@ -1,0 +1,204 @@
+"""A fire cooled by PyroDissipate: a PyroSource (flame and temperature) rasterised into a PyroSolver that burns it, with a
+PyroBuoyancy and a PyroDissipate chained on its Forces input.
+
+Solved on the CPU for LAST_FRAME frames. The solved fields are read through PyroBakeVolume's Compute Range, which takes
+the largest value of a volume in the last input the bake rendered. A VolumeWrangle between the solver and the bake keeps
+the temperature only where there is no flame, above the source, so the range of that temperature is the heat the smoke
+carried away from the fire.
+
+Checks at frame LAST_FRAME: the solve holds flame; it holds density although the source emits none, so combustion made
+it; and the smoke above the flame is warm but cooler than the source temperature. Saves m886_pyro_fire_f36.png.
+"""
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+WATCHDOG_S = 900
+POLL_TIMEOUT_S = 120.0
+STARTUP_TIMEOUT_S = 60.0
+SETTLE_MS = 700
+LAST_FRAME = 36
+SPHERE_RADIUS = 0.5
+VOXEL_SIZE = 0.1
+SHAPE_SPHERE = 3
+USE_GPU_OFF = 2
+FORCES_INPUT = 2
+# PyroSource's Attribute menu: Custom, then the common attributes in order.
+ATTRIBUTE_TEMPERATURE = 2
+ATTRIBUTE_FLAME = 3
+SOURCE_TEMPERATURE = 1.0
+# Above the source's top, with room for the rasterised points' radius.
+ABOVE_SOURCE_Y = SPHERE_RADIUS + 3 * VOXEL_SIZE
+FLAME_CUT = 1e-3
+# A range no compute writes: still there means the volume was not found.
+UNSET = -1.0
+
+try:
+    import faulthandler
+
+    import guitest as gt
+    from guitest import OUT, check, plugin_problem, report, require, run, section, shot, widgets_of
+
+    _watchdog_file = open(os.path.join(OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    _held = []
+
+    def hold(w):
+        """Keeps w's wrapper alive: a child wrapper dies with a temporary parent wrapper."""
+        if w is not None and not any(x is w for x in _held):
+            _held.append(w)
+        return w
+
+    def make(plugin_id, x, y):
+        node = app.createNode(plugin_id)
+        require(node is not None, "create " + plugin_id, plugin_problem(plugin_id))
+        node.setPosition(x, y)
+        return node
+
+    def param(node, name):
+        p = node.getParam(name)
+        require(p is not None, "%s has a %s parameter" % (node.getScriptName(), name))
+        return p
+
+    app.getProjectParam("frameRange").set(1, LAST_FRAME)
+
+    sphere = make("GeoPrimitive", 0, 0)
+    param(sphere, "type").setValue(SHAPE_SPHERE)
+    param(sphere, "sphereRadius").setValue(SPHERE_RADIUS)
+    source = make("PyroSource", 0, 100)
+    require(source.connectInput(0, sphere), "connect the GeoPrimitive into the PyroSource")
+    param(source, "attributes").setValue(2)
+    param(source, "attribute1Attribute").setValue(ATTRIBUTE_FLAME)
+    param(source, "attribute1DefaultValue").setValue(1.0)
+    param(source, "attribute2Attribute").setValue(ATTRIBUTE_TEMPERATURE)
+    param(source, "attribute2DefaultValue").setValue(SOURCE_TEMPERATURE)
+    raster = make("VolumeRasterizeAttributes", 0, 200)
+    require(raster.connectInput(0, source), "connect the PyroSource into the VolumeRasterizeAttributes")
+    param(raster, "attributes").setValue("flame temperature")
+    param(raster, "voxelSize").setValue(VOXEL_SIZE)
+
+    buoyancy = make("PyroBuoyancy", 200, 100)
+    dissipate = make("PyroDissipate", 200, 200)
+    require(dissipate.connectInput(0, buoyancy), "connect the PyroBuoyancy into the PyroDissipate")
+
+    solver = make("PyroSolver", 0, 300)
+    require(solver.connectInput(0, raster), "connect the VolumeRasterizeAttributes into the PyroSolver Sourcing input")
+    require(solver.connectInput(FORCES_INPUT, dissipate), "connect the PyroDissipate into the PyroSolver Forces input")
+    param(solver, "voxelSize").setValue(VOXEL_SIZE)
+    param(solver, "useGpu").setValue(USE_GPU_OFF)
+    param(solver, "source1SourceVolume").setValue("flame")
+    param(solver, "source1TargetField").setValue("flame")
+    param(solver, "source2SourceVolume").setValue("temperature")
+    param(solver, "source2TargetField").setValue("temperature")
+    param(solver, "createFlameField").setValue(True)
+    param(solver, "emitDensityFromFlame").setValue(True)
+    param(solver, "fieldsToExport").setValue(3)
+    param(solver, "exportField3Field").setValue("flame")
+    export_flame = solver.getParam("exportField3Export")
+    if export_flame is not None:
+        export_flame.setValue(True)
+
+    above = make("VolumeWrangle", 0, 400)
+    require(above.connectInput(0, solver), "connect the PyroSolver into the VolumeWrangle")
+    param(above, "snippet").setValue("if (@flame > %g || @P.y < %g) { @temperature = 0; }" % (FLAME_CUT, ABOVE_SOURCE_Y))
+    bake = make("PyroBakeVolume", 0, 500)
+    require(bake.connectInput(0, above), "connect the VolumeWrangle into the PyroBakeVolume")
+    param(bake, "enableSmoke").setValue(True)
+    to_usd = make("GeoToUSD", 0, 600)
+    require(to_usd.connectInput(0, bake), "connect the PyroBakeVolume into the GeoToUSD")
+
+    viewer = app.getNode("Viewer1")
+    if viewer is None:
+        viewer = app.createNode("Viewer")
+    require(viewer is not None, "a Viewer exists")
+    viewer.setPosition(0, 700)
+    py_viewer = app.getViewer(viewer.getScriptName())
+    require(py_viewer is not None, "the viewer has a Python handle")
+
+    def view():
+        views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
+        return hold(views[0]) if views else None
+
+    def scene_error():
+        v = view()
+        return v.property("natronSceneError") if v is not None else None
+
+    def scene_drawn():
+        v = view()
+        return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
+                and not v.property("natronSceneError"))
+
+    def synced_at_ms():
+        v = view()
+        return (v.property("natronSceneSyncedAtMs") or 0) if v is not None else 0
+
+    def now_ms():
+        return int(time.time() * 1000)
+
+    def shown(frame, asked_ms):
+        return app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn()
+
+    def show(frame, asked_ms=None):
+        # Seeking to the frame the timeline already holds redraws nothing, so a caller in that
+        # case passes the time of the change that does make the view sync.
+        asked_ms = now_ms() if asked_ms is None else asked_ms
+        py_viewer.seek(frame)
+        ok = yield ("until", lambda: shown(frame, asked_ms), POLL_TIMEOUT_S)
+        check(ok, "the scene view shows frame %d (%r)" % (frame, scene_error()))
+
+    def largest(volume):
+        """The largest value of volume in the input the bake last rendered, None when it holds no such volume."""
+        param(bake, "smokeVolume").setValue(volume)
+        rng = param(bake, "smokeDensityRange")
+        rng.set(UNSET, UNSET)
+        param(bake, "computeSmokeDensityRange").trigger()
+        low = rng.getValue(0)
+        high = rng.getValue(1)
+        if low == UNSET and high == UNSET:
+            return None
+        report("NOTE %s ranges from %.4f to %.4f" % (volume, low, high))
+        return high
+
+    def steps():
+        section("setup")
+        connected_ms = now_ms()
+        require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")
+        ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the scene view is up")
+
+        section("solve")
+        started = time.monotonic()
+        yield from show(1, connected_ms)
+        for frame in range(2, LAST_FRAME + 1):
+            yield from show(frame)
+        report("NOTE frames 1 to %d solved in %.2f s" % (LAST_FRAME, time.monotonic() - started))
+        yield ("sleep", SETTLE_MS)
+        shot("m886_pyro_fire_f36.png")
+
+        section("fields at frame %d" % LAST_FRAME)
+        flame = largest("flame")
+        require(flame is not None, "the solve exports a flame volume")
+        check(flame > 0.0, "the solve holds flame (largest %.4f)" % flame)
+        density = largest("density")
+        require(density is not None, "the solve exports a density volume")
+        check(density > 0.0, "combustion makes density from the flame, the source emitting none (largest %.4f)" % density)
+        warm = largest("temperature")
+        require(warm is not None, "the solve exports a temperature volume")
+        check(warm > 0.0, "the smoke carries heat above the flame (largest %.4f)" % warm)
+        check(warm < SOURCE_TEMPERATURE,
+              "the smoke above the flame has cooled below the source temperature %.2f (largest %.4f)"
+              % (SOURCE_TEMPERATURE, warm))
+        faulthandler.cancel_dump_traceback_later()
+
+    run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

@@ -189,19 +189,19 @@ Every node task in this phase and the next two does the same set of things. It c
 
 ## Phase 488.6: Icons, Menus And GUI Checks
 
-- [ ] M488.P6.T1 — Icons for every new node
+- [x] M488.P6.T1 — Icons for every new node
   - files: new `tools/icons/src/CurveNet<Op>.svg` and `Gui/Resources/Images/NativeNodes/CurveNet<Op>.png` for the 22 nodes (counting each node of a combined task once), each layout's `icon`
   - approach: Draw in the style of the M486 icons (`tools/icons/src/CurveNetWave.svg`), then render the PNGs with the existing icon tool.
   - verify: `Tests/gui/node_icons_present.py` passes with every `curve_*` plugin.
   - size: M
 
-- [ ] M488.P6.T2 — Toolbar categories in the curve network
+- [x] M488.P6.T2 — Toolbar categories in the curve network
   - files: `Tests/gui/curve_network_toolbar.py` (~24, ~71-75)
   - approach: The network toolbar now has Generators, Filters, Time, Combine and Kernels buttons, plus Backdrop and Dot. Update the expected button count and the per-category id lists.
   - verify: the script passes and saves `curve_network_toolbar.png`.
   - size: M
 
-- [ ] M488.P6.T3 — GUI workflow scripts and screenshots
+- [x] M488.P6.T3 — GUI workflow scripts and screenshots
   - files: new `Tests/gui/curve_operators_workflow.py`, new `Tests/gui/curve_kernel_graph_workflow.py`
   - approach: At 1920x1080, build Wave → Lag → Math, and two inputs → Layer Mix revealing a third port through Show Port. Read the curve view samples against engine values. Build a Curve Wrangle with `@V *= 2`, then a Curve Kernel Graph (dive in; Read Attribute V → Multiply → Write Attribute V) whose curve equals the wrangle's, and open View Code. Save one screenshot per state, one file each: the operator network, the Layer Mix panel, the wrangle panel, the kernel graph inside, and View Code. Do not call `parentItem()`. Use `.set(x, y)` for 2D knobs.
   - verify: both scripts pass under explicit `--gui`; five screenshots are produced for F32's UAT.
@@ -213,3 +213,4 @@ Every node task in this phase and the next two does the same set of things. It c
 - 2026-12-22 — P3.T2 committed 72141d0bab.
 - 2026-12-22 — P4 committed 93a6022b1a.
 - 2026-12-22 — P5 committed 31b202a223 (first implementer hit its turn cap; a second finished T6-T8).
+- 2026-12-22 — P6 committed d36519e8ee (21 icons, toolbar categories Generators/Filters/Time/Combine/Kernels, GUI scripts curve_operators_workflow and curve_kernel_graph_workflow). Gate 4 build green for P1-P3.

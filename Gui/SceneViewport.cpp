@@ -143,6 +143,7 @@
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
+#include "Engine/Nodes/Scene/StormLiveTextures.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
@@ -13553,7 +13554,7 @@ struct SceneViewport::Implementation {
         return view;
     }
 
-    // The geometry the view shows, which Paint on Displayed Node paints through.
+    // The geometry the view shows, which Paint On Displayed Node paints through.
     GeoDetailConstPtr attribPaintDisplayed() const
     {
         const std::shared_ptr<const GeoUsdConvert> convert = geoDisplay ? geoDisplay->componentConvert() : std::shared_ptr<const GeoUsdConvert>();

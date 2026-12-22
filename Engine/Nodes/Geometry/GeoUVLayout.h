@@ -72,7 +72,7 @@
 #define kGeoUVLayoutParamTargetRectangles "targetRectangles"
 #define kGeoUVLayoutParamTileSize "tileSize"
 #define kGeoUVLayoutParamColumns "columns"
-#define kGeoUVLayoutParamStartingUdim "startingUdim"
+#define kGeoUVLayoutParamStartingUDIM "startingUDIM"
 #define kGeoUVLayoutParamTargetUVAttribute "targetUVAttribute"
 #define kGeoUVLayoutParamTargetGroup "targetGroup"
 #define kGeoUVLayoutParamTargetSeparatorEdges "targetSeparatorEdges"

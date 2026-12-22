@@ -739,7 +739,7 @@ TEST_F(GeoTexturePaintTest, CreatesWithInputs)
     ASSERT_TRUE(bool(group));
     EXPECT_EQ(std::string("Group"), group->getLabel());
     EXPECT_FALSE(bool(node->getKnobByName(kUSDTexturePaintParamPrimPattern)));
-    EXPECT_FALSE(bool(node->getKnobByName(kUSDTexturePaintParamUvPrimvar)));
+    EXPECT_FALSE(bool(node->getKnobByName(kUSDTexturePaintParamUVPrimvar)));
     EXPECT_FALSE(bool(node->getKnobByName(kUSDTexturePaintParamBakeInputs)));
 
     EXPECT_EQ(std::string(PLUGINID_NATRON_GEOTEXTUREPAINTVIEW), effect->sessionViewPluginId());

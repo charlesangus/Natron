@@ -13,7 +13,7 @@ GeoTexturePaint paints on the polygons of its **Geometry** input that **Group** 
 
 ## Choosing the polygons
 
-- **Group**: the primitives to paint on, as a primitive group pattern: primitive numbers and ranges (`0-10`, `0-20:2`), group names or globs, `*` for everything, `@attribute` comparisons (`@P.x<0`), and the prefixes `!` (everything the term does not select) and `^` (remove the term's primitives). Blank selects every primitive. Primitives outside the group are not painted and do not change.
+- **Group**: the primitives to paint on, as a primitive group pattern: primitive numbers and ranges (`0-10`, `0-20:2`), group names or globs, `*` for everything, `@attribute` comparisons (`@P.x<0`), and the prefixes `!` (everything the term does not select) and `^` (remove the term's primitives). A group of points, vertices or edges selects the primitives it covers completely. Blank selects every primitive. Primitives outside the group are not painted and do not change.
 
 All the selected polygons share the one texture set, laid out by their `uv` attribute: tile 1001 covers 0 to 1 in u and v, each tile further in u adds 1 and each row up in v adds 10. Their UV layouts should not overlap. Where the layouts of two meshes overlap in a tile, the node warns, because their paint lands on each other. GeoUVFlatten and GeoUVLayout lay out islands without overlap.
 

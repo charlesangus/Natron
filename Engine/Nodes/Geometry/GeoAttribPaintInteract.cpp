@@ -150,11 +150,11 @@ GeoAttribPaintInteract::operationFor(Qt::MouseButton button,
     }
     const char* name;
     if (modifiers & Qt::ShiftModifier) {
-        name = middle ? kGeoAttribPaintParamShiftMmbOperation : kGeoAttribPaintParamShiftLmbOperation;
+        name = middle ? kGeoAttribPaintParamShiftMiddleButtonOperation : kGeoAttribPaintParamShiftLeftButtonOperation;
     } else if (modifiers & Qt::ControlModifier) {
-        name = middle ? kGeoAttribPaintParamCtrlMmbOperation : kGeoAttribPaintParamCtrlLmbOperation;
+        name = middle ? kGeoAttribPaintParamCtrlMiddleButtonOperation : kGeoAttribPaintParamCtrlLeftButtonOperation;
     } else {
-        name = middle ? kGeoAttribPaintParamMmbOperation : kGeoAttribPaintParamLmbOperation;
+        name = middle ? kGeoAttribPaintParamMiddleButtonOperation : kGeoAttribPaintParamLeftButtonOperation;
     }
 
     return (GeoPaintOperationEnum)std::clamp(choiceOf(_node, name), 0, (int)eGeoPaintOperationSampleBG);
@@ -218,7 +218,7 @@ GeoAttribPaintInteract::hitSource(const GeoDetailConstPtr& displayed,
         return true;
     }
     if (displayed->pointCount() != context->input->pointCount()) {
-        _message = "Paint on Displayed Node: the displayed geometry has " + std::to_string(displayed->pointCount())
+        _message = "Paint On Displayed Node: the displayed geometry has " + std::to_string(displayed->pointCount())
             + " points but the input has " + std::to_string(context->input->pointCount()) + ", so it cannot be painted.";
 
         return false;
@@ -238,7 +238,7 @@ GeoAttribPaintInteract::hitSource(const GeoDetailConstPtr& displayed,
 
         return true;
     }
-    _message = "Paint on Displayed Node: preparing the displayed geometry; paint again in a moment.";
+    _message = "Paint On Displayed Node: preparing the displayed geometry; paint again in a moment.";
     if (!cell->building || (cell->hash != hash)) {
         cell->building = true;
         cell->hash = hash;
@@ -328,15 +328,15 @@ GeoAttribPaintInteract::resolveStroke(GeoPaintOperationEnum operation,
     }
     const bool background = (operation == eGeoPaintOperationPaintBG);
     if (it->type == eGeoPaintAttribColor) {
-        const char* knob = background ? kGeoAttribPaintParamBgColor : kGeoAttribPaintParamFgColor;
+        const char* knob = background ? kGeoAttribPaintParamBackgroundColor : kGeoAttribPaintParamForegroundColor;
         const KnobColorPtr color = knobOf<KnobColor>(_node, knob);
         for (int c = 0; c < 3; ++c) {
             stroke->value[c] = color ? color->getValue(c) : 0.;
         }
     } else if (it->type == eGeoPaintAttribFloat) {
-        stroke->value[0] = doubleOf(_node, background ? kGeoAttribPaintParamBgFloat : kGeoAttribPaintParamFgFloat);
+        stroke->value[0] = doubleOf(_node, background ? kGeoAttribPaintParamBackgroundFloat : kGeoAttribPaintParamForegroundFloat);
     } else {
-        const KnobIntPtr integer = knobOf<KnobInt>(_node, background ? kGeoAttribPaintParamBgInteger : kGeoAttribPaintParamFgInteger);
+        const KnobIntPtr integer = knobOf<KnobInt>(_node, background ? kGeoAttribPaintParamBackgroundInteger : kGeoAttribPaintParamForegroundInteger);
         stroke->intValue = integer ? integer->getValue() : 0;
     }
     stroke->mode = (GeoPaintModeEnum)std::clamp(choiceOf(_node, kGeoAttribPaintParamPaintMode), 0, (int)eGeoPaintModeMultiply);
@@ -418,7 +418,7 @@ GeoAttribPaintInteract::sampleValue(const GeoPaintSample& sample,
     if (stroke.attribType == eGeoPaintAttribInteger) {
         const auto nearest = std::max_element(corners.begin(), corners.end(),
                                               [](const std::pair<GeoIndex, double>& a, const std::pair<GeoIndex, double>& b) { return a.second < b.second; });
-        const KnobIntPtr knob = knobOf<KnobInt>(_node, background ? kGeoAttribPaintParamBgInteger : kGeoAttribPaintParamFgInteger);
+        const KnobIntPtr knob = knobOf<KnobInt>(_node, background ? kGeoAttribPaintParamBackgroundInteger : kGeoAttribPaintParamForegroundInteger);
         if (knob) {
             knob->setValueFromPlugin((int)std::llround(component(nearest->first, 0)), ViewSpec::all(), 0);
         }
@@ -431,12 +431,12 @@ GeoAttribPaintInteract::sampleValue(const GeoPaintSample& sample,
             }
         }
         if (stroke.attribType == eGeoPaintAttribColor) {
-            const KnobColorPtr knob = knobOf<KnobColor>(_node, background ? kGeoAttribPaintParamBgColor : kGeoAttribPaintParamFgColor);
+            const KnobColorPtr knob = knobOf<KnobColor>(_node, background ? kGeoAttribPaintParamBackgroundColor : kGeoAttribPaintParamForegroundColor);
             for (int c = 0; (c < 3) && knob; ++c) {
                 knob->setValueFromPlugin(value[c], ViewSpec::all(), c);
             }
         } else {
-            const KnobDoublePtr knob = knobOf<KnobDouble>(_node, background ? kGeoAttribPaintParamBgFloat : kGeoAttribPaintParamFgFloat);
+            const KnobDoublePtr knob = knobOf<KnobDouble>(_node, background ? kGeoAttribPaintParamBackgroundFloat : kGeoAttribPaintParamForegroundFloat);
             if (knob) {
                 knob->setValueFromPlugin(value[0], ViewSpec::all(), 0);
             }

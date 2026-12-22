@@ -315,8 +315,8 @@ TEST_F(USDBakeTexturesTest, KnobsHaveTheirNamesLabelsAndDefaults)
     ASSERT_TRUE(primPattern != NULL);
     EXPECT_EQ(std::string("//*"), primPattern->getDefaultValue(0));
     expectChoice(kUSDBakeTexturesParamBakeGrouping, "Bake Grouping", (int)USDBakeTextures::eBakeGroupingPerMesh, 2);
-    expectLabel(kUSDBakeTexturesParamUvPrimvar, "UV Primvar");
-    KnobString* uvPrimvar = getKnob<KnobString>(node, kUSDBakeTexturesParamUvPrimvar);
+    expectLabel(kUSDBakeTexturesParamUVPrimvar, "UV Primvar");
+    KnobString* uvPrimvar = getKnob<KnobString>(node, kUSDBakeTexturesParamUVPrimvar);
     ASSERT_TRUE(uvPrimvar != NULL);
     EXPECT_EQ(std::string("st"), uvPrimvar->getDefaultValue(0));
     expectInt(kUSDBakeTexturesParamResolution, "Resolution", 1024);
@@ -354,7 +354,7 @@ TEST_F(USDBakeTexturesTest, KnobsHaveTheirNamesLabelsAndDefaults)
         kUSDBakeTexturesParamFile,
         kUSDBakeTexturesParamPrimPattern,
         kUSDBakeTexturesParamBakeGrouping,
-        kUSDBakeTexturesParamUvPrimvar,
+        kUSDBakeTexturesParamUVPrimvar,
         kUSDBakeTexturesParamResolution,
         kUSDBakeTexturesParamPadding,
         "diffuseColor",

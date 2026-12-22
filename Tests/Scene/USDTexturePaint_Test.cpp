@@ -538,7 +538,7 @@ TEST_F(USDTexturePaintTest, SessionsStrokesAndKnobsSurviveSaveAndLoad)
     const std::string name = node->getScriptName();
 
     getKnob<KnobString>(node, kUSDTexturePaintParamPrimPattern)->setValue(std::string("/World/Geo//*"));
-    getKnob<KnobString>(node, kUSDTexturePaintParamUvPrimvar)->setValue(std::string("uv"));
+    getKnob<KnobString>(node, kUSDTexturePaintParamUVPrimvar)->setValue(std::string("uv"));
     getKnob<KnobChoice>(node, kUSDTexturePaintParamTileResolution)->setValueFromID("8K", 0);
     getKnob<KnobChoice>(node, kUSDTexturePaintParamBufferResolution)->setValueFromID("4K", 0);
     getKnob<KnobChoice>(node, kUSDTexturePaintParamTextureMode)->setValueFromID("animated", 0);
@@ -589,7 +589,7 @@ TEST_F(USDTexturePaintTest, SessionsStrokesAndKnobsSurviveSaveAndLoad)
     ASSERT_TRUE(loadedEffect);
 
     EXPECT_EQ(std::string("/World/Geo//*"), getKnob<KnobString>(loaded, kUSDTexturePaintParamPrimPattern)->getValue());
-    EXPECT_EQ(std::string("uv"), getKnob<KnobString>(loaded, kUSDTexturePaintParamUvPrimvar)->getValue());
+    EXPECT_EQ(std::string("uv"), getKnob<KnobString>(loaded, kUSDTexturePaintParamUVPrimvar)->getValue());
     EXPECT_EQ(8192, loadedEffect->getTileResolution());
     EXPECT_EQ(4096, loadedEffect->getBufferResolution());
     EXPECT_EQ(USDTexturePaint::eTextureModeAnimated, loadedEffect->getTextureMode());
@@ -1194,7 +1194,7 @@ TEST_F(USDTexturePaintTest, DeclaresItsOutputAsTheBindingOfItsSceneInput)
     NodePtr paint = createPaintedQuads(dir, &session);
     ASSERT_TRUE(bool(paint));
     getKnob<KnobString>(paint, kUSDTexturePaintParamPrimPattern)->setValue(std::string("/World/Red"));
-    getKnob<KnobString>(paint, kUSDTexturePaintParamUvPrimvar)->setValue(std::string("uv"));
+    getKnob<KnobString>(paint, kUSDTexturePaintParamUVPrimvar)->setValue(std::string("uv"));
 
     SceneDisplaySource source;
     source.sceneInput = 5;

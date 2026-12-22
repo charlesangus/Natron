@@ -521,23 +521,23 @@ INSTANTIATE_TEST_CASE_P(
     ::testing::Values(
         KnobDefault { kGeoAttribPaintParamGroup, "Group", "string", {}, "" },
         KnobDefault { kGeoAttribPaintParamDisplayGroup, "Display Group", "bool", { 0. }, "" },
-        KnobDefault { kGeoAttribPaintParamPaintOnDisplayedNode, "Paint on Displayed Node", "bool", { 0. }, "" },
+        KnobDefault { kGeoAttribPaintParamPaintOnDisplayedNode, "Paint On Displayed Node", "bool", { 0. }, "" },
         KnobDefault { kGeoAttribPaintParamAttribute, "Attribute", "choice", {}, "Cd" },
         KnobDefault { kGeoAttribPaintParamResetAllChanges, "Reset All Changes", "button", {}, "" },
-        KnobDefault { kGeoAttribPaintParamLmbOperation, "LMB Operation", "choice", {}, "paintFG" },
-        KnobDefault { kGeoAttribPaintParamShiftLmbOperation, "Shift LMB Operation", "choice", {}, "smooth" },
-        KnobDefault { kGeoAttribPaintParamCtrlLmbOperation, "Ctrl LMB Operation", "choice", {}, "erase" },
-        KnobDefault { kGeoAttribPaintParamMmbOperation, "MMB Operation", "choice", {}, "paintBG" },
-        KnobDefault { kGeoAttribPaintParamShiftMmbOperation, "Shift MMB Operation", "choice", {}, "smooth" },
-        KnobDefault { kGeoAttribPaintParamCtrlMmbOperation, "Ctrl MMB Operation", "choice", {}, "erase" },
+        KnobDefault { kGeoAttribPaintParamLeftButtonOperation, "Left Button Operation", "choice", {}, "paintFG" },
+        KnobDefault { kGeoAttribPaintParamShiftLeftButtonOperation, "Shift Left Button Operation", "choice", {}, "smooth" },
+        KnobDefault { kGeoAttribPaintParamCtrlLeftButtonOperation, "Ctrl Left Button Operation", "choice", {}, "erase" },
+        KnobDefault { kGeoAttribPaintParamMiddleButtonOperation, "Middle Button Operation", "choice", {}, "paintBG" },
+        KnobDefault { kGeoAttribPaintParamShiftMiddleButtonOperation, "Shift Middle Button Operation", "choice", {}, "smooth" },
+        KnobDefault { kGeoAttribPaintParamCtrlMiddleButtonOperation, "Ctrl Middle Button Operation", "choice", {}, "erase" },
         KnobDefault { kGeoAttribPaintParamPaintMode, "Paint Mode", "choice", {}, "over" },
         KnobDefault { kGeoAttribPaintParamShape, "Shape", "choice", {}, "surface" },
-        KnobDefault { kGeoAttribPaintParamFgColor, "FG Color", "double", { 1., 0., 0. }, "" },
-        KnobDefault { kGeoAttribPaintParamBgColor, "BG Color", "double", { 0., 0., 0. }, "" },
-        KnobDefault { kGeoAttribPaintParamFgFloat, "FG Float", "double", { 1. }, "" },
-        KnobDefault { kGeoAttribPaintParamBgFloat, "BG Float", "double", { 0. }, "" },
-        KnobDefault { kGeoAttribPaintParamFgInteger, "FG Integer", "int", { 1. }, "" },
-        KnobDefault { kGeoAttribPaintParamBgInteger, "BG Integer", "int", { 0. }, "" },
+        KnobDefault { kGeoAttribPaintParamForegroundColor, "Foreground Color", "double", { 1., 0., 0. }, "" },
+        KnobDefault { kGeoAttribPaintParamBackgroundColor, "Background Color", "double", { 0., 0., 0. }, "" },
+        KnobDefault { kGeoAttribPaintParamForegroundFloat, "Foreground Float", "double", { 1. }, "" },
+        KnobDefault { kGeoAttribPaintParamBackgroundFloat, "Background Float", "double", { 0. }, "" },
+        KnobDefault { kGeoAttribPaintParamForegroundInteger, "Foreground Integer", "int", { 1. }, "" },
+        KnobDefault { kGeoAttribPaintParamBackgroundInteger, "Background Integer", "int", { 0. }, "" },
         KnobDefault { kGeoAttribPaintParamRadius, "Radius", "double", { 0.1 }, "" },
         KnobDefault { kGeoAttribPaintParamSpraySize, "Spray Size", "double", { 50. }, "" },
         KnobDefault { kGeoAttribPaintParamOpacity, "Opacity", "double", { 1. }, "" },
@@ -556,16 +556,16 @@ INSTANTIATE_TEST_CASE_P(
         KnobDefault { kGeoAttribPaintParamDirection, "Direction", "double", { 1., 0., 0. }, "" },
         KnobDefault { kGeoAttribPaintParamRecacheMethod, "Recache Method", "choice", {}, "originalValues" },
         KnobDefault { kGeoAttribPaintParamRecacheStrokes, "Recache Strokes", "button", {}, "" },
-        KnobDefault { kGeoAttribPaintParamSavePointCacheToProject, "Save Point Cache to Project", "bool", { 1. }, "" },
+        KnobDefault { kGeoAttribPaintParamSavePointCacheToProject, "Save Point Cache To Project", "bool", { 1. }, "" },
         KnobDefault { kGeoAttribPaintParamBypassPointCache, "Bypass Point Cache", "bool", { 0. }, "" },
-        KnobDefault { kGeoAttribPaintParamUpdatePointCacheOnStroke, "Update Point Cache on Stroke", "bool", { 1. }, "" },
+        KnobDefault { kGeoAttribPaintParamUpdatePointCacheOnStroke, "Update Point Cache On Stroke", "bool", { 1. }, "" },
         KnobDefault { kGeoAttribPaintParamClearStrokeHistory, "Clear Stroke History", "button", {}, "" },
         KnobDefault { kGeoAttribPaintParamStrokesFile, "Strokes File", "string", {}, "" },
         KnobDefault { kGeoAttribPaintParamBakedGeometryFile, "Baked Geometry File", "string", {}, "" },
-        KnobDefault { kGeoAttribPaintParamMoveStrokesToFile, "Move Strokes to File", "button", {}, "" },
-        KnobDefault { kGeoAttribPaintParamLoadStrokesFromFile, "Load Strokes from File", "button", {}, "" },
-        KnobDefault { kGeoAttribPaintParamMoveBakedGeometryToFile, "Move Baked Geometry to File", "button", {}, "" },
-        KnobDefault { kGeoAttribPaintParamLoadBakedGeometryFromFile, "Load Baked Geometry from File", "button", {}, "" },
+        KnobDefault { kGeoAttribPaintParamMoveStrokesToFile, "Move Strokes To File", "button", {}, "" },
+        KnobDefault { kGeoAttribPaintParamLoadStrokesFromFile, "Load Strokes From File", "button", {}, "" },
+        KnobDefault { kGeoAttribPaintParamMoveBakedGeometryToFile, "Move Baked Geometry To File", "button", {}, "" },
+        KnobDefault { kGeoAttribPaintParamLoadBakedGeometryFromFile, "Load Baked Geometry From File", "button", {}, "" },
         KnobDefault { kGeoAttribPaintParamStrokeGeometry, "Stroke Geometry", "string", {}, "" },
         KnobDefault { kGeoAttribPaintParamBakedGeometry, "Baked Geometry", "string", {}, "" },
         KnobDefault { kGeoAttribPaintParamActiveStroke, "Active Stroke", "string", {}, "" }));
@@ -605,12 +605,12 @@ INSTANTIATE_TEST_CASE_P(
     AllMenus,
     GeoAttribPaintKnobMenus,
     ::testing::Values(
-        KnobMenu { kGeoAttribPaintParamLmbOperation, kOperationIds, kOperationLabels },
-        KnobMenu { kGeoAttribPaintParamShiftLmbOperation, kOperationIds, kOperationLabels },
-        KnobMenu { kGeoAttribPaintParamCtrlLmbOperation, kOperationIds, kOperationLabels },
-        KnobMenu { kGeoAttribPaintParamMmbOperation, kOperationIds, kOperationLabels },
-        KnobMenu { kGeoAttribPaintParamShiftMmbOperation, kOperationIds, kOperationLabels },
-        KnobMenu { kGeoAttribPaintParamCtrlMmbOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamLeftButtonOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamShiftLeftButtonOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamCtrlLeftButtonOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamMiddleButtonOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamShiftMiddleButtonOperation, kOperationIds, kOperationLabels },
+        KnobMenu { kGeoAttribPaintParamCtrlMiddleButtonOperation, kOperationIds, kOperationLabels },
         KnobMenu { kGeoAttribPaintParamPaintMode,
                    { "over", "add", "maximum", "minimum", "multiply" },
                    { "Over", "Add", "Maximum", "Minimum", "Multiply" } },
@@ -995,13 +995,13 @@ TEST_F(GeoAttribPaintNodeTest, UpdateOffWarnsUntilBypassIsOn)
     setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 0., 1., 0. }, 1.) }));
     setBool(paint, kGeoAttribPaintParamUpdatePointCacheOnStroke, false);
     ASSERT_TRUE(bool(pull(paint)));
-    EXPECT_NE(std::string::npos, message(paint).find("Update Point Cache on Stroke is off")) << message(paint);
+    EXPECT_NE(std::string::npos, message(paint).find("Update Point Cache On Stroke is off")) << message(paint);
 
     setBool(paint, kGeoAttribPaintParamBypassPointCache, true);
     const GeoDetailConstPtr out = pull(paint);
     ASSERT_TRUE(bool(out));
     expectTuple(pointTuple(out, "Cd", 0), 0., 1., 0.);
-    EXPECT_EQ(std::string::npos, message(paint).find("Update Point Cache on Stroke is off")) << message(paint);
+    EXPECT_EQ(std::string::npos, message(paint).find("Update Point Cache On Stroke is off")) << message(paint);
 }
 
 TEST_F(GeoAttribPaintNodeTest, RenamingWithUpdateOffKeepsTheStrokesThePointCacheLacks)
@@ -1234,7 +1234,7 @@ TEST_F(GeoAttribPaintNodeTest, ButtonsAndModifiersChooseTheOperationTheKnobsBind
     EXPECT_EQ(eGeoPaintOperationPaintFG, interact->operationFor(Qt::LeftButton, Qt::NoModifier));
     EXPECT_EQ(eGeoPaintOperationSmooth, interact->operationFor(Qt::MiddleButton, Qt::ShiftModifier));
     EXPECT_EQ(eGeoPaintOperationErase, interact->operationFor(Qt::LeftButton, Qt::ControlModifier));
-    setChoice(paint, kGeoAttribPaintParamCtrlLmbOperation, "sampleBG");
+    setChoice(paint, kGeoAttribPaintParamCtrlLeftButtonOperation, "sampleBG");
     EXPECT_EQ(eGeoPaintOperationSampleBG, interact->operationFor(Qt::LeftButton, Qt::ControlModifier));
 }
 
@@ -1282,12 +1282,12 @@ TEST_F(GeoAttribPaintNodeTest, SampleFgCopiesTheColourUnderThePen)
     ASSERT_TRUE(node != NULL);
     setString(paint, kGeoAttribPaintParamStrokeGeometry, encodeStrokes({ fillStroke(eGeoPaintModeOver, { 0., 1., 0. }, 0.5) }));
     ASSERT_TRUE(bool(pull(paint)));
-    setChoice(paint, kGeoAttribPaintParamLmbOperation, "sampleFG");
+    setChoice(paint, kGeoAttribPaintParamLeftButtonOperation, "sampleFG");
     GeoAttribPaintInteract* interact = node->getInteract();
     ASSERT_TRUE(interact->penDown(orthoDownY({ 0., 5., 0. }, 2.), 100, 100, 0.5, 0.5, 1., 0., 1., Qt::LeftButton, Qt::NoModifier))
         << interact->message();
     EXPECT_FALSE(interact->isPenDown());
-    KnobColor* fg = knob<KnobColor>(paint, kGeoAttribPaintParamFgColor);
+    KnobColor* fg = knob<KnobColor>(paint, kGeoAttribPaintParamForegroundColor);
     ASSERT_TRUE(fg != NULL);
     EXPECT_NEAR(0.5, fg->getValue(0), kTolerance);
     EXPECT_NEAR(1., fg->getValue(1), kTolerance);

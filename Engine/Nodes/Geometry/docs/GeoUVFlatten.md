@@ -8,7 +8,7 @@ The node is procedural: every change to its controls is applied straight away, a
 
 ## What is flattened
 
-- **Group**: the polygons to flatten, as a primitive group pattern. Blank flattens every polygon.
+- **Group**: the polygons to flatten. A group of points, vertices or edges selects the polygons it covers completely. Blank flattens every polygon.
 - **UV Attribute**: the vertex attribute written, `uv` by default. An existing vertex attribute of the name keeps its storage and its other components (such as w). A point attribute of the name is replaced by a vertex one seeded from it.
 - **Flattening Method**:
   - **Spectral (SCP)**: fast and robust, with slightly more area distortion.

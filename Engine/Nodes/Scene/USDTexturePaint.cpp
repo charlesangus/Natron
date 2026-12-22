@@ -117,7 +117,7 @@ USDTexturePaint::initializeSourceKnobs(const KnobPagePtr& page)
     }
 
     KnobStringPtr uvPrimvar = createKnob<KnobString>(tr("UV Primvar"));
-    uvPrimvar->setName(kUSDTexturePaintParamUvPrimvar);
+    uvPrimvar->setName(kUSDTexturePaintParamUVPrimvar);
     uvPrimvar->setHintToolTip(tr("The texture coordinate primvar of the meshes, which lays out the UDIM tiles: tile 1001 "
                                  "covers 0 to 1 in u and v, the next tile in u is 1002, and each row of ten up in v adds "
                                  "10.")

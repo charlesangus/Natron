@@ -5,7 +5,7 @@ GeoUVLayout packs the uv islands of its input into rectangles, UDIM tiles or the
 ## Islands
 
 - **UV Attribute**: the point or vertex attribute packed, `uv` by default. Its third component is kept, plus any offset.
-- **Group**: the polygons packed, as a primitive group pattern. Blank packs every polygon.
+- **Group**: the polygons packed. A group of points, vertices or edges selects the polygons it covers completely. Blank packs every polygon.
 - **Separator Edges**: an edge pattern. When set, the islands are the regions these edges cut the surface into, instead of the regions connected in uv.
 - **Island Attribute**: a primitive attribute. Islands sharing a value of it are packed as one unit, keeping their places relative to each other. Merged units never stack.
 - **Connectivity Tolerance**: how close in uv two vertices on one point must be for their polygons to share an island.

@@ -56,7 +56,7 @@ struct GeoPaintMesh;
  * activeStroke at most once per 16 ms and appended to strokeGeometry on pen-up.
  *
  * The pen hits the node's input as its last cook saw it (GeoAttribPaint::getPaintContext()), or,
- * with Paint on Displayed Node, the detail the viewer shows, whose hit is carried to the input by
+ * with Paint On Displayed Node, the detail the viewer shows, whose hit is carried to the input by
  * primitive and barycentrics. Owned by the node. Main thread; never waits on a cook.
  **/
 class GeoAttribPaintInteract {
@@ -99,7 +99,7 @@ public:
 
     /**
      * @brief Ends the open stroke: appends it to the strokes, clears activeStroke and, with Update
-     * Point Cache on Stroke on, turns Bypass Point Cache off. @p before and @p after are the
+     * Point Cache On Stroke on, turns Bypass Point Cache off. @p before and @p after are the
      * strokeGeometry texts around the change, for the caller's undo step; @p bypassTurnedOff,
      * when given, says whether Bypass Point Cache was turned off, for the same step. False when no
      * stroke is open.

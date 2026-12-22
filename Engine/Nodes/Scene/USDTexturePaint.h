@@ -46,7 +46,7 @@
 #define PLUGINID_NATRON_USDTEXTUREPAINT "USDTexturePaint"
 
 #define kUSDTexturePaintParamPrimPattern "primPattern"
-#define kUSDTexturePaintParamUvPrimvar "uvPrimvar"
+#define kUSDTexturePaintParamUVPrimvar "UVPrimvar"
 #define kUSDTexturePaintParamTileResolution kTexturePaintParamTileResolution
 #define kUSDTexturePaintParamBufferResolution kTexturePaintParamBufferResolution
 #define kUSDTexturePaintParamTextureMode kTexturePaintParamTextureMode

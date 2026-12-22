@@ -44,7 +44,7 @@
 #define kUSDBakeTexturesParamFile "filename"
 #define kUSDBakeTexturesParamPrimPattern "primPattern"
 #define kUSDBakeTexturesParamBakeGrouping "bakeGrouping"
-#define kUSDBakeTexturesParamUvPrimvar "uvPrimvar"
+#define kUSDBakeTexturesParamUVPrimvar "UVPrimvar"
 #define kUSDBakeTexturesParamResolution "resolution"
 #define kUSDBakeTexturesParamPadding "padding"
 #define kUSDBakeTexturesParamAmbientOcclusion "ambientOcclusion"

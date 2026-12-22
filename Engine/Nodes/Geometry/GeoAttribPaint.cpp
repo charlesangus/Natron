@@ -512,7 +512,7 @@ GeoAttribPaint::initializeKnobs()
         _displayGroup = knob;
     }
     {
-        KnobBoolPtr knob = createBool(tr("Paint on Displayed Node"), kGeoAttribPaintParamPaintOnDisplayedNode,
+        KnobBoolPtr knob = createBool(tr("Paint On Displayed Node"), kGeoAttribPaintParamPaintOnDisplayedNode,
                                       tr("Hit-tests the brush on the geometry the viewer shows instead of this node's "
                                          "input, so a deformed version downstream can be painted. Its point count must "
                                          "match the input's."),
@@ -546,12 +546,12 @@ GeoAttribPaint::initializeKnobs()
         QString toolTip;
         GeoPaintOperationEnum defaultValue;
     } operationKnobs[] = {
-        { tr("LMB Operation"), kGeoAttribPaintParamLmbOperation, tr("What dragging with the left button does."), eGeoPaintOperationPaintFG },
-        { tr("Shift LMB Operation"), kGeoAttribPaintParamShiftLmbOperation, tr("What dragging with Shift and the left button does."), eGeoPaintOperationSmooth },
-        { tr("Ctrl LMB Operation"), kGeoAttribPaintParamCtrlLmbOperation, tr("What dragging with Ctrl and the left button does."), eGeoPaintOperationErase },
-        { tr("MMB Operation"), kGeoAttribPaintParamMmbOperation, tr("What dragging with the middle button does."), eGeoPaintOperationPaintBG },
-        { tr("Shift MMB Operation"), kGeoAttribPaintParamShiftMmbOperation, tr("What dragging with Shift and the middle button does."), eGeoPaintOperationSmooth },
-        { tr("Ctrl MMB Operation"), kGeoAttribPaintParamCtrlMmbOperation, tr("What dragging with Ctrl and the middle button does."), eGeoPaintOperationErase },
+        { tr("Left Button Operation"), kGeoAttribPaintParamLeftButtonOperation, tr("What dragging with the left button does."), eGeoPaintOperationPaintFG },
+        { tr("Shift Left Button Operation"), kGeoAttribPaintParamShiftLeftButtonOperation, tr("What dragging with Shift and the left button does."), eGeoPaintOperationSmooth },
+        { tr("Ctrl Left Button Operation"), kGeoAttribPaintParamCtrlLeftButtonOperation, tr("What dragging with Ctrl and the left button does."), eGeoPaintOperationErase },
+        { tr("Middle Button Operation"), kGeoAttribPaintParamMiddleButtonOperation, tr("What dragging with the middle button does."), eGeoPaintOperationPaintBG },
+        { tr("Shift Middle Button Operation"), kGeoAttribPaintParamShiftMiddleButtonOperation, tr("What dragging with Shift and the middle button does."), eGeoPaintOperationSmooth },
+        { tr("Ctrl Middle Button Operation"), kGeoAttribPaintParamCtrlMiddleButtonOperation, tr("What dragging with Ctrl and the middle button does."), eGeoPaintOperationErase },
     };
     for (const auto& k : operationKnobs) {
         brushOnly(createChoice(k.label, k.name, k.toolTip, operations, (int)k.defaultValue));
@@ -577,12 +577,12 @@ GeoAttribPaint::initializeKnobs()
                              ChoiceOption("nearestPoint", tr("Nearest Point").toStdString(),
                                           tr("The point nearest the hit.").toStdString()) },
                            (int)eGeoPaintShapeSurface));
-    brushOnly(createColor(tr("FG Color"), kGeoAttribPaintParamFgColor, tr("The foreground value of a color attribute."), { 1., 0., 0. }));
-    brushOnly(createColor(tr("BG Color"), kGeoAttribPaintParamBgColor, tr("The background value of a color attribute."), { 0., 0., 0. }));
-    brushOnly(createDouble(tr("FG Float"), kGeoAttribPaintParamFgFloat, tr("The foreground value of a float attribute."), 1., -DBL_MAX, DBL_MAX));
-    brushOnly(createDouble(tr("BG Float"), kGeoAttribPaintParamBgFloat, tr("The background value of a float attribute."), 0., -DBL_MAX, DBL_MAX));
-    brushOnly(createInt(tr("FG Integer"), kGeoAttribPaintParamFgInteger, tr("The foreground value of an integer attribute."), 1));
-    brushOnly(createInt(tr("BG Integer"), kGeoAttribPaintParamBgInteger, tr("The background value of an integer attribute."), 0));
+    brushOnly(createColor(tr("Foreground Color"), kGeoAttribPaintParamForegroundColor, tr("The foreground value of a color attribute."), { 1., 0., 0. }));
+    brushOnly(createColor(tr("Background Color"), kGeoAttribPaintParamBackgroundColor, tr("The background value of a color attribute."), { 0., 0., 0. }));
+    brushOnly(createDouble(tr("Foreground Float"), kGeoAttribPaintParamForegroundFloat, tr("The foreground value of a float attribute."), 1., -DBL_MAX, DBL_MAX));
+    brushOnly(createDouble(tr("Background Float"), kGeoAttribPaintParamBackgroundFloat, tr("The background value of a float attribute."), 0., -DBL_MAX, DBL_MAX));
+    brushOnly(createInt(tr("Foreground Integer"), kGeoAttribPaintParamForegroundInteger, tr("The foreground value of an integer attribute."), 1));
+    brushOnly(createInt(tr("Background Integer"), kGeoAttribPaintParamBackgroundInteger, tr("The background value of an integer attribute."), 0));
     brushOnly(createDouble(tr("Radius"), kGeoAttribPaintParamRadius,
                            tr("The brush radius in world units. Ctrl+Shift and drag or wheel in the viewer to resize."), 0.1, 0., DBL_MAX));
     brushOnly(createDouble(tr("Spray Size"), kGeoAttribPaintParamSpraySize,
@@ -613,9 +613,9 @@ GeoAttribPaint::initializeKnobs()
     {
         KnobRowTablePtr knob = createKnob<KnobRowTable>(tr("Attributes").toStdString());
         const std::vector<ChoiceOption> types = {
-            ChoiceOption("color", tr("Color").toStdString(), tr("Three floats, painted with FG Color and BG Color.").toStdString()),
-            ChoiceOption("float", tr("Float").toStdString(), tr("One float, painted with FG Float and BG Float.").toStdString()),
-            ChoiceOption("integer", tr("Integer").toStdString(), tr("One integer, painted with FG Integer and BG Integer.").toStdString()),
+            ChoiceOption("color", tr("Color").toStdString(), tr("Three floats, painted with Foreground Color and Background Color.").toStdString()),
+            ChoiceOption("float", tr("Float").toStdString(), tr("One float, painted with Foreground Float and Background Float.").toStdString()),
+            ChoiceOption("integer", tr("Integer").toStdString(), tr("One integer, painted with Foreground Integer and Background Integer.").toStdString()),
         };
         knob->setColumns({ KnobRowTable::Column("Attribute Type", "type", "color", types),
                            KnobRowTable::Column("Attribute Name", "name", "attrib", std::vector<ChoiceOption>(), true) });
@@ -655,7 +655,7 @@ GeoAttribPaint::initializeKnobs()
                                    tr("Replays every stroke onto the current input with Recache Method and replaces "
                                       "the point cache."));
     {
-        KnobBoolPtr knob = createBool(tr("Save Point Cache to Project"), kGeoAttribPaintParamSavePointCacheToProject,
+        KnobBoolPtr knob = createBool(tr("Save Point Cache To Project"), kGeoAttribPaintParamSavePointCacheToProject,
                                       tr("Stores the point cache in the project, so it need not be replayed on load."), true);
         brushOnly(knob);
         _savePointCache = knob;
@@ -664,7 +664,7 @@ GeoAttribPaint::initializeKnobs()
                                    tr("Replays every stroke at every cook, so the paint follows an animated or "
                                       "changing input."),
                                    false);
-    _updatePointCache = createBool(tr("Update Point Cache on Stroke"), kGeoAttribPaintParamUpdatePointCacheOnStroke,
+    _updatePointCache = createBool(tr("Update Point Cache On Stroke"), kGeoAttribPaintParamUpdatePointCacheOnStroke,
                                    tr("Adds each new stroke to the point cache, and turns Bypass Point Cache off. Off, "
                                       "the cache is left alone and Bypass Point Cache should be on."),
                                    true);
@@ -677,10 +677,10 @@ GeoAttribPaint::initializeKnobs()
                tr("A file holding the strokes, read when the project holds none."));
         _strokesFile = knob;
     }
-    _moveStrokesToFile = createButton(tr("Move Strokes to File"), kGeoAttribPaintParamMoveStrokesToFile,
+    _moveStrokesToFile = createButton(tr("Move Strokes To File"), kGeoAttribPaintParamMoveStrokesToFile,
                                       tr("Writes the strokes to Strokes File and removes them from the project. Without "
                                          "a path, the file goes next to the project."));
-    _loadStrokesFromFile = createButton(tr("Load Strokes from File"), kGeoAttribPaintParamLoadStrokesFromFile,
+    _loadStrokesFromFile = createButton(tr("Load Strokes From File"), kGeoAttribPaintParamLoadStrokesFromFile,
                                         tr("Reads Strokes File back into the project and clears the path."));
     {
         KnobOutputFilePtr knob = createKnob<KnobOutputFile>(tr("Baked Geometry File").toStdString());
@@ -689,10 +689,10 @@ GeoAttribPaint::initializeKnobs()
                tr("A file holding the point cache, read when the project holds none."));
         _bakedGeometryFile = knob;
     }
-    _moveBakedGeometryToFile = createButton(tr("Move Baked Geometry to File"), kGeoAttribPaintParamMoveBakedGeometryToFile,
+    _moveBakedGeometryToFile = createButton(tr("Move Baked Geometry To File"), kGeoAttribPaintParamMoveBakedGeometryToFile,
                                             tr("Writes the point cache to Baked Geometry File and removes it from the "
                                                "project. Without a path, the file goes next to the project."));
-    _loadBakedGeometryFromFile = createButton(tr("Load Baked Geometry from File"), kGeoAttribPaintParamLoadBakedGeometryFromFile,
+    _loadBakedGeometryFromFile = createButton(tr("Load Baked Geometry From File"), kGeoAttribPaintParamLoadBakedGeometryFromFile,
                                               tr("Reads Baked Geometry File back into the project and clears the path."));
     _strokeGeometry = createHidden(tr("Stroke Geometry"), kGeoAttribPaintParamStrokeGeometry, tr("The recorded strokes."));
     {
@@ -1782,13 +1782,13 @@ GeoAttribPaint::knobChanged(KnobI* k,
     } else if (name == kGeoAttribPaintParamAttributes) {
         onAttributesTableChanged();
     } else if (name == kGeoAttribPaintParamMoveStrokesToFile) {
-        runFileButton(&GeoAttribPaint::moveStrokesToFile, "Move Strokes to File");
+        runFileButton(&GeoAttribPaint::moveStrokesToFile, "Move Strokes To File");
     } else if (name == kGeoAttribPaintParamLoadStrokesFromFile) {
-        runFileButton(&GeoAttribPaint::loadStrokesFromFile, "Load Strokes from File");
+        runFileButton(&GeoAttribPaint::loadStrokesFromFile, "Load Strokes From File");
     } else if (name == kGeoAttribPaintParamMoveBakedGeometryToFile) {
-        runFileButton(&GeoAttribPaint::moveBakedGeometryToFile, "Move Baked Geometry to File");
+        runFileButton(&GeoAttribPaint::moveBakedGeometryToFile, "Move Baked Geometry To File");
     } else if (name == kGeoAttribPaintParamLoadBakedGeometryFromFile) {
-        runFileButton(&GeoAttribPaint::loadBakedGeometryFromFile, "Load Baked Geometry from File");
+        runFileButton(&GeoAttribPaint::loadBakedGeometryFromFile, "Load Baked Geometry From File");
     } else if (name == kGeoAttribPaintParamSavePointCacheToProject) {
         const KnobBoolPtr save = _savePointCache.lock();
         const KnobOutputFilePtr bakedFile = _bakedGeometryFile.lock();
@@ -2054,7 +2054,7 @@ GeoAttribPaint::cook(const GeoRenderActionArgs& args,
     CacheEntry committed;
     int skipped = 0;
     if (!update && !bypass) {
-        warnings->push_back("Update Point Cache on Stroke is off: turn Bypass Point Cache on to see the strokes the point cache lacks.");
+        warnings->push_back("Update Point Cache On Stroke is off: turn Bypass Point Cache on to see the strokes the point cache lacks.");
     }
     const bool frozen = !update && !bypass && !exact;
     if (exact) {

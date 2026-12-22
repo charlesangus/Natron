@@ -1597,6 +1597,8 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             std::future<void> done;
             std::thread thread;
             bool handled = false;
+            // Out of _rendering and its rewrite watch.
+            bool released = false;
         };
         std::vector<std::unique_ptr<Render>> renders;
         std::vector<const PrepareJob*> busy;
@@ -1687,178 +1689,217 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         std::size_t peak = _peakConcurrentRenders.load();
         while ((renders.size() > peak) && !_peakConcurrentRenders.compare_exchange_weak(peak, renders.size())) {
         }
-        for (const std::unique_ptr<Render>& render : renders) {
-            render->abortInfo = AbortableRenderInfo::create(true, 0);
-            render->done = render->finished.get_future();
-            Render* const running = render.get();
-            const double sourceFrame = running->job->source->getSourceFrame(frame);
-            try {
-                running->thread = std::thread([running, sourceFrame]() {
-                    const LiveTextureSource& source = *running->job->source;
-                    try {
-                        const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
-
-                        running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->job->tile, &running->format, &running->untiledFormat, &running->held, running->abortInfo, &running->failure);
-                    } catch (const std::exception& e) {
-                        running->buffer.reset();
-                        running->failure = e.what();
-                    } catch (...) {
-                        running->buffer.reset();
-                        running->failure = "an unknown error occurred";
-                    }
-                    running->finished.set_value();
-                });
-            } catch (const std::system_error& e) {
-                running->failure = e.what();
-                running->finished.set_value();
+        /*
+         * On a throw, every render still out is stopped and released before its thread is joined: a
+         * running thread points into its Render, and a nested prepare() in one may be waiting for
+         * another of this round to leave _rendering.
+         */
+        const auto abandon = [&]() {
+            for (const std::unique_ptr<Render>& render : renders) {
+                if (render->abortInfo) {
+                    render->abortInfo->setAborted();
+                }
             }
-        }
-        const auto handle = [&](Render* render) {
-            const PrepareJob& job = *render->job;
-            const LiveTextureSource& source = *job.source;
-            const LiveTextureBufferConstPtr& buffer = render->buffer;
-            const RectI& format = render->format;
-            const std::string& failure = render->failure;
-            // A render stopped half way says nothing about the texture, so it is neither kept, stood
-            // in for nor recorded as failed, and the next prepare() renders it again.
-            const bool stopped = render->abortInfo->isAborted();
-            if (stopped) {
-                render->buffer.reset();
-            }
-            if (job.tile && !format.isNull()) {
-                setFormats.insert(std::make_pair(job.setUri, format));
-            }
-            noteSetFormat(job, buffer);
-            const bool unsized = !buffer && !stopped && job.tile && format.isNull();
-            const LiveTextureBufferConstPtr magenta = (!buffer && !stopped && job.tile && !unsized) ? makeMagenta(format) : LiveTextureBufferConstPtr();
-            bool again = false;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
-                _rendering.erase(job.uri);
-                if (!stopped) {
-                    ++_renderCounts[job.tile];
-                    _renderedTiles.fetch_add(1, std::memory_order_relaxed);
-                }
-                bool overlapped = false;
-                if (render->watchNode) {
-                    const std::map<std::pair<const Node*, U64>, RewriteWatch>::iterator watch = _rewriteWatches.find(std::make_pair(render->watchNode, render->watchHash));
-                    if (watch != _rewriteWatches.end()) {
-                        overlapped = watch->second.rewrites != render->watchFrom;
-                        if (--watch->second.renders <= 0) {
+                for (const std::unique_ptr<Render>& render : renders) {
+                    if (render->released) {
+                        continue;
+                    }
+                    _rendering.erase(render->job->uri);
+                    if (render->watchNode) {
+                        const std::map<std::pair<const Node*, U64>, RewriteWatch>::iterator watch = _rewriteWatches.find(std::make_pair(render->watchNode, render->watchHash));
+                        if ((watch != _rewriteWatches.end()) && (--watch->second.renders <= 0)) {
                             _rewriteWatches.erase(watch);
                         }
                     }
                 }
-                if (buffer && overlapped) {
-                    /*
-                     * A rewrite while this rendered may have found no entry to write, so the texture
-                     * may lack its paint. Still held, it takes the later rewrites and its freeze
-                     * is not whole, so the node leaves this address; no longer held, nothing would
-                     * mend it, and it is rendered once more instead.
-                     */
-                    Frozen* held = nullptr;
-                    const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(render->watchNode);
-                    if ((frozen != _frozen.end()) && (frozen->second.contentHash == render->watchHash)) {
-                        held = &frozen->second;
-                    }
-                    for (std::map<std::pair<const Node*, U64>, Frozen>::iterator pin = _pins.lower_bound(std::make_pair(render->watchNode, U64(0)));
-                         !held && (pin != _pins.end()) && (pin->first.first == render->watchNode); ++pin) {
-                        if (pin->second.contentHash == render->watchHash) {
-                            held = &pin->second;
-                        }
-                    }
-                    if (held) {
-                        held->incomplete = true;
-                    } else if (retried.insert(job.uri).second) {
-                        again = true;
-                    }
-                }
-                if (again) {
-                    // Neither stored nor failed: the next round renders it.
-                } else if (buffer) {
-                    insertLocked(job.uri, buffer, false, makeOrigin(job, frame, render->held));
-                    addConsumerLocked(job.uri, source.consumer);
-                    for (const PrepareJob* sharer : render->sharers) {
-                        addConsumerLocked(job.uri, sharer->source->consumer);
-                    }
-                    if (render->tileKey && !overlapped) {
-                        _tiles[render->tileKey] = buffer;
-                    }
-                } else if (magenta) {
-                    insertLocked(job.uri, magenta, true);
-                }
-                if (!stopped && !again) {
-                    setFailureLocked(job.uri, buffer ? std::string() : failure);
-                }
-                evictLocked();
             }
             _rendered.notify_all();
-            if (again) {
-                busy.push_back(&job);
-                busy.insert(busy.end(), render->sharers.begin(), render->sharers.end());
-                return;
-            }
-
-            if (!buffer && !stopped) {
-                ++numFailed;
-                std::string message;
-                if (job.tile) {
-                    std::string& tileFailures = setFailures[job.setUri];
-                    tileFailures += (tileFailures.empty() ? "" : "; ") + failure;
-                    setFailedTiles[job.setUri].push_back(job.tile);
-                    message = "The UDIM tile " + std::to_string(job.tile) + " of the live texture " + job.setUri + " shows magenta: " + failure + ".";
-                    if (unsized) {
-                        UnsizedTile pendingTile;
-                        pendingTile.uri = job.uri;
-                        pendingTile.setUri = job.setUri;
-                        pendingTile.untiledFormat = render->untiledFormat;
-                        unsizedTiles.push_back(pendingTile);
-                    }
-                } else {
-                    message = fallbackWarning(job.uri, failure);
-                }
-                failedHere[job.uri] = message;
-                warn(source, message);
-                for (const PrepareJob* sharer : render->sharers) {
-                    warn(*sharer->source, message);
-                }
-            }
-            gaveUp = gaveUp || stopped;
-        };
-        /*
-         * Each render is taken in as soon as it finishes: a render may itself prepare a texture
-         * another render of this round is rendering, and waits for that one to be stored.
-         */
-        bool stopping = false;
-        std::size_t left = renders.size();
-        while (left > 0) {
-            Render* waitingOn = nullptr;
             for (const std::unique_ptr<Render>& render : renders) {
-                if (render->handled) {
-                    continue;
-                }
-                if (render->done.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-                    waitingOn = waitingOn ? waitingOn : render.get();
-                    continue;
-                }
                 if (render->thread.joinable()) {
                     render->thread.join();
                 }
-                render->handled = true;
-                --left;
-                handle(render.get());
             }
-            if (!waitingOn) {
-                continue;
-            }
-            // aborted reads the caller's render state, so it is asked here, on the caller's thread.
-            if (!stopping && aborted && aborted()) {
-                stopping = true;
-                for (const std::unique_ptr<Render>& each : renders) {
-                    each->abortInfo->setAborted();
+        };
+        try {
+            for (const std::unique_ptr<Render>& render : renders) {
+                render->abortInfo = AbortableRenderInfo::create(true, 0);
+                render->done = render->finished.get_future();
+                Render* const running = render.get();
+                const double sourceFrame = running->job->source->getSourceFrame(frame);
+                try {
+                    running->thread = std::thread([running, sourceFrame]() {
+                        const LiveTextureSource& source = *running->job->source;
+                        try {
+                            const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
+
+                            running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->job->tile, &running->format, &running->untiledFormat, &running->held, running->abortInfo, &running->failure);
+                        } catch (const std::exception& e) {
+                            running->buffer.reset();
+                            running->failure = e.what();
+                        } catch (...) {
+                            running->buffer.reset();
+                            running->failure = "an unknown error occurred";
+                        }
+                        running->finished.set_value();
+                    });
+                } catch (const std::system_error& e) {
+                    running->failure = e.what();
+                    running->finished.set_value();
                 }
             }
-            waitingOn->done.wait_for(kAbortPoll);
+            const auto handle = [&](Render* render) {
+                const PrepareJob& job = *render->job;
+                const LiveTextureSource& source = *job.source;
+                const LiveTextureBufferConstPtr& buffer = render->buffer;
+                const RectI& format = render->format;
+                const std::string& failure = render->failure;
+                // A render stopped half way says nothing about the texture, so it is neither kept, stood
+                // in for nor recorded as failed, and the next prepare() renders it again.
+                const bool stopped = render->abortInfo->isAborted();
+                if (stopped) {
+                    render->buffer.reset();
+                }
+                if (job.tile && !format.isNull()) {
+                    setFormats.insert(std::make_pair(job.setUri, format));
+                }
+                noteSetFormat(job, buffer);
+                const bool unsized = !buffer && !stopped && job.tile && format.isNull();
+                const LiveTextureBufferConstPtr magenta = (!buffer && !stopped && job.tile && !unsized) ? makeMagenta(format) : LiveTextureBufferConstPtr();
+                bool again = false;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    _rendering.erase(job.uri);
+                    if (!stopped) {
+                        ++_renderCounts[job.tile];
+                        _renderedTiles.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    bool overlapped = false;
+                    if (render->watchNode) {
+                        const std::map<std::pair<const Node*, U64>, RewriteWatch>::iterator watch = _rewriteWatches.find(std::make_pair(render->watchNode, render->watchHash));
+                        if (watch != _rewriteWatches.end()) {
+                            overlapped = watch->second.rewrites != render->watchFrom;
+                            if (--watch->second.renders <= 0) {
+                                _rewriteWatches.erase(watch);
+                            }
+                        }
+                    }
+                    render->released = true;
+                    if (buffer && overlapped) {
+                        /*
+                         * A rewrite while this rendered may have found no entry to write, so the texture
+                         * may lack its paint. Still held, it takes the later rewrites and its freeze
+                         * is not whole, so the node leaves this address; no longer held, nothing would
+                         * mend it, and it is rendered once more instead.
+                         */
+                        Frozen* held = nullptr;
+                        const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(render->watchNode);
+                        if ((frozen != _frozen.end()) && (frozen->second.contentHash == render->watchHash)) {
+                            held = &frozen->second;
+                        }
+                        for (std::map<std::pair<const Node*, U64>, Frozen>::iterator pin = _pins.lower_bound(std::make_pair(render->watchNode, U64(0)));
+                             !held && (pin != _pins.end()) && (pin->first.first == render->watchNode); ++pin) {
+                            if (pin->second.contentHash == render->watchHash) {
+                                held = &pin->second;
+                            }
+                        }
+                        if (held) {
+                            held->incomplete = true;
+                        } else if (retried.insert(job.uri).second) {
+                            again = true;
+                        }
+                    }
+                    if (again) {
+                        // Neither stored nor failed: the next round renders it.
+                    } else if (buffer) {
+                        insertLocked(job.uri, buffer, false, makeOrigin(job, frame, render->held));
+                        addConsumerLocked(job.uri, source.consumer);
+                        for (const PrepareJob* sharer : render->sharers) {
+                            addConsumerLocked(job.uri, sharer->source->consumer);
+                        }
+                        if (render->tileKey && !overlapped) {
+                            _tiles[render->tileKey] = buffer;
+                        }
+                    } else if (magenta) {
+                        insertLocked(job.uri, magenta, true);
+                    }
+                    if (!stopped && !again) {
+                        setFailureLocked(job.uri, buffer ? std::string() : failure);
+                    }
+                    evictLocked();
+                }
+                _rendered.notify_all();
+                if (again) {
+                    busy.push_back(&job);
+                    busy.insert(busy.end(), render->sharers.begin(), render->sharers.end());
+                    return;
+                }
+
+                if (!buffer && !stopped) {
+                    ++numFailed;
+                    std::string message;
+                    if (job.tile) {
+                        std::string& tileFailures = setFailures[job.setUri];
+                        tileFailures += (tileFailures.empty() ? "" : "; ") + failure;
+                        setFailedTiles[job.setUri].push_back(job.tile);
+                        message = "The UDIM tile " + std::to_string(job.tile) + " of the live texture " + job.setUri + " shows magenta: " + failure + ".";
+                        if (unsized) {
+                            UnsizedTile pendingTile;
+                            pendingTile.uri = job.uri;
+                            pendingTile.setUri = job.setUri;
+                            pendingTile.untiledFormat = render->untiledFormat;
+                            unsizedTiles.push_back(pendingTile);
+                        }
+                    } else {
+                        message = fallbackWarning(job.uri, failure);
+                    }
+                    failedHere[job.uri] = message;
+                    warn(source, message);
+                    for (const PrepareJob* sharer : render->sharers) {
+                        warn(*sharer->source, message);
+                    }
+                }
+                gaveUp = gaveUp || stopped;
+            };
+            /*
+             * Each render is taken in as soon as it finishes: a render may itself prepare a texture
+             * another render of this round is rendering, and waits for that one to be stored.
+             */
+            bool stopping = false;
+            std::size_t left = renders.size();
+            while (left > 0) {
+                Render* waitingOn = nullptr;
+                for (const std::unique_ptr<Render>& render : renders) {
+                    if (render->handled) {
+                        continue;
+                    }
+                    if (render->done.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                        waitingOn = waitingOn ? waitingOn : render.get();
+                        continue;
+                    }
+                    if (render->thread.joinable()) {
+                        render->thread.join();
+                    }
+                    render->handled = true;
+                    --left;
+                    handle(render.get());
+                }
+                if (!waitingOn) {
+                    continue;
+                }
+                // aborted reads the caller's render state, so it is asked here, on the caller's thread.
+                if (!stopping && aborted && aborted()) {
+                    stopping = true;
+                    for (const std::unique_ptr<Render>& each : renders) {
+                        each->abortInfo->setAborted();
+                    }
+                }
+                waitingOn->done.wait_for(kAbortPoll);
+            }
+        } catch (...) {
+            abandon();
+            throw;
         }
         if (isAborted()) {
             gaveUp = true;

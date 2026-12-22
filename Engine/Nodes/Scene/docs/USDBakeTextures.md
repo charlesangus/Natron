@@ -29,7 +29,7 @@ and USDProject3D projections, which give Diffuse Color their projected colour.
   Material bakes the meshes bound to one material into one set, and a mesh
   without a material into its own; `<group>` is the material's path, and where
   meshes of a set overlap in UV the later mesh in the scene wins.
-- UV Primvar (`uvPrimvar`): the texture coordinate primvar laying out the tiles
+- UV Primvar (`UVPrimvar`): the texture coordinate primvar laying out the tiles
   (`st` by default). Tile 1001 covers 0 to 1 in u and v, each tile further in u
   adds 1, and each row up in v adds 10.
 - Resolution (`resolution`): the width and height, in texels, of every tile

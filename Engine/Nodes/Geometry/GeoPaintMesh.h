@@ -105,6 +105,30 @@ struct GeoPaintMesh {
 };
 
 /**
+ * @brief The attribute named @p name the scene shows for @p detail, with its class in @p cls:
+ * GeoUsdConvert exports the first class, in the order detail, primitive, point, vertex, that holds
+ * a numeric attribute of the name with @p minTuple to @p maxTuple components. Null when none does.
+ **/
+const GeoAttribute* geoPaintFindExported(const GeoDetail& detail,
+                                         const char* name,
+                                         int minTuple,
+                                         int maxTuple,
+                                         GeoAttribClassEnum* cls);
+
+/**
+ * @brief The uv of @p detail the scene shows as st (see geoPaintFindExported()), with its class
+ * in @p cls. Both paint nodes hit-test through it, so a brush lands where the viewer draws.
+ **/
+const GeoAttribute* geoPaintFindUv(const GeoDetail& detail,
+                                   GeoAttribClassEnum* cls);
+
+/**
+ * @brief The first two components of @p uv at element @p offset.
+ **/
+GfVec2f geoPaintReadUv(const GeoAttribute& uv,
+                       std::size_t offset);
+
+/**
  * @brief Builds @p out from @p detail. @p aborted, when set, is polled between stages and every
  * 65536 elements; a true answer returns false with @p error empty. False with @p error set when
  * the ray tracer fails.

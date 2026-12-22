@@ -48,7 +48,7 @@
 #define kUSDTexturePaintViewParamNearClip "nearClip"
 #define kUSDTexturePaintViewParamFarClip "farClip"
 #define kUSDTexturePaintViewParamPrimPattern "primPattern"
-#define kUSDTexturePaintViewParamUvPrimvar "uvPrimvar"
+#define kUSDTexturePaintViewParamUVPrimvar "UVPrimvar"
 #define kUSDTexturePaintViewParamBaseFiles "baseFiles"
 #define kUSDTexturePaintViewParamBaseResolution "baseResolution"
 #define kUSDTexturePaintViewParamPaintOnly "paintOnly"

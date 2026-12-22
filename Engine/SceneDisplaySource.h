@@ -49,9 +49,9 @@ struct OutputBinding {
     std::string primPattern;
     std::string uvPrimvar;
     /**
-     * When set, the output is bound to the polygons with `uv` this primitive group pattern selects
-     * in the viewer geometry layers of the scene shown, through st, and primPattern and uvPrimvar
-     * are ignored. Blank selects every polygon.
+     * When set, the output is bound to the polygons with `uv` this group selects, read as
+     * primitives by geoSelectGroupAs(), in the viewer geometry layers of the scene shown, through
+     * st, and primPattern and uvPrimvar are ignored. Blank selects every polygon.
      **/
     std::optional<std::string> primitiveGroup;
     std::vector<Texture> textures;

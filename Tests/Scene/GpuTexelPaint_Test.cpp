@@ -77,7 +77,7 @@
 #include "Engine/Gpu/GpuTexelPaint.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LivePaintFeed.h"
-#include "Engine/Nodes/Scene/StormPtexBudget.h"
+#include "Engine/Nodes/Scene/StormLiveTextures.h"
 #include "Gpu/GpuTestDevice.h"
 #include "GpuPaintContext.h"
 #endif

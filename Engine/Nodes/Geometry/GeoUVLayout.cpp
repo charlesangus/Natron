@@ -967,7 +967,7 @@ GeoUVLayout::initializeKnobs()
                              tr("The width and height of a UDIM tile, in uv."), 1., 0.);
     _columns = createInt(tr("Columns"), kGeoUVLayoutParamColumns,
                          tr("The tiles in a row of the UDIM grid."), 10, 1);
-    _startingUdim = createInt(tr("Starting UDIM"), kGeoUVLayoutParamStartingUdim,
+    _startingUdim = createInt(tr("Starting UDIM"), kGeoUVLayoutParamStartingUDIM,
                               tr("The first tile filled."), 1001, 1001);
     _targetUVAttribute = createString(tr("Target UV Attribute"), kGeoUVLayoutParamTargetUVAttribute,
                                       tr("The uv attribute of the Targets input whose islands are packed into."), "uv");

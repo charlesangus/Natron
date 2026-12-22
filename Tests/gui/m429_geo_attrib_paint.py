@@ -15,7 +15,7 @@ Checks:
     drag paints the mask to 1, a Shift drag smooths it, a Ctrl drag erases it back to 0;
   - (d) with Show Brush Path on, the open stroke's path is drawn during a drag;
   - (e) with the panel closed the node is no longer painted and the view shows the real Cd;
-  - (f) saved and reopened, Cd matches, with Save Point Cache to Project on (bakedGeometry
+  - (f) saved and reopened, Cd matches, with Save Point Cache To Project on (bakedGeometry
     written) and off;
   - (g) the GeoToUSD mesh lists primvars:mask in the Scene Graph inspector's Attributes tab.
 
@@ -605,7 +605,7 @@ try:
         require(expected is not None, "the painted Cd is read before saving")
         yield from reopen(os.path.join(work_dir, "m429-cache.ntpz"))
         check(bool(app.getNode(paint_name).getParam("bakedGeometry").getValue()),
-              "with Save Point Cache to Project on, the project holds the point cache in bakedGeometry")
+              "with Save Point Cache To Project on, the project holds the point cache in bakedGeometry")
         ok = yield ("until", lambda: cd_values() == expected, POLL_TIMEOUT_S)
         check(ok, "reopened with the point cache saved, Cd matches")
         shot("m429-reopened.png")
@@ -615,7 +615,7 @@ try:
         yield ("sleep", SETTLE_MS)
         yield from reopen(os.path.join(work_dir, "m429-no-cache.ntpz"))
         check(not app.getNode(paint_name).getParam("bakedGeometry").getValue(),
-              "with Save Point Cache to Project off, the project holds no point cache")
+              "with Save Point Cache To Project off, the project holds no point cache")
         ok = yield ("until", lambda: cd_values() == expected, POLL_TIMEOUT_S)
         check(ok, "reopened without the point cache, Cd still matches")
         shot("m429-reopened-no-cache.png")

@@ -59,8 +59,8 @@ public:
     struct Data;
 
     /**
-     * @brief The polygons of detail that group (a primitive group pattern, see
-     * geoSelectElements(); blank selects every primitive) selects, at frame of a project running
+     * @brief The polygons of detail that group selects (read as primitives by geoSelectGroupAs(),
+     * point, vertex and edge terms converted; blank selects every primitive), at frame of a project running
      * at fps. With stName empty there are no targets and no `uv` is needed; group then only
      * chooses what viewMeshes() draws. False, with *error set, when the pattern is malformed,
      * a selected primitive is not a polygon, the selected polygons have no usable `uv` (only when

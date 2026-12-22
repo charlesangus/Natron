@@ -55,34 +55,6 @@ struct GeoPaintUvGrid {
 namespace {
 constexpr std::size_t kAbortStride = 65536;
 
-// The uv attribute's class and the attribute, in the order vertex, point, primitive, detail.
-const GeoAttribute*
-findUv(const GeoDetail& detail,
-       GeoAttribClassEnum* cls)
-{
-    const GeoAttribClassEnum order[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive, eGeoAttribClassDetail };
-    for (GeoAttribClassEnum c : order) {
-        const GeoAttribute* a = detail.findAttribute(c, "uv");
-        if (a && geoIsNumeric(*a) && (a->tupleSize() >= 2)) {
-            *cls = c;
-
-            return a;
-        }
-    }
-
-    return nullptr;
-}
-
-GfVec2f
-readUv(const GeoAttribute& uv,
-       std::size_t offset)
-{
-    double values[GeoAttribute::kMaxTupleSize];
-    geoReadNumeric(uv, offset, std::span<double>(values, (std::size_t)uv.tupleSize()));
-
-    return GfVec2f((float)values[0], (float)values[1]);
-}
-
 void
 buildUvGrid(const GeoPaintMesh& mesh,
             GeoPaintUvGrid* grid)
@@ -207,6 +179,43 @@ GeoPaintMesh::triangleOf(GeoIndex primitive,
     return first + fanIndex;
 }
 
+const GeoAttribute*
+geoPaintFindExported(const GeoDetail& detail,
+                     const char* name,
+                     int minTuple,
+                     int maxTuple,
+                     GeoAttribClassEnum* cls)
+{
+    const GeoAttribClassEnum order[] = { eGeoAttribClassDetail, eGeoAttribClassPrimitive, eGeoAttribClassPoint, eGeoAttribClassVertex };
+    for (GeoAttribClassEnum c : order) {
+        const GeoAttribute* a = detail.findAttribute(c, name);
+        if (a && geoIsNumeric(*a) && (a->tupleSize() >= minTuple) && (a->tupleSize() <= maxTuple)) {
+            *cls = c;
+
+            return a;
+        }
+    }
+
+    return nullptr;
+}
+
+const GeoAttribute*
+geoPaintFindUv(const GeoDetail& detail,
+               GeoAttribClassEnum* cls)
+{
+    return geoPaintFindExported(detail, "uv", 2, 3, cls);
+}
+
+GfVec2f
+geoPaintReadUv(const GeoAttribute& uv,
+               std::size_t offset)
+{
+    double values[GeoAttribute::kMaxTupleSize];
+    geoReadNumeric(uv, offset, std::span<double>(values, (std::size_t)uv.tupleSize()));
+
+    return GfVec2f((float)values[0], (float)values[1]);
+}
+
 bool
 buildGeoPaintMesh(const GeoDetail& detail,
                   const std::function<bool()>& aborted,
@@ -253,10 +262,10 @@ buildGeoPaintMesh(const GeoDetail& detail,
     }
 
     GeoAttribClassEnum uvClass = eGeoAttribClassVertex;
-    const GeoAttribute* uv = findUv(detail, &uvClass);
+    const GeoAttribute* uv = geoPaintFindUv(detail, &uvClass);
     GfVec2f detailUv(0.f);
     if (uv && (uvClass == eGeoAttribClassDetail)) {
-        detailUv = readUv(*uv, 0);
+        detailUv = geoPaintReadUv(*uv, 0);
     }
 
     // Triangles, fan-triangulated per polygon.
@@ -313,13 +322,13 @@ buildGeoPaintMesh(const GeoDetail& detail,
                 for (int c = 0; c < 3; ++c) {
                     switch (uvClass) {
                     case eGeoAttribClassVertex:
-                        mesh.st.push_back(readUv(*uv, (std::size_t)vertices[c]));
+                        mesh.st.push_back(geoPaintReadUv(*uv, (std::size_t)vertices[c]));
                         break;
                     case eGeoAttribClassPoint:
-                        mesh.st.push_back(readUv(*uv, (std::size_t)detail.vertexPoint(vertices[c])));
+                        mesh.st.push_back(geoPaintReadUv(*uv, (std::size_t)detail.vertexPoint(vertices[c])));
                         break;
                     case eGeoAttribClassPrimitive:
-                        mesh.st.push_back(readUv(*uv, (std::size_t)primOffset));
+                        mesh.st.push_back(geoPaintReadUv(*uv, (std::size_t)primOffset));
                         break;
                     case eGeoAttribClassDetail:
                         mesh.st.push_back(detailUv);

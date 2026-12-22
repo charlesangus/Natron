@@ -50,6 +50,7 @@
 #include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Geometry/GeoPaintMesh.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -92,37 +93,6 @@ struct GeoPaintMeshSource::Data {
 };
 
 namespace {
-// GeoUsdConvert's order: the first class holding a usable attribute of the name is what it exports.
-const GeoAttribute*
-findExported(const GeoDetail& detail,
-             const char* name,
-             int minTuple,
-             int maxTuple,
-             GeoAttribClassEnum* cls)
-{
-    const GeoAttribClassEnum order[] = { eGeoAttribClassDetail, eGeoAttribClassPrimitive, eGeoAttribClassPoint, eGeoAttribClassVertex };
-    for (GeoAttribClassEnum c : order) {
-        const GeoAttribute* a = detail.findAttribute(c, name);
-        if (a && geoIsNumeric(*a) && (a->tupleSize() >= minTuple) && (a->tupleSize() <= maxTuple)) {
-            *cls = c;
-
-            return a;
-        }
-    }
-
-    return nullptr;
-}
-
-GfVec2f
-readUv(const GeoAttribute& uv,
-       std::size_t offset)
-{
-    double values[GeoAttribute::kMaxTupleSize];
-    geoReadNumeric(uv, offset, std::span<double>(values, (std::size_t)uv.tupleSize()));
-
-    return GfVec2f((float)values[0], (float)values[1]);
-}
-
 GfVec3f
 readVec3(const GeoAttribute& attribute,
          std::size_t offset)
@@ -212,7 +182,7 @@ buildMesh(const GeoDetail& d,
     if (haveSt && (uvClass == eGeoAttribClassVertex)) {
         VtVec2fArray st(vertices.size());
         for (std::size_t i = 0; i < vertices.size(); ++i) {
-            st[i] = readUv(*uv, (std::size_t)vertices[i]);
+            st[i] = geoPaintReadUv(*uv, (std::size_t)vertices[i]);
         }
         VtValue triangulated;
         const HdMeshComputationResult result = util.ComputeTriangulatedFaceVaryingPrimvar(st.cdata(), (int)st.size(), HdTypeFloatVec2, &triangulated);
@@ -268,13 +238,13 @@ buildMesh(const GeoDetail& d,
                     mesh->st.push_back(faceVaryingSt[t * 3 + k]);
                     break;
                 case eGeoAttribClassPoint:
-                    mesh->st.push_back(readUv(*uv, (std::size_t)pointElems[(std::size_t)tri[k]]));
+                    mesh->st.push_back(geoPaintReadUv(*uv, (std::size_t)pointElems[(std::size_t)tri[k]]));
                     break;
                 case eGeoAttribClassPrimitive:
-                    mesh->st.push_back(readUv(*uv, (std::size_t)partition.primitives[(std::size_t)face]));
+                    mesh->st.push_back(geoPaintReadUv(*uv, (std::size_t)partition.primitives[(std::size_t)face]));
                     break;
                 case eGeoAttribClassDetail:
-                    mesh->st.push_back(readUv(*uv, 0));
+                    mesh->st.push_back(geoPaintReadUv(*uv, 0));
                     break;
                 }
             }
@@ -394,7 +364,7 @@ GeoPaintMeshSource::create(const GeoDetailConstPtr& detail,
     }
 
     GeoAttribClassEnum uvClass = eGeoAttribClassPoint;
-    const GeoAttribute* uv = findExported(d, "uv", 2, 3, &uvClass);
+    const GeoAttribute* uv = geoPaintFindUv(d, &uvClass);
     if (!stName.IsEmpty() && (selectedPolygons > 0)) {
         if (!uv) {
             const QString message = (selectedPolygons == 1) ? EffectInstance::tr("1 selected polygon has no uv attribute: add one with GeoUVProject or GeoUVFlatten")
@@ -416,7 +386,7 @@ GeoPaintMeshSource::create(const GeoDetailConstPtr& detail,
         data->uv = uv;
         data->uvClass = uvClass;
     }
-    data->cd = findExported(d, "Cd", 3, 3, &data->cdClass);
+    data->cd = geoPaintFindExported(d, "Cd", 3, 3, &data->cdClass);
 
     UsdTimeCode timeCode(frame);
     if (!cameraScene.isEmpty()) {

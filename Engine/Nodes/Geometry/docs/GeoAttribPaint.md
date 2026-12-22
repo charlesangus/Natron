@@ -15,17 +15,17 @@ The mouse button and modifier choose what a drag does. Each combination has its 
 
 | Drag | Knob | Default |
 | --- | --- | --- |
-| Left button | LMB Operation | Paint FG |
-| Shift + left button | Shift LMB Operation | Smooth |
-| Ctrl + left button | Ctrl LMB Operation | Erase |
-| Middle button | MMB Operation | Paint BG |
-| Shift + middle button | Shift MMB Operation | Smooth |
-| Ctrl + middle button | Ctrl MMB Operation | Erase |
+| Left button | Left Button Operation | Paint FG |
+| Shift + left button | Shift Left Button Operation | Smooth |
+| Ctrl + left button | Ctrl Left Button Operation | Erase |
+| Middle button | Middle Button Operation | Paint BG |
+| Shift + middle button | Shift Middle Button Operation | Smooth |
+| Ctrl + middle button | Ctrl Middle Button Operation | Erase |
 
 Each of them offers:
 
-- **Paint FG** paints the foreground value (FG Color, FG Float or FG Integer, by the attribute's type) with Paint Mode.
-- **Paint BG** paints the background value (BG Color, BG Float or BG Integer) with Paint Mode.
+- **Paint FG** paints the foreground value (Foreground Color, Foreground Float or Foreground Integer, by the attribute's type) with Paint Mode.
+- **Paint BG** paints the background value (Background Color, Background Float or Background Integer) with Paint Mode.
 - **Smooth** blends each point toward the mean of its neighbours.
 - **Erase** fades the paint back to the input's value.
 - **Sample FG** and **Sample BG** set the foreground or background value to the attribute's value at the clicked spot.
@@ -85,9 +85,9 @@ The cache belongs to the input's point count. When the count changes, or the cac
 The Recache page controls the cache:
 
 - **Recache Strokes** replays every stroke with Recache Method and replaces the cache, even when the point count is unchanged. Use it to move the paint onto changed geometry.
-- **Save Point Cache to Project** stores the cache in the project, so a reopened project needs no replay. Off, the project is smaller and the strokes are replayed when it is opened.
+- **Save Point Cache To Project** stores the cache in the project, so a reopened project needs no replay. Off, the project is smaller and the strokes are replayed when it is opened.
 - **Bypass Point Cache** replays every stroke at every cook, so the paint follows an animated input or a changing point count. It is slower on large geometry.
-- **Update Point Cache on Stroke** adds each new stroke to the cache and turns Bypass Point Cache off. Off, the cache keeps the strokes it has, and Bypass Point Cache should be on to see the newer strokes; the node warns until it is.
+- **Update Point Cache On Stroke** adds each new stroke to the cache and turns Bypass Point Cache off. Off, the cache keeps the strokes it has, and Bypass Point Cache should be on to see the newer strokes; the node warns until it is.
 - **Clear Stroke History** removes the recorded strokes and keeps their result in the cache, which keeps the project small after a long session. After it, Bypass Point Cache and Recache Strokes have no strokes to replay: the node warns and outputs the cache as it is.
 
 On the Main page, **Reset All Changes** removes every stroke and the cache, so the input passes through with the listed attributes at their defaults. On the Attributes page, **Reset Attribute** removes the strokes and cached paint of the attribute chosen in Attribute only.
@@ -106,14 +106,14 @@ Each row of **Attributes** has an **Attribute Type** and an **Attribute Name**. 
 
 The strokes and the cache can live in `.ngeo` files instead of the project:
 
-- **Move Strokes to File** writes the strokes to **Strokes File** and removes them from the project. **Load Strokes from File** reads them back into the project and clears the path.
-- **Move Baked Geometry to File** writes the cache to **Baked Geometry File** and removes it from the project. **Load Baked Geometry from File** reads it back into the project and clears the path.
+- **Move Strokes To File** writes the strokes to **Strokes File** and removes them from the project. **Load Strokes From File** reads them back into the project and clears the path.
+- **Move Baked Geometry To File** writes the cache to **Baked Geometry File** and removes it from the project. **Load Baked Geometry From File** reads it back into the project and clears the path.
 
 With an empty path, a Move button writes next to the saved project and fills in the path. A file is read whenever the project holds no strokes or cache of its own. Painting a new stroke while the strokes are in a file stores all of them in the project again.
 
-## Paint on Displayed Node
+## Paint On Displayed Node
 
-Normally the brush hits the node's input. With **Paint on Displayed Node** on, it hits the geometry the viewer shows instead, so a version deformed further down the graph can be painted. The paint still lands on the input's points by number, so the shown geometry must have the same point count as the input. If it does not, nothing is painted and the viewer says why.
+Normally the brush hits the node's input. With **Paint On Displayed Node** on, it hits the geometry the viewer shows instead, so a version deformed further down the graph can be painted. The paint still lands on the input's points by number, so the shown geometry must have the same point count as the input. If it does not, nothing is painted and the viewer says why.
 
 ## How the attribute is shown
 

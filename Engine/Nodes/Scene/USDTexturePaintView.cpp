@@ -172,7 +172,7 @@ USDTexturePaintView::initializeKnobs()
     _primPattern = primPattern;
 
     KnobStringPtr uvPrimvar = createKnob<KnobString>(tr("UV Primvar"));
-    uvPrimvar->setName(kUSDTexturePaintViewParamUvPrimvar);
+    uvPrimvar->setName(kUSDTexturePaintViewParamUVPrimvar);
     uvPrimvar->setDefaultValue("st");
     _uvPrimvar = uvPrimvar;
 

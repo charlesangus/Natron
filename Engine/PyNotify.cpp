@@ -60,7 +60,13 @@ takePythonError()
         }
     }
     if (text.empty() && type && PyType_Check(type)) {
-        text = reinterpret_cast<PyTypeObject*>(type)->tp_name;
+        PyObject* name = PyObject_GetAttrString(type, "__name__");
+        if (name) {
+            text = PyStringToStdString(name);
+            Py_DECREF(name);
+        } else {
+            PyErr_Clear();
+        }
     }
     Py_XDECREF(type);
     Py_XDECREF(value);

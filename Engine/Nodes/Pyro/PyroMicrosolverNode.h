@@ -41,6 +41,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class PyroSolver;
+
 /** @brief What a microsolver's side inputs hold at the substep a step is made for. */
 struct PyroMicrosolverInputs {
     // Indexed by input number; null for an input that is not a side input or is not connected.
@@ -98,7 +100,37 @@ public:
 protected:
     explicit PyroMicrosolverNode(NodePtr node);
     virtual ~PyroMicrosolverNode();
+
+    template <typename KnobT>
+    static void setKnobEnabled(const std::weak_ptr<KnobT>& knob,
+                               bool enabled)
+    {
+        if (const std::shared_ptr<KnobT> locked = knob.lock()) {
+            locked->setAllDimensionsEnabled(enabled);
+        }
+    }
+
+    /**
+     * @brief The Compute Range button handler: has the first PyroSolver this node's chain reaches set
+     * @p range to the smallest and largest value of the field @p fieldKnob names in its solved frame
+     * held in memory, or posts @p noSolverMessage on this node when the chain reaches none. Main
+     * thread only.
+     **/
+    void computeRangeOnDownstreamSolver(const KnobStringWPtr& fieldKnob,
+                                        const KnobDoubleWPtr& range,
+                                        const KnobButtonWPtr& button,
+                                        const std::string& noSolverMessage);
+
+private:
+    // The message computeRangeOnDownstreamSolver() last posted; main thread only.
+    std::string _rangePosted;
 };
+
+/**
+ * @brief The PyroSolvers @p node's chain reaches, through Dots, merges, other microsolvers and
+ * groups, in the order a breadth-first walk finds them.
+ **/
+std::vector<std::shared_ptr<PyroSolver>> pyroSolversDownstreamOf(const NodePtr& node);
 
 /** @brief Whether @p node, seen through Dots, may join a pyro microsolver input. */
 bool pyroIsMicrosolverChainNode(const Node& node);

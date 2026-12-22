@@ -47,6 +47,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class ContentHasher;
+
 /** @brief Strengthens the swirls already in the smoke's velocity. */
 class PyroVortexConfine
     : public PyroMicrosolverNode {
@@ -80,6 +82,10 @@ public:
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+
+    virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
+
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     virtual bool knobChanged(KnobI* k,
@@ -105,8 +111,6 @@ private:
     KnobBoolWPtr _remapControlField;
     KnobParametricWPtr _controlRamp;
     KnobBoolWPtr _exportGuideField;
-    // The message this node last posted itself; main thread only.
-    std::string _posted;
 };
 
 NATRON_NAMESPACE_EXIT

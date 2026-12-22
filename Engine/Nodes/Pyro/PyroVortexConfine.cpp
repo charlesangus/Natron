@@ -27,59 +27,22 @@
 
 #include <cstddef>
 #include <memory>
-#include <unordered_set>
 #include <vector>
 
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
-#include "Engine/Nodes/Loop/LoopBegin.h"
-#include "Engine/Nodes/Pyro/PyroSolver.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
 
 constexpr double kDefaultAmount = 0.5;
-
-template <typename KnobT>
-void
-setKnobEnabled(const std::weak_ptr<KnobT>& knob,
-               bool enabled)
-{
-    if (const std::shared_ptr<KnobT> locked = knob.lock()) {
-        locked->setAllDimensionsEnabled(enabled);
-    }
-}
-
-// The PyroSolvers @p node's chain reaches, through Dots, merges, other microsolvers and groups. A
-// microsolver's output takes network inputs only, so the walk stays within Forces chains.
-std::vector<std::shared_ptr<PyroSolver>>
-solversDownstreamOf(const NodePtr& node)
-{
-    std::vector<std::shared_ptr<PyroSolver>> solvers;
-    std::unordered_set<const Node*> visited;
-    NodesList toVisit;
-    node->getOutputsWithGroupRedirection(toVisit);
-    while (!toVisit.empty()) {
-        const NodePtr output = toVisit.front();
-        toVisit.pop_front();
-        if (!output || !visited.insert(output.get()).second) {
-            continue;
-        }
-        if (const std::shared_ptr<PyroSolver> solver = std::dynamic_pointer_cast<PyroSolver>(output->getEffectInstance())) {
-            solvers.push_back(solver);
-            continue;
-        }
-        output->getOutputsWithGroupRedirection(toVisit);
-    }
-
-    return solvers;
-}
 
 } // anonymous namespace
 
@@ -161,7 +124,8 @@ PyroVortexConfine::initializeKnobs()
 
     _exportGuideField = geoAddBoolKnob(this, page, tr("Export Guide Field").toStdString(), kPyroVortexConfineParamExportGuideField,
                                        tr("Writes the vorticity magnitude, the size of the swirl the push works from, into a "
-                                          "scalar field named after this node with \"_guide\" appended.")
+                                          "scalar field of the solve named after this node with \"_guide\" appended. Name it in "
+                                          "the PyroSolver's Export Fields to output it.")
                                            .toStdString(),
                                        false);
 } // PyroVortexConfine::initializeKnobs
@@ -198,6 +162,22 @@ PyroVortexConfine::guideFieldName() const
     return (node ? node->getScriptName_mt_safe() : std::string(PLUGINID_NATRON_PYROVORTEXCONFINE)) + "_guide";
 }
 
+// Export Guide Field can be animated, so the name is folded in whatever it holds now: a rename
+// must re-solve the frames that wrote the guide under the old name.
+void
+PyroVortexConfine::appendNodeContentHash(ContentHasher& h) const
+{
+    h.appendString(guideFieldName());
+}
+
+void
+PyroVortexConfine::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    if (const NodePtr node = getNode()) {
+        node->markHashDirty();
+    }
+}
+
 PyroMicrosolverStepConstPtr
 PyroVortexConfine::makeStep(double substepTime,
                             ViewIdx view,
@@ -224,30 +204,11 @@ PyroVortexConfine::refreshEnabledKnobs()
 void
 PyroVortexConfine::computeControlRange()
 {
-    const NodePtr node = getNode();
-    const KnobButtonPtr button = _computeControlRange.lock();
-    if (!node || !button) {
-        return;
-    }
-    const std::vector<std::shared_ptr<PyroSolver>> solvers = solversDownstreamOf(node);
-    if (solvers.empty()) {
-        refreshLoopMessage(node, eMessageTypeInfo,
-                           tr("Compute Control Range needs a PyroSolver downstream of this node, on whose solved frame "
-                              "held in memory it reads the control field: connect the chain to a Forces input and solve a "
-                              "frame first.")
-                               .toStdString(),
-                           &_posted);
-
-        return;
-    }
-    refreshLoopMessage(node, eMessageTypeInfo, std::string(), &_posted);
-    const KnobStringPtr fieldKnob = _controlField.lock();
-    const std::vector<std::string> names = pyroSplitNames(fieldKnob ? fieldKnob->getValue() : std::string(kPyroDensityField));
-    if (names.empty()) {
-        return;
-    }
-    // With several solvers fed by this chain, the first one found sets the range.
-    solvers.front()->computeFieldRange(names.front(), _controlRange, button);
+    computeRangeOnDownstreamSolver(_controlField, _controlRange, _computeControlRange,
+                                   tr("Compute Control Range needs a PyroSolver downstream of this node, on whose solved frame "
+                                      "held in memory it reads the control field: connect the chain to a Forces input and solve a "
+                                      "frame first.")
+                                       .toStdString());
 }
 
 bool

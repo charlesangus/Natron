@@ -104,8 +104,6 @@ private:
     KnobButtonWPtr _computeRange;
     KnobParametricWPtr _densityRamp;
     KnobDoubleWPtr _terminalVelocity;
-    // The message this node last posted itself; main thread only.
-    std::string _posted;
 };
 
 NATRON_NAMESPACE_EXIT

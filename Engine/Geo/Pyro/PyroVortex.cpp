@@ -180,9 +180,11 @@ using Curl = std::array<std::vector<float>, 4>;
 
 Curl
 computeCurl(const SparseTileField& field,
-            const VortexTerms& t)
+            const VortexTerms& t,
+            const PyroRemapSettings& controlRemap)
 {
     const PyroVortexParams& p = t.params;
+    const PyroRemap remap(controlRemap);
     const std::size_t faces = field.velocityTileCount() * kSparseTileVoxels;
     Curl curl;
     for (std::vector<float>& c : curl) {
@@ -208,14 +210,7 @@ computeCurl(const SparseTileField& field,
             const SparseTileVec3d index = { static_cast<double>((static_cast<float>(i) + 0.5f) * s - 0.5f),
                                             static_cast<double>((static_cast<float>(j) + 0.5f) * s - 0.5f),
                                             static_cast<double>((static_cast<float>(k) + 0.5f) * s - 0.5f) };
-            const float c = field.sampleScalarIndex(t.control, index);
-            float r;
-            if (p.controlStep != 0u) {
-                r = (c >= p.controlLow) ? 1.f : 0.f;
-            } else {
-                r = std::clamp((c - p.controlLow) * p.controlInvRange, 0.f, 1.f);
-            }
-            weight = pyroRampAt(t.ramp, r);
+            weight = remap(field.sampleScalarIndex(t.control, index));
         }
         const float scaled = p.scale * weight;
         curl[0][at] = scaled * wx;
@@ -334,7 +329,7 @@ pyroApplyVortexConfinement(SparseTileField& field,
     if ((t.params.force == 0u) && (guide < 0)) {
         return;
     }
-    const Curl curl = computeCurl(field, t);
+    const Curl curl = computeCurl(field, t, settings.control.remap);
     if (guide >= 0) {
         writeGuide(field, t, curl, guide);
     }
@@ -369,6 +364,12 @@ bool
 PyroVortexConfineStep::writesVelocity() const
 {
     return true;
+}
+
+bool
+PyroVortexConfineStep::startsMotion() const
+{
+    return false;
 }
 
 bool

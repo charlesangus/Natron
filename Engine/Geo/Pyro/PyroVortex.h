@@ -95,6 +95,9 @@ public:
 
     bool writesVelocity() const override;
 
+    /** @brief False: the push comes from the vorticity, which is 0 in still air. */
+    bool startsMotion() const override;
+
     bool gpuRuns(std::string* why) const override;
 
     void applyCpu(SparseTileField& field,

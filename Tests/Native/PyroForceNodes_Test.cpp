@@ -25,10 +25,13 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -39,6 +42,7 @@
 
 #include <QCoreApplication>
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
@@ -52,6 +56,7 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroForces.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
+#include "Engine/Geo/Pyro/PyroVortex.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
@@ -66,6 +71,7 @@
 #include "Engine/Nodes/Pyro/PyroBuoyancy.h"
 #include "Engine/Nodes/Pyro/PyroFieldForce.h"
 #include "Engine/Nodes/Pyro/PyroSolver.h"
+#include "Engine/Nodes/Pyro/PyroVortexConfine.h"
 #include "Engine/Nodes/Pyro/PyroWind.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
@@ -74,6 +80,8 @@
 #ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
 
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"
 #endif
@@ -81,6 +89,7 @@
 #define kForceTestStaticVolumeID "test.natron.built-in.PyroForceStaticVolume"
 #define kForceTestAnimatedVolumeID "test.natron.built-in.PyroForceAnimatedVolume"
 #define kForceTestParamAcceleration "acceleration"
+#define kForceTestParamOffset "offset"
 
 NATRON_NAMESPACE_ENTER
 
@@ -92,8 +101,8 @@ constexpr int kForceReach = 10;
 constexpr int kForcesInput = 2;
 
 /**
- * @brief A Vec3f volume named force, holding (0, Acceleration, 0) over a cube around the origin;
- * the animated one scales it by 1 + frame / 100.
+ * @brief A Vec3f volume named force, holding (0, Acceleration, 0) over a cube around the origin
+ * moved Offset voxels along x; the animated one scales it by 1 + frame / 100.
  **/
 template <bool ANIMATED>
 class ForceTestVolume
@@ -128,6 +137,7 @@ private:
         const KnobPagePtr page = AppManager::createKnob<KnobPage>(this, std::string("Controls"));
 
         _acceleration = geoAddDoubleKnob(this, page, "Acceleration", kForceTestParamAcceleration, "", 2., -100., 100.);
+        _offset = geoAddDoubleKnob(this, page, "Offset", kForceTestParamOffset, "", 0., -100., 100.);
     }
 
     virtual StatusEnum getPreferredMetadataAt(double /*time*/,
@@ -148,15 +158,16 @@ private:
             acceleration *= 1. + args.time / 100.;
         }
         const float value = (float)acceleration;
+        const int offset = (int)geoKnobValueAt<double>(_offset, 0., args.time, args.view);
 
-        return renderGeometryGenerator([value](GeoDetailBuilder& detail, std::string* /*error*/) {
+        return renderGeometryGenerator([value, offset](GeoDetailBuilder& detail, std::string* /*error*/) {
             geoInitializeOpenVDB();
             openvdb::Vec3fGrid::Ptr force = openvdb::Vec3fGrid::create(openvdb::Vec3f(0.f));
             force->setTransform(sparseTileFieldTransform(pyroMakeField(kVoxel, 1.)));
             for (int i = -kForceReach; i <= kForceReach; ++i) {
                 for (int j = -kForceReach; j <= kForceReach; ++j) {
                     for (int k = -kForceReach; k <= kForceReach; ++k) {
-                        force->tree().setValue(openvdb::Coord(i, j, k), openvdb::Vec3f(0.f, value, 0.f));
+                        force->tree().setValue(openvdb::Coord(i + offset, j, k), openvdb::Vec3f(0.f, value, 0.f));
                     }
                 }
             }
@@ -166,6 +177,7 @@ private:
     }
 
     KnobDoubleWPtr _acceleration;
+    KnobDoubleWPtr _offset;
 };
 
 struct Moments {
@@ -209,6 +221,42 @@ momentsOf(const SparseTileField& field)
     }
 
     return m;
+}
+
+// The background of the velocity grid of @p detail: the wind outside the active tiles.
+SparseTileVec3f
+velocityBackgroundOf(const GeoDetail& detail)
+{
+    SparseTileVec3f background = { -1.f, -1.f, -1.f };
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if ((detail.primitiveType(prim) != eGeoPrimitiveVDB) || (geoVDBName(detail, prim) != kSparseTileVelocityGridName)) {
+            return;
+        }
+        if (const openvdb::Vec3fGrid::ConstPtr vel = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(geoVDBGrid(detail, prim))) {
+            const openvdb::Vec3f b = vel->background();
+            background = { b[0], b[1], b[2] };
+        }
+    });
+
+    return background;
+}
+
+void
+expectSameSolve(const SparseTileField& a,
+                const SparseTileField& b)
+{
+    ASSERT_TRUE(a.topology().coords() == b.topology().coords());
+    ASSERT_TRUE(a.velocityTopology().coords() == b.velocityTopology().coords());
+    ASSERT_EQ(a.scalarFieldCount(), b.scalarFieldCount());
+    const std::size_t voxels = a.tileCount() * (std::size_t)kSparseTileVoxels;
+    for (int f = 0; f < a.scalarFieldCount(); ++f) {
+        ASSERT_EQ(a.scalarFieldName(f), b.scalarFieldName(f));
+        EXPECT_EQ(0, std::memcmp(a.scalarData(f), b.scalarData(f), voxels * sizeof(float))) << a.scalarFieldName(f);
+    }
+    const std::size_t faces = a.velocityTileCount() * (std::size_t)kSparseTileVoxels;
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_EQ(0, std::memcmp(a.velocityData(axis), b.velocityData(axis), faces * sizeof(float))) << "velocity " << axis;
+    }
 }
 
 } // namespace
@@ -454,20 +502,34 @@ protected:
         return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), false), detail, error);
     }
 
-    Moments solvedAt(const NodePtr& node,
-                     double time)
+    GeoDetailConstPtr detailAt(const NodePtr& node,
+                               double time)
     {
         GeoDetailConstPtr detail;
         std::string error;
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
         EXPECT_TRUE(detail != NULL);
-        if (!detail) {
-            return Moments();
-        }
-        SparseTileField field = pyroMakeField(kVoxel, 1.);
-        EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
 
-        return momentsOf(field);
+        return detail;
+    }
+
+    SparseTileField fieldAt(const NodePtr& node,
+                            double time)
+    {
+        SparseTileField field = pyroMakeField(kVoxel, 1.);
+        const GeoDetailConstPtr detail = detailAt(node, time);
+        std::string error;
+        if (detail) {
+            EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
+        }
+
+        return field;
+    }
+
+    Moments solvedAt(const NodePtr& node,
+                     double time)
+    {
+        return momentsOf(fieldAt(node, time));
     }
 
     std::vector<NodePtr> _nodes;
@@ -746,6 +808,135 @@ TEST_F(PyroForceNodesTest, AFieldForceWithoutVolumesDoesNothingAndSaysSo)
     EXPECT_EQ(0u, solver(unfed)->getSideInputConversionCount());
 }
 
+TEST_F(PyroForceNodesTest, AForceVolumeOutsideTheBoxDoesNothing)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr outside = add(kForceTestStaticVolumeID);
+    NodePtr force = add(PLUGINID_NATRON_PYROFIELDFORCE);
+    ASSERT_TRUE(source && outside && force);
+    // The cube then spans x in [4, 8], clear of the box's [-1.2, 1.2].
+    setDouble(outside, kForceTestParamOffset, 30.);
+    connectNodes(outside, force, kPyroFieldForceVolumesInput, true);
+    NodePtr still = solverOn(source, ePyroSimulationDense);
+    NodePtr pushed = solverOn(source, ePyroSimulationDense);
+    ASSERT_TRUE(still && pushed);
+    chain(pushed, { force });
+
+    const Moments a = solvedAt(still, 4.);
+    const Moments b = solvedAt(pushed, 4.);
+    EXPECT_GT(a.mass, 0.);
+    EXPECT_NEAR(a.mass, b.mass, 1e-6 * a.mass);
+    EXPECT_NEAR(a.meanX, b.meanX, 1e-6);
+    EXPECT_NEAR(a.meanY, b.meanY, 1e-6);
+}
+
+// The solver always holds a temperature field, so unsourced smoke reads it as 0 everywhere; the
+// note for a missing one is the step's, checked in PyroForces_Test.
+TEST_F(PyroForceNodesTest, BuoyancyLiftsNothingWhereNoTemperatureIsSourced)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr buoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+    ASSERT_TRUE(source && buoyancy);
+    NodePtr still = solverOn(source);
+    NodePtr cold = solverOn(source);
+    ASSERT_TRUE(still && cold);
+    chain(cold, { buoyancy });
+
+    const Moments a = solvedAt(still, 4.);
+    const Moments b = solvedAt(cold, 4.);
+    EXPECT_GT(a.mass, 0.);
+    EXPECT_NEAR(a.mass, b.mass, 1e-6 * a.mass);
+    EXPECT_NEAR(a.meanY, b.meanY, 1e-6);
+}
+
+// As for the lift: frame 2 solves the times in (1, 2], so with two substeps the wind is read at
+// 1.5 and 2, and the background a frame ends with is the wind at its last substep.
+TEST_F(PyroForceNodesTest, AWindKeyedWithinAFrameIsReadAtTheSubsteps)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr flatWind = add(PLUGINID_NATRON_PYROWIND);
+    NodePtr gustWind = add(PLUGINID_NATRON_PYROWIND);
+    NodePtr risingWind = add(PLUGINID_NATRON_PYROWIND);
+    ASSERT_TRUE(source && flatWind && gustWind && risingWind);
+    KnobDoublePtr gust = std::dynamic_pointer_cast<KnobDouble>(gustWind->getKnobByName(kPyroWindParamWindSpeed));
+    KnobDoublePtr rising = std::dynamic_pointer_cast<KnobDouble>(risingWind->getKnobByName(kPyroWindParamWindSpeed));
+    ASSERT_TRUE(gust != NULL);
+    ASSERT_TRUE(rising != NULL);
+    gust->setValueAtTime(1., 0., ViewSpec::all(), 0);
+    gust->setValueAtTime(1.5, 20., ViewSpec::all(), 0);
+    gust->setValueAtTime(2., 0., ViewSpec::all(), 0);
+    rising->setValueAtTime(1., 0., ViewSpec::all(), 0);
+    rising->setValueAtTime(2., 4., ViewSpec::all(), 0);
+
+    NodePtr flat = solverOn(source);
+    NodePtr gusty = solverOn(source);
+    NodePtr windy = solverOn(source);
+    ASSERT_TRUE(flat && gusty && windy);
+    for (const NodePtr& node : { flat, gusty, windy }) {
+        setInt(node, kPyroSolverParamGlobalSubsteps, 2);
+    }
+    chain(flat, { flatWind });
+    chain(gusty, { gustWind });
+    chain(windy, { risingWind });
+
+    const GeoDetailConstPtr gustFrame = detailAt(gusty, 2.);
+    const GeoDetailConstPtr risingFrame = detailAt(windy, 2.);
+    ASSERT_TRUE(gustFrame && risingFrame);
+    const SparseTileVec3f afterGust = velocityBackgroundOf(*gustFrame);
+    const SparseTileVec3f risen = velocityBackgroundOf(*risingFrame);
+    for (std::size_t c = 0; c < 3; ++c) {
+        EXPECT_FLOAT_EQ(0.f, afterGust[c]) << "component " << c;
+        EXPECT_FLOAT_EQ((c == 0) ? 4.f : 0.f, risen[c]) << "component " << c;
+    }
+
+    const Moments a = solvedAt(flat, 4.);
+    const Moments b = solvedAt(gusty, 4.);
+    EXPECT_GT(a.mass, 0.);
+    EXPECT_GT(b.meanX, a.meanX + 1e-3);
+}
+
+// The wind lives in the velocity background, which a resumed solve must take back from the frame
+// it goes on from: tiles the smoke enters on the first substep start at it.
+TEST_F(PyroForceNodesTest, AWindySimulationResumedFromACheckpointMatchesOneSolvedThrough)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    std::vector<NodePtr> solvers;
+    for (int i = 0; i < 2; ++i) {
+        NodePtr buoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+        NodePtr wind = add(PLUGINID_NATRON_PYROWIND);
+        ASSERT_TRUE(buoyancy && wind);
+        setDouble(wind, kPyroWindParamWindSpeed, 6.);
+        NodePtr node = hotSolverOn(source);
+        ASSERT_TRUE(node != NULL);
+        chain(node, { buoyancy, wind });
+        solvers.push_back(node);
+    }
+    const NodePtr resumed = solvers[0];
+    setBool(resumed, kPyroSolverParamSaveCheckpoints, true);
+    KnobPathPtr folder = std::dynamic_pointer_cast<KnobPath>(resumed->getKnobByName(kPyroSolverParamCheckpointFolder));
+    ASSERT_TRUE(folder != NULL);
+    folder->setValue(dir.path().toStdString());
+    setInt(resumed, kPyroSolverParamCheckpointInterval, 3);
+    setInt(resumed, kPyroSolverParamCheckpointTrailLength, 0);
+    const std::shared_ptr<PyroSolver> pyro = solver(resumed);
+    ASSERT_TRUE(pyro != NULL);
+
+    (void)fieldAt(resumed, 4.);
+    ASSERT_EQ(4u, pyro->getSolvedFrameCount());
+    pyro->forgetSolvedFrames();
+    ASSERT_FALSE(pyro->getResidentFrame(nullptr));
+    const SparseTileField fromCheckpoint = fieldAt(resumed, 8.);
+    ASSERT_EQ(9u, pyro->getSolvedFrameCount()) << "frames 4 to 8 should be solved from the checkpoint at frame 3";
+
+    const SparseTileField through = fieldAt(solvers[1], 8.);
+    EXPECT_EQ(8u, solver(solvers[1])->getSolvedFrameCount());
+    EXPECT_GT(momentsOf(through).mass, 0.);
+    expectSameSolve(through, fromCheckpoint);
+}
+
 TEST_F(PyroForceNodesTest, ForceNodesMatchOnTheGpuAndTheCpu)
 {
 #ifdef NATRON_HAVE_GPU
@@ -790,18 +981,6 @@ TEST_F(PyroForceNodesTest, ForceNodesMatchOnTheGpuAndTheCpu)
     }
 #endif
 }
-
-#include <algorithm>
-#include <cstring>
-#include <functional>
-
-#include "Engine/Geo/Pyro/PyroVortex.h"
-#include "Engine/Nodes/Pyro/PyroVortexConfine.h"
-
-#ifdef NATRON_HAVE_GPU
-#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
-#include "Engine/Gpu/GpuRecord.h"
-#endif
 
 namespace {
 
@@ -1288,4 +1467,46 @@ TEST_F(PyroForceNodesTest, AVortexConfineChangesTheSolve)
     const Moments b = solvedAt(confined, 6.);
     EXPECT_GT(a.mass, 0.);
     EXPECT_TRUE((a.meanX != b.meanX) || (a.meanY != b.meanY) || (a.mass != b.mass));
+}
+
+TEST_F(PyroForceNodesTest, VortexConfineAloneOnHotSmokeSaysNothingMovesIt)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr vortex = add(PLUGINID_NATRON_PYROVORTEXCONFINE);
+    NodePtr buoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+    NodePtr lifted = add(PLUGINID_NATRON_PYROVORTEXCONFINE);
+    ASSERT_TRUE(source && vortex && buoyancy && lifted);
+    NodePtr alone = hotSolverOn(source);
+    NodePtr rising = hotSolverOn(source);
+    ASSERT_TRUE(alone && rising);
+    chain(alone, { vortex });
+    chain(rising, { buoyancy, lifted });
+
+    (void)solvedAt(alone, 2.);
+    (void)solvedAt(rising, 2.);
+    EXPECT_NE(std::string::npos, messageOf(alone).find("Nothing in Forces moves the smoke")) << messageOf(alone);
+    EXPECT_EQ(std::string::npos, messageOf(rising).find("Nothing in Forces moves the smoke")) << messageOf(rising);
+}
+
+TEST_F(PyroForceNodesTest, RenamingAVortexConfineSolvesAgain)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr buoyancy = add(PLUGINID_NATRON_PYROBUOYANCY);
+    NodePtr vortex = add(PLUGINID_NATRON_PYROVORTEXCONFINE);
+    ASSERT_TRUE(source && buoyancy && vortex);
+    setBool(vortex, kPyroVortexConfineParamExportGuideField, true);
+    NodePtr node = hotSolverOn(source);
+    ASSERT_TRUE(node != NULL);
+    chain(node, { buoyancy, vortex });
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+
+    (void)solvedAt(node, 3.);
+    ASSERT_EQ(3u, pyro->getSolvedFrameCount());
+    (void)solvedAt(node, 3.);
+    ASSERT_EQ(3u, pyro->getSolvedFrameCount());
+
+    vortex->setScriptName("RenamedConfine");
+    (void)solvedAt(node, 3.);
+    EXPECT_EQ(6u, pyro->getSolvedFrameCount()) << "the frames kept hold the guide under the old name";
 }

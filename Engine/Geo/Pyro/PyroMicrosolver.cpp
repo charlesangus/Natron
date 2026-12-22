@@ -92,6 +92,12 @@ PyroMicrosolverStep::writesVelocity() const
 }
 
 bool
+PyroMicrosolverStep::startsMotion() const
+{
+    return writesVelocity();
+}
+
+bool
 PyroMicrosolverStep::setsVelocityBackground() const
 {
     return false;

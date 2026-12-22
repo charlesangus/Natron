@@ -2885,6 +2885,19 @@ PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
                         const std::vector<SparseTileCoord>& tiles)
 {
     SparseTileField field = pyroMakeField(voxelSize, velocityVoxelScale);
+    if (solved) {
+        // Wind lives in the velocity background. It must be back before the tiles are laid out and
+        // before the first substep grows them, or a resumed windy sim fills entering tiles with 0.
+        solved->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            if ((solved->primitiveType(prim) != eGeoPrimitiveVDB) || (geoVDBName(*solved, prim) != kSparseTileVelocityGridName)) {
+                return;
+            }
+            if (const openvdb::Vec3fGrid::ConstPtr vel = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(geoVDBGrid(*solved, prim))) {
+                const openvdb::Vec3f b = vel->background();
+                field.setVelocityBackground(SparseTileVec3f { b[0], b[1], b[2] });
+            }
+        });
+    }
     if (!tiles.empty()) {
         try {
             field.setActiveTiles(tiles);
@@ -3265,7 +3278,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                         throw std::runtime_error(name + ": " + e.what());
                     }
                     if (made) {
-                        chainMoves = chainMoves || made->writesVelocity();
+                        chainMoves = chainMoves || made->startsMotion();
                         const std::string note = made->note(field);
                         const std::string named = name + ": " + note;
                         if (!note.empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {

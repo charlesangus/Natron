@@ -1038,6 +1038,7 @@ future core work has solid ground to build on.
 | M976 | Keyer Infinite And NaN Pixels | todo |  |  |  |  |  | [M976-keyer-infinite-and-nan-pixels.md](PLAN/MILESTONES/M976-keyer-infinite-and-nan-pixels.md) |
 | M977 | Stage Variable Paths In USDReference | todo |  |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
 | M978 | Prim Patterns Drop Text After A Newline | todo |  |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |
+| M979 | Cancel Loads In Inspector Compare Mode | todo |  |  |  |  |  | [M979-cancel-loads-in-inspector-compare-mode.md](PLAN/MILESTONES/M979-cancel-loads-in-inspector-compare-mode.md) |
 | M979 | GeoSolverEnd Reports A Cache-Served Frame As Kept | todo |  |  |  |  |  | [M979-geosolverend-cache-served-frame-kept.md](PLAN/MILESTONES/M979-geosolverend-cache-served-frame-kept.md) |
 
 # Epics

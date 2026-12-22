@@ -164,6 +164,7 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 - 2026-12-22 — **Connector goldens re-recorded (314260c70a):** gate run 51054072518 failed 11 cases of `graph_connector_goldens.py`. In each, the only difference is the pass-through "P" badge, which is now flat blue under the user's "make the classic style badges flat too" (2026-12-21). The fix was in 2e5a2928d0, and no gate had run the goldens since. The new goldens are copies of the gate's captures. Nothing else in the M351 - Shader Graph Presentation goldens changed.
 - 2026-12-22 — **UAT round 2 (user, 2026-12-22):** VDB nodes, geometry loop nodes, the particle solver and the like (pyro once it lands) count as native geometry (M524.P7.T1). A pipe that will be a bezier should be drawn as one while it is dragged (M524.P7.T2). USD and Geometry should default to Vertical (M524.P7.T3; replaces the In default of Classic for USD). The user wants alternative names for "Vertical"; candidates were offered.
 - 2026-12-22 — **Style name (user, 2026-12-22):** the user picked "Flow" over Top-Down, Compact and Cascade (M524.P7.T4). Only the user-facing name changes; code names stay Vertical.
+- 2026-12-22 — **No more UAT (user, 2026-12-22):** "No further uat needed on m524. Make those changes and merge." Once Phase 7 is done and the gate and PR CI are green, it merges with no UAT round 3.
 
 ## Decisions
 

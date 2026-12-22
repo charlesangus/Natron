@@ -168,7 +168,7 @@ private:
  *
  * `blendMode` is the file's own name for the mode. `groups` are the names of the enclosing
  * groups, outermost first; `groupVisible` and `groupOpacity` are what they contribute when the
- * document is flattened.
+ * document is flattened with FlattenRule::SplicedGroups.
  **/
 struct Layer {
     std::string name;
@@ -188,6 +188,59 @@ struct Layer {
     int windowWidth = 0;
     int windowHeight = 0;
 };
+
+/**
+ * @brief How a flattened composite treats groups and clipped layers.
+ *
+ * - `SplicedGroups`: every group is spliced into its parent; a layer's opacity is multiplied by
+ *   `groupOpacity`, it is drawn when it and `groupVisible` are, and `clipping` is ignored.
+ * - `BaseClipping`: a group is pass-through when its blend mode is "pass" and isolated otherwise.
+ *   A run of clipping layers is drawn onto the alpha of the nearest non-clipping entry below it in
+ *   the same parent, its base, whose opacity then scales the base and its run together. A hidden
+ *   base, or one that holds no pixels, hides its run; a run with no base is not drawn. A group
+ *   cannot be clipped.
+ * - `InheritAlpha`: a layer or group whose `clipping` is set keeps the alpha of everything below
+ *   it in the nearest isolated parent. Pass-through groups splice their children into their
+ *   parent, carrying their opacity (merged in 8 bits), visibility and alpha lock.
+ **/
+enum class FlattenRule {
+    SplicedGroups,
+    BaseClipping,
+    InheritAlpha
+};
+
+/**
+ * @brief An entry of a group's stack: a layer of LayeredDocument::layers, a group of
+ * LayeredDocument::groups, or a placeholder for a layer that holds no raster pixels, which draws
+ * nothing but still takes part in clipping.
+ **/
+struct StackEntry {
+    enum class Kind {
+        Layer,
+        Group,
+        Placeholder
+    };
+
+    Kind kind = Kind::Placeholder;
+    int index = -1;
+    bool clipping = false;
+};
+
+/**
+ * @brief A layer group as a flattened composite sees it. `children` run bottom to top.
+ * `clipping` is the group's own clipping or alpha lock; `blendMode` is the file's name for it.
+ **/
+struct LayerGroup {
+    std::string name;
+    std::string blendMode;
+    double opacity = 1.;
+    bool visible = true;
+    bool passThrough = false;
+    bool clipping = false;
+    std::vector<StackEntry> children;
+};
+
+struct FlattenTile;
 
 /**
  * @brief A layered document read by a format reader: the canvas, the composite and the raster
@@ -210,6 +263,13 @@ public:
 
     std::vector<Layer> layers;
 
+    // The group tree a flattened composite follows unless `flattenRule` is SplicedGroups: the
+    // groups, and the stack of the document's root, bottom to top. A reader lists every layer
+    // it pushes onto `layers` in the tree once, by its index there.
+    FlattenRule flattenRule = FlattenRule::SplicedGroups;
+    std::vector<LayerGroup> groups;
+    std::vector<StackEntry> root;
+
     // Layers kept as structure only, such as empty ones or kinds that hold no raster pixels, each
     // as "<group path>/<name> (<reason>)".
     std::vector<std::string> skipped;
@@ -224,10 +284,11 @@ public:
 
     /**
      * @brief Crops every layer to the canvas and moves those left empty to `skipped`, gives each
-     * remaining layer its ID (sanitisedLayerIds) and, when there is no stored composite, makes one
-     * that flattens the visible layers bottom to top with the Normal mode, at the deepest of their
-     * depths, read in 64 by 64 tiles. Clipping is not applied: a clipped layer is composited as if
-     * it were not. Returns false and fills `error` if the canvas is empty.
+     * remaining layer its ID (sanitisedLayerIds), turns the tree's entries for the layers it
+     * dropped into placeholders and, when there is no stored composite, makes one that flattens
+     * the visible layers bottom to top with the Normal mode following `flattenRule`, at the
+     * deepest of their depths, read in 64 by 64 tiles. Returns false and fills `error` if the
+     * canvas is empty.
      **/
     bool finalise(std::string* error);
 
@@ -296,6 +357,26 @@ private:
                  int y2,
                  void* dst,
                  std::string* error) const;
+
+    bool layerPixels(std::size_t layer,
+                     const FlattenTile& tile,
+                     FlattenTile* pixels,
+                     std::string* error) const;
+
+    bool flattenSpliced(FlattenTile* tile,
+                        std::string* error) const;
+
+    bool flattenWithBases(const std::vector<StackEntry>& children,
+                          int depth,
+                          FlattenTile* backdrop,
+                          std::string* error) const;
+
+    bool flattenInheritingAlpha(const std::vector<StackEntry>& children,
+                                int depth,
+                                int passOpacity,
+                                bool passLocked,
+                                FlattenTile* backdrop,
+                                std::string* error) const;
 
     const Plane& planeOf(int subimage) const;
 

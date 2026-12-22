@@ -30,6 +30,7 @@
 #include <cctype>
 #include <cerrno>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <set>
 
@@ -355,17 +356,38 @@ LayeredDocument::finalise(std::string* error)
     }
 
     std::vector<Layer> kept;
-    for (Layer& layer : layers) {
+    std::vector<int> keptIndex(layers.size(), -1);
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        Layer& layer = layers[i];
         const bool inside = intersect(layer.plane.x, layer.plane.y, layer.plane.width, layer.plane.height, width, height, &layer.windowX, &layer.windowY, &layer.windowWidth, &layer.windowHeight);
         if (!layer.plane.decodable() || layer.plane.width <= 0 || layer.plane.height <= 0) {
             skipped.push_back(pathOf(layer) + " (empty)");
         } else if (!inside) {
             skipped.push_back(pathOf(layer) + " (outside the canvas)");
         } else {
+            keptIndex[i] = (int)kept.size();
             kept.push_back(std::move(layer));
         }
     }
     layers = std::move(kept);
+
+    // A dropped layer stays in the tree as a placeholder, so that the layer below it does not
+    // become the base of its clipping run.
+    const auto remap = [this, &keptIndex](std::vector<StackEntry>* stack) {
+        for (StackEntry& entry : *stack) {
+            const bool known = entry.index >= 0 && (entry.kind == StackEntry::Kind::Layer ? (std::size_t)entry.index < keptIndex.size() : (std::size_t)entry.index < groups.size());
+            if (entry.kind == StackEntry::Kind::Layer && known && keptIndex[(std::size_t)entry.index] >= 0) {
+                entry.index = keptIndex[(std::size_t)entry.index];
+            } else if (entry.kind != StackEntry::Kind::Group || !known) {
+                entry.kind = StackEntry::Kind::Placeholder;
+                entry.index = -1;
+            }
+        }
+    };
+    remap(&root);
+    for (LayerGroup& group : groups) {
+        remap(&group.children);
+    }
 
     std::vector<std::vector<std::string>> paths;
     for (const Layer& layer : layers) {
@@ -558,6 +580,282 @@ LayeredDocument::readRegion(int subimage,
     return true;
 }
 
+struct FlattenTile {
+    int x1 = 0;
+    int y1 = 0;
+    int x2 = 0;
+    int y2 = 0;
+    // Premultiplied R, G, B, A floats, top row first.
+    std::vector<float> rgba;
+
+    FlattenTile() = default;
+
+    FlattenTile(int left,
+                int top,
+                int right,
+                int bottom)
+        : x1(left)
+        , y1(top)
+        , x2(right)
+        , y2(bottom)
+        , rgba((std::size_t)std::max(right - left, 0) * (std::size_t)std::max(bottom - top, 0) * 4, 0.f)
+    {
+    }
+
+    bool empty() const
+    {
+        return x2 <= x1 || y2 <= y1;
+    }
+
+    float* at(int x,
+              int y)
+    {
+        return &rgba[((std::size_t)(y - y1) * (std::size_t)(x2 - x1) + (std::size_t)(x - x1)) * 4];
+    }
+
+    const float* at(int x,
+                    int y) const
+    {
+        return &rgba[((std::size_t)(y - y1) * (std::size_t)(x2 - x1) + (std::size_t)(x - x1)) * 4];
+    }
+};
+
+namespace {
+    // Normal-over of `source` scaled by `opacity` onto `dst` where they overlap. With `keepAlpha`
+    // the colour is weighted by the destination's alpha, which stays as it is, so that `source`
+    // shows only where `dst` already has coverage.
+    void
+    blendOnto(const FlattenTile& source,
+              double opacity,
+              bool keepAlpha,
+              FlattenTile* dst)
+    {
+        const float o = (float)std::clamp(opacity, 0., 1.);
+        const int x1 = std::max(source.x1, dst->x1);
+        const int y1 = std::max(source.y1, dst->y1);
+        const int x2 = std::min(source.x2, dst->x2);
+        const int y2 = std::min(source.y2, dst->y2);
+
+        for (int y = y1; y < y2; ++y) {
+            for (int x = x1; x < x2; ++x) {
+                const float* s = source.at(x, y);
+                float* d = dst->at(x, y);
+                const float keep = 1.f - s[3] * o;
+                if (keepAlpha) {
+                    for (int k = 0; k < 3; ++k) {
+                        d[k] = s[k] * o * d[3] + d[k] * keep;
+                    }
+                } else {
+                    for (int k = 0; k < 4; ++k) {
+                        d[k] = s[k] * o + d[k] * keep;
+                    }
+                }
+            }
+        }
+    }
+
+    // `dst` moved towards `target`, which covers the same pixels, by `amount`.
+    void
+    mix(const FlattenTile& target,
+        double amount,
+        FlattenTile* dst)
+    {
+        const float t = (float)std::clamp(amount, 0., 1.);
+
+        for (std::size_t i = 0; i < dst->rgba.size(); ++i) {
+            dst->rgba[i] += (target.rgba[i] - dst->rgba[i]) * t;
+        }
+    }
+
+    int
+    opacityU8(double opacity)
+    {
+        return (int)std::lround(std::clamp(opacity, 0., 1.) * 255.);
+    }
+
+    // Pass-through opacities combine in 8 bits with truncation, as the files' own compositor
+    // does; a float product would differ from it by up to a step.
+    int
+    mergedOpacityU8(int opacity,
+                    int parentOpacity)
+    {
+        return parentOpacity == 255 ? opacity : opacity * parentOpacity / 255;
+    }
+
+    bool
+    clips(const StackEntry& entry)
+    {
+        return entry.kind != StackEntry::Kind::Group && entry.clipping;
+    }
+} // anonymous namespace
+
+bool
+LayeredDocument::layerPixels(std::size_t layer,
+                             const FlattenTile& tile,
+                             FlattenTile* pixels,
+                             std::string* error) const
+{
+    const Layer& source = layers[layer];
+    *pixels = FlattenTile(std::max(tile.x1, source.windowX), std::max(tile.y1, source.windowY), std::min(tile.x2, source.windowX + source.windowWidth), std::min(tile.y2, source.windowY + source.windowHeight));
+    if (pixels->empty()) {
+        return true;
+    }
+    const Plane& plane = source.plane;
+    const std::size_t count = pixels->rgba.size() / 4;
+    const std::size_t nChannels = plane.channels.size();
+    std::vector<unsigned char> stored(count * nChannels * plane.type.size());
+    if (!readRegion((int)layer + 1, pixels->x1, pixels->y1, pixels->x2, pixels->y2, stored.data(), error)) {
+        return false;
+    }
+    std::vector<float> values(count * nChannels);
+    if (!convertValues(plane.type, stored.data(), OIIO::TypeDesc::FLOAT, values.data(), values.size())) {
+        return fail(error, "Could not convert the pixels of layer " + source.name);
+    }
+    toRgba(values.data(), count, plane.channels, pixels->rgba.data());
+
+    return true;
+}
+
+bool
+LayeredDocument::flattenSpliced(FlattenTile* tile,
+                                std::string* error) const
+{
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const Layer& layer = layers[i];
+        const double opacity = std::clamp(layer.opacity * layer.groupOpacity, 0., 1.);
+        if (!layer.visible || !layer.groupVisible || opacity <= 0.) {
+            continue;
+        }
+        FlattenTile pixels;
+        if (!layerPixels(i, *tile, &pixels, error)) {
+            return false;
+        }
+        blendOnto(pixels, opacity, false, tile);
+    }
+
+    return true;
+}
+
+bool
+LayeredDocument::flattenWithBases(const std::vector<StackEntry>& children,
+                                  int depth,
+                                  FlattenTile* backdrop,
+                                  std::string* error) const
+{
+    if (depth > (int)groups.size()) {
+        return fail(error, "The layer groups contain one another");
+    }
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const StackEntry& entry = children[i];
+        if (clips(entry) || entry.kind == StackEntry::Kind::Placeholder) {
+            continue;
+        }
+        std::size_t runEnd = i + 1;
+        while (runEnd < children.size() && clips(children[runEnd])) {
+            ++runEnd;
+        }
+        const bool hasRun = runEnd > i + 1;
+
+        double opacity = 1.;
+        FlattenTile source;
+        if (entry.kind == StackEntry::Kind::Layer) {
+            const Layer& layer = layers[(std::size_t)entry.index];
+            opacity = layer.opacity;
+            if (!layer.visible || opacity <= 0.) {
+                continue;
+            }
+            if (!layerPixels((std::size_t)entry.index, *backdrop, &source, error)) {
+                return false;
+            }
+        } else {
+            const LayerGroup& group = groups[(std::size_t)entry.index];
+            opacity = group.opacity;
+            if (!group.visible || opacity <= 0.) {
+                continue;
+            }
+            if (group.passThrough && !hasRun) {
+                FlattenTile through = *backdrop;
+                if (!flattenWithBases(group.children, depth + 1, &through, error)) {
+                    return false;
+                }
+                mix(through, opacity, backdrop);
+                continue;
+            }
+            source = FlattenTile(backdrop->x1, backdrop->y1, backdrop->x2, backdrop->y2);
+            if (!flattenWithBases(group.children, depth + 1, &source, error)) {
+                return false;
+            }
+        }
+
+        for (std::size_t j = i + 1; j < runEnd && !source.empty(); ++j) {
+            if (children[j].kind != StackEntry::Kind::Layer) {
+                continue;
+            }
+            const Layer& clip = layers[(std::size_t)children[j].index];
+            if (!clip.visible || clip.opacity <= 0.) {
+                continue;
+            }
+            FlattenTile pixels;
+            if (!layerPixels((std::size_t)children[j].index, source, &pixels, error)) {
+                return false;
+            }
+            blendOnto(pixels, clip.opacity, true, &source);
+        }
+        blendOnto(source, opacity, false, backdrop);
+    }
+
+    return true;
+}
+
+bool
+LayeredDocument::flattenInheritingAlpha(const std::vector<StackEntry>& children,
+                                        int depth,
+                                        int passOpacity,
+                                        bool passLocked,
+                                        FlattenTile* backdrop,
+                                        std::string* error) const
+{
+    if (depth > (int)groups.size()) {
+        return fail(error, "The layer groups contain one another");
+    }
+    for (const StackEntry& entry : children) {
+        if (entry.kind == StackEntry::Kind::Layer) {
+            const Layer& layer = layers[(std::size_t)entry.index];
+            const int opacity = mergedOpacityU8(opacityU8(layer.opacity), passOpacity);
+            if (!layer.visible || opacity <= 0) {
+                continue;
+            }
+            FlattenTile pixels;
+            if (!layerPixels((std::size_t)entry.index, *backdrop, &pixels, error)) {
+                return false;
+            }
+            blendOnto(pixels, opacity / 255., layer.clipping || passLocked, backdrop);
+        } else if (entry.kind == StackEntry::Kind::Group) {
+            const LayerGroup& group = groups[(std::size_t)entry.index];
+            const int opacity = mergedOpacityU8(opacityU8(group.opacity), passOpacity);
+            if (!group.visible) {
+                continue;
+            }
+            if (group.passThrough) {
+                if (!flattenInheritingAlpha(group.children, depth + 1, opacity, passLocked || group.clipping, backdrop, error)) {
+                    return false;
+                }
+                continue;
+            }
+            if (opacity <= 0) {
+                continue;
+            }
+            FlattenTile isolated(backdrop->x1, backdrop->y1, backdrop->x2, backdrop->y2);
+            if (!flattenInheritingAlpha(group.children, depth + 1, 255, false, &isolated, error)) {
+                return false;
+            }
+            blendOnto(isolated, opacity / 255., group.clipping || passLocked, backdrop);
+        }
+    }
+
+    return true;
+}
+
 bool
 LayeredDocument::flatten(int x1,
                          int y1,
@@ -566,52 +864,36 @@ LayeredDocument::flatten(int x1,
                          void* dst,
                          std::string* error) const
 {
-    const std::size_t width = (std::size_t)(x2 - x1);
-    std::vector<float> out(width * (std::size_t)(y2 - y1) * 4, 0.f);
+    const std::size_t pixelBytes = 4 * composite.type.size();
+    const std::size_t rowBytes = (std::size_t)(x2 - x1) * pixelBytes;
+    unsigned char* out = static_cast<unsigned char*>(dst);
 
-    for (std::size_t i = 0; i < layers.size(); ++i) {
-        const Layer& layer = layers[i];
-        const double opacity = std::clamp(layer.opacity * layer.groupOpacity, 0., 1.);
-        if (!layer.visible || !layer.groupVisible || opacity <= 0.) {
-            continue;
-        }
-        const int ix1 = std::max(x1, layer.windowX);
-        const int iy1 = std::max(y1, layer.windowY);
-        const int ix2 = std::min(x2, layer.windowX + layer.windowWidth);
-        const int iy2 = std::min(y2, layer.windowY + layer.windowHeight);
-        if (ix2 <= ix1 || iy2 <= iy1) {
-            continue;
-        }
-        const Plane& plane = layer.plane;
-        const std::size_t partWidth = (std::size_t)(ix2 - ix1);
-        const std::size_t count = partWidth * (std::size_t)(iy2 - iy1);
-        const std::size_t nChannels = plane.channels.size();
-        std::vector<unsigned char> stored(count * nChannels * plane.type.size());
-        if (!readRegion((int)i + 1, ix1, iy1, ix2, iy2, stored.data(), error)) {
-            return false;
-        }
-        std::vector<float> values(count * nChannels);
-        if (!convertValues(plane.type, stored.data(), OIIO::TypeDesc::FLOAT, values.data(), values.size())) {
-            return fail(error, "Could not convert the pixels of layer " + layer.name);
-        }
-        std::vector<float> rgba(count * 4);
-        toRgba(values.data(), count, plane.channels, rgba.data());
-
-        const float o = (float)opacity;
-        for (int y = iy1; y < iy2; ++y) {
-            for (int x = ix1; x < ix2; ++x) {
-                const float* s = &rgba[((std::size_t)(y - iy1) * partWidth + (std::size_t)(x - ix1)) * 4];
-                float* d = &out[((std::size_t)(y - y1) * width + (std::size_t)(x - x1)) * 4];
-                const float keep = 1.f - s[3] * o;
-                for (int k = 0; k < 4; ++k) {
-                    d[k] = s[k] * o + d[k] * keep;
+    for (int ty = y1; ty < y2; ty += kFlattenedTileSide) {
+        for (int tx = x1; tx < x2; tx += kFlattenedTileSide) {
+            FlattenTile tile(tx, ty, std::min(tx + kFlattenedTileSide, x2), std::min(ty + kFlattenedTileSide, y2));
+            bool ok = false;
+            switch (flattenRule) {
+            case FlattenRule::SplicedGroups:
+                ok = flattenSpliced(&tile, error);
+                break;
+            case FlattenRule::BaseClipping:
+                ok = flattenWithBases(root, 0, &tile, error);
+                break;
+            case FlattenRule::InheritAlpha:
+                ok = flattenInheritingAlpha(root, 0, 255, false, &tile, error);
+                break;
+            }
+            if (!ok) {
+                return false;
+            }
+            const std::size_t tileWidth = (std::size_t)(tile.x2 - tile.x1);
+            for (int y = tile.y1; y < tile.y2; ++y) {
+                unsigned char* row = out + (std::size_t)(y - y1) * rowBytes + (std::size_t)(tile.x1 - x1) * pixelBytes;
+                if (!convertValues(OIIO::TypeDesc::FLOAT, tile.at(tile.x1, y), composite.type, row, tileWidth * 4)) {
+                    return fail(error, "Could not convert the flattened composite");
                 }
             }
         }
-    }
-
-    if (!convertValues(OIIO::TypeDesc::FLOAT, out.data(), composite.type, dst, out.size())) {
-        return fail(error, "Could not convert the flattened composite");
     }
 
     return true;

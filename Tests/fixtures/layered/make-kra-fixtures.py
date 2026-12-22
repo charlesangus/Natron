@@ -22,6 +22,10 @@
 #   alpha 0.5) and, in the hidden group "Off", Half (an RGBAF16 layer of 1.0 at 2,0).
 # tiles.kra, 8-bit RGBA 256x64: Strip, whose tiles at columns 0, 64 and 192 are red 40, 80 and
 #   160, with nothing stored at 128; mergedimage.png is black.
+# groups.kra, 8-bit RGBA 4x2 with no mergedimage.png, layers top to bottom: the pass-through group
+#   "Pass" (opacity 128) holding Over (opaque blue, inherit alpha); the isolated group "Solo"
+#   (inherit alpha, its compositeop normal) holding Inside (opaque red); and Background, opaque 64
+#   over columns 0 and 1 and transparent over 2 and 3.
 # cmyk.kra, a 2x2 CMYK document.
 import os
 import struct
@@ -213,6 +217,29 @@ def main(out):
         [
             ("layer1", device(4, [(left, 0, solid(bgra8, (0, 0, red, 255)), True) for left, red in ((0, 40), (64, 80), (192, 160))])),
             ("mergedimage.png", png(256, 64, 3, (0, 0, 0))),
+        ],
+    )
+    write_kra(
+        os.path.join(out, "groups.kra"),
+        "groups",
+        "RGBA",
+        4,
+        2,
+        """   <layer name="Pass" nodetype="grouplayer" filename="layer5" x="0" y="0" opacity="128" visible="1" compositeop="normal" passthrough="1">
+    <layers>
+     <layer name="Over" nodetype="paintlayer" filename="layer4" x="0" y="0" opacity="255" visible="1" compositeop="normal" channelflags="1110" colorspacename="RGBA"/>
+    </layers>
+   </layer>
+   <layer name="Solo" nodetype="grouplayer" filename="layer3" x="0" y="0" opacity="255" visible="1" compositeop="normal" passthrough="0" channelflags="1110">
+    <layers>
+     <layer name="Inside" nodetype="paintlayer" filename="layer2" x="0" y="0" opacity="255" visible="1" compositeop="normal" colorspacename="RGBA"/>
+    </layers>
+   </layer>
+   <layer name="Background" nodetype="paintlayer" filename="layer1" x="0" y="0" opacity="255" visible="1" compositeop="normal" colorspacename="RGBA"/>""",
+        [
+            ("layer4", device(4, [(0, 0, solid(bgra8, (255, 0, 0, 255)), True)])),
+            ("layer2", device(4, [(0, 0, solid(bgra8, (0, 0, 255, 255)), True)])),
+            ("layer1", device(4, [(0, 0, tile_pixels(bgra8, lambda x, y: (64, 64, 64, 255) if x < 2 else (0, 0, 0, 0)), True)])),
         ],
     )
     write_kra(os.path.join(out, "cmyk.kra"), "cmyk", "CMYK", 2, 2, "", [])

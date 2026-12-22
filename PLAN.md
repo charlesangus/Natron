@@ -728,7 +728,7 @@ future core work has solid ground to build on.
 | M632 | Linear Input Data Refresh | todo | M299 |  | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
 | M633 | Shared Geometry Group Selection | done | - | natron-executor-2 | E9 |  | | [M633-shared-geometry-group-selection.md](PLAN/MILESTONES/M633-shared-geometry-group-selection.md) |
 | M634 | VDB Grids In Geometry Cache | done | M417 |  | E22 | F22 | | [M634-vdb-grids-in-geometry-cache.md](PLAN/MILESTONES/M634-vdb-grids-in-geometry-cache.md) |
-| M635 | Layered Flatten Clipping And Groups | doing | M79 | natron-executor-5 | E3 |  | response | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
+| M635 | Layered Flatten Clipping And Groups | doing | M79 | natron-executor-5 | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
 | M636 | For-Each Loop Thread Scaling | done | - | natron-executor-2 | E22 |  | | [M636-for-each-loop-thread-scaling.md](PLAN/MILESTONES/M636-for-each-loop-thread-scaling.md) |
 | M637 | User Knob Property Persistence | done | - | natron-executor-7 | E10 |  | | [M637-user-knob-property-persistence.md](PLAN/MILESTONES/M637-user-knob-property-persistence.md) |
 | M638 | Self-Dimension Expression Listeners | done | - | bosley-executor-2 | E14 |  | | [M638-self-dimension-expression-listeners.md](PLAN/MILESTONES/M638-self-dimension-expression-listeners.md) |
@@ -1141,7 +1141,6 @@ future core work has solid ground to build on.
 # Open questions
 
 - **M880 - ncnn Inference Switch UAT Round 1, upscaler junk (natron-executor-3, 2026-12-22):** not reproduced on CPU (CLI and GUI renders clean). Need a screenshot, the input format and value range, Model Colourspace, Tile Size and the viewer proxy setting.
-- **M635 - Layered Flatten Clipping And Groups, screenshots (natron-executor-5, 2026-12-22):** stored composite next to Natron's flatten for a clipping run and a pass-through group, sent. OK?
 
 
 - **M222 - User Control Of GPU Placement, letter badges (natron-executor-2, 2026-12-21):** C/G discs beside P on the node's bottom edge. Grey means Auto, purple means forced, amber means fell back. Gate g13 screenshots sent. OK?
@@ -1149,7 +1148,6 @@ future core work has solid ground to build on.
 - **M778 - USDLight Full Schema, the reorganised panel (natron-executor-5, 2026-12-21):** two tabs (Controls with Shape, Color Temperature, Contribution and Transform twirldowns; Shaping And Shadow). Screenshots sent. OK?
 
 
-- **M635 - Layered Flatten Clipping And Groups, the Photoshop fixture (natron-executor-5, 2026-12-21):** the P4 PSD (group opacity, hidden base, clips inside an isolated group, clip onto a group) has to be saved by Photoshop. Steps sent: `build/m635/p4-photoshop-fixture.md`. Implementation goes ahead with the public P1 to P3 files; P4 joins the test when the file arrives.
 
 
 

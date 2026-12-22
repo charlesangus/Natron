@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-21 — retry flake in M884 - PyroSolver Core With Forces Input gate 4
+- type: change-request
+- refs: M906
+- from: natron-executor-8
+
+Gate 4 (run 50923506622, fast, 1edfb5911d): `USDRenderNodeTest.AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover` failed on shard 1 (66 s) and passed on retry. M884 changes no USD render or GPU recovery code. Add to M906 - Gate Flakes Round 2's evidence.
+
 ### 2026-12-21 — retry flake in M501 - Lens Maps In The Scene gate 8
 - type: change-request
 - refs: M906

@@ -49,6 +49,7 @@
 #include "Engine/Geo/Pyro/PyroDiffuse.h"
 #include "Engine/Geo/Pyro/PyroDissipate.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
+#include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
@@ -62,6 +63,8 @@
 #include "Engine/Nodes/Pyro/PyroDiffuse.h"
 #include "Engine/Nodes/Pyro/PyroDissipate.h"
 #include "Engine/Nodes/Pyro/PyroSolver.h"
+#include "Engine/Nodes/Pyro/PyroSourceNode.h"
+#include "Engine/Nodes/Pyro/VolumeRasterizeAttributes.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -282,6 +285,28 @@ TEST(PyroDissipateStep, ClampBelowZeroesWhatFallsUnderTheThreshold)
     const float* data = field.scalarData(density);
     forEachVoxel(field, [&](int i, int /*j*/, int /*k*/, std::size_t at) {
         EXPECT_NEAR((i < kN / 2) ? 0. : 0.9, data[at], 1e-5);
+    });
+}
+
+TEST(PyroDissipateStep, ClampBelowSparesAFieldWhoseClampIsOff)
+{
+    PyroDissipateField temperature = row(kPyroTemperatureField, 0.1);
+    temperature.clamp = false;
+    PyroDissipateNodeSettings s = rows({ temperature });
+    s.fields.clampBelow = true;
+    s.fields.clampThreshold = 0.05;
+    const PyroMicrosolverStepConstPtr step = PyroDissipate::makeDissipateStep(s);
+    ASSERT_TRUE(step != NULL);
+    SparseTileField field = cubeField();
+    const int index = field.scalarFieldIndex(kPyroTemperatureField);
+    forEachVoxel(field, [&](int i, int j, int k, std::size_t /*at*/) {
+        (void)field.setScalarValue(index, i, j, k, (i < kN / 2) ? -1.f : 0.01f);
+    });
+    runFor(step, field, 1., 1);
+
+    const float* data = field.scalarData(index);
+    forEachVoxel(field, [&](int i, int /*j*/, int /*k*/, std::size_t at) {
+        EXPECT_NEAR((i < kN / 2) ? -0.9 : 0.009, data[at], 1e-5);
     });
 }
 
@@ -596,6 +621,64 @@ TEST_F(PyroFieldNodesTest, DefaultRowsThinDensityAndCoolTemperature)
     EXPECT_FALSE(step->startsMotion());
 }
 
+TEST_F(PyroFieldNodesTest, ClampBelowAppliesToDensityOnly)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(node != NULL);
+    setBool(node, kPyroDissipateParamClampBelow, true);
+    const std::shared_ptr<PyroDissipate> dissipate = effect<PyroDissipate>(node);
+    ASSERT_TRUE(dissipate != NULL);
+    const PyroDissipateNodeSettings s = dissipate->readSettings(1., ViewIdx(0));
+    EXPECT_TRUE(s.fields.clampBelow);
+    ASSERT_EQ(2u, s.fields.fields.size());
+    EXPECT_EQ(std::string(kPyroDensityField), s.fields.fields[0].name);
+    EXPECT_TRUE(s.fields.fields[0].clamp);
+    EXPECT_EQ(std::string(kPyroTemperatureField), s.fields.fields[1].name);
+    EXPECT_FALSE(s.fields.fields[1].clamp);
+
+    const PyroMicrosolverStepConstPtr step = dissipate->makeStep(1., ViewIdx(0), PyroMicrosolverInputs());
+    ASSERT_TRUE(step != NULL);
+    SparseTileField field = cubeField();
+    const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    forEachVoxel(field, [&](int i, int j, int k, std::size_t /*at*/) {
+        (void)field.setScalarValue(temperature, i, j, k, -1.f);
+    });
+    runFor(step, field, 1., 2);
+    const float* data = field.scalarData(temperature);
+    EXPECT_NEAR(-0.5, data[0], 1e-5);
+}
+
+TEST_F(PyroFieldNodesTest, ARowWithSeveralNamesListsEachOfThem)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(node != NULL);
+    const char* g = kPyroDissipateFieldGroup;
+    setInt(node, kPyroDissipateParamFieldsToDissipate, 1);
+    setString(node, rowKnob(g, 1, kPyroDissipateFieldName), std::string(kPyroDensityField) + " " + kPyroTemperatureField);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldRate), 0.5);
+    const std::shared_ptr<PyroDissipate> dissipate = effect<PyroDissipate>(node);
+    ASSERT_TRUE(dissipate != NULL);
+    const PyroDissipateNodeSettings s = dissipate->readSettings(1., ViewIdx(0));
+    ASSERT_EQ(2u, s.fields.fields.size());
+    EXPECT_EQ(std::string(kPyroDensityField), s.fields.fields[0].name);
+    EXPECT_EQ(std::string(kPyroTemperatureField), s.fields.fields[1].name);
+    for (const PyroDissipateField& f : s.fields.fields) {
+        EXPECT_EQ(0.5, f.rate) << f.name;
+    }
+
+    NodePtr diffuseNode = add(PLUGINID_NATRON_PYRODIFFUSE);
+    ASSERT_TRUE(diffuseNode != NULL);
+    setString(diffuseNode, rowKnob(kPyroDiffuseFieldGroup, 1, kPyroDiffuseFieldName), std::string(kPyroTemperatureField) + " " + kPyroDensityField);
+    setDouble(diffuseNode, rowKnob(kPyroDiffuseFieldGroup, 1, kPyroDiffuseFieldRate), 0.02);
+    const std::shared_ptr<PyroDiffuse> diffuse = effect<PyroDiffuse>(diffuseNode);
+    ASSERT_TRUE(diffuse != NULL);
+    const PyroDiffuseSettings d = diffuse->readSettings(1., ViewIdx(0));
+    ASSERT_EQ(2u, d.fields.size());
+    EXPECT_EQ(std::string(kPyroTemperatureField), d.fields[0].name);
+    EXPECT_EQ(std::string(kPyroDensityField), d.fields[1].name);
+    EXPECT_EQ(0.02, d.fields[1].rate);
+}
+
 TEST_F(PyroFieldNodesTest, ARowsControlFieldScalesItsRate)
 {
     NodePtr node = add(PLUGINID_NATRON_PYRODISSIPATE);
@@ -703,6 +786,87 @@ TEST_F(PyroFieldNodesTest, DissipatedTemperatureCoolsAwayFromTheSource)
     EXPECT_LT(cooledTotal, 0.9 * plainTotal);
     EXPECT_LT(cooledPeak, plainPeak);
     EXPECT_LT(cooledPeak, 1.);
+}
+
+// PyroSource writes the alpha the fade reads, so the usual source chain is faded without renaming.
+TEST_F(PyroFieldNodesTest, AlphaFromPyroSourceFadesWithColorDissipation)
+{
+    int alphaMenuIndex = 0;
+    const std::vector<PyroSourceCommonAttribute>& common = pyroSourceCommonAttributes();
+    for (std::size_t i = 0; i < common.size(); ++i) {
+        if (std::string(common[i].id) == "alpha") {
+            alphaMenuIndex = (int)i + 1;
+        }
+    }
+    ASSERT_GT(alphaMenuIndex, 0);
+
+    NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr source = add(PLUGINID_NATRON_PYROSOURCE);
+    NodePtr raster = add(PLUGINID_NATRON_VOLUMERASTERIZEATTRIBUTES);
+    ASSERT_TRUE(sphere != NULL);
+    ASSERT_TRUE(source != NULL);
+    ASSERT_TRUE(raster != NULL);
+    setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+    setDouble(sphere, kGeoPrimitiveParamSphereRadius, 0.5);
+    connectNodes(sphere, source, 0, true);
+    setInt(source, kPyroSourceParamAttributes, 3);
+    setChoice(source, rowKnob(kPyroSourceEntryGroup, 3, kPyroSourceEntryAttribute), alphaMenuIndex);
+    setDouble(source, rowKnob(kPyroSourceEntryGroup, 3, kPyroSourceEntryDefaultValue), 1.);
+    connectNodes(source, raster, 0, true);
+    setString(raster, kVolumeRasterizeParamAttributes, std::string(kPyroDensityField) + " " + kPyroTemperatureField + " " + kPyroDissipateAlphaField);
+    setDouble(raster, kVolumeRasterizeParamVoxelSize, kSolveVoxel);
+
+    const auto solverOn = [&]() {
+        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+        if (!node) {
+            return node;
+        }
+        connectNodes(raster, node, 0, true);
+        setDouble(node, kPyroSolverParamVoxelSize, kSolveVoxel);
+        setChoice(node, kPyroSolverParamSimulationType, (int)ePyroSimulationSparse);
+        setChoice(node, kPyroSolverParamUseGpu, (int)ePyroUseGpuOff);
+        for (int d = 0; d < 3; ++d) {
+            setDouble(node, kPyroSolverParamSize, 2.4, d);
+            setDouble(node, kPyroSolverParamCenter, 0., d);
+        }
+        setInt(node, kPyroSolverParamNumberOfSources, 3);
+        setChoice(node, rowKnob(kPyroSolverSourceGroup, 3, kPyroSolverSourceOperation), (int)PyroSourceOperation::eMaximum);
+        setChoice(node, rowKnob(kPyroSolverSourceGroup, 3, kPyroSolverSourceRank), (int)PyroSourceRank::eScalar);
+        setString(node, rowKnob(kPyroSolverSourceGroup, 3, kPyroSolverSourceVolume), kPyroDissipateAlphaField);
+        setString(node, rowKnob(kPyroSolverSourceGroup, 3, kPyroSolverSourceTargetField), kPyroDissipateAlphaField);
+        setInt(node, kPyroSolverParamFieldsToExport, 4);
+        setString(node, rowKnob(kPyroSolverExportGroup, 4, kPyroSolverExportField), kPyroDissipateAlphaField);
+
+        return node;
+    };
+    NodePtr plain = solverOn();
+    NodePtr faded = solverOn();
+    ASSERT_TRUE(plain != NULL);
+    ASSERT_TRUE(faded != NULL);
+    NodePtr dissipate = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(dissipate != NULL);
+    setInt(dissipate, kPyroDissipateParamFieldsToDissipate, 0);
+    // A rate of 1 keeps none of the gap to Default Alpha, so whatever is sourced fades in the substep.
+    setDouble(dissipate, kPyroDissipateParamColorDissipation, 1.);
+    connectNodes(dissipate, faded, kForcesInput, true);
+
+    const auto alphaPeak = [](const SparseTileField& field) {
+        const int alpha = field.scalarFieldIndex(kPyroDissipateAlphaField);
+        EXPECT_GE(alpha, 0) << "the solve holds no " << kPyroDissipateAlphaField << " field";
+        if (alpha < 0) {
+            return -1.;
+        }
+        const float* data = field.scalarData(alpha);
+
+        return (double)*std::max_element(data, data + field.tileCount() * kSparseTileVoxels);
+    };
+    const double plainPeak = alphaPeak(fieldAt(plain, 3.));
+    appPTR->removeAllCacheEntriesForHolder(plain.get(), true);
+    const double fadedPeak = alphaPeak(fieldAt(faded, 3.));
+
+    EXPECT_GT(plainPeak, 0.01);
+    EXPECT_GE(fadedPeak, 0.);
+    EXPECT_LT(fadedPeak, 1e-6);
 }
 
 TEST_F(PyroFieldNodesTest, DiffuseKnobsKeepTheirScriptNamesLabelsAndDefaults)

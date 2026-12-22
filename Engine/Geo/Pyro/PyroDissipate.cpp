@@ -100,7 +100,7 @@ dissipateTerms(const SparseTileField& field,
     t.index = fieldIndex(field, f);
     t.stride = isScalar(f) ? 1u : 3u;
     t.dissipate = f.rate > 0.;
-    t.clamp = settings.clampBelow && isScalar(f);
+    t.clamp = settings.clampBelow && f.clamp && isScalar(f);
     t.rate = static_cast<float>(f.rate);
     t.target = { f.target[0], f.target[1], f.target[2] };
     if (t.dissipate && !f.control.empty()) {

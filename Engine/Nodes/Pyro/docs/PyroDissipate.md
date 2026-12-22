@@ -9,7 +9,7 @@ Temperature cools toward 0, the ambient temperature, so hot smoke cools as it ri
 ## Controls
 
 - **Fields To Dissipate** is how many fields the node fades, each in its own **Dissipate** group. 2 by default.
-- **Field** is the scalar or vector field the row fades. An empty name skips the row. density in the first row, temperature in the second, empty after that.
+- **Field** is the scalar or vector field the row fades. Several names, separated by spaces, fade each of them with the row's settings. An empty name skips the row. density in the first row, temperature in the second, empty after that.
 - **Rate** is the share of the field lost per second. 0.1 by default, 0.5 for temperature.
 - **Use Control Field** scales Rate in each voxel by **Control Field**. Off by default.
 - **Control Field** is the scalar field that scales Rate. A field the solve does not hold leaves the rate at full strength, and the solver says so. density by default.
@@ -17,8 +17,8 @@ Temperature cools toward 0, the ambient temperature, so hot smoke cools as it ri
 - **Compute Control Range** sets Control Range to the smallest and largest value of Control Field in the last frame the downstream PyroSolver solved and holds in memory.
 - **Remap Control Field** passes the mapped value through **Control Ramp**. Off uses it as it is.
 - **Control Ramp** is the share of Rate a voxel gets, by its mapped Control Field value.
-- **Clamp Below** zeroes each listed scalar field wherever it falls below **Clamp Threshold** after fading, so thin wisps end instead of lingering. Off by default.
-- **Clamp Threshold** is the value below which Clamp Below zeroes a field. 0.001 by default.
+- **Clamp Below** zeroes density wherever it falls below **Clamp Threshold** after fading, so thin wisps end instead of lingering. Other fields, such as temperature, which may be negative, are never clamped. Off by default.
+- **Clamp Threshold** is the value below which Clamp Below zeroes density. 0.001 by default.
 - **Default Color** is the colour Cd fades toward while Only Dissipate Alpha is off. White by default.
 - **Default Alpha** is the value alpha fades toward. 0 by default.
 - **Color Dissipation** is the share of the gap to Default Alpha, and to Default Color, closed per second. 0 leaves Cd and alpha as they are. A Cd or alpha field the solve does not hold is left alone. 0 by default.

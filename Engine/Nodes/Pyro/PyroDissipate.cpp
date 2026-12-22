@@ -263,9 +263,9 @@ PyroDissipate::rowSpec()
     field.type = Type::String;
     field.stem = kPyroDissipateFieldName;
     field.label = tr("Field").toStdString();
-    field.hint = tr("The scalar or vector field to dissipate; a vector field dissipates each component. A field the solve "
-                    "does not hold is left alone, never created, and named in the node's message. An empty name skips "
-                    "the row.")
+    field.hint = tr("The scalar or vector field to dissipate; a vector field dissipates each component. Several names, "
+                    "separated by spaces, dissipate each of them with the row's settings. A field the solve does not hold "
+                    "is left alone, never created, and named in the PyroSolver's message. An empty name skips the row.")
                      .toStdString();
     field.animates = false;
     field.configure = [](const KnobIPtr& knob, int block) {
@@ -309,7 +309,7 @@ PyroDissipate::rowSpec()
     controlField.stem = kPyroDissipateFieldControlField;
     controlField.label = tr("Control Field").toStdString();
     controlField.hint = tr("The scalar field that scales Rate. A field the solve does not hold leaves the rate at full "
-                           "strength, and the node says so.")
+                           "strength, and the PyroSolver's message says so.")
                             .toStdString();
     controlField.defaultString = control.field;
     controlField.animates = false;
@@ -371,12 +371,13 @@ PyroDissipate::initializeKnobs()
     (void)_rows.create(this, page);
 
     _clampBelow = geoAddBoolKnob(this, page, tr("Clamp Below").toStdString(), kPyroDissipateParamClampBelow,
-                                 tr("After dissipating, zeroes each listed scalar field wherever it is below Clamp "
-                                    "Threshold, so thin wisps end instead of lingering.")
+                                 tr("After dissipating, zeroes density wherever it is below Clamp Threshold, so thin "
+                                    "wisps end instead of lingering. Other fields, such as temperature, which may be "
+                                    "negative, are never clamped.")
                                      .toStdString(),
                                  defaults.clampBelow);
     _clampThreshold = geoAddDoubleKnob(this, page, tr("Clamp Threshold").toStdString(), kPyroDissipateParamClampThreshold,
-                                       tr("The value below which Clamp Below zeroes a listed scalar field.").toStdString(),
+                                       tr("The value below which Clamp Below zeroes density.").toStdString(),
                                        defaults.clampThreshold, 0., 0.1);
 
     KnobColorPtr color = AppManager::createKnob<KnobColor>(this, tr("Default Color").toStdString(), 3);
@@ -445,11 +446,11 @@ PyroDissipate::readSettings(double time,
     const int rows = _rows.getBlockCount();
     for (int block = 1; block <= rows; ++block) {
         const KnobStringPtr name = _rows.getKnob<KnobString>(block, kPyroDissipateFieldName);
-        PyroDissipateField f;
-        f.name = firstName(name ? name->getValueAtTime(time, 0, view) : std::string());
-        if (f.name.empty()) {
+        const std::vector<std::string> names = pyroSplitNames(name ? name->getValueAtTime(time, 0, view) : std::string());
+        if (names.empty()) {
             continue;
         }
+        PyroDissipateField f;
         if (const KnobDoublePtr rate = _rows.getKnob<KnobDouble>(block, kPyroDissipateFieldRate)) {
             f.rate = rate->getValueAtTime(time, 0, view);
         }
@@ -461,7 +462,11 @@ PyroDissipate::readSettings(double time,
                                        _rows.getKnob<KnobBool>(block, kPyroDissipateFieldRemapControlField),
                                        _rows.getKnob<KnobParametric>(block, kPyroDissipateFieldControlRamp), time, view);
         }
-        s.fields.fields.push_back(std::move(f));
+        for (const std::string& n : names) {
+            f.name = n;
+            f.clamp = (n == kPyroDensityField);
+            s.fields.fields.push_back(f);
+        }
     }
     s.fields.clampBelow = geoKnobValueAt<bool>(_clampBelow, s.fields.clampBelow, time, view);
     s.fields.clampThreshold = geoKnobValueAt<double>(_clampThreshold, s.fields.clampThreshold, time, view);

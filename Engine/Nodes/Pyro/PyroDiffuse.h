@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/Pyro/PyroDiffuse.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
@@ -91,6 +93,8 @@ private:
     NativeKnobRepeat _rows;
     KnobDoubleWPtr _tolerance;
     KnobIntWPtr _maxIterations;
+    // Shared by every step the node makes, so the diffusion hierarchy outlives a substep and a frame.
+    std::shared_ptr<PyroDiffuseCache> _cache;
 };
 
 NATRON_NAMESPACE_EXIT

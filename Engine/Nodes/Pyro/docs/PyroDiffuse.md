@@ -9,7 +9,7 @@ Over a second, a rate of k spreads a point of a field by a standard deviation of
 ## Controls
 
 - **Fields To Diffuse** is how many fields the node spreads, each in its own **Diffuse** group. 1 by default.
-- **Field** is the scalar or vector field the row spreads. An empty name skips the row. temperature in the first row, empty after that.
+- **Field** is the scalar or vector field the row spreads. Several names, separated by spaces, spread each of them at the row's rate. An empty name skips the row. temperature in the first row, empty after that.
 - **Rate** is how fast the field spreads, in world units squared per second. 0 leaves the field where the smoke carries it. 0 by default.
 - **Tolerance** is how closely each diffusion solve converges, relative to the largest value solved for. Smaller is more exact and slower. 0.00001 by default.
 - **Max Iterations** is the most iterations each diffusion solve runs before it stops, converged or not. 50 by default.

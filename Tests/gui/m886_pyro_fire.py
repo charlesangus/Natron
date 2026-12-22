@@ -7,7 +7,9 @@ the temperature only where there is no flame, above the source, so the range of 
 carried away from the fire.
 
 Checks at frame LAST_FRAME: the solve holds flame; it holds density although the source emits none, so combustion made
-it; and the smoke above the flame is warm but cooler than the source temperature. Saves m886_pyro_fire_f36.png.
+it; and the smoke above the flame is warm but cooler than the source temperature. The same frames are then solved again
+with the PyroDissipate temperature row's rate at 0, and the smoke above the flame must be clearly warmer there, so the
+cooling is the PyroDissipate's and not advection's. Saves m886_pyro_fire_f36.png.
 """
 import os
 import sys
@@ -35,6 +37,9 @@ ABOVE_SOURCE_Y = SPHERE_RADIUS + 3 * VOXEL_SIZE
 FLAME_CUT = 1e-3
 # A range no compute writes: still there means the volume was not found.
 UNSET = -1.0
+# The temperature row of a fresh PyroDissipate, and how much cooler than without it the smoke must be.
+TEMPERATURE_RATE_PARAM = "dissipate2Rate"
+COOLED_SHARE = 0.9
 
 try:
     import faulthandler
@@ -163,6 +168,10 @@ try:
         report("NOTE %s ranges from %.4f to %.4f" % (volume, low, high))
         return high
 
+    def solve_all():
+        for frame in range(2, LAST_FRAME + 1):
+            yield from show(frame)
+
     def steps():
         section("setup")
         connected_ms = now_ms()
@@ -173,8 +182,7 @@ try:
         section("solve")
         started = time.monotonic()
         yield from show(1, connected_ms)
-        for frame in range(2, LAST_FRAME + 1):
-            yield from show(frame)
+        yield from solve_all()
         report("NOTE frames 1 to %d solved in %.2f s" % (LAST_FRAME, time.monotonic() - started))
         yield ("sleep", SETTLE_MS)
         shot("m886_pyro_fire_f36.png")
@@ -192,6 +200,20 @@ try:
         check(warm < SOURCE_TEMPERATURE,
               "the smoke above the flame has cooled below the source temperature %.2f (largest %.4f)"
               % (SOURCE_TEMPERATURE, warm))
+
+        section("the same solve without cooling")
+        yield from show(1)
+        rate = param(dissipate, TEMPERATURE_RATE_PARAM)
+        check(rate.getValue() > 0.0, "the PyroDissipate cools temperature by default (rate %.4f)" % rate.getValue())
+        uncooled_ms = now_ms()
+        rate.setValue(0.0)
+        yield from show(1, uncooled_ms)
+        yield from solve_all()
+        uncooled = largest("temperature")
+        require(uncooled is not None, "the uncooled solve exports a temperature volume")
+        check(warm < COOLED_SHARE * uncooled,
+              "the PyroDissipate cools the smoke above the flame: largest %.4f against %.4f with its temperature rate at 0"
+              % (warm, uncooled))
         faulthandler.cancel_dump_traceback_later()
 
     run(steps())

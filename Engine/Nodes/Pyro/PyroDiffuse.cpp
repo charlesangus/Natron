@@ -26,6 +26,7 @@
 #include "Engine/Nodes/Pyro/PyroDiffuse.h"
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,6 +37,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/GpuContext.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -50,16 +55,82 @@ rowDefaultField(int block)
     return (block == 1) ? std::string(kPyroTemperatureField) : std::string();
 }
 
+#ifdef NATRON_HAVE_GPU
+// Every node's cache, so a lost or torn-down runtime gets its buffers back before it goes.
+struct CacheRegistry {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<PyroDiffuseCache>> all;
+};
+
+CacheRegistry&
+cacheRegistry()
+{
+    static CacheRegistry* registry = new CacheRegistry;
+
+    return *registry;
+}
+
+std::vector<std::shared_ptr<PyroDiffuseCache>>
+liveCaches()
+{
+    CacheRegistry& registry = cacheRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    std::vector<std::shared_ptr<PyroDiffuseCache>> live;
+    std::vector<std::weak_ptr<PyroDiffuseCache>> kept;
+    for (const std::weak_ptr<PyroDiffuseCache>& weak : registry.all) {
+        if (std::shared_ptr<PyroDiffuseCache> cache = weak.lock()) {
+            live.push_back(cache);
+            kept.push_back(weak);
+        }
+    }
+    registry.all.swap(kept);
+
+    return live;
+}
+
+void
+registerCache(const std::shared_ptr<PyroDiffuseCache>& cache)
+{
+    static std::once_flag registered;
+    std::call_once(registered, []() {
+        // A loss releaser must not wait: a cache a solve is using now is released by a later
+        // recovery attempt, which cannot succeed before that solve drops its runtime hold.
+        GpuContext::addLossReleaser([]() {
+            for (const std::shared_ptr<PyroDiffuseCache>& cache : liveCaches()) {
+                (void)cache->releaseGpuIfIdle();
+            }
+        });
+        GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& /*runtime*/) {
+            for (const std::shared_ptr<PyroDiffuseCache>& cache : liveCaches()) {
+                cache->releaseGpu();
+            }
+
+            return true;
+        });
+    });
+    CacheRegistry& registry = cacheRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.all.push_back(cache);
+}
+#endif // NATRON_HAVE_GPU
+
 } // anonymous namespace
 
 PyroDiffuse::PyroDiffuse(NodePtr node)
     : PyroMicrosolverNode(node)
     , _rows(rowSpec())
+    , _cache(std::make_shared<PyroDiffuseCache>())
 {
+#ifdef NATRON_HAVE_GPU
+    registerCache(_cache);
+#endif
 }
 
 PyroDiffuse::~PyroDiffuse()
 {
+#ifdef NATRON_HAVE_GPU
+    _cache->releaseGpu();
+#endif
 }
 
 const NodeSpec*
@@ -87,9 +158,9 @@ PyroDiffuse::rowSpec()
     field.type = RepeatedKnobSpec::Type::String;
     field.stem = kPyroDiffuseFieldName;
     field.label = tr("Field").toStdString();
-    field.hint = tr("The scalar or vector field to diffuse; a vector field diffuses each component. A field the solve "
-                    "does not hold is left alone, never created, and named in the node's message. An empty name skips "
-                    "the row.")
+    field.hint = tr("The scalar or vector field to diffuse; a vector field diffuses each component. Several names, "
+                    "separated by spaces, diffuse each of them at the row's rate. A field the solve does not hold is left "
+                    "alone, never created, and named in the PyroSolver's message. An empty name skips the row.")
                      .toStdString();
     field.animates = false;
     field.configure = [](const KnobIPtr& knob, int block) {
@@ -159,14 +230,16 @@ PyroDiffuse::readSettings(double time,
             continue;
         }
         PyroDiffuseField f;
-        f.name = names.front();
         if (const KnobDoublePtr rate = _rows.getKnob<KnobDouble>(block, kPyroDiffuseFieldRate)) {
             f.rate = rate->getValueAtTime(time, 0, view);
         }
         if (f.rate == 0.) {
             continue;
         }
-        s.fields.push_back(std::move(f));
+        for (const std::string& n : names) {
+            f.name = n;
+            s.fields.push_back(f);
+        }
     }
     s.tolerance = geoKnobValueAt<double>(_tolerance, s.tolerance, time, view);
     s.maxIterations = geoKnobValueAt<int>(_maxIterations, s.maxIterations, time, view);
@@ -174,8 +247,6 @@ PyroDiffuse::readSettings(double time,
     return s;
 }
 
-// No cache is shared across steps, so each step's GPU buffers return to the pool with it and the
-// node has nothing of its own to release.
 PyroMicrosolverStepConstPtr
 PyroDiffuse::makeStep(double substepTime,
                       ViewIdx view,
@@ -186,7 +257,7 @@ PyroDiffuse::makeStep(double substepTime,
         return PyroMicrosolverStepConstPtr();
     }
 
-    return std::make_shared<PyroDiffuseStep>(std::move(settings));
+    return std::make_shared<PyroDiffuseStep>(std::move(settings), _cache);
 }
 
 bool

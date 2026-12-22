@@ -941,6 +941,65 @@ void flattenPropertyInto(const PXR_NS::UsdStageRefPtr& definition,
 std::string exportDefinitionText(const PXR_NS::UsdStageRefPtr& definition);
 
 /**
+ * @brief The stage time codes diffPrim() compares animated values at. With a range, both its ends
+ * and the sample times either side authors within it are added to timeCodes. With no range and no
+ * time codes, only default values are compared.
+ **/
+struct SceneDiffTimes {
+    bool hasRange = false;
+    double firstTimeCode = 0.;
+    double lastTimeCode = 0.;
+    std::vector<double> timeCodes;
+};
+
+/**
+ * @brief How prim B differs from prim A, as diffPrim() finds it.
+ **/
+struct ScenePrimDiff {
+    enum Kind {
+        eAdded,
+        eRemoved,
+        eChanged
+    };
+
+    struct Entry {
+        // A property name, or empty for the prim itself.
+        std::string name;
+        Kind kind = eChanged;
+        // Empty when the whole prim or property is added or removed. Otherwise what differs:
+        // "typeName", "specifier" or "active" of the prim, "propertyType" when one side's property
+        // is an attribute and the other's a relationship, "default", "timeSamples", "targets",
+        // "connections", or a metadata key of the prim or the property (such as "kind" or
+        // "interpolation"). Added and removed metadata are authored on one side only.
+        std::string field;
+        // For "timeSamples", the earliest compared time code at which the values differ.
+        double timeCode = 0.;
+    };
+
+    bool presentA = false;
+    bool presentB = false;
+    // Prim entries first, then property entries by name, each field once.
+    std::vector<Entry> entries;
+};
+
+/**
+ * @brief Compares the composed prim at pathB of stageB with the one at pathA of stageA: presence,
+ * type, specifier, active, metadata, and each property (schema properties included) by type,
+ * default value, values at times, relationship targets, attribute connections and metadata.
+ * Composition arcs are compared through the values they compose, not as fields. A prim on one
+ * side only gives one added or removed entry and nothing about its properties. A null stage holds
+ * no prim. Values are compared with VtValue equality, exactly: no tolerance for floating values,
+ * and a NaN never equals itself. Fails, leaving diff empty, when a path is not a prim path. Never
+ * loads a payload. Caller holds both stages' locks.
+ **/
+bool diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
+              const std::string& pathA,
+              const PXR_NS::UsdStageRefPtr& stageB,
+              const std::string& pathB,
+              const SceneDiffTimes& times,
+              ScenePrimDiff* diff);
+
+/**
  * @brief The node whose layer holds the opinion attribute resolves to at time: the strongest spec
  * with a default value, time samples or a spline. Null when no recorded layer holds it, a file
  * read in by a node or a schema fallback; *layerIdentifier is then that spec's layer, or empty

@@ -3683,6 +3683,29 @@ exportLayersText(const std::vector<PXR_NS::SdfLayerRefPtr>& layers)
     return text;
 }
 
+namespace {
+    // The prim fields that hold composition arcs, ordering or the prim's identity rather than
+    // values: a composed definition takes none of them.
+    const std::set<PXR_NS::TfToken>&
+    arcFieldKeys()
+    {
+        static const std::set<PXR_NS::TfToken> fields = {
+            PXR_NS::SdfFieldKeys->Specifier,
+            PXR_NS::SdfFieldKeys->TypeName,
+            PXR_NS::SdfFieldKeys->References,
+            PXR_NS::SdfFieldKeys->Payload,
+            PXR_NS::SdfFieldKeys->InheritPaths,
+            PXR_NS::SdfFieldKeys->Specializes,
+            PXR_NS::SdfFieldKeys->VariantSetNames,
+            PXR_NS::SdfFieldKeys->VariantSelection,
+            PXR_NS::SdfFieldKeys->PrimOrder,
+            PXR_NS::SdfFieldKeys->PropertyOrder,
+        };
+
+        return fields;
+    }
+} // anonymous namespace
+
 PXR_NS::UsdStageRefPtr
 beginPrimDefinition(const PXR_NS::UsdPrim& prim)
 {
@@ -3706,18 +3729,7 @@ beginPrimDefinition(const PXR_NS::UsdPrim& prim)
     if (!copy) {
         return definition;
     }
-    static const std::set<PXR_NS::TfToken> arcFields = {
-        PXR_NS::SdfFieldKeys->Specifier,
-        PXR_NS::SdfFieldKeys->TypeName,
-        PXR_NS::SdfFieldKeys->References,
-        PXR_NS::SdfFieldKeys->Payload,
-        PXR_NS::SdfFieldKeys->InheritPaths,
-        PXR_NS::SdfFieldKeys->Specializes,
-        PXR_NS::SdfFieldKeys->VariantSetNames,
-        PXR_NS::SdfFieldKeys->VariantSelection,
-        PXR_NS::SdfFieldKeys->PrimOrder,
-        PXR_NS::SdfFieldKeys->PropertyOrder,
-    };
+    const std::set<PXR_NS::TfToken>& arcFields = arcFieldKeys();
     for (const auto& field : prim.GetAllAuthoredMetadata()) {
         if (arcFields.find(field.first) == arcFields.end()) {
             copy.SetMetadata(field.first, field.second);
@@ -3751,6 +3763,264 @@ exportDefinitionText(const PXR_NS::UsdStageRefPtr& definition)
     }
 
     return text;
+}
+
+namespace {
+    void
+    addDiffEntry(ScenePrimDiff* diff,
+                 const std::string& name,
+                 ScenePrimDiff::Kind kind,
+                 const std::string& field,
+                 double timeCode = 0.)
+    {
+        ScenePrimDiff::Entry entry;
+
+        entry.name = name;
+        entry.kind = kind;
+        entry.field = field;
+        entry.timeCode = timeCode;
+        diff->entries.push_back(std::move(entry));
+    }
+
+    // Compares the metadata either side authors by composed value, so a field authored on one side
+    // to what the other side's fallback gives is no difference.
+    void
+    diffMetadata(const PXR_NS::UsdObject& a,
+                 const PXR_NS::UsdObject& b,
+                 const std::string& name,
+                 const std::set<PXR_NS::TfToken>& skipped,
+                 ScenePrimDiff* diff)
+    {
+        const PXR_NS::UsdMetadataValueMap authoredA = a.GetAllAuthoredMetadata();
+        const PXR_NS::UsdMetadataValueMap authoredB = b.GetAllAuthoredMetadata();
+        std::set<std::string> keys;
+
+        for (const auto& item : authoredA) {
+            keys.insert(item.first.GetString());
+        }
+        for (const auto& item : authoredB) {
+            keys.insert(item.first.GetString());
+        }
+        for (const std::string& key : keys) {
+            const PXR_NS::TfToken token(key);
+
+            if (skipped.find(token) != skipped.end()) {
+                continue;
+            }
+            PXR_NS::VtValue valueA;
+            PXR_NS::VtValue valueB;
+            a.GetMetadata(token, &valueA);
+            b.GetMetadata(token, &valueB);
+            if (valueA == valueB) {
+                continue;
+            }
+            const bool inA = (authoredA.find(token) != authoredA.end());
+            const bool inB = (authoredB.find(token) != authoredB.end());
+            const ScenePrimDiff::Kind kind = (inA && inB) ? ScenePrimDiff::eChanged : (inB ? ScenePrimDiff::eAdded : ScenePrimDiff::eRemoved);
+            addDiffEntry(diff, name, kind, key);
+        }
+    }
+
+    bool
+    resolvesOverTime(const PXR_NS::UsdAttribute& attribute)
+    {
+        switch (attribute.GetResolveInfo().GetSource()) {
+        case PXR_NS::UsdResolveInfoSourceNone:
+        case PXR_NS::UsdResolveInfoSourceFallback:
+        case PXR_NS::UsdResolveInfoSourceDefault:
+            return false;
+        default:
+            return true;
+        }
+    }
+
+    std::vector<double>
+    diffTimeCodes(const PXR_NS::UsdAttribute& a,
+                  const PXR_NS::UsdAttribute& b,
+                  const SceneDiffTimes& times)
+    {
+        std::vector<double> timeCodes = times.timeCodes;
+
+        if (times.hasRange) {
+            timeCodes.push_back(times.firstTimeCode);
+            timeCodes.push_back(times.lastTimeCode);
+            const PXR_NS::GfInterval interval(times.firstTimeCode, times.lastTimeCode);
+            std::vector<double> authored;
+            a.GetTimeSamplesInInterval(interval, &authored);
+            timeCodes.insert(timeCodes.end(), authored.begin(), authored.end());
+            authored.clear();
+            b.GetTimeSamplesInInterval(interval, &authored);
+            timeCodes.insert(timeCodes.end(), authored.begin(), authored.end());
+        }
+        std::sort(timeCodes.begin(), timeCodes.end());
+        timeCodes.erase(std::unique(timeCodes.begin(), timeCodes.end()), timeCodes.end());
+
+        return timeCodes;
+    }
+
+    void
+    diffAttribute(const PXR_NS::UsdAttribute& a,
+                  const PXR_NS::UsdAttribute& b,
+                  const std::string& name,
+                  const SceneDiffTimes& times,
+                  ScenePrimDiff* diff)
+    {
+        if (a.GetTypeName() != b.GetTypeName()) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "typeName");
+        }
+        PXR_NS::VtValue defaultA;
+        PXR_NS::VtValue defaultB;
+        a.Get(&defaultA, PXR_NS::UsdTimeCode::Default());
+        b.Get(&defaultB, PXR_NS::UsdTimeCode::Default());
+        if (defaultA != defaultB) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "default");
+        }
+        // Where neither side resolves to samples, every time reads the default compared above.
+        if (resolvesOverTime(a) || resolvesOverTime(b)) {
+            std::vector<double> timeCodes = diffTimeCodes(a, b, times);
+            // A value that cannot vary reads the same at every time, so one time tells.
+            if ((timeCodes.size() > 1) && !a.ValueMightBeTimeVarying() && !b.ValueMightBeTimeVarying()) {
+                timeCodes.resize(1);
+            }
+            for (double timeCode : timeCodes) {
+                PXR_NS::VtValue valueA;
+                PXR_NS::VtValue valueB;
+                a.Get(&valueA, PXR_NS::UsdTimeCode(timeCode));
+                b.Get(&valueB, PXR_NS::UsdTimeCode(timeCode));
+                if (valueA != valueB) {
+                    addDiffEntry(diff, name, ScenePrimDiff::eChanged, "timeSamples", timeCode);
+                    break;
+                }
+            }
+        }
+        PXR_NS::SdfPathVector connectionsA;
+        PXR_NS::SdfPathVector connectionsB;
+        a.GetConnections(&connectionsA);
+        b.GetConnections(&connectionsB);
+        if (connectionsA != connectionsB) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "connections");
+        }
+    }
+
+    const std::set<PXR_NS::TfToken>&
+    primDiffSkippedFields()
+    {
+        static const std::set<PXR_NS::TfToken> fields = [] {
+            std::set<PXR_NS::TfToken> skipped = arcFieldKeys();
+            skipped.insert(PXR_NS::SdfFieldKeys->Active);
+
+            return skipped;
+        }();
+
+        return fields;
+    }
+
+    const std::set<PXR_NS::TfToken>&
+    propertyDiffSkippedFields()
+    {
+        static const std::set<PXR_NS::TfToken> fields = {
+            PXR_NS::SdfFieldKeys->TypeName,
+            PXR_NS::SdfFieldKeys->Default,
+            PXR_NS::SdfFieldKeys->TimeSamples,
+            PXR_NS::SdfFieldKeys->TargetPaths,
+            PXR_NS::SdfFieldKeys->ConnectionPaths,
+        };
+
+        return fields;
+    }
+
+    PXR_NS::UsdPrim
+    diffPrimAt(const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& path)
+    {
+        return stage ? stage->GetPrimAtPath(path) : PXR_NS::UsdPrim();
+    }
+} // anonymous namespace
+
+bool
+diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
+         const std::string& pathA,
+         const PXR_NS::UsdStageRefPtr& stageB,
+         const std::string& pathB,
+         const SceneDiffTimes& times,
+         ScenePrimDiff* diff)
+{
+    *diff = ScenePrimDiff();
+    if (!PXR_NS::SdfPath::IsValidPathString(pathA) || !PXR_NS::SdfPath::IsValidPathString(pathB)) {
+        return false;
+    }
+    const PXR_NS::SdfPath primPathA(pathA);
+    const PXR_NS::SdfPath primPathB(pathB);
+
+    if (!primPathA.IsAbsolutePath() || !primPathA.IsPrimPath() || !primPathB.IsAbsolutePath() || !primPathB.IsPrimPath()) {
+        return false;
+    }
+    const PXR_NS::UsdPrim a = diffPrimAt(stageA, primPathA);
+    const PXR_NS::UsdPrim b = diffPrimAt(stageB, primPathB);
+
+    diff->presentA = bool(a);
+    diff->presentB = bool(b);
+    if (!a || !b) {
+        if (a || b) {
+            addDiffEntry(diff, std::string(), b ? ScenePrimDiff::eAdded : ScenePrimDiff::eRemoved, std::string());
+        }
+
+        return true;
+    }
+    if ((get_pointer(stageA) == get_pointer(stageB)) && (primPathA == primPathB)) {
+        return true;
+    }
+    if (a.GetTypeName() != b.GetTypeName()) {
+        addDiffEntry(diff, std::string(), ScenePrimDiff::eChanged, "typeName");
+    }
+    if (a.GetSpecifier() != b.GetSpecifier()) {
+        addDiffEntry(diff, std::string(), ScenePrimDiff::eChanged, "specifier");
+    }
+    if (a.IsActive() != b.IsActive()) {
+        addDiffEntry(diff, std::string(), ScenePrimDiff::eChanged, "active");
+    }
+    diffMetadata(a, b, std::string(), primDiffSkippedFields(), diff);
+
+    std::set<std::string> names;
+    for (const PXR_NS::TfToken& name : a.GetPropertyNames()) {
+        names.insert(name.GetString());
+    }
+    for (const PXR_NS::TfToken& name : b.GetPropertyNames()) {
+        names.insert(name.GetString());
+    }
+    for (const std::string& name : names) {
+        const PXR_NS::TfToken token(name);
+        const PXR_NS::UsdProperty propertyA = a.GetProperty(token);
+        const PXR_NS::UsdProperty propertyB = b.GetProperty(token);
+
+        if (!propertyA.IsDefined() || !propertyB.IsDefined()) {
+            if (propertyA.IsDefined() || propertyB.IsDefined()) {
+                addDiffEntry(diff, name, propertyB.IsDefined() ? ScenePrimDiff::eAdded : ScenePrimDiff::eRemoved, std::string());
+            }
+            continue;
+        }
+        const PXR_NS::UsdAttribute attributeA = propertyA.As<PXR_NS::UsdAttribute>();
+        const PXR_NS::UsdAttribute attributeB = propertyB.As<PXR_NS::UsdAttribute>();
+
+        if (bool(attributeA) != bool(attributeB)) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "propertyType");
+            continue;
+        }
+        if (attributeA) {
+            diffAttribute(attributeA, attributeB, name, times, diff);
+        } else {
+            PXR_NS::SdfPathVector targetsA;
+            PXR_NS::SdfPathVector targetsB;
+            propertyA.As<PXR_NS::UsdRelationship>().GetTargets(&targetsA);
+            propertyB.As<PXR_NS::UsdRelationship>().GetTargets(&targetsB);
+            if (targetsA != targetsB) {
+                addDiffEntry(diff, name, ScenePrimDiff::eChanged, "targets");
+            }
+        }
+        diffMetadata(propertyA, propertyB, name, propertyDiffSkippedFields(), diff);
+    }
+
+    return true;
 }
 
 NodePtr

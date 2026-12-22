@@ -53,6 +53,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticleBirth.h"
 #include "Engine/Geo/GeoSdfCollide.h"
+#include "Engine/Geo/NanoVdbUpload.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GpuWeight.h"
 #include "Engine/KnobTypes.h"
@@ -65,7 +66,6 @@
 #include "Engine/Nodes/Particles/ParticleInteract.h"
 #include "Engine/ParallelRenderArgs.h"
 #ifdef NATRON_HAVE_GPU
-#include "Engine/Geo/NanoVdbUpload.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"

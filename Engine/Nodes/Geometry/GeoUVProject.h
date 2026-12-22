@@ -29,12 +29,15 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOUVPROJECT "GeoUVProject"
@@ -70,9 +73,10 @@ enum GeoUVAxisEnum {
 };
 
 struct GeoUVProjectParams {
-    // A group pattern over groupType's class; empty selects every element of attributeClass.
+    // A group pattern (see geoResolveGroupSelection()); empty selects every element of attributeClass.
     std::string group;
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    // Points or primitives; nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
     GeoUVProjectionEnum projection = eGeoUVProjectionPlanar;
     GeoUVAxisEnum axis = eGeoUVAxisZ;
     std::array<double, 3> translate = { 0., 0., 0. };
@@ -93,11 +97,11 @@ struct GeoUVProjectParams {
 /**
  * @brief Writes the attribute params.uvAttribute (float32 x3, w = 0, unless one with two or more
  * numeric components exists, whose first two are overwritten) of class params.attributeClass on the
- * elements params.group selects (a group pattern, see geoSelectElements(), over the class
- * params.groupType names; points or primitives). An empty group selects every element of the
- * attribute class: every live point, including those no primitive uses, or every live vertex.
- * Point group: the selected points, or for the vertex class the vertices on them. Primitive group:
- * the points those primitives use, or their vertices; points no primitive uses are never selected.
+ * elements params.group selects (see geoResolveGroupSelection(), read as points or primitives).
+ * An empty group selects every element of the attribute class: every live point, including those
+ * no primitive uses, or every live vertex. Point group: the selected points, or for the vertex
+ * class the vertices on them. Primitive group: the points those primitives use, or their
+ * vertices; points no primitive uses are never selected.
  * Elements outside the selection keep their uv.
  *
  * Both projections map a position to one uv, so every vertex of a point gets the same uv and the
@@ -190,8 +194,7 @@ private:
     double getFormatAspect() const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _projection;
     KnobChoiceWPtr _axis;
     KnobDoubleWPtr _translate;

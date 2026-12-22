@@ -52,7 +52,9 @@
 #include "RasterRegionTestEffect.h"
 #include "RenderBothWays.h"
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -61,6 +63,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/FrameRenderContext.h"
+#include "Engine/Gpu/GpuSizeClass.h"
 #include "Engine/GpuContext.h"
 #include "Engine/GpuPlacement.h"
 #include "Engine/GpuRegionStrips.h"
@@ -84,7 +87,6 @@
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
-#include "Engine/Gpu/GpuSizeClass.h"
 #endif
 
 NATRON_NAMESPACE_USING
@@ -250,7 +252,9 @@ protected:
         }
         GpuContextOptions options;
         options.mode = GpuResolvedMode::Force;
+#ifdef NATRON_HAVE_GPU
         options.device = gputest::cpuFallbackSelector();
+#endif
         // The context outlives SetUp() and logs again when it recovers from a device loss.
         std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
         options.infoLog = [unavailable](const std::string& line) {

@@ -143,7 +143,7 @@ isBlank(const std::string& text)
     return text.find_first_not_of(" \t\r\n") == std::string::npos;
 }
 
-constexpr GeoGroupTypeEnum kGroupTypes[] = { eGeoGroupTypePoints, eGeoGroupTypePrimitives, eGeoGroupTypeGuess };
+const GeoGroupSelectionRules kGroupRules { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives };
 
 bool
 isEmptyDetail(const GeoDetailConstPtr& detail)
@@ -164,7 +164,7 @@ struct Gathered {
 
 struct NodeSettings {
     std::string group;
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    std::optional<GeoSelectionClassEnum> groupType;
     GeoUsdConvertOptions options;
     bool copy = false;
     bool timeSamples = false;
@@ -339,38 +339,9 @@ GeoToUSD::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group"));
-    group->setName(kGeoToUSDParamGroup);
-    group->setHintToolTip(tr("The part of the geometry to put on the scene: element numbers and ranges (0-10, 0-20:2), "
-                             "group names or globs, * for everything, @attribute comparisons (@P.x<0), and the prefixes ! "
-                             "(everything the term does not select) and ^ (remove the term's elements). Blank means all "
-                             "of it. Prims keep the paths they have without a group.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
-
-    KnobChoicePtr groupType = createKnob<KnobChoice>(tr("Group Type"));
-    groupType->setName(kGeoToUSDParamGroupType);
-    groupType->setHintToolTip(tr("Whether the group pattern selects points or primitives.").toStdString());
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("points", tr("Points").toStdString(),
-                                       tr("The primitives whose points are all selected, and the selected points no "
-                                          "primitive uses.")
-                                           .toStdString()));
-        options.push_back(ChoiceOption("primitives", tr("Primitives").toStdString(),
-                                       tr("The selected primitives and the points they use.").toStdString()));
-        options.push_back(ChoiceOption("guess", tr("Guess from Group").toStdString(),
-                                       tr("The class the group pattern names: a group name means the class that has it, "
-                                          "and plain numbers mean primitives.")
-                                           .toStdString()));
-        groupType->populateChoices(options);
-    }
-    groupType->setDefaultValue(2);
-    groupType->setAnimationEnabled(false);
-    page->addKnob(groupType);
-    _groupType = groupType;
+    _group.declare(this, page, kGeoToUSDParamGroup, kGeoToUSDParamGroupType, kGroupRules,
+                   tr("The part of the geometry to put on the scene: the selected primitives and the points they use, and "
+                      "selected points no primitive uses. Prims keep the paths they have without a group."));
 
     KnobStringPtr pathAttributes = createKnob<KnobString>(tr("Path Attributes"));
     pathAttributes->setName(kGeoToUSDParamPathAttributes);
@@ -1015,14 +986,13 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     options.rootPath = rootPath;
     options.placeAtSource = true;
 
-    const KnobStringPtr group = node->_group.lock();
-    if (group) {
+    if (const KnobStringPtr group = node->_group.groupKnob()) {
         settings->group = group->getValue();
     }
-    const KnobChoicePtr groupType = node->_groupType.lock();
-    const int typeIndex = groupType ? groupType->getValue() : -1;
-    if ((typeIndex >= 0) && (typeIndex < (int)(sizeof(kGroupTypes) / sizeof(kGroupTypes[0])))) {
-        settings->groupType = kGroupTypes[typeIndex];
+    GeoSelectionClassEnum groupType = eGeoSelectionClassPrimitives;
+    const KnobChoicePtr typeKnob = node->_group.typeKnob();
+    if (typeKnob && geoSelectionClassFromId(typeKnob->getEntry(typeKnob->getValue()).id, &groupType)) {
+        settings->groupType = groupType;
     }
 
     options.pathAttributes.clear();
@@ -1501,57 +1471,38 @@ GeoToUSD::prepareSceneSources(const EvaluateSceneArgs& args,
 bool
 GeoToUSD::selectGeometry(const GeoDetailConstPtr& detail,
                          const std::string& group,
-                         GeoGroupTypeEnum groupType,
+                         std::optional<GeoSelectionClassEnum> groupType,
                          GeoDetailConstPtr* selected,
                          std::string* error)
 {
     *selected = detail;
-    if (!detail || isBlank(group)) {
+    if (!detail) {
         return true;
     }
     const GeoDetail& d = *detail;
-    if (groupType == eGeoGroupTypeGuess) {
-        const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypePrimitives };
-        if (!geoGuessGroupType(d, group, allowed, eGeoGroupTypePrimitives, &groupType, error)) {
-            return false;
-        }
-    }
-    if ((groupType != eGeoGroupTypePoints) && (groupType != eGeoGroupTypePrimitives)) {
-        if (error) {
-            *error = tr("The group selects points or primitives only.").toStdString();
-        }
-
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(d, group, groupType, kGroupRules, &selection, error)) {
         return false;
     }
+    if (selection.everything()) {
+        return true;
+    }
 
-    GeoElementMask primitives;
-    GeoElementMask points;
-    if (groupType == eGeoGroupTypePrimitives) {
-        primitives.assign(d.elementOffsetSize(eGeoAttribClassPrimitive), 0);
-        if (!geoSelectElements(d, eGeoAttribClassPrimitive, group, &primitives, error)) {
-            return false;
+    const GeoElementMask primitives = selection.primitives(d);
+    GeoElementMask points = geoPromotePrimitivesToPoints(d, primitives);
+    // A selected point of a primitive that is dropped would otherwise come out as a loose point.
+    const GeoElementMask picked = selection.points(d);
+    GeoElementMask used(d.elementOffsetSize(eGeoAttribClassPoint), 0);
+    d.vertexMap().forEachLive([&](GeoIndex /*index*/, GeoOffset v) {
+        const GeoOffset p = d.vertexPoint(v);
+        if ((p >= 0) && (std::size_t(p) < used.size())) {
+            used[std::size_t(p)] = 1;
         }
-        points = geoPromotePrimitivesToPoints(d, primitives);
-    } else {
-        GeoElementMask picked(d.elementOffsetSize(eGeoAttribClassPoint), 0);
-        if (!geoSelectElements(d, eGeoAttribClassPoint, group, &picked, error)) {
-            return false;
-        }
-        primitives = geoPromotePointsToPrimitives(d, picked, true);
-        points = geoPromotePrimitivesToPoints(d, primitives);
-        // A selected point of a primitive that is dropped would otherwise come out as a loose point.
-        GeoElementMask used(d.elementOffsetSize(eGeoAttribClassPoint), 0);
-        d.vertexMap().forEachLive([&](GeoIndex /*index*/, GeoOffset v) {
-            const GeoOffset p = d.vertexPoint(v);
-            if ((p >= 0) && (std::size_t(p) < used.size())) {
-                used[std::size_t(p)] = 1;
-            }
-        });
-        points.resize(picked.size(), 0);
-        for (std::size_t p = 0; p < picked.size(); ++p) {
-            if (picked[p] && !used[p]) {
-                points[p] = 1;
-            }
+    });
+    points.resize(std::max(points.size(), picked.size()), 0);
+    for (std::size_t p = 0; p < picked.size() && p < used.size(); ++p) {
+        if (picked[p] && !used[p]) {
+            points[p] = 1;
         }
     }
 

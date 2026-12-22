@@ -23,7 +23,9 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 

@@ -45,13 +45,13 @@ Fixes the F49 - ncnn Inference Switch UAT feedback from 2026-12-18, given by the
   - verify: a unit test on the session options. The real-model test runs on OpenVINO and on lavapipe Vulkan with finite output within ±2 times the input range.
   - size: M
 
-- [ ] M880.P2.T1 — Upscalers give junk images
+- [x] M880.P2.T1 — Upscalers give junk images
   - files: `Engine/Nodes/Transform/NeuralUpscale.cpp`, `Engine/Ai/TiledInference.cpp`, `Engine/Ai/NcnnBackend.cpp`, tests
   - approach: diagnose first. Prime suspect: P1.T3's mirrored frame-border context, which extends tiles past the frame and crops on unpack; for an upscaler the output tile is scaled, so the crop, offsets or blend weights may not be scaled. Also check each upscaler model's input/output range and channel order on ncnn against its manifest.
   - verify: a real-model test per bundled upscaler (CPU, and lavapipe Vulkan where it fits) compares the output with a bicubic upscale of the input: finite, in range, and close in low frequencies (no tiling seams, no shifted or garbled tiles); and a TiledInference unit test with scale 2 and 4 on an edge-sensitive fixture.
   - size: L
 
-- [ ] M880.P2.T2 — Upscalers feed the model a tone-mapped, gamut-compressed, clamped image
+- [x] M880.P2.T2 — Upscalers feed the model a tone-mapped, gamut-compressed, clamped image
   - files: `Engine/Nodes/Transform/NeuralUpscale.{h,cpp}`, the Model Colourspace knobs it uses, `Engine/Nodes/Transform/docs/NeuralUpscale.md`, `Tests/Native/NativeNeuralUpscale_Test.cpp`
   - approach: (user, 2026-12-22) convert the source into a tone-mapped and gamut-compressed space that handles the worst out-of-range values, clamp to 0–1, run the model, and invert back. Upscalers only; NeuralDenoise keeps its current conversion. Supersedes M207's "no automatic clamp" decision for NeuralUpscale.
   - verify: a test with a saturated ACEScg green and values above 1, upscaled with the default settings, gives finite output within a tolerance of a cubic upscale; the user's EXR repro (`.local/tmp/m880-p4/run.sh`) gives a clean image; NativeNeuralUpscaleTest passes.

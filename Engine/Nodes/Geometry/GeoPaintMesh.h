@@ -125,8 +125,8 @@ const GeoAttribute* geoPaintFindUv(const GeoDetail& detail,
 /**
  * @brief The first two components of @p uv at element @p offset.
  **/
-GfVec2f geoPaintReadUv(const GeoAttribute& uv,
-                       std::size_t offset);
+PXR_NS::GfVec2f geoPaintReadUv(const GeoAttribute& uv,
+                               std::size_t offset);
 
 /**
  * @brief Builds @p out from @p detail. @p aborted, when set, is polled between stages and every

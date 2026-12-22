@@ -546,6 +546,8 @@ struct KnobHelperPrivate
     ///A slave link CANNOT be master at the same time (i.e: if _slaveLinks[i] != NULL  then _masterLinks[i] == NULL )
     mutable QReadWriteLock mastersMutex; //< protects _masters & ignoreMasterPersistence & listeners
     MastersMap masters; //from what knob is slaved each curve if any
+    // As everHadExpression, for masters.
+    std::atomic<bool> everHadMaster { false };
     bool ignoreMasterPersistence; //< when true masters will not be serialized
 
     //Used when this knob is an alias of another knob. The other knob is set in "slaveForAlias"
@@ -595,6 +597,9 @@ struct KnobHelperPrivate
     std::vector<std::string> dimensionNames;
     mutable QMutex expressionMutex;
     std::vector<Expr> expressions;
+    // Lets every value read skip the mutex on the many knobs that never had an expression. Never
+    // cleared, so a reader needs no order between it and an expression being removed.
+    std::atomic<bool> everHadExpression { false };
     mutable QMutex lastRandomHashMutex;
     mutable U32 lastRandomHash;
 
@@ -4365,6 +4370,7 @@ KnobHelper::setExpressionInternal(int dimension,
         _imp->expressions[dimension].hasRet = hasRetVariable;
         _imp->expressions[dimension].expression = exprCpy;
         _imp->expressions[dimension].originalExpression = expression;
+        _imp->everHadExpression.store(true, std::memory_order_release);
         _imp->expressions[dimension].exprInvalid = exprInvalid;
         std::swap(function, _imp->expressions[dimension].function);
         // Without a function the first evaluation looks it up.
@@ -5653,6 +5659,9 @@ KnobHelper::getExpression(int dimension) const
     if (dimension == -1) {
         dimension = 0;
     }
+    if (!_imp->everHadExpression.load(std::memory_order_acquire)) {
+        return std::string();
+    }
     QMutexLocker k(&_imp->expressionMutex);
 
     return _imp->expressions[dimension].originalExpression;
@@ -6321,6 +6330,7 @@ KnobHelper::slaveToInternal(int dimension,
         _imp->ignoreMasterPersistence = ignoreMasterPersistence;
         _imp->masters[dimension].second = other;
         _imp->masters[dimension].first = otherDimension;
+        _imp->everHadMaster.store(true, std::memory_order_release);
     }
     moveHashedMetadataSourcesGeneration();
     invalidateContentHash();
@@ -6378,6 +6388,9 @@ KnobHelper::slaveToInternal(int dimension,
 std::pair<int, KnobIPtr> KnobHelper::getMaster(int dimension) const
 {
     assert( dimension >= 0 && dimension < (int)_imp->masters.size() );
+    if (!_imp->everHadMaster.load(std::memory_order_acquire)) {
+        return std::pair<int, KnobIPtr>(0, KnobIPtr());
+    }
     QReadLocker l(&_imp->mastersMutex);
     std::pair<int, KnobIPtr> ret = std::make_pair( _imp->masters[dimension].first, _imp->masters[dimension].second.lock() );
 

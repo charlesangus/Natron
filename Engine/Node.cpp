@@ -5520,7 +5520,7 @@ Node::setEffect(const EffectInstancePtr& effect)
 {
     ////Only called by the main-thread
     assert( QThread::currentThread() == qApp->thread() );
-    _imp->effect = effect;
+    _imp->publishEffect(effect);
     _imp->effect->adoptKnobLifetimes();
     _imp->hostedEffect.store(effect.get(), std::memory_order_release);
     _imp->effect->initializeData();
@@ -7703,15 +7703,15 @@ Node::message(MessageTypeEnum type,
 
     switch (type) {
     case eMessageTypeInfo:
-        Dialogs::informationDialog(getLabel_mt_safe(), content);
+        Notifications::info(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeWarning:
-        Dialogs::warningDialog(getLabel_mt_safe(), content);
+        Notifications::warning(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeError:
-        Dialogs::errorDialog(getLabel_mt_safe(), content);
+        Notifications::error(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeQuestion:

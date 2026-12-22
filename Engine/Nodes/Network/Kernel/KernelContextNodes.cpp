@@ -29,6 +29,7 @@
 #include <cctype>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 
 #include <QCoreApplication>
@@ -208,7 +209,7 @@ nameAttribute()
 }
 
 NetworkNodeLayout
-baseLayout(const char* pluginId,
+baseLayout(const std::string& pluginId,
            const char* label,
            const char* description,
            EffectInstance* (*build)(NodePtr))
@@ -242,7 +243,7 @@ addContextOutputs(const KernelContext& context,
 NetworkNodeLayout
 contextLayout(const KernelContext& context)
 {
-    NetworkNodeLayout layout = baseLayout(PLUGINID_KERNEL_CONTEXT, "Context",
+    NetworkNodeLayout layout = baseLayout(kernelContextPluginId(context, KernelContextPlugin::Context), "Context",
                                           "What the kernel knows about the element it runs on: its element numbers, the counts of "
                                           "the geometry, the time, and the standard attributes.",
                                           &KernelContextNode::BuildEffect);
@@ -256,7 +257,7 @@ contextLayout(const KernelContext& context)
 NetworkNodeLayout
 graphInputLayout(const KernelContext& context)
 {
-    NetworkNodeLayout layout = baseLayout(PLUGINID_KERNEL_GRAPHINPUT, "Input",
+    NetworkNodeLayout layout = baseLayout(kernelContextPluginId(context, KernelContextPlugin::GraphInput), "Input",
                                           "One of the graph's inputs. Its outputs read the element of that input whose number "
                                           "is the number of the element the kernel runs on: its element numbers, the counts of "
                                           "that input's geometry, the time, and the standard attributes. Input 0 is the "
@@ -273,7 +274,7 @@ graphInputLayout(const KernelContext& context)
 NetworkNodeLayout
 outputLayout(const KernelContext& context)
 {
-    NetworkNodeLayout layout = baseLayout(PLUGINID_KERNEL_OUTPUT, "Output",
+    NetworkNodeLayout layout = baseLayout(kernelContextPluginId(context, KernelContextPlugin::Output), "Output",
                                           "The result of the kernel: each standard attribute connected here is written back to the "
                                           "element the kernel runs on. An attribute with nothing connected is left as it is.",
                                           &KernelOutputNode::BuildEffect);
@@ -353,7 +354,7 @@ writeAttributeLayout()
 NetworkNodeLayout
 readFromInputLayout(const KernelContext& context)
 {
-    NetworkNodeLayout layout = baseLayout(PLUGINID_KERNEL_READFROMINPUT, "Read From Input",
+    NetworkNodeLayout layout = baseLayout(kernelContextPluginId(context, KernelContextPlugin::ReadFromInput), "Read From Input",
                                           "Reads an attribute of an element of one of the kernel's inputs, such as the Second geometry.",
                                           &KernelReadFromInputNode::BuildEffect);
 
@@ -463,6 +464,20 @@ valueTypeIndex(const std::string& type)
     return -1;
 }
 
+struct ContextPluginRegistry {
+    std::mutex mutex;
+    std::set<std::string> registeredContexts;
+    std::map<std::string, std::string> contextOfPlugin;
+};
+
+ContextPluginRegistry&
+contextPluginRegistry()
+{
+    static ContextPluginRegistry registry;
+
+    return registry;
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 const std::vector<std::string>&
@@ -513,26 +528,94 @@ isKernelAttributeName(const std::string& name)
     return std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum((unsigned char)c) || (c == '_'); });
 }
 
+std::string
+kernelContextPluginId(const KernelContext& context,
+                      KernelContextPlugin kind)
+{
+    const char* geometryId = PLUGINID_KERNEL_CONTEXT;
+    const char* name = "Context";
+
+    switch (kind) {
+    case KernelContextPlugin::Context:
+        break;
+    case KernelContextPlugin::GraphInput:
+        geometryId = PLUGINID_KERNEL_GRAPHINPUT;
+        name = "GraphInput";
+        break;
+    case KernelContextPlugin::Output:
+        geometryId = PLUGINID_KERNEL_OUTPUT;
+        name = "Output";
+        break;
+    case KernelContextPlugin::ReadFromInput:
+        geometryId = PLUGINID_KERNEL_READFROMINPUT;
+        name = "ReadFromInput";
+        break;
+    }
+    const std::string id = context.getId();
+    if (id == kKernelContextIdGeometry) {
+        return geometryId;
+    }
+
+    return "kernel_" + id + "_" + name;
+}
+
+std::string
+kernelContextIdOfPlugin(const std::string& pluginId)
+{
+    ContextPluginRegistry& registry = contextPluginRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const std::map<std::string, std::string>::const_iterator found = registry.contextOfPlugin.find(pluginId);
+
+    return (found == registry.contextOfPlugin.end()) ? std::string() : found->second;
+}
+
+bool
+kernelContextHostsPlugin(const KernelContext* context,
+                         const std::string& pluginId)
+{
+    if (!context) {
+        return true;
+    }
+    const std::string owner = kernelContextIdOfPlugin(pluginId);
+
+    return owner.empty() || (owner == context->getId());
+}
+
 void
 registerKernelContextPlugins(const KernelContext& context)
 {
-    static std::once_flag once;
-
-    std::call_once(once, [&context]() {
-        const NetworkNodeLayout layouts[] = {
-            contextLayout(context),
-            graphInputLayout(context),
-            outputLayout(context),
-            readAttributeLayout(),
-            writeAttributeLayout(),
-            readFromInputLayout(context),
-        };
-        for (const NetworkNodeLayout& layout : layouts) {
-            if (const NetworkNodeLayout* added = NetworkNode::addLayout(layout)) {
-                (void)NetworkNode::registerPlugin(*added);
-            }
+    const std::string id = context.getId();
+    ContextPluginRegistry& registry = contextPluginRegistry();
+    bool withShared = false;
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        if (!registry.registeredContexts.insert(id).second) {
+            return;
         }
-    });
+        withShared = (registry.registeredContexts.size() == 1);
+    }
+
+    std::vector<NetworkNodeLayout> layouts = {
+        contextLayout(context),
+        graphInputLayout(context),
+        outputLayout(context),
+    };
+    if (withShared) {
+        layouts.push_back(readAttributeLayout());
+        layouts.push_back(writeAttributeLayout());
+    }
+    layouts.push_back(readFromInputLayout(context));
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        for (const KernelContextPlugin kind : { KernelContextPlugin::Context, KernelContextPlugin::GraphInput, KernelContextPlugin::Output, KernelContextPlugin::ReadFromInput }) {
+            registry.contextOfPlugin[kernelContextPluginId(context, kind)] = id;
+        }
+    }
+    for (const NetworkNodeLayout& layout : layouts) {
+        if (const NetworkNodeLayout* added = NetworkNode::addLayout(layout)) {
+            (void)NetworkNode::registerPlugin(*added);
+        }
+    }
 }
 
 KernelContextNode::KernelContextNode(NodePtr node)

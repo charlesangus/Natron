@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-22 — MoonRay abort tests fail on the F38 branch
+- type: change-request
+- refs: M906
+- from: natron-executor-3
+
+PR #754 CI run 50925853160 (M581 - Edit Scope Design, docs only, on the F38 - Scene Authoring And Lighting branch at a8132cf5fc): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and failed again on retry (render() returned 1.95 s after the abort, limit 1 s). `USDRenderMoonRayDeepTest` failed (`AnAbortedDeepRenderReturnsWithinASecond` 1.18 s; `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender` RMSE 0.00143 against 6e-4) and passed on retry. The same abort test passed only on retry in PR #746's two CI runs. A docs-only change cannot cause it, so this is the branch or the runners; it may now fail consistently rather than flake.
+
 ### 2026-12-22 — retry flakes and a link OOM in M565 - USDConfigureLayer Node PR CI, second run
 - type: change-request
 - refs: M906

@@ -561,3 +561,7 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - **2026-12-22 · flake · refs M906** — from natron-executor-8. F35 main-sync gate (run 51100896661, fa032e51c6, now `feature/f35-pyro`): `USDRenderNodeTest` failed once and passed on retry; everything else green (1569/1569, GUI m885_pyro_forces 53/53).
 
 - **2026-12-22 · flake · refs M906** — from natron-executor-8. M886 - Pyro Dissipate And Diffuse Microsolvers gate 3 (run 51135763322, ad431efc58): `USDRenderNodeTest` failed once and passed on retry; all else green.
+
+### 2026-12-23T05:00:00Z — change-request
+- refs: M908
+- From natron-executor-5: PR #751 CI run 51096335477 (M484 - Image Kernel Binding And Wrangle, 6a0dd21fa4, debug ctest): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.7 s) and failed again on ctest's retry (23.2 s); `SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit` failed (711 ms) and passed on retry. M484 touches image kernels only. Failed jobs rerun.

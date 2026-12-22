@@ -3895,6 +3895,14 @@ GeoDisplay::prepareEdits()
     }
 }
 
+void
+GeoDisplay::prepareSharedEdits(const SceneStage& stage)
+{
+    if (_imp->levelSetLayer) {
+        _imp->levelSets.prepare(stage.getStage(), _imp->levelSetLayer);
+    }
+}
+
 bool
 GeoDisplay::editStage(SceneStage& stage,
                       bool* renderChanged)

@@ -41,7 +41,8 @@ NATRON_NAMESPACE_ENTER
  * @brief Draws the USD volumes of a 3D view's stage whose fields are level sets as their
  * isosurfaces: an over in a layer of the view's own retypes each such volume to a mesh of the
  * zero isosurface of its fields, at the view's time. The prim's transform is left as it is, and
- * the mesh is in the space the grids' own transforms map to, so it sits where the volume does.
+ * each field's mesh is mapped from its grid's world space through the field prim's transform
+ * into the volume's, so it sits where the field does, wherever in the scene the field prim is.
  *
  * Grids are read and meshed on threads of their own, so edit() never waits on a file or a
  * mesher; it authors what is ready and asks for the rest, and the listener tells when another
@@ -50,8 +51,9 @@ NATRON_NAMESPACE_ENTER
  * the work a previous time or stage asked for is dropped. Volumes inside instances are not
  * drawn this way: an over cannot reach an instance proxy.
  *
- * edit() and hasPendingEdits() run on the thread syncing the view; setTimeCode() and
- * setAdaptivity() on any.
+ * prepare() finds the volumes, walking what changed of the stage, with the stage held for
+ * reading only; edit() authors with it held exclusively, and walks nothing. prepare(), edit() and
+ * hasPendingEdits() run on the thread syncing the view; setTimeCode() and setAdaptivity() on any.
  **/
 class LevelSetDisplay {
 public:
@@ -80,10 +82,22 @@ public:
     bool hasPendingEdits() const;
 
     /**
+     * @brief Finds the volumes of @p stage that edit() may draw into @p layer: all of them the
+     * first time, or for another stage or layer, then those under the prims resynced since.
+     * Does nothing when @p layer is null or not in the local layer stack of @p stage. Reads the
+     * stage only, so a shared lock on it is enough.
+     **/
+    void prepare(const PXR_NS::UsdStageRefPtr& stage,
+                 const PXR_NS::SdfLayerHandle& layer);
+
+    /**
      * @brief Authors in @p layer, a layer @p stage composes and that nothing else edits, the
-     * meshes of the level-set volumes of @p stage, and removes those of volumes gone. True if
-     * the layer changed, false and nothing authored when @p layer is null or not in the local
-     * layer stack of @p stage. Holds the stage as the caller's exclusive lock on it lets it.
+     * meshes of the level-set volumes the last prepare() found, and removes those of volumes
+     * gone, or those authored in another layer or for another stage. Until prepare() has found
+     * the volumes of this stage and layer, authors none and asks the listener for another edit.
+     * True if a layer changed; false, and nothing authored or forgotten, when @p layer is null
+     * or not in the local layer stack of @p stage. Holds the stage as the caller's exclusive
+     * lock on it lets it.
      **/
     bool edit(const PXR_NS::UsdStageRefPtr& stage,
               const PXR_NS::SdfLayerHandle& layer);

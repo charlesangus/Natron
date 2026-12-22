@@ -34,6 +34,7 @@
 #include <deque>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -72,8 +73,11 @@ struct Volume {
     PXR_NS::SdfPath path;
     // In field relationship name order, those with no file at the time left out.
     std::vector<Field> fields;
-    // Whether any field's file, grid or class may change with time, so that another frame may
-    // name other grids.
+    // Per field, what maps its grids' world space into the volume prim's local space: the
+    // field prim's local-to-world transform, then the inverse of the volume's, at the time.
+    std::vector<PXR_NS::GfMatrix4d> toVolume;
+    // Whether any field's file, grid, class or transform relative to the volume may change with
+    // time, so that another frame may show other grids or place them elsewhere.
     bool timeVarying = false;
 };
 
@@ -114,10 +118,19 @@ inline constexpr std::size_t kLevelSetGridBudget = std::size_t(1) << 30;
  * again. A read that fails is cached as failed, with its error. Grids leave least recently used
  * first once their total memory passes the budget; the one read last always stays.
  *
+ * find() and request() never look at the disk: they key by the stamp FileStampRegistry has
+ * recorded, and a field whose file has none is stamped on the reading thread. A read is pinned
+ * to the identity recorded with that stamp: a file that is another one on disk, before or after
+ * the read, is cached as failed with FileStampRegistry::changedOnDiskMessage(), until Reload
+ * invalidates its stamp.
+ *
  * Each request() replaces the reads queued before it and stops the read in progress unless the
- * requests passed include it: only what the view shows at the time is read. A grid's content hash is
- * computed on that thread too, so that meshing keys cost the view nothing. The listener is called
- * on that thread after each read lands. Thread-safe.
+ * requests passed include it: only what the view shows at the time is read. Each read runs on a
+ * thread of its own, which the reading thread stops waiting for once the read is stopped, since
+ * OpenVDB cannot stop within a grid: the next read starts at once and the stopped one's result is
+ * dropped when it ends. A grid's content hash is computed on the read's thread too, so that
+ * meshing keys cost the view nothing. The listener is called on the reading thread after each
+ * read lands. Thread-safe.
  **/
 class LevelSetGridLoader {
 public:
@@ -148,6 +161,9 @@ public:
 
     /** @brief Called on the reading thread as each read starts; for tests. */
     void setStartHook(const std::function<void()>& hook);
+
+    /** @brief Called on a read's own thread before it opens the file; for tests. */
+    void setReadHook(const std::function<void(const LevelSetFields::Field&)>& hook);
 
     /** @brief No read queued or in progress. */
     bool isIdle() const;
@@ -183,11 +199,18 @@ private:
 
     typedef std::list<std::pair<Key, Entry>> Entries;
 
-    Key keyOf(const LevelSetFields::Field& field) const;
+    struct Read;
+
+    // False when the file has no recorded stamp yet. Never looks at the disk.
+    static bool recordedKey(const LevelSetFields::Field& field,
+                            Key* key);
     // Needs _mutex.
     void insertLocked(const Key& key,
                       Entry entry);
     void run();
+    // Joins the stopped reads that have ended; with @p room, first waits for the oldest while
+    // more than that many are still running.
+    void reapStopped(std::size_t room);
 
     mutable std::mutex _mutex;
     std::condition_variable _wake;
@@ -196,17 +219,22 @@ private:
     // Most recently used first.
     Entries _entries;
     std::unordered_map<Key, Entries::iterator, Key::Hash> _index;
-    std::deque<Key> _queue;
+    std::deque<LevelSetFields::Field> _queue;
     bool _busy = false;
-    Key _current;
+    LevelSetFields::Field _current;
+    // Set by a request() that leaves out _current, before or after its read starts.
+    bool _currentStopped = false;
+    std::shared_ptr<Read> _read;
     bool _quit = false;
     bool _notify = false;
     U64 _landed = 0;
     U64 _reads = 0;
-    std::atomic<bool> _abort { false };
     std::mutex _listenerMutex;
     std::function<void()> _listener;
     std::function<void()> _startHook;
+    std::function<void(const LevelSetFields::Field&)> _readHook;
+    // The reading thread's alone, then the destructor's once that thread has ended.
+    std::vector<std::pair<std::thread, std::shared_ptr<Read>>> _stopped;
     std::thread _thread;
 };
 

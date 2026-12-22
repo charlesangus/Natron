@@ -160,6 +160,8 @@ public:
 
     void prepareEdits() override;
 
+    void prepareSharedEdits(const SceneStage& stage) override;
+
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
 

@@ -77,28 +77,53 @@ setAttribute(const SdfPrimSpecHandle& prim,
     }
 }
 
-// The fields' meshes as one mesh: a volume of several level sets shows them all.
+// The fields' meshes as one mesh in the volume's space: a volume of several level sets shows
+// them all.
 void
 authorMeshOver(const SdfPrimSpecHandle& prim,
-               const std::vector<GeoVDBDisplayMeshConstPtr>& meshes)
+               const std::vector<GeoVDBDisplayMeshConstPtr>& meshes,
+               const std::vector<GfMatrix4d>& toVolume)
 {
     VtVec3fArray points;
     VtVec3fArray normals;
     VtIntArray counts;
     VtIntArray indices;
     GfRange3f extent;
-    for (const GeoVDBDisplayMeshConstPtr& mesh : meshes) {
+    for (std::size_t m = 0; m < meshes.size(); ++m) {
+        const GeoVDBDisplayMesh& mesh = *meshes[m];
+        const GfMatrix4d& transform = toVolume[m];
+        const bool identity = (transform == GfMatrix4d(1.));
+        const GfMatrix4d normalTransform = identity ? transform : transform.GetInverse().GetTranspose();
+        // A mirroring transform turns the faces inside out unless their winding is reversed too.
+        const bool mirrored = !identity && (transform.GetDeterminant3() < 0.);
         const int base = int(points.size());
-        const std::size_t pointCount = mesh->points.size() / 3;
+        const std::size_t pointCount = mesh.points.size() / 3;
         for (std::size_t i = 0; i < pointCount; ++i) {
-            const GfVec3f p(mesh->points[i * 3], mesh->points[i * 3 + 1], mesh->points[i * 3 + 2]);
+            GfVec3f p(mesh.points[i * 3], mesh.points[i * 3 + 1], mesh.points[i * 3 + 2]);
+            GfVec3f n(mesh.normals[i * 3], mesh.normals[i * 3 + 1], mesh.normals[i * 3 + 2]);
+            if (!identity) {
+                p = GfVec3f(transform.Transform(GfVec3d(p)));
+                const GfVec3d moved = normalTransform.TransformDir(GfVec3d(n));
+                const double length = moved.GetLength();
+                n = (length > 0.) ? GfVec3f(moved / length) : n;
+            }
             points.push_back(p);
             extent.UnionWith(p);
-            normals.push_back(GfVec3f(mesh->normals[i * 3], mesh->normals[i * 3 + 1], mesh->normals[i * 3 + 2]));
+            normals.push_back(n);
         }
-        counts.insert(counts.end(), mesh->faceVertexCounts.begin(), mesh->faceVertexCounts.end());
-        for (int index : mesh->faceVertexIndices) {
-            indices.push_back(base + index);
+        counts.insert(counts.end(), mesh.faceVertexCounts.begin(), mesh.faceVertexCounts.end());
+        if (!mirrored) {
+            for (int index : mesh.faceVertexIndices) {
+                indices.push_back(base + index);
+            }
+            continue;
+        }
+        std::size_t start = 0;
+        for (int count : mesh.faceVertexCounts) {
+            for (int k = count - 1; k >= 0; --k) {
+                indices.push_back(base + mesh.faceVertexIndices[start + std::size_t(k)]);
+            }
+            start += std::size_t(count);
         }
     }
     VtVec3fArray bounds(2, GfVec3f(0.f));
@@ -142,6 +167,7 @@ struct LevelSetDisplay::Implementation
     struct Authored {
         // Null until meshes are authored: the over then retypes the prim alone.
         std::vector<GeoVDBDisplayMeshConstPtr> meshes;
+        std::vector<GfMatrix4d> toVolume;
         bool meshesAuthored = false;
     };
 
@@ -180,9 +206,15 @@ struct LevelSetDisplay::Implementation
     U64 editedLoads = 0;
     U64 editedMeshes = 0;
 
+    // What edit() last authored into.
     UsdStageWeakPtr stage;
     SdfLayerHandle layer;
+    UsdStageWeakPtr watched;
     TfNotice::Key key;
+    // The volumes prepare() last found, in scanStage ignoring scanLayer; edit() walks nothing.
+    bool scanned = false;
+    UsdStageWeakPtr scanStage;
+    SdfLayerHandle scanLayer;
     std::set<SdfPath> candidates;
     std::map<SdfPath, Authored> authored;
 
@@ -217,58 +249,60 @@ struct LevelSetDisplay::Implementation
 
     void watch(const UsdStageRefPtr& next)
     {
+        if (watched && (get_pointer(watched) == get_pointer(next))) {
+            return;
+        }
         TfNotice::Revoke(key);
-        stage = UsdStageWeakPtr(next);
+        watched = UsdStageWeakPtr(next);
+        scanned = false;
         if (next) {
             key = TfNotice::Register(TfCreateWeakPtr(this), &Implementation::changed, UsdStageWeakPtr(next));
         }
     }
 
-    void addCandidates(const UsdPrim& root)
+    bool resyncPending()
+    {
+        std::lock_guard<std::mutex> lock(noticeMutex);
+
+        return !resynced.empty();
+    }
+
+    void addCandidates(const UsdPrim& root,
+                       const SdfLayerHandle& ignored)
     {
         for (const UsdPrim& prim : UsdPrimRange(root)) {
-            if (LevelSetFields::typeNameIgnoring(prim, layer) == volumeType()) {
+            if (LevelSetFields::typeNameIgnoring(prim, ignored) == volumeType()) {
                 candidates.insert(prim.GetPath());
             }
         }
     }
 
-    void rescan(const UsdStageRefPtr& stagePtr,
-                bool full)
+    // Removes every over authored, from the layer they were authored in while it lives.
+    bool removeAuthored()
     {
-        SdfPathVector paths;
-        {
-            std::lock_guard<std::mutex> lock(noticeMutex);
-            paths.swap(resynced);
+        bool removed = false;
+        if (layer && !authored.empty()) {
+            const Authoring scope(this);
+            SdfChangeBlock block;
+            for (const auto& entry : authored) {
+                removeMeshOver(layer, entry.first);
+            }
+            removed = true;
         }
-        if (full) {
-            candidates.clear();
-            addCandidates(stagePtr->GetPseudoRoot());
+        authored.clear();
 
-            return;
-        }
-        std::sort(paths.begin(), paths.end());
-        SdfPath::RemoveDescendentPaths(&paths);
-        for (const SdfPath& path : paths) {
-            if (path.IsAbsoluteRootPath()) {
-                candidates.clear();
-            } else {
-                candidates.erase(candidates.lower_bound(path), std::find_if(candidates.lower_bound(path), candidates.end(), [&path](const SdfPath& p) {
-                                     return !p.HasPrefix(path);
-                                 }));
-            }
-            const UsdPrim prim = stagePtr->GetPrimAtPath(path);
-            if (prim) {
-                addCandidates(prim);
-            }
-        }
+        return removed;
     }
 
     void forget()
     {
         TfNotice::Revoke(key);
+        watched = UsdStageWeakPtr();
         stage = UsdStageWeakPtr();
         layer = SdfLayerHandle();
+        scanned = false;
+        scanStage = UsdStageWeakPtr();
+        scanLayer = SdfLayerHandle();
         candidates.clear();
         authored.clear();
         {
@@ -320,7 +354,7 @@ LevelSetDisplay::setListener(const std::function<void()>& listener)
 bool
 LevelSetDisplay::hasPendingEdits() const
 {
-    if (!_imp->edited || _imp->dirty || (_imp->adaptivity != _imp->editedAdaptivity)) {
+    if (!_imp->edited || _imp->dirty || (_imp->adaptivity != _imp->editedAdaptivity) || !_imp->scanned) {
         return true;
     }
     if (_imp->timeVarying && (_imp->timeCode != _imp->editedTime)) {
@@ -330,35 +364,72 @@ LevelSetDisplay::hasPendingEdits() const
     return (_imp->pending > 0) && ((_imp->loader.getLandedCount() != _imp->editedLoads) || (_imp->mesher.getLandedCount() != _imp->editedMeshes));
 }
 
+void
+LevelSetDisplay::prepare(const UsdStageRefPtr& stage,
+                         const SdfLayerHandle& layer)
+{
+    if (!stage || !layer || !stage->HasLocalLayer(layer)) {
+        return;
+    }
+    _imp->watch(stage);
+    SdfPathVector paths;
+    {
+        std::lock_guard<std::mutex> lock(_imp->noticeMutex);
+        paths.swap(_imp->resynced);
+    }
+    const bool sameScan = _imp->scanned && (get_pointer(_imp->scanStage) == get_pointer(stage)) && (layer == _imp->scanLayer);
+    std::sort(paths.begin(), paths.end());
+    SdfPath::RemoveDescendentPaths(&paths);
+    const bool full = !sameScan || (!paths.empty() && paths.front().IsAbsoluteRootPath());
+    if (full) {
+        _imp->candidates.clear();
+        _imp->addCandidates(stage->GetPseudoRoot(), layer);
+    } else {
+        for (const SdfPath& path : paths) {
+            const auto first = _imp->candidates.lower_bound(path);
+            _imp->candidates.erase(first, std::find_if(first, _imp->candidates.end(), [&path](const SdfPath& p) {
+                                       return !p.HasPrefix(path);
+                                   }));
+            const UsdPrim prim = stage->GetPrimAtPath(path);
+            if (prim) {
+                _imp->addCandidates(prim, layer);
+            }
+        }
+    }
+    _imp->scanned = true;
+    _imp->scanStage = UsdStageWeakPtr(stage);
+    _imp->scanLayer = layer;
+    if (full || !paths.empty()) {
+        _imp->dirty = true;
+    }
+}
+
 bool
 LevelSetDisplay::edit(const UsdStageRefPtr& stage,
                       const SdfLayerHandle& layer)
 {
     // Overs in a layer the stage does not compose would never be drawn, yet would be counted
-    // as shown.
+    // as shown. What was authored before stays, and stays tracked, for a later edit() to update
+    // or remove.
     if (!stage || !layer || !stage->HasLocalLayer(layer)) {
-        _imp->forget();
-
         return false;
     }
     bool changed = false;
     const bool sameStage = _imp->stage && (get_pointer(_imp->stage) == get_pointer(stage));
-    const bool full = !_imp->edited || !sameStage || (layer != _imp->layer);
-    if (full) {
-        const bool sameLayer = (layer == _imp->layer);
-        if (sameLayer && !_imp->authored.empty()) {
-            const Implementation::Authoring scope(_imp.get());
-            SdfChangeBlock block;
-            for (const auto& entry : _imp->authored) {
-                removeMeshOver(layer, entry.first);
-            }
-            changed = true;
-        }
-        _imp->authored.clear();
+    if (!sameStage || (layer != _imp->layer)) {
+        changed = _imp->removeAuthored();
+        _imp->stage = UsdStageWeakPtr(stage);
         _imp->layer = layer;
-        if (!sameStage) {
-            _imp->watch(stage);
-        }
+        _imp->watch(stage);
+    }
+    if (!_imp->scanned || (get_pointer(_imp->scanStage) != get_pointer(stage)) || (layer != _imp->scanLayer)) {
+        // Finding the volumes walks the stage, which the exclusive lock held here would keep
+        // paints out of for its whole length: prepare() does it under a shared one.
+        _imp->scanned = false;
+        _imp->dirty = true;
+        _imp->loader.notify();
+
+        return changed;
     }
     // Before anything is read, so that whatever lands or changes from here on asks for another edit.
     _imp->dirty = false;
@@ -366,12 +437,17 @@ LevelSetDisplay::edit(const UsdStageRefPtr& stage,
     const U64 meshes = _imp->mesher.getLandedCount();
     const double time = _imp->timeCode;
     const double adaptivity = _imp->adaptivity;
-    _imp->rescan(stage, full);
+    if (_imp->resyncPending()) {
+        // What prepare() found may be stale: the edit after the next prepare() catches up.
+        _imp->dirty = true;
+        _imp->loader.notify();
+    }
 
     struct Shown {
         SdfPath path;
         bool ready = false;
         std::vector<GeoVDBDisplayMeshConstPtr> meshes;
+        std::vector<GfMatrix4d> toVolume;
     };
     std::vector<Shown> shown;
     std::vector<LevelSetFields::Field> loadRequests;
@@ -379,7 +455,7 @@ LevelSetDisplay::edit(const UsdStageRefPtr& stage,
     bool timeVarying = false;
     for (const SdfPath& path : _imp->candidates) {
         const UsdPrim prim = stage->GetPrimAtPath(path);
-        if (!prim) {
+        if (!prim || (LevelSetFields::typeNameIgnoring(prim, layer) != volumeType())) {
             continue;
         }
         LevelSetFields::Volume volume;
@@ -393,7 +469,8 @@ LevelSetDisplay::edit(const UsdStageRefPtr& stage,
         entry.ready = true;
         bool anyGrid = false;
         bool waiting = false;
-        for (const LevelSetFields::Field& field : volume.fields) {
+        for (std::size_t f = 0; f < volume.fields.size(); ++f) {
+            const LevelSetFields::Field& field = volume.fields[f];
             bool failed = false;
             const GeoVDBGridConstPtr grid = _imp->loader.find(field, &failed);
             if (failed) {
@@ -411,6 +488,7 @@ LevelSetDisplay::edit(const UsdStageRefPtr& stage,
             const GeoVDBDisplayMeshConstPtr mesh = _imp->mesher.find(*grid, request.adaptivity);
             if (mesh) {
                 entry.meshes.push_back(mesh);
+                entry.toVolume.push_back(volume.toVolume[f]);
             } else {
                 meshRequests.push_back(std::move(request));
                 waiting = true;
@@ -449,9 +527,10 @@ LevelSetDisplay::edit(const UsdStageRefPtr& stage,
             }
             if (entry.ready) {
                 ++ready;
-                if (!state.meshesAuthored || (state.meshes != entry.meshes)) {
-                    authorMeshOver(prim, entry.meshes);
+                if (!state.meshesAuthored || (state.meshes != entry.meshes) || (state.toVolume != entry.toVolume)) {
+                    authorMeshOver(prim, entry.meshes, entry.toVolume);
                     state.meshes = entry.meshes;
+                    state.toVolume = entry.toVolume;
                     state.meshesAuthored = true;
                     changed = true;
                 }

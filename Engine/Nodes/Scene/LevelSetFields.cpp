@@ -26,11 +26,14 @@
 #include "LevelSetFields.h"
 
 #include <algorithm>
+#include <set>
 #include <utility>
 
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
 
+#include <pxr/usd/usdGeom/xformCache.h>
+#include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
 #include <pxr/usd/usdVol/tokens.h>
 #include <pxr/usd/usdVol/volume.h>
@@ -40,6 +43,47 @@ PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_ENTER
 
 namespace LevelSetFields {
+
+namespace {
+
+    std::set<SdfPath>
+    pathToRoot(UsdPrim prim)
+    {
+        std::set<SdfPath> paths;
+        for (; prim && !prim.IsPseudoRoot(); prim = prim.GetParent()) {
+            paths.insert(prim.GetPath());
+        }
+
+        return paths;
+    }
+
+    // Only the prims above one of the two and not the other move the field relative to the volume.
+    bool
+    placementMightBeTimeVarying(const UsdPrim& field,
+                                const UsdPrim& volume)
+    {
+        const std::set<SdfPath> fieldPath = pathToRoot(field);
+        const std::set<SdfPath> volumePath = pathToRoot(volume);
+        const UsdStagePtr stage = field.GetStage();
+        const auto varies = [&stage](const std::set<SdfPath>& paths,
+                                     const std::set<SdfPath>& shared) {
+            for (const SdfPath& path : paths) {
+                if (shared.count(path)) {
+                    continue;
+                }
+                const UsdGeomXformable xformable(stage->GetPrimAtPath(path));
+                if (xformable && xformable.TransformMightBeTimeVarying()) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        return varies(fieldPath, volumePath) || varies(volumePath, fieldPath);
+    }
+
+} // namespace
 
 TfToken
 typeNameIgnoring(const UsdPrim& prim,
@@ -65,9 +109,13 @@ collectVolume(const UsdPrim& prim,
 {
     volume->path = prim.GetPath();
     volume->fields.clear();
+    volume->toVolume.clear();
     volume->timeVarying = false;
     bool fog = false;
     const UsdStagePtr stage = prim.GetStage();
+    UsdGeomXformCache xforms(time);
+    GfMatrix4d worldToVolume(1.);
+    bool volumePlaced = false;
     for (const auto& binding : UsdVolVolume(prim).GetFieldPaths()) {
         const UsdPrim fieldPrim = stage->GetPrimAtPath(binding.second);
         if (!fieldPrim || !fieldPrim.IsA<UsdVolOpenVDBAsset>()) {
@@ -104,6 +152,14 @@ collectVolume(const UsdPrim& prim,
         nameAttr.Get(&gridName, time);
         field.gridName = gridName.GetString();
         indexAttr.Get(&field.index, time);
+        if (!volumePlaced) {
+            worldToVolume = xforms.GetLocalToWorldTransform(prim).GetInverse();
+            volumePlaced = true;
+        }
+        volume->toVolume.push_back(xforms.GetLocalToWorldTransform(fieldPrim) * worldToVolume);
+        if (!volume->timeVarying && placementMightBeTimeVarying(fieldPrim, prim)) {
+            volume->timeVarying = true;
+        }
         volume->fields.push_back(std::move(field));
     }
 
@@ -162,6 +218,40 @@ LevelSetGridLoader::Key::Hash::operator()(const Key& key) const
     return h;
 }
 
+namespace {
+
+// Stopped reads still take disk bandwidth and memory until OpenVDB returns: past this many, the
+// next read waits for the oldest to end.
+const std::size_t kMaxStoppedReads = 4;
+
+} // namespace
+
+struct LevelSetGridLoader::Read {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool done = false;
+    std::atomic<bool> stopped { false };
+    // Whether entry is the read's result: false when it was stopped.
+    bool landed = false;
+    Entry entry;
+
+    void stop()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopped = true;
+        }
+        changed.notify_all();
+    }
+
+    bool hasEnded()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return done;
+    }
+};
+
 LevelSetGridLoader::LevelSetGridLoader(std::size_t budgetBytes)
     : _budget(budgetBytes)
 {
@@ -174,22 +264,28 @@ LevelSetGridLoader::~LevelSetGridLoader()
         std::lock_guard<std::mutex> lock(_mutex);
         _quit = true;
         _queue.clear();
+        if (_read) {
+            _read->stop();
+        }
     }
-    _abort = true;
     _wake.notify_all();
     if (_thread.joinable()) {
         _thread.join();
     }
+    for (auto& stopped : _stopped) {
+        if (stopped.first.joinable()) {
+            stopped.first.join();
+        }
+    }
 }
 
-LevelSetGridLoader::Key
-LevelSetGridLoader::keyOf(const LevelSetFields::Field& field) const
+bool
+LevelSetGridLoader::recordedKey(const LevelSetFields::Field& field,
+                                Key* key)
 {
-    Key key;
-    key.field = field;
-    key.stamp = FileStampRegistry::instance().stamp(field.file);
+    key->field = field;
 
-    return key;
+    return FileStampRegistry::instance().recordedStamp(field.file, &key->stamp);
 }
 
 GeoVDBGridConstPtr
@@ -197,12 +293,15 @@ LevelSetGridLoader::find(const LevelSetFields::Field& field,
                          bool* failed,
                          std::string* error)
 {
-    const Key key = keyOf(field);
-    std::lock_guard<std::mutex> lock(_mutex);
-    const auto it = _index.find(key);
     if (failed) {
         *failed = false;
     }
+    Key key;
+    if (!recordedKey(field, &key)) {
+        return GeoVDBGridConstPtr();
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    const auto it = _index.find(key);
     if (it == _index.end()) {
         return GeoVDBGridConstPtr();
     }
@@ -243,11 +342,16 @@ LevelSetGridLoader::insertLocked(const Key& key,
 void
 LevelSetGridLoader::request(const std::vector<LevelSetFields::Field>& fields)
 {
-    std::deque<Key> queue;
+    std::deque<LevelSetFields::Field> queue;
+    std::vector<Key> recorded;
     for (const LevelSetFields::Field& field : fields) {
-        Key key = keyOf(field);
-        if (std::find(queue.begin(), queue.end(), key) == queue.end()) {
-            queue.push_back(std::move(key));
+        if (std::find(queue.begin(), queue.end(), field) != queue.end()) {
+            continue;
+        }
+        queue.push_back(field);
+        Key key;
+        if (recordedKey(field, &key)) {
+            recorded.push_back(std::move(key));
         }
     }
     {
@@ -255,13 +359,20 @@ LevelSetGridLoader::request(const std::vector<LevelSetFields::Field>& fields)
         if (_quit) {
             return;
         }
-        queue.erase(std::remove_if(queue.begin(), queue.end(), [this](const Key& key) { return _index.count(key) != 0; }), queue.end());
-        if (_busy) {
+        for (const Key& key : recorded) {
+            if (_index.count(key)) {
+                queue.erase(std::find(queue.begin(), queue.end(), key.field));
+            }
+        }
+        if (_busy && !_currentStopped) {
             const auto it = std::find(queue.begin(), queue.end(), _current);
             if (it != queue.end()) {
                 queue.erase(it);
             } else {
-                _abort = true;
+                _currentStopped = true;
+                if (_read) {
+                    _read->stop();
+                }
             }
         }
         _queue.swap(queue);
@@ -291,6 +402,13 @@ LevelSetGridLoader::setStartHook(const std::function<void()>& hook)
 {
     std::lock_guard<std::mutex> lock(_listenerMutex);
     _startHook = hook;
+}
+
+void
+LevelSetGridLoader::setReadHook(const std::function<void(const LevelSetFields::Field&)>& hook)
+{
+    std::lock_guard<std::mutex> lock(_listenerMutex);
+    _readHook = hook;
 }
 
 bool
@@ -326,10 +444,27 @@ LevelSetGridLoader::getSizeInBytes() const
 }
 
 void
+LevelSetGridLoader::reapStopped(std::size_t room)
+{
+    for (auto it = _stopped.begin(); it != _stopped.end();) {
+        if (it->second->hasEnded()) {
+            it->first.join();
+            it = _stopped.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    while (_stopped.size() > room) {
+        _stopped.front().first.join();
+        _stopped.erase(_stopped.begin());
+    }
+}
+
+void
 LevelSetGridLoader::run()
 {
     for (;;) {
-        Key job;
+        LevelSetFields::Field job;
         {
             std::unique_lock<std::mutex> lock(_mutex);
             _busy = false;
@@ -350,40 +485,101 @@ LevelSetGridLoader::run()
             _queue.pop_front();
             _busy = true;
             _current = job;
-            _abort = false;
-            ++_reads;
+            _currentStopped = false;
         }
         std::function<void()> startHook;
+        std::function<void(const LevelSetFields::Field&)> readHook;
         {
             std::lock_guard<std::mutex> lock(_listenerMutex);
             startHook = _startHook;
+            readHook = _readHook;
         }
         if (startHook) {
             startHook();
         }
-        const GeoVDBAbortFunc aborted = [this]() { return _abort.load(); };
-        Entry entry;
-        GeoVDBGridBaseConstPtr read;
-        std::string error;
-        if (LevelSetFields::readGrid(job.field, &read, &error, aborted)) {
-            GeoVDBGridConstPtr grid = std::make_shared<const GeoVDBGrid>(std::move(read));
-            if (!grid->computeHashes(aborted)) {
-                continue;
-            }
-            entry.bytes = grid->getSizeInBytes();
-            entry.grid = std::move(grid);
-        } else if (_abort) {
-            continue;
-        } else {
-            entry.error = error;
-        }
+        reapStopped(kMaxStoppedReads - 1);
+        FileIdentity recorded;
+        Key key;
+        key.field = job;
+        key.stamp = FileStampRegistry::instance().stamp(job.file, &recorded);
+        const std::shared_ptr<Read> read = std::make_shared<Read>();
+        bool cached = false;
         {
             std::lock_guard<std::mutex> lock(_mutex);
             if (_quit) {
                 return;
             }
-            insertLocked(job, std::move(entry));
-            ++_landed;
+            if (_currentStopped) {
+                continue;
+            }
+            // Already read under this stamp: only its record was missing when find() looked.
+            cached = _index.count(key) != 0;
+            if (cached) {
+                ++_landed;
+            } else {
+                _read = read;
+                ++_reads;
+            }
+        }
+        if (!cached) {
+            std::thread worker([read, job, recorded, readHook]() {
+                const GeoVDBAbortFunc aborted = [&read]() { return read->stopped.load(); };
+                Entry entry;
+                bool landed = true;
+                if (readHook) {
+                    readHook(job);
+                }
+                GeoVDBGridBaseConstPtr grid;
+                std::string error;
+                if (FileStampRegistry::statNow(job.file) != recorded) {
+                    entry.error = FileStampRegistry::changedOnDiskMessage(job.file);
+                } else if (!LevelSetFields::readGrid(job, &grid, &error, aborted)) {
+                    landed = !aborted();
+                    entry.error = error;
+                } else if (FileStampRegistry::statNow(job.file) != recorded) {
+                    // The file changed on disk during the read, so the grid may mix old and new data.
+                    entry.error = FileStampRegistry::changedOnDiskMessage(job.file);
+                } else {
+                    GeoVDBGridConstPtr loaded = std::make_shared<const GeoVDBGrid>(std::move(grid));
+                    landed = loaded->computeHashes(aborted);
+                    entry.bytes = loaded->getSizeInBytes();
+                    entry.grid = std::move(loaded);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(read->mutex);
+                    read->landed = landed && !read->stopped;
+                    read->entry = std::move(entry);
+                    read->done = true;
+                }
+                read->changed.notify_all();
+            });
+            bool landed = false;
+            Entry entry;
+            {
+                std::unique_lock<std::mutex> lock(read->mutex);
+                read->changed.wait(lock, [&read]() { return read->done || read->stopped; });
+                if (read->done) {
+                    landed = read->landed;
+                    entry = std::move(read->entry);
+                }
+            }
+            if (read->hasEnded()) {
+                worker.join();
+            } else {
+                _stopped.emplace_back(std::move(worker), read);
+            }
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _read.reset();
+                if (_quit) {
+                    return;
+                }
+                if (!landed) {
+                    continue;
+                }
+                insertLocked(key, std::move(entry));
+                ++_landed;
+            }
         }
         std::lock_guard<std::mutex> lock(_listenerMutex);
         if (_listener) {

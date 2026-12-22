@@ -6725,6 +6725,10 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         // Playback and draw rule edits sync the stack the stage has: these leave the stage as it
         // is, so the paints that read it go on meanwhile.
         std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+        if (editor && _imp->sceneStage && _imp->sceneStage->isValid()) {
+            const Implementation::Span span(_imp.get(), "prepareSharedEdits");
+            editor->prepareSharedEdits(*_imp->sceneStage);
+        }
         unchanged = _imp->sceneStage && _imp->sceneStage->isValid() && _imp->loadRulesMade && (_imp->shown == !payload.isEmpty())
             && !((serial != 0) && (serial > _imp->previewClearAfter.load())) && _imp->sceneStage->isSyncedTo(staged)
             && (_imp->sceneStage->getEditCount() == _imp->stageEditCount) && !(editor && editor->hasPendingEdits());
@@ -6842,7 +6846,14 @@ SceneViewportRenderer::refreshStageEdits()
     SceneWriteBarrier::ReadScope read;
     {
         std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
-        if (!_imp->sceneStage || !_imp->sceneStage->isValid() || !editor->hasPendingEdits()) {
+        if (!_imp->sceneStage || !_imp->sceneStage->isValid()) {
+            return false;
+        }
+        {
+            const Implementation::Span span(_imp.get(), "prepareSharedEdits");
+            editor->prepareSharedEdits(*_imp->sceneStage);
+        }
+        if (!editor->hasPendingEdits()) {
             return false;
         }
     }

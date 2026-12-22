@@ -43,7 +43,9 @@
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
@@ -61,6 +63,64 @@ outName(const std::string& name)
 {
     return "OUT_" + name;
 }
+
+// A context registered beside geometry, with ports of its own, to tell the two apart.
+class TestKernelContext
+    : public KernelContext {
+public:
+    static const TestKernelContext& instance()
+    {
+        static const TestKernelContext context;
+
+        return context;
+    }
+
+    virtual std::string getName() const OVERRIDE
+    {
+        return "test";
+    }
+
+    virtual std::string getId() const OVERRIDE
+    {
+        return "test";
+    }
+
+    virtual std::unique_ptr<KernelBinding> createBinding(int domain) const OVERRIDE
+    {
+        return GeoKernelContext::instance().createBinding(domain);
+    }
+
+    virtual const std::vector<KernelContextBuiltin>& getBuiltins() const OVERRIDE
+    {
+        static const std::vector<KernelContextBuiltin> builtins = { { "ptnum", "int" } };
+
+        return builtins;
+    }
+
+    virtual const std::vector<KernelContextAttribute>& getStandardAttributes() const OVERRIDE
+    {
+        static const std::vector<KernelContextAttribute> attributes = { { "P", "vector" }, { "weight", "float" } };
+
+        return attributes;
+    }
+
+    virtual int getInputCount() const OVERRIDE
+    {
+        return 1;
+    }
+
+    virtual std::string getInputLabel(int inputNb) const OVERRIDE
+    {
+        return (inputNb == 0) ? "Input 0" : std::string();
+    }
+};
+
+const KernelContextPlugin kContextPlugins[] = {
+    KernelContextPlugin::Context,
+    KernelContextPlugin::GraphInput,
+    KernelContextPlugin::Output,
+    KernelContextPlugin::ReadFromInput,
+};
 
 } // namespace
 
@@ -411,4 +471,100 @@ TEST_F(KernelContextNodesTest, ReadFromInputReadsTheSecondInputByClass)
     ASSERT_TRUE(bool(element));
     element->setValue(7);
     EXPECT_EQ("OUT_value = point(0, \"P\", 7);\n", read->expandCode(inName, outName));
+}
+
+TEST_F(KernelContextNodesTest, EachContextRegistersItsOwnContextNodes)
+{
+    registerKernelContextPlugins(TestKernelContext::instance());
+    const GeoKernelContext& geo = GeoKernelContext::instance();
+    const TestKernelContext& test = TestKernelContext::instance();
+
+    EXPECT_EQ(std::string(PLUGINID_KERNEL_CONTEXT), kernelContextPluginId(geo, KernelContextPlugin::Context));
+    EXPECT_EQ(std::string(PLUGINID_KERNEL_GRAPHINPUT), kernelContextPluginId(geo, KernelContextPlugin::GraphInput));
+    EXPECT_EQ(std::string(PLUGINID_KERNEL_OUTPUT), kernelContextPluginId(geo, KernelContextPlugin::Output));
+    EXPECT_EQ(std::string(PLUGINID_KERNEL_READFROMINPUT), kernelContextPluginId(geo, KernelContextPlugin::ReadFromInput));
+    EXPECT_EQ("kernel_test_Context", kernelContextPluginId(test, KernelContextPlugin::Context));
+    EXPECT_EQ("kernel_test_GraphInput", kernelContextPluginId(test, KernelContextPlugin::GraphInput));
+    EXPECT_EQ("kernel_test_Output", kernelContextPluginId(test, KernelContextPlugin::Output));
+    EXPECT_EQ("kernel_test_ReadFromInput", kernelContextPluginId(test, KernelContextPlugin::ReadFromInput));
+
+    for (const KernelContextPlugin kind : kContextPlugins) {
+        EXPECT_EQ(kKernelContextIdGeometry, kernelContextIdOfPlugin(kernelContextPluginId(geo, kind)));
+        EXPECT_EQ("test", kernelContextIdOfPlugin(kernelContextPluginId(test, kind)));
+        const NetworkNodeLayout* geoLayout = NetworkNode::findLayout(kernelContextPluginId(geo, kind));
+        const NetworkNodeLayout* testLayout = NetworkNode::findLayout(kernelContextPluginId(test, kind));
+        ASSERT_TRUE(geoLayout != nullptr);
+        ASSERT_TRUE(testLayout != nullptr);
+        EXPECT_EQ(geoLayout->label, testLayout->label);
+    }
+    EXPECT_EQ("", kernelContextIdOfPlugin(PLUGINID_KERNEL_READATTRIBUTE));
+    EXPECT_EQ("", kernelContextIdOfPlugin(PLUGINID_KERNEL_WRITEATTRIBUTE));
+
+    const NetworkNodeLayout* context = NetworkNode::findLayout("kernel_test_Context");
+    ASSERT_TRUE(context != nullptr);
+    ASSERT_EQ(3u, context->outputs.size());
+    EXPECT_EQ("ptnum", context->outputs[0].name);
+    EXPECT_EQ("weight", context->outputs[2].name);
+    const NetworkNodeLayout* input = NetworkNode::findLayout("kernel_test_GraphInput");
+    ASSERT_TRUE(input != nullptr);
+    EXPECT_TRUE(input->graphInput);
+    EXPECT_EQ(3u, input->outputs.size());
+    const NetworkNodeLayout* output = NetworkNode::findLayout("kernel_test_Output");
+    ASSERT_TRUE(output != nullptr);
+    EXPECT_TRUE(output->builderResult);
+    ASSERT_EQ(2u, output->attributes.size());
+    EXPECT_EQ("weight", output->attributes[1].name);
+    const NetworkNodeLayout* geoOutput = NetworkNode::findLayout(PLUGINID_KERNEL_OUTPUT);
+    ASSERT_TRUE(geoOutput != nullptr);
+    EXPECT_EQ(geo.getStandardAttributes().size(), geoOutput->attributes.size());
+
+    // A second registration of the same context changes nothing.
+    const std::size_t registered = NetworkNode::registeredPlugins().size();
+    registerKernelContextPlugins(TestKernelContext::instance());
+    EXPECT_EQ(registered, NetworkNode::registeredPlugins().size());
+}
+
+TEST_F(KernelContextNodesTest, AGraphAndTheGroupsInsideItHostOnlyTheirOwnContextNodes)
+{
+    registerKernelContextPlugins(TestKernelContext::instance());
+    const GeoKernelContext& geo = GeoKernelContext::instance();
+    const TestKernelContext& test = TestKernelContext::instance();
+    const NetworkBuilder* builder = effectOf<NetworkBuilder>(_graph);
+    ASSERT_TRUE(builder != nullptr);
+    const NodePtr groupNode = create(PLUGINID_KERNEL_GROUP);
+    ASSERT_TRUE(groupNode != nullptr);
+    const NetworkBuilder* nested = effectOf<NetworkBuilder>(groupNode);
+    ASSERT_TRUE(nested != nullptr);
+    ASSERT_TRUE(findKernelContext(groupNode->getGroup()) == &geo);
+
+    for (const KernelContextPlugin kind : kContextPlugins) {
+        const std::string own = kernelContextPluginId(geo, kind);
+        const std::string other = kernelContextPluginId(test, kind);
+        EXPECT_TRUE(builder->hostsPlugin(own)) << own;
+        EXPECT_FALSE(builder->hostsPlugin(other)) << other;
+        EXPECT_TRUE(nested->hostsPlugin(own)) << own;
+        EXPECT_FALSE(nested->hostsPlugin(other)) << other;
+        std::string reason;
+        EXPECT_TRUE(builder->refusesNewNode(other, &reason)) << other;
+        EXPECT_FALSE(reason.empty()) << other;
+        reason.clear();
+        EXPECT_TRUE(nested->refusesNewNode(other, &reason)) << other;
+        EXPECT_FALSE(reason.empty()) << other;
+
+        EXPECT_TRUE(kernelContextHostsPlugin(&test, other)) << other;
+        EXPECT_FALSE(kernelContextHostsPlugin(&test, own)) << own;
+        EXPECT_TRUE(kernelContextHostsPlugin(nullptr, other)) << other;
+    }
+    for (const char* shared : { PLUGINID_KERNEL_READATTRIBUTE, PLUGINID_KERNEL_WRITEATTRIBUTE }) {
+        EXPECT_TRUE(builder->hostsPlugin(shared)) << shared;
+        EXPECT_TRUE(nested->hostsPlugin(shared)) << shared;
+        EXPECT_TRUE(kernelContextHostsPlugin(&test, shared)) << shared;
+    }
+    EXPECT_FALSE(builder->refusesNewNode(PLUGINID_KERNEL_CONTEXT, nullptr));
+    EXPECT_FALSE(nested->refusesNewNode(PLUGINID_KERNEL_CONTEXT, nullptr));
+    EXPECT_FALSE(nested->refusesNewNode(PLUGINID_KERNEL_READFROMINPUT, nullptr));
+
+    EXPECT_TRUE(create("kernel_test_Context") == nullptr);
+    EXPECT_TRUE(nodesOf("kernel_test_Context").empty());
+    EXPECT_TRUE(createShaderNode(getApp(), "kernel_test_ReadFromInput", std::dynamic_pointer_cast<NodeGroup>(groupNode->getEffectInstance())) == nullptr);
 }

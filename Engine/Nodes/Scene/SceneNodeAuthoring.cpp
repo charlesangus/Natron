@@ -3216,6 +3216,21 @@ connectOpacityToAlpha(PXR_NS::UsdShadeShader surface,
         && opacityMode.Set(PXR_NS::TfToken("presence"));
 }
 
+std::string
+getFreeOpName(const PXR_NS::UsdPrim& prim,
+              const std::string& base)
+{
+    if (!prim || !prim.HasAttribute(PXR_NS::TfToken(base))) {
+        return base;
+    }
+    for (int i = 2;; ++i) {
+        const std::string candidate = base + "_" + std::to_string(i);
+        if (!prim.HasAttribute(PXR_NS::TfToken(candidate))) {
+            return candidate;
+        }
+    }
+}
+
 } // namespace SceneNodeAuthoring
 
 NATRON_NAMESPACE_EXIT

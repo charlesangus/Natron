@@ -109,6 +109,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
 #include "Gui/MessageBox.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
@@ -223,6 +224,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _sceneGraphPanel(0)
     , _geoSpreadsheetPanel(0)
     , _assetGalleryPanel(0)
+    , _messagesPanel(0)
     , _liveSessionPresence(0)
     , _liveSessionUsersPanel(0)
     , _dopeSheetEditor(0)
@@ -514,6 +516,16 @@ GuiPrivate::createAssetGalleryPanelGui()
     _assetGalleryPanel->setLabel(tr("Asset Gallery").toStdString());
     _assetGalleryPanel->setVisible(false);
     _gui->registerTab(_assetGalleryPanel, _assetGalleryPanel);
+}
+
+void
+GuiPrivate::createMessagesPanelGui()
+{
+    _messagesPanel = new MessagesPanel(_gui);
+    _messagesPanel->setScriptName("messages");
+    _messagesPanel->setLabel(tr("Messages").toStdString());
+    _messagesPanel->setVisible(false);
+    _gui->registerTab(_messagesPanel, _messagesPanel);
 }
 
 TabWidget*

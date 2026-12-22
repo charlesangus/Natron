@@ -257,3 +257,12 @@ USDLight shapeGroup reason: a panel page or group is named <words>Page or <words
 USDLight colorTemperatureGroup reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
 USDLight contributionGroup reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
 USDLight transformGroup reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
+USDCamera lensPage reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera shutterAndExposurePage reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera fileGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera transformGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera apertureGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera depthOfFieldGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera clippingGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera shutterGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
+USDCamera exposureGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading

@@ -2446,7 +2446,7 @@ Settings::warnChangedKnobs(const std::vector<KnobI*>& knobs)
                ( knobs[i] == _systemFontChoice.get() ) )
              && !didFontWarn ) {
             didFontWarn = true;
-            Dialogs::warningDialog(tr("Font change").toStdString(),
+            Notifications::warning(tr("Font change").toStdString(),
                                    tr("Changing the font requires a restart of %1.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         } else if ( knobs[i] == _texturesMode.get() ) {
             AppInstanceVec apps = appPTR->getAppInstances();
@@ -2464,8 +2464,8 @@ Settings::warnChangedKnobs(const std::vector<KnobI*>& knobs)
                     && !didOFXCacheWarn ) {
             didOFXCacheWarn = true;
             appPTR->clearPluginsLoadedCache(); // clear the cache for next restart
-            Dialogs::warningDialog( tr("OpenFX plugins path changed").toStdString(),
-                                    tr("The OpenFX plugins path change requires a restart of %1 to be effective.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).toStdString() );
+            Notifications::warning(tr("OpenFX plugins path changed").toStdString(),
+                                   tr("The OpenFX plugins path change requires a restart of %1 to be effective.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         }
     }
 } // Settings::warnChangedKnobs
@@ -2802,12 +2802,12 @@ Settings::tryLoadOpenColorIOConfig()
     if (isBuiltinOcioConfig(configFile)) {
         QString error;
         if (!loadBuiltinOcioConfig(configFile, &error)) {
-            Dialogs::errorDialog("OpenColorIO", tr("%1: %2").arg(configFile).arg(error).toStdString());
+            Notifications::error("OpenColorIO", tr("%1: %2").arg(configFile).arg(error).toStdString());
 
             return false;
         }
     } else if (!QFile::exists(configFile)) {
-        Dialogs::errorDialog("OpenColorIO", tr("%1: No such file.").arg(configFile).toStdString());
+        Notifications::error("OpenColorIO", tr("%1: No such file.").arg(configFile).toStdString());
 
         return false;
     }
@@ -2990,7 +2990,7 @@ Settings::onKnobValueChanged(KnobI* k,
     }
     if (ret) {
         if ( ( ( k == _hostName.get() ) || ( k == _customHostName.get() ) ) && !_restoringSettings ) {
-            Dialogs::warningDialog( tr("Host-name change").toStdString(), tr("Changing this requires a restart of %1 and clearing the OpenFX plug-ins load cache from the Cache menu.").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).toStdString() );
+            Notifications::warning(tr("Host-name change").toStdString(), tr("Changing this requires a restart of %1 and clearing the OpenFX plug-ins load cache from the Cache menu.").arg(QString::fromUtf8(NATRON_APPLICATION_NAME)).toStdString());
         }
     }
 

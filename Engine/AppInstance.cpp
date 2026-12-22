@@ -787,7 +787,7 @@ AppInstance::newVersionCheckDownloaded()
                .arg( QString::fromUtf8("<a href=\"https://natrongithub.github.io/#download\">"
                                        "natrongithub.github.io</a>") )
                + pclose;
-        Dialogs::informationDialog( tr("New version").toStdString(), text.toStdString(), true );
+        Notifications::info(tr("New version").toStdString(), text.toStdString(), true);
     }
 } // AppInstance::newVersionCheckDownloaded
 
@@ -1123,7 +1123,7 @@ AppInstance::loadPythonScript(const QFileInfo& file)
         CreatingNodeTreeFlag_RAII createNodeTree( shared_from_this() );
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
             if ( !err.empty() ) {
-                Dialogs::errorDialog(tr("Python").toStdString(), err);
+                Notifications::error(tr("Python").toStdString(), err);
             }
 
             return false;
@@ -1276,7 +1276,7 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
         // The nodes the script builds undo with the container's creation, not one by one.
         UndoSuppressGuard noUndo(shared_from_this());
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
-            Dialogs::errorDialog(tr("Group plugin creation error").toStdString(), err);
+            Notifications::error(tr("Group plugin creation error").toStdString(), err);
             if (containerNode) {
                 containerNode->destroyNode(false, false);
             }
@@ -1561,8 +1561,7 @@ AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
 
 // A Group without its Output or Input is not a usable group, so its creation fails as a whole.
 static void
-abortGroupInitialNodes(const AppInstance& app,
-                       const NodePtr& group,
+abortGroupInitialNodes(const NodePtr& group,
                        const char* childPluginID,
                        bool isSilentCreation)
 {
@@ -1573,7 +1572,7 @@ abortGroupInitialNodes(const AppInstance& app,
     appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Node creation"), QDateTime::currentDateTime(), text);
     group->destroyNode(true, false);
     if (!isSilentCreation) {
-        app.errorDialog(AppInstance::tr("Error while creating node").toStdString(), text.toStdString(), false);
+        Notifications::error(AppInstance::tr("Error while creating node").toStdString(), text.toStdString(), false, false);
     }
 }
 
@@ -1657,7 +1656,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             const std::string message = tr("A network builder holds network nodes only: %1 cannot be created inside it.").arg(argsPluginID).toStdString();
             std::cerr << message << std::endl;
             if (!isSilentCreation) {
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
 
             return node;
@@ -1667,7 +1666,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             *status = eCreateNodeStatusRefused;
             std::cerr << refusal << std::endl;
             if (!isSilentCreation) {
-                errorDialog("Cannot create node", refusal, false);
+                Notifications::error("Cannot create node", refusal);
             }
 
             return node;
@@ -1695,8 +1694,8 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 return node;
             } catch (const std::exception& e) {
                 if (!isSilentCreation) {
-                    Dialogs::errorDialog(tr("Plugin error").toStdString(),
-                                     tr("Cannot create PyPlug:").toStdString() + e.what(), false );
+                    Notifications::error(tr("Plugin error").toStdString(),
+                                         tr("Cannot create PyPlug:").toStdString() + e.what());
                 } else {
                     std::cerr << tr("Cannot create PyPlug").toStdString() + ": " + e.what() << std::endl;
                 }
@@ -1721,8 +1720,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 ofxDesc = appPTR->getPluginContextAndDescribe(ofxPlugin, &ctx);
             } catch (const std::exception& e) {
                 if (!isSilentCreation) {
-                    errorDialog(tr("Error while creating node").toStdString(), tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString()
-                            + '\n' + e.what(), false);
+                    Notifications::error(tr("Error while creating node").toStdString(), tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString() + '\n' + e.what());
                 } else {
                     std::cerr << tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString() + '\n' + e.what() << std::endl;
                 }
@@ -1809,7 +1807,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             std::string message = title + " " + foundPluginID + ": " + e.what();
             std::cerr << message.c_str() << std::endl;
             if (!isSilentCreation) {
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
         }
 
@@ -1837,7 +1835,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 std::string title("Error while creating node");
                 std::string message = title + " " + foundPluginID + ": " + e.what();
                 qDebug() << message.c_str();
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
             return NodePtr();
         }
@@ -1873,7 +1871,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 output = createNode(args);
                 if (!output) {
-                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
+                    abortGroupInitialNodes(node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
 
                     return NodePtr();
                 }
@@ -1889,7 +1887,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 input = createNode(args);
                 if (!input) {
-                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_INPUT, isSilentCreation);
+                    abortGroupInitialNodes(node, PLUGINID_NATRON_INPUT, isSilentCreation);
 
                     return NodePtr();
                 }
@@ -2599,8 +2597,8 @@ AppInstancePrivate::validateRenderOptions(const AppInstance::RenderWork& w,
         }
 
         if (firstFrameD > lastFrameD) {
-            Dialogs::errorDialog(w.writer->getNode()->getLabel_mt_safe(),
-                                 tr("First frame index in the sequence is greater than the last frame index.").toStdString(), false );
+            Notifications::error(w.writer->getNode()->getLabel_mt_safe(),
+                                 tr("First frame index in the sequence is greater than the last frame index.").toStdString());
 
             return false;
         }
@@ -3311,7 +3309,7 @@ AppInstance::loadProject(const std::string& filename)
     Project::OpenTarget target;
     QString refusal;
     if (!Project::classifyOpenTarget(QString::fromUtf8(filename.c_str()), &target, &refusal)) {
-        Dialogs::errorDialog(tr("Project loader").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Project loader").toStdString(), refusal.toStdString());
 
         return AppInstancePtr();
     }

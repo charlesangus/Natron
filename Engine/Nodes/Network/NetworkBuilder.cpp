@@ -33,6 +33,8 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/Kernel/KernelContext.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -85,11 +87,24 @@ NetworkBuilder::supportsTarget(const std::string& target) const
 }
 
 bool
+NetworkBuilder::hostsKernelContextOf(const std::string& pluginId) const
+{
+    const KernelContextProvider* provider = dynamic_cast<const KernelContextProvider*>(this);
+    const NodePtr node = getNode();
+    const KernelContext* context = provider ? &provider->getKernelContext() : (node ? findKernelContext(node->getGroup()) : nullptr);
+
+    return kernelContextHostsPlugin(context, pluginId);
+}
+
+bool
 NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 {
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
         if (registered.first != pluginId) {
             continue;
+        }
+        if (!hostsKernelContextOf(pluginId)) {
+            return false;
         }
         for (const std::string& target : registered.second) {
             if (supportsTarget(target)) {
@@ -278,7 +293,9 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
             why = "This graph takes its inputs through its Input nodes and has no room for another.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
-        if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
+        if (!hostsKernelContextOf(pluginId)) {
+            why = layout->label + " nodes of another kind of kernel graph cannot be created in this one.";
+        } else if (layout->graphInput && (countGraphInputs() >= getGraphInputCount())) {
             why = "This graph holds " + std::to_string(getGraphInputCount()) + " " + layout->label + " nodes, one for each of its inputs.";
         } else if (layout->groupConnector && !group) {
             why = layout->label + " nodes belong inside a Group only.";

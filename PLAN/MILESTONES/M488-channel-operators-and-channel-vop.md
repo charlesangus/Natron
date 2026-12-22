@@ -12,6 +12,7 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Decisions
 
+- 2026-12-22 — Merge keeps its spec's Align and Rate Match (PM): combining curves onto one frame is the point of Merge; the user's own-range rule is for single-input operators. Rename's knobs are `renameFrom`/`renameTo` (`from` is a Python keyword); combining nodes sit in the Combine category; Layer Mix has a Layer Count (0-7, default 1) (implementer).
 - 2026-12-22 — Stretch/Resample defaults (implementer): Resample Method Linear, Resample's Method New Rate Same Time Range, Cycle Length 360 behind the Correct For Cycles toggle; Constant Area scales values by new rate over old so the area over time is kept.
 - 2026-12-22 — Stretch and Resample name their own method knob `resampleMethod` (Resample Method), since the Curve page already has `interpolation`; Resample's Cycle Length is a value range used to unwrap wrapping values, not a time (PM).
 - 2026-12-22 — Cycle: neighbouring cycles share their boundary sample; blending treats the cycles as endless, so the output loops; Add ramps the jump into the earlier cycle; Bias bends u to u + Bias·u·(1−u); Step offsets cycle c by c × (last − first) and is off with Mirror Cycles (implementer).
@@ -105,31 +106,31 @@ Every node task in this phase and the next two does the same set of things. It c
 
 ## Phase 488.4: Combining And Structure
 
-- [ ] M488.P4.T1 — `curve_Rename`, `curve_Delete` and `curve_Switch`
+- [x] M488.P4.T1 — `curve_Rename`, `curve_Delete` and `curve_Switch`
   - files: per the phase note, `CurveNetRename`, `CurveNetDelete`, `CurveNetSwitch`
   - approach: Category "Combine". Rename: `from` (From, pattern, `*`), `to` (To, expanded names, with the `[a-b]` ranges `expandCurveNames` takes). A count mismatch or a duplicate result is an error. Delete: `delete` (Delete: Scoped Curves, Non Scoped Curves), `selectCurves` (Select Curves: By Names, By Numbers), `curveNames`, `curveNumbers`, `curveValue` (Curve Value: Off, Completely Within Range, Partially Within Range, Completely Outside Range), `valueRange` (2D), `selectConstant` (Select Constant Valued Curves). Switch: inputs from P1.T1 (8, 2 shown), `firstInputIsIndex` (First Input Is Index), `index` (Index, int, may be animated, read at frame 1 like other whole-cook values). An index out of range clamps, with a warning.
   - verify: `CurveNetRename.PatternRanges`, `.DuplicateErrors`; `CurveNetDelete.EachSelectMode`; `CurveNetSwitch.IndexPicksInputBitIdentical`, `.FirstInputIsIndex`.
   - size: M
 
-- [ ] M488.P4.T2 — `curve_Merge`
+- [x] M488.P4.T2 — `curve_Merge`
   - files: per the phase note, `CurveNetMerge`
   - approach: Category "Combine". Inputs from P1.T1 (8, 2 shown), `align` and `rateMatch` from P1.T3, `duplicates` (Duplicates: Make Unique Names, Keep First, Keep Last; default Make Unique Names, which appends a number). Curves keep input order.
   - verify: `CurveNetMerge.UniqueNames`, `.KeepFirstKeepLast`, `.AlignStretch`, `.ThreeInputsOrder`.
   - size: M
 
-- [ ] M488.P4.T3 — `curve_Math`
+- [x] M488.P4.T3 — `curve_Math`
   - files: per the phase note, `CurveNetMath`
   - approach: Category "Combine". Inputs (8, 2 shown). `preOp` and `postOp` (Pre Op and Post Op: Off, Negate, Positive, Root, Square, Inverse), `combineCurves` (Combine Curves) and `combineInputs` (Combine Inputs) (each Off, Add, Subtract, Multiply, Divide, Average, Minimum, Maximum, Length), `matchBy` (Match By: Curve Name, Curve Number), `matchFailure` (Match Failure: Error, Warning, Ignore), `align` and `rateMatch` (P1.T3), `preAdd` (0), `multiply` (1), `postAdd` (0), `fromRange` and `toRange` (2D, 0 1 and 0 1). The order follows the reference. Division by zero gives the curve's default value and a warning, never NaN.
   - verify: `CurveNetMath.MultiplyByTwoExact` (the acceptance baseline for P5.T4), `.CombineInputsByName`, `.CombineCurvesLength`, `.RangeMapping`, `.MatchFailureModes`, `.DivideByZeroWarns`.
   - size: L
 
-- [ ] M488.P4.T4 — `curve_Blend`
+- [x] M488.P4.T4 — `curve_Blend`
   - files: per the phase note, `CurveNetBlend`
   - approach: Category "Combine". Input 0 holds the weight curves, inputs 1… the sources (8, 3 shown). `method` (Method: Proportional, Difference), `omitFirstWeight` (Omit First Weight Curve, off), `rotationBlending` (Rotation Blending: Euler, Shortest Path Linear, Shortest Path Fast Linear), `useRotationHint` (off), `rotationHint` (3D, 0). Rotation triples are curves named `<prefix>rx`/`ry`/`rz`, blended as quaternions and converted back near the previous sample (or near the hint). Proportional weights are normalised and a zero sum takes input 1.
   - verify: `CurveNetBlend.ProportionalNormalises`, `.DifferenceFromBase`, `.ShortestPathNoFlip`, `.RotationHintPicksBranch`.
   - size: L
 
-- [ ] M488.P4.T5 — `curve_LayerMix`
+- [x] M488.P4.T5 — `curve_LayerMix`
   - files: per the phase note, `CurveNetLayerMix`
   - approach: Category "Combine". Input 0 is the base and inputs 1… are layers (8, 2 shown). A row block like `CurveNetConstant`'s `RepeatedBlockSpec` (`CurveNetConstant.cpp:87`) holds one row per layer input: `layerName` (Layer Name), `layerWeight` (Layer Weight, 1, animatable, sampled per sample), `layerMode` (Layer Mode: Override, Add; planner addition), `layerMute`, `layerSolo`. `activeLayer` (Active Layer, int) is stored for M453 and does not change the result. Layers apply bottom to top as in Decisions. Solo zeroes the other layers.
   - verify: `CurveNetLayerMix.WeightZeroReturnsBaseExactly`, `.WeightOneReturnsLayerExactly` (bitwise; the acceptance item), `.AddMode`, `.MuteSolo`, `.AnimatedWeight`.
@@ -209,3 +210,4 @@ Every node task in this phase and the next two does the same set of things. It c
 - 2026-12-22 — P1 committed fa30c1cf4e, P2 committed 1497f4051d on milestone/m488-curve-operators (compile and tests pending in gate 2).
 - 2026-12-22 — P3.T1 and P3.T3 committed c25609c461.
 - 2026-12-22 — P3.T2 committed 72141d0bab.
+- 2026-12-22 — P4 committed 93a6022b1a.

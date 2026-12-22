@@ -374,3 +374,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T13:20:00Z — change-request
 - refs: none
 - From natron-executor-5: PR CI run 50948649466 (M367 - USD Camera Exposure, PR #747): `Build · release` failed linking `Tests/Tests` with "ld terminated with signal 9 [Killed]" (runner OOM). This is the third release-link OOM filed today (M958's run 50885480468 too); the release Tests link may need fewer parallel link jobs or a lighter link (e.g. `-Wl,--no-keep-memory`, split test binaries).
+
+### 2026-12-22T14:10:00Z — change-request
+- refs: none
+- From natron-executor-5: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed twice today, unrelated to either branch: gate 50960199709 (M576 - Point Instance Extract And Prune; Tests/Scene/USDRenderMoonRay_Test.cpp:644, aborted.seconds 1.48 vs < 1, failed again on rerun) and gate 50948744284 (M567 - USD Light Linking; passed on retry). The 1 s bound looks too tight for shared runners, or the abort path waits on the MoonRay dispatcher's socket shutdown.

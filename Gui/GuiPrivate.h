@@ -199,6 +199,7 @@ public:
     SceneGraphPanel* _sceneGraphPanel;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
     AssetGalleryPanel* _assetGalleryPanel;
+    MessagesPanel* _messagesPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
     LiveSessionPresenceTracker* _liveSessionPresence;
     LiveSessionUsersPanel* _liveSessionUsersPanel;
@@ -366,6 +367,8 @@ public:
     void createGeoSpreadsheetPanelGui();
 
     void createAssetGalleryPanelGui();
+
+    void createMessagesPanelGui();
 
     ///If there's only 1 non-floating pane in the main window, return it, otherwise returns NULL
     TabWidget* getOnly1NonFloatingPane(int & count) const;

@@ -2318,7 +2318,7 @@ RotoPanel::onPasteItemActionTriggered()
         int droppedStrokes = 0;
         const int count = getContext()->countPastableItems(blob, &droppedStrokes);
         if (droppedStrokes > 0) {
-            Dialogs::warningDialog(tr("Paste").toStdString(),
+            Notifications::warning(tr("Paste").toStdString(),
                                    tr("Paint strokes can only be pasted into a RotoPaint node; %1 stroke(s) were left out.").arg(droppedStrokes).toStdString());
         }
         if (count > 0) {

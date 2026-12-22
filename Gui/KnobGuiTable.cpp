@@ -830,7 +830,7 @@ KnobGuiLayers::onAddButtonClicked()
     std::string error;
     LayerRegistry::AddResultEnum ret = project->addLayer(dialog.getComponents(), LayerRegistryEntry::eOriginUser, &error);
     if (ret == LayerRegistry::eAddResultRefused) {
-        Dialogs::errorDialog(tr("Layer").toStdString(), error);
+        Notifications::error(tr("Layer").toStdString(), error);
     }
 }
 
@@ -862,7 +862,7 @@ KnobGuiLayers::onRemoveButtonClicked()
     for (std::list<std::string>::const_iterator it = ids.begin(); it != ids.end(); ++it) {
         std::string error;
         if (!project->removeLayer(*it, &error)) {
-            Dialogs::errorDialog(tr("Layer").toStdString(), error);
+            Notifications::error(tr("Layer").toStdString(), error);
         }
     }
 }

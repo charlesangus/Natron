@@ -310,6 +310,8 @@ public Q_SLOTS:
 
     void moveProgressPanelHere();
 
+    void moveMessagesPanelHere();
+
     void moveSceneGraphHere();
 
     void newSceneGraphHere();

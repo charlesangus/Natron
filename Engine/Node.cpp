@@ -7768,15 +7768,15 @@ Node::message(MessageTypeEnum type,
 
     switch (type) {
     case eMessageTypeInfo:
-        Dialogs::informationDialog(getLabel_mt_safe(), content);
+        Notifications::info(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeWarning:
-        Dialogs::warningDialog(getLabel_mt_safe(), content);
+        Notifications::warning(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeError:
-        Dialogs::errorDialog(getLabel_mt_safe(), content);
+        Notifications::error(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeQuestion:

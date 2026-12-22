@@ -3162,6 +3162,11 @@ public:
         return edited;
     }
 
+    void prepareSharedEdits(const SceneStage& stage) override
+    {
+        _display.prepareSharedEdits(stage);
+    }
+
     bool hasPendingEdits() const override
     {
         return _display.hasPendingEdits();

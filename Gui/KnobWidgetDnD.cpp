@@ -370,12 +370,12 @@ KnobWidgetDnDPrivate::canDrop(bool warn,
     if (source) {
         if ( !KnobI::areTypesCompatibleForSlave( source.get(), thisKnob.get() ) ) {
             if (warn) {
-                Dialogs::errorDialog( tr("Link").toStdString(), tr("You can only link parameters of the same type. To overcome this, use an expression instead.").toStdString() );
+                Notifications::error(tr("Link").toStdString(), tr("You can only link parameters of the same type. To overcome this, use an expression instead.").toStdString());
             }
             ret = false;
         } else if (KnobI::isAliasKnob(source.get())) {
             if (warn) {
-                Dialogs::errorDialog(tr("Link").toStdString(), tr("Cannot link from an alias parameter: the target would join its permanent link group and could never be unlinked.").toStdString());
+                Notifications::error(tr("Link").toStdString(), tr("Cannot link from an alias parameter: the target would join its permanent link group and could never be unlinked.").toStdString());
             }
             ret = false;
         }

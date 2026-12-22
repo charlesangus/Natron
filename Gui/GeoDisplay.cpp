@@ -66,6 +66,7 @@
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Scene/LevelSetDisplay.h"
 #include "Engine/Nodes/Scene/SceneDisplayOverrides.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
@@ -140,6 +141,7 @@ const int kTemplateBezierSamples = 16;
 
 // The layer's content changes in place, so one hash stands for it whatever it holds.
 const U64 kGuideLayerHash = 0x4e47656f44697370ULL;
+const U64 kLevelSetLayerHash = 0x4e4c766c53657473ULL;
 
 // The share a view scale must move by before the guides' widths follow it.
 const double kViewScaleTolerance = 0.02;
@@ -3537,6 +3539,10 @@ struct GeoDisplay::Implementation {
 
     // Last, so its thread stops before anything its listener reaches goes.
     GeoVDBDisplayMesher mesher;
+    // Meshes of its own: request() replaces a mesher's whole queue, so sharing one would have
+    // each cancel the other's work.
+    LevelSetDisplay levelSets;
+    SdfLayerRefPtr levelSetLayer;
     // After the mesher, so it stops first; its thread reaches the members above.
     ServedVolumeBoxReader volumeBoxReader { [this](U64 generation, std::vector<SceneGuides::ServedVolume>&& volumes) {
         publishServedVolumeBoxes(generation, std::move(volumes));
@@ -3635,6 +3641,7 @@ GeoDisplay::setOptions(const GeoDisplayOptions& options)
         return false;
     }
     _imp->options = options;
+    _imp->levelSets.setAdaptivity(options.sdfAdaptivity);
 
     return true;
 }
@@ -3650,6 +3657,24 @@ GeoDisplay::getOptions() const
 ScenePayload
 GeoDisplay::stagedPayload(const ScenePayload& payload,
                           std::string* error)
+{
+    const ScenePayload staged = stagedGeometryPayload(payload, error);
+    if (payload.isEmpty()) {
+        _imp->levelSets.reset();
+        _imp->levelSetLayer.Reset();
+
+        return staged;
+    }
+    if (!_imp->levelSetLayer) {
+        _imp->levelSetLayer = SdfLayer::CreateAnonymous("natron-level-set-display");
+    }
+
+    return SceneOps::appendLayer(staged, _imp->levelSetLayer, kLevelSetLayerHash).withDrawRules(payload.getDrawRules());
+}
+
+ScenePayload
+GeoDisplay::stagedGeometryPayload(const ScenePayload& payload,
+                                  std::string* error)
 {
     const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
     if (_imp->stagedGeometry && (_imp->stagedGeometry != geometry)) {
@@ -3780,6 +3805,18 @@ templateHashOf(const GeoViewerLayer& geometry)
 bool
 GeoDisplay::hasPendingEdits() const
 {
+    return hasGeometryEdits() || (_imp->levelSetLayer && _imp->levelSets.hasPendingEdits());
+}
+
+bool
+GeoDisplay::setTimeCode(double timeCode)
+{
+    return _imp->levelSets.setTimeCode(timeCode);
+}
+
+bool
+GeoDisplay::hasGeometryEdits() const
+{
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
     if ((index && !fromIndex && index->convert()) || _imp->overlayStale(index) || _imp->bindingOwed(index)) {
@@ -3877,9 +3914,36 @@ GeoDisplay::prepareEdits()
     }
 }
 
+void
+GeoDisplay::prepareSharedEdits(const SceneStage& stage)
+{
+    if (_imp->levelSetLayer) {
+        _imp->levelSets.prepare(stage.getStage(), _imp->levelSetLayer);
+    }
+}
+
 bool
 GeoDisplay::editStage(SceneStage& stage,
                       bool* renderChanged)
+{
+    bool edited = editGeometry(stage, renderChanged);
+    // After the geometry, so that a native volume it already shows as a mesh is no longer a
+    // volume here.
+    const UsdStageRefPtr& usdStage = stage.getStage();
+    const bool composed = _imp->levelSetLayer && usdStage && usdStage->HasLocalLayer(_imp->levelSetLayer);
+    if (composed && _imp->levelSets.edit(usdStage, _imp->levelSetLayer)) {
+        edited = true;
+        if (renderChanged) {
+            *renderChanged = true;
+        }
+    }
+
+    return edited;
+}
+
+bool
+GeoDisplay::editGeometry(SceneStage& stage,
+                         bool* renderChanged)
 {
     if (renderChanged) {
         *renderChanged = false;
@@ -4983,10 +5047,23 @@ GeoDisplay::getSdfPendingCount() const
     return _imp->sdfPending;
 }
 
+int
+GeoDisplay::getLevelSetSurfaceCount() const
+{
+    return _imp->levelSets.getSurfaceCount();
+}
+
+int
+GeoDisplay::getLevelSetPendingCount() const
+{
+    return _imp->levelSets.getPendingCount();
+}
+
 void
 GeoDisplay::setMeshListener(const std::function<void()>& listener)
 {
     _imp->mesher.setListener(listener);
+    _imp->levelSets.setListener(listener);
 }
 
 bool

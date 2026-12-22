@@ -7,7 +7,12 @@ viewer shows the first (A), opened with no payload loaded; no viewer shows the s
     selected prim's path on it, and B's stage loads no payload, as A has none loaded;
   - loading a building's payload on A loads it on B, and no other;
   - unloading it on A unloads it on B;
-  - deleting B turns compare mode off, setting Compare To back to None, with a status message.
+  - deleting B turns compare mode off, setting Compare To back to None, with a status message;
+  - with the viewer on a USDSphere and Compare To on a USDSetAttribute below it setting radius,
+    Attributes shows Value A and Value B, only the radius row is marked, and Differences Only
+    leaves that one row; the Composition tab, which does not compare, carries the note saying so;
+  - a Compare Path naming no prim reads "no prim" in every row's Value B and marks every row.
+Screenshot: scene_inspector_compare.png, the compare view with the radius row marked.
 
 Run through Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
 """
@@ -58,12 +63,17 @@ def write_city(directory):
 try:
     from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt, QTimer
     from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QTreeView
+    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QTabWidget, QTreeView
 
     from guitest import OUT, check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
 
     PATH_ROLE = Qt.UserRole + 1
     STATE_ROLE = Qt.UserRole + 3
+    DIFFERS_ROLE = Qt.UserRole + 1
+    ATTRIBUTES = "sceneGraphAttributes"
+    COMPARED_ATTRIBUTE_HEADERS = ["Attribute", "Type", "Value A", "Authored By A", "Value B", "Authored By B"]
+    VALUE_B = 4
+    MISSING_PRIM = "/NoSuchPrim"
 
     fixture_dir = os.path.realpath(os.path.join(OUT, "scene_inspector_compare"))
     scene_path = write_city(fixture_dir)
@@ -80,6 +90,25 @@ try:
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
+
+    def set_choice(p, entry_id):
+        for i in range(p.getNumOptions()):
+            if p.getOption(i) == entry_id:
+                p.setValue(i)
+                return True
+        return False
+
+    sphere = app.createNode("USDSphere")
+    require(sphere is not None, "create USDSphere", plugin_problem("USDSphere"))
+    set_radius = app.createNode("USDSetAttribute")
+    require(set_radius is not None, "create USDSetAttribute", plugin_problem("USDSetAttribute"))
+    require(set_radius.connectInput(0, sphere), "connect the USDSetAttribute to the USDSphere")
+    sphere_prim = str(sphere.getParam("primPath").getValue())
+    set_radius.getParam("primPattern").setValue(sphere_prim)
+    set_radius.getParam("attributeName").setValue("radius")
+    require(set_choice(set_radius.getParam("valueType"), "double"), "the Value Type menu offers double")
+    set_radius.getParam("value").setValue(2.0)
+    name_set = set_radius.getScriptName()
 
     _held = []
 
@@ -228,6 +257,117 @@ try:
             "wanted": p.property("natronSceneGraphCompareWantedRules"),
         }
 
+    def view_input(node):
+        """Points the viewer's input 0 at node: connectInput refuses an input that is already connected."""
+        viewer.disconnectInput(0)
+        return viewer.connectInput(0, node)
+
+    def attributes_model():
+        v = hold(inspector().findChild(QTreeView, ATTRIBUTES))
+        return hold(v.model()) if v is not None else None
+
+    def headers():
+        m = attributes_model()
+        if m is None:
+            return []
+        return [str(m.headerData(c, Qt.Horizontal)) for c in range(m.columnCount())]
+
+    def attribute_rows():
+        """The Attributes rows shown, each (every column's text, whether it is marked as differing)."""
+        m = attributes_model()
+        if m is None:
+            return []
+        result = []
+        for r in range(m.rowCount()):
+            cells = [m.index(r, c).data() for c in range(m.columnCount())]
+            result.append((["" if c is None else str(c) for c in cells], bool(m.index(r, 0).data(DIFFERS_ROLE))))
+        return result
+
+    def marked_names():
+        return [cells[0] for cells, marked in attribute_rows() if marked]
+
+    def settled_on(path):
+        i = inspector()
+        return str(i.property("natronSceneGraphInspectorPath")) == path and not i.property("natronSceneGraphInspectorBusy")
+
+    def compared_radius_shown():
+        rows_now = attribute_rows()
+        radius = [cells for cells, _ in rows_now if cells[0] == "radius"]
+        return (settled_on(sphere_prim) and headers() == COMPARED_ATTRIBUTE_HEADERS and len(radius) == 1
+                and radius[0][VALUE_B] not in ("", "no prim") and len(rows_now) > 1)
+
+    def missing_prim_shown():
+        rows_now = attribute_rows()
+        return (settled_on(sphere_prim) and inspector().property("natronSceneGraphInspectorComparePath") == MISSING_PRIM
+                and len(rows_now) > 1 and all(cells[VALUE_B] == "no prim" for cells, _ in rows_now))
+
+    def sphere_section():
+        """Compares the sphere with the USDSetAttribute below it, then with a prim B lacks."""
+        require(view_input(sphere), "switch the Viewer to the USDSphere")
+        sphere_root = "/" + sphere_prim.strip("/").split("/")[0]
+        ok = yield ("until", lambda: sphere_root in [path_of(i) for i in rows()], POLL_TIMEOUT_S)
+        require(ok, "the panel lists the sphere's scene (got %r)" % ([path_of(i) for i in rows()],))
+        ok = yield ("until", lambda: find(sphere_prim).isValid(), POLL_TIMEOUT_S)
+        require(ok, "the tree lists the sphere %s" % (sphere_prim,))
+        select_rows([sphere_prim])
+        hold(inspector().findChild(QTabWidget, "sceneGraphInspectorTabs")).setCurrentIndex(0)
+
+        chooser = hold(inspector().findChild(QComboBox, "sceneGraphInspectorCompareNode"))
+        path_field = hold(inspector().findChild(QLineEdit, "sceneGraphInspectorComparePath"))
+        differences_only = hold(inspector().findChild(QCheckBox, "sceneGraphInspectorDifferencesOnly"))
+        require(differences_only is not None, "the compare row has a Differences Only toggle")
+        check(not differences_only.isEnabled(), "Differences Only is disabled while nothing is compared")
+        chooser.showPopup()
+        chooser.hidePopup()
+        index = chooser.findData(name_set)
+        require(index > 0, "Compare To lists the USDSetAttribute")
+        chooser.setCurrentIndex(index)
+        ok = yield ("until", lambda: panel().property("natronSceneGraphCompareNode") == name_set
+                    and (panel().property("natronSceneGraphCompareComposeCount") or 0) > 0, POLL_TIMEOUT_S)
+        check(ok, "choosing the USDSetAttribute reads its scene (state %r)" % (compare_state(),))
+        check(differences_only.isEnabled(), "Differences Only is enabled while comparing")
+        ok = yield ("until", compared_radius_shown, POLL_TIMEOUT_S)
+        check(ok, "Attributes shows Value A and Value B with B's radius (headers %r, rows %r)" % (headers(), attribute_rows()[:12]))
+        report("NOTE compared sphere attributes: %r" % (attribute_rows()[:16],))
+        check(marked_names() == ["radius"], "only the radius row is marked (got %r)" % (marked_names(),))
+        radius = [cells for cells, _ in attribute_rows() if cells[0] == "radius"]
+        check(bool(radius) and radius[0][2] != radius[0][VALUE_B], "radius reads differently on each side (got %r)" % (radius,))
+        note = hold(inspector().findChild(QLabel, "sceneGraphInspectorCompareNote"))
+        check(note is not None and not note.isVisible(), "Attributes compares, so no note says it does not")
+        yield ("sleep", SETTLE_MS)
+        shot("scene_inspector_compare.png")
+
+        differences_only.setChecked(True)
+        QApplication.processEvents()
+        check(bool(inspector().property("natronSceneGraphInspectorDifferencesOnly")), "the inspector publishes Differences Only")
+        shown = attribute_rows()
+        check(len(shown) == 1 and shown[0][0][0] == "radius", "Differences Only leaves the radius row alone (got %r)" % (shown,))
+
+        tabs = hold(inspector().findChild(QTabWidget, "sceneGraphInspectorTabs"))
+        for i in range(tabs.count()):
+            if tabs.tabText(i) == "Composition":
+                tabs.setCurrentIndex(i)
+                break
+        QApplication.processEvents()
+        check(note.isVisible() and "does not compare" in note.text(), "the Composition tab notes that it does not compare (got %r)" % (note.text(),))
+        tabs.setCurrentIndex(0)
+        QApplication.processEvents()
+        check(not note.isVisible(), "back on Attributes the note goes")
+
+        # B lacks the prim.
+        path_field.setText(MISSING_PRIM)
+        path_field.editingFinished.emit()
+        ok = yield ("until", missing_prim_shown, POLL_TIMEOUT_S)
+        check(ok, "with B lacking the prim every Value B reads no prim (rows %r)" % (attribute_rows()[:12],))
+        rows_now = attribute_rows()
+        check(bool(rows_now) and all(marked for _, marked in rows_now), "every row is marked when B lacks the prim")
+        check(any(cells[2] for cells, _ in rows_now), "A's values still show")
+
+        differences_only.setChecked(False)
+        path_field.setText("")
+        path_field.editingFinished.emit()
+        yield ("sleep", SETTLE_MS)
+
     def steps():
         require(viewer.connectInput(0, usd_a), "connect the Viewer to the first USDRead")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
@@ -309,6 +449,8 @@ try:
         check(not inspector().property("natronSceneGraphInspectorComparePath"), "nothing is compared any more")
         yield ("sleep", SETTLE_MS)
         shot("scene-inspector-compare-deleted.png")
+
+        yield from sphere_section()
         report("NOTE compare state at the end %r" % (compare_state(),))
 
     run(steps())

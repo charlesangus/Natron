@@ -30,8 +30,10 @@
 #include <cmath>
 #include <condition_variable>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -56,11 +58,13 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QPainter>
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressDialog>
 #include <QStringList>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -107,6 +111,16 @@ const int kTextChunkLength = 16 * 1024;
 // Long enough that a read finishing normally does not flicker the rows.
 const int kGreyAfterMs = 100;
 
+// Whether a row's two sides differ, as a bool, in compare mode.
+const int kDiffersRole = Qt::UserRole + 1;
+
+// The row marking the inspector uses, for the current time sample and for a difference alike.
+QColor
+markedRowColor()
+{
+    return QColor(255, 255, 255, 40);
+}
+
 struct InspectorCell {
     QString text;
     QString tip;
@@ -122,6 +136,8 @@ struct InspectorCell {
     bool computed = false;
     // The value comes from time samples or value clips, which the Time Samples tab lists.
     bool sampled = false;
+    // In compare mode, the row's two sides differ.
+    bool differs = false;
 };
 
 typedef std::vector<InspectorCell> InspectorRow;
@@ -461,6 +477,229 @@ struct BoundsCache {
     SceneOps::SceneComputedBounds bounds;
 };
 
+// Holds both stages' locks, as a diff needs. The compared stage's lock is the outer one: the main
+// thread may wait on the shown stage's, which is then held only while both reads run.
+bool
+readBothStages(const ScenePrimInspectorRead& read,
+               const std::function<void(const SceneStage* a, const SceneStage* b)>& both)
+{
+    bool ran = false;
+
+    if (!read.readCompareStage([&](const SceneStage* b) {
+            ran = read.readStage([&](const SceneStage* a) { both(a, b); });
+        })) {
+        return false;
+    }
+
+    return ran;
+}
+
+// diffPrim() of the shown prim and the compared one at timeCode. Under both stages' locks.
+void
+diffComparedPrims(const ScenePrimInspectorRead& read,
+                  const SceneStage* a,
+                  const SceneStage* b,
+                  double timeCode,
+                  SceneOps::ScenePrimDiff* diff)
+{
+    SceneOps::SceneDiffTimes times;
+
+    times.timeCodes.push_back(timeCode);
+    if (!SceneOps::diffPrim(a ? a->getStage() : PXR_NS::UsdStageRefPtr(), read.getPath().toStdString(), b ? b->getStage() : PXR_NS::UsdStageRefPtr(), read.getCompare().path.toStdString(), times, diff)) {
+        // A Compare Path that names no prim compares with nothing.
+        diff->presentA = (a != nullptr);
+        diff->presentB = false;
+    }
+}
+
+// The time code of the frame read, on the shown stage, or else the compared one.
+double
+comparedTimeCode(const ScenePrimInspectorRead& read,
+                 const SceneStage* a,
+                 const SceneStage* b)
+{
+    const SceneStage* stage = a ? a : b;
+
+    return stage ? SceneOps::frameToTimeCode(stage->getPayload(), read.getFrame(), read.getFramesPerSecond()) : 0.;
+}
+
+// What diff finds different in the property name, or in the prim itself for an empty name: one
+// word per field, of the given metadata key only when key is set.
+QStringList
+differingFields(const SceneOps::ScenePrimDiff& diff,
+                const std::string& name,
+                const std::string* key)
+{
+    QStringList fields;
+
+    for (const SceneOps::ScenePrimDiff::Entry& entry : diff.entries) {
+        if ((entry.name != name) || (key && !entry.field.empty() && (entry.field != *key))) {
+            continue;
+        }
+        if (entry.kind == SceneOps::ScenePrimDiff::eAdded) {
+            fields << ScenePrimInspector::tr("only in B");
+        } else if (entry.kind == SceneOps::ScenePrimDiff::eRemoved) {
+            fields << ScenePrimInspector::tr("only in A");
+        } else if (entry.field == "timeSamples") {
+            fields << ScenePrimInspector::tr("time samples (from time code %1)").arg(entry.timeCode);
+        } else {
+            fields << QString::fromStdString(entry.field);
+        }
+    }
+
+    return fields;
+}
+
+// Marks every cell of row as differing, the first one's tooltip saying in what.
+void
+markDiffering(const QStringList& fields,
+              InspectorRow* row)
+{
+    for (InspectorCell& cell : *row) {
+        cell.differs = true;
+    }
+    if (!row->empty() && !fields.isEmpty()) {
+        InspectorCell& first = row->front();
+        first.tip += QLatin1Char('\n') + ScenePrimInspector::tr("Differs: %1").arg(fields.join(QString::fromUtf8(", ")));
+    }
+}
+
+// The value cell of a side that has no prim at all.
+InspectorCell
+noPrimCell()
+{
+    InspectorCell cell = cellOf(ScenePrimInspector::tr("no prim"));
+
+    cell.color = inspectorColor(eInspectorColorNotSet);
+
+    return cell;
+}
+
+/**
+ * @brief Marks a compared row: every row when a side lacks the prim, a row with a value on one
+ * side only, and a row diff finds different. fields are diff's for the row.
+ **/
+void
+markComparedRow(const SceneOps::ScenePrimDiff& diff,
+                bool onA,
+                bool onB,
+                QStringList fields,
+                InspectorRow* row)
+{
+    if (!diff.presentA || !diff.presentB) {
+        markDiffering(QStringList() << (diff.presentA ? ScenePrimInspector::tr("B has no prim") : ScenePrimInspector::tr("A has no prim")), row);
+
+        return;
+    }
+    if (fields.isEmpty() && (onA != onB)) {
+        fields << (onA ? ScenePrimInspector::tr("only in A") : ScenePrimInspector::tr("only in B"));
+    }
+    if (!fields.isEmpty()) {
+        markDiffering(fields, row);
+    }
+}
+
+// The names of both sides, each once, in order.
+std::vector<std::string>
+unionOf(const std::vector<std::string>& a,
+        const std::vector<std::string>& b)
+{
+    std::set<std::string> all(a.begin(), a.end());
+
+    all.insert(b.begin(), b.end());
+
+    return std::vector<std::string>(all.begin(), all.end());
+}
+
+// One side's value and author: "no prim" when the side has none, blank when it lacks the property.
+void
+appendComparedSide(bool primPresent,
+                   bool defined,
+                   const InspectorCell& value,
+                   const InspectorCell& author,
+                   InspectorRow* row)
+{
+    if (!primPresent) {
+        row->push_back(noPrimCell());
+        row->push_back(InspectorCell());
+    } else if (!defined) {
+        row->push_back(InspectorCell());
+        row->push_back(InspectorCell());
+    } else {
+        row->push_back(value);
+        row->push_back(author);
+    }
+}
+
+InspectorCell
+comparedValueCell(const SceneOps::ScenePrimAttribute& attribute)
+{
+    InspectorCell value = valueCell(attribute.value);
+
+    value.color = sourceColor(attribute.source, attribute.blocked);
+
+    return value;
+}
+
+/**
+ * @brief The Attributes tab in compare mode: the authored and schema attributes of either prim,
+ * each side's value and author, one lock call per row per side. The computed rows name no
+ * property, so no diff covers them, and are left out.
+ **/
+bool
+readComparedAttributes(const ScenePrimInspectorRead& read,
+                       std::vector<InspectorRow>* rows)
+{
+    const std::string path = read.getPath().toStdString();
+    const std::string pathB = read.getCompare().path.toStdString();
+    std::vector<std::string> namesA;
+    std::vector<std::string> namesB;
+    SceneOps::ScenePrimDiff diff;
+
+    if (!readBothStages(read, [&](const SceneStage* a, const SceneStage* b) {
+            if (a) {
+                namesA = SceneOps::getAttributeNames(*a, path);
+            }
+            if (b) {
+                namesB = SceneOps::getAttributeNames(*b, pathB);
+            }
+            diffComparedPrims(read, a, b, comparedTimeCode(read, a, b), &diff);
+        })) {
+        return false;
+    }
+    const std::vector<std::string> names = unionOf(namesA, namesB);
+    rows->reserve(names.size());
+    for (const std::string& name : names) {
+        bool definedA = false;
+        bool definedB = false;
+        SceneOps::ScenePrimAttribute attributeA;
+        SceneOps::ScenePrimAttribute attributeB;
+        if (!read.readStage([&](const SceneStage* stage) {
+                definedA = stage && SceneOps::readAttribute(*stage, path, name, read.getFrame(), read.getFramesPerSecond(), &attributeA);
+            })) {
+            return false;
+        }
+        if (!read.readCompareStage([&](const SceneStage* stage) {
+                definedB = stage && SceneOps::readAttribute(*stage, pathB, name, read.getFrame(), read.getFramesPerSecond(), &attributeB);
+            })) {
+            return false;
+        }
+        InspectorCell nameCell = cellOf(QString::fromStdString(name));
+        nameCell.sampled = definedA && ((attributeA.source == SceneOps::eSceneValueSourceTimeSamples) || (attributeA.source == SceneOps::eSceneValueSourceValueClips));
+        QString type = QString::fromStdString(definedA ? attributeA.typeName : attributeB.typeName);
+        if (definedA && definedB && (attributeA.typeName != attributeB.typeName)) {
+            type = QString::fromStdString(attributeA.typeName + " / " + attributeB.typeName);
+        }
+        InspectorRow row { nameCell, cellOf(type) };
+        appendComparedSide(diff.presentA, definedA, comparedValueCell(attributeA), authorCell(attributeA.author), &row);
+        appendComparedSide(diff.presentB, definedB, comparedValueCell(attributeB), authorCell(attributeB.author), &row);
+        markComparedRow(diff, definedA, definedB, differingFields(diff, name, nullptr), &row);
+        rows->push_back(std::move(row));
+    }
+
+    return true;
+}
+
 // The lock is taken per row, and a value is turned into text outside it: an attribute can hold
 // millions of points, and the main thread may be waiting for the lock. A VtValue shares its data
 // by reference counts and needs no lock. A sync between two rows starts a new read anyway. A bound
@@ -474,6 +713,9 @@ readAttributes(const ScenePrimInspectorRead& read,
                const std::function<bool(std::vector<InspectorRow> rows)>& showFirst,
                std::vector<InspectorRow>* rows)
 {
+    if (read.isComparing()) {
+        return readComparedAttributes(read, rows);
+    }
     const std::string path = read.getPath().toStdString();
     std::vector<std::string> names;
     bool boundable = false;
@@ -597,10 +839,75 @@ readAttributes(const ScenePrimInspectorRead& read,
     return true;
 }
 
+InspectorCell
+targetsCell(const SceneOps::ScenePrimRelationship& relationship)
+{
+    QStringList targets;
+
+    for (const std::string& target : relationship.targets) {
+        targets << QString::fromStdString(target);
+    }
+    InspectorCell cell = cellOf(targets.join(QString::fromUtf8(", ")));
+    cell.color = inspectorColor(eInspectorColorRelationship);
+
+    return cell;
+}
+
+bool
+readComparedRelationships(const ScenePrimInspectorRead& read,
+                          std::vector<InspectorRow>* rows)
+{
+    const std::string path = read.getPath().toStdString();
+    const std::string pathB = read.getCompare().path.toStdString();
+    std::vector<std::string> namesA;
+    std::vector<std::string> namesB;
+    SceneOps::ScenePrimDiff diff;
+
+    if (!readBothStages(read, [&](const SceneStage* a, const SceneStage* b) {
+            if (a) {
+                namesA = SceneOps::getRelationshipNames(*a, path);
+            }
+            if (b) {
+                namesB = SceneOps::getRelationshipNames(*b, pathB);
+            }
+            diffComparedPrims(read, a, b, comparedTimeCode(read, a, b), &diff);
+        })) {
+        return false;
+    }
+    const std::vector<std::string> names = unionOf(namesA, namesB);
+    rows->reserve(names.size());
+    for (const std::string& name : names) {
+        bool definedA = false;
+        bool definedB = false;
+        SceneOps::ScenePrimRelationship relationshipA;
+        SceneOps::ScenePrimRelationship relationshipB;
+        if (!read.readStage([&](const SceneStage* stage) {
+                definedA = stage && SceneOps::readRelationship(*stage, path, name, &relationshipA);
+            })) {
+            return false;
+        }
+        if (!read.readCompareStage([&](const SceneStage* stage) {
+                definedB = stage && SceneOps::readRelationship(*stage, pathB, name, &relationshipB);
+            })) {
+            return false;
+        }
+        InspectorRow row { cellOf(QString::fromStdString(name)) };
+        appendComparedSide(diff.presentA, definedA, targetsCell(relationshipA), authorCell(relationshipA.author), &row);
+        appendComparedSide(diff.presentB, definedB, targetsCell(relationshipB), authorCell(relationshipB.author), &row);
+        markComparedRow(diff, definedA, definedB, differingFields(diff, name, nullptr), &row);
+        rows->push_back(std::move(row));
+    }
+
+    return true;
+}
+
 bool
 readRelationships(const ScenePrimInspectorRead& read,
                   std::vector<InspectorRow>* rows)
 {
+    if (read.isComparing()) {
+        return readComparedRelationships(read, rows);
+    }
     const std::string path = read.getPath().toStdString();
     std::vector<std::string> names;
 
@@ -621,14 +928,98 @@ readRelationships(const ScenePrimInspectorRead& read,
             return false;
         }
         if (defined) {
-            QStringList targets;
-            for (const std::string& target : relationship.targets) {
-                targets << QString::fromStdString(target);
-            }
-            InspectorCell targetsCell = cellOf(targets.join(QString::fromUtf8(", ")));
-            targetsCell.color = inspectorColor(eInspectorColorRelationship);
-            rows->push_back({ cellOf(QString::fromStdString(name)), targetsCell, authorCell(relationship.author) });
+            rows->push_back({ cellOf(QString::fromStdString(name)), targetsCell(relationship), authorCell(relationship.author) });
         }
+    }
+
+    return true;
+}
+
+// The Prototype row's text, empty for a prim that is neither an instance nor a prototype.
+QString
+prototypeText(const SceneOps::ScenePrimMetadata& metadata)
+{
+    if (metadata.isPrototype) {
+        return ScenePrimInspector::tr("This prim is a prototype");
+    }
+
+    return QString::fromStdString(metadata.prototypePath);
+}
+
+/**
+ * @brief The Metadata tab in compare mode: the fields of the selected property when either side
+ * has it, otherwise of the prim, each side's value and author. Metadata is read whole, in the one
+ * call that takes both locks.
+ **/
+bool
+readComparedMetadata(const ScenePrimInspectorRead& read,
+                     std::vector<InspectorRow>* rows,
+                     QString* header)
+{
+    const std::string path = read.getPath().toStdString();
+    const std::string pathB = read.getCompare().path.toStdString();
+    const std::string property = read.getProperty().toStdString();
+    SceneOps::ScenePrimMetadata metadataA;
+    SceneOps::ScenePrimMetadata metadataB;
+    bool ofProperty = false;
+    SceneOps::ScenePrimDiff diff;
+
+    if (!readBothStages(read, [&](const SceneStage* a, const SceneStage* b) {
+            if (!property.empty()) {
+                const bool onA = a && SceneOps::readPropertyMetadata(*a, path, property, &metadataA);
+                const bool onB = b && SceneOps::readPropertyMetadata(*b, pathB, property, &metadataB);
+                ofProperty = onA || onB;
+            }
+            if (!ofProperty) {
+                if (a) {
+                    SceneOps::readMetadata(*a, path, &metadataA);
+                }
+                if (b) {
+                    SceneOps::readMetadata(*b, pathB, &metadataB);
+                }
+            }
+            diffComparedPrims(read, a, b, comparedTimeCode(read, a, b), &diff);
+        })) {
+        return false;
+    }
+    *header = ofProperty ? ScenePrimInspector::tr("Metadata of %1").arg(read.getProperty()) : ScenePrimInspector::tr("Metadata of the prim");
+    const std::string diffName = ofProperty ? property : std::string();
+    const QString prototypeA = prototypeText(metadataA);
+    const QString prototypeB = prototypeText(metadataB);
+    if (!prototypeA.isEmpty() || !prototypeB.isEmpty()) {
+        InspectorRow row { cellOf(ScenePrimInspector::tr("Prototype")) };
+        appendComparedSide(diff.presentA, !prototypeA.isEmpty(), cellOf(prototypeA), InspectorCell(), &row);
+        appendComparedSide(diff.presentB, !prototypeB.isEmpty(), cellOf(prototypeB), InspectorCell(), &row);
+        markComparedRow(diff, !prototypeA.isEmpty(), !prototypeB.isEmpty(), (prototypeA != prototypeB) ? (QStringList() << ScenePrimInspector::tr("Prototype")) : QStringList(), &row);
+        rows->push_back(std::move(row));
+    }
+    std::map<std::string, const SceneOps::ScenePrimMetadata::Field*> fieldsA;
+    std::map<std::string, const SceneOps::ScenePrimMetadata::Field*> fieldsB;
+    std::vector<std::string> keysA;
+    std::vector<std::string> keysB;
+    for (const SceneOps::ScenePrimMetadata::Field& field : metadataA.fields) {
+        fieldsA[field.key] = &field;
+        keysA.push_back(field.key);
+    }
+    for (const SceneOps::ScenePrimMetadata::Field& field : metadataB.fields) {
+        fieldsB[field.key] = &field;
+        keysB.push_back(field.key);
+    }
+    const std::vector<std::string> keys = unionOf(keysA, keysB);
+    rows->reserve(rows->size() + keys.size());
+    for (const std::string& key : keys) {
+        if (read.isCancelled()) {
+            return false;
+        }
+        const auto a = fieldsA.find(key);
+        const auto b = fieldsB.find(key);
+        const bool onA = a != fieldsA.end();
+        const bool onB = b != fieldsB.end();
+        InspectorRow row { cellOf(QString::fromStdString(key)) };
+        appendComparedSide(diff.presentA, onA, onA ? valueCell(a->second->value) : InspectorCell(), onA ? authorCell(a->second->author) : InspectorCell(), &row);
+        appendComparedSide(diff.presentB, onB, onB ? valueCell(b->second->value) : InspectorCell(), onB ? authorCell(b->second->author) : InspectorCell(), &row);
+        markComparedRow(diff, onA, onB, differingFields(diff, diffName, &key), &row);
+        rows->push_back(std::move(row));
     }
 
     return true;
@@ -639,6 +1030,9 @@ readMetadata(const ScenePrimInspectorRead& read,
              std::vector<InspectorRow>* rows,
              QString* header)
 {
+    if (read.isComparing()) {
+        return readComparedMetadata(read, rows, header);
+    }
     const std::string path = read.getPath().toStdString();
     const std::string property = read.getProperty().toStdString();
     SceneOps::ScenePrimMetadata metadata;
@@ -1260,7 +1654,7 @@ public:
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override
     {
-        return parent.isValid() ? 0 : (int)_rows.size();
+        return parent.isValid() ? 0 : shownCount();
     }
 
     int columnCount(const QModelIndex& parent = QModelIndex()) const override
@@ -1271,10 +1665,11 @@ public:
     QVariant data(const QModelIndex& index,
                   int role) const override
     {
-        if (!index.isValid() || (index.row() >= (int)_rows.size()) || (index.column() >= (int)_rows[index.row()].size())) {
+        const InspectorCell* found = cellAt(index);
+        if (!found) {
             return QVariant();
         }
-        const InspectorCell& cell = _rows[index.row()][index.column()];
+        const InspectorCell& cell = *found;
         if (role == Qt::DisplayRole) {
             return cell.text;
         }
@@ -1296,8 +1691,11 @@ public:
 
             return font;
         }
-        if ((role == Qt::BackgroundRole) && cell.highlight) {
-            return QColor(255, 255, 255, 40);
+        if ((role == Qt::BackgroundRole) && (cell.highlight || cell.differs)) {
+            return markedRowColor();
+        }
+        if (role == kDiffersRole) {
+            return cell.differs;
         }
 
         return QVariant();
@@ -1316,31 +1714,57 @@ public:
 
     const InspectorCell* cellAt(const QModelIndex& index) const
     {
-        if (!index.isValid() || (index.row() >= (int)_rows.size()) || (index.column() >= (int)_rows[index.row()].size())) {
+        if (!index.isValid() || (index.row() < 0) || (index.row() >= shownCount())) {
+            return nullptr;
+        }
+        const InspectorRow& row = _rows[rowOf(index.row())];
+        if (index.column() >= (int)row.size()) {
             return nullptr;
         }
 
-        return &_rows[index.row()][index.column()];
+        return &row[index.column()];
     }
 
-    // The same rows at another frame or after a sync keep the view's scroll position and selection.
-    void setRows(std::vector<InspectorRow> rows)
+    /**
+     * @brief The same rows at another frame or after a sync keep the view's scroll position and
+     * selection. compared rows, read in compare mode, are left out when they differ in nothing and
+     * only differences are shown; headers name their columns.
+     **/
+    void setRows(std::vector<InspectorRow> rows,
+                 const QStringList& headers,
+                 bool compared)
     {
-        bool sameRows = (rows.size() == _rows.size());
+        const std::vector<int> shown = shownRowsOf(rows, compared);
+        bool sameRows = (headers == _headers) && (rows.size() == _rows.size()) && (shown == _shown);
 
         for (std::size_t i = 0; sameRows && (i < rows.size()); ++i) {
             sameRows = rows[i][0].text == _rows[i][0].text;
         }
         if (sameRows) {
             _rows = std::move(rows);
-            if (!_rows.empty()) {
+            _compared = compared;
+            if (shownCount() > 0) {
                 Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1));
             }
 
             return;
         }
         beginResetModel();
+        _headers = headers;
         _rows = std::move(rows);
+        _compared = compared;
+        _shown = shown;
+        endResetModel();
+    }
+
+    void setDifferencesOnly(bool differencesOnly)
+    {
+        if (differencesOnly == _differencesOnly) {
+            return;
+        }
+        beginResetModel();
+        _differencesOnly = differencesOnly;
+        _shown = shownRowsOf(_rows, _compared);
         endResetModel();
     }
 
@@ -1352,16 +1776,71 @@ public:
         }
         _stale = stale;
         _staleColor = color;
-        if (!_rows.empty()) {
+        if (shownCount() > 0) {
             Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), { Qt::ForegroundRole });
         }
     }
 
 private:
+    bool isFiltered(bool compared) const
+    {
+        return compared && _differencesOnly;
+    }
+
+    // The rows of rows shown when filtered, in order.
+    std::vector<int> shownRowsOf(const std::vector<InspectorRow>& rows,
+                                 bool compared) const
+    {
+        std::vector<int> shown;
+
+        if (!isFiltered(compared)) {
+            return shown;
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (!rows[i].empty() && rows[i][0].differs) {
+                shown.push_back((int)i);
+            }
+        }
+
+        return shown;
+    }
+
+    int shownCount() const
+    {
+        return isFiltered(_compared) ? (int)_shown.size() : (int)_rows.size();
+    }
+
+    std::size_t rowOf(int shownRow) const
+    {
+        return isFiltered(_compared) ? (std::size_t)_shown[shownRow] : (std::size_t)shownRow;
+    }
+
     QStringList _headers;
     std::vector<InspectorRow> _rows;
+    bool _compared = false;
+    bool _differencesOnly = false;
+    std::vector<int> _shown;
     bool _stale = false;
     QColor _staleColor;
+};
+
+// Paints a bar at the left edge of the first cell of a row whose two sides differ.
+class DifferenceBarDelegate
+    : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter,
+               const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::paint(painter, option, index);
+        if (!index.data(kDiffersRole).toBool()) {
+            return;
+        }
+        const int kBarWidth = 3;
+        painter->fillRect(QRect(option.rect.left(), option.rect.top(), kBarWidth, option.rect.height()), option.palette.color(QPalette::Text));
+    }
 };
 
 class InspectorTableTab
@@ -1387,6 +1866,7 @@ public:
                       bool readsAtFrame,
                       const char* headerName)
         : _title(title)
+        , _headers(headers)
         , _readTable(readTable)
         , _readsAtFrame(readsAtFrame)
         , _widget(new QWidget)
@@ -1406,6 +1886,7 @@ public:
         _layout->addWidget(_view, 1);
         _view->setObjectName(objectName);
         _view->setModel(_model);
+        _view->setItemDelegateForColumn(0, new DifferenceBarDelegate(_view));
         _view->setRootIsDecorated(false);
         _view->setUniformRowHeights(true);
         _view->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1445,6 +1926,29 @@ public:
     void setRowSelected(const std::function<void(const InspectorCell*)>& rowSelected)
     {
         _rowSelected = rowSelected;
+    }
+
+    // The columns of the rows read in compare mode; with none, the tab reads only the shown prim.
+    void setCompareHeaders(const QStringList& headers)
+    {
+        _compareHeaders = headers;
+    }
+
+    bool compares() const
+    {
+        return !_compareHeaders.isEmpty();
+    }
+
+    // Keeps the selected row selected when it stays shown.
+    void setDifferencesOnly(bool differencesOnly)
+    {
+        bool hadSelection = false;
+        const QString selectedName = selectedFirstText(&hadSelection);
+
+        _model->setDifferencesOnly(differencesOnly);
+        if (hadSelection) {
+            reselect(selectedName);
+        }
     }
 
     void addAbove(QWidget* widget)
@@ -1513,16 +2017,18 @@ public:
             return std::function<void()>();
         }
 
-        return showRows(std::move(*rows), *header);
+        return showRows(std::move(*rows), *header, compares() && read.isComparing());
     }
 
-    // What shows rows read on the worker thread, to run on the main thread.
+    // What shows rows read on the worker thread, to run on the main thread. compared rows have
+    // the compare mode's columns.
     std::function<void()> showRows(std::vector<InspectorRow> rows,
-                                   const QString& header)
+                                   const QString& header,
+                                   bool compared)
     {
         std::shared_ptr<std::vector<InspectorRow>> shown = std::make_shared<std::vector<InspectorRow>>(std::move(rows));
 
-        return [this, shown, header]() { applyRows(std::move(*shown), header); };
+        return [this, shown, header, compared]() { applyRows(std::move(*shown), header, compared); };
     }
 
     void setStale(bool stale) override
@@ -1538,7 +2044,7 @@ public:
 
     void clear() override
     {
-        _model->setRows(std::vector<InspectorRow>());
+        _model->setRows(std::vector<InspectorRow>(), _headers, false);
         if (_header) {
             _header->clear();
         }
@@ -1554,17 +2060,35 @@ private:
     // selected row's cells may have changed: a property keyed since tells the Time Samples tab only
     // through _rowSelected.
     void applyRows(std::vector<InspectorRow> rows,
-                   const QString& header)
+                   const QString& header,
+                   bool compared)
     {
-        const QModelIndexList before = _view->selectionModel()->selectedRows();
-        const InspectorCell* beforeCell = before.isEmpty() ? nullptr : _model->cellAt(before.front());
-        const QString selectedName = beforeCell ? beforeCell->text : QString();
+        bool hadSelection = false;
+        const QString selectedName = selectedFirstText(&hadSelection);
 
-        _model->setRows(std::move(rows));
+        _model->setRows(std::move(rows), compared ? _compareHeaders : _headers, compared);
         if (_header) {
             _header->setText(header);
         }
-        if (!_rowSelected || !beforeCell) {
+        if (hadSelection) {
+            reselect(selectedName);
+        }
+    }
+
+    // The first cell's text of the selected row; *selected says whether one is.
+    QString selectedFirstText(bool* selected) const
+    {
+        const QModelIndexList rows = _view->selectionModel()->selectedRows();
+        const InspectorCell* cell = rows.isEmpty() ? nullptr : _model->cellAt(rows.front());
+
+        *selected = (cell != nullptr);
+
+        return cell ? cell->text : QString();
+    }
+
+    void reselect(const QString& selectedName)
+    {
+        if (!_rowSelected) {
             return;
         }
         const QModelIndexList after = _view->selectionModel()->selectedRows();
@@ -1586,6 +2110,8 @@ private:
     }
 
     QString _title;
+    QStringList _headers;
+    QStringList _compareHeaders;
     ReadTableFunc _readTable;
     bool _readsAtFrame;
     bool _readsWithoutPrim = false;
@@ -2144,6 +2670,10 @@ struct ScenePrimInspector::Implementation {
     CompareNodeChooser* compareChooser = nullptr;
     QLineEdit* comparePathEdit = nullptr;
     QLabel* compareStatus = nullptr;
+    QCheckBox* differencesOnly = nullptr;
+    QLabel* compareNote = nullptr;
+    // The tabs that show both sides in compare mode.
+    std::vector<InspectorTableTab*> comparedTabs;
     QTabWidget* tabWidget = nullptr;
     std::vector<std::unique_ptr<ScenePrimInspectorTab>> tabs;
     QTimer greyTimer;
@@ -2207,6 +2737,25 @@ struct ScenePrimInspector::Implementation {
         inspector->setProperty("natronSceneGraphInspectorCompareNode", compareChooser ? compareChooser->currentData().toString() : QString());
         inspector->setProperty("natronSceneGraphInspectorComparePath", compare.source ? comparePath() : QString());
         inspector->setProperty("natronSceneGraphInspectorCompareStatus", compareStatus ? compareStatus->text() : QString());
+        inspector->setProperty("natronSceneGraphInspectorDifferencesOnly", differencesOnly && differencesOnly->isChecked());
+    }
+
+    // Enables Differences Only while comparing, and says when the tab shown compares nothing.
+    void updateCompareControls()
+    {
+        const bool comparing = (bool)compare.source;
+        bool tabCompares = false;
+        QWidget* shown = tabWidget ? tabWidget->currentWidget() : nullptr;
+
+        for (const InspectorTableTab* tab : comparedTabs) {
+            tabCompares = tabCompares || (tab->getWidget() == shown);
+        }
+        if (differencesOnly) {
+            differencesOnly->setEnabled(comparing);
+        }
+        if (compareNote) {
+            compareNote->setVisible(comparing && shown && !tabCompares);
+        }
     }
 
     // The prim compared: the Compare Path field's, or the shown prim's when it is empty.
@@ -2479,7 +3028,7 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     compareRow->addWidget(compareLabel);
     _imp->compareChooser = new CompareNodeChooser(this);
     _imp->compareChooser->setObjectName(QString::fromUtf8("sceneGraphInspectorCompareNode"));
-    _imp->compareChooser->setToolTip(tr("The node whose scene the prim is compared with, at the same frame. None compares nothing."));
+    _imp->compareChooser->setToolTip(tr("The node whose scene the prim is compared with, at the same frame: B, beside the shown node's A. None compares nothing."));
     // Long node names must not set the panel's minimum width.
     _imp->compareChooser->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     _imp->compareChooser->setMinimumContentsLength(10);
@@ -2494,6 +3043,11 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     _imp->comparePathEdit->setClearButtonEnabled(true);
     comparePathLabel->setBuddy(_imp->comparePathEdit);
     compareRow->addWidget(_imp->comparePathEdit, 1);
+    _imp->differencesOnly = new QCheckBox(tr("Differences Only"), this);
+    _imp->differencesOnly->setObjectName(QString::fromUtf8("sceneGraphInspectorDifferencesOnly"));
+    _imp->differencesOnly->setToolTip(tr("Hides the rows of Attributes, Relationships and Metadata whose two sides are the same."));
+    _imp->differencesOnly->setEnabled(false);
+    compareRow->addWidget(_imp->differencesOnly);
     layout->addLayout(compareRow);
     _imp->compareStatus = new QLabel(this);
     _imp->compareStatus->setObjectName(QString::fromUtf8("sceneGraphInspectorCompareStatus"));
@@ -2502,6 +3056,13 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     _imp->compareStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _imp->compareStatus->setVisible(false);
     layout->addWidget(_imp->compareStatus);
+    _imp->compareNote = new QLabel(tr("This tab shows A only: it does not compare."), this);
+    _imp->compareNote->setObjectName(QString::fromUtf8("sceneGraphInspectorCompareNote"));
+    _imp->compareNote->setContentsMargins(4, 0, 4, 0);
+    _imp->compareNote->setWordWrap(true);
+    _imp->compareNote->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    _imp->compareNote->setVisible(false);
+    layout->addWidget(_imp->compareNote);
     QObject::connect(_imp->compareChooser, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
         const QString name = _imp->compareChooser->itemData(index).toString();
         _imp->publishState();
@@ -2530,7 +3091,10 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
             _imp->setStale(true);
         }
     });
-    QObject::connect(_imp->tabWidget, &QTabWidget::currentChanged, this, [this]() { _imp->startRead(); });
+    QObject::connect(_imp->tabWidget, &QTabWidget::currentChanged, this, [this]() {
+        _imp->updateCompareControls();
+        _imp->startRead();
+    });
 
     const auto addTableTab = [this](InspectorTableTab* tab) {
         tab->setOpenNode([this](const NodePtr& node) {
@@ -2547,11 +3111,12 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     // Set once the tab exists, before the worker starts.
     const std::shared_ptr<InspectorTableTab*> attributesTab = std::make_shared<InspectorTableTab*>(nullptr);
     const auto readAttributeRows = [decompose, boundsCache, attributesTab](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) {
-        const auto showFirst = [&read, attributesTab](std::vector<InspectorRow> first) { return read.showFirst((*attributesTab)->showRows(std::move(first), QString())); };
+        const auto showFirst = [&read, attributesTab](std::vector<InspectorRow> first) { return read.showFirst((*attributesTab)->showRows(std::move(first), QString(), false)); };
 
         return readAttributes(read, *decompose, boundsCache.get(), showFirst, rows);
     };
     InspectorTableTab* attributes = addTableTab(new InspectorTableTab(tr("Attributes"), QString::fromUtf8("sceneGraphAttributes"), QStringList() << tr("Attribute") << tr("Type") << tr("Value") << tr("Source") << tr("Authored By"), readAttributeRows, true));
+    attributes->setCompareHeaders(QStringList() << tr("Attribute") << tr("Type") << tr("Value A") << tr("Authored By A") << tr("Value B") << tr("Authored By B"));
     *attributesTab = attributes;
     _imp->attributesPage = attributes->getWidget();
     // Long computed names keep both ends, which tell them apart.
@@ -2574,6 +3139,7 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
 
     InspectorTableTab* relationships = addTableTab(new InspectorTableTab(tr("Relationships"), QString::fromUtf8("sceneGraphRelationships"),
                                                                          QStringList() << tr("Relationship") << tr("Targets") << tr("Authored By"), readRelationships, false));
+    relationships->setCompareHeaders(QStringList() << tr("Relationship") << tr("Targets A") << tr("Authored By A") << tr("Targets B") << tr("Authored By B"));
     const std::shared_ptr<TimeSamplesCache> timeSamplesCache = std::make_shared<TimeSamplesCache>();
     InspectorTableTab* timeSamples = addTableTab(new InspectorTableTab(tr("Time Samples"), QString::fromUtf8("sceneGraphTimeSamples"), QStringList() << tr("Frame") << tr("Time Code") << tr("Value"), [timeSamplesCache](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) { return readTimeSamples(read, rows, timeSamplesCache.get()); }, true));
     QTreeView* samplesView = timeSamples->getView();
@@ -2607,8 +3173,16 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     });
     _imp->timeSamplesPage = timeSamples->getWidget();
 
-    addTableTab(new InspectorTableTab(tr("Metadata"), QString::fromUtf8("sceneGraphMetadata"), QStringList() << tr("Field") << tr("Value") << tr("Authored By"),
-                                      readMetadata, false, "sceneGraphMetadataHeader"));
+    InspectorTableTab* metadata = addTableTab(new InspectorTableTab(tr("Metadata"), QString::fromUtf8("sceneGraphMetadata"), QStringList() << tr("Field") << tr("Value") << tr("Authored By"),
+                                                                    readMetadata, false, "sceneGraphMetadataHeader"));
+    metadata->setCompareHeaders(QStringList() << tr("Field") << tr("Value A") << tr("Authored By A") << tr("Value B") << tr("Authored By B"));
+    _imp->comparedTabs = { attributes, relationships, metadata };
+    QObject::connect(_imp->differencesOnly, &QCheckBox::toggled, this, [this](bool on) {
+        for (InspectorTableTab* tab : _imp->comparedTabs) {
+            tab->setDifferencesOnly(on);
+        }
+        _imp->publishState();
+    });
     const std::shared_ptr<CompositionCache> compositionCache = std::make_shared<CompositionCache>();
     addTableTab(new InspectorTableTab(tr("Composition"), QString::fromUtf8("sceneGraphComposition"), QStringList() << tr("Arc") << tr("Target Prim") << tr("Target Layer") << tr("Introduced By") << tr("Notes"), [this, compositionCache](const ScenePrimInspectorRead& read, std::vector<InspectorRow>* rows) { return readComposition(read, rows, compositionCache.get(), &_imp->compositionQueries); }, false));
     InspectorTableTab* layerStack = addTableTab(new InspectorTableTab(tr("Layer Stack"), QString::fromUtf8("sceneGraphLayerStack"),
@@ -2681,6 +3255,7 @@ ScenePrimInspector::setCompare(const SceneGraphStageSourcePtr& source,
 {
     _imp->compare.source = source;
     _imp->compare.node = source ? node : NodePtr();
+    _imp->updateCompareControls();
     _imp->publishState();
 }
 
@@ -2693,6 +3268,7 @@ ScenePrimInspector::endCompare(const QString& message)
     _imp->compareChooser->blockSignals(blocked);
     const bool compared = (bool)_imp->compare.source;
     _imp->compare = ScenePrimInspectorCompare();
+    _imp->updateCompareControls();
     _imp->setCompareStatus(message);
     if (compared) {
         _imp->startRead();

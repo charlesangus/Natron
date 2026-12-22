@@ -672,7 +672,7 @@ future core work has solid ground to build on.
 | M573 | USDLightMixer Node | done | M520 | natron-executor-1 | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
 | M575 | USD Restructure And Graft | todo | M520, M567 |  | E27 | F38 | | [M575-usd-restructure-and-graft.md](PLAN/MILESTONES/M575-usd-restructure-and-graft.md) |
-| M576 | Point Instance Extract And Prune | doing | M520 | natron-executor-5 | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
+| M576 | Point Instance Extract And Prune | done | M520 | natron-executor-5 | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
 | M577 | USDConstraint Node | doing | M520 | natron-executor-6 | E27 | F38 | | [M577-usdconstraint-node.md](PLAN/MILESTONES/M577-usdconstraint-node.md) |
 | M578 | Scene Diff Inspector And Writer | doing | M571, M520 | natron-executor-3 | E27 | F38 | | [M578-scene-diff-inspector-and-writer.md](PLAN/MILESTONES/M578-scene-diff-inspector-and-writer.md) |
 | M579 | USD Value Clip Sequences | done | - | natron-executor-6 | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |

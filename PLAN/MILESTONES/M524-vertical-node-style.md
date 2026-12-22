@@ -100,7 +100,7 @@ Add a third node draw style, Vertical, in the manner of Houdini's SOP networks: 
 
 ## Phase 524.5: Screenshot Feedback Round 2
 
-- [ ] M524.P5.T1 — Badges and preset icon attached to the vertical node
+- [x] M524.P5.T1 — Badges and preset icon attached to the vertical node
   - files: `Gui/VerticalNodeGui.{h,cpp}`, `Gui/NodeGui.{h,cpp}`, `Tests/gui/vertical_node_style.py`
   - approach: the preset icon goes inside the body, left of the plugin icon. Only badges that are shown take room: the first straddles the body's left edge and any others follow outwards without gaps for hidden ones, laid out again whenever one turns on or off.
   - verify: the Xvfb script asserts the preset icon is inside the body, the nearest shown badge touches the body, hidden badges leave no gap, and nothing covers a connector, the name, the plugin icon or another badge.

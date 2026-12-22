@@ -70,6 +70,9 @@ NeuralUpscale::NeuralUpscale(NodePtr node)
     , _warnMutex()
     , _warnedOutput()
 {
+    // The models enlarge detail at the scale they were trained on: run on a Source shrunk to the
+    // render scale, they paint smears that the full-resolution result, downscaled, does not have.
+    setSupportsRenderScaleMaybe(eSupportsNo);
 }
 
 NeuralUpscale::~NeuralUpscale()

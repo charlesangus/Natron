@@ -932,6 +932,9 @@ TEST_F(PyroForceNodesTest, AWindySimulationResumedFromACheckpointMatchesOneSolve
     const SparseTileField fromCheckpoint = fieldAt(resumed, 8.);
     ASSERT_EQ(9u, pyro->getSolvedFrameCount()) << "frames 4 to 8 should be solved from the checkpoint at frame 3";
 
+    // The checkpoint controls are not hashed, so the two solvers share geometry cache entries: left
+    // in place, the resumed output would be handed back as the reference without a solve.
+    appPTR->removeAllCacheEntriesForHolder(resumed.get(), true);
     const SparseTileField through = fieldAt(solvers[1], 8.);
     EXPECT_EQ(8u, solver(solvers[1])->getSolvedFrameCount());
     EXPECT_GT(momentsOf(through).mass, 0.);

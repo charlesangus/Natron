@@ -810,9 +810,9 @@ TEST_F(USDLightTest, ShadowInputsAreAuthoredOnlyOnceTheirToggleIsOn)
         EXPECT_FALSE(enabled);
     }
 
-    // Back at their defaults, both toggles turn off and the API goes with them.
-    shadowDistance->setValue(-1.);
-    shadowEnable->setValue(true);
+    // A reset to default (not an edit that happens to equal it) turns the toggles off, and the API goes with them.
+    shadowDistance->resetToDefaultValue(0);
+    shadowEnable->resetToDefaultValue(0);
     EXPECT_FALSE(knobOf<KnobBool>(light, std::string(kUSDLightParamShadowDistance) + "Authored")->getValue());
     {
         SCOPED_TRACE("defaults restored");

@@ -47,7 +47,7 @@ ZOOM = 3
 DISTANT, SPHERE, RECT, DISK, CYLINDER, DOME, PORTAL = range(7)
 TYPE_NAMES = ["distant", "sphere", "rect", "disk", "cylinder", "dome", "portal"]
 
-SHAPED_ANGLE = 30.0
+SHAPED_ANGLE = 50.0
 SHAPED_SOFTNESS = 0.3
 PORTAL_WIDTH = 1.2
 PORTAL_HEIGHT = 0.8
@@ -214,11 +214,11 @@ try:
         """The colour lights' guides are drawn in."""
         return c.red() > 200 and c.green() > 190 and 90 < c.blue() < 190
 
-    def guide_near(image, point):
+    def guide_near(image, point, radius=SEARCH_RADIUS):
         if image is None or point is None:
             return False
-        for dy in range(-SEARCH_RADIUS, SEARCH_RADIUS + 1):
-            for dx in range(-SEARCH_RADIUS, SEARCH_RADIUS + 1):
+        for dy in range(-radius, radius + 1):
+            for dx in range(-radius, radius + 1):
                 x, y = point.x() + dx, point.y() + dy
                 if 0 <= x < image.width() and 0 <= y < image.height() and is_guide_colour(image.pixelColor(x, y)):
                     return True
@@ -227,8 +227,8 @@ try:
     def lerp(a, b, t):
         return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
-    def count_guide_points(image, points):
-        return sum(1 for p in points if guide_near(image, project(p)))
+    def count_guide_points(image, points, radius=SEARCH_RADIUS):
+        return sum(1 for p in points if guide_near(image, project(p), radius))
 
     def zoomed(image, points, name):
         pixels = [project(p) for p in points]
@@ -436,7 +436,8 @@ try:
         check(rim_hits >= 40, "the cone's circle is drawn: %d of 48 points on it are guide-coloured" % rim_hits)
         step = 2.0 * math.pi / 8.0
         dash_hits = count_guide_points(image, [on_circle(inner, i * step + step * 0.25) for i in range(8)])
-        gap_hits = count_guide_points(image, [on_circle(inner, i * step + step * 0.75) for i in range(8)])
+        # The cone is a few tens of pixels wide, so a gap is only a few pixels; the search must stay inside it.
+        gap_hits = count_guide_points(image, [on_circle(inner, i * step + step * 0.75) for i in range(8)], 1)
         check(dash_hits >= 6, "the softness circle's dashes are drawn: %d of 8 are guide-coloured" % dash_hits)
         check(gap_hits <= 2, "the softness circle is dashed: %d of 8 gap midpoints are guide-coloured" % gap_hits)
         zoomed(image, samples + [(sx, sy, sz)], "m778_guide_cone")

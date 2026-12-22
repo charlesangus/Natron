@@ -12,6 +12,7 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Decisions
 
+- 2026-12-22 — Implementation departures (implementer): Spring's script name is `initialConditionsFromCurve` to match its label; Slope has the shared Units knob (default Seconds); Area's Unit Values defaults to Relative To Start End; Lag Magnitude uses the Up values only; input ports `in1` and up are curve ports without a knob so Show Port can reveal and hide them.
 - 2026-12-22 — Operators keep each input curve's own range and sample rate (user); their Curve page hides range and rate, and interpolation and extend default to From Input.
 - 2026-12-22 — Multi-input nodes have a fixed 8 input ports, 2 or 3 shown, the rest revealed through Show Port (user).
 - 2026-12-22 — The Curve Expression node uses the kernel language, compiled once through the Curve Wrangle path (user).
@@ -27,19 +28,19 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 ## Phase 488.1: Operator Foundation
 
-- [ ] M488.P1.T1 — Shared operator attributes and a per-curve cook helper
+- [x] M488.P1.T1 — Shared operator attributes and a per-curve cook helper
   - files: new `Engine/Nodes/Network/CurveNet/CurveNetOperator.{h,cpp}`, new `Tests/Network/CurveNetOperator_Test.cpp`
   - approach: A namespace beside `CurveNetGenerator` (`CurveNetGenerator.h`). Attribute builders: `scopeAttribute()` (`scope`, Scope, a curve-name pattern through `matchCurveNames()` in `CurveNetNamePattern.h`, default `*`); `unitsAttribute()` (`units`, Units: Seconds, Frames, Samples, default Seconds) with `toSamples(value, units, curve)` and `toFrames(...)` helpers that use the curve's own rate and fps; `inputAttributes(count, shown)` (port-only `in`, `in1` … `in<count-1>`; the first `shown` sit in `defaultPorts`, and the rest are revealed through the node graph's Show Port menu, `Gui/NodeGraph35.cpp:614`); `rateMatchAttribute()` (`rateMatch`, Rate Match: First Input, Maximum, Minimum, Error, default First Input). `cookScopedCurves(context, input, scope, fn, out, error)` runs `fn(const SampledCurve& in, CurveNetDescription* outDesc)` for every scoped curve of `input`, in parallel over curves like `CurveNetGenerator::cookCurves`, polling cancel every `kCurveNetCookCancelInterval` samples. `outDesc` starts as a copy of the input curve's description (name, start, rate, fps, interpolation, extends, default, samples). Unscoped curves are copied through bit for bit, in input order. The result does not depend on the thread count.
   - verify: `CurveNetOperator.ScopeLeavesOthersBitIdentical`, `.ThreadCountIndependent`, `.UnitsConvertSecondsFramesSamples` (rate 48 at fps 24), `.CancelStopsWithinInterval`, `.EmptyInputGivesEmptySet`. Bundled gtest: no GTEST_SKIP, no ASSERT_TRUE(ptr).
   - size: L
 
-- [ ] M488.P1.T2 — An operator form of the Curve page
+- [x] M488.P1.T2 — An operator form of the Curve page
   - files: `Engine/Nodes/Network/CurveNet/CurveNetNode.{h,cpp}` (`addCurvePage`, `resolveCookSettings`, `refreshCurvePageEnabled`), `Tests/Network/CurveNetNode_Test.cpp`
   - approach: `addCurvePage(layout, CurvePageKind::Operator)` keeps Interpolation, Extend Left, Extend Right and Default Value, each with a leading "From Input" choice, which is the default (Default Value gets a `useDefaultValue` toggle). It hides Curve Range, Start, End and the sample-rate knobs. `CurveNetCookContext` then carries `fromInput` flags, and `CurveNetOperator::cookScopedCurves` applies only the overrides the user set. `CurvePageKind::Generator` (the default argument) keeps today's page bit for bit. This must stay compatible with M487.P2.T5, which adds Export and Export Prefix to the same page: rebase onto it if it has landed.
   - verify: `CurveNetNode.OperatorPageHidesRange`, `.FromInputKeepsInputInterpolationAndExtend`, `.OverrideExtendApplies`; all existing `CurveNetNode*` and `CurveNetDocs*` pass unchanged.
   - size: M
 
-- [ ] M488.P1.T3 — Aligning and rate-matching several inputs
+- [x] M488.P1.T3 — Aligning and rate-matching several inputs
   - files: new `Engine/Nodes/Network/CurveNet/CurveNetAlign.{h,cpp}`, new `Tests/Network/CurveNetAlign_Test.cpp`
   - approach: `alignAttribute()` (`align`, Align: Extend To Min Max, Stretch To Min Max, Shift To Minimum, Shift To Maximum, Shift To First Interval, Trim To First Interval, Stretch To First Interval, Trim To Smallest Interval, Stretch To Smallest Interval; default Extend To Min Max). `alignInputs(inputs, align, rateMatch, *aligned, *error)` returns one common (start, rate, sampleCount) frame and, for each input curve, a sampler that reads it on that frame. Stretch maps the input interval linearly onto the target interval. Shift moves the start. Trim cuts, and extends through the curve's own extend modes. Rate Match picks the common rate: Error refuses rates that differ, naming both. This is pure; no node yet.
   - verify: `CurveNetAlign.<OneTestPerAlignChoice>` against hand-computed sample arrays, `.RateMatchMaximumResamples`, `.RateMatchErrorNamesRates`.
@@ -49,31 +50,31 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 
 Every node task in this phase and the next two does the same set of things. It creates `Engine/Nodes/Network/CurveNet/CurveNet<Op>.{h,cpp}` with `PLUGINID_CURVE_<OP>` "curve_<Op>". It adds a `register…Plugin()` call in `Engine/AppManager.cpp` (~2358-2363). It writes `Engine/Nodes/Network/CurveNet/docs/CurveNet<Op>.md`, adds it to `Engine/CMakeLists.txt` (~230 list, ~296-300 alias `curve_<Op>.md`) and adds an `expectKnobsDocumented` line to `Tests/Network/CurveNetDocs_Test.cpp` (~119). Its tests go in a new `Tests/Network/CurveNet<Op>_Test.cpp` (globbed). Labels are the readable script names, every reference control is ported with a default, the operator's Curve page form comes from P1.T2, and `scope` comes from P1.T1. Docs and search aliases never name other applications.
 
-- [ ] M488.P2.T1 — `curve_Limit`
+- [x] M488.P2.T1 — `curve_Limit`
   - files: per the phase note, `CurveNetLimit`
   - approach: Category "Filters". `type` (Type: Off, Clamp, Loop, Zigzag; default Off), `maximum` (1), `minimum` (-1), `positiveOnly` (off), `normalize` (off), `quantizeValue` (Quantize Value: Off, Ceiling, Floor, Round; default Off), `valueStep` (1), `valueOffset` (0), `quantizeIndex` (Quantize Index: Off, Ceiling, Floor, Round; default Off), `indexStep` (1, in `units`), `indexOffset` (0). The order follows the reference: quantize the index, then the value, then limit.
   - verify: `CurveNetLimit.ClampLoopZigzag`, `.PositiveOnly`, `.Normalize`, `.QuantizeValueAndIndex`, `.OffIsBitIdentical`.
   - size: M
 
-- [ ] M488.P2.T2 — `curve_Slope` and `curve_Area`
+- [x] M488.P2.T2 — `curve_Slope` and `curve_Area`
   - files: per the phase note, `CurveNetSlope`, `CurveNetArea`
   - approach: Category "Filters". Slope: `type` (Type: Slope, Acceleration, Acceleration Of Slope), `method` (Method: Previous And Current, Current And Next, Previous And Next; default Previous And Next), in value per second. Area: `order` (Order: First, Second, Third), `firstConstant`, `secondConstant`, `thirdConstant` (0), `unitValues` (Unit Values: Absolute, Relative To Start End), `start`, `end` (in `units`), with trapezoidal integration over [start, end] and the constants added after each pass.
   - verify: `CurveNetSlope.RampGivesConstant`, `.ParabolaAcceleration`, `.MethodsDifferAtEnds`; `CurveNetArea.ConstantIntegratesToRamp`, `.SecondOrderWithConstants`, `.RangeLimits`; `CurveNetArea.SlopeOfAreaRoundTrip` (1e-9).
   - size: M
 
-- [ ] M488.P2.T3 — `curve_Filter`
+- [x] M488.P2.T3 — `curve_Filter`
   - files: per the phase note, `CurveNetFilter`
   - approach: Category "Filters". `type` (Type: Gaussian, Left Half Gaussian, Box, Left Half Box, Edge Detect, Sharpen, Despike; default Gaussian), `effect` (Effect, 0-1, default 1), `filterWidth` (Filter Width, default 0.1 in `units`), `spikeTolerance` (Spike Tolerance, default 0.1, enabled for Despike only), `passes` (Passes, default 1, int ≥ 1). The kernel weights are normalised. Beyond the curve's ends, samples are read through the curve's extend modes, so a cycled curve filters seamlessly. Edge Detect is input minus Gaussian, and Sharpen is input plus Edge Detect.
   - verify: `CurveNetFilter.BoxOfConstantIsConstant`, `.GaussianMatchesReferenceWeights`, `.LeftHalfIsCausal`, `.DespikeRemovesSingleSpike`, `.EffectZeroIsIdentity`, `.PassesCompose`.
   - size: L
 
-- [ ] M488.P2.T4 — `curve_Lag`
+- [x] M488.P2.T4 — `curve_Lag`
   - files: per the phase note, `CurveNetLag`
   - approach: Category "Filters". `method` (Method: Lag Value, Lag Amplitude, Lag Magnitude), `lag` (Lag, 2D Up Down, default 0.1 0.1 in `units`), `overshoot` (Overshoot, 2D, default 0 0), `clampSlope` (off), `maxSlope` (2D, 1 1), `clampAcceleration` (off), `maxAcceleration` (2D, 1 1). Discretised as in Decisions. Lag Magnitude treats all scoped curves as one vector and uses only the first component of each pair, which means the scoped curves must share range and rate; anything else is an error naming the curves. Up and down are per the method's definition.
   - verify: `CurveNetLag.StepMatchesClosedForm` (a step input, rate 24 and 48; every sample within 1e-12 of `x1 + (x0 - x1) * exp(-t ln10 / lag)`), `.UpDownAsymmetric`, `.ClampSlopeLimitsVelocity`, `.ClampAccelerationLimits`, `.MagnitudeMixedRangesError`, `.ZeroLagIsIdentity`.
   - size: L
 
-- [ ] M488.P2.T5 — `curve_Spring`
+- [x] M488.P2.T5 — `curve_Spring`
   - files: per the phase note, `CurveNetSpring`
   - approach: Category "Filters". `springConstant` (Spring Constant, 100), `mass` (Mass, 1, > 0), `dampingConstant` (Damping Constant, 1), `inputEffect` (Input Effect: Position, Force; default Position), `initialFromCurve` (Initial Conditions From Curve, on), `initialPosition` (0), `initialSpeed` (0). Each step uses the exact matrix exponential for the input held over the step, as in Decisions.
   - verify: `CurveNetSpring.StepMatchesClosedFormUnderdamped`, `.CriticallyDamped`, `.Overdamped` (each within 1e-12 of the analytic solution at every sample), `.ForceInput`, `.InitialConditions`.
@@ -202,3 +203,4 @@ Every node task in this phase and the next two does the same set of things. It c
   - size: M
 
 **Verification gate:** One build per phase with the full ctest; PR CI green, including debug asserts. In `Tests`: `CurveNet*:CurveKernel*:KernelCodegen*:KernelCodegenGroup*:KernelGroup*:KernelContextNodes*:GeoKernelGraph*`. In `GuiTests`: `CurveNetCurveGui*:CurveNetworkUndo*`. GUI scripts with explicit `--gui`: `Tests/gui/curve_operators_workflow.py`, `Tests/gui/curve_kernel_graph_workflow.py`, `Tests/gui/curve_network_toolbar.py`, `Tests/gui/curve_network_workflow.py`, `Tests/gui/curve_net_view.py`, `Tests/gui/geo_kernel_graph_workflow.py`, `Tests/gui/kernel_group_ports.py`, `Tests/gui/node_icons_present.py`. P6.T3's screenshots, one file each, go to F32's collected UAT.
+- 2026-12-22 — P1 committed fa30c1cf4e, P2 committed 1497f4051d on milestone/m488-curve-operators (compile and tests pending in gate 2).

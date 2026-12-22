@@ -1544,12 +1544,13 @@ LensDistortion::canOfferInverseWarp(double time,
         return false;
     }
     if (modelFromScene(time, view)) {
-        // A chain step evaluates a model.
+        // A chain step evaluates a model. A lens that is mapped, cannot be resolved or passes the
+        // Source through is no step: the error stays what an unchained render fails with, and a
+        // pass-through node is left to route() so the chain reads what the node outputs.
         LensDistortion* const self = const_cast<LensDistortion*>(this);
         Geometry geometry;
         self->getGeometry(time, view, false, &geometry);
-        RenderLens lens;
-        if (self->renderModel(time, view, geometry, &lens) && lens.mapped) {
+        if (self->sceneModel(time, view, geometry).status != SceneLensSource::Resolved::eStatusModel) {
             return false;
         }
     }
@@ -1571,8 +1572,7 @@ LensDistortion::getInverseWarpMap(double time,
     readSettings(time, view, &settings);
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
-    // A scene lens that cannot be used gives no map, so a chain through it reads no source; the
-    // error stays posted on the node.
+    // Only a model reaches here from a scene lens: canOfferInverseWarp() declines the others.
     RenderLens lens;
     if (!renderModel(time, view, geometry, &lens) || lens.mapped) {
         return InverseWarpMapConstPtr();

@@ -112,6 +112,14 @@ const char* const kBareCamera = "#usda 1.0\n"
                                 "        float verticalAperture = 27\n"
                                 "    }\n}\n";
 
+const char* const kUnknownModelLens = "#usda 1.0\n"
+                                      "def Xform \"World\"\n{\n"
+                                      "    def Camera \"Cam\"\n    {\n"
+                                      "        def NatronLens \"lens\"\n        {\n"
+                                      "            uniform token model = \"notAModel\"\n"
+                                      "        }\n"
+                                      "    }\n}\n";
+
 const char* const kDanglingLens = "#usda 1.0\n"
                                   "def Xform \"World\"\n{\n"
                                   "    def Camera \"Cam\"\n    {\n"
@@ -1062,7 +1070,8 @@ TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensMapsOverlayPoints
     }
 }
 
-// Not a lens at all: what the chain gives the consumer is the Source under the Transforms alone.
+// Not a lens at all: the node passes the Source through, and the consumer reads that as it reads
+// the Source, under the Transforms alone.
 TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensChainsAsTheSource)
 {
     const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
@@ -1079,10 +1088,8 @@ TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensChainsAsTheSource
         NodePtr direct = makeTranslate(source, 1.25, -0.75);
         ASSERT_TRUE(consumer && direct);
 
-        InputMatrixMap transforms;
-        consumer->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
-        ASSERT_EQ(1u, transforms.count(0));
-        EXPECT_TRUE(bool(transforms[0].warpChain));
+        int sourceNb = -1;
+        EXPECT_FALSE(scene->getEffectInstance()->canOfferInverseWarp(kTime, ViewIdx(0), false, &sourceNb));
 
         RenderedPlane image, chained, expected;
         ASSERT_TRUE(renderRGBA(source, kTime, window, &image));
@@ -1091,6 +1098,41 @@ TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensChainsAsTheSource
         EXPECT_LE(WarpChainSampling::maxDiff(chained, expected, inside), 1e-4);
         EXPECT_GT(WarpChainSampling::maxDiff(image, expected, inside), 1e-3) << "the Transforms should move the Source";
     }
+}
+
+// The lens names a model that does not exist, which resolves to an error, not a pass-through.
+TEST_F(NativeLensDistortionSceneChainTest, UnresolvedSceneLensFailsInAChainAsUnchained)
+{
+    const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, 0, 0);
+    NodePtr first = makeTranslate(source, 2.5, -1.5);
+    NodePtr scene = makeSceneNode(first, kUnknownModelLens);
+    ASSERT_TRUE(first && scene);
+    NodePtr consumer = makeTranslate(scene, -1.25, 0.75);
+    ASSERT_TRUE(bool(consumer));
+
+    int sourceNb = -1;
+    EXPECT_FALSE(scene->getEffectInstance()->canOfferInverseWarp(kTime, ViewIdx(0), false, &sourceNb));
+    InputMatrixMap transforms;
+    consumer->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
+    if (transforms.count(0) && transforms[0].newInputEffect) {
+        EXPECT_NE(first->getEffectInstance(), transforms[0].newInputEffect->getInput(transforms[0].newInputNbToFetchFrom));
+    }
+
+    const std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    EXPECT_FALSE(renderNodePlanesDirect(scene, kTime, ViewIdx(0), 0, window, layers, &planes, &error));
+    planes.clear();
+    EXPECT_FALSE(renderNodePlanesDirect(consumer, kTime, ViewIdx(0), 0, window, layers, &planes, &error));
+
+    QString message;
+    int type = 0;
+    scene->getPersistentMessage(&message, &type, false);
+    EXPECT_FALSE(message.isEmpty());
+    EXPECT_EQ((int)eMessageTypeError, type);
 }
 
 TEST_F(NativeLensDistortionSceneMapTest, AMapOnlyLensOffersNoInverseWarp)

@@ -1595,6 +1595,8 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             U64 watchFrom = 0;
             std::promise<void> finished;
             std::future<void> done;
+            std::thread thread;
+            bool handled = false;
         };
         std::vector<std::unique_ptr<Render>> renders;
         std::vector<const PrepareJob*> busy;
@@ -1685,14 +1687,13 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         std::size_t peak = _peakConcurrentRenders.load();
         while ((renders.size() > peak) && !_peakConcurrentRenders.compare_exchange_weak(peak, renders.size())) {
         }
-        std::vector<std::thread> renderers;
         for (const std::unique_ptr<Render>& render : renders) {
             render->abortInfo = AbortableRenderInfo::create(true, 0);
             render->done = render->finished.get_future();
             Render* const running = render.get();
             const double sourceFrame = running->job->source->getSourceFrame(frame);
             try {
-                renderers.emplace_back([running, sourceFrame]() {
+                running->thread = std::thread([running, sourceFrame]() {
                     const LiveTextureSource& source = *running->job->source;
                     try {
                         const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
@@ -1712,23 +1713,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                 running->finished.set_value();
             }
         }
-        // aborted reads the caller's render state, so it is asked here, on the caller's thread.
-        bool stopping = false;
-        for (const std::unique_ptr<Render>& render : renders) {
-            while (aborted && (render->done.wait_for(kAbortPoll) != std::future_status::ready)) {
-                if (!stopping && aborted()) {
-                    stopping = true;
-                    for (const std::unique_ptr<Render>& each : renders) {
-                        each->abortInfo->setAborted();
-                    }
-                }
-            }
-        }
-        for (std::thread& renderer : renderers) {
-            renderer.join();
-        }
-
-        for (const std::unique_ptr<Render>& render : renders) {
+        const auto handle = [&](Render* render) {
             const PrepareJob& job = *render->job;
             const LiveTextureSource& source = *job.source;
             const LiveTextureBufferConstPtr& buffer = render->buffer;
@@ -1811,7 +1796,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             if (again) {
                 busy.push_back(&job);
                 busy.insert(busy.end(), render->sharers.begin(), render->sharers.end());
-                continue;
+                return;
             }
 
             if (!buffer && !stopped) {
@@ -1839,6 +1824,41 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                 }
             }
             gaveUp = gaveUp || stopped;
+        };
+        /*
+         * Each render is taken in as soon as it finishes: a render may itself prepare a texture
+         * another render of this round is rendering, and waits for that one to be stored.
+         */
+        bool stopping = false;
+        std::size_t left = renders.size();
+        while (left > 0) {
+            Render* waitingOn = nullptr;
+            for (const std::unique_ptr<Render>& render : renders) {
+                if (render->handled) {
+                    continue;
+                }
+                if (render->done.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                    waitingOn = waitingOn ? waitingOn : render.get();
+                    continue;
+                }
+                if (render->thread.joinable()) {
+                    render->thread.join();
+                }
+                render->handled = true;
+                --left;
+                handle(render.get());
+            }
+            if (!waitingOn) {
+                continue;
+            }
+            // aborted reads the caller's render state, so it is asked here, on the caller's thread.
+            if (!stopping && aborted && aborted()) {
+                stopping = true;
+                for (const std::unique_ptr<Render>& each : renders) {
+                    each->abortInfo->setAborted();
+                }
+            }
+            waitingOn->done.wait_for(kAbortPoll);
         }
         if (isAborted()) {
             gaveUp = true;

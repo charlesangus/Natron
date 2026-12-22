@@ -32,6 +32,7 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,11 +47,13 @@
 #include "Native/NativeGpuParity.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
+#include "WarpChainSampling.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -63,6 +66,9 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/STMap.h"
+#include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/OverlayMapFetch.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/TimeLine.h"
@@ -73,6 +79,8 @@ NATRON_NAMESPACE_USING
 namespace {
 
 const double kTime = 1.;
+
+const int kFetchTimeoutMs = 30000;
 
 // The schema stores parameters as float, so the knobs match the scene only at float precision.
 const double kSceneK1 = static_cast<double>(-0.05f);
@@ -846,4 +854,295 @@ TEST_F(NativeLensDistortionSceneMapTest, AnAbortedMapLoadLeavesNoMessageAndTheNe
     ASSERT_TRUE(renderRGBA(lens, kTime, window, &warped));
     EXPECT_FALSE(plain.pixels == warped.pixels);
     EXPECT_FALSE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+}
+
+namespace {
+Point
+overlayPoint(double x,
+             double y)
+{
+    Point p;
+    p.x = x;
+    p.y = y;
+
+    return p;
+}
+
+// The maps of node's Source input at kTime, prepared as the overlay does.
+OverlayPointMap::PreparedLegConstPtr
+overlayLeg(const NodePtr& node)
+{
+    return node->getEffectInstance()->prepareOverlayMap_public(kTime, ViewIdx(0), kLensDistortionInputSource);
+}
+
+const OverlayPointMap::Direction kOverlayDirections[2] = { OverlayPointMap::eDirectionForward, OverlayPointMap::eDirectionInverse };
+} // namespace
+
+class NativeLensDistortionSceneChainTest
+    : public NativeLensDistortionSceneTest {
+protected:
+    NodePtr makeTranslate(const NodePtr& input,
+                          double dx,
+                          double dy)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_TRANSFORM), PLUGIN_MAJOR_NATRON_TRANSFORM);
+        EXPECT_TRUE(bool(node));
+        if (!node) {
+            return node;
+        }
+        if (input) {
+            connectNodes(input, node, 0, true);
+        }
+        EXPECT_TRUE(setKnobValues(node, kTransformNodeParamTranslate, { dx, dy }));
+        EXPECT_TRUE(setKnobValue(node, kResamplerParamFilterType, std::string("bilinear")));
+        EXPECT_TRUE(setKnobValues(node, kResamplerParamFilterClamp, { 0. }));
+
+        return node;
+    }
+
+    void setLens(const NodePtr& lens,
+                 const char* direction)
+    {
+        EXPECT_TRUE(setKnobValue(lens, kLensDistortionParamDirection, std::string(direction)));
+        EXPECT_TRUE(setKnobValue(lens, kResamplerParamFilterType, std::string("bilinear")));
+    }
+
+    // A scene lens on source that resolves to no model: 0 the None lens, 1 a camera that is not
+    // in the scene, 2 a lens relationship that leads nowhere.
+    NodePtr makePassThrough(const NodePtr& source,
+                            int kind)
+    {
+        NodePtr node = makeSceneNode(source, (kind == 2) ? kDanglingLens : kStaticLens);
+        if (!node) {
+            return node;
+        }
+        if (kind == 0) {
+            EXPECT_TRUE(setKnobValue(node, kLensDistortionParamLens, SceneLensSource::noneLensId()));
+        } else if (kind == 1) {
+            EXPECT_TRUE(setKnobValue(node, kLensDistortionParamCameraPath, std::string("/World/NoSuchCamera")));
+        }
+
+        return node;
+    }
+
+    void expectLegsAgree(const NodePtr& scene,
+                         const NodePtr& knobs)
+    {
+        const OverlayPointMap::PreparedLegConstPtr fromScene = overlayLeg(scene);
+        const OverlayPointMap::PreparedLegConstPtr fromKnobs = overlayLeg(knobs);
+        ASSERT_TRUE(bool(fromScene));
+        ASSERT_TRUE(bool(fromKnobs));
+        int mapped = 0;
+        for (OverlayPointMap::Direction direction : kOverlayDirections) {
+            for (int y = 4; y < kParitySourceHeight; y += 8) {
+                for (int x = 4; x < kParitySourceWidth; x += 8) {
+                    const Point in = overlayPoint(x + 0.5, y + 0.5);
+                    Point a = in;
+                    Point b = in;
+                    const OverlayPointMap::Result ra = fromScene->map(direction, in, &a);
+                    const OverlayPointMap::Result rb = fromKnobs->map(direction, in, &b);
+                    ASSERT_EQ(rb, ra) << x << ", " << y;
+                    if (ra == OverlayPointMap::eMapped) {
+                        ++mapped;
+                        EXPECT_NEAR(b.x, a.x, 1e-6) << x << ", " << y;
+                        EXPECT_NEAR(b.y, a.y, 1e-6) << x << ", " << y;
+                    }
+                }
+            }
+        }
+        EXPECT_GT(mapped, 0);
+    }
+
+    void expectIdentityLeg(const NodePtr& node)
+    {
+        const OverlayPointMap::PreparedLegConstPtr leg = overlayLeg(node);
+        ASSERT_TRUE(bool(leg));
+        for (OverlayPointMap::Direction direction : kOverlayDirections) {
+            const Point in = overlayPoint(20.5, 17.5);
+            Point out = overlayPoint(-1., -1.);
+            EXPECT_EQ(OverlayPointMap::eIdentity, leg->map(direction, in, &out));
+        }
+    }
+};
+
+TEST_F(NativeLensDistortionSceneChainTest, SceneLensMapsOverlayPointsAsTheKnobsDo)
+{
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    NodePtr scene = makeSceneNode(source, kStaticLens);
+    NodePtr knobs = makeKnobsNode(source, kSceneK1);
+    ASSERT_TRUE(scene && knobs);
+
+    const char* const directions[2] = { kLensDistortionDirectionDistort, kLensDistortionDirectionUndistort };
+    for (const char* direction : directions) {
+        SCOPED_TRACE(direction);
+        ASSERT_TRUE(setKnobValue(scene, kLensDistortionParamDirection, std::string(direction)));
+        ASSERT_TRUE(setKnobValue(knobs, kLensDistortionParamDirection, std::string(direction)));
+        expectLegsAgree(scene, knobs);
+        if (HasFatalFailure()) {
+            return;
+        }
+    }
+}
+
+TEST_F(NativeLensDistortionSceneChainTest, SceneLensConcatenatesAsTheKnobsDo)
+{
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, 0, 0);
+    NodePtr first = makeTranslate(source, 2.5, -1.5);
+    ASSERT_TRUE(bool(first));
+    NodePtr scene = makeSceneNode(first, kStaticLens);
+    NodePtr knobs = makeKnobsNode(first, kSceneK1);
+    ASSERT_TRUE(scene && knobs);
+    NodePtr sceneConsumer = makeTranslate(scene, -1.25, 0.75);
+    NodePtr knobsConsumer = makeTranslate(knobs, -1.25, 0.75);
+    ASSERT_TRUE(sceneConsumer && knobsConsumer);
+
+    const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
+    const RectI inside(8, 8, 56, 40);
+    const char* const directions[2] = { kLensDistortionDirectionDistort, kLensDistortionDirectionUndistort };
+    for (const char* direction : directions) {
+        SCOPED_TRACE(direction);
+        setLens(scene, direction);
+        setLens(knobs, direction);
+
+        std::optional<EdgeMode> edgeModes[2];
+        const NodePtr consumers[2] = { sceneConsumer, knobsConsumer };
+        for (int i = 0; i < 2; ++i) {
+            InputMatrixMap transforms;
+            consumers[i]->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
+            ASSERT_EQ(1u, transforms.count(0)) << i;
+            const InputMatrix& im = transforms[0];
+            ASSERT_TRUE(bool(im.warpChain)) << i;
+            ASSERT_TRUE(bool(im.newInputEffect)) << i;
+            EXPECT_EQ(source->getEffectInstance(), im.newInputEffect->getInput(im.newInputNbToFetchFrom)) << i;
+            edgeModes[i] = consumers[i]->getEffectInstance()->getConcatenationEdgeMode(kTime, ViewIdx(0));
+            ASSERT_TRUE(edgeModes[i].has_value()) << i;
+        }
+
+        const InverseWarpMapConstPtr sceneMap = WarpChainSampling::offeredMap(scene, kTime, WarpChainSampling::canonicalOf(window));
+        const InverseWarpMapConstPtr knobsMap = WarpChainSampling::offeredMap(knobs, kTime, WarpChainSampling::canonicalOf(window));
+        ASSERT_TRUE(bool(sceneMap));
+        ASSERT_TRUE(bool(knobsMap));
+
+        RenderedPlane image, fromScene, fromKnobs;
+        ASSERT_TRUE(renderRGBA(source, kTime, window, &image));
+        ASSERT_TRUE(renderRGBA(sceneConsumer, kTime, window, &fromScene));
+        ASSERT_TRUE(renderRGBA(knobsConsumer, kTime, window, &fromKnobs));
+        const RenderedPlane reference = WarpChainSampling::sampleThrough([&](std::size_t n, double* sx, double* sy, double* J) {
+            for (std::size_t i = 0; i < n; ++i) {
+                sx[i] += 1.25;
+                sy[i] -= 0.75;
+            }
+            knobsMap->mapRow(n, sx, sy, J);
+            for (std::size_t i = 0; i < n; ++i) {
+                sx[i] -= 2.5;
+                sy[i] += 1.5;
+            } }, image, window, Resampler::eFilterBilinear, *edgeModes[1]);
+        EXPECT_LE(WarpChainSampling::maxDiff(fromKnobs, reference, inside), 1e-4);
+        EXPECT_LE(WarpChainSampling::maxDiff(fromScene, reference, inside), 1e-4);
+        EXPECT_LE(WarpChainSampling::maxDiff(fromScene, fromKnobs, inside), 1e-4);
+        EXPECT_GT(WarpChainSampling::maxDiff(image, reference, inside), 1e-3) << "the warps should move the Source";
+    }
+}
+
+TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensMapsOverlayPointsAsIdentity)
+{
+    for (int kind = 0; kind < 3; ++kind) {
+        SCOPED_TRACE(kind);
+        NodePtr source = makeSource();
+        ASSERT_TRUE(bool(source));
+        NodePtr scene = makePassThrough(source, kind);
+        ASSERT_TRUE(bool(scene));
+        expectIdentityLeg(scene);
+        if (HasFatalFailure()) {
+            return;
+        }
+    }
+}
+
+// Not a lens at all: what the chain gives the consumer is the Source under the Transforms alone.
+TEST_F(NativeLensDistortionSceneChainTest, PassThroughSceneLensChainsAsTheSource)
+{
+    const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
+    const RectI inside(8, 8, 56, 40);
+    for (int kind = 0; kind < 3; ++kind) {
+        SCOPED_TRACE(kind);
+        NodePtr source = makeSource();
+        ASSERT_TRUE(bool(source));
+        setParitySourceOrigin(source, 0, 0);
+        NodePtr first = makeTranslate(source, 2.5, -1.5);
+        NodePtr scene = makePassThrough(first, kind);
+        ASSERT_TRUE(first && scene);
+        NodePtr consumer = makeTranslate(scene, -1.25, 0.75);
+        NodePtr direct = makeTranslate(source, 1.25, -0.75);
+        ASSERT_TRUE(consumer && direct);
+
+        InputMatrixMap transforms;
+        consumer->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
+        ASSERT_EQ(1u, transforms.count(0));
+        EXPECT_TRUE(bool(transforms[0].warpChain));
+
+        RenderedPlane image, chained, expected;
+        ASSERT_TRUE(renderRGBA(source, kTime, window, &image));
+        ASSERT_TRUE(renderRGBA(consumer, kTime, window, &chained));
+        ASSERT_TRUE(renderRGBA(direct, kTime, window, &expected));
+        EXPECT_LE(WarpChainSampling::maxDiff(chained, expected, inside), 1e-4);
+        EXPECT_GT(WarpChainSampling::maxDiff(image, expected, inside), 1e-3) << "the Transforms should move the Source";
+    }
+}
+
+TEST_F(NativeLensDistortionSceneMapTest, AMapOnlyLensOffersNoInverseWarp)
+{
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    const std::string path = mapPath();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(path, kParitySourceWidth, kParitySourceHeight, 0.5)) << path;
+    NodePtr mapped = makeSceneNode(source, mapScene("            asset undistortMap = @" + path + "@\n            asset redistortMap = @" + path + "@\n").c_str());
+    NodePtr model = makeSceneNode(source, kStaticLens);
+    ASSERT_TRUE(mapped && model);
+
+    const char* const directions[2] = { kLensDistortionDirectionDistort, kLensDistortionDirectionUndistort };
+    for (const char* direction : directions) {
+        SCOPED_TRACE(direction);
+        ASSERT_TRUE(setKnobValue(mapped, kLensDistortionParamDirection, std::string(direction)));
+        ASSERT_TRUE(setKnobValue(model, kLensDistortionParamDirection, std::string(direction)));
+        int inputNb = -1;
+        EXPECT_TRUE(model->getEffectInstance()->canOfferInverseWarp(kTime, ViewIdx(0), false, &inputNb));
+        EXPECT_EQ(kLensDistortionInputSource, inputNb);
+        inputNb = -1;
+        EXPECT_FALSE(mapped->getEffectInstance()->canOfferInverseWarp(kTime, ViewIdx(0), false, &inputNb));
+        EXPECT_EQ(-1, inputNb);
+    }
+}
+
+TEST_F(NativeLensDistortionSceneMapTest, AMapOnlyLensMapsOverlayPointsOnceItsMapIsFetched)
+{
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    const std::string path = mapPath();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(path, kParitySourceWidth, kParitySourceHeight, 0.5)) << path;
+    NodePtr lens = makeSceneNode(source, mapScene("            asset undistortMap = @" + path + "@\n            asset redistortMap = @" + path + "@\n").c_str());
+    ASSERT_TRUE(bool(lens));
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamDirection, std::string(kLensDistortionDirectionUndistort)));
+
+    const Point in = overlayPoint(8.5, 6.5);
+    const OverlayPointMap::PreparedLegConstPtr waiting = overlayLeg(lens);
+    ASSERT_TRUE(bool(waiting));
+    EXPECT_FALSE(waiting->settled());
+    Point out = in;
+    EXPECT_EQ(OverlayPointMap::ePending, waiting->map(OverlayPointMap::eDirectionForward, in, &out));
+
+    ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+    const OverlayPointMap::PreparedLegConstPtr ready = overlayLeg(lens);
+    ASSERT_TRUE(bool(ready));
+    EXPECT_TRUE(ready->settled());
+    const Point centre = overlayPoint(kParitySourceWidth / 2., kParitySourceHeight / 2.);
+    for (OverlayPointMap::Direction direction : kOverlayDirections) {
+        out = in;
+        ASSERT_EQ(OverlayPointMap::eMapped, ready->map(direction, in, &out));
+        EXPECT_LT(std::abs(out.x - centre.x), std::abs(in.x - centre.x));
+        EXPECT_LT(std::abs(out.y - centre.y), std::abs(in.y - centre.y));
+    }
 }

@@ -80,14 +80,14 @@ class NodeGuiIndicator
 {
 public:
     /**
-     * @brief A badge filled with a radial gradient, showing a letter.
+     * @brief A badge filled with a flat colour, showing a letter.
      **/
     NodeGuiIndicator(NodeGuiDecorations* layer,
                      const QString& text,
                      const QPointF& topLeft,
                      int width,
                      int height,
-                     const QGradientStops& gradient,
+                     const QColor& fill,
                      const QColor& textColor);
 
     /**
@@ -137,7 +137,6 @@ public:
         QRectF ellipseRect;
         QBrush ellipseBrush;
         QPen ellipsePen;
-        QGradientStops gradStops;
         bool hasText = false;
         QString text;
         QPointF textPos;

@@ -48,7 +48,6 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
-#include <QRadialGradient>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -1343,10 +1342,6 @@ NodeGui::createGui()
     }
 
     QRectF bbox = boundingRect();
-    QGradientStops bitDepthGrad;
-    bitDepthGrad.push_back( qMakePair( 0., QColor(Qt::white) ) );
-    bitDepthGrad.push_back( qMakePair( 0.3, QColor(Qt::yellow) ) );
-    bitDepthGrad.push_back( qMakePair( 1., QColor(243, 137, 0) ) );
 
     double ellipseDiam = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER);
 
@@ -1355,20 +1350,16 @@ NodeGui::createGui()
 
     _streamIssuesWarning.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("C"), QPointF(bbox.x() + bbox.width() / 2, bbox.y()),
                                                     ellipseDiam, ellipseDiam,
-                                                    bitDepthGrad, QColor(0, 0, 0, 255)));
+                                                    QColor(Qt::yellow), QColor(0, 0, 0, 255)));
     _streamIssuesWarning->setActive(false);
 
-
-    QGradientStops exprGrad;
-    exprGrad.push_back( qMakePair( 0., QColor(Qt::white) ) );
-    exprGrad.push_back( qMakePair( 0.3, QColor(Qt::green) ) );
-    exprGrad.push_back( qMakePair( 1., QColor(69, 96, 63) ) );
-    _expressionIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("E"), bbox.topRight(), ellipseDiam, ellipseDiam, exprGrad, QColor(255, 255, 255)));
+    const QColor exprColor(Qt::green);
+    _expressionIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("E"), bbox.topRight(), ellipseDiam, ellipseDiam, exprColor, QColor(255, 255, 255)));
     _expressionIndicator->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("This node has one or several expression(s) involving values of parameters of other "
                                                                         "nodes in the project. Hover the mouse on the green connections to see what are the effective links."), NATRON_NAMESPACE::WhiteSpaceNormal) );
     _expressionIndicator->setActive(false);
 
-    _availableViewsIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("V"), bbox.topLeft(), ellipseDiam, ellipseDiam, exprGrad, QColor(255, 255, 255)));
+    _availableViewsIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("V"), bbox.topLeft(), ellipseDiam, ellipseDiam, exprColor, QColor(255, 255, 255)));
     _availableViewsIndicator->setActive(false);
 
     // Shown whatever the line preferences, so a Linked Node stays recognisable when its partners are
@@ -1399,11 +1390,7 @@ NodeGui::createGui()
     GroupOutput* isGroupOutput = dynamic_cast<GroupOutput*>( node->getEffectInstance().get() );
 
     if (!isGroupInput && !isGroupOutput) {
-        QGradientStops ptGrad;
-        ptGrad.push_back( qMakePair( 0., QColor(0, 0, 255) ) );
-        ptGrad.push_back( qMakePair( 0.5, QColor(0, 50, 200) ) );
-        ptGrad.push_back( qMakePair( 1., QColor(0, 100, 150) ) );
-        _passThroughIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("P"), bbox.topRight(), ellipseDiam, ellipseDiam, ptGrad, QColor(255, 255, 255)));
+        _passThroughIndicator.reset(new NodeGuiIndicator(_indicatorLayer, QString::fromUtf8("P"), bbox.topRight(), ellipseDiam, ellipseDiam, QColor(0, 50, 200), QColor(255, 255, 255)));
         _passThroughIndicator->setActive(false);
     }
 
@@ -4485,7 +4472,7 @@ NodeGuiIndicator::NodeGuiIndicator(NodeGuiDecorations* layer,
                                    const QPointF& topLeft,
                                    int width,
                                    int height,
-                                   const QGradientStops& gradient,
+                                   const QColor& fill,
                                    const QColor& textColor)
     : _layer(layer)
     , _index(0)
@@ -4494,10 +4481,7 @@ NodeGuiIndicator::NodeGuiIndicator(NodeGuiDecorations* layer,
     int ellipseRad = width / 2;
     QPoint ellipsePos(topLeft.x() + (width / 2) - ellipseRad, -ellipseRad);
     b.ellipseRect = QRectF(ellipsePos.x(), ellipsePos.y(), width, height);
-    b.gradStops = gradient;
-    QRadialGradient radialGrad(b.ellipseRect.center(), ellipseRad);
-    radialGrad.setStops(gradient);
-    b.ellipseBrush = QBrush(radialGrad);
+    b.ellipseBrush = QBrush(fill);
     b.hasText = true;
     b.text = text;
     b.textBrush = QBrush(textColor);
@@ -4584,9 +4568,6 @@ NodeGuiIndicator::refreshPosition(const QPointF & center)
     QPoint ellipsePos(center.x() - ellipseRad, center.y() - ellipseRad);
     b.ellipseRect = QRectF(ellipsePos.x(), ellipsePos.y(), r.width(), r.height());
 
-    QRadialGradient radialGrad(b.ellipseRect.center(), ellipseRad);
-    radialGrad.setStops(b.gradStops);
-    b.ellipseBrush = QBrush(radialGrad);
     b.textPos = b.ellipseRect.center() - QPointF(b.textRect.width() * NODEGUI_BADGE_TEXT_SCALE / 2., b.textRect.height() * NODEGUI_BADGE_TEXT_SCALE / 2.);
     _layer->badgeGeometryChanged();
 }

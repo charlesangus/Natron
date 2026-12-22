@@ -227,11 +227,19 @@ Threshold hostUnPremultBy reason: the host adds this knob to every colour node, 
 ToneEqualizer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 ToneEqualizer hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
 Transform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+USDMaterialSettings moonRay reason: the name is a camelCase group name; the label is the product spelling MoonRay, which no camelCase name reads as
+USDOpenPBR coat_ior reason: the name is the OpenPBR input token the knob is authored to; the label is the usual acronym IOR
+USDOpenPBR coat_ior_texture reason: the name is the OpenPBR input token the texture feeds, plus _texture; the label is the usual acronym IOR
+USDOpenPBR specular_ior reason: the name is the OpenPBR input token the knob is authored to; the label is the usual acronym IOR
+USDOpenPBR specular_ior_texture reason: the name is the OpenPBR input token the texture feeds, plus _texture; the label is the usual acronym IOR
+USDOpenPBR thin_film_ior reason: the name is the OpenPBR input token the knob is authored to; the label is the usual acronym IOR
+USDOpenPBR thin_film_ior_texture reason: the name is the OpenPBR input token the texture feeds, plus _texture; the label is the usual acronym IOR
 USDPreviewSurface ior reason: the name is the UsdPreviewSurface input token the knob is authored to; the label is the usual acronym IOR
 USDProjectUV NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 USDProjectUV NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 USDProjectUV NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 USDRead filename reason: the name is the OFX file parameter name (kOfxImageEffectFileParamName in ofxImageEffect.h), shared with OFX readers and writers
+USDRenderGeometrySettings moonRay reason: the name is a camelCase group name; the label is the product spelling MoonRay, which no camelCase name reads as
 USDRenderSettings NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 USDRenderSettings NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 USDRenderSettings NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name

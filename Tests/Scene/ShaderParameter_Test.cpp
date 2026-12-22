@@ -577,6 +577,19 @@ TEST_F(ShaderParameterTest, AFloatFeedingAnIntegerInputIsRefused)
     EXPECT_NE(std::string::npos, warning.find(parameter->getScriptName() + " cannot feed the input thin_wall of " + bsdf->getScriptName())) << warning;
 }
 
+// Cycles spells its boolean as MaterialX does, but only the plain Boolean feeds it.
+TEST_F(ShaderParameterTest, AMaterialXBooleanDoesNotFeedACyclesBoolean)
+{
+    NodePtr mapRange = create("cycles_map_range");
+    NodePtr materialX = createParameter(ShaderParameterType::Boolean, "materialXFlag");
+    NodePtr plain = createParameter(ShaderParameterType::Bool, "flag");
+    ASSERT_TRUE(mapRange && materialX && plain);
+    ASSERT_TRUE(shaderEffect(mapRange)->showPort("clamp"));
+
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(materialX, mapRange, "clamp"));
+    EXPECT_EQ(NetworkNode::eConnectionOk, checkShaderConnection(plain, mapRange, "clamp"));
+}
+
 TEST_F(ShaderParameterTest, IntegerBooleanVectorAndStringParametersAuthorTheirOwnTypes)
 {
     NodePtr bsdf = create(kPrincipledBsdf);

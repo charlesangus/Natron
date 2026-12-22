@@ -50,6 +50,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
 
@@ -169,34 +170,6 @@ bool
 isNormalInput(const std::string& name)
 {
     return (name == "geometry_normal") || (name == "geometry_coat_normal");
-}
-
-// The readable form of a script name: base_color is "Base Color", specular_ior "Specular IOR".
-std::string
-labelOf(const std::string& name)
-{
-    std::string label;
-    std::size_t start = 0;
-
-    while (start <= name.size()) {
-        std::size_t end = name.find('_', start);
-        if (end == std::string::npos) {
-            end = name.size();
-        }
-        std::string word = name.substr(start, end - start);
-        if (word == "ior") {
-            word = "IOR";
-        } else if (!word.empty()) {
-            word[0] = (char)std::toupper((unsigned char)word[0]);
-        }
-        if (!label.empty()) {
-            label += ' ';
-        }
-        label += word;
-        start = end + 1;
-    }
-
-    return label;
 }
 
 // The script name of a folder's tab: thinFilm for Thin Film.
@@ -583,7 +556,7 @@ USDOpenPBR::initializeKnobs()
         if (spec.type != eUSDOpenPBRValueTypeColor3) {
             continue;
         }
-        const QString label = QString::fromStdString(labelOf(spec.name));
+        const QString label = QString::fromStdString(shaderLabelFromScriptName(spec.name));
         OcioSpaceKnobs::Description description;
         description.name = std::string(spec.name) + kUSDOpenPBRColorSpaceSuffix;
         description.label = tr("%1 Colorspace").arg(label);
@@ -619,7 +592,7 @@ USDOpenPBR::initializeKnobs()
             tab->setAsTab();
             page->addKnob(tab);
         }
-        const std::string label = labelOf(spec.name);
+        const std::string label = shaderLabelFromScriptName(spec.name);
         QString hint = QString::fromUtf8(spec.hint);
         KnobIPtr value;
         switch (spec.type) {

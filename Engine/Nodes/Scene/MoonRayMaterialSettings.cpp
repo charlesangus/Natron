@@ -235,6 +235,9 @@ namespace {
         }
         const HdMaterialNetworkInterface::InputConnectionResult surface = network->GetTerminalConnection(HdMaterialTerminalTokens->surface);
         if (!surface.first || surface.second.upstreamNodeName.IsEmpty()) {
+            qWarning() << "MoonRay material settings: the material" << QString::fromStdString(network->GetMaterialPrimPath().GetString())
+                       << "has no surface shader, so its MoonRay settings and holdout are ignored.";
+
             return;
         }
         const TfToken surfaceNode = holdout ? wrapInHoldout(network, surface.second) : surface.second.upstreamNodeName;

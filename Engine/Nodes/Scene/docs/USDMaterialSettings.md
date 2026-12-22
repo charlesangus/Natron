@@ -66,6 +66,10 @@ Strategy and Normal AA Dial exist on the DwaBase family of MoonRay materials
 and some other material classes, not on every one. On a material class that
 lacks one, MoonRay ignores the setting and logs a warning.
 
+MoonRay settings go on the material's surface shader. A material with no
+surface shader, such as a volume-only material, ignores them and MoonRay logs a
+warning naming the material.
+
 ### Layer, mix and two-sided materials
 
 A MoonRay layer, mix or two-sided material blends other materials. The

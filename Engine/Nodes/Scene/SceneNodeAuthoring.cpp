@@ -1606,6 +1606,9 @@ findGraftedMaterials(const PXR_NS::UsdStageRefPtr& stage,
             found.push_back(path);
         }
     };
+    // The scope is walked once, the first time a literal needs it, and not once per literal.
+    bool walked = false;
+    std::map<PXR_NS::TfToken, std::vector<PXR_NS::SdfPath>> byName;
     for (const std::string& literal : reach.literals) {
         if (!PXR_NS::SdfPath::IsValidPathString(literal)) {
             continue;
@@ -1621,9 +1624,18 @@ findGraftedMaterials(const PXR_NS::UsdStageRefPtr& stage,
         }
         // A path wrong only above the material, such as /F26 for a material made at /Looks/F26,
         // still names it.
-        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(scopePrim)) {
-            if ((prim.GetName() == path.GetNameToken()) && prim.IsA<PXR_NS::UsdShadeMaterial>()) {
-                add(prim.GetPath());
+        if (!walked) {
+            walked = true;
+            for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(scopePrim)) {
+                if (prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+                    byName[prim.GetName()].push_back(prim.GetPath());
+                }
+            }
+        }
+        const auto named = byName.find(path.GetNameToken());
+        if (named != byName.end()) {
+            for (const PXR_NS::SdfPath& material : named->second) {
+                add(material);
             }
         }
     }

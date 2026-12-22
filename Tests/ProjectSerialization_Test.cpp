@@ -385,6 +385,20 @@ TEST_F(BaseTest, RoundTripKeepsNodeHashAndWritesNoKnobsAge)
     EXPECT_EQ(writerHash, writer2->getHashValue());
 }
 
+// An autosave thread can hold a node whose effect is gone: torn down, or not yet created.
+TEST_F(BaseTest, NodeWithoutEffectSerializesEmpty)
+{
+    NodePtr generator = createNode(_generatorPluginID);
+    ASSERT_TRUE(generator != nullptr);
+    generator->destroyNode(true, false);
+    ASSERT_TRUE(generator->getEffectInstance() == nullptr);
+
+    Serialization::NodeSerialization serialization;
+    generator->toSerialization(&serialization);
+    EXPECT_TRUE(serialization.pluginID.empty());
+    EXPECT_TRUE(serialization.knobs.empty());
+}
+
 static ImageLayerDesc
 makeThreeChannelLayer(const std::string& id)
 {

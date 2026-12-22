@@ -441,6 +441,34 @@ namespace {
         return (hash == 0) ? 1 : hash;
     }
 
+    const std::shared_ptr<const SceneLayerRegionSettings>&
+    explicitMetadataOf(const ScenePayload& payload)
+    {
+        static const std::shared_ptr<const SceneLayerRegionSettings> none;
+
+        return payload.getImpl() ? payload.getImpl()->explicitMetadata : none;
+    }
+
+    std::shared_ptr<const SceneLayerRegionSettings>
+    mergeExplicitMetadata(const std::shared_ptr<const SceneLayerRegionSettings>& weaker,
+                          const std::shared_ptr<const SceneLayerRegionSettings>& stronger)
+    {
+        if (!weaker || !stronger) {
+            return stronger ? stronger : weaker;
+        }
+        std::shared_ptr<SceneLayerRegionSettings> merged = std::make_shared<SceneLayerRegionSettings>(*weaker);
+        merged->mergeFrom(*stronger);
+
+        return merged;
+    }
+
+    bool
+    sameExplicitMetadata(const std::shared_ptr<const SceneLayerRegionSettings>& a,
+                         const std::shared_ptr<const SceneLayerRegionSettings>& b)
+    {
+        return (a == b) || (a && b && (a->hash() == b->hash()));
+    }
+
     // Appends entry as it is, its region untouched, the result's open regions openRegions.
     ScenePayload
     appendRaw(const ScenePayload& base,
@@ -493,6 +521,12 @@ namespace {
         if (entry.mergeTop) {
             h.appendString("mergeTop");
         }
+        if (entry.overExplicitDefaultPrim) {
+            h.appendString("overExplicitDefaultPrim");
+        }
+        if (entry.overExplicitRenderSettings) {
+            h.appendString("overExplicitRenderSettings");
+        }
         imp->closedStackHash = h.finalize();
         // 0 stands for the empty stack.
         if (imp->closedStackHash == 0) {
@@ -502,6 +536,31 @@ namespace {
         imp->stackHash = foldOpenRegions(imp->closedStackHash, openRegions);
 
         imp->metadata = readLayerMetadata(layer, base.getMetadata());
+        imp->explicitMetadata = mergeExplicitMetadata(explicitMetadataOf(base), entry.explicitMetadata);
+        const SceneLayerRegionSettings& below = getExplicitMetadata(base);
+        const bool replacesDefaultPrim = entry.overExplicitDefaultPrim && below.defaultPrim && layer->HasDefaultPrim();
+        const bool replacesRenderSettings = entry.overExplicitRenderSettings && below.renderSettingsPrimPath
+            && layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdRenderTokens->renderSettingsPrimPath);
+        if (replacesDefaultPrim || replacesRenderSettings) {
+            std::shared_ptr<SceneLayerRegionSettings> replaced = std::make_shared<SceneLayerRegionSettings>(*imp->explicitMetadata);
+            if (replacesDefaultPrim) {
+                replaced->defaultPrim = imp->metadata.defaultPrim;
+            }
+            if (replacesRenderSettings) {
+                replaced->renderSettingsPrimPath = imp->metadata.renderSettingsPrimPath;
+            }
+            imp->explicitMetadata = replaced;
+        }
+        if (imp->explicitMetadata) {
+            const SceneLayerRegionSettings& settings = *imp->explicitMetadata;
+            imp->metadata.upAxis = settings.upAxis.value_or(imp->metadata.upAxis);
+            if (settings.metersPerUnit && (*settings.metersPerUnit > 0.)) {
+                imp->metadata.metersPerUnit = *settings.metersPerUnit;
+            }
+            imp->metadata.timeCodesPerSecond = settings.timeCodesPerSecond.value_or(imp->metadata.timeCodesPerSecond);
+            imp->metadata.defaultPrim = settings.defaultPrim.value_or(imp->metadata.defaultPrim);
+            imp->metadata.renderSettingsPrimPath = settings.renderSettingsPrimPath.value_or(imp->metadata.renderSettingsPrimPath);
+        }
 
         return ScenePayload(imp);
     }
@@ -768,6 +827,7 @@ stripEntries(const ScenePayload& payload,
     }
     std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
     imp->metadata = payload.getMetadata();
+    imp->explicitMetadata = explicitMetadataOf(payload);
 
     return ScenePayload(imp);
 }
@@ -1340,6 +1400,13 @@ getStructureDigest(const ScenePayload& payload)
     hasher.appendString(metadata.defaultPrim);
     hasher.appendDouble(metadata.timeCodesPerSecond);
     hasher.appendString(metadata.renderSettingsPrimPath);
+    const std::vector<SceneLayerCustomDatum>& variables = getExplicitMetadata(payload).expressionVariables;
+    hasher.appendU64(variables.size());
+    for (const SceneLayerCustomDatum& variable : variables) {
+        hasher.appendString(variable.name);
+        hasher.appendString(variable.type);
+        hasher.appendString(variable.text);
+    }
     hasher.appendU64(payload.getNumLayers());
     for (const ScenePayloadImpl* link = payload.getImpl().get(); link; link = link->base.get()) {
         hasher.appendU64(getLayerStructureDigest(link->top));
@@ -1450,6 +1517,27 @@ readLayerMetadata(const PXR_NS::SdfLayerRefPtr& layer,
     return metadata;
 }
 
+const SceneLayerRegionSettings&
+getExplicitMetadata(const ScenePayload& payload)
+{
+    static const SceneLayerRegionSettings none;
+    const std::shared_ptr<const SceneLayerRegionSettings>& settings = explicitMetadataOf(payload);
+
+    return settings ? *settings : none;
+}
+
+PXR_NS::VtDictionary
+getExpressionVariables(const SceneLayerRegionSettings& settings)
+{
+    PXR_NS::VtDictionary variables;
+
+    for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+        variables[datum.name] = datum.value;
+    }
+
+    return variables;
+}
+
 std::vector<std::string>
 getSubLayerPaths(const ScenePayload& payload)
 {
@@ -1504,6 +1592,20 @@ writeRootMetadata(const PXR_NS::SdfLayerRefPtr& root,
     }
 }
 
+void
+writeRootExpressionVariables(const PXR_NS::SdfLayerRefPtr& root,
+                             const PXR_NS::VtDictionary& variables)
+{
+    if (!root) {
+        return;
+    }
+    if (variables.empty()) {
+        root->ClearExpressionVariables();
+    } else {
+        root->SetExpressionVariables(variables);
+    }
+}
+
 namespace {
     std::atomic<U64> stageOpenCount(0);
 }
@@ -1543,6 +1645,7 @@ compose(const ScenePayload& payload)
     }
     root->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(root, payload.getMetadata(), nullptr);
+    writeRootExpressionVariables(root, getExpressionVariables(getExplicitMetadata(payload)));
     PXR_NS::UsdStageRefPtr stage = openStage(root);
     if (!stage || !hasDeferredProjections(payload)) {
         return stage;
@@ -1555,6 +1658,7 @@ compose(const ScenePayload& payload)
     }
     resolved->SetSubLayerPaths(getSubLayerPaths(payload));
     writeRootMetadata(resolved, payload.getMetadata(), nullptr);
+    writeRootExpressionVariables(resolved, getExpressionVariables(getExplicitMetadata(payload)));
     SceneProjectionCameras::resolve(stage, resolved, nullptr);
     stage = PXR_NS::UsdStageRefPtr();
 
@@ -4941,10 +5045,10 @@ namespace {
     }
 
     // Copies onto layer the stage metadata input's layers author, each field from the strongest
-    // layer authoring it. Fields no layer authors stay unauthored, so a layer stack composing layer
-    // falls back for them as it would for input's own layers: an unauthored timeCodesPerSecond
-    // takes the composing stack's rate, and an unauthored upAxis does not override a stronger one
-    // merged in later.
+    // layer authoring it, unless a USDConfigureLayer set it. Fields no layer authors stay
+    // unauthored, so a layer stack composing layer falls back for them as it would for input's own
+    // layers: an unauthored timeCodesPerSecond takes the composing stack's rate, and an unauthored
+    // upAxis does not override a stronger one merged in later.
     void
     carryAuthoredMetadata(const ScenePayload& input,
                           const PXR_NS::SdfLayerRefPtr& layer)
@@ -4971,6 +5075,31 @@ namespace {
                 hasTimeCodesPerSecond = true;
             }
         }
+        const SceneLayerRegionSettings& settings = getExplicitMetadata(input);
+        if (settings.upAxis) {
+            layer->SetField(root, PXR_NS::UsdGeomTokens->upAxis, (*settings.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
+        }
+        if (settings.metersPerUnit && (*settings.metersPerUnit > 0.)) {
+            layer->SetField(root, PXR_NS::UsdGeomTokens->metersPerUnit, *settings.metersPerUnit);
+        }
+        if (settings.timeCodesPerSecond) {
+            layer->SetTimeCodesPerSecond(*settings.timeCodesPerSecond);
+        }
+    }
+
+    // settings without the fields naming a prim, null when nothing else is set.
+    std::shared_ptr<const SceneLayerRegionSettings>
+    withoutPrimPaths(const SceneLayerRegionSettings& settings)
+    {
+        std::shared_ptr<SceneLayerRegionSettings> result = std::make_shared<SceneLayerRegionSettings>(settings);
+
+        result->defaultPrim.reset();
+        result->renderSettingsPrimPath.reset();
+        if (result->isEmpty()) {
+            result.reset();
+        }
+
+        return result;
     }
 
     // The root layer of the layer stack a graft layer references: it sublayers input's stack,
@@ -4986,6 +5115,7 @@ namespace {
         }
         wrapper->SetSubLayerPaths(getSubLayerPaths(input));
         carryAuthoredMetadata(input, wrapper);
+        writeRootExpressionVariables(wrapper, getExpressionVariables(getExplicitMetadata(input)));
         wrapper->SetPermissionToEdit(false);
 
         return wrapper;
@@ -5386,7 +5516,11 @@ reparentRoots(const SceneReparentArgs& args,
     }
     for (const GraftSlot& slot : slots) {
         if (slot.graft.layer) {
-            result = appendEntry(result, attributed(slot.graft));
+            SceneLayerEntry graft = attributed(slot.graft);
+            if (args.keepExplicitMetadata) {
+                graft.explicitMetadata = withoutPrimPaths(getExplicitMetadata(slot.input));
+            }
+            result = appendEntry(result, graft);
         }
     }
     for (const GraftContext& other : state.contexts) {
@@ -5941,6 +6075,21 @@ UnloadedSearch::getError() const
 
 } // namespace SceneOps
 
+namespace {
+// entry, whose layer a node just authored or reuses, on top of the node's input.
+ScenePayload
+appendAuthored(const ScenePayload& upstream,
+               SceneLayerEntry entry)
+{
+    const SceneLayerRegionSettings& below = SceneOps::getExplicitMetadata(upstream);
+
+    entry.overExplicitDefaultPrim = below.defaultPrim.has_value();
+    entry.overExplicitRenderSettings = below.renderSettingsPrimPath.has_value();
+
+    return SceneOps::appendEntry(upstream, entry);
+}
+} // anon namespace
+
 struct SceneLayerMemo::Implementation {
     struct Slot {
         U64 context = 0;
@@ -6075,7 +6224,7 @@ SceneLayerMemo::produce(const Key& key,
         } else {
             SceneLayerEntry top = found.getImpl()->top;
             top.region.reset();
-            slot.output = SceneOps::appendEntry(upstream, top);
+            slot.output = appendAuthored(upstream, top);
         }
         *output = slot.output;
 
@@ -6107,6 +6256,8 @@ SceneLayerMemo::produce(const Key& key,
     edit.deferredProjections = &deferredProjections;
     std::shared_ptr<const SceneLayerDependencies> dependencies;
     edit.dependencies = &dependencies;
+    std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
+    edit.explicitMetadata = &explicitMetadata;
     if (!edit.layer) {
         if (errorMessage) {
             *errorMessage = "Could not create a layer for " + layerTag;
@@ -6138,10 +6289,13 @@ SceneLayerMemo::produce(const Key& key,
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;
+    entry.explicitMetadata = explicitMetadata;
     // Everything else the entry carries derives from the layer's content, and the previous layer
-    // needs the anonymous layers its own references name kept alive, not the new ones.
+    // needs the anonymous layers its own references name kept alive, not the new ones. The explicit
+    // metadata does not: a value set explicitly may equal the one authored without it. Nor may one
+    // layer stand for both, as stacks compare by their layers.
     const SceneLayerEntry* previous = _imp->previousEntry(context);
-    if (previous && SceneOps::sameLayerContent(previous->layer, edit.layer)) {
+    if (previous && SceneOps::sameExplicitMetadata(previous->explicitMetadata, explicitMetadata) && SceneOps::sameLayerContent(previous->layer, edit.layer)) {
         entry = *previous;
         entry.hash = layerHash;
         // Where the layer sits in the stack is not content: appendEntry() places it afresh.
@@ -6163,13 +6317,13 @@ SceneLayerMemo::produce(const Key& key,
         u.appendString("unmemoized");
         u.appendU64(++unmemoized);
         entry.hash = u.finalize();
-        *output = SceneOps::appendEntry(upstream, entry);
+        *output = appendAuthored(upstream, entry);
         SceneOps::setLayerOwner(*output, _imp->owner.lock(), true);
 
         return true;
     }
     Implementation::Slot& slot = _imp->use(context);
-    slot.output = SceneOps::appendEntry(upstream, entry);
+    slot.output = appendAuthored(upstream, entry);
     slot.layerHash = layerHash;
     *output = slot.output;
     SceneOps::setLayerOwner(slot.output, _imp->owner.lock(), true);

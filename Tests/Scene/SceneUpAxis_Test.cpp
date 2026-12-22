@@ -49,6 +49,8 @@
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDConfigureLayer.h"
+#include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -569,6 +571,41 @@ TEST_F(SceneUpAxisTest, MatchTogglesConvertAZUpCentimetreFileToTheProject)
     // The layer handed out uncorrected was never edited.
     ASSERT_TRUE(bool(uncorrected));
     EXPECT_FALSE(bool(uncorrected->GetAttributeAtPath(PXR_NS::SdfPath(std::string("/World.") + kUpAxisOp))));
+}
+
+TEST_F(SceneUpAxisTest, ANodeAfterAnUncorrectedReaderGivesTheProjectsMetrics)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("zcm.usda")).toStdString();
+    writeFile(path, kZUpCentimetres);
+    NodePtr reader = createReader(path);
+    NodePtr configure = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCONFIGURELAYER));
+    ASSERT_TRUE(reader && configure);
+    ASSERT_TRUE(configure->connectInput(reader, 0));
+    KnobString* comment = dynamic_cast<KnobString*>(configure->getKnobByName(kUSDConfigureLayerParamComment).get());
+    ASSERT_TRUE(comment != NULL);
+    comment->setValue(std::string("no metrics"));
+    setToggle(configure, "commentAuthored", true);
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(configure, &payload, &error)) << error;
+    EXPECT_EQ(SceneMetadata::eUpAxisZ, payload.getMetadata().upAxis);
+    EXPECT_DOUBLE_EQ(0.01, payload.getMetadata().metersPerUnit);
+
+    for (const NodePtr& input : { reader, configure }) {
+        SCOPED_TRACE(input->getScriptName());
+        NodePtr prune = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPRUNE));
+        ASSERT_TRUE(bool(prune));
+        ASSERT_TRUE(prune->connectInput(input, 0));
+        KnobString* pattern = dynamic_cast<KnobString*>(prune->getKnobByName(kUSDPruneParamPrimPattern).get());
+        ASSERT_TRUE(pattern != NULL);
+        pattern->setValue(std::string("/World/Box"));
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(prune, &payload, &error)) << error;
+        EXPECT_EQ(SceneMetadata::eUpAxisY, payload.getMetadata().upAxis);
+        EXPECT_DOUBLE_EQ(1., payload.getMetadata().metersPerUnit);
+    }
 }
 
 TEST_F(SceneUpAxisTest, AFileWithoutMetricsIsWarnedAboutWithTheFallbacksNamed)

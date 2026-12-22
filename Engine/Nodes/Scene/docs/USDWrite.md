@@ -65,6 +65,17 @@ metadata: the sublayer offset to its file undoes the scaling composition gives
 two files of different rates, so its layers keep the times they have in the
 scene.
 
+Metadata a USDConfigureLayer sets explicitly (see its page) wins over the values
+the project provides: up axis, meters per unit, time codes per second, default
+prim, render settings prim and, on the root file, the comment, start and end
+time, frames per second and custom data and the stage variables. A graph with no
+explicit value writes the project's, as before. In Layered mode a region that
+lands in the root file still has the last word for the fields it sets; in the
+other modes, which keep no region files, the stronger explicit value wins. A
+USDConfigureLayer with a Save Path puts its metadata on the root file as well as
+on the region's file. An explicit start or end time is only metadata: it never
+sets the frame range and never drops samples.
+
 Save Collisions sets what happens when two regions resolve to the same Save
 Path: Error (the default) fails the render, naming both nodes, before any file
 is written. Merge Into One File writes the regions' layers to the one file in

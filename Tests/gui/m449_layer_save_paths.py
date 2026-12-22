@@ -187,7 +187,7 @@ try:
         check(subs == [os.path.normpath(layer_path)], "lighting.usda sublayers the fixture (%r)" % (subs,))
         check(has_edit(lighting_layer, "a") and has_edit(lighting_layer, "b") and not has_edit(lighting_layer, "c"),
               "lighting.usda holds A and B")
-        check(lighting_layer.comment == "lighting pass", "lighting.usda has the region's comment (%r)" % lighting_layer.comment)
+        check(lighting_layer.documentation == "lighting pass", "lighting.usda has the region's comment (%r)" % lighting_layer.documentation)
         if custom_data is not None:
             data = lighting_layer.customLayerData
             check(data.get("department") == "lighting", "lighting.usda has the custom data row (%r)" % (data,))

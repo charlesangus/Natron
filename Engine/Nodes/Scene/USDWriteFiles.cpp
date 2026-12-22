@@ -58,6 +58,7 @@
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/variableExpression.h>
 #include <pxr/usd/usd/primRange.h>
 
 #include <OpenImageIO/imageio.h>
@@ -90,14 +91,15 @@ absolutePath(const std::string& path)
     return QDir::cleanPath(QDir::current().absoluteFilePath(qpath)).toStdString();
 }
 
-// The absolute path of the file an authored asset path names, or an empty string when it names none.
+// The absolute path of the file an authored asset path names, or an empty string when it names none
+// or is a variable expression.
 QString
 referencedFilePath(const std::string& assetPath)
 {
     std::string path;
     PXR_NS::SdfLayer::FileFormatArguments arguments;
 
-    if (!PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
+    if (PXR_NS::SdfVariableExpression::IsExpression(assetPath) || !PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
         return QString();
     }
 
@@ -147,8 +149,8 @@ removeStaleSidecars(const QFileInfo& outputInfo,
 
 /**
  * @brief How an asset path reads from a file in outputDir: relative to it, or absolute. Paths
- * that do not name a file are kept as they are, and so are a layer identifier's file format
- * arguments.
+ * that do not name a file are kept as they are, and so are variable expressions and a layer
+ * identifier's file format arguments.
  **/
 std::string
 rewriteAssetPath(const std::string& assetPath,
@@ -158,7 +160,7 @@ rewriteAssetPath(const std::string& assetPath,
     std::string path;
     PXR_NS::SdfLayer::FileFormatArguments arguments;
 
-    if (!PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
+    if (PXR_NS::SdfVariableExpression::IsExpression(assetPath) || !PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
         return assetPath;
     }
     std::string rewritten = absolutePath(path);
@@ -173,6 +175,128 @@ rewriteAssetPath(const std::string& assetPath,
     }
 
     return arguments.empty() ? rewritten : PXR_NS::SdfLayer::CreateIdentifier(rewritten, arguments);
+}
+
+using AssetPathFunc = std::function<std::string(const std::string&)>;
+
+// Replaces each asset path value holds, in arrays, dictionaries, time samples and arcs too, with
+// what fn returns for it. Returns whether any changed.
+bool
+mapAssetPaths(const AssetPathFunc& fn,
+              PXR_NS::VtValue* value)
+{
+    bool changed = false;
+    const auto map = [&fn, &changed](const std::string& path) {
+        const std::string mapped = fn(path);
+        changed = changed || (mapped != path);
+
+        return mapped;
+    };
+    const auto mapArcs = [&map, &changed, value](auto listOp) {
+        listOp.ModifyOperations([&map](const auto& arc) -> std::optional<std::decay_t<decltype(arc)>> {
+            std::decay_t<decltype(arc)> mapped = arc;
+            mapped.SetAssetPath(map(arc.GetAssetPath()));
+
+            return mapped;
+        });
+        if (changed) {
+            *value = listOp;
+        }
+    };
+
+    if (value->IsHolding<PXR_NS::SdfAssetPath>()) {
+        const std::string mapped = map(value->UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+        if (changed) {
+            *value = PXR_NS::SdfAssetPath(mapped);
+        }
+    } else if (value->IsHolding<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>()) {
+        const PXR_NS::VtArray<PXR_NS::SdfAssetPath> paths = value->UncheckedGet<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>();
+        PXR_NS::VtArray<PXR_NS::SdfAssetPath> mapped;
+        for (const PXR_NS::SdfAssetPath& path : paths) {
+            mapped.push_back(PXR_NS::SdfAssetPath(map(path.GetAssetPath())));
+        }
+        if (changed) {
+            *value = mapped;
+        }
+    } else if (value->IsHolding<PXR_NS::VtDictionary>()) {
+        PXR_NS::VtDictionary dictionary = value->UncheckedGet<PXR_NS::VtDictionary>();
+        for (PXR_NS::VtDictionary::iterator it = dictionary.begin(); it != dictionary.end(); ++it) {
+            changed = mapAssetPaths(fn, &it->second) || changed;
+        }
+        if (changed) {
+            *value = dictionary;
+        }
+    } else if (value->IsHolding<PXR_NS::SdfTimeSampleMap>()) {
+        PXR_NS::SdfTimeSampleMap samples = value->UncheckedGet<PXR_NS::SdfTimeSampleMap>();
+        for (auto& sample : samples) {
+            changed = mapAssetPaths(fn, &sample.second) || changed;
+        }
+        if (changed) {
+            *value = samples;
+        }
+    } else if (value->IsHolding<PXR_NS::SdfReferenceListOp>()) {
+        mapArcs(value->UncheckedGet<PXR_NS::SdfReferenceListOp>());
+    } else if (value->IsHolding<PXR_NS::SdfPayloadListOp>()) {
+        mapArcs(value->UncheckedGet<PXR_NS::SdfPayloadListOp>());
+    }
+
+    return changed;
+}
+
+// mapAssetPaths() on every field of every spec of layer.
+void
+mapLayerAssetPaths(const PXR_NS::SdfLayerRefPtr& layer,
+                   const AssetPathFunc& fn)
+{
+    std::vector<PXR_NS::SdfPath> paths;
+
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&paths](const PXR_NS::SdfPath& path) {
+        paths.push_back(path);
+    });
+    for (const PXR_NS::SdfPath& path : paths) {
+        for (const PXR_NS::TfToken& field : layer->ListFields(path)) {
+            PXR_NS::VtValue value = layer->GetField(path, field);
+            if (mapAssetPaths(fn, &value)) {
+                layer->SetField(path, field, value);
+            }
+        }
+    }
+}
+
+/**
+ * @brief UsdUtilsModifyAssetPaths() leaving the variable expressions of layer as authored: it
+ * evaluates one before calling fn and writes back what fn makes of the value, which would fix the
+ * path to the variables' current values.
+ **/
+void
+modifyAssetPathsKeepingExpressions(const PXR_NS::SdfLayerRefPtr& layer,
+                                   const AssetPathFunc& fn)
+{
+    // The expressions stand aside under placeholder URIs meanwhile.
+    std::map<std::string, std::string> placeholders;
+    std::map<std::string, std::string> expressions;
+
+    mapLayerAssetPaths(layer, [&](const std::string& path) {
+        if (!PXR_NS::SdfVariableExpression::IsExpression(path)) {
+            return path;
+        }
+        const std::pair<std::map<std::string, std::string>::iterator, bool> placeholder = placeholders.insert(std::make_pair(path, "natron-expression:" + std::to_string(placeholders.size())));
+        if (placeholder.second) {
+            expressions[placeholder.first->second] = path;
+        }
+
+        return placeholder.first->second;
+    });
+    PXR_NS::UsdUtilsModifyAssetPaths(layer, [&](const std::string& path) {
+        return (expressions.count(path) != 0) ? path : fn(path);
+    });
+    if (!expressions.empty()) {
+        mapLayerAssetPaths(layer, [&expressions](const std::string& path) {
+            const std::map<std::string, std::string>::const_iterator expression = expressions.find(path);
+
+            return (expression != expressions.end()) ? expression->second : path;
+        });
+    }
 }
 
 /**
@@ -983,6 +1107,43 @@ stripProjectionSpecs(const PXR_NS::SdfLayerRefPtr& layer,
 }
 
 /**
+ * @brief Authors on layer the fields of settings a payload's own metadata (SceneMetadata) lacks:
+ * the comment, the time range, the frames per second and, by name, the custom data and the
+ * expression variables.
+ **/
+void
+authorDescriptiveMetadata(const PXR_NS::SdfLayerRefPtr& layer,
+                          const SceneLayerRegionSettings& settings)
+{
+    if (settings.comment) {
+        layer->SetDocumentation(*settings.comment);
+    }
+    if (settings.startTime) {
+        layer->SetStartTimeCode(*settings.startTime);
+    }
+    if (settings.endTime) {
+        layer->SetEndTimeCode(*settings.endTime);
+    }
+    if (settings.framesPerSecond) {
+        layer->SetFramesPerSecond(*settings.framesPerSecond);
+    }
+    if (!settings.customData.empty()) {
+        PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
+        for (const SceneLayerCustomDatum& datum : settings.customData) {
+            customData[datum.name] = datum.value;
+        }
+        layer->SetCustomLayerData(customData);
+    }
+    if (!settings.expressionVariables.empty()) {
+        PXR_NS::VtDictionary variables = layer->GetExpressionVariables();
+        for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+            variables[datum.name] = datum.value;
+        }
+        layer->SetExpressionVariables(variables);
+    }
+}
+
+/**
  * @brief Authors on layer the metadata a layer region sets, over what it had. A colour
  * configuration naming a file is written as the file's other asset paths are, from dir.
  **/
@@ -994,25 +1155,14 @@ authorRegionMetadata(const PXR_NS::SdfLayerRefPtr& layer,
 {
     const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
 
+    authorDescriptiveMetadata(layer, settings);
     if (settings.defaultPrim) {
         // A root prim's path names it as well as its name does.
         const std::string& name = *settings.defaultPrim;
         layer->SetDefaultPrim(PXR_NS::TfToken((!name.empty() && (name[0] == '/') && (name.find('/', 1) == std::string::npos)) ? name.substr(1) : name));
     }
-    if (settings.comment) {
-        layer->SetComment(*settings.comment);
-    }
-    if (settings.startTime) {
-        layer->SetStartTimeCode(*settings.startTime);
-    }
-    if (settings.endTime) {
-        layer->SetEndTimeCode(*settings.endTime);
-    }
     if (settings.timeCodesPerSecond) {
         layer->SetTimeCodesPerSecond(*settings.timeCodesPerSecond);
-    }
-    if (settings.framesPerSecond) {
-        layer->SetFramesPerSecond(*settings.framesPerSecond);
     }
     if (settings.upAxis) {
         layer->SetField(rootPath, PXR_NS::UsdGeomTokens->upAxis, (*settings.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
@@ -1029,13 +1179,6 @@ authorRegionMetadata(const PXR_NS::SdfLayerRefPtr& layer,
     }
     if (settings.renderSettingsPrimPath) {
         layer->SetField(rootPath, PXR_NS::UsdRenderTokens->renderSettingsPrimPath, *settings.renderSettingsPrimPath);
-    }
-    if (!settings.customData.empty()) {
-        PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
-        for (const SceneLayerCustomDatum& datum : settings.customData) {
-            customData[datum.name] = datum.value;
-        }
-        layer->SetCustomLayerData(customData);
     }
 } // authorRegionMetadata
 
@@ -1400,7 +1543,7 @@ writeScene(const ScenePayload& scene,
                 const std::string& consumer = deletedSourceConsumers[removed.first];
                 materialsWithoutDeletedSources.insert(consumer.empty() ? removed.second.GetString() : consumer);
             }
-            PXR_NS::UsdUtilsModifyAssetPaths(layer, [&](const std::string& assetPath) {
+            modifyAssetPathsKeepingExpressions(layer, [&](const std::string& assetPath) {
                 const std::map<std::string, QString>::const_iterator manifestFile = manifestPaths.find(assetPath);
                 if (manifestFile != manifestPaths.end()) {
                     return rewriteAssetPath(manifestFile->second.toStdString(), dir, pathMode);
@@ -1467,6 +1610,7 @@ writeScene(const ScenePayload& scene,
             }
             finish(root, stacks[0], outputDir, false);
             authorStageMetadata(root, metadata, startTime, endTime, fps);
+            authorDescriptiveMetadata(root, SceneOps::getExplicitMetadata(scene));
             authorRegionMetadata(root, stacks[0].settings, outputDir, pathMode);
             written.push_back(Written { stacks[0].path, root });
         }
@@ -1494,12 +1638,14 @@ writeScene(const ScenePayload& scene,
                 authorRegionMetadata(output, stack.settings, dir, pathMode);
             } else if (!stack.source) {
                 authorStageMetadata(output, metadata, startTime, endTime, fps);
+                authorDescriptiveMetadata(output, SceneOps::getExplicitMetadata(scene));
                 authorRegionMetadata(output, stack.settings, dir, pathMode);
             } else {
                 // Only a stage's root layer's metadata takes effect, but a sidecar opened on its
-                // own reads as the layer it stands for.
+                // own reads as the layer it stands for. Its expression variables do take effect, in
+                // what a reference to it brings in.
                 const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
-                for (const PXR_NS::TfToken& field : { PXR_NS::UsdGeomTokens->upAxis, PXR_NS::UsdGeomTokens->metersPerUnit }) {
+                for (const PXR_NS::TfToken& field : { PXR_NS::UsdGeomTokens->upAxis, PXR_NS::UsdGeomTokens->metersPerUnit, PXR_NS::SdfFieldKeys->ExpressionVariables }) {
                     PXR_NS::VtValue value;
                     if (stack.source->HasField(rootPath, field, &value)) {
                         output->SetField(rootPath, field, value);

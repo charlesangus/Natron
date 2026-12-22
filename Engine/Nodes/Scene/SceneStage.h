@@ -385,6 +385,7 @@ private:
     std::vector<std::string> _composedSubLayerPaths;
     std::vector<LineageLayer> _lineageLayers;
     SceneMetadata _metadata;
+    PXR_NS::VtDictionary _expressionVariables;
     U64 _editCount = 0;
     // After _stage, so that it stops listening before the stage goes.
     std::unique_ptr<OutsideEdits> _outsideEdits;

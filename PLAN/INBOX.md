@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — retry flakes in the F34 - Scene Lens Distortion sync gate 2
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+- body: Remote gate run 51047139916 (feature/f34-scene-lens-distortion 3fcef1e221) had three tests that passed only on retry: OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain (again, `released.expired()` false), USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull, and NatronUtilityRasterPart4 (no gtest failure line; likely the watchdog or a timeout).
+
 ### 2026-12-22 — MoonRay flakes in M578 - Scene Diff Inspector And Writer PR CI
 - type: change-request
 - refs: M906, M908

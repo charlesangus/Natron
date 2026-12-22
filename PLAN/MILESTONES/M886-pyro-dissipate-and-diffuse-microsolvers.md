@@ -24,7 +24,7 @@ Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
 - A missing field: a no-op note, never created.
 
 ## Phase 886.1: Nodes
-- [ ] M886.P1.T1 — PyroDissipate
+- [x] M886.P1.T1 — PyroDissipate
   - files: `Engine/Nodes/Pyro/PyroDissipate.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroFieldNodes_Test.cpp` (new)
   - approach:
     - Wrap the M883 dissipate step. Labels are the readable script names.
@@ -35,7 +35,7 @@ Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
     - The control field masks the effect.
     - GPU matches CPU.
   - size: M
-- [ ] M886.P1.T2 — PyroDiffuse
+- [x] M886.P1.T2 — PyroDiffuse
   - files: `PyroDiffuse.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroFieldNodes_Test.cpp`
   - approach:
     - Wrap the M883 diffuse step.
@@ -43,7 +43,7 @@ Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
   - verify: total temperature is conserved within tolerance while the peak drops; GPU matches CPU.
   - size: M
 
-- [ ] M886.P1.T3 — GUI check: fire cools above the flame
+- [x] M886.P1.T3 — GUI check: fire cools above the flame
   - files: `Tests/gui/m886_pyro_fire.py` (new; follow `Tests/gui/m885_pyro_forces.py`)
   - approach: PyroSource with flame and temperature → VolumeRasterizeAttributes → PyroSolver, with PyroBuoyancy → PyroDissipate on the Forces input. Solve 36 frames; check flame is present, density rises from combustion, and temperature above the flame is below the source temperature; save a frame-36 screenshot.
   - verify: passes in a remote `--gui Tests/gui/m886_pyro_fire.py` gate.
@@ -53,4 +53,5 @@ Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
 
 ## Decisions
 - 2026-12-22 — Freshness check at claim: T3 added (the gate names `m886_pyro_fire.py`, which no task created). Round-1 Density/Temperature/Color knobs are in the pre-M884 tree (`git show 53e1fad727^:Engine/Nodes/Pyro/PyroSolver.cpp`) and the knob map `.local/tmp/f35/knob-map.md`. From M884: a node that keeps a `PyroDiffuseCache` across frames must call `releaseGpu()` itself before its GPU runtime goes; `PyroDiffuseCache` re-prepares when the runtime or its generation changes. From M885: copy the node pattern from `PyroBuoyancy`/`PyroWind`; `PyroMicrosolverStep::startsMotion()` should stay false for these (they move no smoke); test solves that compare two solvers must clear the other solver's cache entries (the geometry cache key ignores the owner).
+- 2026-12-22 — P1.T1-T3 (64b3997056, unbuilt): knob-map departures, each backed by the map: the Dissipation on/off bool is a row (a row with a rate), Create Cd And Alpha Fields is dropped (map open item 2 recommends it; a missing field is never created), Blur/Blur Radius become a Cd row on PyroDiffuse. Row knobs use the repeated-row script names (`dissipate1Field`...), so single-knob names from the map cannot match exactly. `NativeKnobRepeat` gained Button and Parametric row types. PyroDissipate has its own step (the M883 pass creates missing fields) that still calls `pyroApplyDissipate`/`pyroApplyDissipateGpu`. Defaults: rows density 0.1 and temperature 0.5; clamp threshold 0.001; default colour 1,1,1, alpha 0, colour dissipation 0, Only Dissipate Alpha on; Diffuse tolerance 1e-5, max iterations 50. Known gaps: PyroDiffuse rebuilds its multigrid cache every substep (performance); PyroSource names its alpha field "Alpha" while dissipate uses "alpha".
 

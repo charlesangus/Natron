@@ -547,3 +547,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 ### 2026-12-23T03:00:00Z — change-request
 - refs: none
 - From natron-executor-5: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and still failed on rerun in gate run 51099372155 (M488 - Channel Operators And Channel VOP, curve network code only), taking 29975 ms — far past the earlier 1.48 s misses. An abort that takes 30 s may be a real cancel bug in the MoonRay render path rather than a tight bound.
+
+- **2026-12-22 · flake · refs M906, M908** — M578 - Scene Diff Inspector And Writer PR CI 51050833271 (failed-job rerun, debug ctest): `USDRenderMoonRayDeepTest.FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog` failed (2580 ms); its retry failed `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` and `OpacityOnlyGivesFogTheCoverageOfFull`. Branch predated M958 - MoonRay Deep Fog Test Flakes; it now has it merged (869f1b3683), so a repeat after M958 is new evidence.

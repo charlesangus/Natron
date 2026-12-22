@@ -216,6 +216,7 @@ try:
         shot("m887_pyro_shape_guide.png")
 
         section("amount 0")
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, iso), "connect the Viewer to the VDBConvert")
         ok = yield from settle("the density isosurface", solid)
         require(ok, "VDBConvert meshes the disturbed density at %g" % ISOVALUE)

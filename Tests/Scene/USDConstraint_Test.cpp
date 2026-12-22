@@ -44,8 +44,11 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDConstraint.h"
 #include "Engine/Nodes/Scene/USDCube.h"
+#include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -414,4 +417,186 @@ TEST_F(USDConstraintTest, EditingTypeResetsMaintainOffsetToTheTypesDefault)
     EXPECT_FALSE(maintainOffset->getValue());
     setChoice(_constraint, kUSDConstraintParamType, "parent");
     EXPECT_TRUE(maintainOffset->getValue());
+}
+
+class USDConstraintAimTest
+    : public USDConstraintTest {
+protected:
+    NodePtr makePrim(const char* id,
+                     const char* path)
+    {
+        NodePtr node = createNode(QString::fromUtf8(id));
+        EXPECT_TRUE(bool(node)) << id;
+        if (node) {
+            setString(node, kSceneParamPrimPath, path);
+        }
+
+        return node;
+    }
+
+    static void setVector(const NodePtr& node,
+                          const char* name,
+                          double x,
+                          double y,
+                          double z)
+    {
+        KnobDouble* knob = getDoubleKnob(node, name);
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(x, ViewSpec::all(), 0);
+        knob->setValue(y, ViewSpec::all(), 1);
+        knob->setValue(z, ViewSpec::all(), 2);
+    }
+
+    /// /World holding the given prims, aimed at by an Aim USDConstraint matching /World/Cam.
+    void buildAim(const NodePtr& source,
+                  const std::vector<NodePtr>& others)
+    {
+        _world = makePrim(PLUGINID_NATRON_USDXFORMPRIM, "/World");
+        _constraint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCONSTRAINT));
+        ASSERT_TRUE(_world && _constraint && source);
+        int input = 0;
+        ASSERT_TRUE(_world->connectInput(source, input++));
+        for (const NodePtr& node : others) {
+            ASSERT_TRUE(_world->connectInput(node, input++));
+        }
+        ASSERT_TRUE(_constraint->connectInput(_world, kUSDConstraintInputScene));
+        setChoice(_constraint, kUSDConstraintParamType, "aim");
+        setString(_constraint, kUSDConstraintParamPrimPattern, "/World/Cam");
+    }
+
+    static PXR_NS::GfVec3d axisInWorld(const PXR_NS::GfMatrix4d& world,
+                                       const PXR_NS::GfVec3d& axis)
+    {
+        return world.TransformDir(axis).GetNormalized();
+    }
+};
+
+TEST_F(USDConstraintAimTest, ACameraKeepsAnAnimatedSphereOnItsNegativeZAxis)
+{
+    NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
+    NodePtr ball = makePrim(PLUGINID_NATRON_USDSPHERE, "/Ball");
+    ASSERT_TRUE(camera && ball);
+    setVector(camera, kSceneParamTranslate, 0., 1., 0.);
+    KnobDouble* ballTranslate = getDoubleKnob(ball, kSceneParamTranslate);
+    ASSERT_TRUE(ballTranslate != NULL);
+    ballTranslate->setValueAtTime(1., 10., ViewSpec::all(), 0);
+    ballTranslate->setValueAtTime(20., -10., ViewSpec::all(), 0);
+    ballTranslate->setValue(3., ViewSpec::all(), 1);
+    ballTranslate->setValue(-10., ViewSpec::all(), 2);
+    buildAim(camera, { ball });
+    setString(_constraint, kUSDConstraintParamTargetPrim, "/World/Ball");
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(stage));
+    int type = -1;
+    EXPECT_EQ(std::string(), getMessage(_constraint, &type));
+    for (double frame : { 1., 7., 13., 20. }) {
+        SCOPED_TRACE(frame);
+        const PXR_NS::GfMatrix4d cam = worldMatrix(stage, "/World/Cam", frame);
+        const PXR_NS::GfVec3d toBall = (worldMatrix(stage, "/World/Ball", frame).ExtractTranslation() - cam.ExtractTranslation()).GetNormalized();
+        expectNear(toBall, axisInWorld(cam, PXR_NS::GfVec3d(0., 0., -1.)));
+        expectNear(PXR_NS::GfVec3d(0., 1., 0.), cam.ExtractTranslation());
+    }
+}
+
+TEST_F(USDConstraintAimTest, AFromPrimitiveUpKeepsTheLightsYTowardsTheUpPrim)
+{
+    NodePtr light = makePrim(PLUGINID_NATRON_USDLIGHT, "/Cam");
+    NodePtr ball = makePrim(PLUGINID_NATRON_USDSPHERE, "/Ball");
+    NodePtr upPrim = makePrim(PLUGINID_NATRON_USDXFORMPRIM, "/Up");
+    ASSERT_TRUE(light && ball && upPrim);
+    setVector(ball, kSceneParamTranslate, 0., 0., -10.);
+    setVector(upPrim, kSceneParamTranslate, 5., 5., 0.);
+    buildAim(light, { ball, upPrim });
+    setString(_constraint, kUSDConstraintParamTargetPrim, "/World/Ball");
+    setChoice(_constraint, kUSDConstraintParamUpVectorMode, "fromPrimitive");
+    setString(_constraint, kUSDConstraintParamUpPrim, "/World/Up");
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::GfMatrix4d lightWorld = worldMatrix(stage, "/World/Cam", 1.);
+    expectNear(PXR_NS::GfVec3d(0., 0., -1.), axisInWorld(lightWorld, PXR_NS::GfVec3d(0., 0., -1.)));
+    expectNear(PXR_NS::GfVec3d(5., 5., 0.).GetNormalized(), axisInWorld(lightWorld, PXR_NS::GfVec3d(0., 1., 0.)));
+}
+
+TEST_F(USDConstraintAimTest, AnAnimatedTargetPositionAuthorsTimeSamples)
+{
+    NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
+    ASSERT_TRUE(camera);
+    buildAim(camera, {});
+    setChoice(_constraint, kUSDConstraintParamTargetSource, "position");
+    KnobDouble* position = getDoubleKnob(_constraint, kUSDConstraintParamTargetPosition);
+    ASSERT_TRUE(position != NULL);
+    position->setValueAtTime(1., 10., ViewSpec::all(), 0);
+    position->setValueAtTime(20., -10., ViewSpec::all(), 0);
+    position->setValue(-10., ViewSpec::all(), 2);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(stage));
+    int type = -1;
+    EXPECT_EQ(std::string(), getMessage(_constraint, &type));
+    const PXR_NS::UsdAttribute op = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Cam")).GetAttribute(PXR_NS::TfToken(opName()));
+    ASSERT_TRUE(bool(op));
+    EXPECT_GT(op.GetNumTimeSamples(), (std::size_t)1);
+    for (double frame : { 1., 10., 20. }) {
+        SCOPED_TRACE(frame);
+        const PXR_NS::GfVec3d point(position->getValueAtTime(frame, 0), 0., -10.);
+        expectNear(point.GetNormalized(), axisInWorld(worldMatrix(stage, "/World/Cam", frame), PXR_NS::GfVec3d(0., 0., -1.)));
+    }
+}
+
+TEST_F(USDConstraintAimTest, ADegenerateFrameWarnsAndKeepsThePriorOrientation)
+{
+    NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
+    ASSERT_TRUE(camera);
+    buildAim(camera, {});
+    setChoice(_constraint, kUSDConstraintParamTargetSource, "position");
+    KnobDouble* position = getDoubleKnob(_constraint, kUSDConstraintParamTargetPosition);
+    ASSERT_TRUE(position != NULL);
+    // The camera is at the origin, so frame 2 puts the target on it.
+    position->setValueAtTime(1., 5., ViewSpec::all(), 0);
+    position->setValueAtTime(2., 0., ViewSpec::all(), 0);
+    position->setValueAtTime(3., -5., ViewSpec::all(), 0);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(stage));
+    int type = -1;
+    const std::string message = getMessage(_constraint, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_NE(std::string::npos, message.find("/World/Cam")) << message;
+    EXPECT_NE(std::string::npos, message.find("2")) << message;
+    expectNear(PXR_NS::GfVec3d(1., 0., 0.), axisInWorld(worldMatrix(stage, "/World/Cam", 1.), PXR_NS::GfVec3d(0., 0., -1.)));
+    expectSameBasis(worldMatrix(stage, "/World/Cam", 1.), worldMatrix(stage, "/World/Cam", 2.));
+    expectNear(PXR_NS::GfVec3d(-1., 0., 0.), axisInWorld(worldMatrix(stage, "/World/Cam", 3.), PXR_NS::GfVec3d(0., 0., -1.)));
+}
+
+TEST_F(USDConstraintAimTest, ParallelLookAxesAreAnError)
+{
+    NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
+    ASSERT_TRUE(camera);
+    buildAim(camera, {});
+    setChoice(_constraint, kUSDConstraintParamTargetSource, "position");
+    setChoice(_constraint, kUSDConstraintParamLookUpAxis, "positiveZ");
+
+    ScenePayload payload;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluateStatus(_constraint, &payload));
+    int type = -1;
+    getMessage(_constraint, &type);
+    EXPECT_EQ((int)eMessageTypeError, type);
+}
+
+TEST_F(USDConstraintAimTest, TargetSourcePositionIsAnErrorForParent)
+{
+    NodePtr camera = makePrim(PLUGINID_NATRON_USDCAMERA, "/Cam");
+    ASSERT_TRUE(camera);
+    buildAim(camera, {});
+    setChoice(_constraint, kUSDConstraintParamType, "parent");
+    setChoice(_constraint, kUSDConstraintParamTargetSource, "position");
+
+    ScenePayload payload;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluateStatus(_constraint, &payload));
+    int type = -1;
+    getMessage(_constraint, &type);
+    EXPECT_EQ((int)eMessageTypeError, type);
 }

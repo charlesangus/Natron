@@ -208,9 +208,10 @@ private:
     // Shows the knobs the chosen Type and modes use and hides the others.
     void refreshKnobVisibility();
 
-    StatusEnum renderParent(const SceneRenderActionArgs& args,
-                            ScenePayload* outputScene,
-                            std::string* errorMessage);
+    // The Parent and Aim types: both read world transforms per sample frame and author one matrix op.
+    StatusEnum renderConstraint(const SceneRenderActionArgs& args,
+                                ScenePayload* outputScene,
+                                std::string* errorMessage);
 
     struct Knobs;
     std::unique_ptr<Knobs> _knobs;

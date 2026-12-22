@@ -1334,6 +1334,165 @@ copyUnderClass(const PXR_NS::SdfLayerRefPtr& source,
 
     return true;
 }
+
+/**
+ * @brief The live textures a write to outputInfo may export, and what rewriting the asset paths
+ * of the written layers finds of them.
+ **/
+struct LiveTextureWrite {
+    QString directory;
+    bool exportTextures = true;
+    std::map<std::string, LiveTextureExport> exports;
+    // natron:// URIs written as they are, which only this session resolves.
+    std::set<std::string> unexported;
+    // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
+    std::set<std::string> stale;
+    // The textures of image inputs whose node was deleted, which nothing can render, and the nodes
+    // that author them. Written without them, their materials show their own colour.
+    std::set<std::string> deletedSourceUris;
+    std::map<std::string, std::string> deletedSourceConsumers;
+    std::set<std::string> materialsWithoutDeletedSources;
+
+    LiveTextureWrite(const LiveTextureSourceList& sources,
+                     const QFileInfo& outputInfo,
+                     const ExportSettings& settings)
+        : directory(QDir::cleanPath(QDir(outputInfo.absolutePath()).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.completeBaseName() + QString::fromUtf8("_textures") : settings.texturesDirectory)))
+        , exportTextures(settings.exportLiveTextures)
+        , exports(planLiveTextureExports(sources, directory))
+    {
+        for (const std::pair<const std::string, LiveTextureExport>& live : exports) {
+            const NodePtr source = live.second.source.node.lock();
+            if (source && source->isActivated()) {
+                continue;
+            }
+            const NodePtr consumer = live.second.source.consumer.lock();
+            deletedSourceUris.insert(live.first);
+            deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
+        }
+    }
+
+    // Removes from layer the textures whose source node was deleted.
+    void
+    removeDeletedSources(const PXR_NS::SdfLayerHandle& layer)
+    {
+        for (const std::pair<const std::string, PXR_NS::SdfPath>& removed : removeTexturesReading(layer, deletedSourceUris)) {
+            const std::string& consumer = deletedSourceConsumers[removed.first];
+            materialsWithoutDeletedSources.insert(consumer.empty() ? removed.second.GetString() : consumer);
+        }
+    }
+
+    static bool
+    isLiveTexture(const std::string& assetPath)
+    {
+        return assetPath.compare(0, std::string(kLiveTextureScheme "://").size(), kLiveTextureScheme "://") == 0;
+    }
+
+    // How uri, a natron:// URI, reads from a file in dir: the file it is exported to, or the URI
+    // itself when it is not exported.
+    std::string
+    rewrite(const std::string& uri,
+            const QString& dir,
+            USDWrite::PathModeEnum pathMode)
+    {
+        const std::map<std::string, LiveTextureExport>::iterator live = exports.find(uri);
+        if (live == exports.end()) {
+            stale.insert(uri);
+
+            return uri;
+        }
+        if (!exportTextures) {
+            unexported.insert(uri);
+
+            return uri;
+        }
+        live->second.needed = true;
+
+        return rewriteAssetPath(live->second.path.toStdString(), dir, pathMode);
+    }
+
+    /**
+     * @brief Renders and writes the textures rewrite() pointed a file at. Call it with no
+     * ReadScope held: a render may need to write to a scene of its own.
+     **/
+    bool
+    exportNeeded(QString* error)
+    {
+        for (const std::pair<const std::string, LiveTextureExport>& live : exports) {
+            if (!live.second.needed) {
+                continue;
+            }
+            if (!QDir().mkpath(directory)) {
+                *error = USDWrite::tr("Cannot create the directory %1.").arg(directory);
+
+                return false;
+            }
+            LiveTextureStore& store = LiveTextureStore::instance();
+            LiveTextureBufferConstPtr buffer = store.find(live.first);
+            if (!buffer) {
+                store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame);
+                buffer = store.find(live.first);
+            }
+            if (!buffer) {
+                const std::string failure = store.getFailure(live.first);
+                *error = USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure));
+
+                return false;
+            }
+            std::string writeError;
+            if (!writeLiveTextureFile(buffer, live.second.path, &writeError)) {
+                *error = USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError));
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    void
+    appendWarnings(const QFileInfo& outputInfo,
+                   QStringList* warnings) const
+    {
+        if (!unexported.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 live textures, such as %3, which only this Natron session can read: "
+                                             "turn on Export Live Textures to write them beside it.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)unexported.size())
+                                    .arg(QString::fromStdString(*unexported.begin())));
+        }
+        for (const std::string& material : materialsWithoutDeletedSources) {
+            warnings->push_back(USDWrite::tr("The material %1 is written with its own colour in place of a texture whose node was deleted.")
+                                    .arg(QString::fromStdString(material)));
+        }
+        if (!stale.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 live textures, such as %3, whose source is no longer available: "
+                                             "they cannot be exported, and show the renderer's fallback.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)stale.size())
+                                    .arg(QString::fromStdString(*stale.begin())));
+        }
+    }
+};
+
+/**
+ * @brief Reloads in place the layers already open on paths, such as a USDRead's of them, which
+ * would otherwise go on showing what the files held before, through the barrier, so every stage
+ * composing them sees the new content.
+ **/
+bool
+reloadOpenLayers(const QStringList& paths,
+                 std::string* error)
+{
+    std::vector<PXR_NS::SdfLayerRefPtr> open;
+    for (const QString& path : paths) {
+        const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path.toStdString());
+        if (layer && !SceneOps::isStalePendingLayer(PXR_NS::SdfLayerRefPtr(layer))) {
+            open.push_back(PXR_NS::SdfLayerRefPtr(layer));
+        }
+    }
+
+    return open.empty() || SceneOps::reloadFileLayers(open, error);
+}
 } // anonymous namespace
 
 namespace UsdExport {
@@ -1362,27 +1521,7 @@ writeScene(const ScenePayload& scene,
     const double startTime = SceneOps::frameToTimeCode(scene, settings.firstFrame, fps);
     const double endTime = SceneOps::frameToTimeCode(scene, settings.lastFrame, fps);
 
-    const bool exportLiveTextures = settings.exportLiveTextures;
-    const QString texturesDir = QDir::cleanPath(QDir(outputDir).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.completeBaseName() + QString::fromUtf8("_textures") : settings.texturesDirectory));
-    std::map<std::string, LiveTextureExport> liveTextures = planLiveTextureExports(SceneOps::getLiveTextures(scene), texturesDir);
-    // natron:// URIs written as they are, which only this session resolves.
-    std::set<std::string> unexportedLiveTextures;
-    // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
-    std::set<std::string> staleLiveTextures;
-    // The textures of image inputs whose node was deleted, which nothing can render, and the nodes
-    // that author them. Written without them, their materials show their own colour.
-    std::set<std::string> deletedSourceUris;
-    std::map<std::string, std::string> deletedSourceConsumers;
-    for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
-        const NodePtr source = live.second.source.node.lock();
-        if (source && source->isActivated()) {
-            continue;
-        }
-        const NodePtr consumer = live.second.source.consumer.lock();
-        deletedSourceUris.insert(live.first);
-        deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
-    }
-    std::set<std::string> materialsWithoutDeletedSources;
+    LiveTextureWrite liveTextures(SceneOps::getLiveTextures(scene), outputInfo, settings);
 
     PXR_NS::TfErrorMark mark;
     // What is written, the file itself first, then, in layered mode, the sidecars beside it: the
@@ -1539,10 +1678,7 @@ writeScene(const ScenePayload& scene,
                 clipTimeSamples(layer, stack.startTime, stack.endTime);
             }
             collectManifests(layer);
-            for (const std::pair<const std::string, PXR_NS::SdfPath>& removed : removeTexturesReading(layer, deletedSourceUris)) {
-                const std::string& consumer = deletedSourceConsumers[removed.first];
-                materialsWithoutDeletedSources.insert(consumer.empty() ? removed.second.GetString() : consumer);
-            }
+            liveTextures.removeDeletedSources(layer);
             modifyAssetPathsKeepingExpressions(layer, [&](const std::string& assetPath) {
                 const std::map<std::string, QString>::const_iterator manifestFile = manifestPaths.find(assetPath);
                 if (manifestFile != manifestPaths.end()) {
@@ -1552,21 +1688,8 @@ writeScene(const ScenePayload& scene,
                 if (sidecar != stackOfLayer.end()) {
                     return rewriteAssetPath(stacks[sidecar->second].path.toStdString(), dir, stacks[sidecar->second].named ? USDWrite::ePathModeRelative : pathMode);
                 }
-                if (assetPath.compare(0, std::string(kLiveTextureScheme "://").size(), kLiveTextureScheme "://") == 0) {
-                    const std::map<std::string, LiveTextureExport>::iterator live = liveTextures.find(assetPath);
-                    if (live == liveTextures.end()) {
-                        staleLiveTextures.insert(assetPath);
-
-                        return assetPath;
-                    }
-                    if (!exportLiveTextures) {
-                        unexportedLiveTextures.insert(assetPath);
-
-                        return assetPath;
-                    }
-                    live->second.needed = true;
-
-                    return rewriteAssetPath(live->second.path.toStdString(), dir, pathMode);
+                if (LiveTextureWrite::isLiveTexture(assetPath)) {
+                    return liveTextures.rewrite(assetPath, dir, pathMode);
                 }
                 const QString referenced = referencedFilePath(assetPath);
                 if (!referenced.isEmpty()) {
@@ -1700,44 +1823,13 @@ writeScene(const ScenePayload& scene,
         }
     }
     // Before the files that name them, so that a failure leaves the earlier files whole, and after
-    // the scene's layers are let go: a render may need to write to a scene of its own.
-    for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
-        if (!live.second.needed) {
-            continue;
-        }
-        if (!QDir().mkpath(texturesDir)) {
-            return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
-        }
-        LiveTextureStore& store = LiveTextureStore::instance();
-        LiveTextureBufferConstPtr buffer = store.find(live.first);
-        if (!buffer) {
-            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame);
-            buffer = store.find(live.first);
-        }
-        if (!buffer) {
-            const std::string failure = store.getFailure(live.first);
-
-            return fail(USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
-        }
-        std::string writeError;
-        if (!writeLiveTextureFile(buffer, live.second.path, &writeError)) {
-            return fail(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
+    // the scene's layers are let go.
+    {
+        QString textureError;
+        if (!liveTextures.exportNeeded(&textureError)) {
+            return fail(textureError);
         }
     }
-    // Layers already open on the files, such as a USDRead's of them, would go on showing what
-    // they held before: they are reloaded in place, through the barrier, so every stage composing
-    // them sees the new content.
-    const auto reloadOpenLayers = [](const QStringList& paths, std::string* error) {
-        std::vector<PXR_NS::SdfLayerRefPtr> open;
-        for (const QString& path : paths) {
-            const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path.toStdString());
-            if (layer && !SceneOps::isStalePendingLayer(PXR_NS::SdfLayerRefPtr(layer))) {
-                open.push_back(PXR_NS::SdfLayerRefPtr(layer));
-            }
-        }
-
-        return open.empty() || SceneOps::reloadFileLayers(open, error);
-    };
     QStringList replaced;
     // The weakest first, so that a reader of the written file never finds a sublayer missing.
     for (std::vector<Written>::const_reverse_iterator it = written.rbegin(); it != written.rend(); ++it) {
@@ -1771,24 +1863,7 @@ writeScene(const ScenePayload& scene,
     mark.Clear();
 
     QStringList& warnings = report->warnings;
-    if (!unexportedLiveTextures.empty()) {
-        warnings.push_back(USDWrite::tr("%1 names %2 live textures, such as %3, which only this Natron session can read: "
-                                        "turn on Export Live Textures to write them beside it.")
-                               .arg(outputInfo.fileName())
-                               .arg((int)unexportedLiveTextures.size())
-                               .arg(QString::fromStdString(*unexportedLiveTextures.begin())));
-    }
-    for (const std::string& material : materialsWithoutDeletedSources) {
-        warnings.push_back(USDWrite::tr("The material %1 is written with its own colour in place of a texture whose node was deleted.")
-                               .arg(QString::fromStdString(material)));
-    }
-    if (!staleLiveTextures.empty()) {
-        warnings.push_back(USDWrite::tr("%1 names %2 live textures, such as %3, whose source is no longer available: "
-                                        "they cannot be exported, and show the renderer's fallback.")
-                               .arg(outputInfo.fileName())
-                               .arg((int)staleLiveTextures.size())
-                               .arg(QString::fromStdString(*staleLiveTextures.begin())));
-    }
+    liveTextures.appendWarnings(outputInfo, &warnings);
     for (const UnbakedProjection& unbaked : projectionBake.unbaked) {
         const QString material = QString::fromStdString(unbaked.material);
         const QString prim = QString::fromStdString(unbaked.prim);
@@ -1850,6 +1925,57 @@ writeScene(const ScenePayload& scene,
 
     return true;
 } // writeScene
+
+bool
+writeLayer(const PXR_NS::SdfLayerRefPtr& layer,
+           const LiveTextureSourceList& liveTextureSources,
+           const ExportSettings& settings,
+           ExportReport* report)
+{
+    const auto fail = [report](const QString& message) {
+        report->error = message;
+
+        return false;
+    };
+
+    const QFileInfo outputInfo(settings.outputPath);
+    const QString outputPath = QDir::cleanPath(outputInfo.absoluteFilePath());
+    const QString outputDir = outputInfo.absolutePath();
+    if (!QDir().mkpath(outputDir)) {
+        return fail(USDWrite::tr("Cannot create the directory %1.").arg(outputDir));
+    }
+
+    LiveTextureWrite liveTextures(liveTextureSources, outputInfo, settings);
+    PXR_NS::TfErrorMark mark;
+    liveTextures.removeDeletedSources(layer);
+    modifyAssetPathsKeepingExpressions(layer, [&](const std::string& assetPath) {
+        if (LiveTextureWrite::isLiveTexture(assetPath)) {
+            return liveTextures.rewrite(assetPath, outputDir, settings.pathMode);
+        }
+
+        return rewriteAssetPath(assetPath, outputDir, settings.pathMode);
+    });
+    {
+        QString textureError;
+        if (!liveTextures.exportNeeded(&textureError)) {
+            return fail(textureError);
+        }
+    }
+    if (!layer->Export(outputPath.toStdString())) {
+        const std::string errors = takeUsdErrors(mark);
+
+        return fail(USDWrite::tr("Cannot write %1%2").arg(outputPath).arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
+    }
+    report->files.push_back(outputPath);
+    std::string reloadError;
+    if (!reloadOpenLayers(QStringList(outputPath), &reloadError)) {
+        return fail(USDWrite::tr("%1 was written, but the scene could not read it again: %2").arg(outputPath).arg(QString::fromStdString(reloadError)));
+    }
+    mark.Clear();
+    liveTextures.appendWarnings(outputInfo, &report->warnings);
+
+    return true;
+} // writeLayer
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

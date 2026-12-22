@@ -1,5 +1,7 @@
 ## Pending
 
+- 2026-12-22 — flake: M572 - Render Region gate9 (run 51117858455) build job failed linking Tests: `ld terminated with signal 9 [Killed]` (runner OOM on the release link); rerun of failed jobs. refs: M572
+
 - type: change-request
   refs: M906
   from: natron-executor-4

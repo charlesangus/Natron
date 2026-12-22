@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-22 — PR CI flake and link OOM in M884 - PyroSolver Core With Forces Input
+- type: change-request
+- refs: M906, M916
+- from: natron-executor-8
+
+PR #748 CI (run 50935661444, 1edfb5911d): `ParticleSolverGpuGraphTest` passed only on retry in the Test job (M906 - Gate Flakes Round 2). The release build failed linking `Tests/Tests` with `collect2: ld terminated with signal 9 [Killed]` (runner OOM, M916 - Tests Link Runner OOM); rerun of the failed job dispatched.
+
 ### 2026-12-22 — MoonRay abort timing failure in M524 - Vertical Node Style PR CI
 - type: change-request
 - refs: M906, M908

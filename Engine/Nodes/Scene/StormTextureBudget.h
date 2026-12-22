@@ -151,6 +151,9 @@ struct LiveTextureIdentifier {
 // renderInstanceId, or in any engine for an empty one. An empty filePath is every live texture's.
 std::vector<LiveTextureIdentifier> getLiveTextureIdentifiers(const std::string& renderInstanceId,
                                                              const std::string& filePath);
+// How many identifiers getLiveTextureIdentifiers() holds for renderInstanceId's engine, or for every
+// engine for an empty one, before identical ones are merged.
+std::size_t getLiveTextureIdentifierCount(const std::string& renderInstanceId);
 } // namespace StormTextureBudget
 
 NATRON_NAMESPACE_EXIT

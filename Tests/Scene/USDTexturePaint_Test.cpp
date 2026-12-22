@@ -123,6 +123,7 @@
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/RotoUndoCommand.h"
 #include "Engine/SceneDisplaySource.h"
+#include "Engine/TimeLine.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewIdx.h"
 
@@ -6481,6 +6482,229 @@ TEST_F(USDTexturePaintTest, StaticRevealThroughCameraKeepsTheFramePaintedAt)
     EXPECT_NEAR(reference.rgba[0], ten.rgba[0], 0.02);
 }
 
+// kTwoQuads whose red quad's colour is keyed: blue at frame 1, red at 2 and green at 5.
+const char* const kTwoQuadsAnimatedRed = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Red" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, -2, 0), (0, -2, 0), (0, 2, 0), (-2, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Red>
+    }
+
+    def Mesh "Blue" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, -2, 0), (2, -2, 0), (2, 2, 0), (0, 2, 0)]
+        texCoord2f[] primvars:st = [(1, 0), (2, 0), (2, 1), (1, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Blue>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Red"
+        {
+            token outputs:surface.connect = </World/Looks/Red/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.timeSamples = {
+                    1: (0, 0, 1),
+                    2: (1, 0, 0),
+                    5: (0, 1, 0),
+                }
+                token outputs:surface
+            }
+        }
+
+        def Material "Blue"
+        {
+            token outputs:surface.connect = </World/Looks/Blue/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0, 0, 1)
+                token outputs:surface
+            }
+        }
+    }
+}
+)usda";
+
+TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseReadsTheBaseAtItsFrame)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kTwoQuadsAnimatedRed, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID("static", 0);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamOutputMode)->setValueFromID("overBase", 0);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    getApp()->getTimeLine()->seekFrame(5, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    // As penDown stores it at frame 5 with a relative Time Offset of 3.
+    RotoStrokeItemPtr clone = addBrushStroke(paint, session, eRotoStrokeTypeClone, "clone", kRedU, 0.5);
+    clone->getBrushSourceTypeKnob()->setValue(1);
+    clone->getTimeOffsetModeKnob()->setValue(1);
+    clone->getTimeOffsetKnob()->setValue(2);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+
+    RectI rendered;
+    const ImagePtr tile = renderNodeImage(paint, 5., ViewIdx(0), 0, RectI(0, 0, kSmallTile, kSmallTile), ImageLayerDesc::getRGBAComponents(), &rendered);
+    ASSERT_TRUE(bool(tile));
+    // The stroke at view u = 1/3 lies at x = -1 on the red quad, which is s = 0.5 on tile 1001.
+    expectColor(texelAt(tile, 0.5, 0.5), 1.f, 0.f, 0.f, 1.f, "the base at frame 2");
+    expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
+}
+
+TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseAtZeroOffsetReadsTheTextureTimeBase)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kTwoQuadsAnimatedRed, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID("static", 0);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamOutputMode)->setValueFromID("overBase", 0);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    getApp()->getTimeLine()->seekFrame(5, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    RotoStrokeItemPtr clone = addBrushStroke(paint, session, eRotoStrokeTypeClone, "clone", kRedU, 0.5);
+    clone->getBrushSourceTypeKnob()->setValue(1);
+    clone->getTimeOffsetModeKnob()->setValue(0);
+    clone->getTimeOffsetKnob()->setValue(0);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+
+    RectI rendered;
+    const ImagePtr tile = renderNodeImage(paint, 5., ViewIdx(0), 0, RectI(0, 0, kSmallTile, kSmallTile), ImageLayerDesc::getRGBAComponents(), &rendered);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, not the base at frame 5");
+    expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
+}
+
+// kTwoQuadsAnimatedRed whose red quad's UVs shrink to s < 0.25 from frame 2.
+const char* const kTwoQuadsAnimatedRedUvs = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Red" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, -2, 0), (0, -2, 0), (0, 2, 0), (-2, 2, 0)]
+        texCoord2f[] primvars:st (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:st.timeSamples = {
+            1: [(0, 0), (1, 0), (1, 1), (0, 1)],
+            2: [(0, 0), (0.25, 0), (0.25, 1), (0, 1)],
+        }
+        rel material:binding = </World/Looks/Red>
+    }
+
+    def Mesh "Blue" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, -2, 0), (2, -2, 0), (2, 2, 0), (0, 2, 0)]
+        texCoord2f[] primvars:st = [(1, 0), (2, 0), (2, 1), (1, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Blue>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Red"
+        {
+            token outputs:surface.connect = </World/Looks/Red/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.timeSamples = {
+                    1: (0, 0, 1),
+                    2: (1, 0, 0),
+                    5: (0, 1, 0),
+                }
+                token outputs:surface
+            }
+        }
+
+        def Material "Blue"
+        {
+            token outputs:surface.connect = </World/Looks/Blue/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0, 0, 1)
+                token outputs:surface
+            }
+        }
+    }
+}
+)usda";
+
+TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseUsesTheUvLayoutOfItsFrame)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kTwoQuadsAnimatedRedUvs, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID("static", 0);
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamOutputMode)->setValueFromID("overBase", 0);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    getApp()->getTimeLine()->seekFrame(5, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    RotoStrokeItemPtr clone = addBrushStroke(paint, session, eRotoStrokeTypeClone, "clone", kRedU, 0.5);
+    clone->getBrushSourceTypeKnob()->setValue(1);
+    clone->getTimeOffsetModeKnob()->setValue(1);
+    clone->getTimeOffsetKnob()->setValue(2);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+
+    RectI rendered;
+    const ImagePtr tile = renderNodeImage(paint, 5., ViewIdx(0), 0, RectI(0, 0, kSmallTile, kSmallTile), ImageLayerDesc::getRGBAComponents(), &rendered);
+    ASSERT_TRUE(bool(tile));
+    // At frame 2 the red quad covers only s < 0.25, so its red never reaches s = 0.5 there.
+    const BufferPixel cloned = texelAt(tile, 0.5, 0.5);
+    EXPECT_LT(cloned.rgba[0], 0.5f) << "the Base at frame 2 is laid out by frame 2's UVs, not the texture frame's";
+    expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
+}
+
 TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
 {
     PAINT_THROUGH_PROJECTOR_SETUP("animated");
@@ -8861,7 +9085,7 @@ TEST_F(USDTexturePaintTest, PaintOnlyLiveTextureIsServedPremultipliedWhereTheCon
     setPaintOnly(paint, false);
     LiveTextureSource overBase;
     ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &overBase, &error));
-    EXPECT_FALSE(SceneNodeAuthoring::isPremultipliedPaintSource(overBase));
+    EXPECT_TRUE(SceneNodeAuthoring::isPremultipliedPaintSource(overBase));
 }
 
 namespace {
@@ -9009,4 +9233,108 @@ TEST_F(USDTexturePaintTest, DirectPenDownLaysThePressDabOnTheFirstPaint)
     EXPECT_EQ(itemsBefore + 1, allStrokes(paint).size()) << "Multi-Stroke keeps both pen strokes in one item";
     EXPECT_EQ(restarts, effect->getDirectLiveRestartCount()) << "the press dab is the start of the pen stroke's dabs";
     EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u) << "the press dab changed the texels under it";
+}
+
+TEST_F(USDTexturePaintTest, AnimatedFramesDrawingTheSameStrokesShareATextureVersion)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    setTextureMode(paint, "animated");
+    setProjectFrameRange(paint, 1, 9);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    RotoStrokeItemPtr stroke = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "short", kRedU, 0.5);
+    setColor(stroke, 0., 1., 0.);
+    limitLifetime(stroke, 5, 7);
+
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
+    ASSERT_TRUE(bool(material));
+    ASSERT_TRUE(material->connectInput(paint, kUSDLayerTexturePaintInputPaint));
+    const auto readSource = [&](LiveTextureSource* source) {
+        std::string error;
+
+        return SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", source, &error);
+    };
+    const auto urisOf = [](const LiveTextureSource& source) {
+        std::vector<std::string> uris;
+        for (int frame = 1; frame <= 9; ++frame) {
+            uris.push_back(source.getUri(frame));
+        }
+
+        return uris;
+    };
+    const auto prepareAt = [](const LiveTextureSource& source,
+                              int frame) {
+        std::atomic<bool> prepared(false);
+        std::atomic<int> failed(-1);
+        std::thread preparer([&]() {
+            failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), frame);
+            prepared = true;
+        });
+        EXPECT_TRUE(pumpUntil([&]() { return prepared.load(); }, 60000)) << "frame " << frame;
+        preparer.join();
+        EXPECT_EQ(0, failed.load()) << "frame " << frame;
+    };
+
+    LiveTextureSource source;
+    ASSERT_TRUE(readSource(&source));
+    ASSERT_TRUE(bool(source.frameVersions)) << "an Animated texture with frame-invariant strokes is keyed per frame";
+    const std::vector<std::string> uris = urisOf(source);
+    for (int frame = 1; frame <= 9; ++frame) {
+        const bool drawn = (frame >= 5) && (frame <= 7);
+        EXPECT_EQ(uris[drawn ? 4 : 0], uris[frame - 1]) << "frame " << frame << " shares the version of the frames drawing what it draws";
+    }
+    EXPECT_NE(uris[0], uris[4]) << "frames drawing the stroke never share the version of frames without it";
+
+    prepareAt(source, 1);
+    prepareAt(source, 5);
+    const std::size_t rendersBefore = totalRenders();
+    const LiveTextureStore::Stats statsBefore = LiveTextureStore::instance().getStats();
+    for (int frame : { 2, 3, 4, 6, 7, 8, 9, 5, 1 }) {
+        prepareAt(source, frame);
+    }
+    EXPECT_EQ(rendersBefore, totalRenders()) << "stepping across frames that draw the same strokes renders nothing";
+    const LiveTextureStore::Stats statsAfter = LiveTextureStore::instance().getStats();
+    EXPECT_EQ(statsBefore.rendered, statsAfter.rendered);
+    EXPECT_EQ(statsBefore.versions, statsAfter.versions) << "and stores no new version";
+
+    // An edit of the stroke changes the frames it is drawn at, and only those.
+    setColor(stroke, 0., 0., 1.);
+    LiveTextureSource edited;
+    ASSERT_TRUE(readSource(&edited));
+    const std::vector<std::string> editedUris = urisOf(edited);
+    for (int frame = 1; frame <= 9; ++frame) {
+        const bool drawn = (frame >= 5) && (frame <= 7);
+        if (drawn) {
+            EXPECT_NE(uris[frame - 1], editedUris[frame - 1]) << "frame " << frame;
+        } else {
+            EXPECT_EQ(uris[frame - 1], editedUris[frame - 1]) << "frame " << frame;
+        }
+    }
+
+    // A second stroke on frame 6 alone parts frame 6 from frames 5 and 7.
+    RotoStrokeItemPtr second = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "single", kBlueU, 0.5);
+    limitLifetime(second, 6, 6);
+    LiveTextureSource split;
+    ASSERT_TRUE(readSource(&split));
+    const std::vector<std::string> splitUris = urisOf(split);
+    EXPECT_EQ(splitUris[4], splitUris[6]);
+    EXPECT_NE(splitUris[4], splitUris[5]);
+    EXPECT_EQ(editedUris[4], splitUris[4]) << "frames the new stroke is not drawn at keep their version";
+    EXPECT_EQ(editedUris[0], splitUris[0]);
+
+    // Taking the stroke and the edit back gives every frame its first version again.
+    paint->getRotoContext()->removeItem(second);
+    second.reset();
+    setColor(stroke, 0., 1., 0.);
+    LiveTextureSource restored;
+    ASSERT_TRUE(readSource(&restored));
+    EXPECT_EQ(uris, urisOf(restored));
+    const std::size_t rendersRestored = totalRenders();
+    prepareAt(restored, 6);
+    prepareAt(restored, 3);
+    EXPECT_EQ(rendersRestored, totalRenders()) << "the restored frames find their versions stored";
 }

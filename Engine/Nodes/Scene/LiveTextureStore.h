@@ -206,7 +206,11 @@ struct LiveTextureSource {
     // For a varying UDIM source, the warning naming the frames that declare no tiles, or whose
     // declaration does not parse, where the set shows nothing; empty when every frame has tiles.
     std::string missingTilesWarning;
-
+    // For a varying source whose frames differ only by what each draws, a version per frame from
+    // firstFrame, indexed as windows are, equal wherever two frames show the same image: those
+    // frames share a URI, so stepping between them renders and reloads nothing. Null otherwise,
+    // and the version folds in contentHash and the frame.
+    std::shared_ptr<const std::vector<U64>> frameVersions;
     // The last tile USD and Storm look for: tiles above it are rendered but never read.
     static constexpr int kLastUsdUdimTile = 1100;
 
@@ -236,6 +240,9 @@ struct LiveTextureSource {
 
     // The window recorded for frame, null when none was.
     LiveTextureWindow getWindow(double frame) const;
+
+    // What a texture of the source at frame is stored as rendered from (LiveTextureOrigin::contentHash).
+    U64 getOriginHash(double frame) const;
 
     static std::string makeUri(const std::string& nodeName,
                                const std::string& layer,
@@ -340,6 +347,15 @@ public:
         std::size_t heldRewrites = 0;
         std::size_t heldRewritesUntargeted = 0;
         std::size_t heldTexturesWritten = 0;
+        // Since the process began: the prepare() calls that waited for a pin, the nanoseconds they
+        // waited in all, and those an abort ended first. Then the last such wait, and the nodes pinned now.
+        std::size_t pinWaits = 0;
+        std::uint64_t pinWaitNs = 0;
+        std::size_t pinWaitAborts = 0;
+        std::uint64_t lastPinWaitNs = 0;
+        std::size_t pinnedNodes = 0;
+        // Textures, each tile counted, that prepare() rendered in full since the process began.
+        std::size_t rendered = 0;
     };
 
     Stats getStats() const;
@@ -453,10 +469,22 @@ public:
                 U64 contentHash,
                 bool varying = false);
 
+    /**
+     * @brief As freeze() for a source with frameVersions, whose textures are stored by their frame's
+     * version: only the textures of version contentHash are painted, and only by a paint at frame,
+     * floored, the one frame the stroke's paint is known to show.
+     **/
+    void freezeAtFrame(const Node* node,
+                       U64 contentHash,
+                       double frame);
+
     // False when node is not frozen.
     bool getFrozen(const Node* node,
                    U64* contentHash,
                    bool* varying = nullptr) const WARN_UNUSED_RETURN;
+
+    // What names node's current freeze among all freezes, which its pin keeps; 0 when not frozen.
+    U64 getFrozenGeneration(const Node* node) const WARN_UNUSED_RETURN;
 
     /**
      * @brief Ends freeze(). The patched textures stay under their URIs, for renderers still
@@ -471,14 +499,17 @@ public:
     /**
      * @brief As thaw(), but the textures of the frozen hash stay held for rewriteHeld() and
      * out of eviction until unpin(), and prepare() waits for unpin() before it serves them, as
-     * they lag the node's render until then. A node pinned again before unpin() keeps one pin
-     * per call, with what the latest one froze.
+     * they lag the node's render until then. Each freeze is pinned apart, under the generation
+     * getFrozenGeneration() gave it, which *generation receives, so that the pins of strokes
+     * overlapping in time hold and complete their own textures.
      **/
-    bool thawPinned(const Node* node);
-    // Drops one pin of thawPinned(). Returns whether every rewrite of the pin was written in full;
-    // true when node holds no pin.
-    bool unpin(const Node* node);
-    // Whether node holds a pin.
+    bool thawPinned(const Node* node,
+                    U64* generation = nullptr);
+    // Drops the pin of generation. Returns whether every rewrite of the pin was written in full;
+    // true when there is no such pin.
+    bool unpin(const Node* node,
+               U64 generation);
+    // Whether node holds any pin.
     bool isPinned(const Node* node) const;
 
     /**
@@ -524,8 +555,10 @@ public:
                               const RectI& rect,
                               const TexelRender& render,
                               const Rewritten& rewritten = Rewritten());
-    // As rewriteFrozen() while node is frozen, and for the textures its thawPinned() holds after.
+    // As rewriteFrozen(), for the freeze of generation while it is frozen and while it is pinned
+    // after; nothing once it is neither.
     std::size_t rewriteHeld(const Node* node,
+                            U64 generation,
                             double frame,
                             int tile,
                             bool untiled,
@@ -596,15 +629,24 @@ private:
     std::map<U64, std::weak_ptr<const LiveTextureBuffer>> _tiles;
     std::size_t _byteSize = 0;
     std::atomic<std::size_t> _prepareCount { 0 };
+    std::atomic<std::size_t> _renderedTiles { 0 };
     std::atomic<std::size_t> _heldRewrites { 0 };
     std::atomic<std::size_t> _heldRewritesUntargeted { 0 };
     std::atomic<std::size_t> _heldTexturesWritten { 0 };
+    std::atomic<std::size_t> _pinWaits { 0 };
+    std::atomic<std::uint64_t> _pinWaitNs { 0 };
+    std::atomic<std::size_t> _pinWaitAborts { 0 };
+    std::atomic<std::uint64_t> _lastPinWaitNs { 0 };
     std::size_t _byteBudget;
     std::atomic<std::size_t> _maxConcurrentRenders { 0 };
     std::atomic<std::size_t> _peakConcurrentRenders { 0 };
     struct Frozen {
+        U64 generation = 0;
         U64 contentHash = 0;
         bool varying = false;
+        // Set by freezeAtFrame(): the floored frame whose paint alone may be written.
+        bool atFrame = false;
+        double frame = 0.;
         // What rewriteFrozen() rewrote, owned by this URI alone.
         std::set<LiveTextureBufferConstPtr> patched;
         // A texture the patched rectangle reaches was left as it was.
@@ -614,13 +656,28 @@ private:
         std::set<std::string> targets;
     };
     std::map<const Node*, Frozen> _frozen;
-    // What thawPinned() kept of _frozen, and how many pins each holds.
-    std::map<const Node*, Frozen> _pins;
-    std::map<const Node*, int> _pinCounts;
+    // What thawPinned() kept of _frozen, by node and generation.
+    std::map<std::pair<const Node*, U64>, Frozen> _pins;
+    U64 _lastGeneration = 0;
     // Signalled under _mutex when a pin goes.
     std::condition_variable _unpinned;
-    // Rewrites in held, or with none in _frozen while node is frozen and in _pins after.
-    std::size_t rewriteLocked(std::map<const Node*, Frozen>* held,
+    /*
+     * The rewrites of each node's held textures of a content hash while prepare() renders a texture
+     * of it: a render that a rewrite overlapped may lack the rewrite's paint, the rewrite having
+     * found no entry to write before the render stored its own.
+     */
+    struct RewriteWatch {
+        U64 rewrites = 0;
+        int renders = 0;
+    };
+    std::map<std::pair<const Node*, U64>, RewriteWatch> _rewriteWatches;
+    // The freeze of node of generation, frozen or pinned; with generation 0 the current freeze.
+    Frozen* heldLocked(const Node* node,
+                       U64 generation);
+    // Whether node holds a pin of contentHash.
+    bool isPinnedLocked(const Node* node,
+                        U64 contentHash) const;
+    std::size_t rewriteLocked(U64 generation,
                               const Node* node,
                               double frame,
                               int tile,

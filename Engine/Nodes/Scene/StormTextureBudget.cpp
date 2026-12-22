@@ -29,6 +29,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -550,7 +551,8 @@ replaceWithFallback(HdMaterialNetworkInterface* network,
 
 std::mutex g_liveIdentifiersMutex;
 // By viewer and material.
-std::map<std::pair<std::uint64_t, std::string>, std::vector<StormTextureBudget::LiveTextureIdentifier>> g_liveIdentifiers;
+typedef std::map<std::pair<std::uint64_t, std::string>, std::vector<StormTextureBudget::LiveTextureIdentifier>> LiveIdentifierMap;
+LiveIdentifierMap g_liveIdentifiers;
 
 std::string
 resolveAssetPath(const VtValue& value)
@@ -727,6 +729,25 @@ forgetLiveTextures(std::uint64_t scope)
     g_liveIdentifiers.erase(g_liveIdentifiers.lower_bound(std::make_pair(scope, std::string())), g_liveIdentifiers.lower_bound(std::make_pair(scope + 1, std::string())));
 }
 
+// Forgets the materials at or under primPath, as their prims go.
+void
+forgetLiveTextures(std::uint64_t scope,
+                   const SdfPath& primPath)
+{
+    const std::string& prefix = primPath.GetString();
+    if (prefix.empty()) {
+        return;
+    }
+    const bool root = primPath.IsAbsoluteRootPath();
+    std::lock_guard<std::mutex> lock(g_liveIdentifiersMutex);
+    const LiveIdentifierMap::iterator end = g_liveIdentifiers.lower_bound(std::make_pair(scope + 1, std::string()));
+    for (LiveIdentifierMap::iterator it = g_liveIdentifiers.lower_bound(std::make_pair(scope, std::string())); it != end;) {
+        const std::string& path = it->first.second;
+        const bool under = root || (path == prefix) || ((path.size() > prefix.size()) && (path.compare(0, prefix.size(), prefix) == 0) && (path[prefix.size()] == '/'));
+        it = under ? g_liveIdentifiers.erase(it) : std::next(it);
+    }
+}
+
 void
 filterNetwork(HdMaterialNetworkInterface* network,
               std::uint64_t scope,
@@ -802,6 +823,7 @@ public:
     {
         for (const RemovedPrimEntry& entry : entries) {
             StormTextureBudget::budget().release(_scope, entry.primPath.GetString());
+            forgetLiveTextures(_scope, entry.primPath);
         }
     }
 
@@ -820,6 +842,7 @@ public:
     {
         for (const RenamedPrimEntry& entry : entries) {
             StormTextureBudget::budget().release(_scope, entry.oldPrimPath.GetString());
+            forgetLiveTextures(_scope, entry.oldPrimPath);
         }
     }
 
@@ -1133,6 +1156,29 @@ getLiveTextureIdentifiers(const std::string& renderInstanceId,
     }
 
     return found;
+}
+
+std::size_t
+getLiveTextureIdentifierCount(const std::string& renderInstanceId)
+{
+    std::uint64_t scope = 0;
+    if (!renderInstanceId.empty()) {
+        std::lock_guard<std::mutex> lock(g_indicesMutex);
+        const std::map<std::string, TextureBudgetSceneIndex*>::const_iterator index = g_indices.find(renderInstanceId);
+        if (index == g_indices.end()) {
+            return 0;
+        }
+        scope = index->second->getScope();
+    }
+    std::size_t count = 0;
+    std::lock_guard<std::mutex> lock(g_liveIdentifiersMutex);
+    const LiveIdentifierMap::const_iterator begin = scope ? g_liveIdentifiers.lower_bound(std::make_pair(scope, std::string())) : g_liveIdentifiers.begin();
+    const LiveIdentifierMap::const_iterator end = scope ? g_liveIdentifiers.lower_bound(std::make_pair(scope + 1, std::string())) : g_liveIdentifiers.end();
+    for (LiveIdentifierMap::const_iterator it = begin; it != end; ++it) {
+        count += it->second.size();
+    }
+
+    return count;
 }
 } // namespace StormTextureBudget
 

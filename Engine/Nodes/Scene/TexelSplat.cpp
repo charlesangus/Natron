@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -1469,6 +1470,11 @@ namespace {
             return true;
         case eRotoStrokeTypeReveal:
         case eRotoStrokeTypeClone:
+            // The device keeps the base pages it read for the strokes after, by page alone.
+            if (stroke.cloneFromBase && stroke.cloneBase) {
+                return false;
+            }
+
             return !stroke.through || stroke.through->deviceImage(&image);
         default:
             return false;
@@ -1522,7 +1528,7 @@ namespace {
         }
 
         const bool geometry = needsGeometry(stroke);
-        const PageSource source = (stroke.type == eRotoStrokeTypeClone) && stroke.cloneFromBase ? PageSource(s.context->base) : before;
+        const PageSource source = (stroke.type == eRotoStrokeTypeClone) && stroke.cloneFromBase ? PageSource(stroke.cloneBase ? stroke.cloneBase : s.context->base) : before;
         const PageSource base(s.context->base);
         const bool needsBase = (stroke.type == eRotoStrokeTypeEraser) || ((stroke.type == eRotoStrokeTypeReveal) && !stroke.through);
         parallelForOnGlobalPool((int)list.size(), s.threads, [&](int p) {
@@ -1992,7 +1998,7 @@ namespace {
     sameSettings(const Stroke& a,
                  const Stroke& b)
     {
-        return (a.type == b.type) && sameBrush(a.brush, b.brush) && (a.buildUp == b.buildUp) && (a.opacity == b.opacity) && std::equal(a.color, a.color + 3, b.color) && std::equal(a.channels, a.channels + 4, b.channels) && (a.effectStrength == b.effectStrength) && std::equal(a.sourceTransform, a.sourceTransform + 9, b.sourceTransform) && (a.cloneFromBase == b.cloneFromBase) && (a.through == b.through) && (a.throughScreen == b.throughScreen);
+        return (a.type == b.type) && sameBrush(a.brush, b.brush) && (a.buildUp == b.buildUp) && (a.opacity == b.opacity) && std::equal(a.color, a.color + 3, b.color) && std::equal(a.channels, a.channels + 4, b.channels) && (a.effectStrength == b.effectStrength) && std::equal(a.sourceTransform, a.sourceTransform + 9, b.sourceTransform) && (a.cloneFromBase == b.cloneFromBase) && (a.cloneBase == b.cloneBase) && (a.through == b.through) && (a.throughScreen == b.throughScreen);
     }
 
     bool
@@ -3167,6 +3173,10 @@ const char* const kFallbackDeviceError = "GPU error";
 const char* const kFallbackOutOfMemory = "out of device memory";
 const char* const kFallbackTooLarge = "too large for the GPU";
 
+#ifdef NATRON_HAVE_GPU
+const std::chrono::milliseconds kGonePainterStartWait(1000);
+#endif
+
 struct PageSync::Implementation {
     std::timed_mutex mutex;
     // 0 while owed, 1 once landed, 2 once failed.
@@ -3222,17 +3232,26 @@ struct PageSync::Implementation {
     /*
      * Has the painter start the copy, unless something on it did already. False when stopped
      * returned true first. Another thread holding the painter's mutex starts it as it takes the
-     * mutex, so waiting here while holding another painter's mutex cannot deadlock.
+     * mutex, so waiting here while holding another painter's mutex cannot deadlock. True with the
+     * copy unstarted when the painter went without starting it, which fails the sync.
      */
     bool started(const std::function<bool()>& stopped)
     {
+        std::optional<std::chrono::steady_clock::time_point> goneAt;
         while (!start->started.load()) {
             if (stopped()) {
                 return false;
             }
             const std::shared_ptr<DevicePainter> owner = painter.lock();
             if (!owner) {
-                // A painter being destroyed starts its syncs as it is released.
+                // A painter being destroyed starts its syncs as it is released, which this gives
+                // that long to do; one that left this sync off its list never will.
+                const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+                if (!goneAt) {
+                    goneAt = now;
+                } else if (now - *goneAt > kGonePainterStartWait) {
+                    return true;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
             }

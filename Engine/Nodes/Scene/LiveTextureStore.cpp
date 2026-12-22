@@ -441,10 +441,11 @@ makeOrigin(const PrepareJob& job,
     LiveTextureOrigin origin;
 
     origin.node = source.node.lock().get();
-    origin.contentHash = source.contentHash;
+    origin.contentHash = source.getOriginHash(frame);
     origin.layer = source.layer;
     origin.premultiplied = source.premultiplied;
-    origin.varying = source.varying;
+    // A frame's version names its image whatever frame rendered it.
+    origin.varying = source.varying && !source.frameVersions;
     origin.frame = source.getSourceFrame(frame);
     origin.tile = job.tile;
     origin.window = window;
@@ -617,15 +618,35 @@ LiveTextureSource::getSourceFrame(double frame) const
 }
 
 U64
+LiveTextureSource::getOriginHash(double frame) const
+{
+    const double index = getRecordedIndex(frame);
+
+    if (!frameVersions || (index < 0.) || (index >= (double)frameVersions->size())) {
+        return contentHash;
+    }
+
+    return (*frameVersions)[(std::size_t)index];
+}
+
+U64
 LiveTextureSource::getVersion(double frame) const
 {
     if (!varying && tiles.empty()) {
         return contentHash;
     }
+    const double index = getRecordedIndex(frame);
+    const bool keyed = frameVersions && (index >= 0.) && (index < (double)frameVersions->size());
     ContentHasher h;
-    h.appendU64(contentHash);
-    if (varying) {
-        h.appendDouble(getSourceFrame(frame));
+    if (keyed) {
+        // Apart from contentHash's, so that no frame's version is ever a per-frame one's.
+        h.appendString("frame version");
+        h.appendU64((*frameVersions)[(std::size_t)index]);
+    } else {
+        h.appendU64(contentHash);
+        if (varying) {
+            h.appendDouble(getSourceFrame(frame));
+        }
     }
     // Storm keeps a set it has loaded under its URI, so a set of other tiles needs another.
     const std::vector<int>& tilesAtFrame = getTiles(frame);
@@ -956,10 +977,20 @@ LiveTextureStore::getStats() const
 {
     Stats stats;
     stats.prepareCount = _prepareCount.load(std::memory_order_relaxed);
+    stats.rendered = _renderedTiles.load(std::memory_order_relaxed);
     stats.heldRewrites = _heldRewrites.load(std::memory_order_relaxed);
     stats.heldRewritesUntargeted = _heldRewritesUntargeted.load(std::memory_order_relaxed);
     stats.heldTexturesWritten = _heldTexturesWritten.load(std::memory_order_relaxed);
+    stats.pinWaits = _pinWaits.load(std::memory_order_relaxed);
+    stats.pinWaitNs = _pinWaitNs.load(std::memory_order_relaxed);
+    stats.pinWaitAborts = _pinWaitAborts.load(std::memory_order_relaxed);
+    stats.lastPinWaitNs = _lastPinWaitNs.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(_mutex);
+    std::set<const Node*> pinnedNodes;
+    for (const std::pair<const std::pair<const Node*, U64>, Frozen>& pin : _pins) {
+        pinnedNodes.insert(pin.first.first);
+    }
+    stats.pinnedNodes = pinnedNodes.size();
     stats.bytes = _byteSize;
     stats.versions = _entries.size();
     std::map<std::string, std::size_t> perKey;
@@ -1028,9 +1059,38 @@ LiveTextureStore::isFrozenTargetLocked(const Entry& entry) const
     if ((frozen != _frozen.end()) && (frozen->second.contentHash == entry.origin.contentHash)) {
         return true;
     }
-    const std::map<const Node*, Frozen>::const_iterator pinned = _pins.find(entry.origin.node);
 
-    return (pinned != _pins.end()) && (pinned->second.contentHash == entry.origin.contentHash);
+    return isPinnedLocked(entry.origin.node, entry.origin.contentHash);
+}
+
+bool
+LiveTextureStore::isPinnedLocked(const Node* node,
+                                 U64 contentHash) const
+{
+    for (std::map<std::pair<const Node*, U64>, Frozen>::const_iterator pin = _pins.lower_bound(std::make_pair(node, U64(0)));
+         (pin != _pins.end()) && (pin->first.first == node); ++pin) {
+        if (pin->second.contentHash == contentHash) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+LiveTextureStore::Frozen*
+LiveTextureStore::heldLocked(const Node* node,
+                             U64 generation)
+{
+    const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
+    if ((frozen != _frozen.end()) && ((generation == 0) || (frozen->second.generation == generation))) {
+        return &frozen->second;
+    }
+    if (generation == 0) {
+        return nullptr;
+    }
+    const std::map<std::pair<const Node*, U64>, Frozen>::iterator pin = _pins.find(std::make_pair(node, generation));
+
+    return (pin == _pins.end()) ? nullptr : &pin->second;
 }
 
 void
@@ -1426,22 +1486,34 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     {
         std::unique_lock<std::mutex> lock(_mutex);
         // A pinned texture still lacks the paint its node already renders.
-        const auto pinned = [this, &sources]() {
+        const auto pinned = [this, &sources, frame]() {
             for (const LiveTextureSource& source : sources) {
                 const NodePtr node = source.node.lock();
-                const std::map<const Node*, Frozen>::const_iterator pin = node ? _pins.find(node.get()) : _pins.end();
-                if ((pin != _pins.end()) && (pin->second.contentHash == source.contentHash)) {
+                if (node && isPinnedLocked(node.get(), source.getOriginHash(frame))) {
                     return true;
                 }
             }
 
             return false;
         };
-        while (pinned()) {
-            if (aborted && aborted()) {
-                return 0;
+        if (pinned()) {
+            const std::chrono::steady_clock::time_point waitFrom = std::chrono::steady_clock::now();
+            const auto noteWait = [this, waitFrom]() {
+                const std::uint64_t ns = (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitFrom).count();
+                _pinWaits.fetch_add(1, std::memory_order_relaxed);
+                _pinWaitNs.fetch_add(ns, std::memory_order_relaxed);
+                _lastPinWaitNs.store(ns, std::memory_order_relaxed);
+            };
+            while (pinned()) {
+                if (aborted && aborted()) {
+                    noteWait();
+                    _pinWaitAborts.fetch_add(1, std::memory_order_relaxed);
+
+                    return 0;
+                }
+                _unpinned.wait_for(lock, std::chrono::milliseconds(10));
             }
-            _unpinned.wait_for(lock, std::chrono::milliseconds(10));
+            noteWait();
         }
         for (const std::string& uri : uris) {
             ++_pinned[uri];
@@ -1473,6 +1545,8 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         RectI untiledFormat;
     };
     std::vector<UnsizedTile> unsizedTiles;
+    // The URIs rendered again because a rewrite overlapped their render, once each.
+    std::set<std::string> retried;
     for (const PrepareJob& job : jobs) {
         if (job.tile) {
             setFailures.insert(std::make_pair(job.setUri, std::string()));
@@ -1515,6 +1589,10 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             RectI held;
             LiveTextureBufferConstPtr buffer;
             AbortableRenderInfoPtr abortInfo;
+            // The held textures' rewrites of the node and content hash rendered, when it began.
+            const Node* watchNode = nullptr;
+            U64 watchHash = 0;
+            U64 watchFrom = 0;
             std::promise<void> finished;
             std::future<void> done;
         };
@@ -1576,6 +1654,13 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                 std::unique_ptr<Render> render(new Render);
                 render->job = job;
                 render->tileKey = tileKey;
+                if (const NodePtr owner = source.node.lock()) {
+                    render->watchNode = owner.get();
+                    render->watchHash = source.getOriginHash(frame);
+                    RewriteWatch& watch = _rewriteWatches[std::make_pair(render->watchNode, render->watchHash)];
+                    ++watch.renders;
+                    render->watchFrom = watch.rewrites;
+                }
                 renders.push_back(std::move(render));
             }
             if (renders.empty() && !busy.empty()) {
@@ -1661,30 +1746,73 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             noteSetFormat(job, buffer);
             const bool unsized = !buffer && !stopped && job.tile && format.isNull();
             const LiveTextureBufferConstPtr magenta = (!buffer && !stopped && job.tile && !unsized) ? makeMagenta(format) : LiveTextureBufferConstPtr();
+            bool again = false;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
                 _rendering.erase(job.uri);
                 if (!stopped) {
                     ++_renderCounts[job.tile];
+                    _renderedTiles.fetch_add(1, std::memory_order_relaxed);
                 }
-                if (buffer) {
+                bool overlapped = false;
+                if (render->watchNode) {
+                    const std::map<std::pair<const Node*, U64>, RewriteWatch>::iterator watch = _rewriteWatches.find(std::make_pair(render->watchNode, render->watchHash));
+                    if (watch != _rewriteWatches.end()) {
+                        overlapped = watch->second.rewrites != render->watchFrom;
+                        if (--watch->second.renders <= 0) {
+                            _rewriteWatches.erase(watch);
+                        }
+                    }
+                }
+                if (buffer && overlapped) {
+                    /*
+                     * A rewrite while this rendered may have found no entry to write, so the texture
+                     * may lack its paint. Still held, it takes the later rewrites and its freeze
+                     * is not whole, so the node leaves this address; no longer held, nothing would
+                     * mend it, and it is rendered once more instead.
+                     */
+                    Frozen* held = nullptr;
+                    const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(render->watchNode);
+                    if ((frozen != _frozen.end()) && (frozen->second.contentHash == render->watchHash)) {
+                        held = &frozen->second;
+                    }
+                    for (std::map<std::pair<const Node*, U64>, Frozen>::iterator pin = _pins.lower_bound(std::make_pair(render->watchNode, U64(0)));
+                         !held && (pin != _pins.end()) && (pin->first.first == render->watchNode); ++pin) {
+                        if (pin->second.contentHash == render->watchHash) {
+                            held = &pin->second;
+                        }
+                    }
+                    if (held) {
+                        held->incomplete = true;
+                    } else if (retried.insert(job.uri).second) {
+                        again = true;
+                    }
+                }
+                if (again) {
+                    // Neither stored nor failed: the next round renders it.
+                } else if (buffer) {
                     insertLocked(job.uri, buffer, false, makeOrigin(job, frame, render->held));
                     addConsumerLocked(job.uri, source.consumer);
                     for (const PrepareJob* sharer : render->sharers) {
                         addConsumerLocked(job.uri, sharer->source->consumer);
                     }
-                    if (render->tileKey) {
+                    if (render->tileKey && !overlapped) {
                         _tiles[render->tileKey] = buffer;
                     }
                 } else if (magenta) {
                     insertLocked(job.uri, magenta, true);
                 }
-                if (!stopped) {
+                if (!stopped && !again) {
                     setFailureLocked(job.uri, buffer ? std::string() : failure);
                 }
                 evictLocked();
             }
             _rendered.notify_all();
+            if (again) {
+                busy.push_back(&job);
+                busy.insert(busy.end(), render->sharers.begin(), render->sharers.end());
+                continue;
+            }
 
             if (!buffer && !stopped) {
                 ++numFailed;
@@ -1811,8 +1939,27 @@ LiveTextureStore::freeze(const Node* node,
     std::lock_guard<std::mutex> lock(_mutex);
     if (_frozen.find(node) == _frozen.end()) {
         Frozen& frozen = _frozen[node];
+        frozen.generation = ++_lastGeneration;
         frozen.contentHash = contentHash;
         frozen.varying = varying;
+    }
+}
+
+void
+LiveTextureStore::freezeAtFrame(const Node* node,
+                                U64 contentHash,
+                                double frame)
+{
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_frozen.find(node) == _frozen.end()) {
+        Frozen& frozen = _frozen[node];
+        frozen.generation = ++_lastGeneration;
+        frozen.contentHash = contentHash;
+        frozen.atFrame = true;
+        frozen.frame = std::floor(frame);
     }
 }
 
@@ -1834,6 +1981,15 @@ LiveTextureStore::getFrozen(const Node* node,
     return true;
 }
 
+U64
+LiveTextureStore::getFrozenGeneration(const Node* node) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<const Node*, Frozen>::const_iterator found = _frozen.find(node);
+
+    return (found == _frozen.end()) ? 0 : found->second.generation;
+}
+
 bool
 LiveTextureStore::thaw(const Node* node)
 {
@@ -1851,42 +2007,42 @@ LiveTextureStore::thaw(const Node* node)
 }
 
 bool
-LiveTextureStore::thawPinned(const Node* node)
+LiveTextureStore::thawPinned(const Node* node,
+                             U64* generation)
 {
     std::lock_guard<std::mutex> rewriting(_rewriteMutex);
     std::lock_guard<std::mutex> lock(_mutex);
     const std::map<const Node*, Frozen>::iterator found = _frozen.find(node);
+    if (generation) {
+        *generation = 0;
+    }
     if (found == _frozen.end()) {
         return false;
     }
     const bool whole = !found->second.incomplete;
     Frozen pinned = found->second;
     pinned.incomplete = false;
-    _pins[node] = pinned;
-    ++_pinCounts[node];
+    if (generation) {
+        *generation = pinned.generation;
+    }
+    _pins[std::make_pair(node, pinned.generation)] = pinned;
     _frozen.erase(found);
 
     return whole;
 }
 
 bool
-LiveTextureStore::unpin(const Node* node)
+LiveTextureStore::unpin(const Node* node,
+                        U64 generation)
 {
     std::lock_guard<std::mutex> rewriting(_rewriteMutex);
     std::lock_guard<std::mutex> lock(_mutex);
-    const std::map<const Node*, int>::iterator count = _pinCounts.find(node);
-    if (count == _pinCounts.end()) {
+    const std::map<std::pair<const Node*, U64>, Frozen>::iterator found = _pins.find(std::make_pair(node, generation));
+    if (found == _pins.end()) {
         return true;
     }
-    const std::map<const Node*, Frozen>::iterator found = _pins.find(node);
-    const bool whole = (found == _pins.end()) || !found->second.incomplete;
-    if (--count->second > 0) {
-        return whole;
-    }
-    _pinCounts.erase(count);
-    if (found != _pins.end()) {
-        _pins.erase(found);
-    }
+    const bool whole = !found->second.incomplete;
+    _pins.erase(found);
     _unpinned.notify_all();
 
     return whole;
@@ -1896,8 +2052,9 @@ bool
 LiveTextureStore::isPinned(const Node* node) const
 {
     std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<std::pair<const Node*, U64>, Frozen>::const_iterator pin = _pins.lower_bound(std::make_pair(node, U64(0)));
 
-    return _pinCounts.find(node) != _pinCounts.end();
+    return (pin != _pins.end()) && (pin->first.first == node);
 }
 
 namespace {
@@ -1948,6 +2105,10 @@ LiveTextureStore::getFrozenTargets(const Node* node,
         if ((origin.varying && (origin.frame != frame)) || !entry->second.buffer->getFilePath().empty()) {
             continue;
         }
+        // A paint at another frame lays that frame's strokes, which the version's image need not have.
+        if (frozen->second.atFrame && (std::floor(frame) != frozen->second.frame)) {
+            continue;
+        }
         const LiveTextureTarget target = targetOf(entry->first, origin, *entry->second.buffer);
         if (origin.tile && (target.layer < 0)) {
             continue;
@@ -1987,11 +2148,12 @@ LiveTextureStore::rewriteFrozen(const Node* node,
                                 const TexelRender& render,
                                 const Rewritten& rewritten)
 {
-    return rewriteLocked(&_frozen, node, frame, tile, untiled, rect, render, rewritten);
+    return rewriteLocked(0, node, frame, tile, untiled, rect, render, rewritten);
 }
 
 std::size_t
 LiveTextureStore::rewriteHeld(const Node* node,
+                              U64 generation,
                               double frame,
                               int tile,
                               bool untiled,
@@ -1999,11 +2161,15 @@ LiveTextureStore::rewriteHeld(const Node* node,
                               const TexelRender& render,
                               const Rewritten& rewritten)
 {
-    return rewriteLocked(nullptr, node, frame, tile, untiled, rect, render, rewritten);
+    if (generation == 0) {
+        return 0;
+    }
+
+    return rewriteLocked(generation, node, frame, tile, untiled, rect, render, rewritten);
 }
 
 std::size_t
-LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
+LiveTextureStore::rewriteLocked(U64 generation,
                                 const Node* node,
                                 double frame,
                                 int tile,
@@ -2019,38 +2185,33 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
         return count;
     }
     std::lock_guard<std::mutex> rewriting(_rewriteMutex);
-    if (!held) {
-        std::lock_guard<std::mutex> lock(_mutex);
-        held = (_frozen.find(node) != _frozen.end()) ? &_frozen : &_pins;
-    }
-    std::map<const Node*, Frozen>& states = *held;
     struct Target {
         std::string uri;
         LiveTextureOrigin origin;
         LiveTextureBufferConstPtr buffer;
     };
     std::vector<Target> targets;
-    const auto markIncomplete = [this, &states, node]() {
-        std::lock_guard<std::mutex> lock(_mutex);
-        const std::map<const Node*, Frozen>::iterator frozen = states.find(node);
-        if (frozen != states.end()) {
-            frozen->second.incomplete = true;
-        }
-    };
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        const std::map<const Node*, Frozen>::iterator frozen = states.find(node);
-        if (frozen == states.end()) {
+        Frozen* const held = heldLocked(node, generation);
+        if (!held) {
             return count;
         }
-        for (const std::string& known : frozen->second.targets) {
+        // Thaws wait for _rewriteMutex, so the freeze stays under this generation to the end.
+        generation = held->generation;
+        const std::map<std::pair<const Node*, U64>, RewriteWatch>::iterator watch = _rewriteWatches.find(std::make_pair(node, held->contentHash));
+        if (watch != _rewriteWatches.end()) {
+            ++watch->second.rewrites;
+        }
+        Frozen* const frozen = held;
+        for (const std::string& known : frozen->targets) {
             if (_entries.find(known) == _entries.end()) {
-                frozen->second.incomplete = true;
+                frozen->incomplete = true;
             }
         }
         for (std::map<std::string, Entry>::iterator entry = _entries.begin(); entry != _entries.end(); ++entry) {
             const LiveTextureOrigin& origin = entry->second.origin;
-            if ((origin.node != node) || (origin.contentHash != frozen->second.contentHash) || entry->second.fallback || !entry->second.buffer) {
+            if ((origin.node != node) || (origin.contentHash != frozen->contentHash) || entry->second.fallback || !entry->second.buffer) {
                 continue;
             }
             if ((origin.tile != tile) && !((origin.tile == 0) && untiled)) {
@@ -2059,15 +2220,18 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
             if (origin.varying && (origin.frame != frame)) {
                 continue;
             }
+            if (frozen->atFrame && (std::floor(frame) != frozen->frame)) {
+                continue;
+            }
             // A texture in shared memory is mapped read-only.
             if (!entry->second.buffer->getFilePath().empty()) {
                 if (!rect.intersect(origin.window).isNull()) {
-                    frozen->second.incomplete = true;
+                    frozen->incomplete = true;
                 }
                 continue;
             }
             touchLocked(entry);
-            frozen->second.targets.insert(entry->first);
+            frozen->targets.insert(entry->first);
             Target target;
             target.uri = entry->first;
             target.origin = origin;
@@ -2080,6 +2244,12 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
     if (targets.empty()) {
         _heldRewritesUntargeted.fetch_add(1, std::memory_order_relaxed);
     }
+    const auto markIncomplete = [this, node, generation]() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (Frozen* const held = heldLocked(node, generation)) {
+            held->incomplete = true;
+        }
+    };
     const int band = LiveTextureBuffer::kTransparentFillBand;
     for (const Target& target : targets) {
         const RectI& window = target.origin.window;
@@ -2122,28 +2292,28 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
 
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            const std::map<const Node*, Frozen>::iterator frozen = states.find(node);
+            Frozen* const frozen = heldLocked(node, generation);
             const std::map<std::string, Entry>::iterator entry = _entries.find(target.uri);
-            if (frozen == states.end()) {
+            if (!frozen) {
                 continue;
             }
             if (entry == _entries.end()) {
-                frozen->second.incomplete = true;
+                frozen->incomplete = true;
                 continue;
             }
             // Rendered again meanwhile, from paint this rewrite may postdate.
             if (entry->second.buffer != target.buffer) {
-                frozen->second.incomplete = true;
+                frozen->incomplete = true;
                 continue;
             }
             LiveTextureBufferConstPtr buffer = target.buffer;
-            if (!frozen->second.patched.count(buffer)) {
+            if (!frozen->patched.count(buffer)) {
                 const std::map<const LiveTextureBuffer*, int>::const_iterator uses = _bufferUses.find(buffer.get());
                 // Another URI showing the same texels keeps them: this one gets a copy.
                 if ((uses != _bufferUses.end()) && (uses->second > 1)) {
                     const std::shared_ptr<LiveTextureBuffer> copy = LiveTextureBuffer::create(width, height);
                     if (!copy) {
-                        frozen->second.incomplete = true;
+                        frozen->incomplete = true;
                         continue;
                     }
                     for (int y = 0; y < height; ++y) {
@@ -2162,7 +2332,7 @@ LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
                         }
                     }
                 }
-                frozen->second.patched.insert(buffer);
+                frozen->patched.insert(buffer);
             }
             // Only rewriteFrozen() writes a stored texture, and only one it holds for a frozen node.
             LiveTextureBuffer* const writable = const_cast<LiveTextureBuffer*>(buffer.get());

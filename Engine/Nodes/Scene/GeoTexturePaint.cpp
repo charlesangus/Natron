@@ -319,6 +319,14 @@ GeoTexturePaint::getBasePath(const std::string& purpose,
                              int tile,
                              double time) const
 {
+    return getFrameBasePath(purpose, tile, getTextureTime(time));
+}
+
+std::string
+GeoTexturePaint::getFrameBasePath(const std::string& purpose,
+                                  int tile,
+                                  double frame) const
+{
     if (purpose != kTexturePaintPurposeDiffuseColor) {
         return std::string();
     }
@@ -327,7 +335,7 @@ GeoTexturePaint::getBasePath(const std::string& purpose,
     if (!getTileDirectory(&directory, &ignored)) {
         return std::string();
     }
-    const std::string path = baseFileName(directory, getBaseKey(tile, getTextureTime(time)), tile);
+    const std::string path = baseFileName(directory, getBaseKey(tile, frame), tile);
     std::error_code ec;
 
     return std::filesystem::is_regular_file(path, ec) ? path : std::string();
@@ -371,10 +379,21 @@ GeoTexturePaint::prepareBase(int tile,
                              std::string* warning,
                              std::string* error)
 {
+    return prepareFrameBase(tile, getTextureTime(time), view, cancelled, warning, error);
+}
+
+bool
+GeoTexturePaint::prepareFrameBase(int tile,
+                                  double frame,
+                                  ViewIdx view,
+                                  const std::function<bool()>& cancelled,
+                                  std::string* warning,
+                                  std::string* error)
+{
     const std::function<bool()> isCancelled = [&cancelled]() {
         return cancelled && cancelled();
     };
-    const double textureTime = getTextureTime(time);
+    const double textureTime = frame;
     std::string directory;
 
     if (!getTileDirectory(&directory, error)) {
@@ -433,8 +452,9 @@ GeoTexturePaint::prepareBase(int tile,
 
         return true;
     }
-    // A Static texture has one base per tile; an Animated one keeps a base per frame.
-    if (getTextureMode() != eTextureModeAnimated) {
+    // A Static texture has one base per tile; an Animated one keeps a base per frame. The bases
+    // of other frames a Static texture clones from are not its base, so they remove nothing.
+    if ((getTextureMode() != eTextureModeAnimated) && (frame == getTextureTime(frame))) {
         std::vector<std::filesystem::path> stale;
         for (std::filesystem::directory_iterator it(directory, ec), end; !ec && (it != end); it.increment(ec)) {
             if ((baseFileTile(it->path().filename().string()) == tile) && (it->path().string() != path)) {

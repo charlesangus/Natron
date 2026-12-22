@@ -447,14 +447,14 @@ USDTexturePaint::lookBaseFileName(const std::string& directory,
 
 std::string
 USDTexturePaint::getLookBasePath(int tile,
-                                 double time) const
+                                 double textureTime) const
 {
     std::string directory;
     std::string ignored;
     if (!getTileDirectory(&directory, &ignored)) {
         return std::string();
     }
-    const std::string path = lookBaseFileName(directory, getLookBaseKey(getTextureTime(time)), std::to_string(tile));
+    const std::string path = lookBaseFileName(directory, getLookBaseKey(textureTime), std::to_string(tile));
     std::error_code ec;
 
     return std::filesystem::is_regular_file(path, ec) ? path : std::string();
@@ -470,7 +470,20 @@ USDTexturePaint::getBasePath(const std::string& purpose,
         return baked;
     }
 
-    return getLookBasePath(tile, time);
+    return getLookBasePath(tile, getTextureTime(time));
+}
+
+std::string
+USDTexturePaint::getFrameBasePath(const std::string& purpose,
+                                  int tile,
+                                  double frame) const
+{
+    const std::string baked = getBakedInputPath(purpose, tile, frame);
+    if (!baked.empty() || (purpose != kUSDTexturePaintPurposeDiffuseColor)) {
+        return baked;
+    }
+
+    return getLookBasePath(tile, frame);
 }
 
 bool
@@ -484,10 +497,36 @@ USDTexturePaint::prepareBase(int tile,
     if (!getBakedInputPath(kUSDTexturePaintPurposeDiffuseColor, tile, time).empty()) {
         return true;
     }
+
+    return prepareLookBase(tile, getTextureTime(time), view, cancelled, warning, error);
+}
+
+bool
+USDTexturePaint::prepareFrameBase(int tile,
+                                  double frame,
+                                  ViewIdx view,
+                                  const std::function<bool()>& cancelled,
+                                  std::string* warning,
+                                  std::string* error)
+{
+    if (!getBakedInputPath(kUSDTexturePaintPurposeDiffuseColor, tile, frame).empty()) {
+        return true;
+    }
+
+    return prepareLookBase(tile, frame, view, cancelled, warning, error);
+}
+
+bool
+USDTexturePaint::prepareLookBase(int tile,
+                                 double textureTime,
+                                 ViewIdx view,
+                                 const std::function<bool()>& cancelled,
+                                 std::string* warning,
+                                 std::string* error)
+{
     const std::function<bool()> isCancelled = [&cancelled]() {
         return cancelled && cancelled();
     };
-    const double textureTime = getTextureTime(time);
     std::string directory;
     if (!getTileDirectory(&directory, error)) {
         return false;
@@ -584,8 +623,9 @@ USDTexturePaint::prepareBase(int tile,
     if (!std::filesystem::is_regular_file(lookBaseFileName(directory, key, std::to_string(tile)), ec)) {
         _lookBaseWithoutFile.insert(std::make_pair(key, tile));
     }
-    // A Static texture has one look base; an Animated one keeps one per frame.
-    if (getTextureMode() != eTextureModeAnimated) {
+    // A Static texture has one look base; an Animated one keeps one per frame. The look bases of
+    // other frames a Static texture clones from are not its look base, so they remove nothing.
+    if ((getTextureMode() != eTextureModeAnimated) && (textureTime == getTextureTime(textureTime))) {
         std::vector<std::filesystem::path> stale;
         for (std::filesystem::directory_iterator it(directory, ec), end; !ec && (it != end); it.increment(ec)) {
             U64 fileKey = 0;
@@ -601,7 +641,7 @@ USDTexturePaint::prepareBase(int tile,
     }
 
     return true;
-} // USDTexturePaint::prepareBase
+} // USDTexturePaint::prepareLookBase
 
 std::string
 USDTexturePaint::getViewBaseFiles(double time) const

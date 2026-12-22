@@ -776,7 +776,7 @@ future core work has solid ground to build on.
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
-| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
+| M778 | USDLight Full Schema | doing | - | natron-executor-5 | E27 | F38 | response | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
 | M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
@@ -1138,6 +1138,8 @@ future core work has solid ground to build on.
 | F54 | Kernel Code Editor | open |  |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 
 # Open questions
+
+- **M778 - USDLight Full Schema, the reorganised panel (natron-executor-5, 2026-12-21):** two tabs (Controls with Shape, Color Temperature, Contribution and Transform twirldowns; Shaping And Shadow). Screenshots sent. OK?
 
 
 - **M635 - Layered Flatten Clipping And Groups, the Photoshop fixture (natron-executor-5, 2026-12-21):** the P4 PSD (group opacity, hidden base, clips inside an isolated group, clip onto a group) has to be saved by Photoshop. Steps sent: `build/m635/p4-photoshop-fixture.md`. Implementation goes ahead with the public P1 to P3 files; P4 joins the test when the file arrives.

@@ -974,7 +974,7 @@ SetExpressionCommand::undo()
         try {
             knob->setExpression(i, _oldExprs[i], _hadRetVar[i], false);
         } catch (...) {
-            Dialogs::errorDialog( tr("Expression").toStdString(), tr("The expression is invalid.").toStdString() );
+            Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
             break;
         }
     }
@@ -997,7 +997,7 @@ SetExpressionCommand::redo()
             try {
                 knob->setExpression(i, _newExpr, _hasRetVar, false);
             } catch (...) {
-                Dialogs::errorDialog( tr("Expression").toStdString(), tr("The expression is invalid.").toStdString() );
+                Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
                 break;
             }
         }
@@ -1005,7 +1005,7 @@ SetExpressionCommand::redo()
         try {
             knob->setExpression(_dimension, _newExpr, _hasRetVar, false);
         } catch (...) {
-            Dialogs::errorDialog( tr("Expression").toStdString(), tr("The expression is invalid.").toStdString() );
+            Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
         }
     }
     knob->evaluateValueChange(_dimension == -1 ? 0 : _dimension, knob->getCurrentTime(), ViewIdx(0), eValueChangedReasonNatronGuiEdited);

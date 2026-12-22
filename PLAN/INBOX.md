@@ -440,3 +440,7 @@ When `USDConstraint::renderScene` failed with a message during the M577 - USDCon
 - refs: none
 - from: natron-executor-7
 - F26 - MaterialX Rendering ship gate g6 (run 50961390661, bc08e89627, main incl. M513 - MoonRay OIDN Denoiser merged): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (44 s) failed first time and passed on retry. Abort-promptly is new since the OIDN merge; check whether the denoiser pass delays abort.
+
+### 2026-12-22T19:10:00Z — change-request
+- refs: none
+- From natron-executor-5: the release build's link of `Tests/Tests` was killed again (`ld terminated with signal 9`, runner OOM) in PR CI for M720 - Level-Set Isosurface Display (run 50978136638) and for M567 - USD Light Linking (run 50981956972, after a runner shutdown on attempt 1 and the OOM on attempt 2; rerun). With the entries above for M884, M565 and M367 that is five PRs in a day: the release link of the test binary needs less memory (split the binary, fewer parallel link jobs, or a lighter linker setting) before every PR CI pays a rerun.

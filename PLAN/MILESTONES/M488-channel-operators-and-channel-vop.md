@@ -189,7 +189,7 @@ Every node task in this phase and the next two does the same set of things. It c
   - files: `Tests/gui/curve_network_toolbar.py` (~24, ~71-75)
   - approach: The network toolbar now has Generators, Filters, Time, Combine and Kernels buttons, plus Backdrop and Dot. Update the expected button count and the per-category id lists.
   - verify: the script passes and saves `curve_network_toolbar.png`.
-  - size: S
+  - size: M
 
 - [ ] M488.P6.T3 — GUI workflow scripts and screenshots
   - files: new `Tests/gui/curve_operators_workflow.py`, new `Tests/gui/curve_kernel_graph_workflow.py`

@@ -47,6 +47,7 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDConstraint.h"
 #include "Engine/Nodes/Scene/USDCube.h"
+#include "Engine/Nodes/Scene/USDInline.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
@@ -599,4 +600,137 @@ TEST_F(USDConstraintAimTest, TargetSourcePositionIsAnErrorForParent)
     int type = -1;
     getMessage(_constraint, &type);
     EXPECT_EQ((int)eMessageTypeError, type);
+}
+
+class USDConstraintFollowTest
+    : public USDConstraintTest {
+protected:
+    /// A linear curve /Path from the origin to (10, 0, 0), a NurbsCurves prim /Nurbs and a cube /Card
+    /// with the given transform lines, and a Follow Path USDConstraint on /Card with Position keyed 0
+    /// at frame 1 to 1 at frame 25.
+    void buildFollow(const std::string& cardTransform)
+    {
+        _inline = createNode(QString::fromUtf8(PLUGINID_NATRON_USDINLINE));
+        _constraint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCONSTRAINT));
+        ASSERT_TRUE(_inline && _constraint);
+        KnobString* source = dynamic_cast<KnobString*>(_inline->getKnobByName(kUSDInlineParamUSDSource).get());
+        ASSERT_TRUE(source != NULL);
+        source->setValue("#usda 1.0\n"
+                         "def BasisCurves \"Path\" {\n"
+                         "    uniform token type = \"linear\"\n"
+                         "    int[] curveVertexCounts = [2]\n"
+                         "    point3f[] points = [(0, 0, 0), (10, 0, 0)]\n"
+                         "}\n"
+                         "def NurbsCurves \"Nurbs\" {\n"
+                         "}\n"
+                         "def Cube \"Card\" {\n"
+                         + cardTransform + "}\n");
+        ASSERT_TRUE(_constraint->connectInput(_inline, kUSDConstraintInputScene));
+        setChoice(_constraint, kUSDConstraintParamType, "followPath");
+        setBool(_constraint, kUSDConstraintParamMaintainOffset, false);
+        setString(_constraint, kUSDConstraintParamPrimPattern, "/Card");
+        setString(_constraint, kUSDConstraintParamTargetPrim, "/Path");
+        KnobDouble* position = getDoubleKnob(_constraint, kUSDConstraintParamPathPosition);
+        ASSERT_TRUE(position != NULL);
+        position->setValueAtTime(1., 0., ViewSpec::all(), 0);
+        position->setValueAtTime(25., 1., ViewSpec::all(), 0);
+    }
+
+    PXR_NS::UsdStageRefPtr composeOutput()
+    {
+        PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_constraint));
+        EXPECT_TRUE(bool(stage));
+
+        return stage;
+    }
+
+    NodePtr _inline, _constraint;
+};
+
+TEST_F(USDConstraintFollowTest, ACardSitsAtTheStartMiddleAndEndOfTheCurve)
+{
+    buildFollow("");
+    PXR_NS::UsdStageRefPtr stage = composeOutput();
+    ASSERT_TRUE(bool(stage));
+    int type = -1;
+    EXPECT_EQ(std::string(), getMessage(_constraint, &type));
+
+    expectNear(PXR_NS::GfVec3d(0., 0., 0.), worldMatrix(stage, "/Card", 1.).ExtractTranslation());
+    expectNear(PXR_NS::GfVec3d(5., 0., 0.), worldMatrix(stage, "/Card", 13.).ExtractTranslation());
+    expectNear(PXR_NS::GfVec3d(10., 0., 0.), worldMatrix(stage, "/Card", 25.).ExtractTranslation());
+}
+
+TEST_F(USDConstraintFollowTest, AlongPathPointsNegativeZAlongTheTangent)
+{
+    buildFollow("");
+    PXR_NS::UsdStageRefPtr stage = composeOutput();
+    ASSERT_TRUE(bool(stage));
+
+    for (double frame : { 1., 13., 25. }) {
+        SCOPED_TRACE(frame);
+        const PXR_NS::GfMatrix4d card = worldMatrix(stage, "/Card", frame);
+        expectNear(PXR_NS::GfVec3d(1., 0., 0.), card.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized());
+        expectNear(PXR_NS::GfVec3d(0., 1., 0.), card.TransformDir(PXR_NS::GfVec3d(0., 1., 0.)).GetNormalized());
+    }
+}
+
+TEST_F(USDConstraintFollowTest, RollBanksTheCardAboutItsDirectionOfTravel)
+{
+    buildFollow("");
+    KnobDouble* roll = getDoubleKnob(_constraint, kUSDConstraintParamRoll);
+    ASSERT_TRUE(roll != NULL);
+    roll->setValue(30., ViewSpec::all(), 0);
+    PXR_NS::UsdStageRefPtr stage = composeOutput();
+    ASSERT_TRUE(bool(stage));
+
+    const PXR_NS::GfMatrix4d card = worldMatrix(stage, "/Card", 13.);
+    expectNear(PXR_NS::GfVec3d(1., 0., 0.), card.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized());
+    const double banked = card.TransformDir(PXR_NS::GfVec3d(0., 1., 0.)).GetNormalized() * PXR_NS::GfVec3d(0., 1., 0.);
+    EXPECT_NEAR(std::cos(30. * M_PI / 180.), banked, 1e-6);
+}
+
+TEST_F(USDConstraintFollowTest, LookAtModeNoneKeepsTheCardsRotation)
+{
+    buildFollow("    double3 xformOp:rotateXYZ = (0, 45, 0)\n    uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n");
+    setChoice(_constraint, kUSDConstraintParamLookAtMode, "none");
+    PXR_NS::UsdStageRefPtr input = SceneOps::compose(evaluate(_inline));
+    PXR_NS::UsdStageRefPtr stage = composeOutput();
+    ASSERT_TRUE(bool(input) && bool(stage));
+
+    const PXR_NS::GfMatrix4d original = worldMatrix(input, "/Card", 1.);
+    for (double frame : { 1., 13., 25. }) {
+        SCOPED_TRACE(frame);
+        const PXR_NS::GfMatrix4d card = worldMatrix(stage, "/Card", frame);
+        expectSameBasis(original, card);
+        EXPECT_NEAR(10. * (frame - 1.) / 24., card.ExtractTranslation()[0], 1e-6);
+    }
+}
+
+TEST_F(USDConstraintFollowTest, MaintainOffsetKeepsTheReferenceFrameOffset)
+{
+    buildFollow("    double3 xformOp:translate = (0, 2, 0)\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+    setChoice(_constraint, kUSDConstraintParamLookAtMode, "none");
+    setBool(_constraint, kUSDConstraintParamMaintainOffset, true);
+    KnobDouble* reference = getDoubleKnob(_constraint, kUSDConstraintParamReferenceFrame);
+    ASSERT_TRUE(reference != NULL);
+    reference->setValue(1., ViewSpec::all(), 0);
+    PXR_NS::UsdStageRefPtr stage = composeOutput();
+    ASSERT_TRUE(bool(stage));
+
+    expectNear(PXR_NS::GfVec3d(0., 2., 0.), worldMatrix(stage, "/Card", 1.).ExtractTranslation());
+    expectNear(PXR_NS::GfVec3d(5., 2., 0.), worldMatrix(stage, "/Card", 13.).ExtractTranslation());
+    expectNear(PXR_NS::GfVec3d(10., 2., 0.), worldMatrix(stage, "/Card", 25.).ExtractTranslation());
+}
+
+TEST_F(USDConstraintFollowTest, ANurbsCurvesTargetIsAnError)
+{
+    buildFollow("");
+    setString(_constraint, kUSDConstraintParamTargetPrim, "/Nurbs");
+
+    ScenePayload payload;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, evaluateStatus(_constraint, &payload));
+    int type = -1;
+    const std::string message = getMessage(_constraint, &type);
+    EXPECT_EQ((int)eMessageTypeError, type);
+    EXPECT_NE(std::string::npos, message.find("NurbsCurves")) << message;
 }

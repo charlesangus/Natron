@@ -37,6 +37,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneConstraintMath.h"
+#include "Engine/Nodes/Scene/SceneCurvePath.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -106,6 +107,19 @@ worldMightVary(PXR_NS::UsdGeomXformCache* cache,
         }
         if (cache->GetResetXformStack(at)) {
             return false;
+        }
+    }
+
+    return false;
+}
+
+// Whether any attribute of the prim, primvars included, may differ between frames.
+bool
+attributesMightVary(const PXR_NS::UsdPrim& prim)
+{
+    for (const PXR_NS::UsdAttribute& attribute : prim.GetAttributes()) {
+        if (attribute.ValueMightBeTimeVarying()) {
+            return true;
         }
     }
 
@@ -660,11 +674,10 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
     switch (getType()) {
     case eTypeParent:
     case eTypeAim:
-        return renderConstraint(args, outputScene, errorMessage);
     case eTypeFollowPath:
-        *errorMessage = tr("The Follow Path type is not implemented yet.").toStdString();
-        break;
+        return renderConstraint(args, outputScene, errorMessage);
     }
+    *errorMessage = tr("Unknown constraint type.").toStdString();
     setPersistentMessage(eMessageTypeError, *errorMessage);
 
     return eStatusFailed;
@@ -711,7 +724,18 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     KnobChoicePtr upSourceKnob = k.upSource.lock();
     KnobStringPtr upPrimKnob = k.upPrim.lock();
     KnobDoublePtr twistKnob = k.twist.lock();
-    if (!targetPositionKnob || !lookAtAxisKnob || !lookUpAxisKnob || !upVectorModeKnob || !upVectorKnob || !upSourceKnob || !upPrimKnob || !twistKnob
+    KnobChoicePtr parametrizationKnob = k.parametrization.lock();
+    KnobStringPtr distanceAttributeKnob = k.distanceAttribute.lock();
+    KnobDoublePtr pathPositionKnob = k.pathPosition.lock();
+    KnobChoicePtr lookAtModeKnob = k.lookAtMode.lock();
+    KnobStringPtr directionAttributeKnob = k.directionAttribute.lock();
+    KnobChoicePtr lookAtSourceKnob = k.lookAtSource.lock();
+    KnobStringPtr lookAtPrimKnob = k.lookAtPrim.lock();
+    KnobChoicePtr lookUpModeKnob = k.lookUpMode.lock();
+    KnobStringPtr upAttributeKnob = k.upAttribute.lock();
+    KnobDoublePtr rollKnob = k.roll.lock();
+    if (!parametrizationKnob || !distanceAttributeKnob || !pathPositionKnob || !lookAtModeKnob || !directionAttributeKnob || !lookAtSourceKnob || !lookAtPrimKnob || !lookUpModeKnob
+        || !upAttributeKnob || !rollKnob || !targetPositionKnob || !lookAtAxisKnob || !lookUpAxisKnob || !upVectorModeKnob || !upVectorKnob || !upSourceKnob || !upPrimKnob || !twistKnob
         || !targetSourceKnob || !targetPrimKnob || !hideTargetKnob || !positionKnob || !rotationKnob || !scaleKnob || !shearKnob || !maintainOffsetKnob || !referenceFrameKnob
         || !targetOffsetKnob || !relativeOffsetKnob || !offsetMethodKnob || !offsetFrameKnob || !integerFramesKnob || !offsetTimeKnob) {
         *errorMessage = tr("The node is being destroyed").toStdString();
@@ -725,10 +749,12 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         return fail();
     }
     const bool aim = (getType() == eTypeAim);
+    const bool follow = (getType() == eTypeFollowPath);
+    const bool parent = (getType() == eTypeParent);
     const int targetSource = targetSourceKnob->getValue();
     const bool fromPosition = (targetSource == (int)eTargetSourcePosition);
     if (fromPosition && !aim) {
-        *errorMessage = tr("Target Source Position is only for the Aim type: Parent follows a target prim.").toStdString();
+        *errorMessage = tr("Target Source Position is only for the Aim type: Parent and Follow Path read a target prim.").toStdString();
 
         return fail();
     }
@@ -740,7 +766,30 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     }
     const SceneConstraintMath::AxisEnum lookAtAxis = (SceneConstraintMath::AxisEnum)lookAtAxisKnob->getValue();
     const SceneConstraintMath::AxisEnum lookUpAxis = (SceneConstraintMath::AxisEnum)lookUpAxisKnob->getValue();
-    if (aim && SceneConstraintMath::axesParallel(lookAtAxis, lookUpAxis)) {
+    const int parametrization = parametrizationKnob->getValue();
+    const bool distanceMode = follow && (parametrization == (int)eParametrizationDistancePointAttribute);
+    const int lookAtMode = lookAtModeKnob->getValue();
+    const int lookUpMode = lookUpModeKnob->getValue();
+    const bool orient = follow && (lookAtMode != (int)eLookAtModeNone);
+    const std::string distanceAttribute = distanceAttributeKnob->getValue();
+    const std::string directionAttribute = directionAttributeKnob->getValue();
+    const std::string upAttribute = upAttributeKnob->getValue();
+    if (distanceMode && distanceAttribute.empty()) {
+        *errorMessage = tr("Parametrization is Distance Point Attribute but Distance Attribute is empty.").toStdString();
+
+        return fail();
+    }
+    if (orient && (lookAtMode == (int)eLookAtModeDirectionAttribute) && directionAttribute.empty()) {
+        *errorMessage = tr("Look At Mode is Direction Attribute From Path but Direction Attribute is empty.").toStdString();
+
+        return fail();
+    }
+    if (orient && (lookUpMode == (int)eLookUpModeUpAttribute) && upAttribute.empty()) {
+        *errorMessage = tr("Look Up Mode is Up Attribute From Path but Up Attribute is empty.").toStdString();
+
+        return fail();
+    }
+    if ((aim || orient) && SceneConstraintMath::axesParallel(lookAtAxis, lookUpAxis)) {
         *errorMessage = tr("Look At Axis and Look Up Axis lie on the same line, so the roll about the look direction is undefined. "
                            "Choose two different axes.")
                             .toStdString();
@@ -748,10 +797,17 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         return fail();
     }
     const int upVectorMode = upVectorModeKnob->getValue();
-    const bool upFromPrimitive = aim && (upVectorMode == (int)eUpVectorModeFromPrimitive);
+    const bool upFromPrimitive = (aim && (upVectorMode == (int)eUpVectorModeFromPrimitive)) || (orient && (lookUpMode == (int)eLookUpModeFromPrimitive));
     const bool upFromSecondInput = upFromPrimitive && (upSourceKnob->getValue() == (int)eInputSourceSecondInput);
     if (upFromSecondInput && !getInput(kUSDConstraintInputTarget)) {
         *errorMessage = tr("Up Source is Second Input but the Target input is not connected").toStdString();
+
+        return fail();
+    }
+    const bool lookAtFromPrimitive = orient && (lookAtMode == (int)eLookAtModeFromPrimitive);
+    const bool lookAtFromSecondInput = lookAtFromPrimitive && (lookAtSourceKnob->getValue() == (int)eInputSourceSecondInput);
+    if (lookAtFromSecondInput && !getInput(kUSDConstraintInputTarget)) {
+        *errorMessage = tr("Look At Source is Second Input but the Target input is not connected").toStdString();
 
         return fail();
     }
@@ -769,14 +825,20 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     PrimRef up;
     up.label = tr("Up Prim");
     up.second = upFromSecondInput;
+    PrimRef lookAt;
+    lookAt.label = tr("Look At Prim");
+    lookAt.second = lookAtFromSecondInput;
     std::vector<PrimRef*> refs;
     if (!fromPosition) {
         refs.push_back(&target);
     }
+    if (lookAtFromPrimitive) {
+        refs.push_back(&lookAt);
+    }
     if (upFromPrimitive) {
         refs.push_back(&up);
     }
-    const std::pair<PrimRef*, KnobStringPtr> refKnobs[] = { { &target, targetPrimKnob }, { &up, upPrimKnob } };
+    const std::pair<PrimRef*, KnobStringPtr> refKnobs[] = { { &target, targetPrimKnob }, { &lookAt, lookAtPrimKnob }, { &up, upPrimKnob } };
     for (const auto& entry : refKnobs) {
         if (std::find(refs.begin(), refs.end(), entry.first) == refs.end()) {
             continue;
@@ -825,7 +887,7 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         return fail();
     }
 
-    const ScenePayload targetInputScene = (fromSecondInput || upFromSecondInput) ? args.getInputScene(kUSDConstraintInputTarget) : ScenePayload();
+    const ScenePayload targetInputScene = (fromSecondInput || upFromSecondInput || lookAtFromSecondInput) ? args.getInputScene(kUSDConstraintInputTarget) : ScenePayload();
     SceneQueryPool::Lease targetLease;
     PXR_NS::UsdStageRefPtr targetInputStage;
     if (!targetInputScene.isEmpty()) {
@@ -854,7 +916,7 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
                 if (ref->path.HasPrefix(match)) {
                     *errorMessage = tr("%1 %2 is the matched prim %3 or lies under it, so the constraint would move its own %4.")
                                         .arg(ref->label, QString::fromStdString(ref->path.GetString()), QString::fromStdString(match.GetString()),
-                                             (ref == &target) ? tr("target") : tr("up prim"))
+                                             (ref == &target) ? tr("target") : ((ref == &lookAt) ? tr("look at prim") : tr("up prim")))
                                         .toStdString();
 
                     return fail();
@@ -880,7 +942,7 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     components.shear = shearKnob->getValue();
     const bool allComponents = components.position && components.rotation && components.scale && components.shear;
     const bool maintainOffset = !aim && maintainOffsetKnob->getValue();
-    const bool relativeOffset = !aim && relativeOffsetKnob->getValue();
+    const bool relativeOffset = parent && relativeOffsetKnob->getValue();
     const bool byFrame = (offsetMethodKnob->getValue() == (int)eOffsetMethodByFrame);
     const bool integerFrames = integerFramesKnob->getValue();
     const double fps = layerKey.framesPerSecond;
@@ -925,7 +987,13 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     // The source's own world matrix is only read where some component is kept from it; an aim turns
     // about the source's own position, so it always reads it.
     bool varying = relativeOffset;
-    if (aim) {
+    bool pathVaries = false;
+    if (follow) {
+        PXR_NS::UsdGeomXformCache probe;
+        pathVaries = attributesMightVary(target.prim) || worldMightVary(&probe, target.prim);
+        varying = pathVaries || SceneNodeAuthoring::isAnimated(pathPositionKnob) || SceneNodeAuthoring::isAnimated(rollKnob)
+            || (orient && (lookUpMode == (int)eLookUpModeCustom) && SceneNodeAuthoring::isAnimated(upVectorKnob));
+    } else if (aim) {
         varying = SceneNodeAuthoring::isAnimated(twistKnob) || (fromPosition ? SceneNodeAuthoring::isAnimated(targetPositionKnob) : SceneNodeAuthoring::isAnimated(targetOffsetKnob))
             || ((upVectorMode == (int)eUpVectorModeCustom) && SceneNodeAuthoring::isAnimated(upVectorKnob));
     } else {
@@ -937,7 +1005,7 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
             varying = worldMightVary(&probe, ref->prim);
         }
     }
-    if (!varying && (aim || !allComponents)) {
+    if (!varying && (aim || (follow && !maintainOffset) || (parent && !allComponents))) {
         PXR_NS::UsdGeomXformCache probe;
         for (const PXR_NS::UsdPrim& prim : sources) {
             if (worldMightVary(&probe, prim)) {
@@ -956,7 +1024,116 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
     }
 
     std::vector<PXR_NS::GfMatrix4d> offsets(sources.size(), PXR_NS::GfMatrix4d(1.));
-    if (maintainOffset) {
+    SceneCurvePath path;
+    bool pathLoaded = false;
+    bool distanceNotIncreasing = false;
+    const auto loadPath = [&](double frame, SceneCurvePath* into) {
+        const PXR_NS::UsdTimeCode time = refTime(target, frame);
+        PXR_NS::UsdGeomXformCache cache(time);
+        std::string error;
+        bool ok = SceneCurvePath::build(target.prim, time, cache, into, &error);
+        ok = ok && (!distanceMode || into->loadDistanceAttribute(target.prim, distanceAttribute, time, &error));
+        ok = ok && !(orient && (lookAtMode == (int)eLookAtModeDirectionAttribute) && !into->loadDirectionPrimvar(target.prim, directionAttribute, time, &error));
+        ok = ok && !(orient && (lookUpMode == (int)eLookUpModeUpAttribute) && !into->loadDirectionPrimvar(target.prim, upAttribute, time, &error));
+        if (!ok) {
+            *errorMessage = tr("%1: %2").arg(QString::fromStdString(target.path.GetString()), QString::fromStdString(error)).toStdString();
+        } else if (distanceMode && into->distanceAttributeNotIncreasing()) {
+            distanceNotIncreasing = true;
+        }
+
+        return ok;
+    };
+    // Where on the path the prims sit at frame and the directions to turn towards.
+    struct Placement {
+        PXR_NS::GfVec3d position { 0. };
+        PXR_NS::GfVec3d direction { 0. };
+        PXR_NS::GfVec3d up { 0. };
+    };
+    const auto place = [&](const SceneCurvePath& from, double frame, Placement* out) {
+        const double value = pathPositionKnob->getValueAtTime(frame, 0);
+        SceneCurvePath::Sample sample;
+        if (distanceMode) {
+            if (!from.sampleDistanceAttribute(value, &sample)) {
+                *errorMessage = tr("Distance Attribute %1 could not be read from %2.").arg(QString::fromStdString(distanceAttribute), QString::fromStdString(target.path.GetString())).toStdString();
+
+                return false;
+            }
+        } else {
+            sample = from.sample((SceneCurvePath::Parametrization)parametrization, value);
+        }
+        out->position = sample.position;
+        if (!orient) {
+            return true;
+        }
+        switch ((LookAtModeEnum)lookAtMode) {
+        case eLookAtModeNone:
+            break;
+        case eLookAtModeAlongPath:
+            out->direction = sample.tangent;
+            break;
+        case eLookAtModeDirectionAttribute:
+            from.direction(directionAttribute, sample.u, &out->direction);
+            break;
+        case eLookAtModeFromPrimitive: {
+            PXR_NS::UsdGeomXformCache lookAtCache(refTime(lookAt, frame));
+            out->direction = lookAtCache.GetLocalToWorldTransform(lookAt.prim).ExtractTranslation() - sample.position;
+            break;
+        }
+        }
+        switch ((LookUpModeEnum)lookUpMode) {
+        case eLookUpModeUpAttribute:
+            from.direction(upAttribute, sample.u, &out->up);
+            break;
+        case eLookUpModeAlongPath:
+            out->up = sample.tangent;
+            break;
+        case eLookUpModeXAxis:
+            out->up = PXR_NS::GfVec3d(1., 0., 0.);
+            break;
+        case eLookUpModeYAxis:
+            out->up = PXR_NS::GfVec3d(0., 1., 0.);
+            break;
+        case eLookUpModeZAxis:
+            out->up = PXR_NS::GfVec3d(0., 0., 1.);
+            break;
+        case eLookUpModeFromPrimitive: {
+            PXR_NS::UsdGeomXformCache upCache(refTime(up, frame));
+            out->up = upCache.GetLocalToWorldTransform(up.prim).ExtractTranslation() - sample.position;
+            break;
+        }
+        case eLookUpModeCustom:
+            out->up = upVectorAt(frame);
+            break;
+        }
+
+        return true;
+    };
+    // The prim's matrix once placed: its own scale and, without an aim, rotation, at the path position.
+    const auto placed = [&](const PXR_NS::GfMatrix4d& base, const Placement& at, double frame, PXR_NS::GfMatrix4d* previousRotation, bool* degenerate) {
+        PXR_NS::GfMatrix4d moved = base;
+        moved.SetTranslateOnly(at.position);
+        if (!orient) {
+            return moved;
+        }
+
+        return SceneConstraintMath::aimWorld(moved, at.position + at.direction, lookAtAxis, lookUpAxis, at.up, rollKnob->getValueAtTime(frame, 0), *previousRotation, degenerate, previousRotation);
+    };
+
+    if (maintainOffset && follow) {
+        const double referenceFrame = referenceFrameKnob->getValue();
+        SceneCurvePath referencePath;
+        Placement at;
+        if (!loadPath(referenceFrame, &referencePath) || !place(referencePath, referenceFrame, &at)) {
+            return fail();
+        }
+        PXR_NS::GfMatrix4d noRotation(1.);
+        bool degenerate = false;
+        const PXR_NS::GfMatrix4d onPath = placed(PXR_NS::GfMatrix4d(1.), at, referenceFrame, &noRotation, &degenerate);
+        PXR_NS::UsdGeomXformCache sourceCache(sourceTime(referenceFrame));
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            offsets[i] = SceneConstraintMath::maintainOffset(sourceCache.GetLocalToWorldTransform(sources[i]), onPath, PXR_NS::GfVec3d(0.));
+        }
+    } else if (maintainOffset) {
         const double referenceFrame = referenceFrameKnob->getValue();
         PXR_NS::UsdGeomXformCache sourceCache(sourceTime(referenceFrame));
         PXR_NS::UsdGeomXformCache targetCache(refTime(target, targetFrameAt(referenceFrame)));
@@ -978,6 +1155,35 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         PXR_NS::UsdGeomXformCache sourceCache(sourceTime(frame));
+        if (follow) {
+            if ((!pathLoaded || pathVaries) && !loadPath(frame, &path)) {
+                return fail();
+            }
+            pathLoaded = true;
+            Placement at;
+            if (!place(path, frame, &at)) {
+                return fail();
+            }
+            for (std::size_t i = 0; i < sources.size(); ++i) {
+                bool degenerate = false;
+                if (maintainOffset) {
+                    const PXR_NS::GfMatrix4d onPath = placed(PXR_NS::GfMatrix4d(1.), at, frame, &previousRotations[i], &degenerate);
+                    matrices[i].push_back(offsets[i] * onPath);
+                } else {
+                    const PXR_NS::GfMatrix4d sourceWorld = sourceCache.GetLocalToWorldTransform(sources[i]);
+                    if (frame == frames.front()) {
+                        SceneConstraintMath::Components parts;
+                        SceneConstraintMath::decompose(sourceWorld, &parts);
+                        previousRotations[i] = parts.rotate;
+                    }
+                    matrices[i].push_back(placed(sourceWorld, at, frame, &previousRotations[i], &degenerate));
+                }
+                if (degenerate) {
+                    degenerateFrames[i].push_back(frame);
+                }
+            }
+            continue;
+        }
         if (aim) {
             PXR_NS::GfVec3d targetPoint = targetPositionAt(frame);
             if (!fromPosition) {
@@ -1156,6 +1362,12 @@ USDConstraint::renderConstraint(const SceneRenderActionArgs& args,
         const std::string note = tr("%1 has no defined aim on frames %2 (the target is at the prim, or the up direction is zero or parallel to the "
                                     "look direction), so it keeps its orientation from the frame before.")
                                      .arg(QString::fromStdString(matches[i].GetString()), QString::fromStdString(describeFrames(degenerateFrames[i])))
+                                     .toStdString();
+        warnings = warnings.empty() ? note : (warnings + "\n" + note);
+    }
+    if (distanceNotIncreasing) {
+        const std::string note = tr("Distance Attribute %1 does not increase along %2, so the first segment that matches Path Position is used.")
+                                     .arg(QString::fromStdString(distanceAttribute), QString::fromStdString(target.path.GetString()))
                                      .toStdString();
         warnings = warnings.empty() ? note : (warnings + "\n" + note);
     }

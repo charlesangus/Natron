@@ -1567,9 +1567,15 @@ InverseWarpMapConstPtr
 LensDistortion::getInverseWarpMap(double time,
                                   ViewIdx view,
                                   const RenderScale& scale,
-                                  bool /*draftRender*/,
-                                  const RectD& /*window*/)
+                                  bool draftRender,
+                                  const RectD& window)
 {
+    // A scene lens that passes the Source through still renders, with no model to map through.
+    if (modelFromScene(time, view)) {
+        const InverseWarpChain::MapFactory factory = getInverseWarpMapFactory(time, view, scale, draftRender);
+
+        return factory ? factory(window) : InverseWarpMapConstPtr();
+    }
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
     RenderLens lens;

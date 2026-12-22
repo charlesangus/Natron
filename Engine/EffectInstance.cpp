@@ -6450,16 +6450,16 @@ FramesNeededMap
 EffectInstance::getFramesNeeded_public(U64 hash,
                                        double time,
                                        ViewIdx view,
-                                       unsigned int mipmapLevel)
+                                       unsigned int mipmapLevel,
+                                       bool bypassCache)
 {
     NON_RECURSIVE_ACTION();
     FramesNeededMap framesNeeded;
-    bool foundInCache = _imp->actionsCache->getFramesNeededResult(hash, time, view, mipmapLevel, &framesNeeded);
-    if (foundInCache) {
+    if (!bypassCache && _imp->actionsCache->getFramesNeededResult(hash, time, view, mipmapLevel, &framesNeeded)) {
         return framesNeeded;
     }
 
-    const CleanHashSnapshot clean(getNode(), getCurrentRestrictedRenderContext());
+    const CleanHashSnapshot clean(bypassCache ? NodePtr() : getNode(), bypassCache ? RenderContextPtr() : getCurrentRestrictedRenderContext());
     try {
         framesNeeded = getFramesNeeded(time, view);
     } catch (std::exception &e) {
@@ -6468,7 +6468,7 @@ EffectInstance::getFramesNeeded_public(U64 hash,
         }
     }
 
-    if (clean.allowsStoreUnder(hash)) {
+    if (!bypassCache && clean.allowsStoreUnder(hash)) {
         _imp->actionsCache->setFramesNeededResult(hash, time, view, mipmapLevel, framesNeeded);
     }
 

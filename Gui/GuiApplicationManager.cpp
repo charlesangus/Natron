@@ -75,6 +75,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
+#include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
 #include "Engine/Nodes/Particles/ParticleRender.h"
 #include "Engine/Nodes/Particles/ParticleWrangle.h"
@@ -1928,6 +1929,7 @@ const ParticleMenuEntry particleMenuOrdered[] = {
     { PLUGINID_NATRON_PARTICLECOLLIDE, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEKILL, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEWRANGLE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEKERNELGRAPH, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLERENDER, nullptr, nullptr },
 };
 const int particleMenuCount = sizeof(particleMenuOrdered) / sizeof(particleMenuOrdered[0]);

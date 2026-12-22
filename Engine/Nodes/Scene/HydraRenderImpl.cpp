@@ -74,6 +74,7 @@
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/imaging/cameraUtil/conformWindow.h>
 #include <pxr/imaging/cameraUtil/framing.h>
@@ -1846,6 +1847,32 @@ private:
     int _height = 0;
 };
 
+// What the NATRON_TEST_PROBE line of a MoonRay render reports, filled in only while that variable is set.
+struct MoonRayProbe {
+    struct Read {
+        bool done = false;
+        double arrival = -1.;
+        double ms = -1.;
+        std::uint64_t hash = 0;
+    };
+
+    bool pending = false;
+    std::chrono::steady_clock::time_point began;
+    // The last ones reported: hdMoonray drops both from its stats once the frame is complete.
+    double percentDone = -1.;
+    double arrival = -1.;
+    double loopEndMs = -1.;
+    Read beauty;
+    Read deep;
+    std::uint64_t deepSamples = 0;
+    std::uint64_t deepHashNoZ = 0;
+    // -1 when there is no colour of the deep frame's size to compare with.
+    double flatWorst = -1.;
+    std::uint32_t flatWorstX = 0;
+    std::uint32_t flatWorstY = 0;
+    int flatPast = 0;
+};
+
 struct EngineEntry {
     // The render delegate the engine was made with, and the name its errors give it.
     std::string renderer;
@@ -1880,6 +1907,7 @@ struct EngineEntry {
     double timeCodesPerSecond = 0.;
     // How many of the volume fields Cycles read again after a failure the renders have reported.
     std::size_t fieldFailuresReported = 0;
+    std::uint64_t engineBuild = 0;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
     int threads = 0;
     // The AOV depth is read from, and whether the delegate renders the normal AOV, which only some
@@ -1945,6 +1973,7 @@ struct EngineEntry {
     std::string warning;
     std::string errors;
     HydraRender::RenderTrace trace;
+    MoonRayProbe moonRayProbe;
     std::string device;
     UsdTimeCode time;
     GfMatrix4d view;
@@ -3332,14 +3361,156 @@ decodeDeepIds(const EngineEntry& entry,
                                     encoding, cancel ? cancel->requestedFlag() : nullptr, deep);
 }
 
+const std::uint64_t kProbeHashSeed = 14695981039346656037ULL;
+
+std::uint64_t
+probeHash(std::uint64_t hash,
+          const void* words,
+          std::size_t count)
+{
+    const unsigned char* at = static_cast<const unsigned char*>(words);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint32_t word;
+        std::memcpy(&word, at + i * sizeof(word), sizeof(word));
+        hash = (hash ^ word) * 1099511628211ULL;
+    }
+
+    return hash;
+}
+
+double
+probeMs(const MoonRayProbe& probe)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probe.began).count();
+}
+
+// Called before the image is hashed, so that the time hashing takes is not counted.
+void
+probeRead(UsdImagingGLEngine* engine,
+          const MoonRayProbe& probe,
+          MoonRayProbe::Read* read)
+{
+    read->done = true;
+    read->arrival = moonRayArrivalOf(engine->GetRenderStats());
+    read->ms = probeMs(probe);
+}
+
+// Hashes deep pixel by pixel, so that where its arrays hold a pixel does not count.
+void
+probeDeep(const HydraDeepBuffer& deep,
+          MoonRayProbe* probe)
+{
+    const int zIndex = deep.channelIndex("Z");
+    const int zBackIndex = deep.channelIndex("ZBack");
+    std::uint64_t hash = kProbeHashSeed;
+    std::uint64_t hashNoZ = kProbeHashSeed;
+    for (std::uint32_t y = 0; y < deep.height; ++y) {
+        for (std::uint32_t x = 0; x < deep.width; ++x) {
+            const std::uint32_t count = deep.sampleCount(x, y);
+            hash = probeHash(hash, &count, 1);
+            hashNoZ = probeHash(hashNoZ, &count, 1);
+            probe->deepSamples += count;
+            for (std::size_t c = 0; c < deep.channelNames.size(); ++c) {
+                const float* values = deep.channel((int)c, x, y);
+                hash = probeHash(hash, values, count);
+                if (((int)c != zIndex) && ((int)c != zBackIndex)) {
+                    hashNoZ = probeHash(hashNoZ, values, count);
+                }
+            }
+        }
+    }
+    probe->deep.hash = hash;
+    probe->deepHashNoZ = hashNoZ;
+}
+
+const double kProbeFlatDifference = 0.01;
+
+void
+probeDeepAgainstFlat(const HydraDeepBuffer& deep,
+                     const std::vector<float>& rgba,
+                     MoonRayProbe* probe)
+{
+    const int alpha = deep.channelIndex("A");
+    if ((alpha < 0) || !deep.valid() || (rgba.size() != (std::size_t)deep.width * (std::size_t)deep.height * 4)) {
+        return;
+    }
+    const int channels[4] = { deep.channelIndex("R"), deep.channelIndex("G"), deep.channelIndex("B"), alpha };
+    probe->flatWorst = 0.;
+    for (std::uint32_t y = 0; y < deep.height; ++y) {
+        for (std::uint32_t x = 0; x < deep.width; ++x) {
+            const std::uint32_t count = deep.sampleCount(x, y);
+            const float* alphas = deep.channel(alpha, x, y);
+            const float* flat = &rgba[((std::size_t)y * deep.width + x) * 4];
+            double worst = 0.;
+            for (int c = 0; c < 4; ++c) {
+                if (channels[c] < 0) {
+                    continue;
+                }
+                const float* values = deep.channel(channels[c], x, y);
+                double sum = 0.;
+                double remaining = 1.;
+                for (std::uint32_t s = 0; s < count; ++s) {
+                    sum += remaining * values[s];
+                    remaining *= 1. - alphas[s];
+                }
+                worst = std::max(worst, std::abs(sum - flat[c]));
+            }
+            probe->flatPast += (worst > kProbeFlatDifference) ? 1 : 0;
+            if (worst > probe->flatWorst) {
+                probe->flatWorst = worst;
+                probe->flatWorstX = x;
+                probe->flatWorstY = y;
+            }
+        }
+    }
+}
+
+std::string
+probeReadText(const MoonRayProbe::Read& read)
+{
+    if (!read.done) {
+        return "unread";
+    }
+    char text[96];
+    std::snprintf(text, sizeof(text), "arrival %.3f s at %.1f ms hash %016llx", read.arrival, read.ms, (unsigned long long)read.hash);
+
+    return text;
+}
+
+void
+printMoonRayProbe(EngineEntry& entry)
+{
+    MoonRayProbe& probe = entry.moonRayProbe;
+    if (!probe.pending) {
+        return;
+    }
+    probe.pending = false;
+    const TfToken key(MoonRaySettings::samplesKey());
+    const std::map<std::string, VtValue>::const_iterator made = entry.settings.find(key.GetString());
+    const int madeWith = (made != entry.settings.end()) ? intOf(made->second, -1) : -1;
+    const int inEngine = intOf(entry.engine->GetRendererSetting(key), -1);
+    char flat[96] = "deep against flat unread";
+    if (probe.flatWorst >= 0.) {
+        std::snprintf(flat, sizeof(flat), "deep against flat worst %.6f at %u,%u past %.2f %d", probe.flatWorst, probe.flatWorstX, probe.flatWorstY, kProbeFlatDifference, probe.flatPast);
+    }
+    const int hardware = (int)std::thread::hardware_concurrency();
+    const int threads = std::max(0, hardware - MoonRayAovs::reservedCores(entry.threads, hardware));
+    std::fprintf(stderr, "[  PROBE   ] moonray render: engine build %llu fresh %d, pixel samples %d engine has %d, passes %d samples %d, percentDone %.3f arrival %.3f s, converged %d at %.1f ms, beauty %s, deep %s samples %llu, hash without z %016llx, %s, requested execution mode %s, threads %d\n",
+                 (unsigned long long)entry.engineBuild, (int)entry.trace.freshEngine, madeWith, inEngine, entry.trace.passes, entry.trace.samples, probe.percentDone, probe.arrival,
+                 (int)entry.trace.converged, probe.loopEndMs, probeReadText(probe.beauty).c_str(), probeReadText(probe.deep).c_str(), (unsigned long long)probe.deepSamples,
+                 (unsigned long long)probe.deepHashNoZ, flat, TfStringify(entry.engine->GetRendererSetting(TfToken("executionMode"))).c_str(), threads);
+}
+
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
 // null), Cycles' flat deep pixels when deepFlat is set, and the metadata its delegate's stats hold
-// for them; false when cancel is set before they are all read.
+// for them; false when cancel is set before they are all read. probe, null for none, gets what a
+// MoonRay deep read held and how it compares with result->rgba.
 bool
 readAovs(const EngineEntry& entry,
          const RenderCancel* cancel,
          const std::set<TfToken>* aovPixels,
          bool deepFlat,
+         MoonRayProbe* probe,
          HydraRender::Result* result)
 {
     const int kRowsPerCancelCheck = 64;
@@ -3359,8 +3530,15 @@ readAovs(const EngineEntry& entry,
                 continue;
             }
             if (MoonRayAovs::isMoonRay(entry.renderer)) {
+                if (probe) {
+                    probeRead(entry.engine.get(), *probe, &probe->deep);
+                    probeDeep(result->deep, probe);
+                }
                 if (!HydraDeepHost::tidyAndCompact(entry.deepCompaction, cancel ? cancel->requestedFlag() : nullptr, &result->deep)) {
                     return false;
+                }
+                if (probe) {
+                    probeDeepAgainstFlat(result->deep, result->rgba, probe);
                 }
                 continue;
             }
@@ -3516,7 +3694,7 @@ RenderThread::makeEngine(EngineEntry& entry,
         if (cancel && cancel->requested()) {
             gStartupCancelBits.fetch_or(2, std::memory_order_relaxed);
         }
-        ++gEngineBuilds;
+        entry.engineBuild = ++gEngineBuilds;
         // The engine reports a delegate it could not start as coding errors and renders nothing.
         if (entry.engine->GetCurrentRendererId() != TfToken(renderer)) {
             for (TfErrorMark::Iterator it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
@@ -3882,6 +4060,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
     entry.trace.freshEngine = freshEngine;
+    entry.moonRayProbe = MoonRayProbe();
+    if (utilityProfile::probeEnabled() && MoonRayAovs::isMoonRay(renderer)) {
+        entry.moonRayProbe.pending = true;
+        entry.moonRayProbe.began = std::chrono::steady_clock::now();
+    }
     entry.samples = -1;
     entry.targetSamples = -1;
     entry.engineLost = false;
@@ -4130,6 +4313,14 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.totalSeconds = secondsOf(stats, "totalClockTime");
                 entry.trace.status = annotationOf(stats);
                 recordTimeline(&entry.trace, traceBegan, restartSeen);
+                if (entry.moonRayProbe.pending) {
+                    MoonRayProbe& probe = entry.moonRayProbe;
+                    if (moonRayPercentOf(stats) >= 0.) {
+                        probe.percentDone = moonRayPercentOf(stats);
+                        probe.arrival = moonRayArrivalOf(stats);
+                    }
+                    probe.loopEndMs = probeMs(probe);
+                }
                 int counted = -1;
                 if (tracerCounts) {
                     counted = moonRay ? (moonRayProgressed(stats) ? moonRaySamplesOf(stats, targetSamples, true, converged, samples) : -1) : samplesOf(stats, targetSamples);
@@ -4562,6 +4753,10 @@ RenderThread::cpuFrame(EngineEntry& entry,
         if (!color.valid()) {
             return false;
         }
+        MoonRayProbe& probe = entry.moonRayProbe;
+        if (probe.pending) {
+            probeRead(entry.engine.get(), probe, &probe.beauty);
+        }
         const HdFormat componentFormat = HdGetComponentFormat(color.format());
         const std::size_t components = HdGetComponentCount(color.format());
         const std::size_t componentSize = HdDataSizeOfFormat(componentFormat);
@@ -4583,6 +4778,9 @@ RenderThread::cpuFrame(EngineEntry& entry,
                 }
             }
         });
+        if (probe.pending) {
+            probe.beauty.hash = probeHash(kProbeHashSeed, rgba, result->rgba.size());
+        }
         exposeColor();
         entry.cpuPlanes |= 1u << HydraRender::ePlaneColor;
     }
@@ -4909,11 +5107,12 @@ RenderThread::frame(EngineEntry& entry,
         result->warning = entry.warning;
         result->errors = entry.errors;
         result->trace = entry.trace;
-        if (!readAovs(entry, cancel, aovPixels, deepFlat, result)) {
+        if (!readAovs(entry, cancel, aovPixels, deepFlat, entry.moonRayProbe.pending ? &entry.moonRayProbe : nullptr, result)) {
             *error = "The " + entry.rendererName + " render was cancelled.";
 
             return false;
         }
+        printMoonRayProbe(entry);
         result->device = entry.device;
 
         return true;
@@ -4939,7 +5138,7 @@ RenderThread::frame(EngineEntry& entry,
     result->warning = entry.warning;
     result->errors = entry.errors;
     result->trace = entry.trace;
-    if (!readAovs(entry, cancel, aovPixels, deepFlat, result)) {
+    if (!readAovs(entry, cancel, aovPixels, deepFlat, nullptr, result)) {
         *error = "The " + entry.rendererName + " render was cancelled.";
 
         return false;

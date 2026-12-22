@@ -2798,7 +2798,8 @@ public:
                                      double par = 1.,
                                      std::map<int, EffectInstancePtr>* reroutesMap = nullptr);
 
-    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel) WARN_UNUSED_RETURN;
+    // bypassCache neither reads nor fills the actions cache, for a hash that is never asked for again.
+    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel, bool bypassCache = false) WARN_UNUSED_RETURN;
 
     void getFrameRange_public(U64 hash, double *first, double *last, bool bypasscache = false);
 
@@ -4663,6 +4664,13 @@ private:
     RenderRoIRetCode evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
                                                 GeoDetailConstPtr* outputDetail,
                                                 std::string* errorMessage) WARN_UNUSED_RETURN;
+    // evaluateGeometryUnrecorded() once frameArgs, with the context the output is rendered under,
+    // are installed. actionCaches is false when this answer is not asked for again.
+    RenderRoIRetCode evaluateGeometryUnderArgs(const EvaluateGeometryArgs& args,
+                                               const ParallelRenderArgsPtr& frameArgs,
+                                               bool actionCaches,
+                                               GeoDetailConstPtr* outputDetail,
+                                               std::string* errorMessage) WARN_UNUSED_RETURN;
 
     bool onOverlayDrawListPenDown(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenMotion(double time, ViewIdx view, const QPointF& pos);

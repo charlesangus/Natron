@@ -11,7 +11,7 @@
 #
 # Usage:
 #   tools/ci/local/test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
-#   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--gdb] [debug|release|fast]
+#   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]
 #   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
 #   [GTEST_SHUFFLE=1] [GTEST_RANDOM_SEED=<n>] [GTEST_REPEAT=<n>] tools/ci/local/test.sh ctest ...
 #
@@ -70,7 +70,11 @@
 #                              NatronRenderer | head -n1` from the build dir).
 #   repeat <name> <N>      -> runs one ctest case N times, P instances at a time
 #                              (--parallel P, default 4), while `ctest -j 4 -E <name>`
-#                              runs the rest of the suite in the background as load.
+#                              runs the rest of the suite in the background as load
+#                              (--no-load skips it, for timing runs). The names in
+#                              NATRON_REPEAT_ENV_NAMES (space-separated) are unset for
+#                              the load, so variables meant for the iterations do not
+#                              reach the other tests.
 #                              <name> is a regex that must match exactly one ctest
 #                              test; the matched name and command line are printed.
 #                              The command comes from `ctest --show-only=json-v1`
@@ -145,10 +149,11 @@ USE_GDB=0
 REPEAT_NAME=""
 REPEAT_COUNT=""
 REPEAT_PARALLEL=4
+REPEAT_NO_LOAD=0
 REPEAT_TIMEOUT_OVERRIDE="${NATRON_REPEAT_TIMEOUT:-900}"
 ORIG_ARGS=("$@")
 USAGE="usage: test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
-       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--gdb] [debug|release|fast]"
+       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]"
 
 while [[ $# -gt 0 ]]; do
     arg="$1"
@@ -170,6 +175,9 @@ while [[ $# -gt 0 ]]; do
             fi
             REPEAT_PARALLEL="$1"
             shift
+            ;;
+        --no-load)
+            REPEAT_NO_LOAD=1
             ;;
         --timeout)
             if [[ $# -eq 0 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
@@ -528,12 +536,18 @@ PY
         LOAD_STARTED=0
         LOAD_RESTARTS=1
         start_load() {
-            setsid ctest -j 4 -E "${REPEAT_EXCLUDE}" --timeout 300 >> "${LOG_DIR}/load.log" 2>&1 < /dev/null &
+            local unset_args=() name
+            for name in ${NATRON_REPEAT_ENV_NAMES:-}; do
+                unset_args+=(-u "${name}")
+            done
+            setsid env ${unset_args[@]+"${unset_args[@]}"} ctest -j 4 -E "${REPEAT_EXCLUDE}" --timeout 300 >> "${LOG_DIR}/load.log" 2>&1 < /dev/null &
             LOAD_PID=$!
             LOAD_STARTED=${SECONDS}
         }
         : > "${LOG_DIR}/load.log"
-        start_load
+        if [[ "${REPEAT_NO_LOAD}" -eq 0 ]]; then
+            start_load
+        fi
 
         ITER_PIDS=()
         stop_iterations() {

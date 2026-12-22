@@ -87,8 +87,16 @@ struct SceneTransformKnobs {
     void create(KnobHolder* holder,
                 const KnobPagePtr& page);
 
+    // The same knobs, as children of a group.
+    void create(KnobHolder* holder,
+                const KnobGroupPtr& group);
+
     // Hides and disables the knobs, for a prim that has no transform.
     void setSecret(bool secret) const;
+
+private:
+    void createIn(KnobHolder* holder,
+                  const std::function<void(const KnobIPtr&)>& add);
 };
 
 /**

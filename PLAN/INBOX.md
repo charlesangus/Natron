@@ -567,3 +567,8 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - From natron-executor-5: PR #751 CI run 51096335477 (M484 - Image Kernel Binding And Wrangle, 6a0dd21fa4, debug ctest): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.7 s) and failed again on ctest's retry (23.2 s); `SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit` failed (711 ms) and passed on retry. M484 touches image kernels only. Failed jobs rerun.
 
 - **2026-12-22 · flake · refs M906** — F11 - Texture Painting release GUI gate 51108086498 (after merging main 7a881d251b): `m709_unthreaded_viewer_close` floatPane took 122.1 ms against its 100 ms limit (second time in two F11 gates), and `m224_brush_strokes` [eraser-no-white] failed "the viewer is dark before the stroke" (viewer grey 61,61,61 under the pen) — the clone section just before it passed; m224 passed in the previous F11 gate 51047475038. GUI-only rerun pending.
+
+### 2026-12-22T19:40:00Z — flake
+- refs: none
+- from: natron-executor-7
+- F26 - MaterialX Rendering PR CI (run 51099277018, ff9d1a68f2): the release-link OOM of `Tests/Tests` (`ld terminated with signal 9`) again; `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (37.6 s) and `GeoDisplayMarkersTest.ServedFogVolumeGetsAVolumeGuideAtItsPath` passed only on retry.

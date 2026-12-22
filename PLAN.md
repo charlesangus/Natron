@@ -168,7 +168,7 @@ future core work has solid ground to build on.
 | M45 | Native Tab Menu | done | M55 | amber-falcon | E10 | | | [M45-tabtabtab-native-tab-menu.md](PLAN/MILESTONES/M45-tabtabtab-native-tab-menu.md) |
 | M25 | GL Init FP Guard | done |  | bosley-native-nodes | E2 | | | [M25-debug-fp-trap-gl-init.md](PLAN/MILESTONES/M25-debug-fp-trap-gl-init.md) |
 | M29 | ~~Independent Repository~~ | cancelled |  |  | E2 | | | [M29-independent-repository.md](PLAN/MILESTONES/M29-independent-repository.md) |
-| M958 | MoonRay Deep Fog Test Flakes | doing | - | natron-executor-5 | E14 |  |  | [M958-moonray-deep-fog-test-flakes.md](PLAN/MILESTONES/M958-moonray-deep-fog-test-flakes.md) |
+| M958 | MoonRay Deep Fog Test Flakes | done | - | natron-executor-5 | E14 |  | | [M958-moonray-deep-fog-test-flakes.md](PLAN/MILESTONES/M958-moonray-deep-fog-test-flakes.md) |
 | M68 | Headless GL EGL | todo | M20, M63, M108 |  | E2 | | | [M68-headless-gl-egl-backend.md](PLAN/MILESTONES/M68-headless-gl-egl-backend.md) |
 | M19 | USD/Hydra Foundation | done | M17, M161, M107 |  | E9 | | | [M19-usd-hydra-foundation.md](PLAN/MILESTONES/M19-usd-hydra-foundation.md) |
 | M20 | 3D Node Vocabulary | done | M19 | bosley-native-nodes | E9 | | | [M20-3d-node-vocabulary.md](PLAN/MILESTONES/M20-3d-node-vocabulary.md) |
@@ -663,7 +663,7 @@ future core work has solid ground to build on.
 | M564 | USDConfigurePrim Node | done | M449 | natron-executor-1 | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | done | M449 | natron-executor-3 | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
 | M566 | USDCollection Node | done | M562 | natron-executor-6 | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |
-| M567 | USD Light Linking | doing | M562, M566 | natron-executor-5 | E27 | F38 | | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
+| M567 | USD Light Linking | done | M562, M566 | natron-executor-5 | E27 | F38 | | [M567-usd-light-linking.md](PLAN/MILESTONES/M567-usd-light-linking.md) |
 | M568 | USD Render Geometry Settings | done | M494 | natron-executor-7 | E27 | F26 | | [M568-usd-render-geometry-settings.md](PLAN/MILESTONES/M568-usd-render-geometry-settings.md) |
 | M569 | USDInline Node | done | - | natron-executor-1 | E27 | F38 | | [M569-usdinline-node.md](PLAN/MILESTONES/M569-usdinline-node.md) |
 | M570 | Scene Query Expression API | done | - | natron-executor-6 | E27 | F38 | | [M570-scene-query-expression-api.md](PLAN/MILESTONES/M570-scene-query-expression-api.md) |

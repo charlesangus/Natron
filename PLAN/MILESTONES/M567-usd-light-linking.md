@@ -143,3 +143,4 @@ What the sources say, to be proven by the probe: hdMoonray reads `lightLink` and
 - 2026-12-21 — Gate 4 (run 50899869419, Cycles fork d7dbc04a2f66 pinned in 88312b4979): ctest 1526 of 1526; usd_lightlink.py 267 of 267 after a script fix (run on the same build), usd_toolbar_menu.py 58 of 58. All tasks done; screenshots sent to the user.
 - 2026-12-21 — Review round 1 (Claude opus; Codex exited 1): 0 important, 4 nits (docs and hints), fixed in a413c51414. Gate 6 (after merging F38 with M569 and M573) green: 1529 tests (MoonRay deep flake on retry), usd_lightlink 267, usd_toolbar_menu 58.
 - 2026-12-21 — (user) Screenshots approved. F38 had moved under SceneNodeAuthoring and SceneOps (M565, M563), so it was merged in and gate 7 re-runs before the merge.
+- 2026-12-22 — Merged into feature/f38-scene-authoring-and-lighting as e327d55d06 (PR #753) after PR CI run 50981956972 (release runner shutdown, then link OOM, green on the third attempt).

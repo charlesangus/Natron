@@ -56,6 +56,7 @@
 #include "Engine/GeoDetailCacheEntry.h"
 #include "Engine/GpuContext.h"
 #include "Engine/Image.h"
+#include "Engine/NotificationCenter.h"
 #include "Engine/TLSHolder.h"
 
 #include "Engine/EngineFwd.h"
@@ -105,6 +106,7 @@ public:
     U64 _nodesGlobalMemoryUse; //< how much memory all the nodes are using (besides the cache)
     mutable QMutex errorLogMutex;
     std::list<LogEntry> errorLog;
+    std::unique_ptr<NotificationCenter> notificationCenter;
     size_t maxCacheFiles; //< the maximum number of files the application can open for caching. This is the hard limit * 0.9
     size_t currentCacheFilesCount; //< the number of cache files currently opened in the application
     mutable QMutex currentCacheFilesCountMutex; //< protects currentCacheFilesCount

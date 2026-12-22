@@ -106,8 +106,8 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(outputPAR)
                                 .arg(inputPAR);
-            Dialogs::warningDialog( QCoreApplication::translate("NodeGraph", "Different pixel aspect").toStdString(),
-                                    error.toStdString() );
+            Notifications::warning(QCoreApplication::translate("NodeGraph", "Different pixel aspect").toStdString(),
+                                   error.toStdString());
 
             return true;
         } else if (linkRetCode == Node::eCanConnectInput_differentFPS) {
@@ -118,30 +118,30 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(outputFPS)
                                 .arg(inputFPS);
-            Dialogs::warningDialog( QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
-                                    error.toStdString() );
+            Notifications::warning(QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
+                                   error.toStdString());
 
             return true;
         } else if (linkRetCode == Node::eCanConnectInput_groupHasNoOutput) {
             QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2, because it is a group which does not have an Output node.")
                             .arg( QString::fromUtf8( outputNode->getNode()->getLabel().c_str() ) )
                             .arg( QString::fromUtf8( inputNode->getNode()->getLabel().c_str() ) );
-            Dialogs::errorDialog( QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
-                                  error.toStdString() );
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
+                                 error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_multiResNotSupported) {
             QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2 because multi-resolution is not supported on %1, "
                                                         "which means that it cannot receive images with a lower left corner different than (0,0) and cannot have "
                                                         "multiple inputs/outputs with different image sizes.\n"
                                                         "To overcome this, use a Resize or Crop node upstream to change the image size. In some cases you might also need to make sure the input image size is the project size.").arg( QString::fromUtf8( outputNode->getNode()->getLabel().c_str() ) )
                             .arg( QString::fromUtf8( inputNode->getNode()->getLabel().c_str() ) );
-            Dialogs::errorDialog( QCoreApplication::translate("NodeGraph", "Multi-resolution not supported").toStdString(),
-                                  error.toStdString() );;
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Multi-resolution not supported").toStdString(),
+                                 error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_incompatibleDataKind) {
             QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2 because the data produced is incompatible with %3.")
                                 .arg(QString::fromUtf8(outputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(conflictingNode ? QString::fromUtf8(conflictingNode->getLabel().c_str()) : QString::fromUtf8(outputNode->getNode()->getLabel().c_str()));
-            Dialogs::errorDialog(QCoreApplication::translate("NodeGraph", "Incompatible data kind").toStdString(),
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Incompatible data kind").toStdString(),
                                  error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_incompatiblePorts) {
             std::string reason;
@@ -150,7 +150,7 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(outputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(reason.c_str()));
-            Dialogs::errorDialog(QCoreApplication::translate("NodeGraph", "Incompatible ports").toStdString(),
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Incompatible ports").toStdString(),
                                  error.toStdString());
         }
 
@@ -160,12 +160,13 @@ handleConnectionError(const NodeGuiPtr& outputNode,
     if ( (linkRetCode == Node::eCanConnectInput_ok) && outputNode->getNode()->getEffectInstance()->isReader() &&
          ( inputNode->getNode()->getPluginID() != PLUGINID_OFX_RUNSCRIPT) &&
          !inputNode->getNode()->getEffectInstance()->isWriter() ) {
-        Dialogs::warningDialog( QCoreApplication::translate("NodeGraph", "Reader input").toStdString(),
-                                QCoreApplication::translate("NodeGraph", "Connecting an input to a Reader node "
-                                                            "is only useful when connecting to the output of a Writer "
-                                                            "or RunScript node "
-                                                            "so that the Reader automatically reads an image "
-                                                            "when the render of the Writer or RunScript is done.").toStdString() );
+        Notifications::warning(QCoreApplication::translate("NodeGraph", "Reader input").toStdString(),
+                               QCoreApplication::translate("NodeGraph", "Connecting an input to a Reader node "
+                                                                        "is only useful when connecting to the output of a Writer "
+                                                                        "or RunScript node "
+                                                                        "so that the Reader automatically reads an image "
+                                                                        "when the render of the Writer or RunScript is done.")
+                                   .toStdString());
     }
 
     return true;

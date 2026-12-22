@@ -180,6 +180,11 @@ public:
     QStringList getLoadWarnings() const;
 
     /**
+     * @brief Builds the notification text for a load's warnings: the count and the first few of them.
+     **/
+    static QString describeLoadWarnings(const QStringList& warnings);
+
+    /**
      * @brief The active node of the project, at any depth, whose persistent ID is id, or null.
      * A deleted node is not found until an undo reactivates it. MT-safe.
      **/

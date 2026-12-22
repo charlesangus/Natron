@@ -1264,6 +1264,32 @@ public:
         return _geoGroupClasses;
     }
 
+    // An entry of a field's name menu: the name picking it writes, and a note shown beside it.
+    struct NameMenuEntry {
+        std::string name;
+        std::string note;
+    };
+
+    // Takes the menu's entries, or, when there are none, unavailable saying why. Main thread.
+    typedef std::function<void(const std::vector<NameMenuEntry>& entries, const std::string& unavailable)> NameMenuReply;
+
+    // Gathers the entries, on a worker if it needs to, and hands them to the reply on the main thread.
+    typedef std::function<void(const NameMenuReply& reply)> NameMenuProvider;
+
+    /**
+     * @brief Gives the field a menu beside it of names provider lists each time it opens; picking
+     * one replaces the field's text, which can still be typed freely. Set before the GUI is made.
+     **/
+    void setNameMenuProvider(const NameMenuProvider& provider)
+    {
+        _nameMenuProvider = provider;
+    }
+
+    const NameMenuProvider& getNameMenuProvider() const
+    {
+        return _nameMenuProvider;
+    }
+
     // What GeoGroupKnobs resolves the field with, for code that sees only the knob: the
     // GeoSelectionClassEnum values it reads the group in, in Group Type order, the one a group
     // naming no class reads as, and the choice knob outside the group knobs (an attribute class
@@ -1324,6 +1350,7 @@ private:
     std::string _geoGroupTypeKnob;
     int _geoGroupInput = 0;
     unsigned int _geoGroupClasses = 0;
+    NameMenuProvider _nameMenuProvider;
     std::vector<int> _geoGroupRuleClasses;
     int _geoGroupRuleFallback = 0;
     std::string _geoGroupClassKnob;

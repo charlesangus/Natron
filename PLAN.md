@@ -581,7 +581,7 @@ future core work has solid ground to build on.
 | M483 | Particle Kernel Graph Node | done | M482, M406 | natron-executor-5 | E25 | | | [M483-particle-kernel-graph-node.md](PLAN/MILESTONES/M483-particle-kernel-graph-node.md) |
 | M484 | Image Kernel Binding And Wrangle | doing | M360, M408 | natron-executor-5 | E25 | | | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
 | M485 | Image VOP Node | todo | M482, M484 |  | E25 | | | [M485-image-vop-node.md](PLAN/MILESTONES/M485-image-vop-node.md) |
-| M486 | Channel Network Core | doing | M351 | natron-executor-5 | E26 | F32 | | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
+| M486 | Channel Network Core | done | M351 | natron-executor-5 | E26 | F32 | | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
 | M487 | Channel Export And chop() | todo | M486 |  | E26 | F32 | | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
 | M488 | Channel Operators And Channel VOP | todo | M486, M482 |  | E26 | F32 | | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
 | M489 | Channel Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |

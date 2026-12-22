@@ -22,10 +22,6 @@
 #   alpha 0.5) and, in the hidden group "Off", Half (an RGBAF16 layer of 1.0 at 2,0).
 # tiles.kra, 8-bit RGBA 256x64: Strip, whose tiles at columns 0, 64 and 192 are red 40, 80 and
 #   160, with nothing stored at 128; mergedimage.png is black.
-# groups.kra, 8-bit RGBA 4x2 with no mergedimage.png, layers top to bottom: the pass-through group
-#   "Pass" (opacity 128) holding Over (opaque blue, inherit alpha); the isolated group "Solo"
-#   (inherit alpha, its compositeop normal) holding Inside (opaque red); and Background, opaque 64
-#   over columns 0 and 1 and transparent over 2 and 3.
 # cmyk.kra, a 2x2 CMYK document.
 import os
 import struct

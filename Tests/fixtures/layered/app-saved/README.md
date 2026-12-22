@@ -17,9 +17,8 @@ computes a composite.
 |---|---|---|---|
 | `clip-run.psd` | psd-tools, `tests/psd_files/clipping-order/clipping-independent-no-shapes-flag1.psd`, commit 10e6a5c9e69ce7844c3fa486ec61be6fbd50f913 (https://github.com/psd-tools/psd-tools) | MIT, Copyright (c) 2019 Kota Yamaguchi | 32x32 RGB 8-bit: bg, base and one clipped layer |
 | `pass-through-group.psd` | KDE Krita, `plugins/impex/psd/tests/data/group_layers.psd`, commit 008350bc241ddb82d2b19ae4797fddc864782265 (https://github.com/KDE/krita) | GPL, as the Krita repository (GPL-3.0 COPYING) | 100x100 RGBA 8-bit: a pass-through group of two layers over Background |
-| `nested-groups.psd` | ag-psd, `test/read/nested/src.psd`, commit 634ab454f12157beac609ecd81c549a6d89b2c6f (https://github.com/Agamnentzar/ag-psd) | MIT, Copyright (c) 2016 Agamnentzar | 1x1 RGB 8-bit: ten nested isolated groups |
 
-The MIT licence of psd-tools and ag-psd:
+The MIT licence of psd-tools:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software
 > and associated documentation files (the "Software"), to deal in the Software without

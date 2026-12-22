@@ -1,33 +1,3 @@
-"""M635 - Layered Flatten Clipping And Groups: a layered PSD read whose composite is synthesized from
-its layers matches the same PSD read through its stored composite.
-
-Fixtures (Tests/fixtures/layered/app-saved): clip-run.psd (bg, base and one clipped layer) and
-pass-through-group.psd (a pass-through group over Background). Each also exists under stripped/ with
-the composite marked absent, so the reader flattens the layers itself.
-
-Graph per document: Read(stored) and Read(stripped) each -> Reformat (impulse, black edge, scaled
-up) ; the stripped one -> Transform (impulse, black edge, moved right) ; both -> Merge -> Viewer.
-The scale-up is part of the comp, not a viewer transform. The viewer does not clip to the Merge's
-format, which is B's. The unscaled Reads are rendered to .pfm for the numeric checks.
-
-Checks, per document:
- 1. both Reads create and render a .pfm of the same size.
- 2. every channel of every pixel of the synthesized flatten is within 1/255 of the stored composite.
- 3. the stored composite holds at least three distinct colours, so the clipped layer or the group
-    is visible in it and the comparison is not between two flat images.
- 4. the stored Read reports a stored composite and the stripped Read a flattened one, so the
-    comparison cannot pass by reading the stored composite twice. The flatten is decoded to the
-    layers' 8-bit type like the stored composite, so a flatten within half a step of it rounds to
-    the same bytes and an exact match is expected.
- 5. the viewer, set to the colour plane, shows the side-by-side comp: two coloured regions, one in
-    each half.
-
-Screenshots: m635_flatten_side_by_side.png (clip-run) and m635_flatten_pass_through.png
-(pass-through-group), both crops of the viewer.
-
-Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and results.txt go to
-$NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
-"""
 import os
 import sys
 import time
@@ -89,7 +59,6 @@ try:
         return False
 
     def read_pfm(path):
-        """(width, height, floats) of a colour .pfm, or None."""
         with open(path, "rb") as f:
             data = f.read()
         fields = []
@@ -126,7 +95,6 @@ try:
     counter = [0]
 
     def render_pfm(source):
-        """Renders source through the writer to a fresh .pfm and returns its contents."""
         counter[0] += 1
         path = os.path.join(work_dir, "m635-%d.pfm" % counter[0])
         param(writer, "filename").setValue(path)
@@ -184,7 +152,6 @@ try:
         QApplication.processEvents()
 
     def coloured_columns(image):
-        """The viewer columns that hold a clearly coloured pixel on the middle row band."""
         columns = set()
         data = bytes(image.constBits())
         stride = image.bytesPerLine()

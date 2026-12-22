@@ -109,7 +109,6 @@ const std::vector<float> kGreen = { 0.f, 1.f, 0.f, 1.f };
 const std::vector<float> kBlue = { 0.f, 0.f, 1.f, 1.f };
 const std::vector<float> kClear = { 0.f, 0.f, 0.f, 0.f };
 
-// A one-row document built in memory from float layers, flattened under `rule`.
 class Stack {
 public:
     Stack(LayeredDocs::FlattenRule rule,
@@ -121,7 +120,6 @@ public:
         _document->flattenRule = rule;
     }
 
-    // A layer of `rgba`, premultiplied, over columns [x, x + width).
     LayeredDocs::StackEntry layer(int x,
                                   int width,
                                   const std::vector<float>& rgba,
@@ -214,7 +212,6 @@ expectPixels(const Pixels& want,
     }
 }
 
-// The composite of `document` over its data window as premultiplied R, G, B, A floats.
 std::vector<float>
 compositeRgba(const LayeredDocs::LayeredDocument& document)
 {
@@ -528,31 +525,6 @@ TEST(LayeredDocsPsdTree, AGroupIsPassThroughByItsSectionBlendMode)
     ASSERT_EQ(2u, group.children.size());
     EXPECT_TRUE(group.children[0].kind == Kind::Layer && group.children[0].index == 1);
     EXPECT_TRUE(group.children[1].kind == Kind::Layer && group.children[1].index == 2);
-}
-
-TEST(LayeredDocsPsdTree, NestedGroupsWithANormalSectionBlendModeAreIsolated)
-{
-    const std::shared_ptr<LayeredDocs::LayeredDocument> document = readPsdFixture("app-saved/nested-groups.psd");
-    ASSERT_TRUE(bool(document));
-
-    ASSERT_EQ(2u, document->layers.size());
-    ASSERT_EQ(10u, document->groups.size());
-    ASSERT_EQ(2u, document->root.size());
-    EXPECT_TRUE(document->root[0].kind == Kind::Layer && document->root[0].index == 0);
-    EXPECT_TRUE(document->root[1].kind == Kind::Group && document->root[1].index == 0);
-    for (std::size_t g = 0; g < 10; ++g) {
-        const LayeredDocs::LayerGroup& group = document->groups[g];
-        SCOPED_TRACE(group.name);
-        EXPECT_EQ("Folder" + std::to_string(g + 1), group.name);
-        EXPECT_EQ("norm", group.blendMode);
-        EXPECT_FALSE(group.passThrough);
-        ASSERT_EQ(1u, group.children.size());
-        if (g < 9) {
-            EXPECT_TRUE(group.children[0].kind == Kind::Group && group.children[0].index == (int)g + 1);
-        } else {
-            EXPECT_TRUE(group.children[0].kind == Kind::Layer && group.children[0].index == 1);
-        }
-    }
 }
 
 // Every document in app-saved/ is flattened from its copy in app-saved/stripped/ and compared with

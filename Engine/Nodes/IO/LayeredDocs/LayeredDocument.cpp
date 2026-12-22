@@ -654,7 +654,6 @@ namespace {
         }
     }
 
-    // `dst` moved towards `target`, which covers the same pixels, by `amount`.
     void
     mix(const FlattenTile& target,
         double amount,

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-# Writes stripped/<name> for every Photoshop file in this directory:
-#
-#   python3 Tests/fixtures/layered/app-saved/make-stripped-fixtures.py
-#
-# A stripped copy is the same file with the version info resource's "has real merged data" byte
-# cleared, so the reader ignores the stored composite and flattens the layers instead. Nothing
-# else changes: the copy is never composited here, so the stored composite stays the only
-# reference the flatten is compared with.
 import os
 import struct
 import sys

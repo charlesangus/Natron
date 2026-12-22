@@ -5,9 +5,10 @@ Fixtures (Tests/fixtures/layered/app-saved): clip-run.psd (bg, base and one clip
 pass-through-group.psd (a pass-through group over Background). Each also exists under stripped/ with
 the composite marked absent, so the reader flattens the layers itself.
 
-Graph per document: Read(stored) and Read(stripped) each -> Reformat (impulse, scaled up) ; the
-stripped one -> Transform (impulse, moved right) ; both -> Merge -> Viewer. The scale-up is part of
-the comp, not a viewer transform. The unscaled Reads are rendered to .pfm for the numeric checks.
+Graph per document: Read(stored) and Read(stripped) each -> Reformat (impulse, black edge, scaled
+up) ; the stripped one -> Transform (impulse, black edge, moved right) ; both -> Merge -> Viewer.
+The scale-up is part of the comp, not a viewer transform. The viewer does not clip to the Merge's
+format, which is B's. The unscaled Reads are rendered to .pfm for the numeric checks.
 
 Checks, per document:
  1. both Reads create and render a .pfm of the same size.
@@ -255,12 +256,17 @@ try:
             right = make("Reformat", 200, y + 120)
             move = make("Transform", 200, y + 240)
             merge = make("Merge", 100, y + 360)
+            # A Read's image repeats its edge outside its region: under the Merge the moved copy would
+            # smear its left column across the stored composite, and the unclipped viewer would
+            # stretch both edges across the gap and the margins.
             for scaler in (left, right):
                 param(scaler, "type").set("scale")
                 param(scaler, "scale").set(float(factor), float(factor))
                 require(set_choice(param(scaler, "filter"), "impulse"), "%s: the Reformat offers the impulse filter" % filename)
+                require(set_choice(param(scaler, "edgeMode"), "black"), "%s: the Reformat offers the black edge mode" % filename)
             param(move, "translate").set(float(shift), 0.0)
             require(set_choice(param(move, "filter"), "impulse"), "%s: the Transform offers the impulse filter" % filename)
+            require(set_choice(param(move, "edgeMode"), "black"), "%s: the Transform offers the black edge mode" % filename)
             connect(left, 0, stored)
             connect(right, 0, stripped)
             connect(move, 0, right)
@@ -269,6 +275,8 @@ try:
 
             viewer.disconnectInput(0)
             connect(viewer, 0, merge)
+            # The Merge takes B's format, which ends where the moved copy begins.
+            param(viewer, "clipToFormat").setValue(False)
             # The layered Reads put every document layer out as a plane beside the colour plane,
             # and the viewer may open on one of those layers instead of the composite.
             ok = yield ("until", lambda: COLOUR_PLANE_ITEM in layer_combo()[1], MENU_TIMEOUT_S)

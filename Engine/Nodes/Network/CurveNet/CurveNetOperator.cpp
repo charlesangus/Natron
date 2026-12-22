@@ -28,8 +28,10 @@
 #include <algorithm>
 #include <atomic>
 #include <exception>
+#include <map>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -109,6 +111,55 @@ rateMatchAttribute(const std::string& page)
                                               "the highest, the lowest, or none, which is an error.");
 }
 
+NetworkAttribute
+switchAttribute(const std::string& name,
+                const std::string& page,
+                bool defaultValue,
+                const std::string& hint)
+{
+    NetworkAttribute attribute = CurveNetGenerator::numberAttribute(name, page, defaultValue ? 1. : 0., 0., 1., hint);
+
+    attribute.knob = NetworkKnobKind::Bool;
+    attribute.hasDisplayMinimum = false;
+    attribute.hasDisplayMaximum = false;
+
+    return attribute;
+}
+
+NetworkAttribute
+integerAttribute(const std::string& name,
+                 const std::string& page,
+                 int defaultValue,
+                 int minimum,
+                 int displayMaximum,
+                 const std::string& hint)
+{
+    NetworkAttribute attribute = CurveNetGenerator::numberAttribute(name, page, defaultValue, minimum, displayMaximum, hint);
+
+    attribute.knob = NetworkKnobKind::Int;
+    attribute.hasMinimum = true;
+    attribute.minimum = minimum;
+
+    return attribute;
+}
+
+NetworkAttribute
+upDownAttribute(const std::string& name,
+                const std::string& page,
+                double defaultValue,
+                double displayMinimum,
+                double displayMaximum,
+                const std::string& hint)
+{
+    NetworkAttribute attribute = CurveNetGenerator::numberAttribute(name, page, defaultValue, displayMinimum, displayMaximum, hint);
+
+    attribute.dimensions = 2;
+    attribute.defaults = { defaultValue, defaultValue };
+    attribute.dimensionNames = { "up", "down" };
+
+    return attribute;
+}
+
 void
 addInputAttributes(NetworkNodeLayout* layout,
                    const std::string& page,
@@ -178,6 +229,81 @@ toFrames(double value,
          const CurveNetSampleSet::SampledCurve& curve)
 {
     return toFrames(value, units, curve.sampleRate(), curve.fps());
+}
+
+double
+unitsPerSample(CurveNetUnits units,
+               const CurveNetSampleSet::SampledCurve& curve)
+{
+    return 1. / toSamples(1., units, curve);
+}
+
+CurveNetCookContext
+curveContext(const CurveNetCookContext& context,
+             const CurveNetSampleSet::SampledCurve& curve)
+{
+    CurveNetCookSettings settings = context.settings();
+
+    settings.startFrame = curve.startFrame();
+    settings.sampleRate = curve.sampleRate();
+    settings.fps = curve.fps();
+    settings.sampleCount = std::max<std::size_t>(1, curve.sampleCount());
+    settings.endFrame = curve.frameAtIndex((double)(settings.sampleCount - 1));
+
+    return context.withSettings(settings);
+}
+
+const CurveNetKnobValues&
+CurveKnobValues::of(const std::string& curve) const
+{
+    static const CurveNetKnobValues zero = { { 0. } };
+    const std::unordered_map<std::string, std::size_t>::const_iterator found = readOfCurve.find(curve);
+
+    return (found == readOfCurve.end()) ? zero : reads[found->second];
+}
+
+bool
+sampleOverCurves(const CurveNetCookContext& context,
+                 const CurveNetSampleSetConstPtr& input,
+                 const std::string& scope,
+                 const KnobRead& read,
+                 CurveKnobValues* values,
+                 std::string* error)
+{
+    values->reads.clear();
+    values->readOfCurve.clear();
+    if (!input) {
+        return !context.isCancelled();
+    }
+    std::vector<std::string> names;
+    names.reserve(input->curveCount());
+    for (std::size_t c = 0; c < input->curveCount(); ++c) {
+        names.push_back(input->curve(c).name());
+    }
+    const std::vector<std::string> matched = matchCurveNames(scope, names);
+    const std::set<std::string> scoped(matched.begin(), matched.end());
+
+    typedef std::tuple<double, double, double, std::size_t> Timing;
+    std::map<Timing, std::size_t> readOfTiming;
+    for (std::size_t c = 0; c < input->curveCount(); ++c) {
+        const CurveNetSampleSet::SampledCurve& curve = input->curve(c);
+        if (!scoped.count(curve.name())) {
+            continue;
+        }
+        const Timing timing(curve.startFrame(), curve.sampleRate(), curve.fps(), curve.sampleCount());
+        std::map<Timing, std::size_t>::const_iterator found = readOfTiming.find(timing);
+        if (found == readOfTiming.end()) {
+            CurveNetKnobValues once;
+            if (!read(curveContext(context, curve), &once, error)) {
+                return false;
+            }
+            values->reads.push_back(std::move(once));
+            found = readOfTiming.insert(std::make_pair(timing, values->reads.size() - 1)).first;
+        }
+        values->readOfCurve[curve.name()] = found->second;
+    }
+
+    return !context.isCancelled();
 }
 
 CurveNetUnits

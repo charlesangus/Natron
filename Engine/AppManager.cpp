@@ -173,11 +173,17 @@
 #include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
@@ -2361,6 +2367,12 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetFetchPlugin();
     registerCurveNetWavePlugin();
     registerCurveNetNoisePlugin();
+    registerCurveNetLimitPlugin();
+    registerCurveNetSlopePlugin();
+    registerCurveNetAreaPlugin();
+    registerCurveNetFilterPlugin();
+    registerCurveNetLagPlugin();
+    registerCurveNetSpringPlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     registerKernelParameterPlugin();

@@ -118,6 +118,12 @@ public:
         return _settings.startFrame + (double)index * _settings.fps / _settings.sampleRate;
     }
 
+    /// The same inputs and cancel flag over other settings, reporting no progress.
+    CurveNetCookContext withSettings(const CurveNetCookSettings& settings) const
+    {
+        return CurveNetCookContext(settings, _inputs, _cancelled);
+    }
+
     std::size_t inputCount() const { return _inputs.size(); }
 
     CurveNetSampleSetConstPtr input(std::size_t index) const

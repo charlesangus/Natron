@@ -28,10 +28,14 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <functional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -74,6 +78,28 @@ NetworkAttribute unitsAttribute(const std::string& page);
 /// How several inputs of different sample rates are read, First Input by default.
 NetworkAttribute rateMatchAttribute(const std::string& page);
 
+/// An on/off attribute.
+NetworkAttribute switchAttribute(const std::string& name,
+                                 const std::string& page,
+                                 bool defaultValue,
+                                 const std::string& hint);
+
+/// A whole number at least minimum.
+NetworkAttribute integerAttribute(const std::string& name,
+                                  const std::string& page,
+                                  int defaultValue,
+                                  int minimum,
+                                  int displayMaximum,
+                                  const std::string& hint);
+
+/// A pair of numbers, the first for a curve going up and the second for one going down.
+NetworkAttribute upDownAttribute(const std::string& name,
+                                 const std::string& page,
+                                 double defaultValue,
+                                 double displayMinimum,
+                                 double displayMaximum,
+                                 const std::string& hint);
+
 /**
  * @brief Adds count curve inputs, named in, in1 ... in<count - 1>, to layout, and makes the
  * first shown of them its default ports; the others are revealed through the node graph's Show
@@ -106,6 +132,47 @@ double toFrames(double value,
 /// A choice index read from a units or rateMatch knob, clamped to the choices.
 CurveNetUnits unitsFromChoice(double index);
 CurveNetRateMatch rateMatchFromChoice(double index);
+
+/// The length of one sample step of curve in units: 1 / toSamples(1, units, curve).
+double unitsPerSample(CurveNetUnits units,
+                      const CurveNetSampleSet::SampledCurve& curve);
+
+/**
+ * @brief The context of a cook over the samples of one curve: its sample frames are the curve's,
+ * at least one sample long, with context's inputs and cancel flag.
+ **/
+CurveNetCookContext curveContext(const CurveNetCookContext& context,
+                                 const CurveNetSampleSet::SampledCurve& curve);
+
+/**
+ * @brief The values of one knob dimension over the samples of each curve of a set, read at
+ * each curve's own sample frames. Curves of the same start, rates and sample count share a read.
+ **/
+struct CurveKnobValues {
+    std::vector<CurveNetKnobValues> reads;
+    std::unordered_map<std::string, std::size_t> readOfCurve;
+
+    /// The values over the samples of the curve of that name; a single 0 for a curve not read.
+    const CurveNetKnobValues& of(const std::string& curve) const;
+};
+
+/// Reads one knob dimension over the samples of a context, as CurveNetNode::sampleKnob() does.
+typedef std::function<bool(const CurveNetCookContext& curveContext,
+                           CurveNetKnobValues* values,
+                           std::string* error)>
+    KnobRead;
+
+/**
+ * @brief Calls read once per distinct timing among the curves of input whose name scope matches,
+ * with curveContext() of the first such curve, and keeps what it reads in *values for each of
+ * those curves. False when cancelled, or with *error set.
+ **/
+bool sampleOverCurves(const CurveNetCookContext& context,
+                      const CurveNetSampleSetConstPtr& input,
+                      const std::string& scope,
+                      const KnobRead& read,
+                      CurveKnobValues* values,
+                      std::string* error);
 
 /// A copy of everything a curve was built from, its samples included.
 CurveNetDescription describe(const CurveNetSampleSet::SampledCurve& curve);

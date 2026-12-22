@@ -40,10 +40,16 @@
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
@@ -120,6 +126,12 @@ TEST_F(CurveNetwork, EveryKnobHasHintAndDocEntry)
     expectKnobsDocumented(PLUGINID_CURVE_WAVE, "curve_Wave.md");
     expectKnobsDocumented(PLUGINID_CURVE_NOISE, "curve_Noise.md");
     expectKnobsDocumented(PLUGINID_CURVE_FETCH, "curve_Fetch.md");
+    expectKnobsDocumented(PLUGINID_CURVE_LIMIT, "curve_Limit.md");
+    expectKnobsDocumented(PLUGINID_CURVE_SLOPE, "curve_Slope.md");
+    expectKnobsDocumented(PLUGINID_CURVE_AREA, "curve_Area.md");
+    expectKnobsDocumented(PLUGINID_CURVE_FILTER, "curve_Filter.md");
+    expectKnobsDocumented(PLUGINID_CURVE_LAG, "curve_Lag.md");
+    expectKnobsDocumented(PLUGINID_CURVE_SPRING, "curve_Spring.md");
     expectKnobsDocumented(PLUGINID_NATRON_CURVENETWORK, "CurveNetwork.md");
     expectKnobsDocumented(PLUGINID_CURVE_OUTPUT, nullptr);
 }

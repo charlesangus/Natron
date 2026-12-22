@@ -1,0 +1,97 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Network_CurveNet_CurveNetArea_h
+#define Engine_Nodes_Network_CurveNet_CurveNetArea_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <string>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
+
+#define PLUGINID_CURVE_AREA "curve_Area"
+
+#define kCurveNetAreaParamOrder "order"
+#define kCurveNetAreaParamFirstConstant "firstConstant"
+#define kCurveNetAreaParamSecondConstant "secondConstant"
+#define kCurveNetAreaParamThirdConstant "thirdConstant"
+#define kCurveNetAreaParamUnitValues "unitValues"
+#define kCurveNetAreaParamStart "start"
+#define kCurveNetAreaParamEnd "end"
+
+NATRON_NAMESPACE_ENTER
+
+// The choices of order, in order: how many times the curve is integrated, less one.
+enum class CurveNetAreaOrder {
+    First,
+    Second,
+    Third,
+};
+
+// The choices of unitValues, in order.
+enum class CurveNetAreaUnitValues {
+    Absolute,
+    RelativeToStartEnd,
+};
+
+/**
+ * @brief Replaces each scoped curve of its input with its running area (integral), once, twice
+ * or three times per Order, over unit of time Units, so in value times seconds by default.
+ *
+ * A pass integrates by the trapezoidal rule between the samples s and e: y[s] = 0,
+ * y[i] = y[i - 1] + (x[i - 1] + x[i]) * h / 2 up to e, with h the length of a sample in Units. It
+ * holds y[s] before s and y[e] after e, then adds the pass's constant (First, Second, Third
+ * Constant) to every sample. The next pass integrates that result.
+ *
+ * s and e are Start and End rounded to the nearest sample and kept inside the curve. With Unit
+ * Values Absolute they are times in Units from frame 0; Relative To Start End counts Start
+ * forward from the curve's first sample and End from its last, so 0 and 0 cover the whole curve.
+ * An End before Start integrates nothing. Every knob is one value for the cook.
+ **/
+class CurveNetArea
+    : public CurveNetNode {
+public:
+    static EffectInstance* BuildEffect(NodePtr node);
+
+    explicit CurveNetArea(NodePtr node);
+
+    virtual ~CurveNetArea();
+
+    virtual bool cook(const CurveNetCookContext& context,
+                      CurveNetSampleSet* out,
+                      std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+protected:
+    virtual void initializeKnobs() OVERRIDE FINAL;
+};
+
+// Registers the plug-in, once however often it is called; registerCurveNetPortTypes() comes first.
+void registerCurveNetAreaPlugin();
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Network_CurveNet_CurveNetArea_h

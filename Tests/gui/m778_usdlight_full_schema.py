@@ -3,7 +3,7 @@ portal outline and a spotlight's cone.
 
 Graph: a ground card and eight USDLights chained through USDMerge into Viewer1, drawn by Storm at
 1920x1080: Distant, Sphere, Rect, Disk, Cylinder, Dome and Portal lights, and a second Sphere with
-Enable Shaping on (Cone Angle 30, Cone Softness 0.3) pointing down at the card.
+Enable Shaping on (Cone Angle 50, Cone Softness 0.3) pointing down at the card.
 
 Checks:
   - the view renders with Storm;

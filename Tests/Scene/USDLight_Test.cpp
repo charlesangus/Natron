@@ -619,6 +619,37 @@ TEST_F(USDLightTest, DomePortalsBecomeRelationshipTargets)
     }
 }
 
+TEST_F(USDLightTest, DomePortalsWildcardsMatchOnlyTheNodesOwnLayer)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bool(light));
+    setType(light, "dome");
+    KnobStringPtr portals = knobOf<KnobString>(light, kUSDLightParamPortals);
+    ASSERT_TRUE(portals != nullptr);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+
+    {
+        SCOPED_TRACE("wildcard matching only the dome");
+        portals->setValue(std::string("/*"));
+        PXR_NS::UsdStageRefPtr stage;
+        const PXR_NS::UsdPrim prim = composeLight(light, &stage);
+        ASSERT_TRUE(prim.IsValid());
+        PXR_NS::SdfPathVector targets;
+        EXPECT_FALSE(prim.GetRelationship(PXR_NS::TfToken("portals")).GetTargets(&targets) && !targets.empty());
+        const std::string warning = warningOf(light);
+        EXPECT_NE(std::string::npos, warning.find(lightPath)) << warning;
+    }
+    {
+        SCOPED_TRACE("unparsable pattern");
+        portals->setValue(std::string("/World/(unclosed"));
+        ScenePayload payload;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed,
+                  light->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+        EXPECT_NE(std::string::npos, error.find("Portals:")) << error;
+    }
+}
+
 TEST_F(USDLightTest, AMissingRectTextureIsAuthoredWithAWarning)
 {
     QTemporaryDir dir;

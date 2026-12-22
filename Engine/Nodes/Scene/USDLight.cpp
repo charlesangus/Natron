@@ -308,14 +308,14 @@ USDLight::initializeKnobs()
     page->addKnob(length);
     _length = length;
     KnobBoolPtr treatAsPoint = makeBoolKnob(this, tr("Treat As Point"), kUSDLightParamTreatAsPoint,
-                                            tr("Renders the sphere light as a point of zero radius, keeping Radius for its power when Normalize "
-                                               "is on (treatAsPoint)."),
+                                            tr("A hint that renderers which benefit from non-area lighting may treat the sphere light as a point, "
+                                               "effectively a zero-radius sphere; renderers that only support area lights can disregard it (treatAsPoint)."),
                                             false);
     page->addKnob(treatAsPoint);
     _treatAsPoint = treatAsPoint;
     KnobBoolPtr treatAsLine = makeBoolKnob(this, tr("Treat As Line"), kUSDLightParamTreatAsLine,
-                                           tr("Renders the cylinder light as a line of zero radius, keeping Radius for its power when Normalize "
-                                              "is on (treatAsLine)."),
+                                           tr("A hint that renderers which benefit from non-area lighting may treat the cylinder light as a line, "
+                                              "effectively a zero-radius cylinder; renderers that only support area lights can disregard it (treatAsLine)."),
                                            false);
     page->addKnob(treatAsLine);
     _treatAsLine = treatAsLine;
@@ -430,14 +430,15 @@ USDLight::initializeKnobs()
     (void)shaping->addKnob(iesFile);
     _shapingIESFile = iesFile;
     KnobDoublePtr iesAngleScale = makeScalarKnob(this, tr("IES Angle Scale"), kUSDLightParamShapingIESAngleScale,
-                                                 tr("Rescales the IES profile's angles: positive values narrow it, negative values widen it "
-                                                    "(inputs:shaping:ies:angleScale)."),
+                                                 tr("Scales the latitude before the IES profile is sampled, shifting the samples toward its top (positive, scaling "
+                                                    "from theta 0) or bottom (negative, scaling from 180 degrees). A magnitude below 1 shrinks the angular "
+                                                    "range the profile covers and above 1 grows it; 0 leaves it unchanged (inputs:shaping:ies:angleScale)."),
                                                  0.);
     (void)shaping->addKnob(iesAngleScale);
     _shapingIESAngleScale = iesAngleScale;
     KnobBoolPtr iesNormalize = makeBoolKnob(this, tr("IES Normalize"), kUSDLightParamShapingIESNormalize,
-                                            tr("Divides the IES profile by its brightest value, so Intensity alone sets the light's peak "
-                                               "(inputs:shaping:ies:normalize)."),
+                                            tr("Scales the IES profile by its total power, integrated over all solid angle, so the profile shapes the light "
+                                               "while preserving its overall energy output (inputs:shaping:ies:normalize)."),
                                             false);
     (void)shaping->addKnob(iesNormalize);
     _shapingIESNormalize = iesNormalize;

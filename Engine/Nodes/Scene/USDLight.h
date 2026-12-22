@@ -173,7 +173,6 @@ private:
     // The IES profile the knob names, anchored, empty for none.
     std::string getIESPath() const;
 
-    // Whether the light type takes ShapingAPI.
     static bool isShapeable(LightTypeEnum type);
 
     bool authorLayer(const SceneLayerEdit& edit,

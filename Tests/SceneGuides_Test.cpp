@@ -44,6 +44,7 @@
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdLux/domeLight_1.h>
 #include <pxr/usd/usdLux/portalLight.h>
 #include <pxr/usd/usdLux/shapingAPI.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
@@ -268,6 +269,7 @@ TEST(SceneGuides, EachLightTypeHasLinesAtItsPosition)
         { "/Disk", SceneGuides::eGuideKindDiskLight, GfVec3d(5., 30., -2.) },
         { "/Cylinder", SceneGuides::eGuideKindCylinderLight, GfVec3d(5., 40., -2.) },
         { "/Dome", SceneGuides::eGuideKindDomeLight, GfVec3d(5., 50., -2.) },
+        { "/Dome1", SceneGuides::eGuideKindDomeLight, GfVec3d(5., 60., -2.) },
     };
     PXR_NS::UsdLuxDistantLight::Define(stage, PXR_NS::SdfPath("/Distant"));
     PXR_NS::UsdLuxSphereLight::Define(stage, PXR_NS::SdfPath("/Sphere")).CreateRadiusAttr().Set(2.f);
@@ -275,6 +277,7 @@ TEST(SceneGuides, EachLightTypeHasLinesAtItsPosition)
     PXR_NS::UsdLuxDiskLight::Define(stage, PXR_NS::SdfPath("/Disk"));
     PXR_NS::UsdLuxCylinderLight::Define(stage, PXR_NS::SdfPath("/Cylinder"));
     PXR_NS::UsdLuxDomeLight::Define(stage, PXR_NS::SdfPath("/Dome"));
+    PXR_NS::UsdLuxDomeLight_1::Define(stage, PXR_NS::SdfPath("/Dome1"));
     for (const Expected& e : expected) {
         PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath(e.path))).AddTranslateOp().Set(e.position);
     }

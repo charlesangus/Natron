@@ -42,6 +42,7 @@
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdLux/domeLight_1.h>
 #include <pxr/usd/usdLux/portalLight.h>
 #include <pxr/usd/usdLux/shapingAPI.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
@@ -290,7 +291,7 @@ getGuideKind(const UsdPrim& prim,
         *kind = eGuideKindDiskLight;
     } else if (prim.IsA<UsdLuxCylinderLight>()) {
         *kind = eGuideKindCylinderLight;
-    } else if (prim.IsA<UsdLuxDomeLight>()) {
+    } else if (prim.IsA<UsdLuxDomeLight>() || prim.IsA<UsdLuxDomeLight_1>()) {
         *kind = eGuideKindDomeLight;
     } else {
         *kind = eGuideKindOtherLight;

@@ -45,8 +45,9 @@ Texture Format, Pole Axis), Enable Shaping and the files (Texture File, IES File
 **Distant.** Angle (default 0.53 degrees) is `inputs:angle`, the angular diameter. The
 light shines along the prim's -Z axis.
 
-**Sphere.** Radius (`inputs:radius`) and Treat As Point (`treatAsPoint`), which renders the
-light as a point of zero radius and keeps Radius for its power when Normalize is on.
+**Sphere.** Radius (`inputs:radius`) and Treat As Point (`treatAsPoint`), a hint that renderers
+which benefit from non-area lighting may treat the light as a point (a zero-radius sphere);
+area-only renderers can disregard it.
 
 **Rect.** Width and Height (`inputs:width`, `inputs:height`) in the prim's XY plane,
 facing -Z. Texture File (`inputs:texture:file`) maps an image over the area.
@@ -54,8 +55,9 @@ facing -Z. Texture File (`inputs:texture:file`) maps an image over the area.
 **Disk.** Radius (`inputs:radius`) of a circle in the prim's XY plane, facing -Z.
 
 **Cylinder.** Radius and Length (`inputs:radius`, `inputs:length`) of a tube along the
-prim's X axis, emitting outwards, and Treat As Line (`treatAsLine`), which renders it as
-a line of zero radius and keeps Radius for its power when Normalize is on.
+prim's X axis, emitting outwards, and Treat As Line (`treatAsLine`), a hint that renderers
+which benefit from non-area lighting may treat it as a line (a zero-radius cylinder);
+area-only renderers can disregard it.
 
 **Dome.** Light from a sphere at infinity.
 - Texture File is `inputs:texture:file`, authored whether or not it resolves. When it does
@@ -98,8 +100,11 @@ hidden values hold.
   Focus Tint (`inputs:shaping:focusTint`, default black) is the colour off axis.
 - IES File (`inputs:shaping:ies:file`) is an IES profile, authored whether or not it
   resolves, with the same persistent warning as an unresolved texture. IES Angle Scale
-  (`inputs:shaping:ies:angleScale`, default 0) rescales its angles, and IES Normalize
-  (`inputs:shaping:ies:normalize`, default off) divides it by its brightest value.
+  (`inputs:shaping:ies:angleScale`, default 0) scales the latitude before
+  sampling: positive scales from theta 0 and negative from 180 degrees, a magnitude below 1
+  shrinks the angular range the profile covers and above 1 grows it, and 0 leaves it
+  unchanged. IES Normalize (`inputs:shaping:ies:normalize`, default off) scales the profile
+  by its total power over all solid angle, preserving the light's overall energy output.
 
 ## Shadow
 

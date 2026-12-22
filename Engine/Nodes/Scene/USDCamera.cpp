@@ -634,10 +634,10 @@ USDCamera::initializeKnobs()
                                              1., 0.);
 
     KnobGroupPtr lensGroup = createKnob<KnobGroup>(tr("Lens Distortion Settings"));
-    lensGroup->setName("lensDistortionSettings");
+    lensGroup->setName(kUSDCameraGroupLensDistortion);
     lensGroup->setHintToolTip(tr("The lens distortion authored on the camera, which nodes rendering through the camera can apply."));
     lensGroup->setDefaultValue(false);
-    page->addKnob(lensGroup);
+    lensPage->addKnob(lensGroup);
 
     KnobBoolPtr lensDistortion = createKnob<KnobBool>(tr("Lens Distortion"));
     lensDistortion->setName(kUSDCameraParamLensDistortion);

@@ -8,8 +8,9 @@ The node does not touch colour.
 The panel has three tabs. Controls holds Prim Path and the File (Read From File, File,
 Reload, Camera Prim, Frame Offset) and Transform groups. Lens holds Edit Lens, Projection
 and Focal Length, then the Aperture, Depth Of Field and Clipping groups; Clipping starts
-closed. Shutter And Exposure holds the Shutter and Exposure groups. A closed group only
-hides its knobs: they keep their values and still author.
+closed, and then the Lens Distortion group, which starts closed. Shutter And Exposure
+holds the Shutter and Exposure groups. A closed group only hides its knobs: they keep
+their values and still author.
 
 Lens knobs are in millimetres and are written in USD's camera units, tenths of a
 scene unit: a USD value is `mm / (100 x metersPerUnit)`, with metersPerUnit

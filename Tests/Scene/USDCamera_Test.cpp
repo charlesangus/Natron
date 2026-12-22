@@ -52,6 +52,7 @@
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -597,6 +598,20 @@ struct GroupSpec {
     bool opened;
     std::vector<std::string> children;
 };
+
+std::vector<std::string>
+lensDistortionChildren()
+{
+    std::vector<std::string> names = { kUSDCameraParamLensDistortion, kUSDCameraParamLensName, "model" };
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        names.push_back(def.name);
+    }
+    names.push_back(kSceneLensAttrUseCameraIntrinsics);
+    names.push_back(kSceneLensAttrReferenceSize);
+    names.push_back(kSceneLensAttrPixelAspectRatio);
+
+    return names;
+}
 } // namespace
 
 TEST_F(USDCameraTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
@@ -612,7 +627,7 @@ TEST_F(USDCameraTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
     };
     const std::vector<PageSpec> pages = {
         { "", { kSceneParamPrimPath, kUSDCameraGroupFile, kUSDCameraGroupTransform }, { { kUSDCameraGroupFile, "File", true, { kUSDCameraParamReadFromFile, kUSDCameraParamFile, kUSDCameraParamReload, kUSDCameraParamCameraPrim, kUSDCameraParamFrameOffset } }, { kUSDCameraGroupTransform, "Transform", true, { kUSDCameraParamEditTransform, kSceneParamTranslate, kSceneParamRotate, kSceneParamScale, kSceneParamUniformScale, kSceneParamRotateOrder } } } },
-        { kUSDCameraPageLens, { kUSDCameraParamEditLens, kUSDCameraParamProjection, kUSDCameraParamFocalLength, kUSDCameraGroupAperture, kUSDCameraGroupDepthOfField, kUSDCameraGroupClipping }, { { kUSDCameraGroupAperture, "Aperture", true, { kUSDCameraParamHorizontalAperture, kUSDCameraParamVerticalAperture, kUSDCameraParamHorizontalApertureOffset, kUSDCameraParamVerticalApertureOffset } }, { kUSDCameraGroupDepthOfField, "Depth Of Field", true, { kUSDCameraParamFStop, kUSDCameraParamFocusDistance } }, { kUSDCameraGroupClipping, "Clipping", false, { kUSDCameraParamEditClipping, kUSDCameraParamNear, kUSDCameraParamFar } } } },
+        { kUSDCameraPageLens, { kUSDCameraParamEditLens, kUSDCameraParamProjection, kUSDCameraParamFocalLength, kUSDCameraGroupAperture, kUSDCameraGroupDepthOfField, kUSDCameraGroupClipping, kUSDCameraGroupLensDistortion }, { { kUSDCameraGroupAperture, "Aperture", true, { kUSDCameraParamHorizontalAperture, kUSDCameraParamVerticalAperture, kUSDCameraParamHorizontalApertureOffset, kUSDCameraParamVerticalApertureOffset } }, { kUSDCameraGroupDepthOfField, "Depth Of Field", true, { kUSDCameraParamFStop, kUSDCameraParamFocusDistance } }, { kUSDCameraGroupClipping, "Clipping", false, { kUSDCameraParamEditClipping, kUSDCameraParamNear, kUSDCameraParamFar } }, { kUSDCameraGroupLensDistortion, "Lens Distortion Settings", false, lensDistortionChildren() } } },
         { kUSDCameraPageShutterAndExposure, { kUSDCameraGroupShutter, kUSDCameraGroupExposure }, { { kUSDCameraGroupShutter, "Shutter", true, { kUSDCameraParamEditShutter, kUSDCameraParamShutter, kUSDCameraParamShutterPosition, kUSDCameraParamShutterOpen, kUSDCameraParamShutterClose } }, { kUSDCameraGroupExposure, "Exposure", true, { kUSDCameraParamEditExposure, kUSDCameraParamExposure, kUSDCameraParamExposureTime, kUSDCameraParamExposureIso, kUSDCameraParamExposureFStop, kUSDCameraParamExposureResponsivity } } } },
     };
     for (const PageSpec& spec : pages) {

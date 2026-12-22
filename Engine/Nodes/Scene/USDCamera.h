@@ -51,6 +51,7 @@
 #define kUSDCameraGroupClipping "clippingGroup"
 #define kUSDCameraGroupShutter "shutterGroup"
 #define kUSDCameraGroupExposure "exposureGroup"
+#define kUSDCameraGroupLensDistortion "lensDistortionSettings"
 #define kUSDCameraParamProjection "projection"
 #define kUSDCameraParamFocalLength "focalLength"
 #define kUSDCameraParamHorizontalAperture "horizontalAperture"

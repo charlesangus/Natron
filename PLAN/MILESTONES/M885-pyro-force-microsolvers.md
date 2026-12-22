@@ -59,7 +59,14 @@ Adds four microsolvers:
     - GPU matches CPU within 1e-5.
   - size: L
 
+- [ ] M885.P1.T4 — GUI check: forces move the smoke
+  - files: `Tests/gui/m885_pyro_forces.py` (new; follow `Tests/gui/m884_pyro_cache.py`)
+  - approach: GeoPrimitive → PyroSource → VolumeRasterizeAttributes ("density temperature") → PyroSolver, with PyroBuoyancy → PyroWind chained on the solver's Forces input. Solve 24 frames; check the output bounds grow upward and drift +x versus frame 1, and save a frame-24 screenshot.
+  - verify: passes in a remote `--gui Tests/gui/m885_pyro_forces.py` gate.
+  - size: M
+
 **Verification gate:** full ctest green including `PyroForceNodes_Test` (CPU and lavapipe); `Tests/gui/m885_pyro_forces.py` passes under Xvfb (PyroSource → PyroSolver ← Buoyancy → Wind; solve 24 frames; the bounds grow upward and drift +x; screenshot to the user).
 
 ## Decisions
 - 2026-12-19 — The M882 knob map (`.local/tmp/f35/knob-map.md`, open items listed in M882's Decisions) assigns knobs to this milestone; read it at start.
+- 2026-12-22 — Freshness check at claim: T4 added (the gate names `m885_pyro_forces.py`, which no task created). Round-1 force code was deleted from `PyroSolver.cpp` in M884 (00ec7326b6), so "round-1 output" references come from the pre-M884 tree (`git show 53e1fad727^:Engine/Nodes/Pyro/PyroSolver.cpp`, plus the M883 steps in `Engine/Geo/Pyro/PyroForces.*`). From M884: wind uses `PyroMicrosolverStep::prepareGpu` for the velocity background, and `PyroSolver::stepperFrom` must set the velocity background from the `vel` grid before `setActiveTiles` for an exact resume with wind. The test helper `PyroMicrosolverTestSupport.h` has a push microsolver to copy the node pattern from.

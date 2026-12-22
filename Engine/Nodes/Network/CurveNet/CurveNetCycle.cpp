@@ -61,6 +61,7 @@ cycleLayout()
     layout.description = "Repeats curves before and after themselves, optionally mirrored, stepped so each cycle "
                          "carries on from the last, or blended so the cycles join without a jump.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetCycle.png";
     layout.category = "Time";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kCyclePage };

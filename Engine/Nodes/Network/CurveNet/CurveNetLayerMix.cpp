@@ -59,6 +59,7 @@ layerMixLayout()
     layout.description = "Mixes layers of curves onto a base curve by weight, each layer replacing or adding to what "
                          "is below it, with mute and solo per layer.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetLayerMix.png";
     layout.category = "Combine";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kLayerMixPage };

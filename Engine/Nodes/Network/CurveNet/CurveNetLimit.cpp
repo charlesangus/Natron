@@ -58,6 +58,7 @@ limitLayout()
     layout.description = "Keeps curves within a range by clamping, looping or zigzagging them, and steps their values or "
                          "their timing into even increments.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetLimit.png";
     layout.category = "Filters";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kLimitPage };

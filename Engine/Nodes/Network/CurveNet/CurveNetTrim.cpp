@@ -56,6 +56,7 @@ trimLayout()
     layout.description = "Shortens or lengthens curves to an interval, or cuts an interval out of them and joins the "
                          "rest.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetTrim.png";
     layout.category = "Time";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kTrimPage };

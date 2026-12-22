@@ -1,0 +1,229 @@
+"""Curve kernels inside a Curve Network, used at 1920x1080.
+
+Builds a Wave feeding a Curve Wrangle whose snippet is @V *= 2, and a Curve Kernel Graph that the
+script dives into to build Read Attribute V -> Multiply by 2 -> Write Attribute V. Both curves are
+read off the curve editor's pixels against twice the wave's own formula, so the graph's curve
+equals the wrangle's. The kernel graph's View Code then opens on the generated code, and selecting
+the Multiply highlights lines within it.
+
+A plot is read off the pixels of the curve editor, so values agree to a few pixels, not exactly.
+
+Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_kernel_graph_workflow.py <Natron binary>
+
+Shots, one per state: curve_kernel_wrangle_panel.png (the wrangle's panel),
+curve_kernel_graph_inside.png (the kernel graph's own network) and
+curve_kernel_graph_view_code.png (View Code over the kernel graph).
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+WATCHDOG_S = 400
+SETTLE_MS = 500
+FPS = 24.0
+FIRST, LAST = 1, 25
+FACTOR = 2.0
+SNIPPET = "@V *= 2;"
+ATTRIBUTE = "V"
+
+try:
+    import math
+
+    from PySide6.QtWidgets import QDialog, QLabel, QPushButton
+
+    import guitest as gt
+    import port_graph_util as pg
+    import shader_graph_util as sgu
+    import curve_plot_util as cp
+    from curve_editor_rows import curve_rows
+    from guitest import check, report, require
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    # A child wrapper dies with a temporary parent wrapper, so every widget and node found is kept here.
+    _held = []
+
+    def hold(w):
+        if w is not None and not any(x is w for x in _held):
+            _held.append(w)
+        return w
+
+    def doubled(frame):
+        """Twice the Wave node's sine at its defaults: a period of one second, no phase, bias or offset."""
+        return FACTOR * math.sin(2.0 * math.pi * frame / FPS)
+
+    def children_of(group, plugin_id):
+        return [hold(n) for n in group.getChildren() if n.getPluginID() == plugin_id]
+
+    def guarded(name, gen):
+        try:
+            yield from gen
+        except Exception:
+            check(False, "%s: script error: %s" % (name, traceback.format_exc()))
+
+    def panel_labels():
+        labels = set()
+        for panel in cp.visible_panels():
+            labels |= set(w.text().strip().rstrip(":") for w in panel.findChildren(QLabel) if w.isVisible())
+        return labels
+
+    def view_code_dialogs():
+        win = hold(sgu.main_window())
+        return [hold(d) for d in win.findChildren(QDialog, "kernelCodeDialog") if d.isVisible()] if win is not None else []
+
+    def code_state(dialog):
+        return (list(dialog.property("highlightedLines") or []),
+                int(dialog.property("errorLine") or 0),
+                int(dialog.property("lineCount") or 0))
+
+    def attribute_node(builder, plugin_id, x, y):
+        node = sgu.create(app, plugin_id, x, y, builder)
+        node.getParam("name").setValue(ATTRIBUTE)
+        node.getParam("type").set("float")
+        return hold(node)
+
+    def multiplier_knob(multiply):
+        """The knob behind Multiply's unconnected input2: a typed knob per signature type when the
+        port takes more than one type."""
+        for name in ("input2_float", "input2"):
+            knob = multiply.getParam(name)
+            if knob is not None:
+                return knob
+        return None
+
+    def check_plot(node, label):
+        ok, control, missed = yield from cp.show(node, "wave", doubled, FIRST, LAST)
+        check(ok, "%s's wave is drawn at twice the wave's values (missed %r)" % (label, missed))
+        check(control, "the check of %s tells a shifted plot apart" % label)
+
+    class Session:
+        network = None
+        wave = None
+        wrangle = None
+        kernel = None
+        multiply = None
+
+    S = Session()
+
+    def state_wrangle():
+        gt.section("wrangle")
+        S.network = hold(sgu.create(app, "CurveNetwork", 0, 0))
+        yield from pg.show_builder(app, S.network)
+        outputs = children_of(S.network, "curve_Output")
+        require(len(outputs) == 1, "the network has an Output")
+        S.wave = hold(sgu.create(app, "curve_Wave", 0, -300, S.network))
+        S.wrangle = hold(sgu.create(app, "curve_Wrangle", 0, -150, S.network))
+        outputs[0].setPosition(0, 0)
+        check(cp.connect(S.wave, S.wrangle, "in"), "the Curve Wrangle reads Wave")
+        check(outputs[0].connectInput(0, S.wrangle), "Output reads the Curve Wrangle")
+        S.wrangle.getParam("snippet").setValue(SNIPPET)
+        yield ("sleep", SETTLE_MS)
+        check(not gt.node_error(S.wrangle), "the Curve Wrangle has no error (%r)" % gt.node_error(S.wrangle))
+
+        check(cp.open_panel(app, S.network, S.wrangle), "opened the Curve Wrangle's panel")
+        check(cp.make_curve_editor_current(), "brought the curve editor to the front")
+        ok = yield ("until", lambda: curve_rows(S.wrangle) == ["wave"], cp.WAIT_S)
+        check(ok, "the Curve Wrangle shows one curve row, wave (%r)" % (curve_rows(S.wrangle),))
+        yield from check_plot(S.wrangle, "the Curve Wrangle")
+        labels = panel_labels()
+        check("Snippet" in labels, "the Curve Wrangle's panel shows Snippet (%r)" % sorted(labels)[:20])
+        check("Scope" in labels, "the Curve Wrangle's panel shows Scope")
+        cp.check_fits("wrangle")
+        gt.shot("curve_kernel_wrangle_panel.png")
+
+    def state_kernel_graph():
+        gt.section("kernel graph")
+        S.kernel = hold(sgu.create(app, "curve_KernelGraph", 300, -150, S.network))
+        check(cp.connect(S.wave, S.kernel, "in"), "the Curve Kernel Graph reads Wave")
+        gt.close_all_panels()
+        graph = yield from pg.show_builder(app, S.kernel)
+        inputs = children_of(S.kernel, "kernel_GraphInput")
+        check(len(inputs) == 2, "the kernel graph holds two Input nodes (got %d)" % len(inputs))
+        outputs = children_of(S.kernel, "kernel_Output")
+        check(len(outputs) == 1, "the kernel graph holds an Output (got %d)" % len(outputs))
+
+        read = attribute_node(S.kernel, "kernel_ReadAttribute", 0, 300)
+        S.multiply = hold(sgu.create(app, "kernel_Multiply", 0, 450, S.kernel))
+        write = attribute_node(S.kernel, "kernel_WriteAttribute", 0, 600)
+        S.multiply.getParam("signature").set("float")
+        yield ("sleep", SETTLE_MS)
+        sgu.connect(read, "value", S.multiply, "input1")
+        sgu.connect(S.multiply, "product", write, "value")
+        knob = multiplier_knob(S.multiply)
+        require(knob is not None, "the Multiply has a knob for input2")
+        knob.setValue(FACTOR)
+        check(sgu.input_source(S.multiply, "input1") == read.getScriptName(), "the Multiply reads Read Attribute V")
+        check(sgu.input_source(write, "value") == S.multiply.getScriptName(), "Write Attribute V reads the Multiply")
+
+        ok = yield ("until", lambda: ATTRIBUTE in str(S.kernel.getParam("generatedCode").get()), cp.WAIT_S)
+        check(ok, "the kernel graph generates code that writes %s" % ATTRIBUTE)
+        check(int(S.kernel.getParam("codeErrorLine").get()) == 0, "the generated code has no error line")
+        check(not gt.node_error(S.kernel), "the kernel graph has no error (%r)" % gt.node_error(S.kernel))
+        pg.frame(graph, S.multiply)
+        yield ("sleep", SETTLE_MS)
+        cp.check_fits("kernel graph")
+        gt.shot("curve_kernel_graph_inside.png")
+
+        gt.section("kernel graph curve")
+        yield from pg.show_builder(app, S.network)
+        check(cp.open_panel(app, S.network, S.kernel), "opened the Curve Kernel Graph's panel")
+        check(cp.open_panel(app, S.network, S.wrangle, only=False), "opened the Curve Wrangle's panel")
+        check(cp.make_curve_editor_current(), "brought the curve editor to the front")
+        ok = yield ("until", lambda: curve_rows(S.kernel) == ["wave"], cp.WAIT_S)
+        check(ok, "the Curve Kernel Graph shows one curve row, wave (%r)" % (curve_rows(S.kernel),))
+        yield from check_plot(S.kernel, "the Curve Kernel Graph")
+        yield from check_plot(S.wrangle, "the Curve Wrangle beside it")
+
+    def state_view_code():
+        gt.section("view code")
+        graph = yield from pg.show_builder(app, S.network)
+        ok = yield from sgu.focus_graph(graph)
+        require(ok, "the network's graph is active")
+        check(cp.open_panel(app, S.network, S.kernel), "opened the Curve Kernel Graph's panel")
+        ok = yield ("until", lambda: bool(cp.visible_panels()), cp.WAIT_S)
+        require(ok, "the properties panel is showing")
+
+        def view_code_buttons():
+            return [hold(b) for p in cp.visible_panels() for b in p.findChildren(QPushButton)
+                    if b.isVisible() and b.text() == "View Code"]
+
+        ok = yield ("until", lambda: len(view_code_buttons()) == 1, cp.WAIT_S)
+        require(ok, "the Curve Kernel Graph's panel has a View Code button (got %d)" % len(view_code_buttons()))
+        view_code_buttons()[0].click()
+        ok = yield ("until", lambda: bool(view_code_dialogs()), cp.WAIT_S)
+        require(ok, "View Code opens a dialog")
+        dialog = view_code_dialogs()[0]
+        yield from pg.show_builder(app, S.kernel)
+        app.selectNode(S.multiply, True)
+        ok = yield ("until", lambda: bool(code_state(dialog)[0]), cp.WAIT_S)
+        lines, error_line, line_count = code_state(dialog)
+        check(ok, "selecting the Multiply highlights lines of the code (got %r)" % lines)
+        check(line_count > 0 and all(1 <= n <= line_count for n in lines),
+              "the highlighted lines %r lie within the %d lines of code" % (lines, line_count))
+        check(error_line == 0, "a network that compiles has no error line (got %d)" % error_line)
+        report("NOTE View Code: %d lines, highlighted %r" % (line_count, lines))
+        yield ("sleep", SETTLE_MS)
+        cp.check_fits("view code")
+        gt.shot("curve_kernel_graph_view_code.png")
+        dialog.close()
+        yield ("sleep", SETTLE_MS)
+
+    def steps():
+        yield from cp.start(app, FIRST, LAST, FPS)
+        for name, state in (("wrangle", state_wrangle), ("kernel graph", state_kernel_graph),
+                            ("view code", state_view_code)):
+            yield from guarded(name, state())
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

@@ -64,6 +64,7 @@ blendLayout()
     layout.description = "Blends the curves of several inputs by weight curves, proportionally or as differences from a "
                          "base, with rotations blended along the shortest path.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetBlend.png";
     layout.category = "Combine";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kBlendPage };

@@ -56,6 +56,7 @@ switchLayout()
     layout.description = "Passes one of its inputs through unchanged, picked by Index or by the value of the first "
                          "input's first curve.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetSwitch.png";
     layout.category = "Combine";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kSwitchPage };

@@ -53,6 +53,7 @@ areaLayout()
     layout.description = "Turns curves into the running area under them: a speed into a position, an acceleration into "
                          "a speed. It undoes Slope, up to the constants.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetArea.png";
     layout.category = "Filters";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kAreaPage };

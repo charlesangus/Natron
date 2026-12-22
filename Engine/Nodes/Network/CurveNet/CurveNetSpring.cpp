@@ -56,6 +56,7 @@ springLayout()
     layout.description = "Makes curves move like a mass on a damped spring, pulled towards their input or pushed by "
                          "it, so that they bounce and settle.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetSpring.png";
     layout.category = "Filters";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kSpringPage };

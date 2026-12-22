@@ -77,6 +77,7 @@ mathLayout()
     layout.description = "Combines curves within each input and across inputs, and offsets, scales and remaps their "
                          "values.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetMath.png";
     layout.category = "Combine";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kMathPage };

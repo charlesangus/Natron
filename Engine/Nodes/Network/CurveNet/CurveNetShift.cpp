@@ -56,6 +56,7 @@ shiftLayout()
     layout.description = "Moves curves in time, keeping their samples: their first or last sample is placed at a new "
                          "time, or moved by an offset.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetShift.png";
     layout.category = "Time";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kShiftPage };

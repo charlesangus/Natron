@@ -77,6 +77,7 @@ expressionLayout()
                          "@Frame, its time @Time and the second input's curve of the same name @opinput1_V. The curves "
                          "take up to six expressions in turn.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetExpression.png";
     layout.category = "Kernels";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kExpressionPage };

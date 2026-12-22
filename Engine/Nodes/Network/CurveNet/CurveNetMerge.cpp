@@ -55,6 +55,7 @@ mergeLayout()
     layout.label = "Merge";
     layout.description = "Puts the curves of all its inputs in one set, in input order, on one common frame range.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetMerge.png";
     layout.category = "Combine";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kMergePage };

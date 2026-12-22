@@ -2362,7 +2362,7 @@ AppManager::loadBuiltinNodePlugins()
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
     registerBuiltInPlugin<CurveNetwork>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/CurveNetwork.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_CURVENETWORK, CurveNetwork::builderTargets());
-    registerBuiltInPlugin<CurveKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, true);
+    registerBuiltInPlugin<CurveKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/CurveKernelGraph.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_CURVE_KERNELGRAPH, CurveKernelGraph::builderTargets(), false, CurveKernelGraph::hostTargets());
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);

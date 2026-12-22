@@ -56,6 +56,7 @@ filterLayout()
     layout.description = "Smooths curves with a Gaussian or box kernel, finds or sharpens their edges, or removes "
                          "single-sample spikes.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetFilter.png";
     layout.category = "Filters";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kFilterPage };

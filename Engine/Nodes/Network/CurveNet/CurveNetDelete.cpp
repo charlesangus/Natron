@@ -61,6 +61,7 @@ deleteLayout()
     layout.description = "Removes curves, or keeps only them: curves are selected by name or number, by where their "
                          "values lie, and by whether they are constant.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetDelete.png";
     layout.category = "Combine";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kDeletePage };

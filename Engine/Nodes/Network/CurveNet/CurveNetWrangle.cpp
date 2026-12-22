@@ -66,6 +66,7 @@ wrangleLayout()
                          "Its user parameters are read with ch and its relatives, at every sample when they are "
                          "animated.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetWrangle.png";
     layout.category = "Kernels";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kWranglePage };

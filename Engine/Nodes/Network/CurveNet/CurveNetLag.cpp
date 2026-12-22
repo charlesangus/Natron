@@ -59,6 +59,7 @@ lagLayout()
     layout.description = "Makes curves follow their input late and smoothly, with separate times for rising and "
                          "falling, an optional overshoot, and optional limits on speed and acceleration.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetLag.png";
     layout.category = "Filters";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kLagPage };

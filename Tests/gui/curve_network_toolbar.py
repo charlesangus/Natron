@@ -1,8 +1,8 @@
 """A GUI test that inside a curve network the left toolbar and the Tab menu offer curve nodes
-only: the toolbar has a Generators button listing Constant, Wave, Noise and Fetch Knob, each with an
-icon, and one button for Backdrop and Dot, without Input; the Tab menu lists the same node types
-and no shader, kernel or image node; and the main graph's toolbar has its groupings again. It is
-driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
+only: the toolbar has a Generators, a Filters, a Time, a Combine and a Kernels button, each listing
+its curve nodes with an icon, and one button for Backdrop and Dot, without Input; the Tab menu lists
+the same node types and no shader, image or kernel_* node; and the main graph's toolbar has its
+groupings again. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
@@ -21,7 +21,16 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STARTUP_TIMEOUT_S = 60.0
 WATCHDOG_S = 280
 SETTLE_MS = 500
-GENERATORS = ("curve_Constant", "curve_Wave", "curve_Noise", "curve_Fetch")
+CATEGORIES = {
+    "Generators": ("curve_Constant", "curve_Wave", "curve_Noise", "curve_Fetch"),
+    "Filters": ("curve_Limit", "curve_Slope", "curve_Area", "curve_Filter", "curve_Lag", "curve_Spring"),
+    "Time": ("curve_Shift", "curve_Trim", "curve_Cycle", "curve_Stretch", "curve_Resample"),
+    "Combine": ("curve_Rename", "curve_Delete", "curve_Switch", "curve_Merge", "curve_Math", "curve_Blend",
+                "curve_LayerMix"),
+    "Kernels": ("curve_Wrangle", "curve_Expression", "curve_KernelGraph"),
+}
+CURVE_NODES = tuple(pid for ids in CATEGORIES.values() for pid in ids)
+BUTTON_COUNT = len(CATEGORIES) + 1
 UTILITIES = ("Backdrop", "Dot")
 PROP_ID = "natronPluginID"
 PROP_OWNED = "natronPluginOwned"
@@ -68,17 +77,23 @@ try:
     def check_network_toolbox(label):
         buttons = sg.toolbox_buttons()
         report("NOTE %s: %d buttons, groupings %r" % (label, len(buttons), button_groupings()))
-        check(len(buttons) == 2, "%s has a Generators button and one for Backdrop and Dot (%d buttons)" % (label, len(buttons)))
+        check(len(buttons) == BUTTON_COUNT, "%s has a button per category %r and one for Backdrop and Dot (%d buttons)"
+              % (label, sorted(CATEGORIES), len(buttons)))
         for button in buttons:
             check(not button.icon().isNull(), "%s: the button %r draws an icon" % (label, button.text()))
-        generators = [b for b in buttons if gt.menu_of(b).menuAction().property(PROP_GROUPING) == "Generators"]
-        require(len(generators) == 1, "%s has one Generators button" % label)
-        actions = menu_actions(gt.menu_of(generators[0]), [])
-        ids = [a.property(PROP_ID) for a in actions]
-        check(sorted(ids) == sorted(GENERATORS), "%s lists the four generators (%r)" % (label, ids))
-        for a in actions:
-            check(not a.icon().isNull(), "%s: %s has a menu icon" % (label, a.property(PROP_ID)))
-        others = [b for b in buttons if b is not generators[0]]
+        category_buttons = []
+        for category, expected in CATEGORIES.items():
+            found = [b for b in buttons if gt.menu_of(b).menuAction().property(PROP_GROUPING) == category]
+            check(len(found) == 1, "%s has one %s button (%d)" % (label, category, len(found)))
+            if len(found) != 1:
+                continue
+            category_buttons.append(found[0])
+            actions = menu_actions(gt.menu_of(found[0]), [])
+            ids = [a.property(PROP_ID) for a in actions]
+            check(sorted(ids) == sorted(expected), "%s: %s lists %r (%r)" % (label, category, sorted(expected), sorted(ids)))
+            for a in actions:
+                check(not a.icon().isNull(), "%s: %s has a menu icon" % (label, a.property(PROP_ID)))
+        others = [b for b in buttons if not any(b is c for c in category_buttons)]
         utility_ids = sorted(a.property(PROP_ID) for b in others for a in menu_actions(gt.menu_of(b), []))
         check(utility_ids == sorted(UTILITIES), "%s offers Backdrop and Dot, and no Input (%r)" % (label, utility_ids))
 
@@ -102,8 +117,8 @@ try:
         require(ok, "the network's graph is shown")
         yield ("sleep", SETTLE_MS)
         graph = sg.graph_of(network)
-        ok = yield ("until", sg.toolbox_settled(lambda n: n == 2), 20.0)
-        check(ok, "the network's toolbar settles on two buttons (%d)" % len(sg.toolbox_buttons()))
+        ok = yield ("until", sg.toolbox_settled(lambda n: n == BUTTON_COUNT), 20.0)
+        check(ok, "the network's toolbar settles on %d buttons (%d)" % (BUTTON_COUNT, len(sg.toolbox_buttons())))
         check_network_toolbox("the network's toolbar")
         main = set(g for g in main_groupings() if g)
         leaked = sorted(g for g in button_groupings() if g in main)
@@ -117,8 +132,8 @@ try:
         check(tabtabtab_natron._network_target(context) == "curve", "the Tab menu's target is curve")
         ids = [i for i in sg.listed_plugin_ids(tabtabtab_natron) if i]
         report("NOTE the Tab menu lists %r" % sorted(ids))
-        check(sorted(ids) == sorted(GENERATORS + UTILITIES),
-              "the Tab menu lists the four generators, Backdrop and Dot only (%r)" % sorted(ids))
+        check(sorted(ids) == sorted(CURVE_NODES + UTILITIES),
+              "the Tab menu lists the curve nodes, Backdrop and Dot only (%r)" % sorted(ids))
         check("Input" not in ids, "the Tab menu does not list Input")
         sg.close_tab_menu(popup)
 

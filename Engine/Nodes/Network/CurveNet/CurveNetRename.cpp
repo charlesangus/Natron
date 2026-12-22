@@ -55,6 +55,7 @@ renameLayout()
     layout.description = "Renames curves: the curves a pattern matches take the names another pattern gives, in "
                          "order. Their samples and order are kept.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetRename.png";
     layout.category = "Combine";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kRenamePage };

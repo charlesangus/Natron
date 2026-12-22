@@ -53,6 +53,7 @@ slopeLayout()
     layout.description = "Turns curves into their rate of change: a position into a speed, an acceleration, or the "
                          "acceleration of the speed.";
     layout.grouping = "Curves";
+    layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetSlope.png";
     layout.category = "Filters";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kSlopePage };

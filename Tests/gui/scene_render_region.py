@@ -1,7 +1,8 @@
 """The scene view's render region: the active USDRenderSettings node's Data Window, edited in the view.
 
-Graph: USDRead(scene-cycles.usda) into USDRenderSettings (Make Active, camera /World/Cam) into Viewer1.
-The view looks through /World/Cam. The fixture has a cube at the origin, which the camera centres.
+Graph: USDRead(scene-render-region.usda) into USDRenderSettings (Make Active, camera /World/Cam) into Viewer1.
+The view looks through /World/Cam. The fixture has a cube at the origin, which the camera centres,
+lit by a distant light; the cube spans about NDC x 0.31 to 0.69 and the region crops through it.
 
 - On Storm the Render Region button is on but disabled-looking: its tooltip says why, and the
   region's rectangle is inert.
@@ -31,6 +32,8 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 POLL_TIMEOUT_S = 60.0
 REFINE_TIMEOUT_S = 120.0
+# Cycles defaults to 1024 samples, which a CI runner does not reach within the refine timeout.
+CAPPED_SAMPLES = 8
 SETTLE_MS = 700
 STARTUP_TIMEOUT_S = 60.0
 STORM_ID = "HdStormRendererPlugin"
@@ -39,6 +42,9 @@ CAMERA = "/World/Cam"
 REGION = (0.5, 0.2, 0.8, 0.8)
 # Half a probe pitch either side of the region's left edge, in NDC x, at the frame's vertical centre.
 PROBE_DX = 0.03
+# Off the cube, left of the region: the empty background the probes on the cube must stand out from.
+EMPTY_PROBE = (0.1, 0.5)
+MIN_CUBE_CONTRAST = 40
 DRAG_PX = (60, -40)
 TOLERANCE = 0.02
 KNOB = "enableRenderRegion"
@@ -57,7 +63,7 @@ try:
 
     read = app.createNode("USDRead")
     require(read is not None, "create USDRead", plugin_problem("USDRead"))
-    read.getParam("filename").setValue(os.path.join(FIXTURES, "scene-cycles.usda"))
+    read.getParam("filename").setValue(os.path.join(FIXTURES, "scene-render-region.usda"))
     settings = app.createNode("USDRenderSettings")
     require(settings is not None, "create USDRenderSettings", plugin_problem("USDRenderSettings"))
     viewer = app.getNode("Viewer1")
@@ -90,7 +96,8 @@ try:
                 and not v.property("natronSceneError"))
 
     def converged():
-        return scene_drawn() and bool(prop("natronSceneRefineConverged"))
+        return (scene_drawn() and bool(prop("natronSceneRefineConverged"))
+                and prop("natronSceneSamples") == CAPPED_SAMPLES)
 
     def button():
         for w in widgets_of("QPushButton"):
@@ -113,7 +120,7 @@ try:
 
     def region_values():
         k = region_knob()
-        return tuple(k.get(i) for i in range(4))
+        return tuple(k.getValue(i) for i in range(4))
 
     def near(a, b, tol=1e-3):
         return all(abs(x - y) <= tol for x, y in zip(a, b))
@@ -275,6 +282,9 @@ try:
         check(button().isEnabled(), "on Cycles the Render Region button is enabled")
 
         section("Region")
+        viewer.getParam("maxSamples").set(CAPPED_SAMPLES)
+        ok = yield ("until", lambda: prop("natronSceneMaxSamples") == CAPPED_SAMPLES, POLL_TIMEOUT_S)
+        check(ok, "the Viewer's Max Samples caps the render (%r)" % (prop("natronSceneMaxSamples"),))
         set_region((0.0, 0.0, 1.0, 1.0))
         ok = yield ("until", converged, REFINE_TIMEOUT_S)
         check(ok, "the full render refines to its cap")
@@ -282,7 +292,12 @@ try:
         left, right = 0.5 - PROBE_DX, 0.5 + PROBE_DX
         full_left = colour_at(left, 0.5)
         full_right = colour_at(right, 0.5)
-        report("NOTE full render at the probes: left %r right %r" % (full_left, full_right))
+        full_empty = colour_at(*EMPTY_PROBE)
+        report("NOTE full render at the probes: left %r right %r empty %r" % (full_left, full_right, full_empty))
+        check(abs(luma(full_left) - luma(full_empty)) >= MIN_CUBE_CONTRAST
+              and abs(luma(full_right) - luma(full_empty)) >= MIN_CUBE_CONTRAST,
+              "the full render shows the lit cube at both probes, distinct from the background (%r, %r, empty %r)"
+              % (full_left, full_right, full_empty))
         check(similar(full_left, full_right, 40), "the full render shows the cube across both probes")
 
         restarts = prop("natronSceneRestartCount")
@@ -296,6 +311,8 @@ try:
         inside = colour_at(right, 0.5)
         outside = colour_at(left, 0.5)
         report("NOTE region render at the probes: inside %r outside %r" % (inside, outside))
+        check(abs(luma(inside) - luma(full_empty)) >= MIN_CUBE_CONTRAST,
+              "a point inside the region shows the cube, not the background (%r, empty %r)" % (inside, full_empty))
         check(similar(inside, full_right), "a point inside the region keeps the full render's colour (%r, was %r)"
               % (inside, full_right))
         check(not similar(outside, full_left) and luma(outside) < luma(full_left),
@@ -366,7 +383,7 @@ try:
         loaded_viewer = app.getNode("Viewer1")
         loaded_settings = app.getNode("USDRenderSettings1")
         check(bool(loaded_viewer.getParam(KNOB).get()), "Enable Render Region survives the reload")
-        got = tuple(loaded_settings.getParam("dataWindow").get(i) for i in range(4))
+        got = tuple(loaded_settings.getParam("dataWindow").getValue(i) for i in range(4))
         check(near(got, saved), "the Data Window survives the reload (%r, saved %r)" % (got, saved))
 
         section("No settings node")

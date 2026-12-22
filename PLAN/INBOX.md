@@ -378,3 +378,10 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T14:10:00Z — change-request
 - refs: none
 - From natron-executor-5: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed twice today, unrelated to either branch: gate 50960199709 (M576 - Point Instance Extract And Prune; Tests/Scene/USDRenderMoonRay_Test.cpp:644, aborted.seconds 1.48 vs < 1, failed again on rerun) and gate 50948744284 (M567 - USD Light Linking; passed on retry). The 1 s bound looks too tight for shared runners, or the abort path waits on the MoonRay dispatcher's socket shutdown.
+
+### 2026-12-21 — flake: runner OOM linking Tests (M572 - Render Region gate)
+- type: info
+- refs: M572
+- from: natron-executor-6
+
+Remote gate run 50964708055 (release, milestone/m572-render-region at bf66478e92) failed in Build · release: `collect2: fatal error: ld terminated with signal 9 [Killed]` while linking `Tests/Tests`. This is runner OOM, not a code failure. It is the same signature as the M579 PR CI link OOM. I reran the failed jobs.

@@ -1,5 +1,7 @@
 ## Pending
 
+- 2026-12-22 — flake: M572 - Render Region PR CI (run 51117859027) release build also died linking Tests with `ld terminated with signal 9` at the same minute as the gate; two release-link OOMs in one hour suggests the Tests link is near the runner memory limit. refs: M572
+
 - 2026-12-22 — flake: USDRenderMoonRayTest passed only on retry again (M572 - Render Region gate9 rerun, run 51117858455, at 5e3c4c6218 with openmoonray b201deb2423d). refs: M572
 
 - 2026-12-22 — flake: M572 - Render Region gate9 (run 51117858455) build job failed linking Tests: `ld terminated with signal 9 [Killed]` (runner OOM on the release link); rerun of failed jobs. refs: M572

@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-22 — PR CI flakes and link OOM in M885 - Pyro Force Microsolvers
+- type: change-request
+- refs: M906, M916
+- from: natron-executor-8
+
+PR #761 CI (run 51046437571, a57bf57fba): `Backends/NatronUtilityCancelTest`, `NatronUtilityGoldenTest` and `USDRenderMoonRayTest` passed only on retry in the Test job (M906 - Gate Flakes Round 2). The release build again failed linking `Tests/Tests` with `ld terminated with signal 9 [Killed]` (M916 - Tests Link Runner OOM, second hit in two F35 PRs); rerun dispatched.
+
 ### 2026-12-22 — m709 floatPane timing in the F11 - Texture Painting ship gate
 - type: change-request
 - refs: M906

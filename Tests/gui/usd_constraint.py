@@ -211,7 +211,7 @@ try:
         yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
 
     py_viewer_holder = []
-    # Kept alive while used: a widget wrapper dropped early can delete the widget under it.
+    # Holds the panel wrapper too: child wrappers die with their parent wrapper.
     combo_holder = []
 
     def combo_gone(w):
@@ -231,7 +231,7 @@ try:
             except RuntimeError:
                 continue
             if "Parent" in items and "Aim" in items and "Follow Path" in items:
-                combo_holder.append(w)
+                combo_holder.extend([panel, w])
                 return w, items
         return None, []
 
@@ -246,7 +246,7 @@ try:
         combo, items = type_combo()
         require(combo is not None, "the panel has the Type menu")
         require(label in items, "the Type menu lists %r" % label, repr(items))
-        del combo_holder[:]
+        del combo, combo_holder[:]
         state = {}
 
         def press():

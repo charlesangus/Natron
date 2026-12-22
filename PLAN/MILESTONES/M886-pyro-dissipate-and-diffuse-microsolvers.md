@@ -30,7 +30,7 @@ Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
     - Wrap the M883 dissipate step. Labels are the readable script names.
     - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
   - verify:
-    - Density decays as exp(-rate·t).
+    - Density decays as (1 - rate)^t per second, independent of the substep count (the round-1 law).
     - Temperature cools below the source value away from the source.
     - The control field masks the effect.
     - GPU matches CPU.

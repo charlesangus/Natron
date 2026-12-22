@@ -51,6 +51,7 @@
 #include "RenderBothWays.h"
 
 #include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelRegistry.h"
@@ -73,6 +74,7 @@
 #include "Engine/RenderScale.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
+#include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
 using namespace OcioNodeTest;
@@ -331,6 +333,135 @@ protected:
             }
         }
         EXPECT_EQ(std::string(), errorOf(pair.native)) << what;
+    }
+
+    // Upscales the whole Source with model id from the models folder of the user running the tests
+    // (NATRON_TEST_AI_MODELS_DIR overrides it), under the AI Device choice device, once in a
+    // single tile and once in tileSize-pixel tiles. Every value must be finite and within twice
+    // the Source's largest magnitude, and each 8x8 block of Source pixels must keep, enlarged, the
+    // mean of its cubic enlargement: a tile misplaced, cropped or blended at the wrong scale, or a
+    // channel or level gone wrong, moves those means far more than a model's sharpening does.
+    // Under Vulkan the model must run with ncnn on the first Vulkan device, without falling back.
+    void expectRealUpscaleFollowsCubic(const char* id,
+                                       const char* device,
+                                       int tileSize)
+    {
+        const char* env = std::getenv("NATRON_TEST_AI_MODELS_DIR");
+        const std::string dir = (env && *env) ? std::string(env) : ModelRegistry::defaultModelsDirectory();
+        const std::shared_ptr<const ModelRegistry> registry = std::make_shared<const ModelRegistry>(ModelRegistry::builtinManifest(), dir);
+        const AiModelEntry* entry = registry->find(id);
+        ASSERT_TRUE(entry != nullptr) << id;
+        if (registry->resolve(id).status != AiModelStatus::eInstalled) {
+            reportSkip(std::string(id) + " is not installed in " + dir + " (set NATRON_TEST_AI_MODELS_DIR to the models directory)");
+
+            return;
+        }
+        const std::string cpu = cpuUnavailable();
+        if (!cpu.empty()) {
+            reportSkip(cpu);
+
+            return;
+        }
+        const bool vulkan = (std::string(device) == "vulkan");
+        if (vulkan) {
+            if (!AiTest::haveVulkan()) {
+                reportSkip("no Vulkan device");
+
+                return;
+            }
+            SettingsPtr settings = appPTR->getCurrentSettings();
+            settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("vulkan", 0);
+            settings->getKnobByNameAndType<KnobInt>("aiGpuIndex")->setValue(0);
+            ASSERT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(*entry)) << id;
+        }
+        _realDownloader.reset(new ModelDownloader(registry));
+        NeuralUpscale::downloaderForTesting() = _realDownloader.get();
+
+        ParityPair pair = makePair();
+        ASSERT_TRUE(bool(pair.native));
+        const bool fourTimes = (entry->task == AiModelTask::eUpscale4x);
+        ASSERT_TRUE(setKnobValue(pair.native, kNeuralUpscaleParamScale, fourTimes ? kNeuralUpscaleParamScale4x : kNeuralUpscaleParamScale2x));
+        ASSERT_TRUE(setKnobValue(pair.native, "model", id));
+        const int f = effectOf(pair.native)->factor();
+        ASSERT_EQ(fourTimes ? 4 : 2, f) << id;
+        // Keeps the Source's -0.25 to 1.75 within the model's range.
+        ASSERT_TRUE(setKnobValue(pair.native, kModelColourspaceParam, "ACEScct"));
+
+        const RectI original = paritySourceWindow(pair.source, kTime, 0);
+        RenderedPlane source;
+        ASSERT_TRUE(renderRGBA(pair.source, 0, original, &source));
+        float inMagnitude = 0.f;
+        for (int y = original.y1; y < original.y2; ++y) {
+            for (int x = original.x1; x < original.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    inMagnitude = std::max(inMagnitude, std::fabs(planeValue(source, x, y, c)));
+                }
+            }
+        }
+        ASSERT_GT(inMagnitude, 0.f);
+        const RectI window = scaled(original, f);
+        const Resampler::SourceImage image(source.pixels.data(), source.window, 4);
+        std::vector<float> cubic((std::size_t)window.width() * window.height() * 3);
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                float value[4];
+                ASSERT_TRUE(Resampler::interpolate(Resampler::eFilterCubic, false, (x + 0.5) / f, (y + 0.5) / f, image, EdgeMode::Stretch, value));
+                std::copy(value, value + 3, &cubic[((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 3]);
+            }
+        }
+
+        KnobIntPtr tileKnob = std::dynamic_pointer_cast<KnobInt>(pair.native->getKnobByName(kNeuralUpscaleParamTileSize));
+        ASSERT_TRUE(bool(tileKnob));
+        for (int tile : { 0, tileSize }) {
+            const std::string what = std::string(id) + " on " + device + ((tile > 0) ? " in " + std::to_string(tile) + "-pixel tiles" : std::string(" in one tile"));
+            tileKnob->setValue(tile);
+            RenderedPlane upscaled;
+            ASSERT_TRUE(renderRGBA(pair.native, 0, window, &upscaled)) << what;
+            EXPECT_EQ(std::string(), errorOf(pair.native)) << what;
+            ASSERT_EQ(window, upscaled.window) << what;
+
+            const int block = 8;
+            double errorSum = 0.;
+            double worst = 0.;
+            int blocks = 0;
+            for (int by = original.y1; by < original.y2; by += block) {
+                for (int bx = original.x1; bx < original.x2; bx += block) {
+                    const RectI area(bx * f, by * f, std::min(bx + block, original.x2) * f, std::min(by + block, original.y2) * f);
+                    for (int c = 0; c < 3; ++c) {
+                        double model = 0.;
+                        double reference = 0.;
+                        for (int y = area.y1; y < area.y2; ++y) {
+                            for (int x = area.x1; x < area.x2; ++x) {
+                                const float v = planeValue(upscaled, x, y, c);
+                                ASSERT_TRUE(std::isfinite(v) && (std::fabs(v) <= 2.f * inMagnitude))
+                                    << what << ": " << v << " at " << x << "," << y << " c=" << c << ", Source within +/-" << inMagnitude;
+                                model += v;
+                                reference += cubic[((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 3 + c];
+                            }
+                        }
+                        const double pixels = (double)area.width() * area.height();
+                        const double error = std::fabs(model - reference) / pixels;
+                        errorSum += error;
+                        worst = std::max(worst, error);
+                        ++blocks;
+                    }
+                }
+            }
+            std::cerr << what << ": block mean error " << errorSum / blocks << ", worst " << worst << std::endl;
+            EXPECT_LT(errorSum / blocks, 0.06) << what;
+            EXPECT_LT(worst, 0.3) << what;
+        }
+
+        if (vulkan) {
+            const AiModelResolution resolved = registry->resolve(id);
+            ASSERT_EQ(AiModelFormat::eNcnn, resolved.format) << id;
+            ASSERT_FALSE(resolved.files.empty()) << id;
+            const std::string& path = resolved.files.front();
+            const std::shared_ptr<InferenceSession> session = InferenceSession::open(path, AiSessionOptions::forModel(*entry, path));
+            ASSERT_TRUE(bool(session)) << id;
+            EXPECT_EQ(eAiDeviceVulkan, session->device()) << id;
+            EXPECT_FALSE(bool(session->cpuFallback())) << id << " fell back to the CPU";
+        }
     }
 
     QTemporaryDir _models;
@@ -784,4 +915,44 @@ TEST_F(NativeNeuralUpscaleTest, RealModelKeepsHighlightsAboveOne)
     std::cerr << "Highlights: " << count << " samples, mean " << sourceSum / count << " in, " << upscaledSum / count << " out" << std::endl;
     EXPECT_NEAR(1., upscaledSum / sourceSum, 0.02);
     EXPECT_GT(upscaledSum / count, 1.);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr2xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x2", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr4xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x4", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan2xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x2", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan4xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x4", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr2xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x2", "vulkan", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr4xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x4", "vulkan", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan2xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x2", "vulkan", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan4xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x4", "vulkan", 32);
 }

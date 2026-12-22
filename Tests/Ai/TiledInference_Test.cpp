@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -472,4 +473,169 @@ TEST_F(AiTiledInference, TilesPastTheFrameEdgeCarryTheMirroredFrame)
             }
         }
     }
+}
+
+namespace {
+
+// Hard edges and a slope across every axis, in [0, 1], defined over the whole plane.
+float
+edgyValue(int c,
+          int x,
+          int y)
+{
+    const float checker = (((x / 5) + (y / 3) + c) % 2 == 0) ? 0.25f : -0.25f;
+
+    return 0.5f + 0.25f * (float)std::sin(0.7 * x + 0.3 * y + c) + checker;
+}
+
+AiTilePack
+packMirroredFrame(const RectI& frame)
+{
+    return [frame](const RectI& rect, Tensor& tile) {
+        const AiRowReader edgy = [](int x, int y, int n, float* dst) {
+            for (int i = 0; i < n; ++i) {
+                for (int c = 0; c < 3; ++c) {
+                    dst[(std::size_t)i * 3 + c] = edgyValue(c, x + i, y);
+                }
+            }
+        };
+        std::vector<float> rgb((std::size_t)rect.width() * 3);
+        for (int row = 0; row < rect.height(); ++row) {
+            aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - row, rect.width(), 3, edgy, rgb.data());
+            for (int c = 0; c < 3; ++c) {
+                for (int col = 0; col < rect.width(); ++col) {
+                    tile.at(0, c, row, col) = rgb[(std::size_t)col * 3 + c];
+                }
+            }
+        }
+    };
+}
+
+// The blurred upscalers' output at output pixel (x, y) over the mirrored frame, as one tile with
+// context all round would give it.
+float
+blurredUpscaleOf(const RectI& frame,
+                 int scale,
+                 int c,
+                 int x,
+                 int y)
+{
+    const int sx = x >= 0 ? x / scale : -((-x + scale - 1) / scale);
+    const int sy = y >= 0 ? y / scale : -((-y + scale - 1) / scale);
+    float sum = 0.f;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            sum += edgyValue(c, aiReflectInto(sx + dx, frame.x1, frame.x2), aiReflectInto(sy + dy, frame.y1, frame.y2));
+        }
+    }
+
+    return sum / 9.f;
+}
+
+// Where tiles meet, the model's zero padding at a tile's edge falls under a raised-cosine weight
+// below about 0.01, hence the tolerance. Pixels at roi's own edge, which no tile carries context
+// past, are left out.
+void
+expectBlurredUpscale(const char* model,
+                     int scale,
+                     const RectI& frame,
+                     const RectI& roi,
+                     const AiTileSpec& spec,
+                     int expectedTiles)
+{
+    SCOPED_TRACE(std::string(model) + " frame " + std::to_string(frame.x1) + "," + std::to_string(frame.y1) + " to " + std::to_string(frame.x2) + "," + std::to_string(frame.y2) + ", tile " + std::to_string(spec.tile));
+    const float tolerance = 5e-3f;
+    Unpacked unpacked;
+
+    const AiTiledRunInfo info = runTiled(openCpu(model), roi, spec, packMirroredFrame(frame), keep(&unpacked));
+
+    EXPECT_EQ(expectedTiles, info.tiles);
+    ASSERT_EQ(1, unpacked.calls);
+    const RectI outRoI(roi.x1 * scale, roi.y1 * scale, roi.x2 * scale, roi.y2 * scale);
+    ASSERT_EQ(outRoI, unpacked.outRoI);
+    ASSERT_EQ((std::vector<int64_t> { 1, 3, (int64_t)outRoI.height(), (int64_t)outRoI.width() }), unpacked.result.shape());
+    const RectI checked(std::max(frame.x1, roi.x1 + 1) * scale, std::max(frame.y1, roi.y1 + 1) * scale,
+                        std::min(frame.x2, roi.x2 - 1) * scale, std::min(frame.y2, roi.y2 - 1) * scale);
+    ASSERT_FALSE(checked.isNull());
+    for (int c = 0; c < 3; ++c) {
+        for (int y = checked.y1; y < checked.y2; ++y) {
+            for (int x = checked.x1; x < checked.x2; ++x) {
+                const float got = unpacked.result.at(0, c, outRoI.y2 - 1 - y, x - outRoI.x1);
+                ASSERT_NEAR(blurredUpscaleOf(frame, scale, c, x, y), got, tolerance) << "channel " << c << " at " << x << "," << y;
+            }
+        }
+    }
+}
+
+const char*
+blurredUpscaler(int scale)
+{
+    return scale == 2 ? "upscale2-blur3.onnx" : "upscale4-blur3.onnx";
+}
+
+AiTileSpec
+upscaleSpec(int scale,
+            int tile)
+{
+    AiTileSpec spec;
+    spec.tile = tile;
+    spec.overlap = 16;
+    spec.scale = scale;
+
+    return spec;
+}
+
+RectI
+grownBy(const RectI& rect,
+        int by)
+{
+    return RectI(rect.x1 - by, rect.y1 - by, rect.x2 + by, rect.y2 + by);
+}
+
+} // namespace
+
+TEST_F(AiTiledInference, UpscaledTilesPastTheFrameEdgeMatchOneTileOverTheMirroredFrame)
+{
+    const RectI frame(-5, 3, 75, 53);
+    for (int scale : { 2, 4 }) {
+        const AiTileSpec spec = upscaleSpec(scale, 48);
+        const RectI roi = grownBy(frame, spec.overlap);
+        const int tiles = (int)(tileStarts(roi.width(), 48, 16).size() * tileStarts(roi.height(), 48, 16).size());
+        ASSERT_GT(tiles, 4);
+        expectBlurredUpscale(blurredUpscaler(scale), scale, frame, roi, spec, tiles);
+    }
+}
+
+TEST_F(AiTiledInference, UpscaledTilesInsideTheFrameMatchOneTileOverTheFrame)
+{
+    const RectI frame(-60, -50, 140, 120);
+    const RectI roi(-5, 3, 75, 53);
+    for (int scale : { 2, 4 }) {
+        const AiTileSpec spec = upscaleSpec(scale, 48);
+        const int tiles = (int)(tileStarts(roi.width(), 48, 16).size() * tileStarts(roi.height(), 48, 16).size());
+        ASSERT_GT(tiles, 4);
+        expectBlurredUpscale(blurredUpscaler(scale), scale, frame, roi, spec, tiles);
+    }
+}
+
+TEST_F(AiTiledInference, AFrameSmallerThanATileUpscalesInOneMirroredTile)
+{
+    const RectI frame(0, 0, 20, 14);
+    for (int scale : { 2, 4 }) {
+        const AiTileSpec spec = upscaleSpec(scale, 64);
+        expectBlurredUpscale(blurredUpscaler(scale), scale, frame, grownBy(frame, spec.overlap), spec, 1);
+    }
+}
+
+TEST_F(AiTiledInference, AFixedSizeUpscalerCropsItsPaddedTilesAtTheScale)
+{
+    const AiTileSpec spec = upscaleSpec(2, 512);
+    const RectI wide(0, 0, 100, 40);
+    const RectI wideRoI = grownBy(wide, spec.overlap);
+    const int tiles = (int)(tileStarts(wideRoI.width(), 64, 16).size() * tileStarts(wideRoI.height(), 64, 16).size());
+    ASSERT_GT(tiles, 2);
+    expectBlurredUpscale("upscale2-blur3-64.onnx", 2, wide, wideRoI, spec, tiles);
+
+    const RectI small(0, 0, 20, 14);
+    expectBlurredUpscale("upscale2-blur3-64.onnx", 2, small, grownBy(small, spec.overlap), spec, 1);
 }

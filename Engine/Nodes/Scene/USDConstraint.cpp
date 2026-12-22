@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/UndoRecorder.h"
 
 NATRON_NAMESPACE_ENTER
@@ -653,10 +654,10 @@ USDConstraint::knobChanged(KnobI* k,
         if (edited && !loading && !replaying && maintainOffset) {
             const bool wanted = (getType() == eTypeParent);
             if (maintainOffset->getValue() != wanted) {
-                // Pushed while the Type edit's command runs, so the history folds it into that one entry.
-                setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
+                // A command pushed while the Type edit's command runs is executed but dropped from
+                // the history, so the reset is recorded into the running entry instead.
+                recordKnobEdit(maintainOffset);
                 maintainOffset->setValueFromPlugin(wanted, ViewSpec::all(), 0);
-                setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
             }
         }
 

@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-22 — retry flakes: OverlayPointMap release, Cycles projection tolerance
+- type: change-request
+- refs: M906
+- from: natron-executor-4
+- body: Remote gate run 50985842843 (M969 - LensDistortion Scene Mode Overlay And Chain Tests, 5e5e64a98d) had two tests that passed only on retry. (1) OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain: Tests/OverlayPointMap_Test.cpp:1286 `released.expired()` false (a reference still held when checked; timing). (2) USDRenderCyclesProjectionTest.Project3DUndoesTheLens "through the lens": p99 0.00138 vs 0.0005, worst 0.0129 vs 0.01, 2 of 1443 pixels over (Cycles sample noise; passed in earlier gates on the same branch).
+
 ### 2026-12-22 — test failure: m709 floatPane timing (F11 ship gate)
 - type: change-request
 - refs: M906

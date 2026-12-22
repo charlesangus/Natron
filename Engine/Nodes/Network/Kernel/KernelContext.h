@@ -88,6 +88,13 @@ public:
     {
         return "@" + name;
     }
+
+    // Whether an Input node for input inputNb offers the builtin name; false where the language cannot read it for that input.
+    virtual bool hasInputBuiltin(int /*inputNb*/,
+                                 const std::string& /*name*/) const
+    {
+        return true;
+    }
 };
 
 /**

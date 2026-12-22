@@ -276,6 +276,96 @@ TEST_F(CurveKernelGraphTest, Shell)
     EXPECT_EQ("Scope", scope->getLabel());
 }
 
+TEST_F(CurveKernelGraphTest, InnerContextNodesOfferTheCurveBuiltins)
+{
+    const std::vector<std::string> expected = { "I", "C", "NumSamples", "NumCurves", "Frame", "Time", "V" };
+    const std::vector<std::string> expectedInput1 = { "Frame", "Time", "V" };
+    const NodePtr contextNode = createInner(PLUGINID_KERNEL_CONTEXT);
+    ASSERT_TRUE(bool(contextNode));
+    const std::vector<NodePtr> nodes = { contextNode, graph()->getGroupInputNode(0), graph()->getGroupInputNode(1) };
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const NodePtr& node = nodes[i];
+        ASSERT_TRUE(bool(node));
+        const NetworkNode* const effect = networkOf(node);
+        ASSERT_TRUE(effect != nullptr) << node->getScriptName();
+        std::vector<std::string> names;
+        for (const OutputPortDescriptor& output : effect->getOutputPorts()) {
+            names.push_back(output.name);
+        }
+        const bool isInput1 = (i == 2);
+        EXPECT_EQ(isInput1 ? expectedInput1 : expected, names) << node->getScriptName();
+        EXPECT_TRUE(effect->findOutput("ptnum") == nullptr) << node->getScriptName();
+        EXPECT_TRUE(effect->findOutput("P") == nullptr) << node->getScriptName();
+        if (isInput1) {
+            EXPECT_TRUE(effect->findOutput("I") == nullptr);
+            EXPECT_TRUE(effect->findOutput("NumCurves") == nullptr);
+        } else {
+            ASSERT_TRUE(effect->findOutput("I") != nullptr);
+            EXPECT_EQ("int", effect->findOutput("I")->type);
+        }
+        ASSERT_TRUE(effect->findOutput("V") != nullptr);
+        EXPECT_EQ("float", effect->findOutput("V")->type);
+    }
+
+    const auto local = [](const std::string& name) { return "OUT_" + name; };
+    const KernelContextNode* const input0 = dynamic_cast<const KernelContextNode*>(nodes[1]->getEffectInstance().get());
+    const KernelContextNode* const input1 = dynamic_cast<const KernelContextNode*>(nodes[2]->getEffectInstance().get());
+    ASSERT_TRUE(input0 != nullptr);
+    ASSERT_TRUE(input1 != nullptr);
+    const std::string code0 = input0->expandCode(local, local);
+    EXPECT_NE(std::string::npos, code0.find("OUT_I = @I;\n")) << code0;
+    EXPECT_NE(std::string::npos, code0.find("OUT_NumCurves = @NumCurves;\n")) << code0;
+    EXPECT_NE(std::string::npos, code0.find("OUT_V = f@V;\n")) << code0;
+    const std::string code1 = input1->expandCode(local, local);
+    EXPECT_NE(std::string::npos, code1.find("OUT_V = f@opinput1_V;\n")) << code1;
+    EXPECT_EQ(std::string::npos, code1.find("OUT_I")) << code1;
+}
+
+TEST_F(CurveKernelGraphTest, InputVFeedsTheKernel)
+{
+    const std::vector<double> samples = { 0.15625, -3.75, 65536.5, -7. };
+    const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples) });
+    const NodePtr multiply = createInner("kernel_Multiply");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "V");
+    ASSERT_TRUE(bool(multiply) && bool(write));
+    choose(multiply, kKernelNodeParamSignature, "float");
+    ASSERT_TRUE(connect(multiply, "input1", graph()->getGroupInputNode(0), "V"));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+    const KnobDoublePtr knob = multiplierKnob(multiply);
+    ASSERT_TRUE(bool(knob));
+    knob->setValue(2.);
+
+    CurveNetSampleSet out;
+    std::string error;
+    ASSERT_TRUE(cookGraph({ input }, &out, &error)) << error;
+    ASSERT_EQ(1u, out.curveCount());
+    const std::vector<double>& got = out.curve(0).samples();
+    ASSERT_EQ(samples.size(), got.size());
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        EXPECT_EQ(2. * samples[i], got[i]) << i;
+    }
+}
+
+TEST_F(CurveKernelGraphTest, ContextFrameFeedsTheKernel)
+{
+    const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", { 0., 0., 0., 0. }, 24., 3.) });
+    const NodePtr contextNode = createInner(PLUGINID_KERNEL_CONTEXT);
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "V");
+    ASSERT_TRUE(bool(contextNode) && bool(write));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, contextNode, "Frame"));
+
+    CurveNetSampleSet out;
+    std::string error;
+    ASSERT_TRUE(cookGraph({ input }, &out, &error)) << error;
+    ASSERT_EQ(1u, out.curveCount());
+    const CurveNetSampleSet::SampledCurve& curve = out.curve(0);
+    ASSERT_EQ(4u, curve.sampleCount());
+    for (std::size_t i = 0; i < curve.sampleCount(); ++i) {
+        EXPECT_EQ((double)(float)curve.frameAtIndex((double)i), curve.samples()[i]) << i;
+    }
+    EXPECT_EQ(3., curve.samples()[0]);
+}
+
 // Samples a float holds exactly, so that the network computes what the snippet does.
 TEST_F(CurveKernelGraphTest, ReadMultiplyWriteEqualsWrangleBitwise)
 {

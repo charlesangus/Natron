@@ -746,6 +746,13 @@ CurveKernelContext::getInputLabel(int inputNb) const
     return (inputNb >= 0) && (inputNb < getInputCount()) ? "Input " + std::to_string(inputNb) : std::string();
 }
 
+bool
+CurveKernelContext::hasInputBuiltin(int inputNb,
+                                    const std::string& name) const
+{
+    return (inputNb <= 0) || (name == "Frame") || (name == "Time");
+}
+
 KernelRunResult
 curveKernelRun(const KernelProgram& program,
                const CurveNetSampleSet& input,

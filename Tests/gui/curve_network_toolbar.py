@@ -1,6 +1,6 @@
 """A GUI test that inside a curve network the left toolbar and the Tab menu offer curve nodes
-only: the toolbar has a Generators, a Filters, a Timing, a Combine and a Kernels button, each listing
-its curve nodes with an icon, and one button for Backdrop and Dot, without Input; the Tab menu lists
+only: the toolbar has a Generators, a Filters, a Timing, a Combine and a Kernels button, each with an
+icon of its own rather than the target's colour swatch and listing its curve nodes with an icon, and one button for Backdrop and Dot, without Input; the Tab menu lists
 the same node types and no shader, image or kernel_* node; and the main graph's toolbar has its
 groupings again. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
@@ -35,6 +35,10 @@ UTILITIES = ("Backdrop", "Dot")
 PROP_ID = "natronPluginID"
 PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
+ICON_PX = 24
+# The colour swatch a category without an icon falls back to fills nearly the whole square; a
+# stroked line icon covers well under half of it.
+MAX_ICON_COVERAGE = 0.6
 
 try:
     import faulthandler
@@ -74,6 +78,33 @@ try:
     def button_groupings():
         return [gt.menu_of(b).menuAction().property(PROP_GROUPING) for b in sg.toolbox_buttons()]
 
+    def icon_image(icon):
+        return icon.pixmap(ICON_PX, ICON_PX).toImage()
+
+    def coverage(image):
+        """The fraction of image's pixels that are not fully transparent."""
+        total = image.width() * image.height()
+        if total == 0:
+            return 1.0
+        drawn = 0
+        for y in range(image.height()):
+            for x in range(image.width()):
+                if image.pixelColor(x, y).alpha() > 0:
+                    drawn += 1
+        return float(drawn) / total
+
+    def check_category_icons(label, category_buttons):
+        images = []
+        for button in category_buttons:
+            category = gt.menu_of(button).menuAction().property(PROP_GROUPING)
+            image = icon_image(button.icon())
+            covered = coverage(image)
+            check(covered < MAX_ICON_COVERAGE, "%s: the %s button draws a line icon, not a colour swatch (%.2f covered)"
+                  % (label, category, covered))
+            for other_category, other in images:
+                check(image != other, "%s: the %s and %s buttons draw different icons" % (label, category, other_category))
+            images.append((category, image))
+
     def check_network_toolbox(label):
         buttons = sg.toolbox_buttons()
         report("NOTE %s: %d buttons, groupings %r" % (label, len(buttons), button_groupings()))
@@ -93,6 +124,7 @@ try:
             check(sorted(ids) == sorted(expected), "%s: %s lists %r (%r)" % (label, category, sorted(expected), sorted(ids)))
             for a in actions:
                 check(not a.icon().isNull(), "%s: %s has a menu icon" % (label, a.property(PROP_ID)))
+        check_category_icons(label, category_buttons)
         others = [b for b in buttons if not any(b is c for c in category_buttons)]
         utility_ids = sorted(a.property(PROP_ID) for b in others for a in menu_actions(gt.menu_of(b), []))
         check(utility_ids == sorted(UTILITIES), "%s offers Backdrop and Dot, and no Input (%r)" % (label, utility_ids))

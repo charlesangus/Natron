@@ -92,13 +92,15 @@ bool isKernelAttributeName(const std::string& name);
  * @brief Registers the Context, Output, Read Attribute, Write Attribute and Read From Input
  * plug-ins for the kernel target, with ports taken from context: Context outputs its builtins
  * and standard attributes, Output has an input for each standard attribute, and Read From Input
- * offers the context's inputs. Main thread, after registerKernelPortTypes(); once, later calls do nothing.
+ * offers the context's inputs. A Context or Input node inside a builder of another context outputs
+ * that context's builtins and standard attributes instead. Main thread, after
+ * registerKernelPortTypes(); once, later calls do nothing.
  **/
 void registerKernelContextPlugins(const KernelContext& context);
 
 /**
  * @brief The Context node: an output for every builtin and every standard attribute of the
- * kernel context it sits in.
+ * kernel context it sits in, so one inside a curve kernel graph outputs the curve builtins and V.
  **/
 class KernelContextNode
     : public KernelNode {
@@ -118,6 +120,9 @@ public:
      **/
     virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
                                    const std::function<std::string(const std::string&)>& output) const OVERRIDE;
+
+    // The builtins and standard attributes of the context it sits in; its layout's outside a kernel builder.
+    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE;
 
 protected:
     // The input of the kernel the outputs read: the one the kernel runs over for a Context.

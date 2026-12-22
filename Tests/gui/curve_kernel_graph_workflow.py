@@ -1,7 +1,9 @@
 """Curve kernels inside a Curve Network, used at 1920x1080.
 
 Builds a Wave feeding a Curve Wrangle whose snippet is @V *= 2, and a Curve Kernel Graph that the
-script dives into to build Read Attribute V -> Multiply by 2 -> Write Attribute V. Both curves are
+script dives into to build Read Attribute V -> Multiply by 2 -> Write Attribute V, in a column between
+the graph's Input nodes and its Output, none overlapping another; Input 0 offers the curve
+builtins and V, Input 1 only Frame, Time and V, and neither geometry attributes. Both curves are
 read off the curve editor's pixels against twice the wave's own formula, so the graph's curve
 equals the wrangle's. The kernel graph's View Code then opens on the generated code, and selecting
 the Multiply highlights lines within it.
@@ -27,11 +29,18 @@ FIRST, LAST = 1, 25
 FACTOR = 2.0
 SNIPPET = "@V *= 2;"
 ATTRIBUTE = "V"
+CURVE_OUTPUTS = ["I", "C", "NumSamples", "NumCurves", "Frame", "Time", "V"]
+# Input 1 cannot read its counts in the curve kernel language.
+SECOND_INPUT_OUTPUTS = ["Frame", "Time", "V"]
+# Room between the Input column and the nodes the script adds, and between those nodes.
+COLUMN_GAP = 120
+ROW_GAP = 60
 
 try:
     import math
 
-    from PySide6.QtWidgets import QDialog, QLabel, QPushButton
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
     import guitest as gt
     import port_graph_util as pg
@@ -95,6 +104,26 @@ try:
                 return knob
         return None
 
+    def bounds(node):
+        x, y = node.getPosition()[0:2]
+        w, h = node.getSize()[0:2]
+        return x, y, w, h
+
+    def overlapping(a, b):
+        ax, ay, aw, ah = bounds(a)
+        bx, by, bw, bh = bounds(b)
+        return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+    def frame_all(graph, nodes):
+        """Centres the graph on the box around nodes, which fits the view at the default zoom."""
+        boxes = [bounds(n) for n in nodes]
+        left = min(b[0] for b in boxes)
+        top = min(b[1] for b in boxes)
+        right = max(b[0] + b[2] for b in boxes)
+        bottom = max(b[1] + b[3] for b in boxes)
+        graph.centerOn(QPointF((left + right) / 2.0, (top + bottom) / 2.0))
+        QApplication.processEvents()
+
     def check_plot(node, label):
         ok, control, missed = yield from cp.show(node, "wave", doubled, FIRST, LAST)
         check(ok, "%s's wave is drawn at twice the wave's values (missed %r)" % (label, missed))
@@ -144,12 +173,28 @@ try:
         inputs = children_of(S.kernel, "kernel_GraphInput")
         check(len(inputs) == 2, "the kernel graph holds two Input nodes (got %d)" % len(inputs))
         outputs = children_of(S.kernel, "kernel_Output")
-        check(len(outputs) == 1, "the kernel graph holds an Output (got %d)" % len(outputs))
+        require(len(outputs) == 1, "the kernel graph holds an Output (got %d)" % len(outputs))
+        yield ("sleep", SETTLE_MS)
+        drawn = []
+        for node in inputs:
+            drawn.append(pg.names(graph, "output", "%s.%s" % (pg.full_name(S.network, S.kernel), node.getScriptName())))
+        check(sorted(drawn) == sorted([CURVE_OUTPUTS, SECOND_INPUT_OUTPUTS]),
+              "one Input offers the curve builtins and V, the other only Frame, Time and V (%r)" % (drawn,))
+        built_ins = inputs + outputs
+        for i, a in enumerate(built_ins):
+            for b in built_ins[i + 1:]:
+                check(not overlapping(a, b), "the new graph's %s and %s do not overlap" % (a.getLabel(), b.getLabel()))
 
-        read = attribute_node(S.kernel, "kernel_ReadAttribute", 0, 300)
-        S.multiply = hold(sgu.create(app, "kernel_Multiply", 0, 450, S.kernel))
-        write = attribute_node(S.kernel, "kernel_WriteAttribute", 0, 600)
+        column_x = max(bounds(n)[0] + bounds(n)[2] for n in inputs) + COLUMN_GAP
+        row_y = min(bounds(n)[1] for n in inputs)
+        read = attribute_node(S.kernel, "kernel_ReadAttribute", column_x, row_y)
+        yield ("sleep", SETTLE_MS)
+        row_y += bounds(read)[3] + ROW_GAP
+        S.multiply = hold(sgu.create(app, "kernel_Multiply", column_x, row_y, S.kernel))
         S.multiply.getParam("signature").set("float")
+        yield ("sleep", SETTLE_MS)
+        row_y += bounds(S.multiply)[3] + ROW_GAP
+        write = attribute_node(S.kernel, "kernel_WriteAttribute", column_x, row_y)
         yield ("sleep", SETTLE_MS)
         sgu.connect(read, "value", S.multiply, "input1")
         sgu.connect(S.multiply, "product", write, "value")
@@ -163,7 +208,11 @@ try:
         check(ok, "the kernel graph generates code that writes %s" % ATTRIBUTE)
         check(int(S.kernel.getParam("codeErrorLine").get()) == 0, "the generated code has no error line")
         check(not gt.node_error(S.kernel), "the kernel graph has no error (%r)" % gt.node_error(S.kernel))
-        pg.frame(graph, S.multiply)
+        everything = built_ins + [read, S.multiply, write]
+        for i, a in enumerate(everything):
+            for b in everything[i + 1:]:
+                check(not overlapping(a, b), "%s and %s do not overlap" % (a.getLabel(), b.getLabel()))
+        frame_all(graph, everything)
         yield ("sleep", SETTLE_MS)
         cp.check_fits("kernel graph")
         gt.shot("curve_kernel_graph_inside.png")

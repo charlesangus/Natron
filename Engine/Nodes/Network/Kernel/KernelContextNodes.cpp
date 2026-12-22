@@ -26,6 +26,7 @@
 #include "KernelContextNodes.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <map>
 #include <mutex>
@@ -227,16 +228,51 @@ baseLayout(const char* pluginId,
     return layout;
 }
 
+std::vector<OutputPortDescriptor>
+makeContextOutputs(const KernelContext& context,
+                   int inputNb)
+{
+    std::vector<OutputPortDescriptor> outputs;
+    for (const KernelContextBuiltin& builtin : context.getBuiltins()) {
+        if (!context.hasInputBuiltin(inputNb, builtin.name)) {
+            continue;
+        }
+        outputs.push_back(outputOf(builtin.name, builtin.type));
+    }
+    for (const KernelContextAttribute& attribute : context.getStandardAttributes()) {
+        outputs.push_back(outputOf(attribute.name, attribute.type));
+    }
+
+    return outputs;
+}
+
 void
 addContextOutputs(const KernelContext& context,
                   NetworkNodeLayout* layout)
 {
-    for (const KernelContextBuiltin& builtin : context.getBuiltins()) {
-        layout->outputs.push_back(outputOf(builtin.name, builtin.type));
+    const std::vector<OutputPortDescriptor> outputs = makeContextOutputs(context, 0);
+    layout->outputs.insert(layout->outputs.end(), outputs.begin(), outputs.end());
+}
+
+// The context the plug-ins were registered with, whose nodes keep their layout's outputs.
+std::atomic<const KernelContext*> g_registeredContext { nullptr };
+
+// The outputs of a Context or Input node reading input inputNb in context, made once: they must outlive every node.
+const std::vector<OutputPortDescriptor>&
+contextOutputs(const KernelContext& context,
+               int inputNb)
+{
+    typedef std::pair<const KernelContext*, int> Key;
+    static std::mutex lock;
+    static std::map<Key, std::vector<OutputPortDescriptor>> outputs;
+    std::lock_guard<std::mutex> guard(lock);
+    const Key key(&context, inputNb);
+    std::map<Key, std::vector<OutputPortDescriptor>>::iterator it = outputs.find(key);
+    if (it == outputs.end()) {
+        it = outputs.emplace(key, makeContextOutputs(context, inputNb)).first;
     }
-    for (const KernelContextAttribute& attribute : context.getStandardAttributes()) {
-        layout->outputs.push_back(outputOf(attribute.name, attribute.type));
-    }
+
+    return it->second;
 }
 
 NetworkNodeLayout
@@ -519,6 +555,7 @@ registerKernelContextPlugins(const KernelContext& context)
     static std::once_flag once;
 
     std::call_once(once, [&context]() {
+        g_registeredContext = &context;
         const NetworkNodeLayout layouts[] = {
             contextLayout(context),
             graphInputLayout(context),
@@ -566,6 +603,19 @@ KernelContextNode::expandCode(const std::function<std::string(const std::string&
     }
 
     return code;
+}
+
+const std::vector<OutputPortDescriptor>&
+KernelContextNode::getOutputPorts() const
+{
+    const NodePtr node = getNode();
+    const KernelContext* context = node ? findKernelContext(*node) : nullptr;
+
+    if (!context || (context == g_registeredContext.load())) {
+        return KernelNode::getOutputPorts();
+    }
+
+    return contextOutputs(*context, std::max(0, getReadInput()));
 }
 
 KernelGraphInputNode::KernelGraphInputNode(NodePtr node)

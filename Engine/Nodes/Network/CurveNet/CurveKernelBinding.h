@@ -131,6 +131,9 @@ public:
     }
 
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The counts of input 1 are not readable in the language, so its Input node only offers Frame and Time.
+    virtual bool hasInputBuiltin(int inputNb, const std::string& name) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 };
 
 /** @brief One curve of a run: its index in input 0 and the description the run writes. */

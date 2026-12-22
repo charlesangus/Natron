@@ -581,7 +581,7 @@ future core work has solid ground to build on.
 | M483 | Particle Kernel Graph Node | doing | M482, M406 | natron-executor-5 | E25 | | uat | [M483-particle-kernel-graph-node.md](PLAN/MILESTONES/M483-particle-kernel-graph-node.md) |
 | M484 | Image Kernel Binding And Wrangle | doing | M360, M408 | natron-executor-5 | E25 | | | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
 | M485 | Image VOP Node | todo | M482, M484 |  | E25 | | | [M485-image-vop-node.md](PLAN/MILESTONES/M485-image-vop-node.md) |
-| M486 | Channel Network Core | doing | M351 | natron-executor-5 | E26 | F32 | response | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
+| M486 | Channel Network Core | doing | M351 | natron-executor-5 | E26 | F32 | | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
 | M487 | Channel Export And chop() | todo | M486 |  | E26 | F32 | | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
 | M488 | Channel Operators And Channel VOP | todo | M486, M482 |  | E26 | F32 | | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
 | M489 | Channel Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
@@ -728,7 +728,7 @@ future core work has solid ground to build on.
 | M632 | Linear Input Data Refresh | todo | M299 |  | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
 | M633 | Shared Geometry Group Selection | done | - | natron-executor-2 | E9 |  | | [M633-shared-geometry-group-selection.md](PLAN/MILESTONES/M633-shared-geometry-group-selection.md) |
 | M634 | VDB Grids In Geometry Cache | done | M417 |  | E22 | F22 | | [M634-vdb-grids-in-geometry-cache.md](PLAN/MILESTONES/M634-vdb-grids-in-geometry-cache.md) |
-| M635 | Layered Flatten Clipping And Groups | doing | M79 | natron-executor-5 | E3 |  | response | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
+| M635 | Layered Flatten Clipping And Groups | doing | M79 | natron-executor-5 | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
 | M636 | For-Each Loop Thread Scaling | doing | - | natron-executor-2 | E22 |  | | [M636-for-each-loop-thread-scaling.md](PLAN/MILESTONES/M636-for-each-loop-thread-scaling.md) |
 | M637 | User Knob Property Persistence | done | - | natron-executor-7 | E10 |  | | [M637-user-knob-property-persistence.md](PLAN/MILESTONES/M637-user-knob-property-persistence.md) |
 | M638 | Self-Dimension Expression Listeners | done | - | bosley-executor-2 | E14 |  | | [M638-self-dimension-expression-listeners.md](PLAN/MILESTONES/M638-self-dimension-expression-listeners.md) |
@@ -1138,8 +1138,6 @@ future core work has solid ground to build on.
 
 # Open questions
 
-- **M486 - Channel Network Core, a new name (natron-executor-5, 2026-12-21):** the user wants a name without "channel" (Natron's channels are image channels); they floated "Expression Network" and asked for options. Options sent: Curve Network (recommended), Expression Network, Animation Network, Signal Network. The rename covers the node, the port type, the generators' page and the curve-editor rows; the menu moves to Other.
-- **M635 - Layered Flatten Clipping And Groups, Krita references (natron-executor-5, 2026-12-21):** Krita's source is reachable on GitHub, but no Krita binary is (KDE servers, Flathub, Snap, Ubuntu archive all blocked). Options sent: (a) the user exports the K1/K2 reference renders from Krita on their machine (recommended); (b) build Krita from source in the container; (c) drop the Krita references and rely on Photoshop.
 
 
 

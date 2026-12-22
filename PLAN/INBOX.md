@@ -333,3 +333,15 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T10:20:00Z — change-request
 - refs: none
 - From natron-executor-5: `Tests/gui/scene_viewer_guides.py` fails "[size] the resized camera guide has a pixel clear of the scene's geometry" on branches based on main 510484031a (gate runs 50928360210 for M778 - USDLight Full Schema and 50931055008 for M720 - Level-Set Isosurface Display). Cause: the empty viewer background is now (34,34,34) and the script's `is_background` accepts green 50-140 only. M778's branch lowers the floor to 30 (4d8ffd31d9), so it reaches main when M778 lands; worth checking what changed the background on main.
+
+### 2026-12-22T11:40:00Z — change-request
+- refs: M635
+- From natron-executor-5: new milestone, "Krita Flatten References". The user dropped the Krita reference renders from M635 - Layered Flatten Clipping And Groups for now (2026-12-21) and asked for this follow-up. Goal: compare the Layered Read flatten of KRA files with clipping masks, isolated and passthrough groups against renders exported from Krita itself (the K1/K2 fixtures in `.local/tmp/m635/flatten-design.md`), and fix any mismatch. Krita binaries cannot be downloaded from the dev hosts (KDE servers, Flathub, Snap and the Ubuntu archive are blocked; only the GitHub source mirror is reachable), so the references come from the user's machine or a source build. Keep fixtures within the LFS rules (≤256 px half-float crops).
+
+### 2026-12-22T11:40:01Z — change-request
+- refs: M486
+- From natron-executor-5: the user renamed F32's concept from "Channel Network" to "Curve Network" (2026-12-21; Natron's channels are image channels). M486 - Channel Network Core is renaming the code, node and UI. Please rename the plan to match: F32 - Channel Networks, M486, M487, M488 - Channel Operators And Channel VOP, M489, M490, M453 and the decision doc `PLAN/DECISIONS/2026-11-17-channel-networks.md`, replacing "channel" wherever it means this concept (keep it where it means image channels).
+
+### 2026-12-22T11:40:02Z — change-request
+- refs: none
+- From natron-executor-5: test failure on a branch based on main 510484031a: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` failed and still failed on rerun (Tests/Scene/USDRenderMoonRay_Test.cpp:3764, worst 0.125 vs bound 0.01) in gate run 50940740961 (M720 - Level-Set Isosurface Display). This is one of the tests M958 - MoonRay Deep Fog Test Flakes fixes; it should stop once M958 lands.

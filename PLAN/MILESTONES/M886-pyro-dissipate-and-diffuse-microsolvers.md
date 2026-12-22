@@ -43,4 +43,14 @@ Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
   - verify: total temperature is conserved within tolerance while the peak drops; GPU matches CPU.
   - size: M
 
+- [ ] M886.P1.T3 — GUI check: fire cools above the flame
+  - files: `Tests/gui/m886_pyro_fire.py` (new; follow `Tests/gui/m885_pyro_forces.py`)
+  - approach: PyroSource with flame and temperature → VolumeRasterizeAttributes → PyroSolver, with PyroBuoyancy → PyroDissipate on the Forces input. Solve 36 frames; check flame is present, density rises from combustion, and temperature above the flame is below the source temperature; save a frame-36 screenshot.
+  - verify: passes in a remote `--gui Tests/gui/m886_pyro_fire.py` gate.
+  - size: M
+
 **Verification gate:** full ctest green including `PyroFieldNodes_Test` (CPU and lavapipe); `Tests/gui/m886_pyro_fire.py` passes under Xvfb (PyroSource flame+temperature → PyroSolver ← Buoyancy → Dissipate, 36 frames: flame present, density rising from combustion, temperature cooling above the flame; screenshot to the user).
+
+## Decisions
+- 2026-12-22 — Freshness check at claim: T3 added (the gate names `m886_pyro_fire.py`, which no task created). Round-1 Density/Temperature/Color knobs are in the pre-M884 tree (`git show 53e1fad727^:Engine/Nodes/Pyro/PyroSolver.cpp`) and the knob map `.local/tmp/f35/knob-map.md`. From M884: a node that keeps a `PyroDiffuseCache` across frames must call `releaseGpu()` itself before its GPU runtime goes; `PyroDiffuseCache` re-prepares when the runtime or its generation changes. From M885: copy the node pattern from `PyroBuoyancy`/`PyroWind`; `PyroMicrosolverStep::startsMotion()` should stay false for these (they move no smoke); test solves that compare two solvers must clear the other solver's cache entries (the geometry cache key ignores the owner).
+

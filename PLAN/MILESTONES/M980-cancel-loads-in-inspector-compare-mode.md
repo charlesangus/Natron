@@ -1,4 +1,4 @@
-# M979 - Cancel Loads In Inspector Compare Mode
+# M980 - Cancel Loads In Inspector Compare Mode
 
 > Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
 

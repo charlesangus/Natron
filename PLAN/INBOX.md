@@ -370,3 +370,7 @@ Add a task to M896 - Pyro Redesign Audit, Proof And UAT: move VolumeRasterizeAtt
 ### 2026-12-22T12:30:00Z — change-request
 - refs: none
 - From natron-executor-5: test failures in gate run 50949486552 (M576 - Point Instance Extract And Prune, acb34283cd, based on F50): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed (120 s) and failed again on rerun; `NatronUtilityRasterPart4` passed only on retry. Neither touches M576's files; the same two have flaked on other branches today (gate 50928360210).
+
+### 2026-12-22T13:20:00Z — change-request
+- refs: none
+- From natron-executor-5: PR CI run 50948649466 (M367 - USD Camera Exposure, PR #747): `Build · release` failed linking `Tests/Tests` with "ld terminated with signal 9 [Killed]" (runner OOM). This is the third release-link OOM filed today (M958's run 50885480468 too); the release Tests link may need fewer parallel link jobs or a lighter link (e.g. `-Wl,--no-keep-memory`, split test binaries).

@@ -396,3 +396,7 @@ Remote gate run 50964708055 (release, milestone/m572-render-region at bf66478e92
 ### 2026-12-22T15:00:00Z — change-request
 - refs: none
 - From natron-executor-5: `Tests/gui/node_icons_present.py` fails on code already on main (seen in gate 50973... of M486 - Channel Network Core, branch based on main 799a9728ff): "[native plug-ins] every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id" misses the PLUGINID_KERNEL_* ids (KERNEL_CODE, KERNEL_CONTEXT, KERNEL_FORLOOPBEGIN, KERNEL_FORLOOPEND, ...), and "[menu icons] every native node's menu entry has an icon" finds CardProject25D and Cryptomatte iconless. Either the script's scan needs the Kernel structure nodes, or those nodes need NodeSpecs/icons.
+
+### 2026-12-22T16:30:00Z — change-request
+- refs: none
+- From natron-executor-5: `Tests/gui/usd_lightlink.py` flaked in gate run 50948744284 (M567 - USD Light Linking, branch milestone/m567-usd-light-linking after merging F38): 8 checks in "[3 row buttons]" failed because a row added with Add After and then edited straight away did not reach the stage before the next check; the same SHA's code passed all 267 checks in gate 50969294597 and a new unit test that edits the added row while render writes are queued passes. The script should process events and wait for the stage to show the edit after Add After and after each row edit, instead of checking at once.

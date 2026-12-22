@@ -1139,6 +1139,8 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M635 - Layered Flatten Clipping And Groups, screenshots (natron-executor-5, 2026-12-22):** stored composite next to Natron's flatten for a clipping run and a pass-through group, sent. OK?
+
 
 - **M222 - User Control Of GPU Placement, letter badges (natron-executor-2, 2026-12-21):** C/G discs beside P on the node's bottom edge. Grey means Auto, purple means forced, amber means fell back. Gate g13 screenshots sent. OK?
 

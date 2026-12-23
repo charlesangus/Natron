@@ -49,7 +49,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
   - size: M
 
 ## Phase 893.2: Material
-- [ ] M893.P2.T1 — Blackbody in Cycles and Storm
+- [x] M893.P2.T1 — Blackbody in Cycles and Storm
   - files: `Engine/Nodes/Scene/USDVolumeMaterial.{h,cpp}`, the Storm volume glslfx, `Tests/Native/USDVolumeMaterial_Test.cpp`
   - approach:
     - Add Emission Mode and the Blackbody knobs (labels are the readable script names). Port the Planck colour from `PyroBake.h` (`kPyroBakeReferenceKelvin`) into the glslfx, and author the Cycles `blackbody` → emission colour graph.
@@ -92,3 +92,4 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
 - 2026-12-23: P2.T1 8a57ea9a8e. Use Emission Ramp became Emission Mode (Grid / Ramp / Blackbody). Cycles: cycles_blackbody gives colour only, so brightness is a fitted Planck-luminance math chain (within 3% for 500–12000 K) × Intensity; Cycles' colour clamps outside 800–12000 K, where Storm keeps following the spectrum. Storm computes Planck relative to 2000 K. Emission Color Field is ignored in Blackbody mode. Gate 1 running (first compile).
 - 2026-12-23: P2.T2 network part 215c7af896: Blackbody authors OpenVdbMap(Temperature Field) → RgbToFloatMap → RampMap (20 Planck stops, MoonRay's maximum) → emission_color, emission_intensity = Intensity. The ones grid cannot be served on its own: hdMoonray requires all fields from one .vdb file.
 - 2026-12-23 (user): served volumes carry an extra unbound constant-tile ones grid in their served file; volumes read from .vdb files get a combined file (their grids + ones) written per volume and frame by the MoonRay field filter (`MoonRayVolumeFields`), only for MoonRay Blackbody renders; exports strip the helper grid. Patching hdMoonray/MoonRay to take emission from a second file is follow-up row M1013 - MoonRay Emission From A Second VDB File.
+- 2026-12-23: P2.T4 0ec8d30188. The ones grid `__natronMoonRayOnes` takes the union of the source grids' active topology (inactive 0 outside, so nothing glows outside the density), pruned to tiles. Export copies and strips it only when Export Live Textures is on; otherwise the layer references the cache file directly. Gate 1 (51358284327) cancelled as stale; gate 2 running at 0ec8d30188 (first compile of P2.T1, P2.T2 and P2.T4).

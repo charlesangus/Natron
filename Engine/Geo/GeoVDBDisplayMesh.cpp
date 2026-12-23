@@ -199,15 +199,10 @@ geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
 }
 
 double
-geoVDBDisplayAdaptivity(const openvdb::GridBase& grid,
+geoVDBDisplayAdaptivity(const openvdb::GridBase& /*grid*/,
                         double adaptivity)
 {
-    double a = std::isfinite(adaptivity) ? std::clamp(adaptivity, 0., 1.) : kGeoVDBDisplayAdaptivity;
-    if (double(grid.activeVoxelCount()) > kGeoVDBDisplayCoarseVoxels) {
-        a = std::max(a, kGeoVDBDisplayCoarseAdaptivity);
-    }
-
-    return a;
+    return std::isfinite(adaptivity) ? std::clamp(adaptivity, 0., 1.) : kGeoVDBDisplayAdaptivity;
 }
 
 bool
@@ -352,6 +347,8 @@ GeoVDBDisplayMesher::request(const std::vector<Request>& requests)
             const auto it = std::find_if(queue.begin(), queue.end(), [this](const std::pair<GeoVDBDisplayMeshKey, Request>& q) { return q.first == _current; });
             if (it != queue.end()) {
                 queue.erase(it);
+                // An earlier request that left the key out may have set the abort the worker has not taken yet.
+                _abort = false;
             } else {
                 _abort = true;
             }

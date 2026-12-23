@@ -44,11 +44,8 @@
 
 NATRON_NAMESPACE_ENTER
 
-// The adaptivity a 3D view meshes an SDF with unless the user sets another.
-inline constexpr double kGeoVDBDisplayAdaptivity = 0.1;
-// Grids with more active voxels than this are meshed at least this coarsely.
-inline constexpr double kGeoVDBDisplayCoarseVoxels = 10e6;
-inline constexpr double kGeoVDBDisplayCoarseAdaptivity = 0.3;
+// The adaptivity a 3D view meshes an SDF with unless the user sets another: none, so the view shows what VDB Convert makes.
+inline constexpr double kGeoVDBDisplayAdaptivity = 0.;
 // The default memory the meshes cached for one view may take.
 inline constexpr std::size_t kGeoVDBDisplayMeshBudget = std::size_t(512) << 20;
 
@@ -89,7 +86,7 @@ long long geoVDBActiveVoxelCount(const openvdb::GridBase& grid);
 bool geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
                                    const std::vector<std::size_t>& primitives);
 
-/** @brief @p adaptivity clamped to [0, 1], raised to the coarse adaptivity for a grid of many active voxels. */
+/** @brief @p adaptivity clamped to [0, 1], the default when it is not finite. */
 double geoVDBDisplayAdaptivity(const openvdb::GridBase& grid,
                                double adaptivity);
 

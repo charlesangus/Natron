@@ -156,12 +156,12 @@ combined(VDBCombineOperationEnum operation)
     return found;
 }
 
-// The viewer's mesh of @p grid against the mesh VDB Convert makes of it, both at adaptivity 0.
+// The viewer's mesh of @p grid against the mesh VDB Convert makes of it, the viewer at its default adaptivity.
 void
 expectViewerMatchesConvert(const openvdb::GridBase& grid)
 {
     GeoVDBDisplayMesh viewer;
-    ASSERT_TRUE(geoMeshVDBForDisplay(grid, 0., &viewer));
+    ASSERT_TRUE(geoMeshVDBForDisplay(grid, kGeoVDBDisplayAdaptivity, &viewer));
     ASSERT_FALSE(viewer.faceVertexCounts.empty());
 
     GeoDetailBuilder out;
@@ -274,7 +274,8 @@ TEST(GeoVDBDisplayMesh, AdaptivityIsClamped)
     EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, 2.), 1.);
     EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, 0.25), 0.25);
     EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, std::nan("")), kGeoVDBDisplayAdaptivity);
-    ASSERT_LT(double(grid->activeVoxelCount()), kGeoVDBDisplayCoarseVoxels);
+    EXPECT_EQ(kGeoVDBDisplayAdaptivity, 0.);
+    EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, kGeoVDBDisplayAdaptivity), 0.);
 }
 
 TEST(GeoVDBDisplayMesh, KeysFollowContentAndAdaptivity)
@@ -377,6 +378,43 @@ TEST(GeoVDBDisplayMesh, LaterRequestsReplaceEarlierOnes)
     // A mesher destroyed while meshing stops without waiting for the mesh.
     GeoVDBDisplayMesher busy;
     busy.request({ GeoVDBDisplayMesher::Request { wrap(sphere(3.)), 0. } });
+}
+
+TEST(GeoVDBDisplayMesh, RequestNamingTheMeshInProgressKeepsIt)
+{
+    GeoVDBDisplayMesher mesher;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool started = false;
+    bool released = false;
+    mesher.setStartHook([&]() {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (started) {
+            return;
+        }
+        started = true;
+        changed.notify_all();
+        changed.wait_for(lock, std::chrono::seconds(10), [&]() { return released; });
+    });
+    const GeoVDBGridConstPtr first = wrap(sphere(0.5));
+    const GeoVDBGridConstPtr second = wrap(sphere(1.));
+    mesher.request({ GeoVDBDisplayMesher::Request { first, 0. } });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(changed.wait_for(lock, std::chrono::seconds(10), [&]() { return started; }));
+    }
+    // The first request leaves the mesh in progress out, the second names it again before the worker looks.
+    mesher.request({ GeoVDBDisplayMesher::Request { second, 0. } });
+    mesher.request({ GeoVDBDisplayMesher::Request { first, 0. } });
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+    }
+    changed.notify_all();
+    ASSERT_TRUE(waitLanded(mesher, 1));
+    EXPECT_TRUE(mesher.find(*first, 0.) != nullptr);
+    EXPECT_TRUE(mesher.find(*second, 0.) == nullptr);
+    EXPECT_EQ(mesher.getLandedCount(), U64(1));
 }
 
 TEST(GeoVDBDisplayMesh, CacheDropsLeastRecentlyUsedPastItsBudget)

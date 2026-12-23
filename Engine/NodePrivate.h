@@ -227,6 +227,7 @@ public:
         , refreshInfoButton()
         , useFullScaleImagesWhenRenderScaleUnsupported()
         , forceCaching()
+        , executionKnob()
         , hideInputs()
         , beforeFrameRender()
         , beforeRender()
@@ -528,7 +529,6 @@ public:
     // renders the viewers the writer renders once.
     std::atomic<bool> templateDisplayApplying { false };
     KnobBoolWPtr disableNodeKnob;
-    KnobChoiceWPtr openglRenderingEnabledKnob;
     KnobIntWPtr lifeTimeKnob;
     KnobBoolWPtr enableLifeTimeKnob;
     KnobStringWPtr knobChangedCallback;
@@ -540,6 +540,10 @@ public:
     KnobButtonWPtr refreshInfoButton;
     KnobBoolWPtr useFullScaleImagesWhenRenderScaleUnsupported;
     KnobBoolWPtr forceCaching;
+    KnobChoiceWPtr executionKnob;
+    mutable std::mutex forcedGpuFallbackMutex;
+    std::string forcedGpuPlacementFallback;
+    std::string forcedGpuRuntimeFallback;
     KnobBoolWPtr hideInputs;
     KnobStringWPtr beforeFrameRender;
     KnobStringWPtr beforeRender;

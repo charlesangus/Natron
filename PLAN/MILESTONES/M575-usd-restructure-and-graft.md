@@ -164,7 +164,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtest grafting a prim from under a translated, rotated parent to under a scaled parent. Its world matrix matches the source within 1e-9, and with an animated source parent it matches at three frames.
   - size: M
 
-- [ ] M575.P3.T4 — Keep Material
+- [x] M575.P3.T4 — Keep Material (6fca4a0857; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDGraft.{h,cpp}`, `Tests/Scene/USDGraft_Test.cpp`
   - approach: Add `keepMaterial<i>`. When the grafted prim's bound material comes from an ancestor outside the graft, author a direct `material:binding` on the grafted prim, carried by the link rules (Materials Scope pass-through, a graft of another row, or a warning).
   - verify: gtests cover an inherited binding under `/materials` being kept, the same with Keep Material off (falls back to Main's ancestor binding), and a material outside both giving the warning.

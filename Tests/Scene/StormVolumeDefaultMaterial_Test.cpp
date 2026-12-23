@@ -66,8 +66,8 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
-// /Dense has a density field beside a vector one; /Smoky only smoke and temperature float fields
-// and a vector field named to sort before them, so it glows by its temperature; /Bound has a material of its own.
+// /Dense has a density field beside a vector one; /Smoky only smoke and flame float fields
+// and a vector field named to sort before them, so it glows by its flame; /Bound has a material of its own.
 const char kLayer[] = R"(#usda 1.0
 def Volume "Dense"
 {
@@ -93,7 +93,7 @@ def Volume "Smoky"
 {
     rel field:color = </Smoky/color>
     rel field:smoke = </Smoky/smoke>
-    rel field:temperature = </Smoky/temperature>
+    rel field:flame = </Smoky/flame>
 
     def OpenVDBAsset "color"
     {
@@ -109,10 +109,10 @@ def Volume "Smoky"
         token fieldDataType = "float"
     }
 
-    def OpenVDBAsset "temperature"
+    def OpenVDBAsset "flame"
     {
         asset filePath = @volume.vdb@
-        token fieldName = "temperature"
+        token fieldName = "flame"
         token fieldDataType = "float"
     }
 }
@@ -370,15 +370,15 @@ TEST(StormVolumeDefaultMaterial, UnboundVolumesAreBoundToTheDefaultReadingTheCho
     EXPECT_EQ(material, boundMaterial(filter, SdfPath("/Dense")));
     EXPECT_EQ(SdfPath("/Dense/density"), defaultField(filter, SdfPath("/Dense")));
     EXPECT_TRUE(emissionField(filter, SdfPath("/Dense")).IsEmpty());
-    // Its temperature field makes /Smoky glow.
+    // Its flame field makes /Smoky glow.
     EXPECT_EQ(StormVolumeDefaultMaterial::getEmissionMaterialPath(), boundMaterial(filter, SdfPath("/Smoky")));
     EXPECT_EQ(SdfPath("/Smoky/smoke"), defaultField(filter, SdfPath("/Smoky")));
-    EXPECT_EQ(SdfPath("/Smoky/temperature"), emissionField(filter, SdfPath("/Smoky")));
+    EXPECT_EQ(SdfPath("/Smoky/flame"), emissionField(filter, SdfPath("/Smoky")));
 
     // The volume's own field bindings are still there beside the one added.
     const HdVolumeFieldBindingSchema smokyFields = HdVolumeFieldBindingSchema::GetFromParent(filter->GetPrim(SdfPath("/Smoky")).dataSource);
     const TfTokenVector names = smokyFields.GetVolumeFieldBindingNames();
-    EXPECT_TRUE(std::find(names.begin(), names.end(), TfToken("temperature")) != names.end());
+    EXPECT_TRUE(std::find(names.begin(), names.end(), TfToken("flame")) != names.end());
     EXPECT_TRUE(std::find(names.begin(), names.end(), TfToken("smoke")) != names.end());
 }
 
@@ -523,13 +523,38 @@ TEST(StormVolumeDefaultMaterial, TheEmissionFieldIsChosenByNameNeverTheDensityFi
     };
     EXPECT_EQ(TfToken("FIRE"), StormVolumeDefaultMaterial::chooseEmissionField(cased, TfToken("density")));
 
-    // The only candidate is read as the density, so nothing glows.
+    // An emission name is never the density, so the lone flames field is left unread.
     const std::vector<StormVolumeDefaultMaterial::Field> flamesOnly = {
         { TfToken("flames"), TfToken("float") },
     };
     const TfToken density = StormVolumeDefaultMaterial::chooseField(flamesOnly);
-    EXPECT_EQ(TfToken("flames"), density);
+    EXPECT_TRUE(density.IsEmpty());
     EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(flamesOnly, density).IsEmpty());
+}
+
+TEST(StormVolumeDefaultMaterial, TemperatureAndHeatNeverGlowByDefault)
+{
+    const std::vector<StormVolumeDefaultMaterial::Field> fields = {
+        { TfToken("density"), TfToken("float") },
+        { TfToken("temperature"), TfToken("float") },
+        { TfToken("heat"), TfToken("float") },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(fields, StormVolumeDefaultMaterial::chooseField(fields)).IsEmpty());
+}
+
+TEST(StormVolumeDefaultMaterial, AFlameFieldGlowsAndIsNeverTheDensity)
+{
+    const std::vector<StormVolumeDefaultMaterial::Field> withDensity = {
+        { TfToken("density"), TfToken("float") },
+        { TfToken("flame"), TfToken("float") },
+    };
+    EXPECT_EQ(TfToken("flame"), StormVolumeDefaultMaterial::chooseEmissionField(withDensity, StormVolumeDefaultMaterial::chooseField(withDensity)));
+
+    const std::vector<StormVolumeDefaultMaterial::Field> flameOnly = {
+        { TfToken("flame"), TfToken("float") },
+        { TfToken("Emission"), TfToken() },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(flameOnly).IsEmpty());
 }
 
 TEST(StormVolumeDefaultMaterial, ALevelSetIsNeverTheEmissionField)
@@ -540,9 +565,9 @@ TEST(StormVolumeDefaultMaterial, ALevelSetIsNeverTheEmissionField)
     fields[1].name = TfToken("flames");
     fields[1].dataType = TfToken("float");
     fields[1].isLevelSet = true;
-    fields[2].name = TfToken("heat");
+    fields[2].name = TfToken("fire");
     fields[2].dataType = TfToken("float");
-    EXPECT_EQ(TfToken("heat"), StormVolumeDefaultMaterial::chooseEmissionField(fields, TfToken("density")));
+    EXPECT_EQ(TfToken("fire"), StormVolumeDefaultMaterial::chooseEmissionField(fields, TfToken("density")));
 
     fields.resize(2);
     EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(fields, TfToken("density")).IsEmpty());

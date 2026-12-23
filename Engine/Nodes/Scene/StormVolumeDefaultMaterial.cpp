@@ -522,6 +522,23 @@ namespace {
     }
 } // anonymous namespace
 
+namespace {
+    const char* const kEmissionNames[] = { "emission", "flame", "flames", "fire" };
+
+    bool
+    isEmissionName(const TfToken& name)
+    {
+        const std::string lower = TfStringToLower(name.GetString());
+        for (const char* candidate : kEmissionNames) {
+            if (lower == candidate) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+} // anonymous namespace
+
 TfToken
 chooseField(const std::vector<Field>& fields)
 {
@@ -534,7 +551,9 @@ chooseField(const std::vector<Field>& fields)
         if (field.name == kDensity) {
             return field.name;
         }
-        ordered.push_back(field);
+        if (!isEmissionName(field.name)) {
+            ordered.push_back(field);
+        }
     }
     std::sort(ordered.begin(), ordered.end(), [](const Field& a, const Field& b) { return TfDictionaryLessThan()(a.name.GetString(), b.name.GetString()); });
     for (const Field& field : ordered) {
@@ -555,8 +574,7 @@ TfToken
 chooseEmissionField(const std::vector<Field>& fields,
                     const TfToken& densityField)
 {
-    static const char* const kNames[] = { "emission", "flames", "fire", "heat", "temperature" };
-    for (const char* name : kNames) {
+    for (const char* name : kEmissionNames) {
         for (const Field& field : fields) {
             if (field.isLevelSet || (field.name == densityField) || !(isScalarFloat(field.dataType) || field.dataType.IsEmpty())) {
                 continue;

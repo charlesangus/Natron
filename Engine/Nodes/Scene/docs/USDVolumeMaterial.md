@@ -127,9 +127,9 @@ is a preview, and Cycles and MoonRay are the reference for colour.
 
 A volume bound to no material is drawn by Storm with a light grey smoke look of
 Natron's own, which only the viewer has. When the volume also has a scalar
-field named `emission`, `flames`, `fire`, `heat` or `temperature` (first found
+field named `emission`, `flame`, `flames` or `fire` (first found
 in that order, ignoring case, never the field read as density nor a level set)
 it glows by that field at strength 1 through the default Emission Color Ramp,
-so a fire shows as fire.
+so a fire shows as fire. A `temperature` or `heat` field never glows by default.
 
 Tolerance: none recorded.

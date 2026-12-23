@@ -27,6 +27,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -329,6 +331,67 @@ protected:
         EXPECT_EQ(3u, times.size());
 
         return times.empty() ? -1. : times.front();
+    }
+
+    // A USDGraft of source onto main, with row 1 grafting /parent/item under /dest and Keep
+    // Position as given.
+    NodePtr keepGraft(const std::string& source,
+                      const std::string& main,
+                      const char* sourcePath,
+                      bool keep)
+    {
+        const std::string number = std::to_string(_runs++);
+        NodePtr mainNode = reader(("KMain" + number).c_str(), ("kmain" + number + ".usda").c_str(), main.c_str());
+        NodePtr sourceNode = reader(("KSource" + number).c_str(), ("ksource" + number + ".usda").c_str(), source.c_str());
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDGRAFT));
+        EXPECT_TRUE(bool(node));
+        if (!node || !mainNode || !sourceNode) {
+            return NodePtr();
+        }
+        node->setScriptName("KGraft" + number);
+        EXPECT_TRUE(node->connectInput(mainNode, 0));
+        EXPECT_TRUE(node->connectInput(sourceNode, 1));
+        setRow(node, 1, sourcePath, "dest");
+        const KnobBoolPtr keepKnob = rowKnob<KnobBool>(node, kUSDGraftRowKeepPosition, 1);
+        EXPECT_TRUE(bool(keepKnob));
+        if (keepKnob) {
+            keepKnob->setValue(keep);
+        }
+
+        return node;
+    }
+
+    void setFrameRange(int first,
+                       int last)
+    {
+        KnobInt* range = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
+
+        ASSERT_TRUE(range != NULL);
+        range->setValue(first, ViewSpec::all(), 0);
+        range->setValue(last, ViewSpec::all(), 1);
+    }
+
+    static double maxDifference(const PXR_NS::GfMatrix4d& a,
+                                const PXR_NS::GfMatrix4d& b)
+    {
+        double most = 0.;
+
+        for (int row = 0; row < 4; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                most = std::max(most, std::abs(a[row][column] - b[row][column]));
+            }
+        }
+
+        return most;
+    }
+
+    static PXR_NS::GfMatrix4d worldAt(const PXR_NS::UsdStageRefPtr& stage,
+                                      const char* path,
+                                      double time)
+    {
+        PXR_NS::UsdGeomXformCache cache { PXR_NS::UsdTimeCode(time) };
+
+        return cache.GetLocalToWorldTransform(primAt(stage, path));
     }
 
     QTemporaryDir _tmp;
@@ -645,4 +708,110 @@ TEST_F(USDGraftTest, FrameOffsetsConvertBetweenTimeCodesPerSecond)
     EXPECT_EQ(220., firstSample(source, main, USDGraft::eFrameOffsetModeOffset, 10.));
     // 300 + 5 * 2.
     EXPECT_EQ(310., firstSample(source, main, USDGraft::eFrameOffsetModeMatchAndOffset, 5.));
+}
+
+namespace {
+const char* const kKeepSource = "#usda 1.0\n(\n    timeCodesPerSecond = 24\n)\n"
+                                "def Xform \"parent\"\n{\n"
+                                "    double3 xformOp:translate = (3, -2, 5)\n"
+                                "    float3 xformOp:rotateXYZ = (20, 35, -50)\n"
+                                "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                                "    def Xform \"item\"\n    {\n"
+                                "        double3 xformOp:translate = (1, 2, 3)\n"
+                                "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                "    }\n}\n";
+
+const char* const kKeepMain = "#usda 1.0\n(\n    timeCodesPerSecond = 24\n)\n"
+                              "def Xform \"dest\"\n{\n"
+                              "    double3 xformOp:scale = (2, 3, 4)\n"
+                              "    double3 xformOp:translate = (7, 1, -4)\n"
+                              "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n}\n";
+
+const char* const kAnimatedKeepSource = "#usda 1.0\n(\n    timeCodesPerSecond = 24\n)\n"
+                                        "def Xform \"parent\"\n{\n"
+                                        "    double3 xformOp:translate.timeSamples = {\n"
+                                        "        1: (0, 0, 0),\n        2: (4, 1, -2),\n        3: (9, 5, 6),\n    }\n"
+                                        "    float3 xformOp:rotateXYZ = (10, 20, 30)\n"
+                                        "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                                        "    def Xform \"item\"\n    {\n"
+                                        "        double3 xformOp:translate = (1, 2, 3)\n"
+                                        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                        "    }\n}\n";
+} // anonymous namespace
+
+TEST_F(USDGraftTest, KeepPositionMatchesTheSourceWorldMatrix)
+{
+    NodePtr node = keepGraft(kKeepSource, kKeepMain, "/parent/item", true);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdStageRefPtr source = SceneOps::compose([&]() {
+        ScenePayload payload;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node->getInput(1), &payload, &error)) << error;
+
+        return payload;
+    }());
+    ASSERT_TRUE(bool(source));
+    ASSERT_TRUE(primAt(stage, "/dest/item").IsValid());
+
+    EXPECT_GT(maxDifference(worldAt(stage, "/dest/item", 1.), PXR_NS::GfMatrix4d(1.)), 1.);
+    EXPECT_LT(maxDifference(worldAt(stage, "/dest/item", 1.), worldAt(source, "/parent/item", 1.)), 1e-9);
+
+    PXR_NS::VtTokenArray order;
+    PXR_NS::UsdGeomXformable(primAt(stage, "/dest/item")).GetXformOpOrderAttr().Get(&order);
+    ASSERT_EQ(2u, order.size());
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:transform:graftKeep"), order[0]);
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:translate"), order[1]);
+}
+
+TEST_F(USDGraftTest, KeepPositionFollowsAnAnimatedSourceParent)
+{
+    setFrameRange(1, 3);
+    NodePtr node = keepGraft(kAnimatedKeepSource, kKeepMain, "/parent/item", true);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ScenePayload sourcePayload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node->getInput(1), &sourcePayload, &error)) << error;
+    const PXR_NS::UsdStageRefPtr source = SceneOps::compose(sourcePayload);
+    ASSERT_TRUE(bool(source));
+
+    for (double time : { 1., 2., 3. }) {
+        EXPECT_LT(maxDifference(worldAt(stage, "/dest/item", time), worldAt(source, "/parent/item", time)), 1e-9) << time;
+    }
+    EXPECT_GT(maxDifference(worldAt(stage, "/dest/item", 1.), worldAt(stage, "/dest/item", 3.)), 1.);
+}
+
+TEST_F(USDGraftTest, KeepPositionOffAuthorsNoOp)
+{
+    NodePtr node = keepGraft(kKeepSource, kKeepMain, "/parent/item", false);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(primAt(stage, "/dest/item").IsValid());
+    EXPECT_FALSE(primAt(stage, "/dest/item").GetAttribute(PXR_NS::TfToken("xformOp:transform:graftKeep")).IsValid());
+    PXR_NS::VtTokenArray order;
+    PXR_NS::UsdGeomXformable(primAt(stage, "/dest/item")).GetXformOpOrderAttr().Get(&order);
+    ASSERT_EQ(1u, order.size());
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:translate"), order[0]);
+}
+
+TEST_F(USDGraftTest, KeepPositionWarnsOnANonTransformablePrim)
+{
+    const std::string source = "#usda 1.0\ndef Scope \"parent\"\n{\n    def Scope \"item\"\n    {\n    }\n}\n";
+    NodePtr node = keepGraft(source, kKeepMain, "/parent/item", true);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(primAt(stage, "/dest/item").IsValid());
+    EXPECT_FALSE(primAt(stage, "/dest/item").GetAttribute(PXR_NS::TfToken("xformOp:transform:graftKeep")).IsValid());
+    int type = -1;
+    EXPECT_FALSE(messageOf(node, &type).isEmpty());
+    EXPECT_EQ((int)eMessageTypeWarning, type);
 }

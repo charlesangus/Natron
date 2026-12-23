@@ -232,6 +232,7 @@ USDDiffWrite filename reason: the name is the OFX file parameter name (kOfxImage
 USDGraft addAfter1 reason: the number at the end of the script name is the source row's, which the label sets apart with a space
 USDGraft destinationPath1 reason: the knob repeats once per source row, so its script name ends in the row number, and the label leaves the number to the row's own group
 USDGraft enable1 reason: the knob repeats once per source row, so its script name ends in the row number, and the label leaves the number to the row's own group
+USDGraft keepPosition1 reason: the knob repeats once per source row, so its script name ends in the row number, and the label leaves the number to the row's own group
 USDGraft remove1 reason: the number at the end of the script name is the source row's, which the label sets apart with a space
 USDGraft source1 reason: the number at the end of the script name is the source row's, which the label sets apart with a space
 USDGraft sourcePath1 reason: the knob repeats once per source row, so its script name ends in the row number, and the label leaves the number to the row's own group

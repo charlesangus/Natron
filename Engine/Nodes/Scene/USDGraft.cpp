@@ -42,6 +42,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -318,6 +319,18 @@ sourceRows()
     destination.animates = false;
     spec.knobs.push_back(destination);
 
+    RepeatedKnobSpec keepPosition;
+    keepPosition.type = RepeatedKnobSpec::Type::Bool;
+    keepPosition.stem = kUSDGraftRowKeepPosition;
+    keepPosition.label = EffectInstance::tr("Keep Position").toStdString();
+    keepPosition.hint = EffectInstance::tr("On, the grafted prim stays where it is in the Source scene's world space, whatever transform "
+                                           "its new parent has: a transform op, first in its op order, cancels the difference between the "
+                                           "two parents. Off, it takes its new parent's transform.")
+                            .toStdString();
+    keepPosition.defaults = { 0. };
+    keepPosition.animates = false;
+    spec.knobs.push_back(keepPosition);
+
     return spec;
 } // sourceRows
 // The start time code the strongest layer of stage's stack authors, in the stage's time codes.
@@ -411,6 +424,152 @@ getFrameLayerOffset(int mode,
 
     return PXR_NS::SdfLayerOffset(shift, 1.);
 }
+// One grafted prim whose position the node keeps.
+struct KeepPlan {
+    PXR_NS::SdfPath grafted;
+    PXR_NS::SdfPath source;
+    // The source prim's composed xformOpOrder.
+    PXR_NS::VtTokenArray sourceOps;
+    bool timeVarying = false;
+    PXR_NS::SdfLayerOffset offset;
+};
+
+const PXR_NS::TfToken&
+keepOpName()
+{
+    static const PXR_NS::TfToken name("xformOp:transform:graftKeep");
+
+    return name;
+}
+
+bool
+startsWithReset(const PXR_NS::VtTokenArray& ops)
+{
+    return !ops.empty() && (ops[0] == PXR_NS::UsdGeomXformOpTypes->resetXformStack);
+}
+
+// The nearest prim at or above path that stage holds, or an invalid one.
+PXR_NS::UsdPrim
+nearestExisting(const PXR_NS::UsdStageRefPtr& stage,
+                PXR_NS::SdfPath path)
+{
+    if (!stage) {
+        return PXR_NS::UsdPrim();
+    }
+    for (; !path.IsEmpty(); path = path.GetParentPath()) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        if (prim) {
+            return prim;
+        }
+    }
+
+    return PXR_NS::UsdPrim();
+}
+
+bool
+mightVary(const PXR_NS::UsdPrim& prim)
+{
+    for (PXR_NS::UsdPrim above = prim; above && !above.IsPseudoRoot(); above = above.GetParent()) {
+        const PXR_NS::UsdGeomXformable xformable(above);
+        if (xformable && xformable.TransformMightBeTimeVarying()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+PXR_NS::GfMatrix4d
+worldOf(PXR_NS::UsdGeomXformCache& cache,
+        const PXR_NS::UsdPrim& prim,
+        PXR_NS::UsdTimeCode time)
+{
+    if (!prim || prim.IsPseudoRoot()) {
+        return PXR_NS::GfMatrix4d(1.);
+    }
+    cache.SetTime(time);
+
+    return cache.GetLocalToWorldTransform(prim);
+}
+
+// The op value that carries the prim from under the destination parent to where the source parent
+// has it. USD composes row vectors, a prim's world matrix being its local matrix times its
+// parent's, and the first op in the order being the rightmost factor of the local matrix: the new
+// world matrix is local * keep * destination, which must equal local * source.
+PXR_NS::GfMatrix4d
+keepMatrix(const KeepPlan& plan,
+           const PXR_NS::UsdStageRefPtr& sourceStage,
+           const PXR_NS::UsdStageRefPtr& mainStage,
+           PXR_NS::UsdGeomXformCache& sourceCache,
+           PXR_NS::UsdGeomXformCache& mainCache,
+           PXR_NS::UsdTimeCode outputTime,
+           double sourceTimeScale)
+{
+    if (startsWithReset(plan.sourceOps)) {
+        return PXR_NS::GfMatrix4d(1.);
+    }
+    PXR_NS::UsdTimeCode sourceTime = PXR_NS::UsdTimeCode::Default();
+    if (!outputTime.IsDefault()) {
+        sourceTime = PXR_NS::UsdTimeCode((plan.offset.GetInverse() * outputTime.GetValue()) * sourceTimeScale);
+    }
+    const PXR_NS::GfMatrix4d sourceWorld = worldOf(sourceCache, sourceStage->GetPrimAtPath(plan.source.GetParentPath()), sourceTime);
+    const PXR_NS::GfMatrix4d mainWorld = worldOf(mainCache, nearestExisting(mainStage, plan.grafted.GetParentPath()), outputTime);
+
+    return sourceWorld * mainWorld.GetInverse();
+}
+
+bool
+authorKeepOps(const SceneLayerEdit& edit,
+              const std::vector<KeepPlan>& plans,
+              const PXR_NS::UsdStageRefPtr& sourceStage,
+              const PXR_NS::UsdStageRefPtr& mainStage,
+              std::string* error)
+{
+    SceneNodeAuthoring::authorLayerMetadata(edit);
+    const double outputRate = SceneNodeAuthoring::getTimeCodesPerSecond(edit);
+    const double sourceTimeScale = (outputRate > 0.) ? sourceStage->GetTimeCodesPerSecond() / outputRate : 1.;
+    PXR_NS::UsdGeomXformCache sourceCache;
+    PXR_NS::UsdGeomXformCache mainCache;
+
+    for (const KeepPlan& plan : plans) {
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, plan.grafted);
+        if (!spec) {
+            *error = EffectInstance::tr("USD could not author the position of %1.").arg(QString::fromStdString(plan.grafted.GetString())).toStdString();
+
+            return false;
+        }
+        spec->SetSpecifier(PXR_NS::SdfSpecifierOver);
+        const PXR_NS::SdfAttributeSpecHandle op = PXR_NS::SdfAttributeSpec::New(spec, keepOpName().GetString(), PXR_NS::SdfValueTypeNames->Matrix4d, PXR_NS::SdfVariabilityVarying, false);
+        bool authored = bool(op);
+        if (authored && plan.timeVarying) {
+            for (double frame : SceneNodeAuthoring::getSampleFrames(edit)) {
+                const PXR_NS::UsdTimeCode time = SceneNodeAuthoring::frameToTimeCode(edit, frame);
+
+                edit.layer->SetTimeSample(op->GetPath(), time.GetValue(), keepMatrix(plan, sourceStage, mainStage, sourceCache, mainCache, time, sourceTimeScale));
+            }
+        } else if (authored) {
+            authored = op->SetDefaultValue(PXR_NS::VtValue(keepMatrix(plan, sourceStage, mainStage, sourceCache, mainCache, PXR_NS::UsdTimeCode::Default(), sourceTimeScale)));
+        }
+
+        PXR_NS::VtTokenArray order;
+        const std::size_t next = startsWithReset(plan.sourceOps) ? 1 : 0;
+        for (std::size_t i = 0; i < next; ++i) {
+            order.push_back(plan.sourceOps[i]);
+        }
+        order.push_back(keepOpName());
+        for (std::size_t i = next; i < plan.sourceOps.size(); ++i) {
+            order.push_back(plan.sourceOps[i]);
+        }
+        const PXR_NS::SdfAttributeSpecHandle orderSpec = PXR_NS::SdfAttributeSpec::New(spec, PXR_NS::UsdGeomTokens->xformOpOrder.GetString(), PXR_NS::SdfValueTypeNames->TokenArray, PXR_NS::SdfVariabilityUniform, false);
+        if (!authored || !orderSpec || !orderSpec->SetDefaultValue(PXR_NS::VtValue(order))) {
+            *error = EffectInstance::tr("USD could not author the position of %1.").arg(QString::fromStdString(plan.grafted.GetString())).toStdString();
+
+            return false;
+        }
+    }
+
+    return true;
+}
 } // anonymous namespace
 
 struct USDGraft::Knobs {
@@ -419,6 +578,7 @@ struct USDGraft::Knobs {
         PXR_NS::SdfPath sourcePath;
         // Where the row grafts before Make Unique moves it off a taken path.
         PXR_NS::SdfPath graftedPath;
+        bool keepPosition = false;
     };
 
     PXR_NS::SdfPath primPath;
@@ -499,6 +659,7 @@ struct USDGraft::Implementation {
     KnobDoubleWPtr frameOffset;
     SceneGraftMemo graftMemo;
     GraftMemo grafts;
+    SceneLayerEmitter keepLayer;
 
     Implementation()
         : rows(sourceRows())
@@ -721,6 +882,8 @@ USDGraft::readKnobs(double time,
         if (!parseDestinationPath(destinationKnob ? destinationKnob->getValueAtTime(time, 0, view) : std::string(), knobs->primPath, row, &destination, errorMessage)) {
             return false;
         }
+        const KnobBoolPtr keepKnob = _imp->rows.getKnob<KnobBool>(row, kUSDGraftRowKeepPosition);
+        parsed.keepPosition = keepKnob && keepKnob->getValueAtTime(time, 0, view);
         parsed.graftedPath = destinationAsParent ? destination.AppendChild(parsed.sourcePath.GetNameToken()) : destination;
         if (parsed.graftedPath.IsAbsoluteRootPath()) {
             *errorMessage = tr("%1 would graft %2 at /: give it a Destination Path, a Prim Path, or turn on Destination As Parent.").arg(rowName(row), QString::fromStdString(parsed.sourcePath.GetString())).toStdString();
@@ -898,6 +1061,7 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
     std::set<PXR_NS::SdfPath> taken;
     std::vector<SceneGraftPrim> toGraft;
     std::vector<int> graftRows;
+    std::vector<bool> graftKeeps;
     std::vector<std::string> sourceReach;
     std::vector<std::string> mainReach;
     for (const Knobs::Row& row : knobs.rows) {
@@ -916,6 +1080,7 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
         graft.graftedPath = grafted;
         toGraft.push_back(graft);
         graftRows.push_back(row.number);
+        graftKeeps.push_back(row.keepPosition);
     }
     {
         std::vector<PXR_NS::SdfPath> sourcePaths;
@@ -1030,6 +1195,7 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
     }
 
     GraftList authored;
+    std::vector<KeepPlan> keeps;
     for (std::size_t i = 0; i < toGraft.size(); ++i) {
         const SceneGraftPrim& graft = toGraft[i];
         const bool found = std::any_of(grafted.begin(), grafted.end(), [&graft](const SceneRootGraft& root) {
@@ -1037,6 +1203,21 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
         });
         if (found) {
             authored.push_back(std::make_pair(graft.sourcePath, graft.graftedPath));
+            if (graftKeeps[i]) {
+                const PXR_NS::UsdPrim prim = sourceStage->GetPrimAtPath(graft.sourcePath);
+                const PXR_NS::UsdGeomXformable xformable(prim);
+                if (!xformable) {
+                    warnings.push_back(tr("%1: %2 is not transformable, so its position is not kept.").arg(rowName(graftRows[i]), QString::fromStdString(graft.sourcePath.GetString())));
+                } else {
+                    KeepPlan plan;
+                    plan.grafted = graft.graftedPath;
+                    plan.source = graft.sourcePath;
+                    xformable.GetXformOpOrderAttr().Get(&plan.sourceOps);
+                    plan.timeVarying = mightVary(prim.GetParent()) || mightVary(nearestExisting(mainStage, graft.graftedPath.GetParentPath()));
+                    plan.offset = graft.layerOffset;
+                    keeps.push_back(plan);
+                }
+            }
         } else {
             warnings.push_back(tr("%1: the Source scene has no prim at %2, so the row grafts nothing.").arg(rowName(graftRows[i]), QString::fromStdString(graft.sourcePath.GetString())));
         }
@@ -1046,6 +1227,17 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
     }
     memoEntry.grafts = toGraftText(authored);
     _imp->grafts.store(memoEntry);
+
+    if (!keeps.empty()) {
+        SceneLayerMemo::AuthorFunc author = [keeps, sourceStage, mainStage](const SceneLayerEdit& edit,
+                                                                            std::string* error) {
+            return authorKeepOps(edit, keeps, sourceStage, mainStage, error);
+        };
+        const ScenePayload stacked = *outputScene;
+        if (!_imp->keepLayer.emitLayer(*this, stacked, SceneLayerReads(), author, outputScene, errorMessage)) {
+            return fail();
+        }
+    }
 
     if (!warnings.isEmpty()) {
         setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());

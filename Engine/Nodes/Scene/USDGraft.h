@@ -55,6 +55,7 @@
 #define kUSDGraftRowEnable "enable"
 #define kUSDGraftRowSourcePath "sourcePath"
 #define kUSDGraftRowDestinationPath "destinationPath"
+#define kUSDGraftRowKeepPosition "keepPosition"
 
 NATRON_NAMESPACE_ENTER
 
@@ -77,6 +78,12 @@ NATRON_NAMESPACE_ENTER
  * whose Source Path Source does not define, which grafts nothing. A blank or disabled row and an
  * unconnected Source contribute nothing. An invalid Prim Path, Source Path or Destination Path, and
  * a row that would graft at /, are node errors.
+ *
+ * A row with Keep Position on grafts its prim where the Source scene has it in world space,
+ * not where the new parent puts it: the node authors a transform op on the grafted prim, in a layer
+ * above the graft, that cancels the difference between the two parents' world transforms. It is
+ * sampled over the project's frame range when either parent's transform might change in time. A
+ * grafted prim that is not transformable gets a node warning and no op.
  *
  * One time offset applies to every row's samples, in frames at the project's frame rate. Frame
  * Offset Mode picks it: Match Start Times moves Source's start time onto Main's, Offset moves the

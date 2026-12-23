@@ -72,7 +72,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 
 ## Phase 906.2: WarpChain Roto abort probe
 
-- [ ] M906.P2.T1 — Check the Roto abort flake on main, with M835's retry in place
+- [x] M906.P2.T1 — Check the Roto abort flake on main, with M835's retry in place
   - files: `Tests/Native/WarpChainAbortLatency_Test.cpp` (`measure()` ~549-680, the attempt loop ~632-660, the `ASSERT_FALSE(outcome.finishedFirst || !reachedLoop)` ~665 and `ASSERT_GT(probe->units, 0)` ~670)
   - approach:
     - All 11 reports (see Evidence) failed at the old :641 on branches without 0332904be6, and so without M835.P1.T1's retry.
@@ -83,7 +83,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: the two repeat run ids and their FAILED counts are in Decisions, with the STMap case's worst stop.
   - size: M
 
-- [ ] M906.P2.T2 — Make the probe deterministic if the retry is not enough
+- [x] M906.P2.T2 — Make the probe deterministic if the retry is not enough
   - files: `Tests/Native/WarpChainAbortLatency_Test.cpp`; `Engine/AbortPollHook.h` (`AbortPollHook::reached`); `Engine/RotoFeatherRaster.cpp` (~285-293)
   - approach:
     - Only if P2.T1 reproduced. Replace the time-based abort (`kAbortAtFraction * unabortedMs`) for the own-loop check with an event-based one: the probe hook signals when `RotoFeatherRows` is first reached, and the test aborts on that signal.
@@ -605,3 +605,4 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - 2026-12-22 — P4.T1: run 48392043841 (PR #635, 3 attempts; job logs in `.local/tmp/m906-p4-evidence/`). No stop ever came near `kCancelBound`: worst 52.2 ms in any read log. Attempt 1's `/4` (RasterFilm) failure was an exception, not an assertion: "WavefrontGpu could not wait for a pass: vkWaitSemaphores timed out" after 68 s, under 4-way load. Attempt 2 hit the 300 s ctest timeout mid-`/4`; attempt 3 passed at 291 s. In fast gate 51228153494 the suite took 296 s: 25 cases, the GPU backends 10-16 s each (~270 s), all in warm compiles and `renderToTheEnd` full renders, not stops. So P4.T2 is a wall-time fix (3 × serial rule or split) plus the pass-wait timeout under load. The parallel-3 repeat runs as P4.T2's verify (same command), so it is not run twice.
 - 2026-12-23 — P5.T1 release: `--repeat-test USDRenderViewerRefine:30 --repeat-parallel 8` on main 93424c738d (scratch branch `ne4/m906-main-repeats`), run 51239453791: passed 30 of 30, zero FAILED lines; the run's full ctest also had no retries. Debug repeat pending.
 - 2026-12-23 — P7.T4 crash half (code d1a0b636cd): the shared MoonRay fixture (`MoonRayShaderTestUtils.h`) holds a `LogCapture` per test and prints the last 200 notices on failure or "exited due to signal". A future mcrt core lands nowhere in today's gates: the ctest legs run in a container whose `core_pattern` is the host's (piped), so test.sh only logs that; where the pattern is writable it writes cores into `ctest-logs/stall-shard<N>/`, already uploaded. A runner pre-step (`sudo sysctl kernel.core_pattern=...` on the hosted VM, which shares the kernel) would get cores into gates; not done without a second occurrence (task rule). The timeout half needs serial times and is still open.
+- 2026-12-23 — P2.T1 debug: the same repeat on main in debug, run 51239301002: passed 30 of 30, zero FAILED lines in the repeat. Worst stop fractions: STMap 0.137 (347 ms), LensDistortion 0.118, Roto 0.101, SplineWarp 0.070. With release (51227265996) also clean, M835's retry holds: **P2.T2 not needed**, checked off as such. STMap's worst (0.165 of 0.25, release) is inside the bound with margin, so no event-based abort for it either. The run's ctest failed only on `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (M908's, Scope: Out), reported to M908.

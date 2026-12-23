@@ -21,3 +21,8 @@
 
 Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.
 - **2026-12-23 · flake · refs M906** — F33 - Graph Diff And Merge PR CI 51198126321 re-run: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed, passed on ctest retry; release `Tests/Tests` link OOM again (M916).
+
+### 2026-12-23T02:10:00Z — info
+- refs: M908
+- Flake report (natron-executor-4, M906 - Gate Flakes Round 2): debug run 51239301002 on main 93424c738d, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.5 s, then 23.8 s on rerun: still failed) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (1806 ms) and passed on retry. Logs: `.worktrees/m906-main/build/remote/debug/ctest-shard2.log`. Evidence for M908 - MoonRay First Pass Blocks Cancel.
+

@@ -298,6 +298,9 @@ enum GeoVDBValueTypeEnum {
 
 enum GeoVDBPrecisionEnum {
     eGeoVDBPrecisionSame = 0,
+    // 32-bit values rounded to half precision and flagged to be stored as half floats; integer
+    // grids take 32 bits.
+    eGeoVDBPrecision16,
     eGeoVDBPrecision32,
     eGeoVDBPrecision64,
 };
@@ -305,8 +308,8 @@ enum GeoVDBPrecisionEnum {
 /**
  * @brief @p grid with its values converted to another type or precision, its topology kept: a
  * scalar goes into each component of a vector, a vector to a scalar keeps only the topology, and
- * a bool is 1 or 0. Only float grids keep their SDF or fog class. @p grid itself when nothing
- * changes. Null with @p error set for a value type it cannot read.
+ * a bool is 1 or 0. Only float grids keep their SDF or fog class. Other precisions leave the
+ * half-float flag as it is. @p grid itself when nothing changes. Null with @p error set for a value type it cannot read.
  **/
 GeoVDBGridBaseConstPtr geoVDBConvertValues(const GeoVDBGridBaseConstPtr& grid,
                                            GeoVDBValueTypeEnum type,
@@ -321,6 +324,8 @@ struct GeoVDBCleanupParams {
     // SDFs only, with signedFloodFill: every voxel inside the surface is made active. Without the
     // flood fill, inactive values inside may still read as outside.
     bool activateInsideVoxels = false;
+    // The copy is stored at full precision rather than as half floats.
+    bool clearHalfFlag = false;
 };
 
 /** @brief A copy of @p grid pruned and, for an SDF, flood filled as @p params asks. */

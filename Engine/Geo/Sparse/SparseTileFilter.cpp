@@ -580,10 +580,6 @@ sparseTileBlurGpu(gpu::GpuRecordContext& ctx,
     if ((lattice.tiles == 0) || (settings.iterations == 0)) {
         return {};
     }
-    GpuWeights weights;
-    if (gpu::GpuStatus s = uploadWeights(ctx, settings, weights); !s) {
-        return s;
-    }
     const std::uint64_t bytes = static_cast<std::uint64_t>(lattice.tiles) * kVoxels * static_cast<std::uint64_t>(stride) * sizeof(float);
     gpu::GpuBuffer* a = nullptr;
     gpu::GpuBuffer* b = nullptr;
@@ -593,8 +589,38 @@ sparseTileBlurGpu(gpu::GpuRecordContext& ctx,
     if (gpu::GpuStatus s = ctx.scratch(bytes, b); !s) {
         return s;
     }
+
+    return sparseTileBlurGpu(ctx, device, velocity, data, stride, background, settings, *a, *b);
+}
+
+gpu::GpuStatus
+sparseTileBlurGpu(gpu::GpuRecordContext& ctx,
+                  const SparseTileFieldGpu& device,
+                  bool velocity,
+                  const gpu::GpuBuffer& data,
+                  int stride,
+                  const float* background,
+                  const SparseTileBlurSettings& settings,
+                  const gpu::GpuBuffer& a,
+                  const gpu::GpuBuffer& b)
+{
+    if (const char* p = blurProblem(settings)) {
+        return invalid(p);
+    }
+    if (const char* p = strideProblem(stride)) {
+        return invalid(p);
+    }
+    const GpuLattice lattice = latticeOf(device, velocity);
+    if ((lattice.tiles == 0) || (settings.iterations == 0)) {
+        return {};
+    }
+    GpuWeights weights;
+    if (gpu::GpuStatus s = uploadWeights(ctx, settings, weights); !s) {
+        return s;
+    }
+    const std::uint64_t bytes = static_cast<std::uint64_t>(lattice.tiles) * kVoxels * static_cast<std::uint64_t>(stride) * sizeof(float);
     for (int i = 0; i < settings.iterations; ++i) {
-        if (gpu::GpuStatus s = recordBlurOnce(ctx, lattice, weights, data, *a, *b, stride, background, bytes); !s) {
+        if (gpu::GpuStatus s = recordBlurOnce(ctx, lattice, weights, data, a, b, stride, background, bytes); !s) {
             return s;
         }
     }

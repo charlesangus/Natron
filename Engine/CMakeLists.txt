@@ -249,7 +249,10 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBReshapeSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBCombine.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBAnalysis.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBActivate.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBRename.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBVectorMerge.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBVectorSplit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBWrite.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeVisualize.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeBlur.md
@@ -297,10 +300,11 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroFieldForce.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroFieldWrangle.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroMerge.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroPostProcess.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSharpen.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroShred.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSolver.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSource.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroSpeedLimit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroTurbulence.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroVortexConfine.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroWind.md

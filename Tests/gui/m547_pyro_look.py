@@ -10,7 +10,7 @@ Sections:
     prim carries material:binding to the USDVolumeMaterial, and with Max Vis Resolution off no purpose is authored;
   - storm: USDRender in Storm writes a PNG whose centre holds lit, red-dominant pixels over a dark background;
   - cycles: the same through Cycles (SKIP when the build lists no available Cycles delegate);
-  - post-process: a PyroPostProcess with Use Half Float on between the bake and the GeoToUSD, still rendering fire;
+  - post-process: a VDBConvert at 16-bit VDB Precision between the bake and the GeoToUSD, still rendering fire;
   - max vis resolution: with it on the stage holds a render-purpose and a proxy-purpose volume, both bound to the material, and
     the Storm render matches the knob-off render, the render using the full-resolution volume.
 Renders: m547_pyro_look_<name>.png in $NATRON_GUI_TEST_OUT. Rendering the first frame solves frames 1 to RENDER_FRAME on
@@ -33,9 +33,11 @@ SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 CAMERA_Z = 8.0
 MAX_VIS_RESOLUTION = 8
-# GeoPrimitive's Type, PyroSolver's Use Gpu.
+# GeoPrimitive's Type, PyroSolver's Use Gpu, VDBConvert's Convert To and VDB Precision.
 SHAPE_SPHERE = 3
 USE_GPU_OFF = 2
+VDB_CONVERT_TO_VDB = 1
+VDB_PRECISION_16 = 1
 STORM_ID = "HdStormRendererPlugin"
 CYCLES_ID = "HdCyclesPlugin"
 # Pixels count as lit above LIT_SUM (sum of the 8-bit channels); the background corners must stay under DARK_SUM.
@@ -119,8 +121,9 @@ try:
     enable_max_vis = param(bake, "enableMaxVisResolution")
     param(bake, "maxVisResolution").setValue(MAX_VIS_RESOLUTION)
 
-    post = make("PyroPostProcess", 300, 300)
-    param(post, "useHalfFloat").setValue(True)
+    post = make("VDBConvert", 300, 300)
+    param(post, "convertTo").setValue(VDB_CONVERT_TO_VDB)
+    param(post, "VDBPrecision").setValue(VDB_PRECISION_16)
 
     to_usd = make("GeoToUSD", 0, 400)
     require(to_usd.connectInput(0, bake), "connect the PyroBakeVolume into the GeoToUSD")
@@ -278,11 +281,11 @@ try:
             check_fire("cycles", cycles)
 
         section("post-process")
-        require(post.connectInput(0, bake), "connect the PyroBakeVolume into the PyroPostProcess")
+        require(post.connectInput(0, bake), "connect the PyroBakeVolume into the VDBConvert")
         to_usd.disconnectInput(0)
-        require(to_usd.connectInput(0, post), "connect the PyroPostProcess into the GeoToUSD")
+        require(to_usd.connectInput(0, post), "connect the VDBConvert into the GeoToUSD")
         post_image = render_to("post_process", STORM_ID)
-        check(post_image is not None, "USDRender renders through Storm with Use Half Float on")
+        check(post_image is not None, "USDRender renders through Storm with 16-bit volumes")
         check_fire("post process", post_image)
         to_usd.disconnectInput(0)
         require(to_usd.connectInput(0, bake), "connect the PyroBakeVolume back into the GeoToUSD")

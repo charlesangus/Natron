@@ -2,8 +2,8 @@
 
 The native plug-in IDs are read from the NodeSpecs under Engine/Nodes (Python has no view of the
 native registry): the braced NodeSpec literals that are not internal-use-only and the spec.id
-assignments of the specs built in code, each PLUGINID_* macro resolved through the #defines under
-Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
+assignments and makeSpec() helper calls of the specs built in code, each PLUGINID_* macro resolved
+through the #defines under Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
 NOT_NODESPEC, so a spec written in a form the scan misses fails the test. No nodes-menu action of such
 an ID that is registered in this build may have a null icon; IDs the menu does not list (deprecated or
 hidden nodes) are reported. KNOWN_MISSING lists the native nodes that have no icon yet; they are
@@ -35,10 +35,11 @@ KNOWN_MISSING = frozenset({
     "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
     "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
     "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroBuoyancy", "PyroDiffuse", "PyroDissipate",
-    "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroPostProcess", "PyroShred", "PyroSolver", "PyroSource", "PyroTurbulence", "PyroVortexConfine",
-    "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
-    "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
-    "VDBReshapeSDF", "VDBSmoothSDF", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen",
+    "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSolver", "PyroSource",
+    "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
+    "TypedPassthrough", "VDBActivate", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead",
+    "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur",
+    "VolumeRasterizeAttributes", "VolumeSharpen",
     "VolumeVisualize", "VolumeWrangle",
 })
 
@@ -51,6 +52,7 @@ SHOT_SUBMENU = "Modify"
 SPEC_BLOCK = re.compile(r"NodeSpec\s+\w+\s*=\s*\{(.*?)\n\s*\};", re.S)
 SPEC_ID = re.compile(r"\.id\s*=\s*([A-Z_0-9]+|\"[^\"]+\")")
 SPEC_ASSIGN = re.compile(r"\bspec\.id\s*=\s*(PLUGINID_\w+|\"[^\"]+\")")
+SPEC_HELPER = re.compile(r"\bmakeSpec\(\s*(PLUGINID_\w+|\"[^\"]+\")")
 SPEC_INTERNAL = re.compile(r"\.internal\s*=\s*true")
 PLUGINID_DEFINE = re.compile(r'#define\s+(PLUGINID_\w+)\s+"([^"]+)"')
 
@@ -85,6 +87,9 @@ def native_plugin_ids():
             named.add(idm.group(1))
             if not SPEC_INTERNAL.search(body):
                 add(f.name, idm.group(1))
+        for m in SPEC_HELPER.finditer(text):
+            named.add(m.group(1))
+            add(f.name, m.group(1))
         for m in SPEC_ASSIGN.finditer(text):
             named.add(m.group(1))
             add(f.name, m.group(1))

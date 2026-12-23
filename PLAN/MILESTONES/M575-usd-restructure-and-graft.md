@@ -126,7 +126,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtest with three copies at translate (1,0,0): world positions are 1,2,3 with Cumulative and 1,1,1 without, and an animated rotate authors samples.
   - size: M
 
-- [ ] M575.P2.T5 — Record duplicate info
+- [x] M575.P2.T5 — Record duplicate info (d472add0a8; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDRestructure.{h,cpp}`, `Tests/Scene/USDRestructure_Test.cpp`
   - approach: Add `recordCustomData` and `customDataName` (a string array of copy paths in the source's customData). Add `collectionPrim` and `collectionName`, which author a `UsdCollectionAPI` including the copies. Add `promoteCollections` (a pattern) and `promoteSourceCollections`, which copy matching collections found under the sources onto Collection Prim, rewritten per copy and merged by name, with the original contents added when promoting sources.
   - verify: gtest of the reference's `/Geometry/orig/lamp` example with Promote on and off and Promote Source on, plus the customData array contents.

@@ -15,3 +15,10 @@
 - **2026-12-22 · flake · refs M916, M906** — F33 - Graph Diff And Merge PR CI 51198126321 (822d93bcfb): release `Tests/Tests` link OOM again (signal 9); debug `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed including ctest retry (same as M563 - USDSetAttribute Tweak Modes run 50890285510); F33 touches no MoonRay code. Re-ran failed jobs.
 
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M887 - Pyro Shaping Microsolvers PR CI (run 51221048147, 1d4bd3ac2c): retry-only passes for `SceneGizmoDragTest` and `USDRenderMoonRayTest`.
+
+### flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (M784 - Viewer Instance Picking gate 3)
+- kind: change-request
+- refs: M908
+- from: natron-executor-5, 2026-12-23
+
+Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.

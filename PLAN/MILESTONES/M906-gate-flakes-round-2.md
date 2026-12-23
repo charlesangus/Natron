@@ -213,7 +213,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: `--repeat-test GeoWrangleGpu:30` at parallel 8 on release, zero FAILED lines.
   - size: M
 
-- [ ] M906.P7.T3 — ParticleSolverGpuGraphTest suite time under load
+- [x] M906.P7.T3 — ParticleSolverGpuGraphTest suite time under load
   - files: `Tests/Native/ParticleSolverGpu_Test.cpp` (`ParticleSolverGpuGraphTest` ~2103), `Tests/SuiteProperties.cmake`
   - approach:
     - It timed out at 300 s under 4-way load (F25 gate 49625592939, PR #635 run 48392043841 attempt 2), and ran 87 s serial.

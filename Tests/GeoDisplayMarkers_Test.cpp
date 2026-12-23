@@ -25,6 +25,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -54,12 +55,17 @@
 
 #include <QImage>
 #include <QPainter>
+#include <QTemporaryDir>
 
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/GeoVDBConvert.h"
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/Nodes/Geometry/VDBCombine.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/ViewerMarkers.h"
 #include "Gui/GeoDisplay.h"
@@ -79,8 +85,11 @@
 #include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/xform.h>
+#include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
 #include <pxr/usd/usdVol/volume.h>
 
@@ -1597,4 +1606,235 @@ TEST_F(GeoDisplayMarkersTest, APreparedMoveLeavesOnlyTheCommitToTheEdit)
 
     _display.setGeometrySceneIndex(nullptr);
     index->setTimingCallback({});
+}
+
+namespace {
+
+constexpr float kSphereVoxel = 0.1f;
+
+GeoBounds
+emptyBounds()
+{
+    return GeoBounds { { 1e30, 1e30, 1e30 }, { -1e30, -1e30, -1e30 } };
+}
+
+void
+growBounds(GeoBounds* bounds,
+           const std::array<double, 3>& p)
+{
+    for (int axis = 0; axis < 3; ++axis) {
+        bounds->min[axis] = std::min(bounds->min[axis], p[axis]);
+        bounds->max[axis] = std::max(bounds->max[axis], p[axis]);
+    }
+}
+
+// The bounds of the polygons VDB Convert makes of @p grid.
+GeoBounds
+convertBounds(const openvdb::GridBase& grid)
+{
+    GeoDetailBuilder out;
+    std::string error;
+    EXPECT_TRUE(geoSdfToPolygons(grid, GeoSdfToPolygonsParams(), nullptr, out, &error)) << error;
+    const GeoDetail polygons = out.finish();
+    EXPECT_GT(polygons.pointCount(), GeoIndex(0));
+    GeoBounds bounds = emptyBounds();
+    polygons.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        growBounds(&bounds, polygons.pointPosition(point));
+    });
+
+    return bounds;
+}
+
+// The world-space bounds of the isosurface @p prim draws: its points under its own transform.
+bool
+drawnBounds(const PXR_NS::HdSceneIndexPrim& prim,
+            GeoBounds* bounds)
+{
+    if (!prim.dataSource) {
+        return false;
+    }
+    PXR_NS::HdPrimvarsSchema primvars = PXR_NS::HdPrimvarsSchema::GetFromParent(prim.dataSource);
+    const PXR_NS::HdSampledDataSourceHandle points = primvars.GetPrimvar(PXR_NS::HdPrimvarsSchemaTokens->points).GetPrimvarValue();
+    PXR_NS::HdXformSchema xform = PXR_NS::HdXformSchema::GetFromParent(prim.dataSource);
+    if (!points || !xform.GetMatrix()) {
+        return false;
+    }
+    const PXR_NS::VtValue value = points->GetValue(0.f);
+    if (!value.IsHolding<PXR_NS::VtVec3fArray>() || value.UncheckedGet<PXR_NS::VtVec3fArray>().empty()) {
+        return false;
+    }
+    const PXR_NS::GfMatrix4d world = xform.GetMatrix()->GetTypedValue(0.f);
+    *bounds = emptyBounds();
+    for (const PXR_NS::GfVec3f& p : value.UncheckedGet<PXR_NS::VtVec3fArray>()) {
+        const PXR_NS::GfVec3d w = world.Transform(PXR_NS::GfVec3d(p[0], p[1], p[2]));
+        growBounds(bounds, { w[0], w[1], w[2] });
+    }
+
+    return true;
+}
+
+void
+expectBoundsNear(const GeoBounds& actual,
+                 const GeoBounds& expected,
+                 double tolerance)
+{
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_NEAR(actual.min[axis], expected.min[axis], tolerance) << "axis " << axis;
+        EXPECT_NEAR(actual.max[axis], expected.max[axis], tolerance) << "axis " << axis;
+    }
+}
+
+// Level-set spheres of radius 1, each named and centred on x as given, as the one volume /geo/vol.
+GeoDetail
+sphereVolume(const std::vector<std::pair<std::string, float>>& spheres)
+{
+    geoInitializeOpenVDB();
+    GeoDetailBuilder b;
+    for (const std::pair<std::string, float>& sphere : spheres) {
+        geoAppendVDB(b, openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(sphere.second, 0.f, 0.f), kSphereVoxel), sphere.first);
+    }
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    for (std::size_t i = 0; i < spheres.size(); ++i) {
+        path.setString(i, "/geo/vol");
+    }
+
+    return b.finish();
+}
+
+// The grids of @p detail's VDB primitives that are level sets.
+std::vector<GeoVDBGridBaseConstPtr>
+levelSetGrids(const GeoDetail& detail)
+{
+    std::vector<GeoVDBGridBaseConstPtr> grids;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (detail.primitiveType(prim) != eGeoPrimitiveVDB) {
+            return;
+        }
+        const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(detail, prim);
+        if (grid && (grid->getGridClass() == openvdb::GRID_LEVEL_SET)) {
+            grids.push_back(grid);
+        }
+    });
+
+    return grids;
+}
+
+} // namespace
+
+// The viewer meshes every level set of a volume into one surface, so a B sphere left on the
+// output would be drawn over the difference.
+TEST_F(GeoDisplayMarkersTest, SdfDifferenceIsOneLevelSetDrawnAsConvertMeshesIt)
+{
+    for (const bool bOnItsOwnInput : { true, false }) {
+        SCOPED_TRACE(bOnItsOwnInput ? "B on its own input" : "B on the A input");
+        VDBCombineParams params;
+        params.operation = eVDBCombineOperationSdfDifference;
+        GeoDetail bDetail;
+        GeoDetailBuilder builder(bOnItsOwnInput ? sphereVolume({ { "surface", 0.f } }) : sphereVolume({ { "a", 0.f }, { "b", 0.8f } }));
+        if (bOnItsOwnInput) {
+            bDetail = sphereVolume({ { "surface", 0.8f } });
+        } else {
+            params.groupA = "a";
+            params.groupB = "b";
+            params.combinePairs = false;
+        }
+        std::string error;
+        ASSERT_TRUE(VDBCombine::apply(builder, params, bOnItsOwnInput ? &bDetail : nullptr, nullptr, &error)) << error;
+        const GeoDetailConstPtr out = std::make_shared<const GeoDetail>(builder.finish());
+
+        const std::vector<GeoVDBGridBaseConstPtr> grids = levelSetGrids(*out);
+        ASSERT_EQ(grids.size(), 1u);
+        EXPECT_EQ(out->primitiveCount(), GeoIndex(1));
+        const openvdb::GridBase& grid = *grids.front();
+        const double voxel = grid.voxelSize()[0];
+        const GeoBounds expected = convertBounds(grid);
+        // B, centred on x = 0.8, cuts A off at the plane x = 0.4 where the two spheres meet.
+        EXPECT_LT(expected.max[0], 0.4 + 2. * voxel);
+
+        GeoVDBDisplayMesh mesh;
+        ASSERT_TRUE(geoMeshVDBForDisplay(grid, kGeoVDBDisplayAdaptivity, &mesh));
+        expectBoundsNear(mesh.bounds, expected, voxel);
+
+        const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+        _display.setGeometrySceneIndex(get_pointer(index));
+        serve(out);
+        ASSERT_TRUE(syncUntilSurfacesLand());
+        EXPECT_EQ(_display.getSdfSurfaceCount(), 1);
+        const PXR_NS::SdfPath path = surfacePath(index);
+        ASSERT_FALSE(path.IsEmpty());
+        GeoBounds drawn;
+        ASSERT_TRUE(drawnBounds(index->overlay()->GetPrim(path), &drawn));
+        expectBoundsNear(drawn, expected, voxel);
+        _display.setGeometrySceneIndex(nullptr);
+    }
+}
+
+namespace {
+
+// /scene/vol, a level-set sphere of radius 1 in a volume translated by (0, 5, 0) under a parent
+// translated by (10, 0, 0), its grid stored in @p dir.
+PXR_NS::UsdStageRefPtr
+transformedLevelSetStage(const QTemporaryDir& dir)
+{
+    geoInitializeOpenVDB();
+    const std::string file = dir.path().toStdString() + "/moved-surface.vdb";
+    std::string error;
+    EXPECT_TRUE(geoWriteVDBFile(*openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(0.f, 0.f, 0.f), kSphereVoxel), "surface", file, &error)) << error;
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory("moved-level-set.usda");
+    PXR_NS::UsdGeomXform::Define(stage, PXR_NS::SdfPath("/scene")).AddTranslateOp().Set(PXR_NS::GfVec3d(10., 0., 0.));
+    const PXR_NS::UsdVolVolume volume = PXR_NS::UsdVolVolume::Define(stage, PXR_NS::SdfPath("/scene/vol"));
+    volume.AddTranslateOp().Set(PXR_NS::GfVec3d(0., 5., 0.));
+    const PXR_NS::UsdVolOpenVDBAsset asset = PXR_NS::UsdVolOpenVDBAsset::Define(stage, PXR_NS::SdfPath("/scene/vol/surfaceGrid"));
+    asset.CreateFilePathAttr().Set(PXR_NS::SdfAssetPath(file));
+    asset.CreateFieldNameAttr().Set(PXR_NS::TfToken("surface"));
+    volume.CreateFieldRelationship(PXR_NS::TfToken("surface"), asset.GetPath());
+
+    return stage;
+}
+
+} // namespace
+
+// Geometry read from a transformed USD prim records where it came from, but the viewer shows the
+// detail as it is: the isosurface lies where VDB Convert puts the polygons of the same grid.
+TEST_F(GeoDisplayMarkersTest, LevelSetReadFromATransformedUsdPrimIsDrawnWhereConvertPutsIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const PXR_NS::UsdStageRefPtr stage = transformedLevelSetStage(dir);
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/scene/vol"));
+    ASSERT_TRUE(bool(prim));
+    PXR_NS::UsdGeomXformCache xforms;
+    const PXR_NS::GfMatrix4d world = xforms.GetLocalToWorldTransform(prim);
+
+    for (const bool baked : { true, false }) {
+        SCOPED_TRACE(baked ? "baked into world space" : "in the prim's space");
+        GeoDetailBuilder read;
+        std::vector<std::string> warnings;
+        std::string error;
+        ASSERT_TRUE(geoUsdReadPrim(prim, PXR_NS::UsdTimeCode::Default(), baked ? &world : nullptr, read, &warnings, &error)) << error;
+        const GeoDetailConstPtr detail = std::make_shared<const GeoDetail>(read.finish());
+        ASSERT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, kGeoUsdSourcePathAttr) != nullptr);
+        ASSERT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, kGeoUsdXformAttr) != nullptr);
+        const std::vector<GeoVDBGridBaseConstPtr> grids = levelSetGrids(*detail);
+        ASSERT_EQ(grids.size(), 1u);
+        const openvdb::GridBase& grid = *grids.front();
+        const double voxel = grid.voxelSize()[0];
+        const GeoBounds expected = convertBounds(grid);
+        EXPECT_NEAR(expected.min[0] + expected.max[0], baked ? 20. : 0., 2. * voxel);
+        EXPECT_NEAR(expected.min[1] + expected.max[1], baked ? 10. : 0., 2. * voxel);
+
+        const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+        _display.setGeometrySceneIndex(get_pointer(index));
+        serve(detail);
+        ASSERT_TRUE(syncUntilSurfacesLand());
+        const PXR_NS::SdfPath path = surfacePath(index);
+        ASSERT_FALSE(path.IsEmpty());
+        GeoBounds drawn;
+        ASSERT_TRUE(drawnBounds(index->overlay()->GetPrim(path), &drawn));
+        expectBoundsNear(drawn, expected, voxel);
+        _display.setGeometrySceneIndex(nullptr);
+    }
 }

@@ -526,6 +526,8 @@ struct GeometrySubmission {
     gpu::GpuStatus status;
     std::string what;
     std::thread thread;
+    // The parts submitted and waited for so far, which the update waiting on it reports as steps.
+    std::atomic<std::size_t> partsDone { 0 };
 };
 
 using GeometrySubmissionPtr = std::shared_ptr<GeometrySubmission>;
@@ -576,6 +578,8 @@ runGeometrySubmission(gpu::GpuKernelRegistry* registry,
                 status = ctx->submitAndWait();
                 if (!status) {
                     what = job->submitWhat;
+                } else {
+                    job->partsDone.fetch_add(1, std::memory_order_relaxed);
                 }
             }
         }
@@ -614,6 +618,24 @@ struct GpuTracer::Implementation {
         return gpu::GpuRecordContext::create(registry, ctx, &pool);
     }
 
+    void step() const
+    {
+        if (phase) {
+            phase->step();
+        }
+    }
+
+    // Steps once for each part job has finished since *reported, which it advances.
+    void reportParts(const GeometrySubmission& job,
+                     std::size_t* reported) const
+    {
+        const std::size_t done = job.partsDone.load(std::memory_order_relaxed);
+
+        for (; *reported < done; ++*reported) {
+            step();
+        }
+    }
+
     // Starts job on its thread as the submission in flight. False, with the failure recorded, when it cannot.
     bool startSubmission(GeometrySubmissionPtr job)
     {
@@ -637,13 +659,16 @@ struct GpuTracer::Implementation {
         }
         {
             std::unique_lock<std::mutex> l(inFlight->mutex);
+            std::size_t reported = 0;
 
             while (!inFlight->finished) {
                 if (wasStopped(stop)) {
                     return abandonUpdate(stopped);
                 }
                 inFlight->cond.wait_for(l, kSubmissionPoll);
+                reportParts(*inFlight, &reported);
             }
+            reportParts(*inFlight, &reported);
         }
         inFlight->thread.join();
 
@@ -854,6 +879,7 @@ struct GpuTracer::Implementation {
     // Whether pointScene matches the scene's points; neither a raster update nor Pixel points build them.
     bool pointsCurrent = false;
     Stats counters;
+    WavefrontPhase* phase = nullptr;
     // The geometry's submission a stopped update left running; only an update touches the geometry meanwhile.
     GeometrySubmissionPtr inFlight;
 
@@ -1287,6 +1313,7 @@ GpuTracer::Implementation::buildMovers(const UtilityScene::Snapshot& snapshot,
     if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
         return abandonSubmission("GpuTracer could not build the structures of its moving instances", s);
     }
+    step();
     // Kept only once built, so that a stopped or failed update never leaves an unbuilt structure behind.
     for (auto& item : shapes) {
         Shape& shape = item.second;
@@ -1638,6 +1665,7 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
     if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
         return abandonSubmission("GpuTracer could not build its points' structures", s);
     }
+    step();
     state->segments = static_cast<std::uint32_t>(segments);
     pointScene = state;
 
@@ -1934,6 +1962,12 @@ void
 GpuTracer::limitRaysPerSubmission(std::size_t count)
 {
     _imp->raysPerSubmit.store(std::max<std::size_t>(1, std::min(_imp->raysPerSubmit.load(std::memory_order_relaxed), count)), std::memory_order_relaxed);
+}
+
+void
+GpuTracer::reportStepsTo(WavefrontPhase* phase)
+{
+    _imp->phase = phase;
 }
 
 void
@@ -2489,6 +2523,7 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
                 if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
                     return imp.abandonSubmission("GpuTracer could not build its instance structure", s);
                 }
+                imp.step();
                 state->structures.push_back(std::move(structure));
                 firstSlots.push_back(split ? static_cast<std::uint32_t>(first) : 0u);
             }

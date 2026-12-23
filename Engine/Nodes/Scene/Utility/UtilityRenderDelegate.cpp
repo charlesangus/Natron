@@ -264,14 +264,16 @@ UtilityRenderParam::gpuExecutor(std::string* unavailable)
         std::shared_ptr<PendingGpu> pending = std::make_shared<PendingGpu>();
         auto* const runtime = gpu.runtime;
 
+        WavefrontPhase* const phase = &_gpuPhase;
+
         pending->hold = gpu.hold;
         try {
-            pending->thread = std::thread([pending, runtime]() {
+            pending->thread = std::thread([pending, runtime, phase]() {
                 std::unique_ptr<WavefrontGpu> executor;
                 std::string failure;
 
                 try {
-                    executor.reset(new WavefrontGpu(runtime->registry(), runtime->pool(), pending->hold, &runtime->pipelines()));
+                    executor.reset(new WavefrontGpu(runtime->registry(), runtime->pool(), pending->hold, &runtime->pipelines(), phase));
                 } catch (const std::exception& e) {
                     failure = e.what();
                 }
@@ -291,6 +293,7 @@ UtilityRenderParam::gpuExecutor(std::string* unavailable)
         }
         _gpuPending = std::move(pending);
     }
+    _gpuPhase.enter(kWavefrontPhaseCompile);
     {
         std::unique_lock<std::mutex> l(_gpuPending->mutex);
 
@@ -520,6 +523,19 @@ UtilityRenderParam::beginFrameProgress(std::size_t wanted,
     _samplesWanted = wanted;
     ++_framesBegun;
     _frameProgressive = progressive;
+    _gpuPhase.clear();
+}
+
+WavefrontPhase&
+UtilityRenderParam::gpuPhase()
+{
+    return _gpuPhase;
+}
+
+const WavefrontPhase&
+UtilityRenderParam::gpuPhase() const
+{
+    return _gpuPhase;
 }
 
 void
@@ -1091,6 +1107,12 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatProgressive] = VtValue(progressive);
     dictionary[kUtilityStatFrameRunning] = VtValue(_renderParam->frameRunning());
     dictionary[kUtilityStatStopLatencyMs] = VtValue(_renderParam->stopLatencyMs());
+
+    const std::string phase = _renderParam->gpuPhase().text();
+
+    if (!phase.empty()) {
+        dictionary["renderProgressAnnotation"] = VtValue(phase);
+    }
 
     std::string motionWarning;
 

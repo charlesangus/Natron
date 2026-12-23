@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontPhase.h"
 
 // The GetRenderStats keys, each holding a std::size_t.
 #define kUtilityStatGeometryCount "utilityGeometryCount"
@@ -279,6 +280,9 @@ public:
                             bool progressive);
     void frameProgress(std::uint64_t* frame,
                        bool* progressive) const;
+    // What the GPU frame running, or the executor being made for it, reports doing. MT-safe.
+    WavefrontPhase& gpuPhase();
+    const WavefrontPhase& gpuPhase() const;
 
     // What a running frame polls: set by stop() until restart(), and by cancelFrame() until the next
     // frame starts. MT-safe.
@@ -343,6 +347,8 @@ private:
 
     UtilityScene* _scene;
     WavefrontExecutor* _executor;
+    // Before _gpu and _gpuPending, as they report to it until they go.
+    WavefrontPhase _gpuPhase;
     // Before _gpu, so that the executor goes before the runtime it was made on may.
     std::shared_ptr<void> _gpuHold;
 #ifdef NATRON_HAVE_GPU

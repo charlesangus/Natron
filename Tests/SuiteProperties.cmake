@@ -18,6 +18,8 @@ set(_natron_serial_suites
     RotoPaintDirectCompositeTest
     # Prints wall times that are compared across runs, which neighbours under `ctest -j` skew by tens of percent.
     TrimapPublishBenchTest
+    # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
+    NatronUtilityGpuPhase
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of

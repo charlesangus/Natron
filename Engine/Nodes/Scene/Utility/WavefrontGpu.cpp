@@ -464,6 +464,8 @@ struct WarmUp {
     gpu::GpuStatus status;
     // Set when the executor goes away, so that the kernels not yet compiled are skipped.
     std::atomic<bool> abandon { false };
+    // The kernels compiled so far, which the render waiting on them reports as steps.
+    std::atomic<std::size_t> compiled { 0 };
 };
 
 /**
@@ -509,6 +511,9 @@ warmKernels(gpu::GpuKernelRegistry& registry,
         if (status) {
             // The work is one empty group per kernel, so only the compilation can make it long, never a hang.
             status = ctx->submitAndWait(std::numeric_limits<std::uint64_t>::max());
+        }
+        if (status) {
+            state->compiled.fetch_add(1, std::memory_order_relaxed);
         }
     }
     {
@@ -939,6 +944,27 @@ struct WavefrontGpu::Implementation {
         ++submissions;
         utilityProfile::noteSubmit();
     }
+    void enterPhase(const char* name)
+    {
+        if (phase) {
+            phase->enter(name);
+        }
+    }
+    void stepPhase()
+    {
+        if (phase) {
+            phase->step();
+        }
+    }
+    gpu::GpuStatus makeKernel(const gpu::GpuKernelDesc& desc,
+                              std::shared_ptr<gpu::GpuKernel>& out)
+    {
+        const gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(pipelines, device, desc, out);
+
+        stepPhase();
+
+        return s;
+    }
     bool warm(const std::atomic<bool>& stop);
     // raster when the copies are to go into a submission that draws visibility buffers too.
     bool uploadTables(std::uint64_t version,
@@ -1180,6 +1206,7 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<WarmUp> warmUp;
     std::thread warmUpThread;
     bool warmed = false;
+    WavefrontPhase* phase = nullptr;
     bool usable = false;
     // Set while unusable.
     Outcome unusable;
@@ -1299,6 +1326,7 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
     if (warmed) {
         return true;
     }
+    enterPhase(kWavefrontPhaseCompile);
     if (!warmUp) {
         std::vector<std::shared_ptr<gpu::GpuKernel>> kernels = tracer.kernels();
 
@@ -1331,13 +1359,21 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
 
     {
         std::unique_lock<std::mutex> l(warmUp->mutex);
+        std::size_t reported = 0;
+        const auto report = [this, &reported]() {
+            for (const std::size_t compiled = warmUp->compiled.load(std::memory_order_relaxed); reported < compiled; ++reported) {
+                stepPhase();
+            }
+        };
 
         while (!warmUp->finished) {
             if (stop.load(std::memory_order_relaxed)) {
                 return stopped();
             }
             warmUp->cond.wait_for(l, kWarmUpPoll);
+            report();
         }
+        report();
         status = warmUp->status;
     }
     if (warmUpThread.joinable()) {
@@ -1510,6 +1546,7 @@ WavefrontGpu::Implementation::streamPieces(const std::vector<HostPiece>& pieces,
 
             return fail(std::string("WavefrontGpu could not upload its ") + what, submitted);
         }
+        stepPhase();
         if (const std::uint64_t ns = readPair(timestamps, pair, timestampMask); ns > 0) {
             utilityProfile::addGpuTime(timedAs, static_cast<double>(ns) / 1e6);
         }
@@ -1748,15 +1785,19 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
 
     // Uploaded in submissions of its own, before the address table that holds its address.
     next.texels = std::move(keptTexels);
-    if (!texelsCurrent && !uploadTexels(next.texels, stop)) {
-        if (outcome.status == Status::Stopped) {
-            // What was done is kept, for the next frame to upload only the rest.
-            tables.texels = std::move(next.texels);
-        } else {
-            texelSerials.clear();
-        }
+    if (!texelsCurrent) {
+        enterPhase(kWavefrontPhaseTextures);
+        if (!uploadTexels(next.texels, stop)) {
+            if (outcome.status == Status::Stopped) {
+                // What was done is kept, for the next frame to upload only the rest.
+                tables.texels = std::move(next.texels);
+            } else {
+                texelSerials.clear();
+            }
 
-        return false;
+            return false;
+        }
+        enterPhase(kWavefrontPhaseTables);
     }
     next.texelVersion = texelVersion;
     // A table past one chunk goes up in submissions of its own, the stop flag looked at between them, so that a
@@ -1896,6 +1937,7 @@ WavefrontGpu::Implementation::uploadUnwrap(const WavefrontUnwrapConstPtr& next)
     if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
         return fail("WavefrontGpu could not upload its UV unwrap", s);
     }
+    stepPhase();
     unwrap = next;
     unwrapGrid = std::move(grid);
     unwrapTriangles = std::move(triangles);
@@ -1931,6 +1973,7 @@ WavefrontGpu::Implementation::uploadCameraSteps(const std::vector<float>& steps)
     if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
         return fail("WavefrontGpu could not upload its camera steps", s);
     }
+    stepPhase();
     cameraSteps = steps;
     cameraStepsBuffer = std::move(buffer);
 
@@ -1962,6 +2005,7 @@ WavefrontGpu::Implementation::uploadPointPixels(const WavefrontPointPixelsConstP
     if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
         return fail("WavefrontGpu could not upload its points", s);
     }
+    stepPhase();
     pointPixels = bins;
 
     return true;
@@ -2220,6 +2264,7 @@ WavefrontGpu::Implementation::Recorder::submit(const std::string& what)
 
         return _imp.fail(what, submitted);
     }
+    _imp.stepPhase();
     _tableCopies = false;
     _imp.readTimestamp(_timestamp);
     _imp.readRasterTimestamps(_rasterTimestamps);
@@ -2697,6 +2742,7 @@ WavefrontGpu::Implementation::waitPass(DeferredPass& pass,
     }
     if (pass.timeline->reached() >= pass.value) {
         learnPassNs(pass, readTimestamp(pass.timestamp));
+        stepPhase();
 
         return true;
     }
@@ -2723,6 +2769,7 @@ WavefrontGpu::Implementation::waitPass(DeferredPass& pass,
     if (!waited) {
         return fail("WavefrontGpu could not wait for a pass", waited);
     }
+    stepPhase();
     learnPassNs(pass, readTimestamp(pass.timestamp));
     // Waited for, the device was still on it, so the time since it went is what the work alone took.
     if (pass.alone) {
@@ -4352,10 +4399,15 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
 WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
                            gpu::GpuBufferPool& pool,
                            const std::shared_ptr<void>& runtimeHold,
-                           gpu::GpuPipelineCache* pipelines)
+                           gpu::GpuPipelineCache* pipelines,
+                           WavefrontPhase* phase)
     : _imp(new Implementation(registry, pool, runtimeHold, pipelines))
 {
     Implementation& imp = *_imp;
+
+    imp.phase = phase;
+    imp.tracer.reportStepsTo(phase);
+    imp.stepPhase();
 
     if (const char* requested = std::getenv("NATRON_UTILITY_CONSTANT_PROJECT3D")) {
         imp.constantProject3D = std::strcmp(requested, "1") == 0;
@@ -4373,49 +4425,49 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
 
     std::shared_ptr<gpu::GpuKernel> kernel;
 
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rayGenDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(rayGenDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its ray generation kernel: " + s.message };
 
         return;
     }
     imp.rayGenKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rayGenUvDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(rayGenUvDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its UV ray generation kernel: " + s.message };
 
         return;
     }
     imp.rayGenUvKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, shadeSurfaceDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(shadeSurfaceDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its shading kernel: " + s.message };
 
         return;
     }
     imp.shadeKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, shadeLightsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(shadeLightsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its lighting kernel: " + s.message };
 
         return;
     }
     imp.shadeLightsKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, resolveHitsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(resolveHitsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its hole resolving kernel: " + s.message };
 
         return;
     }
     imp.resolveKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, pointPixelsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(pointPixelsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its points kernel: " + s.message };
 
         return;
     }
     imp.pointPixelsKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, deepBinsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(deepBinsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its deep bins kernel: " + s.message };
 
         return;
     }
     imp.deepBinsKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, textureMipDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = imp.makeKernel(textureMipDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its texture mip kernel: " + s.message };
 
         return;
@@ -4423,9 +4475,9 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     imp.textureMipKernel = std::move(kernel);
     imp.shadeTables.setTexelsOnDevice(true);
     // Without it the executor still renders in Ray mode, and a frame in Raster mode fails.
-    if (missingRasterSupport(imp.device.info()).empty() && gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rasterHitsDesc(), kernel)) {
+    if (missingRasterSupport(imp.device.info()).empty() && imp.makeKernel(rasterHitsDesc(), kernel)) {
         imp.rasterHitsKernel = std::move(kernel);
-        if (gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rasterShadeAccumulateDesc(), kernel)) {
+        if (imp.makeKernel(rasterShadeAccumulateDesc(), kernel)) {
             imp.rasterShadeKernel = std::move(kernel);
         }
     }
@@ -4435,6 +4487,7 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     gpu::GpuStatus filmStatus;
 
     imp.filmKernels = makeUtilityFilmKernels(imp.device, &filmStatus, imp.pipelines);
+    imp.stepPhase();
     imp.usable = true;
 }
 
@@ -4567,6 +4620,7 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
         return false;
     }
     imp.deferredVersion = snapshot.version;
+    imp.enterPhase(kWavefrontPhaseShading);
     {
         const utilityProfile::Scope timed(utilityProfile::Stage::ShadeTables);
 
@@ -4605,6 +4659,7 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
     imp.pointShape = frame.pointShape;
     imp.pointBlend = frame.pointBlend;
     imp.tracer.setPointMode(wavefrontTracerPointShape(frame.pointShape), frame.pointBlend == WavefrontPointBlend::Additive);
+    imp.enterPhase(kWavefrontPhaseScene);
     {
         const utilityProfile::Scope timed(utilityProfile::Stage::TracerUpdate);
 
@@ -4619,6 +4674,7 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
 
         return false;
     }
+    imp.enterPhase(kWavefrontPhaseTables);
     {
         const utilityProfile::Scope timed(utilityProfile::Stage::Uploads);
 
@@ -4664,6 +4720,7 @@ WavefrontGpu::recordPass(std::span<const WavefrontFrame> frames,
     imp.submissions = 0;
     imp.passShadedFused = true;
     resetTraceCounts();
+    imp.enterPhase(kWavefrontPhaseDraw);
 
     const WavefrontRect& window = frame.window;
     const WavefrontDeepBins* deepBins = deepBinsOf(film);

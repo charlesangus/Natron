@@ -1205,6 +1205,123 @@ TEST_P(NatronUtilityCancelRaster, AStopCutsARasterFrameShortWithinItsPasses)
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelRaster, ::testing::Values(Backend::RasterTiles, Backend::RasterFilm));
+
+namespace {
+const int kPhaseWindow = 64;
+const std::chrono::milliseconds kPhaseLimit(1000);
+
+class NatronUtilityGpuPhase : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        _gpu.reset(new UtilityGpuRuntime);
+        GPUTEST_DEVICE_OR_SKIP(_gpu->unavailable.empty(), _gpu->unavailable);
+
+        const std::string missing = _gpu->missingSupport();
+
+        if (!missing.empty()) {
+            GPUTEST_SKIP() << missing;
+        }
+        _ready = true;
+        _limitBefore = HydraRender::getNoProgressLimit();
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(0), 0);
+        if (_ready) {
+            HydraRender::setNoProgressLimit(_limitBefore);
+        }
+        HydraRender::releaseAll();
+        _gpu.reset();
+        BaseTest::TearDown();
+    }
+
+    bool ready() const
+    {
+        return _ready;
+    }
+
+    // A small grid seen from x, so that each x renders a frame of its own on the same engine.
+    bool renderFrom(double x,
+                    std::string* error)
+    {
+        SdfLayerRefPtr layer = SceneOps::createNodeLayer("NatronUtilityGpuPhase");
+
+        defineGrid(UsdStage::Open(layer), "/Grid", 8, GfVec3f(1.f, 0.f, 0.f));
+
+        HydraRender::Request request;
+        HydraRender::Result result;
+
+        request.owner = this;
+        request.scene = payloadOf(layer, 0x4e0c10ULL);
+        request.time = UsdTimeCode(1.);
+        request.width = kPhaseWindow;
+        request.height = kPhaseWindow;
+        request.renderer = kRenderDelegateUtilityId;
+        request.frustum = viewFrom(x);
+        request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceGpu));
+        request.settings[kUtilitySettingRenderMode] = VtValue(TfToken(kUtilityRenderModeRay));
+        request.settings[kUtilitySettingPixelSamples] = VtValue(1);
+        request.settings[kUtilitySettingMaxRayDepth] = VtValue(0);
+
+        return HydraRender::render(request, &result, error);
+    }
+
+    std::chrono::milliseconds _limitBefore { 0 };
+
+private:
+    bool _ready = false;
+    std::unique_ptr<UtilityGpuRuntime> _gpu;
+};
+
+bool
+namesAPhase(const std::string& error)
+{
+    static const char* const kPhases[] = { kWavefrontPhaseCompile, kWavefrontPhaseShading, kWavefrontPhaseScene, kWavefrontPhaseTables, kWavefrontPhaseTextures, kWavefrontPhaseDraw };
+
+    for (const char* phase : kPhases) {
+        if (error.find(std::string("It last reported: ") + phase) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
+}
+} // anon namespace
+
+// The first render compiles the kernels under the usual limit; the frames after it are held in their phases.
+TEST_F(NatronUtilityGpuPhase, AFrameWhosePhasesEachEndWithinTheLimitIsNeverStopped)
+{
+    if (!ready()) {
+        return;
+    }
+    std::string error;
+
+    ASSERT_TRUE(renderFrom(0., &error)) << error;
+    HydraRender::setNoProgressLimit(kPhaseLimit);
+    WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(700), 3);
+    error.clear();
+    EXPECT_TRUE(renderFrom(1., &error)) << error;
+    EXPECT_EQ(std::string::npos, error.find("made no progress")) << error;
+}
+
+TEST_F(NatronUtilityGpuPhase, AFrameHeldInOnePhasePastTheLimitIsStoppedNamingThePhase)
+{
+    if (!ready()) {
+        return;
+    }
+    std::string error;
+
+    ASSERT_TRUE(renderFrom(0., &error)) << error;
+    HydraRender::setNoProgressLimit(kPhaseLimit);
+    WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(2000), 1);
+    error.clear();
+    EXPECT_FALSE(renderFrom(1., &error));
+    EXPECT_NE(std::string::npos, error.find("made no progress")) << error;
+    EXPECT_TRUE(namesAPhase(error)) << error;
+}
 #endif // NATRON_HAVE_GPU
 
 TEST_P(NatronUtilityCancelTest, AnEditDuringAFrameRestartsItAndTheOldFrameNeverLands)

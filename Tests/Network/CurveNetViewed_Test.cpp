@@ -37,6 +37,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -45,7 +46,6 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
-#include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
 
 using NATRON_NAMESPACE::BaseTest;
@@ -191,16 +191,16 @@ TEST_F(CurveNetViewed, WritingTheNameViewsThatNode)
 TEST_F(CurveNetViewed, OnlyCurveNodesOfTheNetworkAreViewed)
 {
     const NodePtr outside = create(PLUGINID_CURVE_WAVE, getApp()->getProject(), "Outside");
-    const NodePtr transform = create(PLUGINID_NATRON_TRANSFORM, inside(), "Move");
-    ASSERT_TRUE(outside && transform);
+    const NodePtr dot = create(PLUGINID_NATRON_DOT, inside(), "Dot");
+    ASSERT_TRUE(outside && dot);
 
     networkOf()->setViewedNode(noise);
     networkOf()->setViewedNode(outside);
-    networkOf()->setViewedNode(transform);
+    networkOf()->setViewedNode(dot);
     EXPECT_TRUE(networkOf()->getViewedNode() == noise);
     EXPECT_EQ("Noise", viewedName());
     EXPECT_FALSE(networkOf()->canView(outside));
-    EXPECT_FALSE(networkOf()->canView(transform));
+    EXPECT_FALSE(networkOf()->canView(dot));
     EXPECT_TRUE(networkOf()->canView(output));
 }
 

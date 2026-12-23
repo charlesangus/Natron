@@ -910,6 +910,25 @@ TEST_F(CurveNetEditorContextTest, ANetworkShowsItsOutput)
     EXPECT_TRUE(pumpUntil([&]() { return curvesItem()->childCount() == 1; }));
     EXPECT_EQ(namesOf({ "wave" }), rowNames());
 
+    // The viewed node's curves draw with no row selected, and a selection elsewhere keeps them.
+    EXPECT_TRUE(_tree->selectedItems().isEmpty());
+    std::vector<CurveGuiPtr> drawn;
+    _curveWidget->getVisibleCurves(&drawn);
+    EXPECT_EQ(std::size_t(1), drawn.size());
+    _curveWidget->showCurvesAndHideOthers(std::vector<CurveGuiPtr>());
+    drawn.clear();
+    _curveWidget->getVisibleCurves(&drawn);
+    EXPECT_EQ(std::size_t(1), drawn.size());
+    _curves->setVisible(false);
+    drawn.clear();
+    _curveWidget->getVisibleCurves(&drawn);
+    EXPECT_TRUE(drawn.empty());
+    _curveWidget->showCurvesAndHideOthers(std::vector<CurveGuiPtr>());
+    drawn.clear();
+    _curveWidget->getVisibleCurves(&drawn);
+    EXPECT_TRUE(drawn.empty());
+    _curves->setVisible(true);
+
     output->deactivate();
     EXPECT_TRUE(pumpUntil([&]() { return curvesItem()->childCount() == 0; }));
     EXPECT_FALSE(_curves->isSubscribed());

@@ -129,6 +129,20 @@ public:
      **/
     void setVisible(bool visible);
 
+    /**
+     * @brief Whether the curve is drawn whatever rows of the editor are selected, the way a viewer
+     * shows its input: CurveWidget::showCurvesAndHideOthers() leaves it shown.
+     **/
+    bool isShownUnselected() const
+    {
+        return _shownUnselected;
+    }
+
+    void setShownUnselected(bool shown)
+    {
+        _shownUnselected = shown;
+    }
+
     bool isSelected() const
     {
         return _selected;
@@ -223,6 +237,7 @@ private:
     QColor _color; /// the color that must be used to draw the curve
     int _thickness; /// its thickness
     bool _visible; /// should we draw this curve ?
+    bool _shownUnselected;
     bool _selected; /// is this curve selected
 };
 

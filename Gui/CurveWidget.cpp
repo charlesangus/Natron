@@ -414,13 +414,7 @@ CurveWidget::showCurvesAndHideOthers(const std::vector<CurveGuiPtr> & curves)
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
     for (std::list<CurveGuiPtr>::iterator it = _imp->_curves.begin(); it != _imp->_curves.end(); ++it) {
-        std::vector<CurveGuiPtr>::const_iterator it2 = std::find(curves.begin(), curves.end(), *it);
-
-        if ( it2 != curves.end() ) {
-            (*it)->setVisible(true);
-        } else {
-            (*it)->setVisible(false);
-        }
+        (*it)->setVisible((*it)->isShownUnselected() || (std::find(curves.begin(), curves.end(), *it) != curves.end()));
     }
     update();
 }
@@ -529,12 +523,39 @@ CurveWidget::drawnCurves() const
     return drawn;
 }
 
+QVariantList
+CurveWidget::drawnPlotColours() const
+{
+    QVariantList drawn;
+    for (const CurveGuiPtr& curve : _imp->_curves) {
+        if (curve->isVisible()) {
+            const QColor colour = curve->isSelected() ? getSelectedCurveColor() : curve->getColor();
+            drawn.push_back(QString(curve->getName() + QLatin1Char('=') + colour.name()));
+        }
+    }
+
+    return drawn;
+}
+
 void
 CurveWidget::showFrames(double left,
                         double right)
 {
     _imp->zoomOrPannedSinceLastFit = true;
     centerOn(left, right);
+}
+
+bool
+CurveWidget::projectFrameRange(double* first,
+                               double* last) const
+{
+    const GuiAppInstancePtr app = _imp->_gui ? _imp->_gui->getApp() : GuiAppInstancePtr();
+    if (!app) {
+        return false;
+    }
+    app->getFrameRange(first, last);
+
+    return true;
 }
 
 bool

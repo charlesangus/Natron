@@ -105,14 +105,20 @@ public:
 
     void centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRange);
 
+    /**
+     * @brief Shows curves and those shown unselected (CurveGui::isShownUnselected()), and hides
+     * the rest.
+     **/
     void showCurvesAndHideOthers(const std::vector<CurveGuiPtr> & curves);
 
     void getVisibleCurves(std::vector<CurveGuiPtr>* curves) const;
 
     // Test hooks for GUI scripts: the curve-space rect the widget shows (left, bottom, right,
-    // top), and "name=#rrggbb" for each curve drawn.
+    // top), "name=#rrggbb" for each curve drawn, and the same with the colour it is drawn in now,
+    // the selection's for the curve selected in the widget.
     Q_INVOKABLE QVariantList shownRect() const;
     Q_INVOKABLE QVariantList drawnCurves() const;
+    Q_INVOKABLE QVariantList drawnPlotColours() const;
 
     // Test hook for GUI scripts: pans and zooms to show frames left to right, as a drag would.
     Q_INVOKABLE void showFrames(double left, double right);
@@ -122,6 +128,12 @@ public:
      * size yet.
      **/
     bool visibleFrames(double* left, double* right) const;
+
+    /**
+     * @brief The project's frame range, the nominal range of an unbounded curve. False with no
+     * project.
+     **/
+    bool projectFrameRange(double* first, double* last) const;
 
     void setSelectedKeys(const SelectedKeys & keys);
 

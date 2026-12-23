@@ -143,6 +143,7 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     , _editorWatch(-1)
     , _followedBefore(false)
     , _reframePending(false)
+    , _showsViewed(false)
 {
     _slowCookTimer.setSingleShot(true);
     _slowCookTimer.setInterval(kSlowCookMs);
@@ -165,6 +166,7 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
     if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(effect.get())) {
         _network = effect;
+        _showsViewed = true;
         _editorWatch = network->watchEditorNode([this]() { refreshSubscription(); });
     }
     refreshState();
@@ -200,7 +202,7 @@ CurveNetEditorContext::attach(QTreeWidgetItem* nodeItem)
     _curvesItem->setSelected(_groupSelectedWhileDetached);
     for (CurveNetTreeItem* row : _selectedWhileDetached) {
         row->setSelected(true);
-        row->curve()->setVisible(_visible);
+        refreshShown(row);
     }
     _groupSelectedWhileDetached = false;
     _selectedWhileDetached.clear();
@@ -237,10 +239,18 @@ CurveNetEditorContext::setVisible(bool visible)
     }
     _visible = visible;
     for (CurveNetTreeItem* row : _rows) {
-        row->curve()->setVisible(visible && row->isSelected());
+        refreshShown(row);
     }
     _curveWidget->update();
     refreshSubscription();
+}
+
+void
+CurveNetEditorContext::refreshShown(CurveNetTreeItem* row) const
+{
+    const bool shownUnselected = _visible && _showsViewed;
+    row->curve()->setShownUnselected(shownUnselected);
+    row->curve()->setVisible(shownUnselected || (_visible && row->isSelected()));
 }
 
 void
@@ -605,8 +615,8 @@ CurveNetEditorContext::rebuildRows(const CurveNetSampleSetConstPtr& set)
             _curvesItem->insertChild(position, row);
             if (_curvesItem->isSelected()) {
                 row->setSelected(true);
-                row->curve()->setVisible(_visible);
             }
+            refreshShown(row);
             continue;
         }
         row->setSampledCurve(set, i);

@@ -2,6 +2,8 @@
 
 Builds Wave -> Noise -> Output and a lone Wave named swell of amplitude 3 inside a Curve Network,
 then checks, on the curve editor's view rect and its drawn curves:
+  build    the viewed node's curves are drawn with no row of the editor selected, as a viewer shows
+           its input;
   stable   adding a node, opening and closing panels, deleting a node and cooking leave the
            network's rows, the drawn curves and their colours and the view as they were;
   viewed   V on the node graph moves the Viewed flag to the selected node, draws its eye, shows its
@@ -47,7 +49,7 @@ try:
     import port_graph_util as pg
     import shader_graph_util as sgu
     import curve_plot_util as cp
-    from curve_editor_rows import curve_rows, curves_text, viewed_name
+    from curve_editor_rows import any_row_selected, curve_rows, curves_text, viewed_name
     from guitest import check, report, require
 
     import faulthandler
@@ -112,9 +114,12 @@ try:
         check(curves == before[2], "%s: the drawn curves and colours are unchanged (%r, were %r)" % (state, curves, before[2]))
         check(same_rect(rect, before[0]), "%s: the view is unchanged (%r, was %r)" % (state, rect, before[0]))
 
-    def curve_viewed_shown(graph, node):
-        return QMetaObject.invokeMethod(graph, "isNodeCurveViewedShown", Qt.DirectConnection,
-                                        Q_RETURN_ARG("bool"), Q_ARG(str, node.getScriptName()))
+    def curve_viewed_shown(node):
+        """Whether node draws the Viewed eye. The graph is found again on each call: a wrapper held
+        across a yield is marked deleted."""
+        graph = sgu.graph_of(S.network)
+        return graph is not None and QMetaObject.invokeMethod(graph, "isNodeCurveViewedShown", Qt.DirectConnection,
+                                                              Q_RETURN_ARG("bool"), Q_ARG(str, node.getScriptName()))
 
     def press_on_graph(node, key):
         """Selects node alone in the network's graph and presses key on the graph. A generator."""
@@ -124,7 +129,7 @@ try:
         require(ok, "the network's graph is focused in an active window")
         app.selectNode(node, True)
         QApplication.processEvents()
-        sgu.key_click(graph, key)
+        sgu.key_click(sgu.graph_of(S.network), key)
         QApplication.processEvents()
 
     def press_on_editor(key):
@@ -153,10 +158,11 @@ try:
         check(viewed_name(S.network) == "", "the network views its Output by default")
         ok = yield ("until", lambda: network_rows() == ["noise", "wave"], cp.WAIT_S)
         check(ok, "the network's row shows the Output's curves with no panel open (%r)" % (network_rows(),))
+        check(not any_row_selected(), "no row of the curve editor is selected")
         ok = yield ("until", lambda: sorted(drawn()) == ["noise", "wave"], cp.WAIT_S)
-        check(ok, "both curves are drawn (%r)" % (drawn(),))
-        graph = sgu.graph_of(S.network)
-        check(graph is not None and curve_viewed_shown(graph, S.output), "the Output draws the Viewed eye")
+        check(ok, "the viewed Output's curves are drawn with no row selected (%r)" % (drawn(),))
+        check(not any_row_selected(), "drawing them selects no row")
+        check(curve_viewed_shown(S.output), "the Output draws the Viewed eye")
         cp.check_fits("build")
 
     def state_stable():
@@ -200,15 +206,16 @@ try:
 
     def state_viewed():
         gt.section("viewed")
-        graph = sgu.graph_of(S.network)
         before = shown_rect()
         yield from press_on_graph(S.swell, Qt.Key_V)
         check(viewed_name(S.network) == S.swell.getScriptName(), "V moves the Viewed flag to swell (%r)" % viewed_name(S.network))
-        check(curve_viewed_shown(graph, S.swell) and not curve_viewed_shown(graph, S.output),
+        check(curve_viewed_shown(S.swell) and not curve_viewed_shown(S.output),
               "the eye moves from the Output to swell")
         check(cp.make_curve_editor_current(), "the curve editor is at the front")
         ok = yield ("until", lambda: network_rows() == ["swell"], cp.WAIT_S)
         check(ok, "the network's row shows swell's curve (%r)" % (network_rows(),))
+        ok = yield ("until", lambda: sorted(drawn()) == ["swell"] and not any_row_selected(), cp.WAIT_S)
+        check(ok, "swell's curve is drawn in place of the Output's, with no row selected (%r)" % (drawn(),))
         ok = yield ("until", lambda: shown_rect() is not None and shown_rect()[3] >= 0.9 * SWELL_AMPLITUDE, cp.WAIT_S)
         check(ok, "the view is framed on swell's curve (%r, was %r)" % (shown_rect(), before))
         check(not same_rect(shown_rect(), before), "the view changed with the Viewed node")
@@ -216,7 +223,7 @@ try:
 
         yield from press_on_graph(S.swell, Qt.Key_V)
         check(viewed_name(S.network) == "", "V again gives the flag back to the Output (%r)" % viewed_name(S.network))
-        check(curve_viewed_shown(graph, S.output), "the Output draws the eye again")
+        check(curve_viewed_shown(S.output), "the Output draws the eye again")
         check(cp.make_curve_editor_current(), "the curve editor is at the front")
         ok = yield ("until", lambda: network_rows() == ["noise", "wave"], cp.WAIT_S)
         check(ok, "the Output's curves are back (%r)" % (network_rows(),))
@@ -358,6 +365,8 @@ try:
         check(S.viewer.getParam("shownInput").getValue() == 2, "2 in the curve editor shows input 2")
         ok = yield ("until", lambda: network_rows() == ["swell"], cp.WAIT_S)
         check(ok, "the network's row shows swell (%r)" % (network_rows(),))
+        ok = yield ("until", lambda: sorted(drawn()) == ["swell"], cp.WAIT_S)
+        check(ok, "the Curve Viewer's shown input, swell, is the only curve drawn (%r)" % (drawn(),))
         ok = yield ("until", lambda: shown_rect() is not None and shown_rect()[3] >= 0.9 * SWELL_AMPLITUDE, cp.WAIT_S)
         check(ok, "the view is framed on swell (%r, was %r)" % (shown_rect(), before))
         gt.shot("curve_editor_view_viewer.png")

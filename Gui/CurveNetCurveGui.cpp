@@ -756,6 +756,20 @@ bool
 CurveNetCurveGui::getPlotBounds(RectD* bounds) const
 {
     const CurveNetSampleSet::SampledCurve& sampled = getSampledCurve();
+    double projectFirst = 0., projectLast = 0.;
+    if (sampled.isUnbounded() && _curveWidget && _curveWidget->projectFrameRange(&projectFirst, &projectLast)) {
+        // The samples of an unbounded curve also hold the frames the view asked for, so framing
+        // them all would widen the view, cook more frames and widen it again on the next frame.
+        const double firstIndex = std::max(0., std::ceil(sampled.indexAtFrame(projectFirst)));
+        const double endIndex = std::min(static_cast<double>(sampled.sampleCount()), std::floor(sampled.indexAtFrame(projectLast)) + 1.);
+        double low, high;
+        if (std::isfinite(firstIndex) && std::isfinite(endIndex) && (endIndex > firstIndex)
+            && sampled.minMax(static_cast<std::size_t>(firstIndex), static_cast<std::size_t>(endIndex), &low, &high)) {
+            *bounds = RectD(sampled.frameAtIndex(firstIndex), low, sampled.frameAtIndex(endIndex - 1.), high);
+
+            return true;
+        }
+    }
     double low, high;
     if (!sampled.minMax(0, sampled.sampleCount(), &low, &high)) {
         return false;

@@ -5,13 +5,13 @@ curve network, connecting curve ports, and checking the window fits a 1920x1080 
 A plot is read off the pixels of the curve editor, so values agree to a few pixels, not exactly.
 Scene items are never walked up with parentItem().
 """
-from PySide6.QtCore import QEvent, QMetaObject, QPoint, QRect, Qt, Q_ARG
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, QRect, Qt, Q_ARG, Q_RETURN_ARG
 from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
 import guitest as gt
 import shader_graph_util as sgu
-from curve_editor_rows import network_of, select_row, view
+from curve_editor_rows import network_of, select_row, selected_curve_names, view as view_node
 
 WAIT_S = 20.0
 TOLERANCE_PX = 3
@@ -101,8 +101,31 @@ def same_hue(a, b):
     return a is not None and abs((a - b + 180) % 360 - 180) <= HUE_TOLERANCE
 
 
+def plot_colours():
+    """{curve name: QColor} of the curves the editor draws, in the colour each is drawn in now."""
+    widget = curve_widget()
+    if widget is None:
+        return {}
+    pairs = QMetaObject.invokeMethod(widget, "drawnPlotColours", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"))
+    return {name: QColor(colour) for name, colour in (str(p).split("=", 1) for p in (pairs or []))}
+
+
+def _spans(image, columns):
+    return columns >= image.width() / 4 / 3
+
+
 def plot_hue(image):
-    """The hue found in the most columns: a plot spans the image, a marker only a few columns."""
+    """The hue of the plot a check reads. A network draws every curve of the node it views, so
+    with one curve row selected that is the hue of its colour, None unless image shows it across
+    the plot. Otherwise it is the hue found in the most columns: a plot spans the image, a marker
+    only a few columns."""
+    names = selected_curve_names()
+    colour = plot_colours().get(names[0]) if len(names) == 1 else None
+    if colour is not None:
+        hue = colour.hue()
+        columns = sum(1 for x in range(0, image.width(), 4)
+                      if any(same_hue(hue_at(image, x, y), hue) for y in range(image.height())))
+        return hue if _spans(image, columns) else None
     columns = {}
     for x in range(0, image.width(), 4):
         seen = set()
@@ -115,7 +138,7 @@ def plot_hue(image):
     if not columns:
         return None
     best = max(columns, key=columns.get)
-    return best * 10 + 5 if columns[best] >= image.width() / 4 / 3 else None
+    return best * 10 + 5 if _spans(image, columns[best]) else None
 
 
 def misses(image, view, hue, value_at, frames=FRAMES):
@@ -140,7 +163,7 @@ def show(node, row, value_at, first, last, frames=FRAMES):
     a curve network is viewed first. A generator for gt.run(); returns (drawn, whether a plot
     shifted by a tenth of the height is told apart, the frames missed)."""
     if network_of(node) is not None:
-        view(node)
+        view_node(node)
     selected = yield ("until", lambda: select_row(node, row), WAIT_S)
     view = sample_view(value_at, first, last)
 

@@ -83,6 +83,8 @@ CurveNetDemand curveNetViewDemand(const CurveNetDemand& view,
  * @brief The "Curves" row the curve editor shows under a curve node, or under a
  * CurveNetwork, with one row per curve. A network shows the curves of its editor node
  * (CurveNetwork::getEditorNode()), and frames them when that node changes; cooks never move the view.
+ * Those curves are drawn whether or not their rows are selected, as a viewer shows its input
+ * unselected; the selection still picks the curves F frames and the network number keys switch.
  *
  * While the editor is shown and the filter lets the node through, it subscribes to the node, which
  * keeps it cooked. Otherwise the rows keep the last curves and nothing cooks on their account.
@@ -198,6 +200,7 @@ private:
     void rebuildRows(const CurveNetSampleSetConstPtr& set);
     void refreshState();
     void frameShownCurves();
+    void refreshShown(CurveNetTreeItem* row) const;
 
     CurveWidget* _curveWidget;
     QTreeWidget* _tree;
@@ -228,6 +231,7 @@ private:
     int _editorWatch;
     bool _followedBefore; //< whether it has followed a node yet
     bool _reframePending; //< frame the next curves of the followed node
+    bool _showsViewed; //< draws the rows unselected, being those of a network's viewed node
 };
 
 NATRON_NAMESPACE_EXIT

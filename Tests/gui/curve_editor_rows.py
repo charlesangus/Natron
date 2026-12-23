@@ -135,6 +135,21 @@ def is_row_selected(node, name):
     return row is not None and tree.selectionModel().isSelected(row)
 
 
+def any_row_selected():
+    """Whether any row of the curve editor is selected."""
+    tree, _model = _tree_and_model()
+    return tree is not None and tree.selectionModel().hasSelection()
+
+
+def selected_curve_names():
+    """The names of the selected rows under every Curves row."""
+    tree, _model = _tree_and_model()
+    if tree is None:
+        return []
+    return [_text(index) for index in tree.selectionModel().selectedIndexes()
+            if index.column() == 0 and index.parent().isValid() and _text(index.parent()).startswith("Curves")]
+
+
 def select_row(node, name):
     """Makes the curve's row the only selected one. Returns whether it is."""
     tree, model = _tree_and_model()

@@ -250,6 +250,7 @@ public:
 
     virtual double evaluate(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /// The extent of the samples; for an unbounded curve, of those over the project range only.
     virtual bool getPlotBounds(RectD* bounds) const OVERRIDE FINAL;
 
     virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio) OVERRIDE FINAL;

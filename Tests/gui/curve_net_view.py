@@ -36,6 +36,7 @@ try:
     import guitest as gt
     import shader_graph_util as sgu
     from curve_editor_rows import curve_rows, curves_text, has_curves, is_row_selected, select_row, view
+    from curve_plot_util import plot_hue
     from guitest import check, report
 
     import faulthandler
@@ -109,22 +110,6 @@ try:
 
     def same_hue(a, b):
         return a is not None and abs((a - b + 180) % 360 - 180) <= HUE_TOLERANCE
-
-    def plot_hue(image):
-        """The hue found in the most columns. A plot spans the image, a marker only a few columns."""
-        columns = {}
-        for x in range(0, image.width(), 4):
-            seen = set()
-            for y in range(image.height()):
-                hue = hue_at(image, x, y)
-                if hue is not None:
-                    seen.add(hue // 10)
-            for bucket in seen:
-                columns[bucket] = columns.get(bucket, 0) + 1
-        if not columns:
-            return None
-        best = max(columns, key=columns.get)
-        return best * 10 + 5 if columns[best] >= image.width() / 4 / 3 else None
 
     def misses(image, view, hue, value_at, frames=FRAMES):
         """The frames at which the plot is not drawn at value_at(frame)."""

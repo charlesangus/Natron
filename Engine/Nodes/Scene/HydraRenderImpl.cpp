@@ -307,14 +307,6 @@ moonRayPercentOf(const VtDictionary& stats)
     return realStatOf(stats, "percentDone");
 }
 
-// When hdMoonray last took in a message from its render session, in seconds into the render, -1
-// when its stats carry none: it moves with each image, and with each message of statistics alone.
-double
-moonRayArrivalOf(const VtDictionary& stats)
-{
-    return realStatOf(stats, "totalClockTime");
-}
-
 // Whether MoonRay's stats show a frame from its render process: hdMoonray's percentDone stays 0 until
 // the first one arrives.
 bool
@@ -453,6 +445,17 @@ intOf(const VtValue& value,
     }
 
     return fallback;
+}
+
+// How many images hdMoonray has taken in from its render session, -1 when its stats carry none:
+// messages of statistics alone leave it as it was. It is there only while the frame is incomplete,
+// and starts again at 0 with a new session, so only a count unlike the last one means a new image.
+int
+moonRayImageCountOf(const VtDictionary& stats)
+{
+    const VtDictionary::const_iterator count = stats.find("imageCount");
+
+    return (count == stats.end()) ? -1 : intOf(count->second, -1);
 }
 
 // The delegate's setting of its samples per pixel: Hydra's generic one, or one of its own ending
@@ -1397,6 +1400,7 @@ readAsStuckForTests(const std::string& renderer,
     waiting["renderProgressAnnotation"] = VtValue(std::string(status));
     waiting["percentDone"] = VtValue(0.f);
     waiting["totalClockTime"] = VtValue(0.);
+    waiting["imageCount"] = VtValue(0);
     *stats = waiting;
     *converged = false;
 }
@@ -3474,7 +3478,7 @@ probeRead(UsdImagingGLEngine* engine,
           MoonRayProbe::Read* read)
 {
     read->done = true;
-    read->arrival = moonRayArrivalOf(engine->GetRenderStats());
+    read->arrival = realStatOf(engine->GetRenderStats(), "totalClockTime");
     read->ms = probeMs(probe);
 }
 
@@ -4416,7 +4420,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     MoonRayProbe& probe = entry.moonRayProbe;
                     if (moonRayPercentOf(stats) >= 0.) {
                         probe.percentDone = moonRayPercentOf(stats);
-                        probe.arrival = moonRayArrivalOf(stats);
+                        probe.arrival = realStatOf(stats, "totalClockTime");
                     }
                     probe.loopEndMs = probeMs(probe);
                 }
@@ -7483,40 +7487,6 @@ struct ProgressiveRender::Implementation {
         return true;
     } // readFrame
 
-    // Whether the engine's colour AOV holds shown's colour exactly, read without converting the
-    // depth or allocating a frame: chunk by chunk, stopping at the first that differs. False when
-    // it cannot tell, so the caller reads the whole frame. Under engineMutex, as the mapped buffer
-    // is the engine's.
-    bool sameColour(const View& v,
-                    const Frame& shown)
-    {
-        const std::size_t pixels = (std::size_t)v.width * (std::size_t)v.height;
-        if ((shown.width != v.width) || (shown.height != v.height) || (shown.rgba.size() != pixels * 4)) {
-            return false;
-        }
-#ifdef NATRON_HAVE_GPU
-        if (shown.deviceColor) {
-            return false;
-        }
-#endif
-        std::string error;
-        MappedAov color(engine.get(), rendererName, v.width, v.height, HdAovTokens->color, &error);
-        if (!color.valid()) {
-            return false;
-        }
-        const std::size_t kChunkPixels = 2048;
-        GfHalf halves[kChunkPixels * 4];
-        for (std::size_t first = 0; first < pixels; first += kChunkPixels) {
-            const std::size_t count = std::min(kChunkPixels, pixels - first);
-            colourHalvesOf(color, first, count, halves);
-            if (std::memcmp(halves, shown.rgba.data() + first * 4, count * 4 * sizeof(GfHalf)) != 0) {
-                return false;
-            }
-        }
-
-        return true;
-    } // sameColour
-
     // Asks CyclesThreads for what threads gives when it changed since the worker last asked. Without
     // mutex: the count's change notifies this.
     void askThreads(const std::function<int()>& threads)
@@ -7774,10 +7744,10 @@ void
 ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
 {
     int lastSamples = -1;
-    // MoonRay's image refines between whole samples per pixel: a move of its progress, or a message
-    // from its session that brings other pixels, is a new one.
+    // MoonRay's image refines between whole samples per pixel: a move of its progress, or a new
+    // image from its session, is a new one.
     double lastProgress = -1.;
-    double lastArrival = -1.;
+    int lastImageCount = -1;
     std::size_t lastUtilitySamples = 0;
     RestartWatch restartWatch;
     bool lastConverged = false;
@@ -7907,7 +7877,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             keepFrame = false;
             lastSamples = -1;
             lastProgress = -1.;
-            lastArrival = -1.;
+            lastImageCount = -1;
             lastUtilitySamples = 0;
             lastConverged = false;
             engineRendered = false;
@@ -8252,7 +8222,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         const bool moonRay = MoonRayAovs::isMoonRay(engineRenderer);
         const int samples = moonRay ? moonRaySamplesOf(stats, cap, rendered, converged, lastSamples) : samplesOf(stats, cap);
         const double progress = moonRay ? moonRayPercentOf(stats) : -1.;
-        const double arrival = moonRay ? moonRayArrivalOf(stats) : -1.;
+        const int imageCount = moonRay ? moonRayImageCountOf(stats) : -1;
         lock.lock();
         engineRendered = engineRendered || rendered;
         if (hasStage && !lightingMoved) {
@@ -8369,8 +8339,10 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         lastSamples = samples;
         lastProgress = progress;
-        const bool arrived = arrival != lastArrival;
-        lastArrival = arrival;
+        const bool arrived = (imageCount >= 0) && (imageCount != lastImageCount);
+        if (imageCount >= 0) {
+            lastImageCount = imageCount;
+        }
         lastConverged = converged;
         status.samples = samples;
         status.maxSamples = cap;
@@ -8423,9 +8395,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         const bool shows = changed || finished || (samples < 0) || !frame || (frame->restart != restartIndex);
         const bool moonRayArrived = moonRay && arrived;
         bool publish = restartSeen && (samples != 0) && (wholeFrames ? (finished || samplesLanded) : (shows || moonRayArrived));
-        // hdMoonray's session also sends messages of statistics alone, which leave its buffers as
-        // they were: what only such a message may have brought is published if its colour moved.
-        const std::shared_ptr<const Frame> unlessSameAs = (publish && !wholeFrames && !shows && moonRayArrived) ? frame : std::shared_ptr<const Frame>();
         if (publish && parkPoint(lock)) {
             // What the pass rendered may be of the layers before the write.
             done = false;
@@ -8435,12 +8404,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             lock.unlock();
             {
                 std::lock_guard<std::mutex> l(engineMutex);
-                if (engine && unlessSameAs && sameColour(v, *unlessSameAs)) {
-                    publish = false;
-                } else {
-                    read.reset(new Frame);
-                    publish = engine && readFrame(v, read.get(), &error);
-                }
+                read.reset(new Frame);
+                publish = engine && readFrame(v, read.get(), &error);
             }
             lock.lock();
             if (quit) {
@@ -8458,6 +8423,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             read->samples = samples;
             read->generation = passGeneration;
             read->maxSamples = cap;
+            read->imageCount = imageCount;
             read->converged = finished;
             read->restart = restartIndex;
             read->serial = ++status.frames;

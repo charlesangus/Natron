@@ -876,6 +876,9 @@ public:
         // The delegate's sample count when the frame was read, -1 if it reports none.
         int samples = -1;
         int maxSamples = 0;
+        // How many images MoonRay's session had sent when the frame was read, -1 if its stats
+        // carry no count, as for its final frame or another delegate's.
+        int imageCount = -1;
         // The frame is the restart's last: the refinement is done.
         bool converged = false;
         // Which restart the frame belongs to (getRestartCount() then), and its rank among the

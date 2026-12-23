@@ -767,6 +767,23 @@ protected:
         ASSERT_TRUE(_viewport->getError().isEmpty()) << _viewport->getError().toStdString();
     }
 
+    // The hit test only try-locks the stage and answers busy while any reader or writer holds it,
+    // which a background reader can do again after the scene has synced.
+    int hitTestUntilNotBusy(const QPointF& press, bool* busy)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        int handle = kNoHandle;
+        do {
+            *busy = false;
+            handle = _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, busy);
+            if (*busy) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            }
+        } while (*busy && (timer.elapsed() < 30000));
+        return handle;
+    }
+
     // A drag whose press, move or release found the stage held is written once the holder lets go
     // and the viewport hears of it, an event-loop turn or more after the release.
     void waitForDeferredInput()
@@ -816,7 +833,7 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
 
     const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
     bool busy = false;
-    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, &busy));
+    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
     EXPECT_FALSE(busy);
     sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);

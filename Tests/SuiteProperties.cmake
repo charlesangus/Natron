@@ -59,6 +59,9 @@ set(_natron_long_suite_timeouts
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # Debug: 164.5 s alone, and past 300 s under the 8-way repeat load, where each case took 28 to
+    # 31 s.
+    Backends/NatronUtilityCancelLatencyMeshes 900
     # Every seed starts its three clients as child Tests processes, each paying a process start-up.
     Seeds/LiveSessionConvergenceTest 900
     # About 147 s alone; see the serial list above.

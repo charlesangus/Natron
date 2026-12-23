@@ -2,7 +2,7 @@
 
 Graph: GeoPrimitive sphere -> PyroSource -> VolumeRasterizeAttributes (density temperature) -> PyroSolver, with
 PyroBuoyancy -> PyroFieldWrangle on Forces, its snippet adding a swirl about the z axis to vel, then the solver into a
-VolumeVisualize and into a VDBConvert meshing the density at ISOVALUE, each shown in Viewer1 in turn. Solved on the
+VolumeVisualize with Guides Only on and into a VDBConvert meshing the density at ISOVALUE, each shown in Viewer1 in turn. Solved on the
 CPU: it is deterministic and needs no device. The bounds compared are those of the geometry the 3D view draws
 (natronGeoBounds).
 
@@ -89,6 +89,7 @@ try:
     param(solver, "useGpu").setValue(USE_GPU_OFF)
     visualize = make("VolumeVisualize", 0, 400)
     require(visualize.connectInput(0, solver), "connect the PyroSolver into the VolumeVisualize")
+    param(visualize, "guidesOnly").setValue(True)
     param(visualize, "group").setValue("density")
     mode = param(visualize, "mode")
     mode.setValue(MODE_BOUNDS)

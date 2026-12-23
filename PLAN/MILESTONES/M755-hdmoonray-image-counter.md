@@ -31,6 +31,8 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
 
 ## Decisions
 
+- 2026-12-23 — P1 gate green: dev-image run 51248962954 built the MoonRay layer at e9e2126ae825. The first run (51237972053) built it too, but failed the shader-manifest drift check, because moonray.json records the super-repo commit. It was regenerated in d689fa7cec.
+
 - 2026-12-22 — P2.T1's test goes in `ProgressiveRenderTest` (ProgressiveRender_Test.cpp), where the viewer worker's published frames are visible, not USDRenderMoonRay_Test.cpp. `ProgressiveRender::Frame` gains a diagnostics `imageCount` (-1 when absent) so check (a) can read it. The no-leftovers grep is limited to Engine and the two MoonRay test files, because NatronUtilityGolden_Test.cpp has an unrelated `sameColour`.
 
 - 2026-12-22 — The pin moved since planning: it is now the `openmoonray` entry of `tools/ci/local/deps/pins-image.json` (no `NATRON_MOONRAY_COMMIT`), at super-repo a5254a1ef9ea (branch `natron/f26-sync-main-2026-12-22`) with hdMoonray 2bd9e906 (branch `natron/f26-sync-main-2026-12-21`), diverged from `natron/v2026.29.1`. P1.T2 therefore cherry-picks the counter commit onto 2bd9e906 on a new fork branch `natron/m755-image-count`, bumps the gitlink on a new super-repo branch of the same name from a5254a1, and follows README "To move the pin" steps 3-6. The earlier commit 3590f984 on `natron/v2026.29.1` stays (append-only) and is unused. Counter semantics confirmed: `ClientReceiverFb.cc:641` (`mcrt_dataio` fe9dc636) bumps `mFbActivityCounter` only past the statistics-only early return at :586-626.

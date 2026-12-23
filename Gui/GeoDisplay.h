@@ -110,6 +110,55 @@ struct GeoGuideSummary {
     U64 version = 0;
 };
 
+// One volume's isosurface as GeoDisplay::probeSdfSurfaces() reads it back.
+struct GeoSdfSurfaceProbe {
+    // A mesh's arrays, summarised; indices are checked against the points of the mesh they index.
+    struct Arrays {
+        long long points = 0;
+        long long normals = 0;
+        long long faces = 0;
+        long long indices = 0;
+        long long countSum = 0;
+        // Indices below 0 or not below their mesh's point count, and faces of fewer than 3 vertices.
+        long long badIndices = 0;
+        long long badFaces = 0;
+        bool hasBounds = false;
+        GeoBounds bounds;
+        // FNV-1a over the bytes of the points, counts and indices; 0 where not computed.
+        U64 pointsDigest = 0;
+        U64 countsDigest = 0;
+        U64 indicesDigest = 0;
+    };
+
+    std::string path;
+    bool ready = false;
+    int grids = 0;
+    double voxelSize = 0.;
+    long long activeVoxels = 0;
+    double adaptivity = 0.;
+    // Whether the mesher's cache holds a mesh for every grid now; mesher and surfaceArrays sum them.
+    bool cached = false;
+    Arrays mesher;
+    Arrays surfaceArrays;
+    // The meshes last authored for the volume.
+    Arrays authored;
+    // What the overlay prim, or the guide layer's over, serves.
+    bool served = false;
+    Arrays servedArrays;
+    // How many times the overlay prim's arrays were replaced, and that count as of the renderer's
+    // last read of its points and of its topology; all 0 for an over in the guide layer.
+    U64 servedVersion = 0;
+    U64 pointsReadVersion = 0;
+    U64 topologyReadVersion = 0;
+    // geoSdfToPolygons() of the grids at the same adaptivity, summed, when asked for.
+    bool referenceMeshed = false;
+    std::string referenceError;
+    long long referencePoints = 0;
+    long long referencePolygons = 0;
+    bool referenceHasBounds = false;
+    GeoBounds referenceBounds;
+};
+
 /**
  * @brief What a 3D view shows of the geometry it views besides the geometry: point and vertex
  * markers, point and primitive normals, hulls, tinted back faces, a highlighted group and the
@@ -269,6 +318,14 @@ public:
     // The volumes the last sync showed as an isosurface, and those still waiting for theirs.
     int getSdfSurfaceCount() const;
     int getSdfPendingCount() const;
+
+    /**
+     * @brief For tests: each volume the last sync showed as an isosurface, read back at every
+     * stage between its grids and what the renderer is served. Read-only; with @p withReference
+     * it also meshes each grid with geoSdfToPolygons() at the viewer's adaptivity, on the calling
+     * thread.
+     **/
+    std::vector<GeoSdfSurfaceProbe> probeSdfSurfaces(bool withReference) const;
 
     // The same for USD volumes of the stage whose fields are level sets.
     int getLevelSetSurfaceCount() const;

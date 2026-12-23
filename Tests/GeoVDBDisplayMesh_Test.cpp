@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -40,8 +42,11 @@
 #include <openvdb/tools/LevelSetSphere.h>
 
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/GeoVDBConvert.h"
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/VDBCombine.h"
 
 NATRON_NAMESPACE_USING
 
@@ -85,6 +90,103 @@ waitLanded(GeoVDBDisplayMesher& mesher,
     }
 
     return false;
+}
+
+// The grid VDB From Polygons builds for a closed sphere of radius kRadius centred on x = centreX.
+GeoVDBGridBaseConstPtr
+polygonSphereSdf(double centreX)
+{
+    geoInitializeOpenVDB();
+    GeoShapeParams shapeParams;
+    shapeParams.shape = eGeoShapeSphere;
+    shapeParams.sphereRadius = kRadius;
+    shapeParams.sphereRows = 64;
+    shapeParams.sphereColumns = 64;
+    GeoDetailBuilder shapeBuilder;
+    buildGeoShape(shapeParams, shapeBuilder);
+    const GeoDetail shape = shapeBuilder.finish();
+
+    GeoDetailBuilder moved(shape);
+    shape.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        const std::array<double, 3> p = shape.pointPosition(point);
+        moved.setPointPosition(point, p[0] + centreX, p[1], p[2]);
+    });
+    const GeoDetail source = moved.finish();
+
+    GeoPolygonsToSdfParams params;
+    params.voxelSize = kVoxel;
+    params.fillInterior = true;
+    GeoVDBConvertResult result;
+    std::string error;
+    EXPECT_TRUE(geoPolygonsToSdf(source, params, &result, &error)) << error;
+    if (result.grids.empty()) {
+        return GeoVDBGridBaseConstPtr();
+    }
+
+    return result.grids[0].grid;
+}
+
+GeoDetail
+detailOf(const GeoVDBGridBaseConstPtr& grid)
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, grid, "surface");
+
+    return b.finish();
+}
+
+// The grid VDB Combine leaves under the name "surface" after combining A with B.
+GeoVDBGridBaseConstPtr
+combined(VDBCombineOperationEnum operation)
+{
+    VDBCombineParams params;
+    params.operation = operation;
+    const GeoDetail bDetail = detailOf(polygonSphereSdf(0.8));
+    GeoDetailBuilder builder(detailOf(polygonSphereSdf(0.)));
+    std::string error;
+    EXPECT_TRUE(VDBCombine::apply(builder, params, &bDetail, nullptr, &error)) << error;
+    const GeoDetail out = builder.finish();
+    GeoVDBGridBaseConstPtr found;
+    out.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (!found && (out.primitiveType(prim) == eGeoPrimitiveVDB) && (geoVDBName(out, prim) == "surface")) {
+            found = geoVDBGrid(out, prim);
+        }
+    });
+
+    return found;
+}
+
+// The viewer's mesh of @p grid against the mesh VDB Convert makes of it, both at adaptivity 0.
+void
+expectViewerMatchesConvert(const openvdb::GridBase& grid)
+{
+    GeoVDBDisplayMesh viewer;
+    ASSERT_TRUE(geoMeshVDBForDisplay(grid, 0., &viewer));
+    ASSERT_FALSE(viewer.faceVertexCounts.empty());
+
+    GeoDetailBuilder out;
+    std::string error;
+    ASSERT_TRUE(geoSdfToPolygons(grid, GeoSdfToPolygonsParams(), nullptr, out, &error)) << error;
+    const GeoDetail convert = out.finish();
+    ASSERT_GT(convert.primitiveCount(), GeoIndex(0));
+
+    EXPECT_EQ(viewer.points.size() / 3, std::size_t(convert.pointCount()));
+    EXPECT_EQ(viewer.faceVertexCounts.size(), std::size_t(convert.primitiveCount()));
+
+    const double voxel = grid.voxelSize()[0];
+    std::array<double, 3> lo = { 1e30, 1e30, 1e30 };
+    std::array<double, 3> hi = { -1e30, -1e30, -1e30 };
+    convert.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        const std::array<double, 3> p = convert.pointPosition(point);
+        for (int axis = 0; axis < 3; ++axis) {
+            lo[axis] = std::min(lo[axis], p[axis]);
+            hi[axis] = std::max(hi[axis], p[axis]);
+        }
+    });
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_NEAR(viewer.bounds.min[axis], lo[axis], voxel);
+        EXPECT_NEAR(viewer.bounds.max[axis], hi[axis], voxel);
+    }
 }
 
 } // namespace
@@ -308,4 +410,32 @@ TEST(GeoVDBDisplayMesh, CacheDropsLeastRecentlyUsedPastItsBudget)
     tiny.insert(b, mesh);
     EXPECT_EQ(tiny.count(), std::size_t(1));
     EXPECT_TRUE(tiny.find(b) == mesh);
+}
+
+TEST(GeoVDBDisplayMesh, ViewerMatchesConvertForAPolygonSphere)
+{
+    const GeoVDBGridBaseConstPtr grid = polygonSphereSdf(0.);
+    ASSERT_NE(grid, nullptr);
+    expectViewerMatchesConvert(*grid);
+}
+
+TEST(GeoVDBDisplayMesh, ViewerMatchesConvertForSdfUnion)
+{
+    const GeoVDBGridBaseConstPtr grid = combined(eVDBCombineOperationSdfUnion);
+    ASSERT_NE(grid, nullptr);
+    expectViewerMatchesConvert(*grid);
+}
+
+TEST(GeoVDBDisplayMesh, ViewerMatchesConvertForSdfIntersection)
+{
+    const GeoVDBGridBaseConstPtr grid = combined(eVDBCombineOperationSdfIntersection);
+    ASSERT_NE(grid, nullptr);
+    expectViewerMatchesConvert(*grid);
+}
+
+TEST(GeoVDBDisplayMesh, ViewerMatchesConvertForSdfDifference)
+{
+    const GeoVDBGridBaseConstPtr grid = combined(eVDBCombineOperationSdfDifference);
+    ASSERT_NE(grid, nullptr);
+    expectViewerMatchesConvert(*grid);
 }

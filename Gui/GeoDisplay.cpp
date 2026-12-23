@@ -61,6 +61,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/GeoVDBConvert.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
@@ -2168,6 +2169,40 @@ authorSurfaceOver(const SdfPrimSpecHandle& prim,
     setAttribute(prim, "extent", SdfValueTypeNames->Float3Array, VtValue(bounds));
 }
 
+template <typename T>
+void
+readDefaultValue(const SdfLayerHandle& layer,
+                 const SdfPath& path,
+                 const char* name,
+                 T* value)
+{
+    const SdfAttributeSpecHandle attribute = layer->GetAttributeAtPath(path.AppendProperty(TfToken(name)));
+    if (!attribute) {
+        return;
+    }
+    const VtValue held = attribute->GetDefaultValue();
+    if (held.IsHolding<T>()) {
+        *value = held.UncheckedGet<T>();
+    }
+}
+
+// The arrays the over at @p path holds; false with none there.
+bool
+readSurfaceOver(const SdfLayerHandle& layer,
+                const SdfPath& path,
+                SurfaceArrays* arrays)
+{
+    if (!layer->GetPrimAtPath(path)) {
+        return false;
+    }
+    readDefaultValue(layer, path, "points", &arrays->points);
+    readDefaultValue(layer, path, "normals", &arrays->normals);
+    readDefaultValue(layer, path, "faceVertexCounts", &arrays->counts);
+    readDefaultValue(layer, path, "faceVertexIndices", &arrays->indices);
+
+    return true;
+}
+
 // Removes the over at @p path and the ancestors it leaves empty.
 void
 removeSurfaceOver(const SdfLayerHandle& layer,
@@ -2390,6 +2425,23 @@ public:
         SurfaceArrays arrays = surfaceArrays(meshes);
         std::lock_guard<std::mutex> lock(_mutex);
         _arrays = std::move(arrays);
+        ++_version;
+    }
+
+    // What it serves now, and the versions the last reads of its points and topology got;
+    // looking does not count as a read.
+    struct Peek {
+        SurfaceArrays arrays;
+        U64 version = 0;
+        U64 pointsReadVersion = 0;
+        U64 topologyReadVersion = 0;
+    };
+
+    Peek peek() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return Peek { _arrays, _version, _pointsReadVersion, _topologyReadVersion };
     }
 
     // Whether @p world differs from the transform held before.
@@ -2433,6 +2485,7 @@ public:
                 .Build();
         }
         if (name == HdPrimvarsSchema::GetSchemaToken()) {
+            _pointsReadVersion = _version;
             const TfToken names[] = { HdPrimvarsSchemaTokens->points, HdTokens->normals };
             const HdDataSourceBaseHandle sources[] = {
                 HdPrimvarSchema::Builder()
@@ -2462,6 +2515,7 @@ public:
                 .Build();
         }
         if (name == HdMeshSchema::GetSchemaToken()) {
+            _topologyReadVersion = _version;
             return HdMeshSchema::Builder()
                 .SetTopology(HdMeshTopologySchema::Builder()
                                  .SetFaceVertexCounts(HdRetainedTypedSampledDataSource<VtIntArray>::New(_arrays.counts))
@@ -2487,6 +2541,9 @@ private:
     mutable std::mutex _mutex;
     SurfaceArrays _arrays;
     GfMatrix4d _world { 1.0 };
+    U64 _version = 0;
+    U64 _pointsReadVersion = 0;
+    U64 _topologyReadVersion = 0;
 };
 
 HD_DECLARE_DATASOURCE_HANDLES(SurfacePrimSource);
@@ -2971,6 +3028,8 @@ struct SdfSurface {
     // In the space world maps from.
     GeoBounds bounds;
     bool inPrototype = false;
+    // Each level set and the adaptivity it is meshed at, whether or not its mesh is ready.
+    std::vector<GeoVDBDisplayMesher::Request> levelSets;
 };
 
 // The volumes of @p convert and of its prototypes, nested ones too, shown as isosurfaces at
@@ -3012,6 +3071,7 @@ collectSdfSurfaces(const GeoUsdConvert& convert,
         bool hasBounds = false;
         for (const std::pair<GeoOffset, GeoVDBGridConstPtr>& levelSet : levelSets) {
             const double a = geoVDBDisplayAdaptivity(*levelSet.second->grid(), adaptivity);
+            surface.levelSets.push_back(GeoVDBDisplayMesher::Request { levelSet.second, a });
             if (GeoVDBDisplayMeshConstPtr mesh = mesher.find(*levelSet.second, a)) {
                 surface.meshes.push_back(std::move(mesh));
             } else {
@@ -3508,6 +3568,20 @@ struct GeoDisplay::Implementation {
     std::atomic<U64> surfacesLanded { 0 };
     std::atomic<int> sdfSurfaces { 0 };
     std::atomic<int> sdfPending { 0 };
+    // What probeSdfSurfaces() reads: each volume the last collection of surfaces showed. Needs
+    // mutex.
+    struct SdfProbeEntry {
+        SdfPath path;
+        bool ready = false;
+        std::vector<GeoVDBDisplayMesher::Request> levelSets;
+        std::vector<GeoVDBDisplayMeshConstPtr> authored;
+        // The overlay's source, read when probed; null once it leaves the overlay.
+        SurfacePrimSourceHandle source;
+        // An over in the guide layer is read at the sync instead, as only that thread edits it.
+        bool layerServed = false;
+        SurfaceArrays layerArrays;
+    };
+    std::vector<SdfProbeEntry> sdfProbe;
 
     // Last, so its thread stops before anything its listener reaches goes.
     GeoVDBDisplayMesher mesher;
@@ -3547,6 +3621,16 @@ struct GeoDisplay::Implementation {
         return !guideSources.empty() || !surfaceSources.empty();
     }
 
+    // Needs mutex. Drops @p source from what probeSdfSurfaces() reads, or every source for null.
+    void forgetProbeSources(const SurfacePrimSourceHandle* source)
+    {
+        for (SdfProbeEntry& entry : sdfProbe) {
+            if (!source || (entry.source == *source)) {
+                entry.source.reset();
+            }
+        }
+    }
+
     // Needs mutex. Takes the guide root and the surfaces out of guideOverlay, keeping their
     // sources, so that whether they are owed again is still known.
     void removeOverlayPrims()
@@ -3557,6 +3641,7 @@ struct GeoDisplay::Implementation {
         }
         guideOverlay->RemovePrims(entries);
         guideOverlayHasPrims = false;
+        forgetProbeSources(nullptr);
     }
 
     // Needs no lock held. A merge folds an overlay mesh into a prim served at the same path, and
@@ -3584,7 +3669,10 @@ struct GeoDisplay::Implementation {
             if (found == byOverlayPath.end()) {
                 continue;
             }
-            if (surfaceSources.erase(found->first)) {
+            const SurfacePrimSources::iterator source = surfaceSources.find(found->first);
+            if (source != surfaceSources.end()) {
+                forgetProbeSources(&source->second);
+                surfaceSources.erase(source);
                 entries.push_back(HdSceneIndexObserver::RemovedPrimEntry(found->first));
             }
             authoredSurfaces.erase(found->second);
@@ -3681,6 +3769,7 @@ GeoDisplay::stagedGeometryPayload(const ScenePayload& payload,
             _imp->mesher.request(std::vector<GeoVDBDisplayMesher::Request>());
             _imp->sdfSurfaces = 0;
             _imp->sdfPending = 0;
+            _imp->sdfProbe.clear();
         }
 
         return payload;
@@ -3957,6 +4046,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
             _imp->guideOverlayHasPrims = false;
             _imp->guideSources.clear();
             _imp->surfaceSources.clear();
+            _imp->forgetProbeSources(nullptr);
             retargeted = true;
         }
     }
@@ -4673,6 +4763,30 @@ GeoDisplay::editGeometry(SceneStage& stage,
             _imp->sdfPending = pending;
         }
         writer->send();
+        if (surfacesOwed) {
+            std::vector<Implementation::SdfProbeEntry> probe;
+            for (const SdfSurface& surface : surfaces) {
+                Implementation::SdfProbeEntry entry;
+                entry.path = surface.path;
+                entry.ready = surface.ready;
+                entry.levelSets = surface.levelSets;
+                const auto authored = _imp->authoredSurfaces.find(surface.path);
+                if (authored != _imp->authoredSurfaces.end()) {
+                    entry.authored = authored->second;
+                }
+                if (guideOverlay) {
+                    const SurfacePrimSources::const_iterator source = _imp->surfaceSources.find(index->indexPath(surface.path));
+                    if (source != _imp->surfaceSources.end()) {
+                        entry.source = source->second;
+                    }
+                } else if (layer) {
+                    entry.layerServed = readSurfaceOver(layer, surface.path, &entry.layerArrays);
+                }
+                probe.push_back(std::move(entry));
+            }
+            std::lock_guard<std::mutex> lock(_imp->mutex);
+            _imp->sdfProbe = std::move(probe);
+        }
     }
     if (_imp->authored && detailsChanged) {
         _imp->refreshRebuilds += writer->rebuilds;
@@ -4998,6 +5112,167 @@ int
 GeoDisplay::getSdfPendingCount() const
 {
     return _imp->sdfPending;
+}
+
+namespace {
+
+template <typename T>
+U64
+digestBytes(const T* data,
+            std::size_t count)
+{
+    U64 hash = 14695981039346656037ULL;
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < count * sizeof(T); ++i) {
+        hash = (hash ^ bytes[i]) * 1099511628211ULL;
+    }
+
+    return hash;
+}
+
+void
+includeInBounds(GeoSdfSurfaceProbe::Arrays* summary,
+                double x,
+                double y,
+                double z)
+{
+    const double p[3] = { x, y, z };
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!summary->hasBounds || (p[axis] < summary->bounds.min[axis])) {
+            summary->bounds.min[axis] = p[axis];
+        }
+        if (!summary->hasBounds || (p[axis] > summary->bounds.max[axis])) {
+            summary->bounds.max[axis] = p[axis];
+        }
+    }
+    summary->hasBounds = true;
+}
+
+// Adds faces indexing @p pointCount points to @p summary.
+template <typename Counts, typename Indices>
+void
+summariseFaces(const Counts& counts,
+               const Indices& indices,
+               long long pointCount,
+               GeoSdfSurfaceProbe::Arrays* summary)
+{
+    summary->faces += (long long)counts.size();
+    summary->indices += (long long)indices.size();
+    for (const int count : counts) {
+        summary->countSum += count;
+        if (count < 3) {
+            ++summary->badFaces;
+        }
+    }
+    for (const int index : indices) {
+        if ((index < 0) || (index >= pointCount)) {
+            ++summary->badIndices;
+        }
+    }
+}
+
+GeoSdfSurfaceProbe::Arrays
+summariseMeshes(const std::vector<GeoVDBDisplayMeshConstPtr>& meshes)
+{
+    GeoSdfSurfaceProbe::Arrays summary;
+    for (const GeoVDBDisplayMeshConstPtr& mesh : meshes) {
+        const long long pointCount = (long long)(mesh->points.size() / 3);
+        summary.points += pointCount;
+        summary.normals += (long long)(mesh->normals.size() / 3);
+        for (long long i = 0; i < pointCount; ++i) {
+            includeInBounds(&summary, mesh->points[i * 3], mesh->points[i * 3 + 1], mesh->points[i * 3 + 2]);
+        }
+        summariseFaces(mesh->faceVertexCounts, mesh->faceVertexIndices, pointCount, &summary);
+    }
+
+    return summary;
+}
+
+GeoSdfSurfaceProbe::Arrays
+summariseArrays(const SurfaceArrays& arrays)
+{
+    GeoSdfSurfaceProbe::Arrays summary;
+    summary.points = (long long)arrays.points.size();
+    summary.normals = (long long)arrays.normals.size();
+    for (const GfVec3f& p : arrays.points) {
+        includeInBounds(&summary, p[0], p[1], p[2]);
+    }
+    summariseFaces(arrays.counts, arrays.indices, summary.points, &summary);
+    summary.pointsDigest = digestBytes(arrays.points.cdata(), arrays.points.size());
+    summary.countsDigest = digestBytes(arrays.counts.cdata(), arrays.counts.size());
+    summary.indicesDigest = digestBytes(arrays.indices.cdata(), arrays.indices.size());
+
+    return summary;
+}
+
+} // namespace
+
+std::vector<GeoSdfSurfaceProbe>
+GeoDisplay::probeSdfSurfaces(bool withReference) const
+{
+    std::vector<Implementation::SdfProbeEntry> entries;
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        entries = _imp->sdfProbe;
+    }
+    std::vector<GeoSdfSurfaceProbe> probes;
+    for (const Implementation::SdfProbeEntry& entry : entries) {
+        GeoSdfSurfaceProbe probe;
+        probe.path = entry.path.GetString();
+        probe.ready = entry.ready;
+        probe.grids = int(entry.levelSets.size());
+        probe.referenceMeshed = withReference;
+        std::vector<GeoVDBDisplayMeshConstPtr> cached;
+        GeoSdfSurfaceProbe::Arrays reference;
+        for (const GeoVDBDisplayMesher::Request& levelSet : entry.levelSets) {
+            const openvdb::GridBase& grid = *levelSet.grid->grid();
+            probe.voxelSize = grid.voxelSize()[0];
+            probe.activeVoxels += (long long)grid.activeVoxelCount();
+            probe.adaptivity = levelSet.adaptivity;
+            if (GeoVDBDisplayMeshConstPtr mesh = _imp->mesher.find(*levelSet.grid, levelSet.adaptivity)) {
+                cached.push_back(std::move(mesh));
+            }
+            if (!withReference) {
+                continue;
+            }
+            GeoSdfToPolygonsParams params;
+            params.adaptivity = levelSet.adaptivity;
+            GeoDetailBuilder out;
+            std::string error;
+            if (!geoSdfToPolygons(grid, params, nullptr, out, &error)) {
+                probe.referenceMeshed = false;
+                probe.referenceError = error;
+                continue;
+            }
+            const GeoDetail polygons = out.finish();
+            probe.referencePoints += (long long)polygons.pointCount();
+            probe.referencePolygons += (long long)polygons.primitiveCount();
+            polygons.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+                const std::array<double, 3> p = polygons.pointPosition(point);
+                includeInBounds(&reference, p[0], p[1], p[2]);
+            });
+        }
+        probe.referenceHasBounds = reference.hasBounds;
+        probe.referenceBounds = reference.bounds;
+        probe.cached = !entry.levelSets.empty() && (cached.size() == entry.levelSets.size());
+        probe.mesher = summariseMeshes(cached);
+        probe.surfaceArrays = summariseArrays(surfaceArrays(cached));
+        probe.authored = summariseArrays(surfaceArrays(entry.authored));
+        if (entry.source) {
+            const SurfacePrimSource::Peek peek = entry.source->peek();
+            probe.served = true;
+            probe.servedArrays = summariseArrays(peek.arrays);
+            probe.servedVersion = peek.version;
+            probe.pointsReadVersion = peek.pointsReadVersion;
+            probe.topologyReadVersion = peek.topologyReadVersion;
+        } else if (entry.layerServed) {
+            probe.served = true;
+            probe.servedArrays = summariseArrays(entry.layerArrays);
+        }
+        probes.push_back(std::move(probe));
+    }
+
+    return probes;
 }
 
 int

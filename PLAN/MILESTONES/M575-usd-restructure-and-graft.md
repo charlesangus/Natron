@@ -120,7 +120,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtests cover each of the six Source Modes (counts and active/visibility per prim), Separate Destination under a missing parent, Inherits arcs, Instanceable copies sharing one prototype, and a duplicate name collision error.
   - size: L
 
-- [ ] M575.P2.T4 — Duplicate transforms
+- [x] M575.P2.T4 — Duplicate transforms (da21be90db; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDRestructure.{h,cpp}`, `Tests/Scene/USDRestructure_Test.cpp`
   - approach: Add `SceneTransformKnobs` plus `pivot` and `cumulative` on the Duplicate section. Each copy gets `xformOp:transform:duplicate` (copy k gets the transform composed k+1 times when Cumulative is on, otherwise once), put first in an `xformOpOrder` that keeps the source's ops after it. Animated knobs author samples over the project range, as USDXformPrim does.
   - verify: gtest with three copies at translate (1,0,0): world positions are 1,2,3 with Cumulative and 1,1,1 without, and an animated rotate authors samples.

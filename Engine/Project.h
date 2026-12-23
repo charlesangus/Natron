@@ -392,8 +392,6 @@ public:
 
     int getProjectViewsCount() const;
 
-    bool isGPURenderingEnabledInProject() const;
-
     LayerRegistry::AddResultEnum addLayer(const ImageLayerDesc& desc, LayerRegistryEntry::OriginEnum origin, std::string* error);
 
     bool removeLayer(const std::string& id, std::string* error);
@@ -846,8 +844,6 @@ public:
      * @returns True if a node is in the project and a watcher was installed, false otherwise
      **/
     bool quitAnyProcessingForAllNodes(AfterQuitProcessingI* receiver, const GenericWatcherCallerArgsPtr& args);
-
-    void refreshOpenGLRenderingFlagOnNodes();
 
     /**
      * @brief Fills serialization with everything a project file saves: the running build, the

@@ -1202,8 +1202,6 @@ public:
 
     bool isSettingsPanelMinimized() const;
 
-    void onOpenGLEnabledKnobChangedOnProject(bool activated);
-
 private:
     // queueWhileRendering false applies the edit to the real inputs even while a render holds the node.
     bool replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhileRendering);
@@ -2053,6 +2051,46 @@ public:
 
     bool isForceCachingEnabled() const;
 
+    enum ExecutionEnum {
+        eExecutionAuto = 0,
+        eExecutionCpu = 1,
+        eExecutionGpu = 2
+    };
+
+    /**
+     * @brief This node's own Execution setting; Auto when the node has no such knob. Safe from any thread.
+     **/
+    ExecutionEnum getExecution() const;
+
+    /**
+     * @brief The setting that applies: this node's own unless it is Auto, in which case the nearest enclosing
+     * Group's that is not. Safe from any thread.
+     **/
+    ExecutionEnum getEffectiveExecution() const;
+
+    /**
+     * @brief Records why placement kept this node, forced onto the GPU, on the CPU; empty clears it. Safe from any
+     * render thread. Emits forcedGpuFallbackChanged(), and descendantForcedGpuFallbackChanged() on each enclosing
+     * Group's node, when getForcedGpuFallbackText() changes.
+     **/
+    void setForcedGpuPlacementFallback(const std::string& reason);
+
+    /**
+     * @brief Like setForcedGpuPlacementFallback(), for a fallback found while rendering, such as an exhausted device
+     * or a lost one.
+     **/
+    void setForcedGpuRuntimeFallback(const std::string& reason);
+
+    /**
+     * @brief "forced GPU, ran CPU: " and the placement reason, else the runtime one; empty when there is neither.
+     * Safe from any thread.
+     **/
+    std::string getForcedGpuFallbackText() const;
+
+    /**
+     * @brief Clears both fallback records unless the effective Execution is GPU.
+     **/
+    void clearForcedGpuFallbacksUnlessGpu();
 
     /**
      * @brief Declares to Python all parameters as attribute of the variable representing this node.
@@ -3043,6 +3081,15 @@ Q_SIGNALS:
     void previewKnobToggled();
 
     void templateDisplayChanged();
+
+    void executionChanged();
+
+    // Emitted from the thread that recorded the fallback, which is often a render thread: connect it queued.
+    void forcedGpuFallbackChanged();
+
+    // Emitted on a Group's node when a descendant's fallback text changes, or a node with one is added or removed;
+    // from any thread, like forcedGpuFallbackChanged().
+    void descendantForcedGpuFallbackChanged();
 
     void disabledKnobToggled(bool disabled);
 

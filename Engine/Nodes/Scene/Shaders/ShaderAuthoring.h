@@ -67,6 +67,19 @@ typedef std::map<const Node*, LiveTextureSource> InputTextures;
  **/
 PXR_NS::SdfValueTypeName inputValueType(const NetworkAttribute& attribute);
 
+/**
+ * @brief Authors the value of knob, the knob of attribute, on usdAttribute of value type type (from
+ * inputValueType()): its value at edit's first frame, or when animated a sample at every frame of
+ * the edit. A choice is authored as its id, or as its value for an Int or String type; a ramp's
+ * attribute as its array of the ramp. False when the knob does not fit the attribute or USD refuses.
+ **/
+bool authorKnobValue(const NetworkAttribute& attribute,
+                     const KnobIPtr& knob,
+                     const PXR_NS::SdfValueTypeName& type,
+                     bool animated,
+                     const PXR_NS::UsdAttribute& usdAttribute,
+                     const SceneLayerEdit& edit);
+
 // The value type of an output or port of the target's type name type, Token for a closure or object.
 PXR_NS::SdfValueTypeName portValueType(const std::string& type);
 

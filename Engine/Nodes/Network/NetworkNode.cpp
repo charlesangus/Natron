@@ -236,6 +236,13 @@ createAttributeKnob(EffectInstance* holder,
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+KnobIPtr
+createNetworkAttributeKnob(EffectInstance* holder,
+                           const NetworkAttribute& attribute)
+{
+    return createAttributeKnob(holder, attribute);
+}
+
 std::string
 networkJoinPorts(const std::vector<std::string>& ports)
 {

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -57,7 +58,9 @@ struct SceneLayerEdit;
 
 /**
  * @brief Authors a light filter prim as a scene source. The Type picks what is authored; the
- * generic Light Filter is a UsdLuxLightFilter, which has no inputs of its own.
+ * generic Light Filter is a UsdLuxLightFilter, which has no inputs of its own. Each other type is
+ * a MoonRay light filter class of moonray_lightfilters.json, authored as a UsdLuxLightFilter with
+ * moonray:class and a moonray:<attribute> for each of the class's knobs.
  **/
 class USDLightFilter
     : public NativeEffectBase {
@@ -66,7 +69,9 @@ public:
         .id = PLUGINID_NATRON_USDLIGHTFILTER,
         .label = "USDLightFilter",
         .description = "Create a scene holding one light filter prim. The generic Light Filter type authors a UsdLuxLightFilter, "
-                       "which has no parameters of its own and so changes no render until a renderer reads a type of filter it knows.",
+                       "which has no parameters of its own and so changes no render until a renderer reads a type of filter it knows. "
+                       "The other types are MoonRay's light filters, with every parameter of each: the prim is still a "
+                       "UsdLuxLightFilter, naming its MoonRay class in moonray:class.",
         .grouping = PLUGIN_GROUP_USD_LIGHTS,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -91,11 +96,31 @@ public:
      **/
     static std::vector<std::string> describeIgnoringRenderers(bool filterLinks);
 
+    /**
+     * @brief The script name of the knob that sets attribute of the MoonRay light filter class
+     * className, which is also the Type's id of that class. Empty when the class has no such
+     * attribute or the attribute has no knob (node_xform, which the Transform group drives).
+     **/
+    static std::string getMoonRayKnobName(const std::string& className,
+                                          const std::string& attribute);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+
+    void createMoonRayKnobs(const KnobPagePtr& page);
+
+    void refreshKnobVisibility();
 
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
@@ -109,6 +134,12 @@ private:
     SceneTransformKnobs _transform;
     PrimSelector _includes;
     PrimSelector _excludes;
+
+    // The MoonRay knobs by script name; a knob several classes share appears once.
+    std::map<std::string, KnobIWPtr> _moonRayKnobs;
+    std::map<std::string, PrimSelector> _moonRaySelectors;
+    // The knob groups of the manifest's groups, by group name.
+    std::map<std::string, KnobGroupWPtr> _moonRayGroups;
 
     mutable std::mutex _warningLock;
     mutable std::string _warning;

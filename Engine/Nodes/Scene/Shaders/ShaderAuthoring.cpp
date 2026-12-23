@@ -960,104 +960,8 @@ private:
                      bool animated,
                      const PXR_NS::UsdAttribute& usdAttribute) const
     {
-        switch (attribute.knob) {
-        case NetworkKnobKind::Double: {
-            const KnobDoublePtr k = std::dynamic_pointer_cast<KnobDouble>(knob);
-            const int dimensions = attribute.dimensions;
-            if (!k) {
-                return false;
-            }
-            if (type == PXR_NS::SdfValueTypeNames->Matrix4d) {
-                return author(usdAttribute, animated, [k, dimensions](double frame) { return matrixValue(k, dimensions, frame); });
-            }
-            if (dimensions == 1) {
-                return author(usdAttribute, animated, [k](double frame) { return (float)k->getValueAtTime(frame, 0); });
-            }
-            if (dimensions == 2) {
-                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec2f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1)); });
-            }
-            if (dimensions == 4) {
-                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)); });
-            }
-            if (type == PXR_NS::SdfValueTypeNames->Double3) {
-                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3d(k->getValueAtTime(frame, 0), k->getValueAtTime(frame, 1), k->getValueAtTime(frame, 2)); });
-            }
-
-            return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2)); });
-        }
-        case NetworkKnobKind::Int: {
-            const KnobIntPtr k = std::dynamic_pointer_cast<KnobInt>(knob);
-
-            return k && author(usdAttribute, animated, [k](double frame) { return k->getValueAtTime(frame, 0); });
-        }
-        case NetworkKnobKind::Bool: {
-            const KnobBoolPtr k = std::dynamic_pointer_cast<KnobBool>(knob);
-
-            return k && author(usdAttribute, animated, [k](double frame) { return (bool)k->getValueAtTime(frame, 0); });
-        }
-        case NetworkKnobKind::Choice: {
-            const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob);
-            const std::vector<NetworkChoice>& choices = attribute.choices;
-            if (!k || choices.empty()) {
-                return false;
-            }
-
-            const auto chosen = [k, &choices](double frame) -> const NetworkChoice& {
-                return choices[std::max(0, std::min((int)choices.size() - 1, k->getValueAtTime(frame, 0)))];
-            };
-            // MaterialX enums are integers or strings holding the choice's value.
-            if (type == PXR_NS::SdfValueTypeNames->Int) {
-                return author(usdAttribute, animated, [&chosen](double frame) { return std::atoi(chosen(frame).value.c_str()); });
-            }
-            if (type == PXR_NS::SdfValueTypeNames->String) {
-                return author(usdAttribute, animated, [&chosen](double frame) { return chosen(frame).value; });
-            }
-
-            return author(usdAttribute, animated, [&chosen](double frame) { return PXR_NS::TfToken(chosen(frame).id); });
-        }
-        case NetworkKnobKind::Color: {
-            const KnobColorPtr k = std::dynamic_pointer_cast<KnobColor>(knob);
-            if (k && (attribute.dimensions == 4)) {
-                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)); });
-            }
-
-            return k && author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2)); });
-        }
-        case NetworkKnobKind::String: {
-            const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
-
-            return k && author(usdAttribute, animated, [k](double frame) { return k->getValueAtTime(frame, 0); });
-        }
-        case NetworkKnobKind::File: {
-            const KnobFilePtr k = std::dynamic_pointer_cast<KnobFile>(knob);
-            if (!k) {
-                return false;
-            }
-            const PXR_NS::SdfAssetPath path(SceneNodeAuthoring::getAnchoredFilePath(k));
-
-            return author(usdAttribute, false, [&path](double /*frame*/) { return path; });
-        }
-        case NetworkKnobKind::Table: {
-            const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
-
-            return k && author(usdAttribute, animated, [k, &attribute](double frame) { return tableValue(attribute, k->getValueAtTime(frame, 0)); });
-        }
-        case NetworkKnobKind::Parametric: {
-            const KnobParametricPtr k = std::dynamic_pointer_cast<KnobParametric>(knob);
-            if (!attribute.rampArray.empty()) {
-                const PXR_NS::VtValue value = k ? rampValue(attribute, k) : PXR_NS::VtValue();
-
-                return !value.IsEmpty() && author(usdAttribute, false, [&value](double /*frame*/) { return value; });
-            }
-
-            return k && author(usdAttribute, false, [k, &type](double /*frame*/) { return curveSamples(k, type); });
-        }
-        case NetworkKnobKind::None:
-            break;
-        }
-
-        return false;
-    } // authorValue
+        return ShaderAuthoring::authorKnobValue(attribute, knob, type, animated, usdAttribute, *_edit);
+    }
 
     const PXR_NS::UsdStageRefPtr _stage;
     const PXR_NS::UsdShadeMaterial _material;
@@ -1082,6 +986,117 @@ private:
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 namespace ShaderAuthoring {
+bool
+authorKnobValue(const NetworkAttribute& attribute,
+                const KnobIPtr& knob,
+                const PXR_NS::SdfValueTypeName& type,
+                bool animated,
+                const PXR_NS::UsdAttribute& usdAttribute,
+                const SceneLayerEdit& edit)
+{
+    const auto author = [&usdAttribute, &edit](bool sampled, const auto& valueAt) {
+        return SceneNodeAuthoring::authorValue(usdAttribute, edit, sampled, valueAt);
+    };
+
+    switch (attribute.knob) {
+    case NetworkKnobKind::Double: {
+        const KnobDoublePtr k = std::dynamic_pointer_cast<KnobDouble>(knob);
+        const int dimensions = attribute.dimensions;
+        if (!k) {
+            return false;
+        }
+        if (type == PXR_NS::SdfValueTypeNames->Matrix4d) {
+            return author(animated, [k, dimensions](double frame) { return matrixValue(k, dimensions, frame); });
+        }
+        if (dimensions == 1) {
+            return author(animated, [k](double frame) { return (float)k->getValueAtTime(frame, 0); });
+        }
+        if (dimensions == 2) {
+            return author(animated, [k](double frame) { return PXR_NS::GfVec2f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1)); });
+        }
+        if (dimensions == 4) {
+            return author(animated, [k](double frame) { return PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)); });
+        }
+        if (type == PXR_NS::SdfValueTypeNames->Double3) {
+            return author(animated, [k](double frame) { return PXR_NS::GfVec3d(k->getValueAtTime(frame, 0), k->getValueAtTime(frame, 1), k->getValueAtTime(frame, 2)); });
+        }
+
+        return author(animated, [k](double frame) { return PXR_NS::GfVec3f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2)); });
+    }
+    case NetworkKnobKind::Int: {
+        const KnobIntPtr k = std::dynamic_pointer_cast<KnobInt>(knob);
+
+        return k && author(animated, [k](double frame) { return k->getValueAtTime(frame, 0); });
+    }
+    case NetworkKnobKind::Bool: {
+        const KnobBoolPtr k = std::dynamic_pointer_cast<KnobBool>(knob);
+
+        return k && author(animated, [k](double frame) { return (bool)k->getValueAtTime(frame, 0); });
+    }
+    case NetworkKnobKind::Choice: {
+        const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob);
+        const std::vector<NetworkChoice>& choices = attribute.choices;
+        if (!k || choices.empty()) {
+            return false;
+        }
+
+        const auto chosen = [k, &choices](double frame) -> const NetworkChoice& {
+            return choices[std::max(0, std::min((int)choices.size() - 1, k->getValueAtTime(frame, 0)))];
+        };
+        // MaterialX enums are integers or strings holding the choice's value.
+        if (type == PXR_NS::SdfValueTypeNames->Int) {
+            return author(animated, [&chosen](double frame) { return std::atoi(chosen(frame).value.c_str()); });
+        }
+        if (type == PXR_NS::SdfValueTypeNames->String) {
+            return author(animated, [&chosen](double frame) { return chosen(frame).value; });
+        }
+
+        return author(animated, [&chosen](double frame) { return PXR_NS::TfToken(chosen(frame).id); });
+    }
+    case NetworkKnobKind::Color: {
+        const KnobColorPtr k = std::dynamic_pointer_cast<KnobColor>(knob);
+        if (k && (attribute.dimensions == 4)) {
+            return author(animated, [k](double frame) { return PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)); });
+        }
+
+        return k && author(animated, [k](double frame) { return PXR_NS::GfVec3f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2)); });
+    }
+    case NetworkKnobKind::String: {
+        const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
+
+        return k && author(animated, [k](double frame) { return k->getValueAtTime(frame, 0); });
+    }
+    case NetworkKnobKind::File: {
+        const KnobFilePtr k = std::dynamic_pointer_cast<KnobFile>(knob);
+        if (!k) {
+            return false;
+        }
+        const PXR_NS::SdfAssetPath path(SceneNodeAuthoring::getAnchoredFilePath(k));
+
+        return author(false, [&path](double /*frame*/) { return path; });
+    }
+    case NetworkKnobKind::Table: {
+        const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
+
+        return k && author(animated, [k, &attribute](double frame) { return tableValue(attribute, k->getValueAtTime(frame, 0)); });
+    }
+    case NetworkKnobKind::Parametric: {
+        const KnobParametricPtr k = std::dynamic_pointer_cast<KnobParametric>(knob);
+        if (!attribute.rampArray.empty()) {
+            const PXR_NS::VtValue value = k ? rampValue(attribute, k) : PXR_NS::VtValue();
+
+            return !value.IsEmpty() && author(false, [&value](double /*frame*/) { return value; });
+        }
+
+        return k && author(false, [k, &type](double /*frame*/) { return curveSamples(k, type); });
+    }
+    case NetworkKnobKind::None:
+        break;
+    }
+
+    return false;
+} // authorKnobValue
+
 PXR_NS::SdfValueTypeName
 portValueType(const std::string& type)
 {

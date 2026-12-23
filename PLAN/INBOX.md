@@ -1,5 +1,7 @@
 ## Pending
 
+- 2026-12-23 — change-request: release builds keep dying linking `Tests/Tests` with `collect2: fatal error: ld terminated with signal 9 [Killed]` (runner OOM). Three times in ~6 h, each on the first try and green on rerun --failed: M572 - Render Region gate9 (run 51117858455), its PR CI (run 51117859027), and the F38 main-sync gate (run 51183181666, F38 + F26 MaterialX). The monolithic Tests binary's release link is now at the runner memory limit and will get worse as tests grow. Proposed new milestone, "Tests Link Memory": measure with build.sh --measure-link-memory, then cut peak link RSS, e.g. by splitting Tests into several executables, linking with mold or lld, `-Wl,--no-keep-memory`, or serialising the Tests link (job pool depth 1). refs: none
+
 - 2026-12-22 — flake: M572 - Render Region PR CI (run 51117859027) release build also died linking Tests with `ld terminated with signal 9` at the same minute as the gate; two release-link OOMs in one hour suggests the Tests link is near the runner memory limit. refs: M572
 
 - 2026-12-22 — flake: USDRenderMoonRayTest passed only on retry again (M572 - Render Region gate9 rerun, run 51117858455, at 5e3c4c6218 with openmoonray b201deb2423d). refs: M572

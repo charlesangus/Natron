@@ -1,5 +1,5 @@
 """Pyro is a top-level node toolbar group beside Particles, with its own icon, in both the Universal
-and Geometry toolbar modes. Its menu lists the five pyro nodes directly, and no VDB/Pyro submenu exists
+and Geometry toolbar modes. Its menu lists the pyro nodes and microsolvers directly, and no VDB/Pyro submenu exists
 under VDB. Screenshots of the toolbar in each mode and of the open Pyro menu go to
 $NATRON_GUI_TEST_OUT/m881-*.png.
 
@@ -21,7 +21,11 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 MODE_BUTTON = "toolbarModeButton"
 ICON_SIZE = 24
-PYRO_NODES = ["PyroSolver", "PyroSource", "PyroBakeVolume", "PyroPostProcess", "VolumeRasterizeAttributes"]
+PYRO_NODES = [
+    "PyroSolver", "PyroSource", "PyroBakeVolume", "VolumeRasterizeAttributes", "PyroBuoyancy", "PyroDiffuse",
+    "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSpeedLimit",
+    "PyroTurbulence", "PyroVortexConfine", "PyroWind",
+]
 
 try:
     import NatronGui

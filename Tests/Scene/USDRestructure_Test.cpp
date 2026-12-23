@@ -63,6 +63,20 @@ const char* const kLocalScene = "#usda 1.0\n"
                                 "def Scope \"existing\"\n{\n}\n"
                                 "def Xform \"other\"\n{\n    def Xform \"a\"\n    {\n    }\n}\n";
 
+const char* const kRenameScene = "#usda 1.0\n"
+                                 "def Xform \"World\"\n{\n"
+                                 "    def Camera \"cam\"\n    {\n    }\n"
+                                 "    def Mesh \"body\"\n    {\n"
+                                 "        rel material:binding = </Looks/mat>\n"
+                                 "    }\n"
+                                 "    def Xform \"piece\"\n    {\n"
+                                 "        def Xform \"piece\"\n        {\n        }\n"
+                                 "    }\n"
+                                 "}\n"
+                                 "def Scope \"Looks\"\n{\n    def Material \"mat\"\n    {\n    }\n}\n"
+                                 "def Xform \"char_bob_left\"\n{\n}\n"
+                                 "def Xform \"char_bob_right\"\n{\n}\n";
+
 const char* const kAsset = "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n)\n"
                            "def Xform \"Asset\"\n{\n"
                            "    def Xform \"Geo\"\n    {\n        def Mesh \"m\"\n        {\n        }\n    }\n"
@@ -160,6 +174,49 @@ protected:
         }
 
         return reader;
+    }
+
+    // A USDRead of kRenameScene, written into _tmp.
+    NodePtr renameScene()
+    {
+        EXPECT_TRUE(_tmp.isValid());
+        const QString path = _tmp.path() + QString::fromUtf8("/rename.usda");
+        EXPECT_TRUE(writeFile(path, kRenameScene));
+        NodePtr reader = node(PLUGINID_NATRON_USDREAD, "Read1");
+        if (reader) {
+            KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+            EXPECT_TRUE(file != NULL);
+            if (file) {
+                file->setValue(path.toStdString());
+            }
+        }
+
+        return reader;
+    }
+
+    // A USDRestructure on input renaming pattern's matches from oldName to newName.
+    NodePtr renamer(const NodePtr& input,
+                    const std::string& pattern,
+                    const std::string& oldName,
+                    const std::string& newName)
+    {
+        NodePtr result = node(PLUGINID_NATRON_USDRESTRUCTURE, "Restructure1", { input });
+        if (result) {
+            setChoice(result, kUSDRestructureParamOperation, (int)USDRestructure::eOperationRename);
+            KnobString* patternKnob = getKnob<KnobString>(result, kUSDRestructureParamPrimPattern);
+            KnobString* oldKnob = getKnob<KnobString>(result, kUSDRestructureParamOldName);
+            KnobString* newKnob = getKnob<KnobString>(result, kUSDRestructureParamNewName);
+            EXPECT_TRUE(patternKnob != NULL);
+            EXPECT_TRUE(oldKnob != NULL);
+            EXPECT_TRUE(newKnob != NULL);
+            if (patternKnob && oldKnob && newKnob) {
+                patternKnob->setValue(pattern);
+                oldKnob->setValue(oldName);
+                newKnob->setValue(newName);
+            }
+        }
+
+        return result;
     }
 
     // A USDReference of kAsset at /World/Asset, written into _tmp.
@@ -382,6 +439,125 @@ TEST_F(USDRestructureTest, AnOperationNotYetImplementedIsAnError)
     ASSERT_TRUE(bool(reader));
     NodePtr restructured = restructure(reader, "/World/a", "/grp");
     ASSERT_TRUE(bool(restructured));
-    setChoice(restructured, kUSDRestructureParamOperation, (int)USDRestructure::eOperationRename);
+    setChoice(restructured, kUSDRestructureParamOperation, (int)USDRestructure::eOperationDuplicate);
     expectError(restructured, "not implemented yet");
+}
+
+TEST(USDRestructureRenameName, NewNameWithIndex)
+{
+    EXPECT_EQ("piece_3", computeRenamedName("*", "piece_@index", "a", 3));
+}
+
+TEST(USDRestructureRenameName, AddsAPrefix)
+{
+    EXPECT_EQ("pre_cam", computeRenamedName("*", "pre_@name", "cam", 0));
+}
+
+TEST(USDRestructureRenameName, AddsASuffix)
+{
+    EXPECT_EQ("cam_suf", computeRenamedName("*", "@name_suf", "cam", 0));
+}
+
+TEST(USDRestructureRenameName, ReplacesAPrefix)
+{
+    EXPECT_EQ("right_arm", computeRenamedName("left_*", "right_*", "left_arm", 0));
+}
+
+TEST(USDRestructureRenameName, CapturesBetweenLiteralText)
+{
+    EXPECT_EQ("char_bob_right", computeRenamedName("char_*_left", "char_*_right", "char_bob_left", 0));
+}
+
+TEST(USDRestructureRenameName, SeveralStarsTakeTheirCapturesInOrder)
+{
+    EXPECT_EQ("a-b", computeRenamedName("*_*", "*-*", "a_b", 0));
+    EXPECT_EQ("x_b_a", computeRenamedName("*_*", "x_*_*", "b_a", 0));
+    EXPECT_EQ("a", computeRenamedName("*_*", "*", "a_b", 0));
+}
+
+TEST(USDRestructureRenameName, ANameThatDoesNotFitReturnsEmpty)
+{
+    EXPECT_TRUE(computeRenamedName("left_*", "right_*", "arm_left", 0).empty());
+    EXPECT_TRUE(computeRenamedName("char_*_left", "char_*_right", "char_bob_right", 0).empty());
+    EXPECT_TRUE(computeRenamedName("cam", "@name", "camera", 0).empty());
+    EXPECT_FALSE(matchesOldName("char_*_left", "char_bob_right"));
+    EXPECT_TRUE(matchesOldName("char_*_left", "char__left"));
+}
+
+TEST_F(USDRestructureTest, RenamingACameraAndABoundMeshKeepsTheBinding)
+{
+    NodePtr reader = renameScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr restructured = renamer(reader, "/World/cam /World/body /Looks/mat", "*", "@name_v2");
+    ASSERT_TRUE(bool(restructured));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(restructured);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim camera = primAt(stage, "/World/cam_v2");
+    ASSERT_TRUE(camera.IsValid());
+    EXPECT_TRUE(camera.IsActive());
+    EXPECT_TRUE(camera.IsA<PXR_NS::UsdGeomCamera>());
+    EXPECT_FALSE(primAt(stage, "/World/cam").IsActive());
+
+    const PXR_NS::UsdPrim mesh = primAt(stage, "/World/body_v2");
+    ASSERT_TRUE(mesh.IsValid());
+    EXPECT_TRUE(mesh.IsActive());
+    EXPECT_FALSE(primAt(stage, "/World/body").IsActive());
+    EXPECT_FALSE(primAt(stage, "/Looks/mat").IsActive());
+    ASSERT_TRUE(primAt(stage, "/Looks/mat_v2").IsActive());
+
+    PXR_NS::SdfPathVector targets;
+    mesh.GetRelationship(PXR_NS::TfToken("material:binding")).GetTargets(&targets);
+    ASSERT_EQ((std::size_t)1, targets.size());
+    EXPECT_EQ(PXR_NS::SdfPath("/Looks/mat_v2"), targets.front());
+    EXPECT_TRUE(primAt(stage, targets.front().GetString().c_str()).IsDefined());
+    EXPECT_FALSE(restructured->hasPersistentMessage());
+}
+
+TEST_F(USDRestructureTest, ANestedRenameFollowsTheOuterOne)
+{
+    NodePtr reader = renameScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr restructured = renamer(reader, "/World/piece /World/piece/piece", "piece", "part_@index");
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(restructured);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/World/part_0").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/part_0/part_1").IsActive());
+    EXPECT_FALSE(primAt(stage, "/World/piece").IsActive());
+}
+
+TEST_F(USDRestructureTest, ARenameCapturesBetweenLiteralText)
+{
+    NodePtr reader = renameScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr restructured = renamer(reader, "/char_bob_left /Looks", "char_*_left", "char_*_new");
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(restructured);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/char_bob_new").IsActive());
+    EXPECT_FALSE(primAt(stage, "/char_bob_left").IsActive());
+    EXPECT_TRUE(primAt(stage, "/Looks").IsActive());
+}
+
+TEST_F(USDRestructureTest, TwoRenamesToOneNameCollide)
+{
+    NodePtr reader = renameScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr restructured = renamer(reader, "/World/cam /World/body", "*", "same");
+    ASSERT_TRUE(bool(restructured));
+    expectError(restructured, "/World/same");
+
+    getKnob<KnobString>(restructured, kUSDRestructureParamPrimPattern)->setValue(std::string("/char_bob_left"));
+    getKnob<KnobString>(restructured, kUSDRestructureParamNewName)->setValue(std::string("char_bob_right"));
+    expectError(restructured, "/char_bob_right");
+}
+
+TEST_F(USDRestructureTest, AnInvalidRenamedNameIsAnError)
+{
+    NodePtr reader = renameScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr restructured = renamer(reader, "/World/cam", "*", "@name-bad");
+    ASSERT_TRUE(bool(restructured));
+    expectError(restructured, "cam-bad");
 }

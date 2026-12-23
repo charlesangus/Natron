@@ -29,6 +29,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,6 +77,40 @@ parseNewParent(const std::string& value,
     *errorMessage = EffectInstance::tr("New Parent \"%1\" is not / or an absolute prim path such as /World/Group.").arg(QString::fromStdString(value)).toStdString();
 
     return false;
+}
+
+// Fits name[ni..] to pattern[pi..], a "*" taking the shortest run that lets the rest fit and
+// pushing what it took onto *captures.
+bool
+matchGlob(const std::string& pattern,
+          std::size_t pi,
+          const std::string& name,
+          std::size_t ni,
+          std::vector<std::string>* captures)
+{
+    if (pi == pattern.size()) {
+        return ni == name.size();
+    }
+    if (pattern[pi] != '*') {
+        return (ni < name.size()) && (name[ni] == pattern[pi]) && matchGlob(pattern, pi + 1, name, ni + 1, captures);
+    }
+    for (std::size_t end = ni; end <= name.size(); ++end) {
+        captures->push_back(name.substr(ni, end - ni));
+        if (matchGlob(pattern, pi + 1, name, end, captures)) {
+            return true;
+        }
+        captures->pop_back();
+    }
+
+    return false;
+}
+
+// What the memo keys a Rename's moves by, in the place of New Parent.
+std::string
+renameMemoKey(const std::string& oldName,
+              const std::string& newName)
+{
+    return oldName + std::string(1, '\n') + newName;
 }
 
 // paths without those under another of them, ancestors first.
@@ -165,6 +200,49 @@ appendMoves(const MoveList& moves,
     }
 }
 } // anonymous namespace
+
+bool
+matchesOldName(const std::string& oldPattern,
+               const std::string& name)
+{
+    std::vector<std::string> captures;
+
+    return PrimSelector::isBlank(oldPattern) || matchGlob(oldPattern, 0, name, 0, &captures);
+}
+
+std::string
+computeRenamedName(const std::string& oldPattern,
+                   const std::string& newPattern,
+                   const std::string& name,
+                   int index)
+{
+    std::vector<std::string> captures;
+    if (PrimSelector::isBlank(oldPattern)) {
+        captures.push_back(name);
+    } else if (!matchGlob(oldPattern, 0, name, 0, &captures)) {
+        return std::string();
+    }
+    const std::string nameToken = "@name";
+    const std::string indexToken = "@index";
+    std::string result;
+    std::size_t nextCapture = 0;
+    for (std::size_t i = 0; i < newPattern.size();) {
+        if (newPattern.compare(i, nameToken.size(), nameToken) == 0) {
+            result += name;
+            i += nameToken.size();
+        } else if (newPattern.compare(i, indexToken.size(), indexToken) == 0) {
+            result += std::to_string(index);
+            i += indexToken.size();
+        } else if ((newPattern[i] == '*') && (nextCapture < captures.size())) {
+            result += captures[nextCapture++];
+            ++i;
+        } else {
+            result += newPattern[i++];
+        }
+    }
+
+    return result;
+}
 
 struct USDRestructure::MoveMemo {
     struct Entry {
@@ -286,6 +364,28 @@ USDRestructure::initializeKnobs()
                                options, (int)eOperationReparent);
     }
 
+    const auto addName = [this, &page](const QString& label,
+                                       const char* name,
+                                       const char* defaultValue,
+                                       const QString& toolTip) {
+        KnobStringPtr knob = createKnob<KnobString>(label);
+        knob->setName(name);
+        knob->setHintToolTip(toolTip);
+        knob->setDefaultValue(defaultValue);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    _oldName = addName(tr("Old Name"), kUSDRestructureParamOldName, "*",
+                       tr("The names to rename, where each * stands for any run of characters (possibly none). A match "
+                          "whose name does not fit is left alone. For example char_*_left."));
+    _newName = addName(tr("New Name"), kUSDRestructureParamNewName, "@name",
+                       tr("The new name. @name is the prim's current name, and @index its position among the matches in "
+                          "stage order, counting from 0. The first * is replaced by the text the first * of Old Name "
+                          "matched, the second by the second, and so on: with Old Name char_*_left, char_*_right renames "
+                          "char_bob_left to char_bob_right."));
+
     KnobStringPtr newParent = createKnob<KnobString>(tr("New Parent"));
     newParent->setName(kUSDRestructureParamNewParent);
     newParent->setPrimPathHint(KnobString::ePrimPathHintPath);
@@ -359,13 +459,16 @@ USDRestructure::refreshKnobVisibility()
     KnobChoicePtr operationKnob = _operation.lock();
     const int operation = operationKnob ? operationKnob->getValue() : (int)eOperationReparent;
     const bool reparent = operation == (int)eOperationReparent;
-    const bool moves = reparent || (operation == (int)eOperationRename);
+    const bool rename = operation == (int)eOperationRename;
+    const bool moves = reparent || rename;
     KnobBoolPtr createParentsKnob = _createParents.lock();
     const bool createParents = createParentsKnob && createParentsKnob->getValue();
     KnobChoicePtr methodKnob = _method.lock();
     const bool relocate = methodKnob && (methodKnob->getValue() == (int)eMethodRelocate);
 
     const std::pair<KnobIPtr, bool> visibility[] = {
+        { _oldName.lock(), rename },
+        { _newName.lock(), rename },
         { _newParent.lock(), reparent },
         { createParentsKnob, reparent },
         { _parentType.lock(), reparent },
@@ -433,10 +536,19 @@ USDRestructure::getMoves(double time,
     moves->clear();
     KnobChoicePtr operation = _operation.lock();
     KnobStringPtr newParentKnob = _newParent.lock();
-    if (!operation || !newParentKnob || (operation->getValueAtTime(time, 0, view) != (int)eOperationReparent)) {
+    KnobStringPtr oldNameKnob = _oldName.lock();
+    KnobStringPtr newNameKnob = _newName.lock();
+    if (!operation || !newParentKnob || !oldNameKnob || !newNameKnob) {
         return false;
     }
+    const int operationValue = operation->getValueAtTime(time, 0, view);
     const std::string pattern = _primPattern.getExpression();
+    if (operationValue == (int)eOperationRename) {
+        return !PrimSelector::isBlank(pattern) && _moveMemo->find(context, pattern, renameMemoKey(oldNameKnob->getValueAtTime(time, 0, view), newNameKnob->getValueAtTime(time, 0, view)), moves) && !moves->empty();
+    }
+    if (operationValue != (int)eOperationReparent) {
+        return false;
+    }
     const std::string newParentText = newParentKnob->getValueAtTime(time, 0, view);
     PXR_NS::SdfPath newParent;
     std::string error;
@@ -538,7 +650,8 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     };
 
     const int operation = choiceValue(_operation, (int)eOperationReparent);
-    if (operation != (int)eOperationReparent) {
+    const bool rename = operation == (int)eOperationRename;
+    if (!rename && (operation != (int)eOperationReparent)) {
         KnobChoicePtr operationKnob = _operation.lock();
         *errorMessage = tr("The %1 operation is not implemented yet.").arg(QString::fromStdString(operationKnob ? operationKnob->getActiveEntry().label : std::string())).toStdString();
 
@@ -552,11 +665,20 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     KnobStringPtr newParentKnob = _newParent.lock();
     const std::string newParentText = newParentKnob ? newParentKnob->getValue() : std::string();
     PXR_NS::SdfPath newParent;
-    if (!parseNewParent(newParentText, &newParent, errorMessage)) {
+    if (!rename && !parseNewParent(newParentText, &newParent, errorMessage)) {
+        return fail();
+    }
+    KnobStringPtr oldNameKnob = _oldName.lock();
+    KnobStringPtr newNameKnob = _newName.lock();
+    const std::string oldName = oldNameKnob ? oldNameKnob->getValue() : std::string();
+    const std::string newName = newNameKnob ? newNameKnob->getValue() : std::string();
+    if (rename && !blank && PrimSelector::isBlank(newName)) {
+        *errorMessage = tr("New Name is empty.").toStdString();
+
         return fail();
     }
     const ScenePayload upstream = args.getInputScene(0);
-    if (blank || newParent.IsEmpty() || upstream.isEmpty()) {
+    if (blank || (!rename && newParent.IsEmpty()) || upstream.isEmpty()) {
         *outputScene = upstream;
         clearPersistentMessage(false);
 
@@ -595,7 +717,18 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
             matched.push_back(path);
         }
     }
-    const std::vector<PXR_NS::SdfPath> sources = outermost(matched);
+    std::map<PXR_NS::SdfPath, int> matchIndex;
+    std::vector<PXR_NS::SdfPath> sources;
+    if (rename) {
+        for (std::size_t i = 0; i < matched.size(); ++i) {
+            matchIndex.insert(std::make_pair(matched[i], (int)i));
+        }
+        sources = matched;
+        std::sort(sources.begin(), sources.end());
+        sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
+    } else {
+        sources = outermost(matched);
+    }
     QStringList warnings;
     const std::string referenceWarnings = SceneNodeAuthoring::describeReferenceWarnings(found);
     if (!referenceWarnings.empty()) {
@@ -608,13 +741,35 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         return eStatusOK;
     }
     for (const PXR_NS::SdfPath& source : sources) {
-        if (newParent.HasPrefix(source)) {
+        if (!rename && newParent.HasPrefix(source)) {
             *errorMessage = tr("New Parent %1 is at or under %2, which cannot move into itself.").arg(QString::fromStdString(newParent.GetString()), QString::fromStdString(source.GetString())).toStdString();
 
             return fail();
         }
     }
-    const MoveList moves = reparentMoves(sources, newParent);
+    MoveList moves;
+    if (rename) {
+        for (const PXR_NS::SdfPath& source : sources) {
+            const std::string name = source.GetName();
+            if (!matchesOldName(oldName, name)) {
+                continue;
+            }
+            const std::string renamed = computeRenamedName(oldName, newName, name, matchIndex[source]);
+            if (!PXR_NS::SdfPath::IsValidIdentifier(renamed)) {
+                *errorMessage = tr("Renaming %1 gives \"%2\", which is not a valid prim name.").arg(QString::fromStdString(source.GetString()), QString::fromStdString(renamed)).toStdString();
+
+                return fail();
+            }
+            if (renamed != name) {
+                moves.push_back(std::make_pair(source, source.GetParentPath().AppendChild(PXR_NS::TfToken(renamed))));
+            }
+        }
+        if (moves.empty()) {
+            warnings += tr("No matched prim has a name that fits Old Name and changes under New Name.");
+        }
+    } else {
+        moves = reparentMoves(sources, newParent);
+    }
     {
         std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> sourceOf;
         for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
@@ -633,7 +788,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     }
 
     std::vector<ParentSpec> parents;
-    if (!moves.empty() && !newParent.IsAbsoluteRootPath()) {
+    if (!rename && !moves.empty() && !newParent.IsAbsoluteRootPath()) {
         // A prim inside a payload that is not loaded is not on the stage at all, so a New Parent
         // there may well exist: it is neither created nor reported missing.
         bool unknown = false;
@@ -668,18 +823,46 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     MoveList relocates;
     MoveList references;
     QStringList invalid;
-    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
-        if (method == (int)eMethodReference) {
-            references.push_back(move);
-            continue;
-        }
-        std::string reason;
-        if (SceneOps::canRelocate(upstream, stage, move.first, move.second, &reason)) {
-            relocates.push_back(move);
-        } else if (method == (int)eMethodAuto) {
-            references.push_back(move);
-        } else {
-            invalid += QString::fromStdString(reason);
+    {
+        // A nested move names its source and target by the paths the moves above it left. A prim
+        // under a referenced one lives in the reference, so it is referenced as well.
+        std::set<PXR_NS::SdfPath> appliedSources;
+        std::set<PXR_NS::SdfPath> referencedSources;
+        MoveList applied;
+        const auto under = [](const std::set<PXR_NS::SdfPath>& set,
+                              const PXR_NS::SdfPath& path) {
+            for (PXR_NS::SdfPath above = path.GetParentPath(); !above.IsEmpty() && !above.IsAbsoluteRootPath(); above = above.GetParentPath()) {
+                if (set.count(above)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+        for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+            std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath> authoredMove = move;
+            if (under(appliedSources, move.first)) {
+                authoredMove.first = SceneOps::mapMovedPath(applied, move.first);
+                authoredMove.second = SceneOps::mapMovedPath(applied, move.second);
+            }
+            bool asReference = (method == (int)eMethodReference) || under(referencedSources, move.first);
+            if (!asReference) {
+                std::string reason;
+                if (SceneOps::canRelocate(upstream, stage, move.first, move.second, &reason)) {
+                    relocates.push_back(authoredMove);
+                } else if (method == (int)eMethodAuto) {
+                    asReference = true;
+                } else {
+                    invalid += QString::fromStdString(reason);
+                    continue;
+                }
+            }
+            if (asReference) {
+                references.push_back(authoredMove);
+                referencedSources.insert(move.first);
+            }
+            applied.push_back(authoredMove);
+            appliedSources.insert(move.first);
         }
     }
     QString invalidText;
@@ -764,7 +947,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     MoveMemo::Entry entry;
     entry.context = args.context.id;
     entry.pattern = pattern;
-    entry.newParent = newParentText;
+    entry.newParent = rename ? renameMemoKey(oldName, newName) : newParentText;
     entry.moves = toMoveText(authored);
     _moveMemo->store(entry);
 

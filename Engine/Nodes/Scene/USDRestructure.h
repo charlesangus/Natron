@@ -52,8 +52,30 @@
 #define kUSDRestructureParamOnlyDefineMissing "onlyDefineMissing"
 #define kUSDRestructureParamMethod "method"
 #define kUSDRestructureParamInvalidRelocate "invalidRelocate"
+#define kUSDRestructureParamOldName "oldName"
+#define kUSDRestructureParamNewName "newName"
 
 NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief Whether name fits oldPattern, which is literal text where each "*" stands for any run of
+ * characters, empty included. A blank oldPattern fits every name.
+ **/
+bool matchesOldName(const std::string& oldPattern,
+                    const std::string& name);
+
+/**
+ * @brief The name a prim called name, the index-th match, takes under oldPattern and newPattern,
+ * or an empty string when name does not fit oldPattern (matchesOldName()). In newPattern "@name"
+ * is name, "@index" is index in decimal, and the k-th "*" is the text the k-th "*" of oldPattern
+ * matched, each "*" of oldPattern taking the shortest run that lets the rest fit. A "*" of
+ * newPattern with no counterpart in oldPattern is kept as is. The result is not checked as a prim
+ * name, and is empty too when newPattern expands to nothing.
+ **/
+std::string computeRenamedName(const std::string& oldPattern,
+                               const std::string& newPattern,
+                               const std::string& name,
+                               int index);
 
 /**
  * @brief Restructures the namespace of its input scene: Reparent moves the prims Prim Pattern
@@ -66,6 +88,11 @@ NATRON_NAMESPACE_ENTER
  * A target that already holds a prim, two matches with one target, a New Parent at or under a
  * match, a missing New Parent with Create Parents off and an invalid pattern are node errors. A
  * move Method Relocate cannot author is reported per Invalid Relocate.
+ *
+ * Rename moves each match whose name fits Old Name to the name New Name gives it, in the same
+ * parent, with the same Method; a match under a renamed match is renamed too, outermost first. A
+ * result that is not a valid prim name, a target that already holds a prim and two matches with
+ * one target are node errors.
  **/
 class USDRestructure
     : public NativeEffectBase,
@@ -190,6 +217,8 @@ private:
     KnobBoolWPtr _onlyDefineMissing;
     KnobChoiceWPtr _method;
     KnobChoiceWPtr _invalidRelocate;
+    KnobStringWPtr _oldName;
+    KnobStringWPtr _newName;
     PrimPatternCache _matches;
     std::unique_ptr<MoveMemo> _moveMemo;
 };

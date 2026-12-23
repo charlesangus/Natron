@@ -140,7 +140,7 @@ A shorter first pass (one sample, small buckets) is not on the list. The scout s
 
 ## Evidence
 
-Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (Deep), all on branches that change no MoonRay code: (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
+Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (Deep), all on branches that change no MoonRay code: (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain. (D3 L…) marks reports from the 2026-12-22 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain. "Large" and "Deep" are as above; "retry" passed the ctest retry, "both" failed the run and the retry.
 
 - **48274597761:** M856 gate, 2026-12-09. Deep 1.23 s, passed on rerun. This was M857's trigger.
 - **49961979438:** M857 timing gate. First pass 0.65-2.23 s, reaper wait 0 s, `newEngine` ≤ 0.011 s.
@@ -169,6 +169,43 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
 - **50600183791:** M524 gate. Large failed once, 93 s (D L370).
 - **50598279086:** M573 PR CI (debug, slow runner). Large 1.44 s, Deep 1.41 s; the 2048x2048 MoonRay render took 63 s against about 38 s elsewhere (D L379).
 
+2026-12-21 to 2026-12-23 (D3), in run-id order:
+- **50700500288, 50731069658, 50742501264:** Nightly dispatch runs on branch `ci/nightly-link-memory` (PR #740, since merged). `USDRenderMoonRayTest` (release job, and GPU-off job on the last two) and `USDRenderMoonRayDeepTest` (run 50700500288; GPU-off job of 50742501264) failed in the parallel `ctest -j4` run and passed on the serial retry. The case is not named. The MoonRay render tests retried in four consecutive Nightly runs (D3 L234, L238, L245).
+- **50834681568, 50834910268:** Large (`USDRenderMoonRay_Test.cpp:644`) failed in the parallel run, passed on the serial retry; branch not recorded (D3 L310).
+- **50842946968:** M883 PR CI (a62075e495, into feature/f35-pyro). Large (:644) retry (D3 L324).
+- **50866974998:** M565 PR CI (debug, 4b75b4b46e). Large 55 s, retry (D3 L176).
+- **50882278035:** M486 gate. Large 1.186 s against 1 s (first pass 1.491 s) (D3 L363).
+- **50887179447:** M576 gate. Deep `AnAbortedDeepRenderReturnsWithinASecond` failed in the parallel run (D3 L408).
+- **50890285510:** M563 PR #715 CI (debug, 1b5b629789). Large 54.9 s, in-job retry 22.7 s: both (D3 L141).
+- **50906926213:** M565 PR #746 CI second run (ca55f94334). Large 60 s, retry; also failed in the first run (D3 L120).
+- **50925853160:** M581 PR #754 CI (docs only, on the F38 branch, a8132cf5fc). Large 1.95 s after the abort: both. Deep `AnAbortedDeepRenderReturnsWithinASecond` 1.18 s, retry. The same Large test passed only on retry in PR #746's two CI runs. The reporter notes it may now fail consistently (D3 L113).
+- **50947168222:** M524 PR #738 CI (debug, 2e5a2928d0). Large 18.3 s, then 40.1 s on ctest's rerun: both (D3 L99).
+- **50948744284:** M567 gate. Large, retry (D3 L474).
+- **50960199709:** M576 gate. Large `aborted.seconds` 1.48 against 1, :644, failed on rerun: both (D3 L474).
+- **50961390661:** F26 ship gate g6 (bc08e89627, main with M513 - MoonRay OIDN Denoiser merged). Large 44 s, retry. The reporter notes the abort test is new since the OIDN merge (D3 L510).
+- **50966071763:** M577 gate (release, 40ed9e7685, F38-based). Large 1.19 s, retry (D3 L493).
+- **50996307730:** F26 PR #635 CI (debug, 1c610513db). Large 42.5 s, retry; second time on that branch (D3 L528).
+- **51015524701:** M578 PR #760 CI (debug, 0c3e89204e, F38 branch). Large 1.074 s, retry (D3 L42).
+- **51018419884:** F34 main-sync gate (7d530ee2ca, after merging main). Large 1.057 s and 1.269 s: both (first pass 1.37 and 1.58 s). The same failure as M524's PR CI (D3 L48).
+- **51046437571:** M885 PR #761 CI (a57bf57fba). `USDRenderMoonRayTest` retry, case not named (D3 L23).
+- **51050833271:** M578 PR #760 CI (debug, 83bd12ae55, after merging the F38 branch). Large 2.298 s, then 1.042 s on the in-job retry: both (D3 L17).
+- **51068836487:** M572 gate (release, 8703947bb6, narrow ctest regex). `USDRenderMoonRayTest` retry; the watchdog left `stall-shard1` logs of test processes that did not finish cleanly (D3 L545).
+- **51096335477:** M484 PR #751 CI (debug, 6a0dd21fa4). Large 55.7 s, then 23.2 s on ctest's retry: both (D3 L573).
+- **51099277018:** F26 PR CI (ff9d1a68f2). Large 37.6 s, retry (D3 L579).
+- **51099372155:** M488 gate (curve network code only). Large failed and **still failed on rerun, taking 29975 ms**, far past the 1.5 s misses. The reporter reads it as a possible real cancel bug in the MoonRay render path rather than a tight bound (D3 L561).
+- **51114913542:** M886 gate 2 (b854ff0388). Large **40707 ms** on the first attempt, retry (D3 L567).
+- **51117858455:** M572 gate9 rerun (5e3c4c6218, openmoonray b201deb2423d). `USDRenderMoonRayTest` retry again, case not named (D3 L7).
+- **51147101039:** F33 PR CI (1359314948, main merged). `USDRenderMoonRayTest` (debug) retry (D3 L592).
+- **51148825981:** M886 PR CI (36f185861f). `USDRenderMoonRayTest` (debug) retry (D3 L594).
+- **51156556371:** F11 PR CI (debug). Large 55.8 s, retry (D3 L588).
+- **51177802918:** M889 gate 1 (93a405cee7). Large **35201 ms**, retry (D3 L590).
+
+What these reports say (D3):
+- **The 29975 ms abort (D3 L561)** and the 18-60 s aborts (L99 18.3 and 40.1 s; L141 54.9 and 22.7 s; L120 and L176 55-60 s; L573 55.7 and 23.2 s; L588 55.8 s; L567 40.7 s; L590 35.2 s; L510 44 s; L528 42.5 s; L579 37.6 s) are not a tight 1 s bound: the abort ran for as long as a whole render. Treat them as the first pass or the session teardown not returning, and as evidence for the Phase 908.1 measurements. They cluster on debug PR CI and on gates where the render is slower (compare run 50598279086's 63 s render).
+- **1.0-2.3 s misses** (L17, L42, L48, L113, L363, L474, L493) match the first-pass wait of Phase 908.1. The reporter of L474 also suggests the abort path may wait on the MoonRay dispatcher's socket shutdown; Phase 908.1 T1 measures that wait.
+- **May be new since the OIDN denoiser merge (M513):** the F26 gate g6 report (L510) says the abort test is new since M513 landed on main. Reports from before that merge exist (run 48274597761 on 2026-12-09, M857), so the test was already flaky. Whether the OIDN pass lengthens the abort is Phase 908.1's M908.P1.T4.
+- **Only the Large test, never a MoonRay change:** every branch above changes no MoonRay code (docs-only L113, curve network L561, pyro L567, L590).
+
 ## Phase 908.1: Investigate immediate-abort options
 
 - [ ] M908.P1.T1 — Measure where the blocking `Render()` calls spend their time
@@ -195,10 +232,21 @@ Failures of `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (Large) and
   - verify: `## Options` names a recommended combination. Each option states the measured or derived latency it leaves, and the fork files it touches, which are checked to exist at the pinned commits.
   - size: M
 
+- [ ] M908.P1.T4 — Check whether the OIDN denoiser pass delays an abort, and what a 30-55 s abort is
+  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly` ~617, `AnAbortedDeepRenderReturnsWithinASecond`), `Engine/Nodes/Scene/MoonRaySettings.cpp` (`enableDenoise`, `enableOIDN`, `denoiseAlbedoGuiding`, `denoiseNormalGuiding`, from M513 - MoonRay OIDN Denoiser), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (first-pass timing ~3763-3775, `RenderThread::runAndWait` ~1997-2030)
+  - approach:
+    - Two reports point at the denoiser and at very long aborts: L510 says the abort-promptly failure is new since M513 merged, and the aborts of 18-60 s (L99, L141, L176, L561's 29975 ms, L567, L573, L590) are far past the first-pass wait this milestone measures.
+    - Run the abort test at the same sample count in four combinations in the dev image, one at a time (natron-dev is single-tenant), idle and under 4-way parallel load: denoise off, `moonrayEnableDenoise` on, `moonrayEnableOIDN` on, both on. Record the abort-to-return seconds, the first-pass seconds from `getStartupTiming()`, and whether the settings reach the test's scene (print the effective values).
+    - If the settings default to on, say so. If the OIDN or denoise step runs after the abort, and the render returns only when it ends, find where it blocks: the wait in `runAndWait`, a denoise thread joined on cancel, or the `execComp` process finishing its denoise before it exits.
+    - Take the longest abort in the evidence (29975 ms) as the question to answer: under which settings and load can the abort run past 5 s? Repeat the test 20 times with `NATRON_TEST_PROBE=1` and keep the `[ ABORT    ]` lines. Do not widen the 1 s bound.
+    - Add the answer to T1's table, so T2's ranking and the checkpoint's report carry it. If the denoiser is the cause, T3's report says so, with the settings that avoid it, and the fork patch list gains the denoise cancel.
+  - verify: `## Findings` has a table of the four denoise combinations, idle and loaded, with the commands, and states whether the denoiser delays the abort and what the 30 s abort was or that it did not reproduce in 20 runs.
+  - size: M
+
 - [ ] M908.P1.T3 — Checkpoint: findings report to the user and their pick
   - files: this milestone file (`## Decisions`; and Phases 908.2-908.4, which are trimmed to the pick)
   - approach:
-    - PM step: send the user the T1 table and the T2 ranking, with the trade-offs of each option, and ask which to build. The choices are: (i-a), (i-b) and/or (i-c); (iii) on a user cancel too; or a combination.
+    - PM step: send the user the T1 table, T4's denoiser finding and the T2 ranking, with the trade-offs of each option, and ask which to build. The choices are: (i-a), (i-b) and/or (i-c); (iii) on a user cancel too; or a combination.
     - Record the answer as a dated user decision.
     - Drop the conditional tasks the pick excludes, and drop the "if picked" wording from the rest.
     - No implementation starts before this task is done.

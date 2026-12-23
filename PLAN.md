@@ -581,11 +581,11 @@ future core work has solid ground to build on.
 | M483 | Particle Kernel Graph Node | done | M482, M406 | natron-executor-5 | E25 | | | [M483-particle-kernel-graph-node.md](PLAN/MILESTONES/M483-particle-kernel-graph-node.md) |
 | M484 | Image Kernel Binding And Wrangle | done | M360, M408 | natron-executor-5 | E25 | | | [M484-image-kernel-binding-and-wrangle.md](PLAN/MILESTONES/M484-image-kernel-binding-and-wrangle.md) |
 | M485 | Image VOP Node | todo | M482, M484 |  | E25 | | | [M485-image-vop-node.md](PLAN/MILESTONES/M485-image-vop-node.md) |
-| M486 | Channel Network Core | done | M351 | natron-executor-5 | E26 | F32 | | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
-| M487 | Channel Export And chop() | doing | M486 | natron-executor-5 | E26 | F32 | | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
-| M488 | Channel Operators And Channel VOP | doing | M486, M482 | natron-executor-5 | E26 | F32 | uat | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
-| M489 | Channel Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
-| M490 | Channel Sources From Images And Audio | doing | M486 | natron-executor-5 | E26 | F32 | | [M490-channel-sources-images-and-audio.md](PLAN/MILESTONES/M490-channel-sources-images-and-audio.md) |
+| M486 | Curve Network Core | done | M351 | natron-executor-5 | E26 | F32 | | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
+| M487 | Curve Export And curveNet() | doing | M486 | natron-executor-5 | E26 | F32 | | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
+| M488 | Curve Operators And Curve VOP | doing | M486, M482 | natron-executor-5 | E26 | F32 | uat | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
+| M489 | Curve Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
+| M490 | Curve Sources From Images | doing | M486, M487 | natron-executor-5 | E26 | F32 | | [M490-channel-sources-images-and-audio.md](PLAN/MILESTONES/M490-channel-sources-images-and-audio.md) |
 | M491 | Extra Input Picker | done | - | natron-executor-5 | E10 | |  | [M491-extra-input-picker.md](PLAN/MILESTONES/M491-extra-input-picker.md) |
 | M492 | Image-Driven Warp Providers | doing | M153, M179 | natron-executor-5 | E14 | |  | [M492-image-driven-warp-providers.md](PLAN/MILESTONES/M492-image-driven-warp-providers.md) |
 | M493 | Shared Ccache Remote Storage | done | - | | E2 | | | [M493-shared-ccache-remote-storage.md](PLAN/MILESTONES/M493-shared-ccache-remote-storage.md) |
@@ -1045,6 +1045,30 @@ future core work has solid ground to build on.
 | M983 | Viewer Float Slowdown | todo |  |  |  |  |  | [M983-viewer-float-slowdown.md](PLAN/MILESTONES/M983-viewer-float-slowdown.md) |
 | M984 | Paint Sources In Every Material Node | todo |  |  |  |  |  | [M984-paint-sources-in-every-material-node.md](PLAN/MILESTONES/M984-paint-sources-in-every-material-node.md) |
 | M985 | Shared Pyro Control Remap Helpers | todo |  |  |  |  |  | [M985-shared-pyro-control-remap-helpers.md](PLAN/MILESTONES/M985-shared-pyro-control-remap-helpers.md) |
+| M986 | Natron Utility Camera Exposure | todo | M367 |  | E19 |  |  | [M986-natron-utility-camera-exposure.md](PLAN/MILESTONES/M986-natron-utility-camera-exposure.md) |
+| M987 | Knob Dependency Fixes | todo | - |  | E14 |  |  | [M987-knob-dependency-fixes.md](PLAN/MILESTONES/M987-knob-dependency-fixes.md) |
+| M988 | Deep Merge Keeps Largest Object ID | todo | - |  | E8 |  |  | [M988-deep-merge-keeps-largest-object-id.md](PLAN/MILESTONES/M988-deep-merge-keeps-largest-object-id.md) |
+| M989 | Component Thumbnail Camera Exposure | todo | M367 |  | E9 |  |  | [M989-component-thumbnail-camera-exposure.md](PLAN/MILESTONES/M989-component-thumbnail-camera-exposure.md) |
+| M990 | Expression Hash Diamond Memoisation | todo | - |  | E6 |  |  | [M990-expression-hash-diamond-memoisation.md](PLAN/MILESTONES/M990-expression-hash-diamond-memoisation.md) |
+| M991 | GeoWrangle Clears Stale Errors | todo | - |  | E25 |  |  | [M991-geowrangle-clears-stale-errors.md](PLAN/MILESTONES/M991-geowrangle-clears-stale-errors.md) |
+| M992 | USDAssignMaterial Collection Mode | todo | M567 |  | E27 |  |  | [M992-usdassignmaterial-collection-mode.md](PLAN/MILESTONES/M992-usdassignmaterial-collection-mode.md) |
+| M993 | USDPrune Keeps Reference Sources | todo | M576 |  | E27 |  |  | [M993-usdprune-keeps-reference-sources.md](PLAN/MILESTONES/M993-usdprune-keeps-reference-sources.md) |
+| M994 | MoonRay Deep Matches Beauty Behind Fog | todo | M958 |  | E8 |  |  | [M994-moonray-deep-matches-beauty-behind-fog.md](PLAN/MILESTONES/M994-moonray-deep-matches-beauty-behind-fog.md) |
+| M995 | Indirect Clamp Off By Default | todo | - |  | E9 |  |  | [M995-indirect-clamp-off-by-default.md](PLAN/MILESTONES/M995-indirect-clamp-off-by-default.md) |
+| M996 | Storm Non-Finite Pixels | todo | - |  | E9 |  |  | [M996-storm-non-finite-pixels.md](PLAN/MILESTONES/M996-storm-non-finite-pixels.md) |
+| M997 | Persistent Message And Layer Plan Fixes | todo | - |  | E14 |  |  | [M997-persistent-message-and-layer-plan-fixes.md](PLAN/MILESTONES/M997-persistent-message-and-layer-plan-fixes.md) |
+| M998 | Warp Coordinates Stay On The GPU | todo | M492 |  | E5 |  |  | [M998-warp-coordinates-stay-on-the-gpu.md](PLAN/MILESTONES/M998-warp-coordinates-stay-on-the-gpu.md) |
+| M999 | USDRender First Render Format | todo | - |  | E9 |  |  | [M999-usdrender-first-render-format.md](PLAN/MILESTONES/M999-usdrender-first-render-format.md) |
+| M1000 | Utility Staging Readback Invalidate | todo | - |  | E19 |  |  | [M1000-utility-staging-readback-invalidate.md](PLAN/MILESTONES/M1000-utility-staging-readback-invalidate.md) |
+| M1001 | GUI Script Preset Naming | todo | - |  | E2 |  |  | [M1001-gui-script-preset-naming.md](PLAN/MILESTONES/M1001-gui-script-preset-naming.md) |
+| M1002 | Payload Loads Keep Viewer Editor Layers | todo | - |  | E28 |  |  | [M1002-payload-loads-keep-viewer-editor-layers.md](PLAN/MILESTONES/M1002-payload-loads-keep-viewer-editor-layers.md) |
+| M1003 | Krita Flatten References | todo | - |  | E3 |  |  | [M1003-krita-flatten-references.md](PLAN/MILESTONES/M1003-krita-flatten-references.md) |
+| M1004 | Curve Node Export Tile Flag | todo | M487 |  | E26 |  |  | [M1004-curve-node-export-tile-flag.md](PLAN/MILESTONES/M1004-curve-node-export-tile-flag.md) |
+| M1005 | Curve Audio File Source | todo | M487, M490 |  | E26 |  |  | [M1005-curve-audio-file-source.md](PLAN/MILESTONES/M1005-curve-audio-file-source.md) |
+| M1006 | Photoshop Layered Flatten Fixture | todo | - |  | E3 |  |  | [M1006-photoshop-layered-flatten-fixture.md](PLAN/MILESTONES/M1006-photoshop-layered-flatten-fixture.md) |
+| M1007 | GeoKernelGraph Refreshes Uncooked | todo | M488 |  | E25 |  |  | [M1007-geokernelgraph-refreshes-uncooked.md](PLAN/MILESTONES/M1007-geokernelgraph-refreshes-uncooked.md) |
+| M1008 | Scene Render Errors Reach evaluateScene | todo | - |  | E9 |  |  | [M1008-scene-render-errors-reach-evaluatescene.md](PLAN/MILESTONES/M1008-scene-render-errors-reach-evaluatescene.md) |
+| M1009 | Viewer Render Survives Input Deletion | todo | - |  | E14 |  |  | [M1009-viewer-render-survives-input-deletion.md](PLAN/MILESTONES/M1009-viewer-render-survives-input-deletion.md) |
 
 # Epics
 
@@ -1075,7 +1099,7 @@ future core work has solid ground to build on.
 | E23 | Overlay Flow | Show node overlays wherever their image goes: off the render path, deformed through warps, and on projected or textured geometry. |
 | E24 | Lens Optics | Trace real lens prescriptions for physically based bokeh and lens flares from one shared optics library, lens database and aperture model. |
 | E25 | Kernel Networks | Build kernel code as node graphs: geometry, particle and image VOPs on the generic port-network core, plus an image wrangle. |
-| E26 | Channel Networks | Drive animation from channel networks: cooked channel graphs exported onto knobs and shapes, with sources and animation layers. |
+| E26 | Curve Networks | Drive animation from curve networks: cooked curve graphs exported onto knobs and shapes, with sources and animation layers. |
 | E27 | Scene Authoring And Lighting | Close the feature-gap survey: prim, collection and light-link authoring, render attributes and regions, light mixing, render catalogue, restructure and instance edits, and scene inspection. |
 | E28 | 3D Viewer Tools | Edit scenes and native geometry directly in the 3D viewer: tool, display and top toolbars, transform handles, snapping, marker controls and group pickers. |
 | E29 | Photo Library | Use the app as a photo library and raw developer: a catalog with culling, keywords and collections, XMP sidecars, versioned per-image edit projects and batch export. |
@@ -1118,7 +1142,7 @@ future core work has solid ground to build on.
 | F29 | UI Polish Batch | landed |  |  | feature/f29-ui-polish-batch | Ship five small UI fixes — snapped viewer zoom, node error and warning display, Roto insert-point drag, keyframe markers for visible pages and the file dialog toolbar — on one build and one merge. |
 | F30 | Lens Optics Base | landed | | | feature/f30-lens-optics-base | One optics base for traced bokeh and lens flares: a shared lens library, the bundled lens database and browser, and a shared aperture model. |
 | F31 | Lens Flares | open | natron-executor-6 |  | feature/f31-lens-flares | A physically based, ray-traced LensFlare node with ghosts, starburst, layers and USD lights on CPU and GPU, with lens browser previews. Waits for F30 - Lens Optics Base to land. |
-| F32 | Channel Networks | open | natron-executor-5 |  | feature/f32-channel-networks | CHOP-style channel networks that drive knobs and shapes, with operators, Channel VOP, every source and channel-based animation layers. |
+| F32 | Curve Networks | open | natron-executor-5 |  | feature/f32-channel-networks | Curve networks that drive knobs and shapes, with operators, Curve VOP, every source and curve-based animation layers. |
 | F33 | Graph Diff And Merge | shipping | natron-executor-1 | | feature/f33-graph-diff-and-merge | Diff and merge two versions of a graph, with a resolution UI, accepted in one UAT. |
 | F34 | Scene Lens Distortion | open | natron-executor-4 |  | feature/f34-scene-lens-distortion | Camera lens distortion carried in the USD scene, authored on cameras and used by LensDistortion and the projection nodes. |
 | F36 | UI Polish Batch II | landed | | | feature/f36-ui-polish-batch-ii | Ship four small UI fixes — one-key answers in the save prompt, Raw and Loop toolbar icons, a USD toolbar category with functional submenus and easier-to-grab pipes — on one build and one merge. |

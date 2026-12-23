@@ -30,7 +30,9 @@ Every WarpChain and ViewerRefine report below comes from a branch whose head doe
   - `GeoWrangleGpuTest`;
   - `ParticleSolverGpuGraphTest`;
   - `USDRenderMoonRayLooksTest`;
+  - `USDRenderNodeTest`'s progressive GPU cases (about ten reports by 2026-12-23);
   - `USDRenderRefineTest.MoonRayRefinesUpToTheSettingsSamples`, verify-only, since M846 - USDRender Refine Stale Owner Fix landed after its reports.
+- GUI script timing flakes (Phase 906.10): `m709_unthreaded_viewer_close.py`'s float timing, `m224_brush_strokes.py`'s eraser phase, `scene_projection_delegates.py`'s Cycles lens check and `usd_lightlink.py`'s Add After race.
 - The M835 negative-control gate runs (inbox 2026-12-18, low priority).
 
 **Out:**
@@ -40,12 +42,13 @@ Every WarpChain and ViewerRefine report below comes from a branch whose head doe
 - `USDTexturePaintSyncTest.PenUpLandsIdleBeforeItsPagesSync` and `USDTexturePaintTest`: `Tests/Scene/USDTexturePaint_Test.cpp` is not on main. Owner: F11 - Texture Painting / M879 - Texture Painting UAT Round 2 (inbox L222-224, L497-499).
 - Single-report flakes. They stay listed under `## Evidence` to watch, and are not worked here:
   - `GeoSpreadsheetOrderTest`;
-  - `USDRenderNodeTest`;
   - `USDRenderAovTest.TheLayersAndHashFollowTheRenderVarsOfTheRenderer`;
   - `Seeds/LiveSessionConvergenceTest.ConcurrentRandomEditsConverge/17`.
 - MoonRay render-never-completes hangs: M678 - MoonRay Hang And SceneWorker Threads.
-- The m709 float-pane timing (owner M845, done) and every GUI script failure (M907 - Main GUI Script Failures).
+- GUI script failures that are not timing flakes (M907 - Main GUI Script Failures). The four timing flakes of Phase 906.10 are in; m709's float timing was M845's (done) and is back here because it recurs.
+- Test cases that are not on main (`OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` and `USDRenderCyclesProjectionTest.Project3DUndoesTheLens` are on the F34 - Scene Lens Distortion branch; `Tests/gui/usd_lightlink.py` is on M567 - USD Light Linking's branch until it merges). Their reports are listed under Watch only.
 - Raising a cancel-latency bound: renders cancel fast.
+- The MoonRay deep fog family after M958 - MoonRay Deep Fog Test Flakes merged: a watch block only (see Evidence). A report from a branch that contains 5f4888601b is new evidence and goes to M958's owner.
 
 **Edge cases:**
 - **Load:** a flake that only shows on a loaded runner is reproduced under load (`--repeat-parallel` above the core count). A pass on an idle box proves nothing.
@@ -73,10 +76,11 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - files: `Tests/Native/WarpChainAbortLatency_Test.cpp` (`measure()` ~549-680, the attempt loop ~632-660, the `ASSERT_FALSE(outcome.finishedFirst || !reachedLoop)` ~665 and `ASSERT_GT(probe->units, 0)` ~670)
   - approach:
     - All 11 reports (see Evidence) failed at the old :641 on branches without 0332904be6, and so without M835.P1.T1's retry.
+    - A twelfth report is a different case of the same suite: `STMapReturnsPromptlyAfterAnAbort` passed only on retry at 49.5 ms against a 48.9 ms limit (25% of 195 ms; F34 main-sync gate 51018419884, 7d530ee2ca) (D3 L48). Include it in the repeat, and read its `[latency]` lines for the margin: a limit of 25% of the unaborted time sits within runner noise at 195 ms. Record the worst printed stop per case. Never widen the bound; if the probe is the only thing too coarse, it takes P2.T2's event-based abort.
     - Run `--repeat-test WarpChainAbortLatency:30` on current main at `--repeat-parallel 8`, on release and then on debug.
     - **If both runs show zero FAILED lines:** record that in Decisions and mark P2.T2 done as not needed.
     - **If any iteration fails:** keep its log and its `[latency]` lines in `.local/tmp/m906-p2-evidence/`, with the attempt outcomes (finished first, aborted in setup, reached loop).
-  - verify: the two repeat run ids and their FAILED counts are in Decisions.
+  - verify: the two repeat run ids and their FAILED counts are in Decisions, with the STMap case's worst stop.
   - size: M
 
 - [ ] M906.P2.T2 — Make the probe deterministic if the retry is not enough
@@ -116,7 +120,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 - [ ] M906.P3.T3 — Suites newly at the ctest timeout
   - files: `Tests/SuiteProperties.cmake` (`_natron_long_suite_timeouts`), `Tests/Scene/NatronUtilityLights_Test.cpp`, and the test files of `Backends/NatronUtilityDeep`, `Backends/NatronUtilityProjection`, `Rows/EdgePolicyMatrixTest` and `CardProject25DGpuTest` (find them from the suite names)
   - approach:
-    - Each timed out at 300 s and passed on retry, in fast gates and debug PR CI (see Evidence, "Suites newly near the 300 s timeout"). `CardProject25DGpuTest` gained scene-lens GPU cases in M499 - Scene Lens In Projection Nodes; check whether they pushed it near the limit.
+    - Each timed out at 300 s and passed on retry, in fast gates and debug PR CI (see Evidence, "Suites newly near the 300 s timeout"). `Rows/EdgePolicyMatrixTest` also passed only on retry without a recorded timeout (D3 L48, L68), so read its failing assertion from one of those runs before applying the timeout rule. `CardProject25DGpuTest` gained scene-lens GPU cases in M499 - Scene Lens In Projection Nodes; check whether they pushed it near the limit.
     - After P3.T1's kernel sharing, read each suite's serial release and debug times from a fast gate and a debug repeat. Apply the 3 × serial rule as P3.T2 does, or split the fixture where a natural seam exists. Do not add RUN_SERIAL. Record the numbers in Decisions.
   - verify: two full fast gates and one debug PR CI run show none of these suites failing or retried.
   - size: M
@@ -240,7 +244,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 - [ ] M906.P7.T6 — USDRenderNodeTest under load
   - files: `Tests/Scene/USDRender_Test.cpp` (`USDRenderNodeTest`, `FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory`)
   - approach:
-    - Four reports now (see Evidence). In M897 - MoonRay In-Memory VDB Maps gate 4 the GPU-memory case took 90 s, and it passed one retry and failed another in the same session.
+    - Fourteen reports by 2026-12-23 (see Evidence), ten of them from the pyro lanes (M884 to M889, F35 - Pyro) and M565, on branches that touch no render code. In M897 - MoonRay In-Memory VDB Maps gate 4 the GPU-memory case took 90 s, and it passed one retry and failed another in the same session.
     - Repeat `--repeat-test USDRenderNode:30` at parallel 8 with probes on, and read the failing assertion. A real leak, or a release that races the progressive render, is a product bug: fix it, with a regression test. A wall-clock wait that is only too short under load waits on the event instead, with a guard timeout.
     - Record the cause in Decisions.
   - verify: `--repeat-test USDRenderNode:30` on release at parallel 8, zero FAILED lines.
@@ -275,16 +279,92 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 
 **Phase 906.9 gate:** P9.T1's repeats and gates, zero FAILED lines.
 
+## Phase 906.10: GUI script flakes
+
+Timing flakes of GUI scripts under Xvfb, seen in remote GUI gates on branches that do not touch the failing code. Each task reads the failing check, finds out whether the product or the script's wait is wrong, and verifies by repeated GUI runs. A wait is on an observable condition with the script's `POLL_TIMEOUT_S` as guard, never a longer sleep. A budget moves only if a measurement shows the product's own floor is above it.
+
+- [ ] M906.P10.T1 — m709: floatPane returns inside its 100 ms budget under gate load
+  - files: `Tests/gui/m709_unthreaded_viewer_close.py` (`BUDGET_MS` ~42, `float_ms` ~201-203, the main-thread gap reporting ~105-107), the float path it times (`TabWidget::floatPane` in `Gui/`), the viewer overlay refresh timer that runs while the 3D view is shown
+  - approach:
+    - Three recorded reports with four failures (see Evidence, "GUI script flakes"): "[float] floatPane returns within 100 ms" at 108.7, 124.3, 135.5 and 122.1 ms, against passes at 40-81 ms and 93.7 ms on a rerun of the same build. The limit sits inside the noise of a loaded runner, and the failures come from F11 - Texture Painting's gates, where the 3D view is shown.
+    - Find the main-thread work inside `floatPane`: capture the main thread's native stacks during the call (M836 - GUI Watchdog Native Stacks' watchdog stacks, or a timed `eu-stack`), and the script's own `natronMainGapsOver100`. A candidate in the reports is main's 100 ms overlay refresh timer firing while `floatPane` pumps events.
+    - **Product work found (events pumped, a refresh run inline, an engine released on the main thread):** move it off the call or defer it past the return; keep the budget.
+    - **No product work, only scheduling noise:** measure the script on an idle box and at gate load, 20 runs each, print the distribution, and set the budget to a value derived from the idle floor plus the measured noise, recorded in Decisions with the numbers. Do not move the budget without that measurement; UI stalls are never a known limitation.
+  - verify: 10 consecutive passes of the script in remote GUI gates (the script listed 10 times in one `build.sh --gui`, release and fast), the worst `float_ms` printed and under the budget, zero FAIL lines.
+  - size: M
+
+- [ ] M906.P10.T2 — m224: the eraser phase starts from a dark viewer
+  - files: `Tests/gui/m224_brush_strokes.py` (`no_white_phase` ~90-101 and its "the viewer is dark before the stroke" check ~101, the clone phase before it, the call ~196, `is_dark`)
+  - approach:
+    - F11 - Texture Painting release GUI gate 51108086498 (after merging main 7a881d251b): "[eraser-no-white] the viewer is dark before the stroke" failed with the viewer grey (61,61,61) under the pen, while the clone section just before it passed. The script passed in the previous F11 gate 51047475038 (D3 L577).
+    - The check reads the viewer's pixels once, straight after the phase set-up. The grey is a picture not yet replaced, or the clone phase's last frame still on screen. Print what the viewer holds at the check (the pixel's source: the paused-viewer picture or a leftover).
+    - Make the phase wait on an observable condition: the viewer has finished its refresh (no render in flight, the frame shown is the one the phase set), then check dark. Do not skip the check or widen `is_dark`.
+    - If the dark picture never arrives within `POLL_TIMEOUT_S` in some runs, it is a viewer refresh bug on pause: file it to the inbox with the numbers, and fail the script as today.
+  - verify: 10 consecutive passes of `m224_brush_strokes.py` in remote GUI gates (release and fast), zero FAIL lines, plus a temporary run with the wait removed and a 300 ms delay in the viewer refresh failing the check (run id in the commit message).
+  - size: M
+
+- [ ] M906.P10.T3 — scene_projection_delegates: compare Cycles pictures at the same sample count
+  - files: `Tests/gui/scene_projection_delegates.py` (the "Lens None shows the lens-free picture again in Cycles" check and the picture comparison it makes: the allowed changed cells, fewer than 12 of about 13,700)
+  - approach:
+    - M501 - Lens Maps In The Scene gate 3 run 50867385007 (fast, 8561b71714): 93 passed, 1 failed. The script passed in M501 gates 1 and 2, and again when re-run on the same build (run 50874825835). The commit between gates 2 and 3 changes only map-file lenses, which the script does not use (D3 L331).
+    - Suspected, not confirmed: the check compares two progressive Cycles pictures, and the lens picture was saved at 7 of 1024 samples, so the noise exceeds the allowed 12 cells.
+    - Confirm it: log the sample count each picture was saved at and the number of changed cells in 20 runs. If the counts differ, wait before saving until both pictures report the same final sample count (a property or the render's "Rendering Done" state), and compare at that count.
+    - Keep the 12-cell limit. If the cells over the limit at equal sample counts are real, it is a product bug (the lens path left on after Lens None): file it to the inbox with the pictures.
+  - verify: 10 consecutive passes in remote GUI gates (fast), the script printing equal sample counts for the two pictures in each, zero FAIL lines.
+  - size: M
+
+- [ ] M906.P10.T4 — usd_lightlink: wait for the stage after Add After and after each row edit
+  - files: `Tests/gui/usd_lightlink.py` (the "[3 row buttons]" section; on `milestone/m567-usd-light-linking` until M567 - USD Light Linking merges, so start from main if it has, otherwise through M567's lane), `Engine/Nodes/Scene/` light-link row handling only if the wait shows a product race
+  - approach:
+    - Gate run 50948744284 (M567 gate, after merging F38): 8 checks in "[3 row buttons]" failed because a row added with Add After and then edited straight away did not reach the stage before the next check. The same SHA's code passed all 267 checks in gate 50969294597, and a new unit test that edits the added row while render writes are queued passes (D3 L489).
+    - The script checks at once. Add `processEvents` and a wait on the observable condition after Add After and after each row edit: poll until the stage shows the edit (the row's authored value read back), with `POLL_TIMEOUT_S` as guard.
+    - If the stage never shows the edit within the guard in some runs, it is the product's queued-write race the unit test did not hit: file it to the inbox with the gate log.
+  - verify: 10 consecutive passes of `usd_lightlink.py` in remote GUI gates (fast), zero FAIL lines; the 8 checks fail with the wait removed and a 200 ms delay on the render write (run id in the commit message).
+  - size: M
+
+**Phase 906.10 gate:** each task's repeats, zero FAIL lines.
+
 **Verification gate:**
 - Every phase gate is met, counted in FAILED lines or "passed X of Y", never PASSED.
 - Two consecutive full fast gates (`build.sh --tests`) list none of this milestone's tests in `test.sh`'s retried-case summary.
+- The four GUI scripts of Phase 906.10 pass 10 times in a row in remote GUI gates.
 - PR CI (debug, release) is green.
 
 ## Evidence
 
-Every inbox report filed against these tests, by run id. "retry" means it passed the ctest retry; "both" means it failed the run and the retry. Inbox line ranges are those of `PLAN/INBOX.md` on 2026-12-18 (O = the owned/pending block near the top of the file). (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
+Every inbox report filed against these tests, by run id. "retry" means it passed the ctest retry; "both" means it failed the run and the retry. Inbox line ranges are those of `PLAN/INBOX.md` on 2026-12-18 (O = the owned/pending block near the top of the file). (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain. (D3 L…) marks reports from the 2026-12-22 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
 
 **USDRenderMoonRayDeepTest, fog tolerance family:** moved to M958 - MoonRay Deep Fog Test Flakes's `## Evidence` (user, 2026-12-20).
+
+**MoonRay deep after M958 (watch only).** M958 - MoonRay Deep Fog Test Flakes merged to main as 5f4888601b (PR #745, 2026-12-22) and fixes the five fog tests. Every branch below was checked with `git merge-base --is-ancestor 5f4888601b <sha>` where a SHA is recorded, and none contains M958; the two reports without a SHA were filed before M958's PR CI run 51012036783. So none of these reports is evidence against the fix. The one branch with M958 that ran the suite, F26 PR CI run 51042445839 (a836501469), passed `USDRenderMoonRayDeepTest` first time (D3 L556). **A report from a branch that contains 5f4888601b is real new evidence**: say so, and send it to M958's owner. `ACardInsideFog*` has no report in this drain.
+- `OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore`:
+  - Nightly dispatch run 50676174643 (job 156371396360, `ci/nightly-link-memory`, PR #740): release ctest, `USDRenderMoonRay_Test.cpp:3517` expected `worstDeep <= 1.5 * repeatDeep + 2e-3`, got 0.0596319 and 0.0231442; the same test passed on the same code in run 50662302849. Predates M958 (D3 L226).
+  - M883 PR CI 50842946968 (a62075e495): :3517 and :3518, retry. Predates (D3 L324).
+  - M576 gate 50887179447: failed on the rerun. No SHA; predates (D3 L408).
+  - M486 gate 50920211741: failed on both runs. No SHA; predates (D3 L438).
+  - F26 gate g6 50961390661 (bc08e89627): retry. Predates (D3 L510).
+  - F26 PR #635 CI 50996307730 (1c610513db, debug): failed on both passes. Predates, the branch was then merging M958 (D3 L528).
+  - M886 gate 2 51114913542 (b854ff0388): both, worstDeep 0.0251 vs bound 0.0231, worstFlat 0.0251 vs 0.0232. Predates (the branch lacks 5f4888601b, though the run is later than M958's merge) (D3 L567).
+  - M578 PR CI 51050833271 (83bd12ae55, failed-job rerun): failed on the retry with `OpacityOnlyGivesFogTheCoverageOfFull`. Predates; the branch has M958 since (869f1b3683), so a repeat after that is new evidence (D3 L565).
+- `OpacityOnlyGivesFogTheCoverageOfFull`:
+  - M578 PR CI 51015524701 (0c3e89204e): worst 0.116 vs 0.01 at :3738, retry. The reporter finds the miss large for a flake. Predates (D3 L42).
+  - M567 gate 50873896326: no SHA; predates (D3 L363).
+  - M577 gate 50966071763 (40ed9e7685): worst 0.115 vs 0.01, failed on the ctest rerun; the third recorded occurrence. Predates (D3 L493).
+  - F34 sync gate 51047139916 (3fcef1e221): retry. Predates (D3 L36).
+  - F26 PR #635 CI 50996307730: both. Predates (D3 L528).
+- `FogBehindAPresenceCardFlattensToTheColourOfTheSameRender`:
+  - M501 gate 1 50839599792 (d436d07370), shard 2: failed at :3938 in the parallel run, retry. Predates (D3 L257).
+  - M367 gate 50892276222: no SHA; predates (D3 L426).
+  - M581 PR #754 CI 50925853160 (a8132cf5fc, docs only, F38 branch): RMSE 0.00143 vs 6e-4, retry. Predates (D3 L113).
+- `FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog`: M578 PR CI 51050833271 (83bd12ae55): failed at 2580 ms, then the retry failed the two tests above. Predates (D3 L565).
+- `VolumeCompressionResMergesFogSamples`:
+  - M501 gate 3 50867385007 (8561b71714): :3632, worst 0.125 vs 0.01, retry. Predates (D3 L331).
+  - M720 gate 50940740961 (branch based on main 510484031a): :3764, worst 0.125 vs 0.01, failed on rerun. Predates (D3 L462).
+- Case not named (`USDRenderMoonRayDeepTest` failed, passed on retry; the case may be the abort case M908 - MoonRay First Pass Blocks Cancel owns):
+  - M501 gate 8 50923991283 (4849cff90b), shard 2 (D3 L134).
+  - M636 gate g4 50895618223 (b9f15c20be), shard 1 (D3 L197).
+  - M778 gate 50928360210, and M486 gate for 72fae565c1 (D3 L446).
+  - Nightly runs 50700500288 (release), 50731069658 (release) and 50742501264 (GPU-off): failed in the parallel run, passed on the serial retry; PR #740's branch (D3 L234, L238, L245).
 
 **WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort.** "Roto never reached RotoFeatherRows", `probe->units == 0` at the old :641. Every SHA checked lacks 0332904be6.
 - M862 gate 48478350326 (c0023a3f27): both (L193). Earlier in M835: F24 47686442809, M445 48112128879.
@@ -299,6 +379,7 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M201 gate 4 50320804814: retry (O L15).
 - M201 gate 6 50373192833 (3484ac2880): retry (O L3).
 - M590 gate 50448330547 (b064c67003), shard 1: retry (D L165).
+- `STMapReturnsPromptlyAfterAnAbort` (a different case): F34 main-sync gate 51018419884 (7d530ee2ca): 49.5 ms against a 48.9 ms limit (25% of 195 ms), retry (D3 L48).
 
 **NatronUtilityRasterPart3 / Part4 / NatronUtilityAovFilm.**
 - Part4 and AovFilm: 300 s timeout in M545 gate 48319779093 (L173).
@@ -329,6 +410,21 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - Part4: 300 s timeout, retry, in M500 gate 50583799830 (D L350).
 - Part4: 300 s timeout, retry, in M524 gate 50607428596 (D L374).
 - Part4 and AovFilm: timeouts on a slow runner in M573 PR CI 50598279086, debug (D L379).
+- Part4: retry in M633 gate g2 50745632540 (D3 L204); in M633 gate g1 (release, 097be2fced), shard 2 (D3 L211); in M628 gate g1 50676211369 (release, 1edb599a2b), shard 1 (D3 L218).
+- Part4: 300 s timeout in M636 gate g2 50833924640 (ae5e3d51f9, release), shard 2, retry; 300 s timeout again in g3 50852131235 (e26ce3c5bf), retry (D3 L197).
+- Part4: 300 s timeout, retry, in M486 gate 50843625664 (fast, 3b15693cdf) (D3 L264).
+- Part4: 300 s timeout, retry, in M501 gate 2 50853459953 (fast, 4aa9d215a1), shard 2 (D3 L299).
+- Part4: retry in M565 gate g3 50854077006 (fast, 34f5f2f932), shard 2 (D3 L190).
+- Part4: retry in M367 gate 2 50856212910 (fast, 4cb0cbe43d), shard 1 (D3 L287).
+- Part4: retry in M486 gate 50893981711 (D3 L422).
+- Part4: 300 s timeout, retry, in M576 gate 50901602946 (D3 L434).
+- Part4: 300 s timeout once, retry, in M486 gate 50920211741 (D3 L438).
+- Part4: retry in M576 gate 50949486552 (acb34283cd) (D3 L466).
+- Part4: timeout, retry, in M577 release gate 50966071763 (40ed9e7685) (D3 L493).
+- Part4: retry in M501 - F34 sync gate 51047139916 (3fcef1e221); no gtest failure line, probably the watchdog or a timeout (D3 L36).
+- Part4: retry in M488 gate 51054803185 (72141d0bab) (D3 L541).
+- Part4: retry in M885 gate 6 51032260285 (fast, a57bf57fba) (D3 L54).
+- Part4: 300 s timeout, retry, in M889 gate 3 51210241226 (809b69eded) (D3 L598).
 
 **Backends/NatronUtilityCancelLatency.**
 - F26 gate 48168001386: 300 s timeout (L173).
@@ -370,16 +466,21 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M201 gate 8 50422540675: retry (D L60).
 - M471 fast gate 50433718835 (616e3d0c60), shard 1: retry (D L151).
 - M500 gate 50589758277 (dab818e478): 1.7 s, retry (D L352).
+- M367 gate 2 50856212910 (fast, 4cb0cbe43d), shard 1: `LoweringParallelRendersMidRenderFinishes`, failed after 76 ms, retry (D3 L287).
 
 **GeoWrangleGpuTest.**
 - M548 release gate 49343956030 (0f1437d142), shard 1: retry (L303).
 - M410 gate 49612931227: retry (L456).
 - M878 release gate 49654802733 (78953d27cc): retry (L489).
 - M513 gate 1 50609811310: a case, retry (D L4).
+- M969 gate 1 50932403760 (fast, e777996281), shard 1: segfault, retry (D3 L106).
 
 **ParticleSolverGpuGraphTest.**
 - F25 gate 49625592939, shard 1: retry (L151).
 - PR #635 CI 48392043841 attempt 2: 300 s timeout; 87 s on the serial re-run (L182).
+- M565 PR CI 50866974998 (4b75b4b46e, debug): `AnAbortWithManySubstepsQueuedStopsPromptly`, 290 s, retry (D3 L176).
+- M884 PR #748 CI 50935661444 (1edfb5911d): retry (D3 L92).
+- M886 PR CI 51148825981 (36f185861f, debug): retry (D3 L594).
 
 **USDRenderMoonRayLooksTest.**
 - M859 gate 49236266224, shard 2: `GoldenProcedurals`, "mcrt exited due to signal 11", retry (L254).
@@ -388,6 +489,8 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M590 PR CI 50477620667, debug: timeout, retry (D L225).
 - M498 PR CI 50546667954: 300 s timeout, 128.9 s on retry (D L303).
 - M573 PR CI 50598279086, debug, slow runner: timeout (D L379).
+- F26 PR #635 CI 50996307730 (1c610513db, debug): 300 s timeout, retry (D3 L528).
+- F26 PR CI 51042445839 (a836501469): passed only on retry, the same three tests as run 50996307730 (D3 L556).
 
 **USDRenderRefineTest.MoonRayRefinesUpToTheSettingsSamples.**
 - M845 run 49392396971 (adec3cfeb0): both, `engineLost` true (:229) (L351).
@@ -409,6 +512,21 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - M317 PR CI 50536727588 (01985187ae), debug (D L292).
 - M498 PR CI 50546667954: `NatronUtilityGoldenTest`, 156.9 s, retry (D L303).
 - M500 PR CI 50594338145, debug: `NatronUtilityGoldenTest`, retry (D L368).
+- M636 gate g2 50833924640 (ae5e3d51f9, release): `NatronUtilityGoldenTest`, 135 s, shard 1, retry (D3 L197).
+- Runs 50834681568 and 50834910268: `NativeGolden.cpp:539`, parallel run, passed on the serial retry (D3 L310).
+- M883 PR CI 50842946968 (a62075e495): `NativeGolden.cpp:539`, retry (D3 L324).
+- M958 gate 50835319214 (release, 3ad9c88969), shard 1: 122 s, retry (D3 L253).
+- Nightly 50731069658, release job: failed in the parallel ctest, passed on the serial retry (D3 L238).
+- M633 gate g1 (release, 097be2fced), shard 1: `NatronUtilityGoldenTest`, retry (D3 L211).
+- M222 gate g13 50895360446 (0209155649, release), shard 2: retry (D3 L148).
+- M565 PR #746 CI 50906926213 (ca55f94334, debug): 122 s, retry (D3 L120).
+- M576 gate 50901602946: 140 s, retry (D3 L434).
+- M778 gate 50928360210: 122 s, failed then passed (D3 L446).
+- M576 gate 50949486552 (acb34283cd): 120 s, failed on the rerun too (D3 L468).
+- F26 PR #635 CI 50996307730 (1c610513db, debug): 122 s, retry (D3 L528).
+- F26 PR CI 51042445839 (a836501469): retry (D3 L556).
+- M885 PR #761 CI 51046437571 (a57bf57fba): retry (D3 L23).
+- M886 PR CI 51148825981 (36f185861f, debug): retry (D3 L594).
 
 **USDRenderMoonRayTest, other than the abort case** (that one is M908 - MoonRay First Pass Blocks Cancel's).
 - F25 gate 8 50488061187: suite, retry (D L40).
@@ -429,12 +547,36 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `CardProject25DGpuTest`: 300.3 s timeout, retry, in M500 gate 50583799830; it gained scene-lens GPU cases in M499 - Scene Lens In Projection Nodes (D L350).
 - `Backends/NatronUtilityDeep`: 300 s timeout, retry, in M524 gate 50607428596 (D L374).
 - `Backends/NatronUtilityDeep` and `Backends/NatronUtilityProjection`: timeouts on a slow runner in M573 PR CI 50598279086, debug (D L379).
+- `NatronUtilityLights`: retry in M565 PR #746 CI 50906926213 (ca55f94334, debug) (D3 L120).
+- `Rows/EdgePolicyMatrixTest`: timeout on shard 2, retry, in M501 gate 7 50914825596 (fast, e08c283dc3) (D3 L162).
+- `Rows/EdgePolicyMatrixTest`: retry in M969 gate 51004522280 (e96420c3a5); the second retry that week (D3 L68).
+- `Rows/EdgePolicyMatrixTest`: retry in F34 main-sync gate 51018419884 (7d530ee2ca) (D3 L48).
+- `CardProject25DGpuTest`: 300 s timeout, retry, in M501 gate 1 50839599792 (d436d07370); M501 adds cases to it and its lane diagnoses that one (D3 L257).
 
 **USDRenderNodeTest.**
 - M878 release gate 49617397065: retry (L460).
 - M897 gate 3 50520277813: retry (D L250).
 - M897 gate 4 50528395892: `FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory`, 90 s; passed one retry and failed another (D L262).
 - M897 gate 7 50550878598: retry (D L294).
+- M884 gate 4 50923506622 (fast, 1edfb5911d), shard 1: `AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover`, 66 s, retry (D3 L127).
+- M565 gate g3 50854077006 (fast, 34f5f2f932), shard 1: `FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` at `USDRender_Test.cpp:6018`, "the render did not converge in 60 s" on llvmpipe, retry (D3 L190).
+- M885 gate 5 51011559265 (fast, d3f2cf6269), shard 1: `FreeGpuMemory…`, 93 s, retry (D3 L61).
+- M885 gate 6 51032260285 (fast, a57bf57fba): `AConvergedProgressive…LetsALostGpuRecover` (61 s) and `FreeGpuMemory…` (81 s), retry; three gates in a row (D3 L54).
+- F35 main-sync gate 51100896661 (fa032e51c6): failed once, retry (D3 L569).
+- M886 gate 2 51114913542 (b854ff0388): `AConvergedProgressive…LetsALostGpuRecover`, retry (D3 L567).
+- M886 gate 3 51135763322 (ad431efc58): retry (D3 L571).
+- M887 gate 2 51158592746 (5948357f9a): `FreeGpuMemory…`, 101 s, retry (D3 L584).
+- M889 gate 1 51177802918 (93a405cee7): `FreeGpuMemory…`, 101 s, retry (D3 L590).
+- M889 gate 2 51195590373 (430bf6d21d): retry (D3 L596).
+
+**GUI script flakes (Phase 906.10).**
+- `m709_unthreaded_viewer_close.py` "[float] floatPane returns within 100 ms":
+  - F11 - Texture Painting GUI gate 50966211833 (fast, 6e7ff7177a after merging main): 108.7 ms; earlier passes 81.1 ms (release) and 40-77 ms in other gates. The reporter's candidate: main's 100 ms overlay refresh timer while the 3D view is shown, if `floatPane` processes events (D3 L86).
+  - F11 release GUI gate 51047475038 (ship/f11-texture-painting 26528f1fcc): 135.5 ms; the GUI-only rerun 51067169289 on the same build passed at 93.7 ms. The previous release gate passed; earlier fast gates hit 108.7 and 124.3 ms (D3 L30).
+  - F11 release GUI gate 51108086498 (after merging main 7a881d251b): 122.1 ms, the second time in two F11 gates (D3 L577).
+- `m224_brush_strokes.py` "[eraser-no-white] the viewer is dark before the stroke": F11 release GUI gate 51108086498: viewer grey 61,61,61 under the pen; the clone section just before it passed; it passed in gate 51047475038 (D3 L577).
+- `scene_projection_delegates.py` "Lens None shows the lens-free picture again in Cycles": M501 gate 3 50867385007 (fast, 8561b71714), 93 passed and 1 failed; passed in M501 gates 1 and 2 and on a re-run of the same build (run 50874825835). Suspected: two progressive Cycles pictures compared at different sample counts, the lens picture saved at 7 of 1024 (D3 L331).
+- `usd_lightlink.py` "[3 row buttons]": M567 gate 50948744284 (milestone/m567-usd-light-linking after merging F38): 8 checks failed, a row edited straight after Add After had not reached the stage; the same code passed all 267 checks in gate 50969294597 (D3 L489).
 
 **Watch only** (single report, or not on main):
 - `GeoSpreadsheetOrderTest`: M515 gate 6, retry (L618).
@@ -444,6 +586,14 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - `USDTexturePaintSyncTest.PenUpLandsIdleBeforeItsPagesSync`: M845 run 49202647171 (4f5e7d955c), 3410 ms against 3000 (:7941) (L222). F11 branch only.
 - `USDTexturePaintTest`: M878 debug gate 49684829971 (78953d27cc), retry (L497). F11 branch only.
 - `USDRenderMoonRayEveryShader1Test`: M308 gate 11 50423679686, timeout, retry (D L56).
+- `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` (`Tests/OverlayPointMap_Test.cpp:1286`, `released.expired()` false: a reference still held when checked): not on main, F34 - Scene Lens Distortion's branch. Retry in F34 gate 51047139916 (3fcef1e221) (D3 L36), F34 main-sync gate 51018419884 (7d530ee2ca) (D3 L48), and M969 gate 50985842843 (5e5e64a98d) (D3 L80). Three reports: tell F34's owner, who works it on that branch.
+- `USDRenderCyclesProjectionTest.Project3DUndoesTheLens` "through the lens": M969 gate 50985842843 (5e5e64a98d): p99 0.00138 vs 0.0005, worst 0.0129 vs 0.01, 2 of 1443 pixels over (Cycles sample noise); retry. Not on main (D3 L80).
+- `NatronUtilitySamplingDelegate`: a crash. M628 gate g1 50676211369 (release, 1edb599a2b), shard 1, retry (D3 L218); M524 gate 50841613629 (fast, 79dd34ef2a): `***Exception: SegFault` after 9.45 s in the parallel run, retry (D3 L268). Two reports; a third makes it a task.
+- `GeoDisplayMarkersTest.ServedFogVolumeGetsAVolumeGuideAtItsPath`: F26 PR #635 CI 50996307730 (debug), retry (D3 L528); F26 PR CI 51099277018 (ff9d1a68f2), retry (D3 L579). Two reports.
+- `SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit`: M484 PR #751 CI 51096335477 (6a0dd21fa4, debug): 711 ms, retry (D3 L573).
+- `USDShaderTweakCyclesTest`: Nightly 50731069658, GPU-off job: failed in the parallel run, passed on the serial retry (D3 L238).
+- `Backends/NatronUtilityCancelTest`: M885 PR #761 CI 51046437571 (a57bf57fba), retry (D3 L23). `Backends/NatronUtilityCancelTile`: M578 gate 50992183412 (fast, 446716c568), retry (D3 L74).
+- `USDTexturePaintPrepareTest` and `USDTexturePaintTest`: F11 PR CI 51156556371 (debug), timed out on the first pass, retry. F11 branch only (D3 L588).
 
 ## Decisions
 

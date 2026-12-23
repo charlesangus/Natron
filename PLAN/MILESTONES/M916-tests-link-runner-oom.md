@@ -32,11 +32,31 @@ M768 - Debug Tests Link Memory handled the Debug build: `-gsplit-dwarf` plus mol
 
 ## Evidence
 
-Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after this milestone was planned. (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
+Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after this milestone was planned. (D L…) marks reports from the 2026-12-20 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain. (D3 L…) marks reports from the 2026-12-22 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain. From 2026-12-21 the link dies in the release build on PR CI, remote release gates and main-sync gates, about 20 times in three days, usually on the first attempt and green on `rerun --failed`; some gates died on both attempts.
 - 2026-12-18, PR CI run 50407567114 for M579 - USD Value Clip Sequences, Build · release (D L130; filed twice, also D L136).
 - 2026-12-19, PR CI run 50477620667 for M590 - Non-Modal Notifications, Build · release (D L200).
 - 2026-12-19, PR CI run 50560112893 for M897 - MoonRay In-Memory VDB Maps, Build · release (D L331).
 - 2026-12-20, PR CI run 50594338145 for M500 - USDProject3D Lens Maps, Build · release (D L354).
+- 2026-12-21, M636 - For-Each Loop Thread Scaling gate g3 run 50852131235 attempt 1 (release, e26ce3c5bf): killed while GuiTests objects were still compiling; every object had compiled (D3 L183).
+- 2026-12-21, M590 - Non-Modal Notifications gate run 50892863177 (release, bd65c2492c): killed on attempt 1 and again on the failed-jobs rerun, so the gate moved to the fast preset (D3 L169).
+- 2026-12-22, PR #724 CI run 50985230636 (0c311b2e50), Build · release (D3 L169).
+- 2026-12-21, M572 - Render Region gate run 50964708055 (release, bf66478e92): killed, and the rerun hit the same OOM at `[3204/3207]` with GuiTests TUs still compiling at -j4 beside the single link job (D3 L478).
+- 2026-12-22, PR CI run 50885480468 for M958 - MoonRay Deep Fog Test Flakes, Build · release: every test passed, only the link was killed; rerun with --failed (D3 L397, L430).
+- 2026-12-22, PR #746 CI run 50906926213 for M565 - USDConfigureLayer Node (ca55f94334): killed, rerun (D3 L120).
+- 2026-12-22, PR #748 CI run 50935661444 for M884 - PyroSolver Core With Forces Input (1edfb5911d): `collect2: ld terminated with signal 9`, rerun (D3 L92).
+- 2026-12-22, PR #747 CI run 50948649466 for M367 - USD Camera Exposure (D3 L470).
+- 2026-12-22, PR CI run 50978136638 for M720 - Level-Set Isosurface Display (D3 L515).
+- 2026-12-22, PR CI run 50981956972 for M567 - USD Light Linking: runner shutdown on attempt 1, OOM on attempt 2 (D3 L515).
+- 2026-12-22, PR #635 CI run 50996307730 for F26 - MaterialX Rendering (1c610513db) (D3 L519).
+- 2026-12-22, PR #761 CI run 51046437571 for M885 - Pyro Force Microsolvers (a57bf57fba); second hit in two F35 PRs; rerun dispatched (D3 L23).
+- 2026-12-22, PR CI run 51099277018 for F26 - MaterialX Rendering (ff9d1a68f2) (D3 L579).
+- 2026-12-22, F11 - Texture Painting PR CI run 51108092228 (job 157821041669, 19:00Z) and M578 - Scene Diff Inspector And Writer PR CI run 51128447265 (job 157926608142, 20:18Z); the debug legs passed in both (D3 L586).
+- 2026-12-22, M572 - Render Region gate9 run 51117858455 (5e3c4c6218) and its PR CI run 51117859027, at the same minute; both rerun green (D3 L3, L5, L9).
+- 2026-12-22, F33 - Graph Diff And Merge PR CI run 51147101039 (1359314948, main merged) (D3 L592).
+- 2026-12-23, M886 - Pyro Dissipate And Diffuse Microsolvers PR CI run 51148825981 (36f185861f), rerun (D3 L594).
+- 2026-12-23, F38 main-sync gate run 51183181666 (F38 + F26 MaterialX) (D3 L3).
+
+Remedies proposed in the inbox (D3 L3, L397, L470, L478, L515): a Ninja link job pool of depth 1 so the big link runs alone; `-Wl,--no-keep-memory`; mold or lld; splitting `Tests` into several executables; making the link wait for the compiles; `build.sh --measure-link-memory` / `tools/ci/local/measure-link-memory.sh` for sizing. Phase 916.1's tasks T1 and T2 cover measuring and choosing among the linker options and the remote pool; T4, T5 and T6 below cover the rest.
 
 ## Phase 916.1: Measure and apply
 
@@ -54,6 +74,24 @@ Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after t
   - files: `tools/ci/local/package.sh`, `.github/workflows/remote-build.yml` (the `--debug-symbols` path), `.github/workflows/ci.yml` (release artifact)
   - approach: if split DWARF is the winner, check that the AppImage's `--debug-symbols` bundle and the release build-tree artifact include the `.dwo` files, and that `gdb -batch -ex 'info line main'` against the release `Tests/Tests` resolves. Otherwise mark this task not needed in Decisions.
   - verify: `addr2line` on a release `Tests/Tests` address resolves a source line.
+  - size: M
+
+- [ ] M916.P1.T4 — Measure the Tests link on the hosted runner, not only in natron-dev
+  - files: `tools/ci/local/build.sh` (`--measure-link-memory` ~10 and ~94, which is debug only; add release), `tools/ci/local/measure-link-memory.sh`, `.github/workflows/remote-build.yml` (the step that runs the measurement and uploads its table)
+  - approach: the OOM is on the 16 GB hosted runner, whose memory, parallel compiles and ninja `-j` differ from natron-dev, so T1's table may not transfer. Lift the debug-only limit of `--measure-link-memory` for the release preset (and `--measure-split-dwarf` where relevant), so one remote gate re-links `Tests/Tests` after the build under `/usr/bin/time -v` and uploads the max RSS and the count of concurrent compiles. Run it for baseline and for each candidate of T1 (`-Wl,--no-keep-memory` with `--reduce-memory-overheads`, mold or lld, split DWARF). Record the runner numbers beside T1's in Decisions.
+  - verify: a remote `build.sh release --tests --measure-link-memory` gate prints and uploads the release link's peak RSS; Decisions has the runner table next to T1's.
+  - size: M
+
+- [ ] M916.P1.T5 — The Tests link starts only after every compile has finished
+  - files: `CMakeLists.txt` (beside the `natron_link` pool ~38-42), `Tests/CMakeLists.txt` (the `Tests` and `GuiTests` targets, a compile-only aggregate target or a ninja `console` pool), `.github/workflows/remote-build.yml` and `.github/workflows/ci.yml` only if a CI flag is needed
+  - approach: two release gates died with GuiTests objects still compiling at `-j4` beside the single link job (D3 L183, L478), so the link's peak adds to the compiles' memory. Make the `Tests` link wait for all object compiles: an `add_dependencies` from `Tests` on a compile-only aggregate of the other targets' objects, or a ninja `console` pool entry for the `Tests` link. Keep `fast` untouched. Measure the build's wall time before and after; accept at most the cost of one link on the critical path. Apply only if T4's measurement shows the overlap matters (peak with compiles beside it above peak alone); otherwise record that in Decisions and mark this task not needed.
+  - verify: a release gate's ninja log shows no compile step running while the `Tests` link runs; five consecutive release PR CI and remote gate runs link without `signal 9`.
+  - size: M
+
+- [ ] M916.P1.T6 — Checkpoint: split `Tests` only if the cheaper options are not enough
+  - files: this milestone file (`## Decisions`)
+  - approach: PM step after T2 and T5 have landed and five release PR CI runs have passed. If any run still dies with `signal 9`, or T4's winner peak is still within about 25% of the runner limit, send the user the measured peaks and the proposal to split `Tests` into several executables (each linking a share of the 284 sources), with the cost: more links and CI wall time, ctest shard mapping changes. Record the user's dated answer. If it is a yes, put it in a new milestone; do not split here (Scope: Out).
+  - verify: `## Decisions` has the user's dated answer, or a note that the five clean runs made the question moot.
   - size: M
 
 **Verification gate:** local release build plus full `ctest` green; T1's script shows the reduced peak; release PR CI and a remote `build.sh release --tests` gate green, five times in a row with no `signal 9` (count failures with FAILED, not passes). Not applicable: GUI check.

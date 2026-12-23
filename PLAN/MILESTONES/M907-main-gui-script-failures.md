@@ -40,9 +40,14 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - `m376_geo_playback.py`'s wrap (inbox L143-145).
 - The panel-open viewer-toolbar race (inbox L21-22). Audit the GUI scripts that measure or press in the viewer right after opening a node panel whose node has a viewer toolbar, and give them a shared wait.
 - `node_icons_present.py`: Cryptomatte, added by M290 - Native Cryptomatte Keyer, has no icon and is not in `KNOWN_MISSING` (inbox 2026-12-19).
+- `m600_nodes_selection.py` "[scene graph] the Scene Graph lists the grid's prim": same family as m337, folded into M907.P1.T1 (D3 L204).
+- `node_icons_present.py`, beyond Cryptomatte: the scan misses the `PLUGINID_KERNEL_*` ids and the Geometry Kernel Graph id, and CardProject25D has no menu icon (D3 L377, L485; M907.P2.T8).
+- `m92_linked_nodes.py` (8 badge checks find no glyph) and `m452_node_error_display.py` ("zoomed out: the caption is hidden", 19 pixels), both on main (D3 L388; M907.P2.T9 and T10).
+- `scene_viewer_guides.py` "[size] the resized camera guide has a pixel clear of the scene's geometry": the empty viewer background is now (34,34,34) (D3 L450; M907.P2.T11).
 - The deprecated `QMouseEvent` overload in `Tests/gui/classic_graph_shift_drop.py` and `Tests/gui/port_graph_util.py`, which fails any script that checks for Python errors (inbox 2026-12-18).
 
 **Out:**
+- `m55_input_pipes.py`: the 15 failures were the test's own panel focus, fixed on M524 - Vertical Node Style's branch (5658c82d82) and now on main with PR #738. Recorded in `## Evidence`, no task (D3 L11).
 - `m211_retouch.py` itself: fixed on the M308 - Knob Label Cleanup branch (the check waits for the "Reset Clone Offset" button). This milestone covers the other scripts only.
 - `m602_viewer_toolbars.py`'s node-handle checks: owned by M864 - USDEditTransform Handles After Rename.
 - `m80_raw.py` and `m76_write.py` failures in M308's gate 5: being diagnosed on the M308 branch.
@@ -64,7 +69,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
 ## Phase 907.1: Product bugs on main
 
 - [ ] M907.P1.T1 — Restore the Scene Graph listing of a viewed geometry scene
-  - files: `Tests/gui/m337_spreadsheet_geo.py` (`scene_graph_section` ~339-370, the wait at ~354-356 on `tree.model().rowCount() > 0`), `Gui/SceneGraphModel.cpp` (lazy fill: `canFetchMore` ~2845, `fetchMore` ~2879), `Gui/SceneGraphPanel.cpp` (the tree ~2655, how the panel picks the viewed node's stage)
+  - files: `Tests/gui/m337_spreadsheet_geo.py` (`scene_graph_section` ~339-370, the wait at ~354-356 on `tree.model().rowCount() > 0`), `Tests/gui/m600_nodes_selection.py` (the check "the Scene Graph lists the grid's prim" ~292), `Gui/SceneGraphModel.cpp` (lazy fill: `canFetchMore` ~2845, `fetchMore` ~2879), `Gui/SceneGraphPanel.cpp` (the tree ~2655, how the panel picks the viewed node's stage)
   - approach:
     - The check fails consistently, not as a flake:
       - in M875 - Groups As Attributes' gate run 50004385817 and its gate 3;
@@ -73,9 +78,10 @@ One task per script. Where the failure is a real product bug, the task fixes the
     - The script moves the `sceneGraph` tab into a new split under the viewer and views a GeoGrid. The tree's root never gains a row.
     - Find the commit with `build.sh --gui Tests/gui/m337_spreadsheet_geo.py --from-run <run>` against gate AppImages of main commits, bisecting between the script's last green run and 75f2add95b.
     - The likely area is how the Scene Graph panel finds its stage when it is moved to a new pane, or when the viewed node is native geometry rather than a USD node: geometry served through the scene index, as M878 - Scene Index Material Bindings and M363 changed.
-    - Fix the product so a viewed geometry node's scene lists. Keep the check as it is.
+    - `m600_nodes_selection.py` fails the same way: "[scene graph] the Scene Graph lists the grid's prim" (33 PASS, 1 FAIL) in M633 - Shared Geometry Group Selection gate g2 (run 50745632540), and on a main-based build without M633 (local Xvfb, 6c41e82382 AppImage). It is the same family as m337's "lists the grid's scene" (also failed in that gate), so one product fix should clear both (D3 L204). Run both scripts on every bisect step.
+    - Fix the product so a viewed geometry node's scene lists. Keep the checks as they are.
     - Record the breaking commit and the cause in Decisions.
-  - verify: `build.sh --gui Tests/gui/m337_spreadsheet_geo.py` passes with zero FAIL lines. Add a ctest regression if the cause is engine-side, for example a Scene Graph model test that a geometry node's stage yields root rows.
+  - verify: `build.sh --gui Tests/gui/m337_spreadsheet_geo.py Tests/gui/m600_nodes_selection.py` passes with zero FAIL lines. Add a ctest regression if the cause is engine-side, for example a Scene Graph model test that a geometry node's stage yields root rows.
   - size: L
 
 - [ ] M907.P1.T2 — The deferred-matching row appears after a load
@@ -129,7 +135,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m114_global_undo.py Tests/gui/m114_python_undo.py Tests/gui/m114_rebuild_undo.py` passes all three with zero FAIL lines.
   - size: M
 
-**Phase 907.1 gate:** one remote GUI gate over m337, m381, m286, m364 and the three m114 scripts, zero FAIL lines, plus the new ctests green.
+**Phase 907.1 gate:** one remote GUI gate over m337, m600_nodes_selection, m381, m286, m364 and the three m114 scripts, zero FAIL lines, plus the new ctests green.
 
 ## Phase 907.2: Script races and wrong checks
 
@@ -206,13 +212,73 @@ One task per script. Where the failure is a real product bug, the task fixes the
 
 - [ ] M907.P2.T7 — node_icons_present: list Cryptomatte until it has an icon
   - files: `Tests/gui/node_icons_present.py` (`KNOWN_MISSING` ~34)
-  - approach: M290 - Native Cryptomatte Keyer (#694) added a native Cryptomatte node with no menu icon, and it is not in `KNOWN_MISSING`, so the script fails on main. Add its id to the set, in the style of the other entries. M825 - Icons For Remaining Native Nodes draws its icon and empties the set.
+  - approach: M290 - Native Cryptomatte Keyer (#694) added a native Cryptomatte node with no menu icon, and it is not in `KNOWN_MISSING`, so the script fails on main. Add its id to the set, in the style of the other entries. M825 - Icons For Remaining Native Nodes draws its icon and empties the set. The other two causes of the same script's failures on main (the kernel ids and CardProject25D) are M907.P2.T8's.
   - verify: a remote GUI gate over `node_icons_present.py`, zero FAIL lines.
   - size: M
 
-**Phase 907.2 gate:** one remote GUI gate over m177 (×3), m127, m600, scene_viewer_budget, m376 (×3) and every script P2.T4 changed, zero FAIL lines.
+- [ ] M907.P2.T8 — node_icons_present: scan the Kernel structure nodes, and CardProject25D's icon
+  - files: `Tests/gui/node_icons_present.py` (`SPEC_BLOCK`, `SPEC_ASSIGN`, `NOT_NODESPEC` ~46-48, `KNOWN_MISSING` ~34, the "[native plug-ins]" check ~123 and the "[menu icons]" check ~140), the Kernel nodes' registration under `Engine/Nodes/` (find it from `PLUGINID_KERNEL_CODE`, `PLUGINID_KERNEL_CONTEXT`, `PLUGINID_KERNEL_FORLOOPBEGIN`, `PLUGINID_KERNEL_FORLOOPEND` and `PLUGINID_NATRON_GEOKERNELGRAPH`), CardProject25D's and Cryptomatte's NodeSpecs
+  - approach:
+    - On main (510484031a, and again 799a9728ff) the script fails two checks (D3 L377, L485):
+      - "[native plug-ins] every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id" misses 16 `PLUGINID_KERNEL_*` ids (KERNEL_CODE, KERNEL_CONTEXT, KERNEL_FORLOOPBEGIN, KERNEL_FORLOOPEND, ...) and `PLUGINID_NATRON_GEOKERNELGRAPH`;
+      - "[menu icons] every native node's menu entry has an icon" finds CardProject25D and Cryptomatte iconless (Cryptomatte is M907.P2.T7's).
+    - **The Kernel ids:** read how the kernel nodes register (a shared structure-node table, a `getPluginID()` override, or a layout like the shader ids in `NOT_NODESPEC`). If they have no NodeSpec, add the ids to `NOT_NODESPEC` with a comment saying how they register, or teach the scan the form they use. If they have a NodeSpec the scan skips, extend the regexes. Do not weaken the check for other ids.
+    - **CardProject25D:** M981 - Icons For CardProject25D And Cryptomatte draws its icon. Do not draw it here; if M981 has not landed, add its id to `KNOWN_MISSING` in the style of the other entries, so M981 empties it.
+    - Every until-M825 entry in `KNOWN_MISSING` stays reported, not failed.
+  - verify: `build.sh --gui Tests/gui/node_icons_present.py` passes with zero FAIL lines, and a temporary extra `#define PLUGINID_TEST_X "X"` under `Engine/Nodes/` still makes the "[native plug-ins]" check fail (run id in the commit message).
+  - size: M
+
+- [ ] M907.P2.T9 — m92: read the Linked Node badges through the decoration hook
+  - files: `Tests/gui/m92_linked_nodes.py` (`lines()` ~134-153, `line_items` ~155-161, the badge crop ~120-131, and the 8 checks that read `c["glyph"]`, ~367-479), `Tests/gui/vertical_node_style.py` (`decoration_rects` ~100-110, the `nodeDecorationRects` hook), `Gui/NodeGraph.cpp` (`NodeGraph::nodeDecorationRects` ~920, to read what it lists for a Linked Node)
+  - approach:
+    - Eight checks count or crop the Linked Node badges and find none (`glyph: 0`), though the badges are drawn. The script looks for one graphics item per badge by tooltip ("is a Linked Node"); since M118 - Large Graph GUI Responsiveness one layer item per node draws the badges, so no item carries that tooltip.
+    - The failure is the same 8 checks on two M524 builds (runs 50841613629 and 50890507995). It was not run on a build without M524, because that local run had no PySide6.QtTest (D3 L388). First run it on a current-main gate to confirm it fails there too.
+    - Read the badges the way `vertical_node_style.py` does: `decoration_rects(node)` returns `(name, shown, rect)`, and the Linked Node glyph is one `badge:<kind>` entry. Replace the `glyph` count with the number of visible Linked Node badges from the hook, and the badge crop with that rect. Keep the line counts (`nodes`, `knob`, `expression`) as they are if their items still carry the tooltips.
+    - If the hook lists no Linked Node badge name, add it to the hook's list (a product-side change in the graph) with a test in `Tests/` or in `vertical_node_style.py`, rather than reading pixels.
+  - verify: `build.sh --gui Tests/gui/m92_linked_nodes.py Tests/gui/vertical_node_style.py` passes with zero FAIL lines; a temporary run with the badge not drawn (the Linked Node flag off) fails the glyph checks (run id in the commit message).
+  - size: M
+
+- [ ] M907.P2.T10 — m452: the zoomed-out caption check must not count the error border
+  - files: `Tests/gui/m452_node_error_display.py` ("zoomed out" section ~315-330: `below` rect ~324, `count_colour`, `ERROR_COLOUR`), `Gui/NodeGui.cpp` (`_messageCaption`, `nodeMessageCaption` ~1348) and `Gui/NodeGraphLowDetailLayer.cpp` (the low-detail paint)
+  - approach:
+    - "zoomed out: the caption is hidden (19 pixels)" fails with the same 19 pixels on both M524 builds and on a build without any M524 commit (run 50876848907), so it predates M524. The picture shows no caption; the 19 red pixels may be the bottom line of the node's red error border, which the `below` rect (starting 1 px under the box) can include. Not confirmed (D3 L388).
+    - Save the `below` crop with the 19 pixels marked and list their coordinates against the node box's bottom edge. **If they lie on the box's border or its antialiased edge:** start the rect below the border (the border width scaled by the zoom), and assert the caption's own rows (those under the border) hold zero error pixels. **If they sit in the caption's row band:** the low-detail paint still draws a caption at this zoom, a product bug: hide it, keep the check.
+    - Record which in Decisions.
+  - verify: `build.sh --gui Tests/gui/m452_node_error_display.py` passes with zero FAIL lines; a temporary run with the caption forced visible at the low zoom fails the check (run id in the commit message).
+  - size: M
+
+- [ ] M907.P2.T11 — scene_viewer_guides: the viewer background is now (34,34,34)
+  - files: `Tests/gui/scene_viewer_guides.py` (`is_background` ~192-194, `clear_point` ~196-225, the "[size] the resized camera guide has a pixel clear of the scene's geometry" check), the viewer's empty-view colour and grid in `Gui/` and the Hydra viewer (find the commit that changed it with `git log -S` on the background constant)
+  - approach:
+    - The check fails on branches based on main 510484031a: gate runs 50928360210 (M778 - USDLight Full Schema) and 50931055008 (M720 - Level-Set Isosurface Display). Cause: the empty viewer background is now (34,34,34), and `is_background` accepts green 50-140 only (D3 L450).
+    - M778's branch lowers the floor to 30 (4d8ffd31d9), and the fix is now on main. Run the script on a current-main gate and record that it passes.
+    - Then find what changed the viewer's empty background to (34,34,34) and when: bisect with `git log` on the viewer's clear colour and grid drawing between the script's last green run and 510484031a. Record the commit and whether the change was intended. The viewer shows data exactly: a background change must be an intended theme or colour-management change, not a display transform on the picture. If it was unintended, fix the product and set the floor back to the old value.
+    - If it was intended, keep M778's lower floor, but derive the background from the viewer's own clear colour (read the pixel of an empty viewer once) instead of a green range, so a future theme change cannot break the check.
+  - verify: `build.sh --gui Tests/gui/scene_viewer_guides.py` passes with zero FAIL lines on current main; Decisions names the commit that changed the background and whether it was intended.
+  - size: M
+
+**Phase 907.2 gate:** one remote GUI gate over m177 (×3), m127, m600, scene_viewer_budget, m376 (×3), node_icons_present, m92_linked_nodes, m452_node_error_display, scene_viewer_guides and every script P2.T4 changed, zero FAIL lines.
 
 **Verification gate:** a full remote gate with `--gui` over every script in this milestone, plus the new ctests, with zero FAIL lines; PR CI (debug, release) green. UI screenshots are not needed (no visible UI change), unless P1.T1 or P1.T4 changes what a panel shows.
+
+## Evidence
+
+Reports filed against these scripts after the milestone was planned. (D3 L…) marks reports from the 2026-12-22 inbox drain, by their `PLAN/INBOX.md` line numbers before that drain.
+
+**m55_input_pipes.py (no task).** Fails 15 checks on main without M524 - Vertical Node Style; the same failures on the M778 and F26-sync gate AppImages. The cause is the test: `close_all_panels()` leaves focus on the root NodeGraph, so each new Group opens its graph as the current tab, and the copy/paste, Backspace and pipe checks hit the group graph or no graph. Fixed in the test on milestone/m524-vertical-node-style (5658c82d82); M524 is now merged to main (PR #738), so any lane gating this script before that merge saw the same 15 failures (D3 L11). Confirm it in the full GUI gate.
+
+**m600_nodes_selection.py** "[scene graph] the Scene Graph lists the grid's prim" (33 PASS, 1 FAIL): M633 - Shared Geometry Group Selection gate g2 run 50745632540, and a main-based build without M633 (local Xvfb, 6c41e82382 AppImage). Same family as m337 (D3 L204). In M907.P1.T1.
+
+**node_icons_present.py.**
+- M486 - Channel Network Core gate run 50882278035, on main 510484031a: the scan misses 16 `PLUGINID_KERNEL_*` ids and `PLUGINID_NATRON_GEOKERNELGRAPH`; CardProject25D and Cryptomatte have no menu icon and are not in the known-missing list (D3 L377).
+- M486 gate (run 50973..., branch based on main 799a9728ff): "[native plug-ins] every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id" misses `PLUGINID_KERNEL_CODE`, `KERNEL_CONTEXT`, `KERNEL_FORLOOPBEGIN`, `KERNEL_FORLOOPEND` and the rest; "[menu icons]" finds CardProject25D and Cryptomatte iconless (D3 L485).
+- Every gate that includes the script is red until it is fixed. In M907.P2.T7 and T8.
+
+**m92_linked_nodes.py.** 8 checks count or crop Linked Node badges and find none (`glyph: 0`): M524 builds, runs 50841613629 and 50890507995 (D3 L388). In M907.P2.T9.
+
+**m452_node_error_display.py.** "zoomed out: the caption is hidden (19 pixels)": the same 19 pixels on both M524 builds and on a build without any M524 commit (run 50876848907) (D3 L388). In M907.P2.T10.
+
+**scene_viewer_guides.py.** "[size] the resized camera guide has a pixel clear of the scene's geometry": gate runs 50928360210 (M778 - USDLight Full Schema) and 50931055008 (M720 - Level-Set Isosurface Display), on main 510484031a (D3 L450). In M907.P2.T11.
 
 ## Decisions
 

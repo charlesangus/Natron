@@ -1122,6 +1122,13 @@ public:
     /**
      * @brief How a drag snaps: mode is a SceneGizmo::SnapModeEnum, the steps are as in
      * SceneGizmo::SnapSettings. Grid snapping uses getDragGridSpacing().
+     *
+     * target is a Settings::Viewer3DSnapTargetEnum: what of the drawn scene a move lands on, found
+     * by findSnapTarget(), with its kind (a SceneGizmo::SnapTargetKindEnum, 0 for nothing found)
+     * in hitKind and its world point in hitPoint; hitNormal is a surface's unit normal, an edge's
+     * unit direction, or zero.
+     * upAxis is the moved objects' own axis (0 to 2) that is their up, and contact a
+     * Settings::Viewer3DSnapContactEnum.
      **/
     struct TransformSnap {
         // A constructor rather than member initializers, so TransformSnap() can be a default
@@ -1131,6 +1138,13 @@ public:
             , translateStep(0.)
             , rotateStep(0.)
             , scaleStep(0.)
+            , target(0)
+            , alignToNormal(false)
+            , upAxis(1)
+            , contact(0)
+            , hitKind(0)
+            , hitPoint { 0., 0., 0. }
+            , hitNormal { 0., 0., 0. }
         {
         }
 
@@ -1138,7 +1152,37 @@ public:
         double translateStep;
         double rotateStep;
         double scaleStep;
+        int target;
+        bool alignToNormal;
+        int upAxis;
+        int contact;
+        int hitKind;
+        double hitPoint[3];
+        double hitNormal[3];
     };
+
+    /**
+     * @brief What of the drawn scene a move to the pixel (x, y) of the drag under way lands on, of
+     * snap.target's kind, into snap's hit fields: for Surface the nearest surface drawn under the
+     * pixel, for Vertex or Edge the drawn mesh point or edge point projected nearest the pixel
+     * within 10 pixels, on a face drawn near it. The prims the drag moves are not landed on.
+     * False, leaving hitKind 0, when nothing is there or the drag is no move of the stage's prims.
+     **/
+    bool findSnapTarget(double x, double y, int width, int height, TransformSnap* snap, bool* busy = nullptr);
+
+    /**
+     * @brief The snap target the latest move of the drag under way landed on, or false for none:
+     * its SceneGizmo::SnapTargetKindEnum, world point, and as in TransformSnap::hitNormal its
+     * normal or direction. Any thread.
+     **/
+    bool getSnapMarker(int* kind, double point[3], double normal[3]) const;
+
+    /**
+     * @brief For a drag of geometry components or a geometry node's handle, what its snap contact
+     * is measured from: the world corners of the moved geometry's bounds or its points, xyz after
+     * xyz, and its axes, row after row. Prims' drags measure their own at beginTransformDrag().
+     **/
+    void setDragSnapShape(const std::vector<double>& corners, const double axes[9]);
 
     // The spacing of the grid as drawn when the drag under way began, in scene units; 0 with none.
     double getDragGridSpacing() const;
@@ -2003,6 +2047,16 @@ public:
     const QList<QAction*>& getSnapActions() const;
 
     /**
+     * @brief Adds to menu what moves land on (snapSurface, snapVertex, snapEdge, none checked
+     * for none), snapAlignToNormal, and the Up Axis (snapUpAxisX/Y/Z) and Contact
+     * (snapContactBoundsBottom, snapContactPivot) submenus.
+     **/
+    void addSnapTargetActions(QMenu* menu) const;
+
+    // A Settings::Viewer3DSnapTargetEnum.
+    void setSnapTarget(int target);
+
+    /**
      * @brief Snapping, and its mode, as the Viewer 3D Snap preferences, shared by every scene
      * viewer. A drag snaps to increments while Ctrl is down, and the other way from the preference
      * while the snap hold key is down; isSnapping() says how a drag without Ctrl would snap now.
@@ -2498,7 +2552,11 @@ private:
      **/
     void publishTransformState();
 
-    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode.
+    /**
+     * @brief Mirrors snapping into natronSceneSnap, natronSceneSnapHeld, natronSceneSnapMode,
+     * natronSceneSnapTarget ("none", "surface", "vertex" or "edge"), natronSceneSnapAlignToNormal,
+     * natronSceneSnapUpAxis (0 to 2) and natronSceneSnapContact ("boundsBottom" or "pivot").
+     **/
     void publishSnapState();
 
     // Forgets the mouse gesture under way.

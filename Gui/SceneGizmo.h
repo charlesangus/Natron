@@ -200,10 +200,36 @@ enum SnapModeEnum {
     eSnapModeIncrements
 };
 
+enum SnapTargetKindEnum {
+    eSnapTargetNone = 0,
+    // A point on a drawn surface, with the surface's normal there.
+    eSnapTargetSurface,
+    // A drawn mesh point.
+    eSnapTargetVertex,
+    // The nearest point of a drawn mesh edge.
+    eSnapTargetEdge
+};
+
+/**
+ * @brief A world point of the scene a translate drag lands on, found by the caller under the
+ * pointer. normal is the surface's unit normal, for an edge the unit direction along it, and
+ * otherwise zero; only a surface's is turned to.
+ **/
+struct SnapTarget {
+    SnapTargetKindEnum kind = eSnapTargetNone;
+    PXR_NS::GfVec3d point = PXR_NS::GfVec3d(0.);
+    PXR_NS::GfVec3d normal = PXR_NS::GfVec3d(0.);
+};
+
 /**
  * @brief How a drag's change is rounded. gridSpacing is in world units; translateStep is in
  * translate units along an axis, rotateStep in degrees, scaleStep a step of the scale factor. A
  * spacing or step that is not positive leaves its kind of change free.
+ *
+ * A target, when it has a kind, wins over mode for arrows and planes: contact, the world point of
+ * the dragged objects that lands on it as they were at the press, goes to the target, and with
+ * alignToNormal the objects turn about the landed contact so that up, their world up direction at
+ * the press, follows the target's normal.
  **/
 struct SnapSettings {
     SnapModeEnum mode = eSnapModeNone;
@@ -211,6 +237,19 @@ struct SnapSettings {
     double translateStep = 0.;
     double rotateStep = 0.;
     double scaleStep = 0.;
+    SnapTarget target;
+    PXR_NS::GfVec3d contact = PXR_NS::GfVec3d(0.);
+    bool alignToNormal = false;
+    PXR_NS::GfVec3d up = PXR_NS::GfVec3d(0., 1., 0.);
+};
+
+/**
+ * @brief A drag snapped to a target: delta is the world change (a Gf matrix, W -> W * delta) it
+ * makes, which a turn to the target's normal leaves no single knob change for.
+ **/
+struct SnapResult {
+    bool snapped = false;
+    PXR_NS::GfMatrix4d delta = PXR_NS::GfMatrix4d(1.);
 };
 
 /**
@@ -236,6 +275,11 @@ struct RotateTrack {
  * stops where it passes closest to the grid. Increments round the change itself, a scale factor
  * to at least one step, or 0.001 if that is smaller. A ring's turn follows track, if given,
  * across the successive calls of one drag, so that it continues past 180 degrees.
+ *
+ * With a snap target, an arrow moves contact to the point of its line nearest the target, and a
+ * plane moves contact onto the target itself, out of the plane, *change and *second then being
+ * the part of that move in the plane. *result, if given, says whether the target was used and the
+ * world change it makes, turn included; true even where the pointer alone says nothing.
  **/
 bool computeDragChange(const View& view,
                        const Frame& frame,
@@ -245,7 +289,8 @@ bool computeDragChange(const View& view,
                        double* change,
                        double* second = nullptr,
                        const SnapSettings& snap = SnapSettings(),
-                       RotateTrack* track = nullptr);
+                       RotateTrack* track = nullptr,
+                       SnapResult* result = nullptr);
 
 // The axes the plane handle across axis moves along: the one after it, then the one after that.
 inline int

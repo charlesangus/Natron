@@ -911,6 +911,65 @@ const int kComponentPeakHandle = SceneGizmo::kNumAllHandles;
 const double kComponentPeakDistance = 1.3;
 const double kComponentPeakSize = 0.08;
 
+// How near the pointer, in pixels, a point or edge is landed on.
+const int kSnapRadiusPixels = 10;
+// Surface, Vertex, Edge, Align To Normal, the three up axes and the two contacts.
+const int kNumSnapTargetActions = 9;
+
+// A drawn mesh's points in the world and its faces, as a vertex or edge snap reads them.
+struct DrawnMesh {
+    std::vector<GfVec3d> points;
+    // Where each face's point indices start in indices, with one more for the end of the last.
+    std::vector<int> starts;
+    VtIntArray indices;
+};
+
+// Gf maps row vectors, geometry edits column vectors.
+GeoMatrix4
+geoMatrixOf(const GfMatrix4d& m)
+{
+    GeoMatrix4 out;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            out[std::size_t(r * 4 + c)] = m[c][r];
+        }
+    }
+
+    return out;
+}
+
+/**
+ * @brief The point of the segment a..b nearest the ray from origin along direction, which need
+ * not be of unit length. False when the segment is a single point.
+ **/
+bool
+closestEdgePoint(const GfVec3d& a,
+                 const GfVec3d& b,
+                 const GfVec3d& origin,
+                 const GfVec3d& direction,
+                 GfVec3d* point)
+{
+    const GfVec3d edge = b - a;
+    const double edgeLength2 = edge.GetLengthSq();
+    const double rayLength2 = direction.GetLengthSq();
+    if ((edgeLength2 <= 1e-24) || (rayLength2 <= 1e-24)) {
+        return false;
+    }
+    const GfVec3d between = a - origin;
+    const double cross = GfDot(edge, direction);
+    const double denominator = edgeLength2 * rayLength2 - cross * cross;
+    double t = 0.;
+    if (std::abs(denominator) > 1e-24 * edgeLength2 * rayLength2) {
+        t = (cross * GfDot(between, direction) - rayLength2 * GfDot(between, edge)) / denominator;
+    } else {
+        // Seen end on, the nearer end stands for the edge.
+        t = (GfDot(b - origin, direction) < GfDot(between, direction)) ? 1. : 0.;
+    }
+    *point = a + edge * std::clamp(t, 0., 1.);
+
+    return true;
+}
+
 // A budget box is boxMin..boxMax mapped by its instance's rows, row vectors on the left as
 // SceneViewBudget::Instances::instanceTransform() has them; a marker sits at the box's centre.
 const char* const kBudgetBoxVertexShader = "#version 330 core\n"
@@ -2063,6 +2122,22 @@ struct SceneViewportRenderer::Implementation {
     double dragChange = 0.;
     double dragSecond = 0.;
     bool dragChanged = false;
+    // The moved prims' bounds as world corners and their up axes at the press, which a snap's
+    // contact is measured from; the moved prims' paths, which snap targets are not looked for on.
+    std::vector<GfVec3d> dragSnapCorners;
+    GfVec3d dragSnapAxes[3] = { GfVec3d(1., 0., 0.), GfVec3d(0., 1., 0.), GfVec3d(0., 0., 1.) };
+    std::vector<std::string> dragSnapExcluded;
+    // The world change of the latest move when it snapped to a target, which every drawing of the
+    // drag under way takes rather than the change's values; read by the render thread.
+    mutable std::mutex snapDeltaMutex;
+    bool dragSnapped = false;
+    GfMatrix4d dragSnapDelta = GfMatrix4d(1.);
+    // The target the latest move landed on, for the marker drawn at it.
+    int snapMarkerKind = 0;
+    GfVec3d snapMarkerPoint = GfVec3d(0.);
+    GfVec3d snapMarkerNormal = GfVec3d(0.);
+    // The meshes a vertex or edge snap of the drag under way has read, by render index path.
+    std::map<SdfPath, std::unique_ptr<DrawnMesh>> dragSnapMeshes;
     // The selection handles' options. persistentPaths is the selection when persistent was set;
     // detachedOrigin is taken from the first frame computed once detached.
     bool pivotMode = false;
@@ -4262,14 +4337,201 @@ struct SceneViewportRenderer::Implementation {
     }
 
     /**
+     * @brief Measures what a snap of the drag being begun lands and leaves out: the moved prims,
+     * dragPrims or dragOpTargets, their bounds' world corners, and the current one's axes. Before
+     * any preview moves them. Needs stageMutex.
+     **/
+    void measureSnapShape()
+    {
+        const UsdStageRefPtr stage = currentStage();
+        if (!stage) {
+            return;
+        }
+        std::vector<std::string> paths;
+        for (const SceneTransformPrim& prim : dragPrims) {
+            paths.push_back(prim.path);
+        }
+        for (const std::pair<std::string, GfMatrix4d>& target : dragOpTargets) {
+            paths.push_back(target.first);
+        }
+        const UsdTimeCode time(timeCode());
+        UsdGeomBBoxCache bboxes(time, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
+        UsdGeomXformCache xforms(time);
+        GfMatrix4d current(1.);
+        bool hasCurrent = false;
+        for (const std::string& path : paths) {
+            // An instance's path names its instancer, which moves with it.
+            const std::string primPath = path.substr(0, path.find('<'));
+            if (!SdfPath::IsValidPathString(primPath)) {
+                continue;
+            }
+            const UsdPrim prim = stage->GetPrimAtPath(SdfPath(primPath));
+            if (!prim) {
+                continue;
+            }
+            dragSnapExcluded.push_back(primPath);
+            const GfBBox3d box = bboxes.ComputeWorldBound(prim);
+            const GfRange3d& range = box.GetRange();
+            if (!range.IsEmpty()) {
+                for (int corner = 0; corner < 8; ++corner) {
+                    dragSnapCorners.push_back(box.GetMatrix().Transform(range.GetCorner(corner)));
+                }
+            }
+        }
+        if (!dragPrims.empty()) {
+            current = SceneTransformWidget::loadMatrix(dragPrims.back().world);
+            hasCurrent = true;
+        } else if (!dragOpTargets.empty() && SdfPath::IsValidPathString(dragOpTargets.front().first)) {
+            const UsdPrim prim = stage->GetPrimAtPath(SdfPath(dragOpTargets.front().first));
+            if (prim && prim.IsA<UsdGeomXformable>()) {
+                current = xforms.GetLocalToWorldTransform(prim);
+                hasCurrent = true;
+            }
+        }
+        if (hasCurrent) {
+            const GfVec3d rows[3] = { current.GetRow3(0), current.GetRow3(1), current.GetRow3(2) };
+            GfVec3d square[3];
+            if (orthonormalize(rows, square)) {
+                std::copy(square, square + 3, dragSnapAxes);
+            }
+        }
+    } // measureSnapShape
+
+    /**
+     * @brief The point of the moved objects that lands on a snap target, for contact (a
+     * Settings::Viewer3DSnapContactEnum) and upAxis, and the world up direction then turned to its
+     * normal: the middle of the bottom of their bounds' box along the current prim's axes, else
+     * the handles' origin.
+     **/
+    void snapContact(int contact,
+                     int upAxis,
+                     GfVec3d* point,
+                     GfVec3d* up) const
+    {
+        const int axis = std::clamp(upAxis, 0, 2);
+        *up = dragSnapAxes[axis];
+        *point = dragFrame.origin;
+        if ((contact != (int)Settings::eViewer3DSnapContactBoundsBottom) || dragSnapCorners.empty()) {
+            return;
+        }
+        double low[3], high[3];
+        for (int i = 0; i < 3; ++i) {
+            low[i] = std::numeric_limits<double>::infinity();
+            high[i] = -std::numeric_limits<double>::infinity();
+        }
+        for (const GfVec3d& corner : dragSnapCorners) {
+            for (int i = 0; i < 3; ++i) {
+                const double along = GfDot(corner, dragSnapAxes[i]);
+                low[i] = std::min(low[i], along);
+                high[i] = std::max(high[i], along);
+            }
+        }
+        GfVec3d bottom(0.);
+        for (int i = 0; i < 3; ++i) {
+            bottom += dragSnapAxes[i] * ((i == axis) ? low[i] : 0.5 * (low[i] + high[i]));
+        }
+        *point = bottom;
+    }
+
+    // The mesh drawn at a pick hit's path, read once per drag; null for anything else.
+    const DrawnMesh* drawnMesh(const SdfPath& path)
+    {
+        std::map<SdfPath, std::unique_ptr<DrawnMesh>>::iterator found = dragSnapMeshes.find(path);
+        if (found != dragSnapMeshes.end()) {
+            return found->second.get();
+        }
+        std::unique_ptr<DrawnMesh> mesh;
+        VtVec3fArray points;
+        GfMatrix4d toWorld;
+        VtIntArray counts;
+        VtIntArray indices;
+        if (engine && engine->getDrawnMesh(path, &points, &toWorld, &counts, &indices)) {
+            mesh = std::make_unique<DrawnMesh>();
+            mesh->points.reserve(points.size());
+            for (const GfVec3f& point : points) {
+                mesh->points.push_back(toWorld.Transform(GfVec3d(point)));
+            }
+            mesh->starts.reserve(counts.size() + 1);
+            int start = 0;
+            for (int count : counts) {
+                mesh->starts.push_back(start);
+                start += std::max(0, count);
+            }
+            mesh->starts.push_back(start);
+            mesh->indices = indices;
+            // Faces counted past the end of the indices are not drawn.
+            for (int& at : mesh->starts) {
+                at = std::min<int>(at, int(indices.size()));
+            }
+        }
+        const DrawnMesh* drawn = mesh.get();
+        dragSnapMeshes[path] = std::move(mesh);
+
+        return drawn;
+    }
+
+    void setSnapMarker(int kind,
+                       const GfVec3d& point,
+                       const GfVec3d& normal)
+    {
+        std::lock_guard<std::mutex> lock(snapDeltaMutex);
+        snapMarkerKind = kind;
+        snapMarkerPoint = point;
+        snapMarkerNormal = normal;
+    }
+
+    // The world change of a drag of handle by change: its snapped change when it has one.
+    static GfMatrix4d changeDelta(const SceneGizmo::Frame& frame,
+                                  int handle,
+                                  const SceneTransform::Change& change)
+    {
+        if (change.snapped) {
+            return SceneTransformWidget::loadMatrix(change.delta);
+        }
+
+        return SceneTransformWidget::computeDelta(frame, handle, change.value, change.second);
+    }
+
+    // The world change the drag under way is drawn with, from the latest move's values unless it snapped.
+    GfMatrix4d previewDelta(const SceneGizmo::Frame& frame,
+                            int handle,
+                            double value,
+                            double second) const
+    {
+        {
+            std::lock_guard<std::mutex> lock(snapDeltaMutex);
+            if (dragSnapped) {
+                return dragSnapDelta;
+            }
+        }
+
+        return SceneTransformWidget::computeDelta(frame, handle, value, second);
+    }
+
+    bool previewSnapped() const
+    {
+        std::lock_guard<std::mutex> lock(snapDeltaMutex);
+
+        return dragSnapped;
+    }
+
+    void setPreviewSnap(const SceneTransform::Change& change)
+    {
+        std::lock_guard<std::mutex> lock(snapDeltaMutex);
+        dragSnapped = change.snapped;
+        dragSnapDelta = changeDelta(dragFrame, dragHandle, change);
+    }
+
+    /**
      * @brief The world change of each of dragPrims for change: the handle's delta, except that in
-     * Local space a turn or stretch is about each prim's own frame.
+     * Local space a turn or stretch is about each prim's own frame. A snapped change moves them all
+     * alike.
      **/
     std::vector<GfMatrix4d> computePrimDeltas(const SceneTransform::Change& change) const
     {
-        const GfMatrix4d delta = SceneTransformWidget::computeDelta(dragFrame, dragHandle, change.value, change.second);
+        const GfMatrix4d delta = changeDelta(dragFrame, dragHandle, change);
         const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(dragHandle);
-        const bool own = (dragPrimFrames.size() == dragPrims.size()) && (kind != SceneGizmo::eHandleKindTranslate) && (kind != SceneGizmo::eHandleKindPlane);
+        const bool own = !change.snapped && (dragPrimFrames.size() == dragPrims.size()) && (kind != SceneGizmo::eHandleKindTranslate) && (kind != SceneGizmo::eHandleKindPlane);
         std::vector<GfMatrix4d> deltas;
 
         for (std::size_t i = 0; i < dragPrims.size(); ++i) {
@@ -4306,7 +4568,7 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         if ((dragHandle != SceneGizmo::kNoHandle) && dragSelection && (pivotMode || detached)) {
-            *frame = moveFrame(dragFrame, SceneTransformWidget::computeDelta(dragFrame, dragHandle, dragChange, dragSecond));
+            *frame = moveFrame(dragFrame, previewDelta(dragFrame, dragHandle, dragChange, dragSecond));
 
             return true;
         }
@@ -4466,8 +4728,8 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         const bool dragged = (dragHandle != SceneGizmo::kNoHandle) && !dragSelection;
-        if (dragged && !opHandlesOwn()) {
-            *frame = moveFrame(dragFrame, SceneTransformWidget::computeDelta(dragFrame, dragHandle, dragChange, dragSecond));
+        if (dragged && (!opHandlesOwn() || previewSnapped())) {
+            *frame = moveFrame(dragFrame, previewDelta(dragFrame, dragHandle, dragChange, dragSecond));
 
             return true;
         }
@@ -4510,7 +4772,7 @@ struct SceneViewportRenderer::Implementation {
             return true;
         }
         if (dragHandle != SceneGizmo::kNoHandle) {
-            *frame = moveFrame(dragFrame, SceneTransformWidget::computeDelta(dragFrame, componentGizmoHandle(dragHandle), componentDragChange.load(), componentDragSecond.load()));
+            *frame = moveFrame(dragFrame, previewDelta(dragFrame, componentGizmoHandle(dragHandle), componentDragChange.load(), componentDragSecond.load()));
 
             return true;
         }
@@ -4558,7 +4820,7 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         if (dragHandle != SceneGizmo::kNoHandle) {
-            *frame = moveFrame(dragFrame, SceneTransformWidget::computeDelta(dragFrame, dragHandle, geoDragChange.load(), geoDragSecond.load()));
+            *frame = moveFrame(dragFrame, previewDelta(dragFrame, dragHandle, geoDragChange.load(), geoDragSecond.load()));
 
             return true;
         }
@@ -4577,7 +4839,7 @@ struct SceneViewportRenderer::Implementation {
             lines = geoOutline;
         }
         if (dragHandle != SceneGizmo::kNoHandle) {
-            const GfMatrix4d delta = SceneTransformWidget::computeDelta(dragFrame, dragHandle, geoDragChange.load(), geoDragSecond.load());
+            const GfMatrix4d delta = previewDelta(dragFrame, dragHandle, geoDragChange.load(), geoDragSecond.load());
             for (std::vector<GfVec3d>& line : lines) {
                 for (GfVec3d& p : line) {
                     p = delta.Transform(p);
@@ -4858,12 +5120,108 @@ struct SceneViewportRenderer::Implementation {
             glEnd();
         }
         glLineWidth(1.f);
+        drawSnapMarker(view);
 
         glMatrixMode(GL_MODELVIEW);
         glPopMatrix();
         glMatrixMode(GL_PROJECTION);
         glPopMatrix();
     } // drawTransformHandles
+
+    /**
+     * @brief Where the drag under way landed, kept a constant size on screen: a dot on a point, a
+     * short line along an edge, a disc lying on a surface with its normal standing out of it.
+     * Drawn in world space with the view's matrices loaded.
+     **/
+    void drawSnapMarker(const SceneGizmo::View& view) const
+    {
+        int kind;
+        GfVec3d point, normal;
+        {
+            std::lock_guard<std::mutex> lock(snapDeltaMutex);
+            kind = snapMarkerKind;
+            point = snapMarkerPoint;
+            normal = snapMarkerNormal;
+        }
+        if ((kind == SceneGizmo::eSnapTargetNone) || (dragHandle == SceneGizmo::kNoHandle)) {
+            return;
+        }
+        // World units per pixel at the marker, from how far one pixel's step across the view lands.
+        GfVec2d centre;
+        if (!SceneGizmo::project(view, point, &centre)) {
+            return;
+        }
+        GfVec3d origin, direction;
+        SceneGizmo::pickRay(view, centre, &origin, &direction);
+        GfVec3d sideOrigin, sideDirection;
+        SceneGizmo::pickRay(view, centre + GfVec2d(1., 0.), &sideOrigin, &sideDirection);
+        const double depth = GfDot(point - origin, direction) / std::max(direction.GetLengthSq(), 1e-24);
+        const double pixel = ((sideOrigin + sideDirection * depth) - (origin + direction * depth)).GetLength();
+        if (!(pixel > 0.) || !std::isfinite(pixel)) {
+            return;
+        }
+        static const float markerColour[3] = { 1.f, 0.55f, 0.1f };
+        glColor4f(markerColour[0], markerColour[1], markerColour[2], 1.f);
+        if (kind == SceneGizmo::eSnapTargetVertex) {
+            glPointSize(9.f);
+            glBegin(GL_POINTS);
+            glVertex3d(point[0], point[1], point[2]);
+            glEnd();
+            glPointSize(1.f);
+
+            return;
+        }
+        if ((kind == SceneGizmo::eSnapTargetEdge) && (normal.GetLength() > 0.5)) {
+            const GfVec3d half = normal.GetNormalized() * (12. * pixel);
+            glLineWidth(3.f);
+            glBegin(GL_LINES);
+            glVertex3d(point[0] - half[0], point[1] - half[1], point[2] - half[2]);
+            glVertex3d(point[0] + half[0], point[1] + half[1], point[2] + half[2]);
+            glEnd();
+            glPointSize(6.f);
+            glBegin(GL_POINTS);
+            glVertex3d(point[0], point[1], point[2]);
+            glEnd();
+            glPointSize(1.f);
+            glLineWidth(1.f);
+
+            return;
+        }
+        // A surface seen without a normal still shows where it was hit, facing the eye.
+        const GfVec3d facing = (normal.GetLength() > 0.5) ? normal.GetNormalized() : -direction.GetNormalized();
+        GfVec3d across = GfCross(facing, GfVec3d(1., 0., 0.));
+        if (across.GetLength() < 0.1) {
+            across = GfCross(facing, GfVec3d(0., 1., 0.));
+        }
+        across.Normalize();
+        const GfVec3d other = GfCross(facing, across);
+        const double radius = 10. * pixel;
+        const int segments = 24;
+        glColor4f(markerColour[0], markerColour[1], markerColour[2], 0.4f);
+        glBegin(GL_TRIANGLE_FAN);
+        glVertex3d(point[0], point[1], point[2]);
+        for (int i = 0; i <= segments; ++i) {
+            const double angle = 2. * M_PI * i / segments;
+            const GfVec3d p = point + (across * std::cos(angle) + other * std::sin(angle)) * radius;
+            glVertex3d(p[0], p[1], p[2]);
+        }
+        glEnd();
+        glColor4f(markerColour[0], markerColour[1], markerColour[2], 1.f);
+        glLineWidth(2.f);
+        glBegin(GL_LINE_LOOP);
+        for (int i = 0; i < segments; ++i) {
+            const double angle = 2. * M_PI * i / segments;
+            const GfVec3d p = point + (across * std::cos(angle) + other * std::sin(angle)) * radius;
+            glVertex3d(p[0], p[1], p[2]);
+        }
+        glEnd();
+        glBegin(GL_LINES);
+        glVertex3d(point[0], point[1], point[2]);
+        const GfVec3d tip = point + facing * (2. * radius);
+        glVertex3d(tip[0], tip[1], tip[2]);
+        glEnd();
+        glLineWidth(1.f);
+    } // drawSnapMarker
 
     // A grid on the ground plane through the origin, with lines a power of ten metres apart, about
     // a tenth to half the camera's distance, and the two ground axes coloured. Depth-tested against
@@ -9300,7 +9658,7 @@ SceneViewportRenderer::getPivotDrag(const SceneTransform::Change& change,
     if (!isPivotTransformDrag() || _imp->dragPrims.empty()) {
         return false;
     }
-    const GfVec3d pivot = SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second).Transform(_imp->dragFrame.origin);
+    const GfVec3d pivot = Implementation::changeDelta(_imp->dragFrame, _imp->dragHandle, change).Transform(_imp->dragFrame.origin);
     // The prims stay put through a pivot drag, so their world transforms at the press still hold.
     const SceneTransformPrim& current = _imp->dragPrims.back();
     const GfMatrix4d world = SceneTransformWidget::loadMatrix(current.world);
@@ -9522,6 +9880,16 @@ SceneViewportRenderer::beginTransformDrag(int handle,
             }
         }
     }
+    _imp->dragSnapCorners.clear();
+    _imp->dragSnapExcluded.clear();
+    _imp->dragSnapMeshes.clear();
+    for (int i = 0; i < 3; ++i) {
+        _imp->dragSnapAxes[i] = GfVec3d(0.);
+        _imp->dragSnapAxes[i][i] = 1.;
+    }
+    if (!_imp->dragComponents && !_imp->dragGeo) {
+        _imp->measureSnapShape();
+    }
     _imp->dragHandle = handle;
     _imp->dragSelection = selection;
     _imp->dragFrame = frame;
@@ -9576,8 +9944,64 @@ SceneViewportRenderer::getTransformDragChange(double x,
     settings.translateStep = snap.translateStep;
     settings.rotateStep = snap.rotateStep;
     settings.scaleStep = snap.scaleStep;
+    if ((snap.target != (int)Settings::eViewer3DSnapTargetNone) && (_imp->dragHandle != kComponentPeakHandle)) {
+        if (snap.hitKind != SceneGizmo::eSnapTargetNone) {
+            settings.target.kind = (SceneGizmo::SnapTargetKindEnum)snap.hitKind;
+            settings.target.point = GfVec3d(snap.hitPoint[0], snap.hitPoint[1], snap.hitPoint[2]);
+            settings.target.normal = GfVec3d(snap.hitNormal[0], snap.hitNormal[1], snap.hitNormal[2]);
+            // A pivot drag moves only the pivot, so it lands itself and has nothing to turn.
+            const bool pivotOnly = _imp->pivotMode && (_imp->dragSelection || _imp->dragGeo);
+            _imp->snapContact(pivotOnly ? (int)Settings::eViewer3DSnapContactPivot : snap.contact, snap.upAxis, &settings.contact, &settings.up);
+            settings.alignToNormal = snap.alignToNormal && !pivotOnly && (snap.hitKind == SceneGizmo::eSnapTargetSurface);
+        } else if (settings.mode == SceneGizmo::eSnapModeIncrements) {
+            // Increments are for turns and scales while moves land on the scene.
+            const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(handle);
+            if ((kind == SceneGizmo::eHandleKindTranslate) || (kind == SceneGizmo::eHandleKindPlane)) {
+                settings.mode = SceneGizmo::eSnapModeNone;
+            }
+        }
+    }
+    SceneGizmo::SnapResult result;
+    if (!SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, handle, _imp->dragPressPixel, GfVec2d(x, y), &change->value, &change->second, settings, &_imp->dragRotateTrack, &result)) {
+        _imp->setSnapMarker(0, GfVec3d(0.), GfVec3d(0.));
 
-    return SceneGizmo::computeDragChange(_imp->makeView(width, height), _imp->dragFrame, handle, _imp->dragPressPixel, GfVec2d(x, y), &change->value, &change->second, settings, &_imp->dragRotateTrack);
+        return false;
+    }
+    change->snapped = result.snapped;
+    SceneTransformWidget::storeMatrix(result.delta, change->delta);
+    _imp->setSnapMarker(result.snapped ? snap.hitKind : 0, settings.target.point, settings.target.normal);
+
+    return true;
+}
+
+void
+SceneViewportRenderer::setDragSnapShape(const std::vector<double>& corners,
+                                        const double axes[9])
+{
+    _imp->dragSnapCorners.clear();
+    for (std::size_t i = 0; i + 2 < corners.size(); i += 3) {
+        _imp->dragSnapCorners.push_back(GfVec3d(corners[i], corners[i + 1], corners[i + 2]));
+    }
+    const GfVec3d rows[3] = { GfVec3d(axes[0], axes[1], axes[2]), GfVec3d(axes[3], axes[4], axes[5]), GfVec3d(axes[6], axes[7], axes[8]) };
+    GfVec3d square[3];
+    if (Implementation::orthonormalize(rows, square)) {
+        std::copy(square, square + 3, _imp->dragSnapAxes);
+    }
+}
+
+bool
+SceneViewportRenderer::getSnapMarker(int* kind,
+                                     double point[3],
+                                     double normal[3]) const
+{
+    std::lock_guard<std::mutex> lock(_imp->snapDeltaMutex);
+    *kind = _imp->snapMarkerKind;
+    for (int i = 0; i < 3; ++i) {
+        point[i] = _imp->snapMarkerPoint[i];
+        normal[i] = _imp->snapMarkerNormal[i];
+    }
+
+    return _imp->snapMarkerKind != 0;
 }
 
 bool
@@ -9587,6 +10011,7 @@ SceneViewportRenderer::previewTransformDrag(const SceneTransform::Change& change
     if (_imp->dragHandle == SceneGizmo::kNoHandle) {
         return false;
     }
+    _imp->setPreviewSnap(change);
     if (_imp->dragComponents) {
         _imp->componentDragChange = change.value;
         _imp->componentDragSecond = change.second;
@@ -9608,10 +10033,10 @@ SceneViewportRenderer::previewTransformDrag(const SceneTransform::Change& change
         for (std::size_t i = 0; i < primDeltas.size(); ++i) {
             deltas.push_back(std::make_pair(_imp->dragPrims[i].path, primDeltas[i]));
         }
-    } else if (!_imp->opHandlesOwn()) {
+    } else if (!_imp->opHandlesOwn() || change.snapped) {
         // op' = op * space * delta * space^-1, so a target placed by its own space moves by
         // target^-1 * space * delta * space^-1 * target.
-        const GfMatrix4d delta = SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second);
+        const GfMatrix4d delta = Implementation::changeDelta(_imp->dragFrame, _imp->dragHandle, change);
         const GfMatrix4d opChange = _imp->dragOpSpace * delta * _imp->dragOpSpace.GetInverse();
         for (const std::pair<std::string, GfMatrix4d>& target : _imp->dragOpTargets) {
             deltas.push_back(std::make_pair(target.first, target.second.GetInverse() * opChange * target.second));
@@ -9658,7 +10083,7 @@ SceneViewportRenderer::getTransformDrag(const SceneTransform::Change& change,
         return false;
     }
     drag->prims = _imp->dragPrims;
-    const GfMatrix4d delta = SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second);
+    const GfMatrix4d delta = Implementation::changeDelta(_imp->dragFrame, _imp->dragHandle, change);
     SceneTransformWidget::storeMatrix(delta, drag->delta);
     drag->primDeltas.clear();
     if (!_imp->dragPrimFrames.empty()) {
@@ -9689,11 +10114,11 @@ SceneViewportRenderer::getOpHandleDrag(const SceneTransform::Change& change,
                                        double delta[16],
                                        double* uniformScale) const
 {
-    if ((_imp->dragHandle == SceneGizmo::kNoHandle) || _imp->dragSelection || _imp->dragComponents || _imp->dragGeo || _imp->opHandlesOwn()) {
+    if ((_imp->dragHandle == SceneGizmo::kNoHandle) || _imp->dragSelection || _imp->dragComponents || _imp->dragGeo || (_imp->opHandlesOwn() && !change.snapped)) {
         return false;
     }
     SceneTransformWidget::storeMatrix(_imp->dragOpSpace, space);
-    SceneTransformWidget::storeMatrix(SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second), delta);
+    SceneTransformWidget::storeMatrix(Implementation::changeDelta(_imp->dragFrame, _imp->dragHandle, change), delta);
     *uniformScale = (SceneGizmo::getHandleKind(_imp->dragHandle) == SceneGizmo::eHandleKindUniformScale) ? change.value : 1.;
 
     return true;
@@ -9751,6 +10176,11 @@ SceneViewportRenderer::endTransformDrag()
     _imp->dragChange = 0.;
     _imp->dragSecond = 0.;
     _imp->dragChanged = false;
+    _imp->dragSnapCorners.clear();
+    _imp->dragSnapExcluded.clear();
+    _imp->dragSnapMeshes.clear();
+    _imp->setPreviewSnap(SceneTransform::Change());
+    _imp->setSnapMarker(0, GfVec3d(0.), GfVec3d(0.));
 }
 
 bool
@@ -10872,6 +11302,176 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
 
     return hits;
 } // SceneViewportRenderer::pickComponents
+
+bool
+SceneViewportRenderer::findSnapTarget(double x,
+                                      double y,
+                                      int width,
+                                      int height,
+                                      TransformSnap* snap,
+                                      bool* busy)
+{
+    snap->hitKind = SceneGizmo::eSnapTargetNone;
+    const int target = snap->target;
+    if ((target == (int)Settings::eViewer3DSnapTargetNone) || (_imp->dragHandle == SceneGizmo::kNoHandle) || _imp->dragComponents || _imp->dragGeo
+        || (width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded() || (_imp->rendererId != kRenderDelegateStormId)) {
+        return false;
+    }
+    const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(_imp->dragHandle);
+    if ((kind != SceneGizmo::eHandleKindTranslate) && (kind != SceneGizmo::eHandleKindPlane)) {
+        return false;
+    }
+    std::unique_lock<std::shared_mutex> lock;
+    if (!_imp->tryLockExclusive(&lock)) {
+        setBusy(busy);
+
+        return false;
+    }
+    StormGLStateGuard guard;
+    // The main thread waits for a pick: it never waits for another thread's Storm work.
+    StormGLSection section(std::try_to_lock);
+    _imp->stormSectionBusy = !section.owns();
+    if (!section.owns()) {
+        setBusy(busy);
+
+        return false;
+    }
+    if (!_imp->ensureEngine()) {
+        if (_imp->engineDeferred) {
+            setBusy(busy);
+        }
+
+        return false;
+    }
+    section.collectWith(_imp->engine->GetHgi());
+    const UsdStageRefPtr stage = _imp->currentStage();
+    if (!stage) {
+        return false;
+    }
+    SdfPathVector excluded;
+    for (const std::string& path : _imp->dragSnapExcluded) {
+        excluded.push_back(SdfPath(path));
+    }
+    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const SceneGizmo::View view(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
+    const UsdImagingGLRenderParams params = _imp->renderParams();
+    const GfVec2d pointer(x, y);
+
+    if (target == (int)Settings::eViewer3DSnapTargetSurface) {
+        // One pixel under the pointer, as a click picks.
+        const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(GfVec2d(2. * x / width - 1., 1. - 2. * y / height), GfVec2d(1. / width, 1. / height));
+        HdxPickHitVector hits;
+        if (!_imp->engine->testComponentIntersection(HdxPickTokens->pickFaces, HdxPickTokens->resolveNearestToCenter, HdxPickTaskContextParams().resolution,
+                                                     pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(), stage->GetPseudoRoot(), params, &hits, excluded)
+            || hits.empty()) {
+            return false;
+        }
+        const HdxPickHit& hit = hits.front();
+        GfVec3d normal = hit.worldSpaceHitNormal;
+        normal = (normal.GetLength() > 1e-12) ? normal.GetNormalized() : GfVec3d(0.);
+        for (int i = 0; i < 3; ++i) {
+            snap->hitPoint[i] = hit.worldSpaceHitPoint[i];
+            snap->hitNormal[i] = normal[i];
+        }
+        snap->hitKind = SceneGizmo::eSnapTargetSurface;
+
+        return true;
+    }
+
+    // The faces drawn around the pointer give the points and edges to land on, as the faces in
+    // front of them hide those that are not drawn.
+    const int left = std::max(0, int(std::floor(x)) - kSnapRadiusPixels);
+    const int right = std::min(width - 1, int(std::floor(x)) + kSnapRadiusPixels);
+    const int top = std::max(0, int(std::floor(y)) - kSnapRadiusPixels);
+    const int bottom = std::min(height - 1, int(std::floor(y)) + kSnapRadiusPixels);
+    if ((left > right) || (top > bottom)) {
+        return false;
+    }
+    const GfVec2d centre((left + right + 1.) / width - 1., 1. - (top + bottom + 1.) / height);
+    const GfVec2d size(double(right - left + 1) / width, double(bottom - top + 1) / height);
+    const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(centre, size);
+    const GfVec2i defaultResolution = HdxPickTaskContextParams().resolution;
+    const GfVec2i resolution(std::max(defaultResolution[0], right - left + 1), std::max(defaultResolution[1], bottom - top + 1));
+    HdxPickHitVector hits;
+    if (!_imp->engine->testComponentIntersection(HdxPickTokens->pickFaces, HdxPickTokens->resolveUnique, resolution,
+                                                 pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(), stage->GetPseudoRoot(), params, &hits, excluded)) {
+        return false;
+    }
+    std::map<SdfPath, std::vector<int>> faces;
+    for (const HdxPickHit& hit : hits) {
+        // An instance's points are placed by its instancer, which the mesh does not carry.
+        if (!hit.objectId.IsEmpty() && hit.instancerId.IsEmpty() && (hit.elementIndex >= 0)) {
+            faces[hit.objectId].push_back(hit.elementIndex);
+        }
+    }
+    GfVec3d rayOrigin, rayDirection;
+    SceneGizmo::pickRay(view, pointer, &rayOrigin, &rayDirection);
+    const double radius2 = double(kSnapRadiusPixels) * double(kSnapRadiusPixels);
+    double bestDistance2 = std::numeric_limits<double>::infinity();
+    double bestDepth = std::numeric_limits<double>::infinity();
+    GfVec3d best(0.);
+    GfVec3d bestDirection(0.);
+    bool found = false;
+    const auto consider = [&](const GfVec3d& world, const GfVec3d& direction) {
+        GfVec2d pixel;
+        if (!SceneGizmo::project(view, world, &pixel)) {
+            return;
+        }
+        const double distance2 = (pixel - pointer).GetLengthSq();
+        const double depth = GfDot(world - rayOrigin, rayDirection);
+        if ((distance2 > radius2) || (distance2 > bestDistance2) || ((distance2 == bestDistance2) && (depth >= bestDepth))) {
+            return;
+        }
+        bestDistance2 = distance2;
+        bestDepth = depth;
+        best = world;
+        bestDirection = direction;
+        found = true;
+    };
+    for (std::pair<const SdfPath, std::vector<int>>& entry : faces) {
+        const DrawnMesh* mesh = _imp->drawnMesh(entry.first);
+        if (!mesh) {
+            continue;
+        }
+        std::sort(entry.second.begin(), entry.second.end());
+        entry.second.erase(std::unique(entry.second.begin(), entry.second.end()), entry.second.end());
+        for (int face : entry.second) {
+            if (std::size_t(face) + 1 >= mesh->starts.size()) {
+                continue;
+            }
+            const int start = mesh->starts[std::size_t(face)];
+            const int count = mesh->starts[std::size_t(face) + 1] - start;
+            for (int v = 0; v < count; ++v) {
+                const int a = mesh->indices[std::size_t(start + v)];
+                if ((a < 0) || (std::size_t(a) >= mesh->points.size())) {
+                    continue;
+                }
+                if (target == (int)Settings::eViewer3DSnapTargetVertex) {
+                    consider(mesh->points[std::size_t(a)], GfVec3d(0.));
+                    continue;
+                }
+                const int b = mesh->indices[std::size_t(start + (v + 1) % count)];
+                if ((b < 0) || (std::size_t(b) >= mesh->points.size()) || (a == b)) {
+                    continue;
+                }
+                GfVec3d onEdge;
+                if (closestEdgePoint(mesh->points[std::size_t(a)], mesh->points[std::size_t(b)], rayOrigin, rayDirection, &onEdge)) {
+                    consider(onEdge, (mesh->points[std::size_t(b)] - mesh->points[std::size_t(a)]).GetNormalized());
+                }
+            }
+        }
+    }
+    if (!found) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        snap->hitPoint[i] = best[i];
+        snap->hitNormal[i] = bestDirection[i];
+    }
+    snap->hitKind = (target == (int)Settings::eViewer3DSnapTargetVertex) ? SceneGizmo::eSnapTargetVertex : SceneGizmo::eSnapTargetEdge;
+
+    return true;
+} // SceneViewportRenderer::findSnapTarget
 
 void
 SceneViewportRenderer::setComponentHighlight(bool active,
@@ -13027,10 +13627,238 @@ struct SceneViewport::Implementation {
             snap.mode = SceneGizmo::eSnapModeIncrements;
         } else if (settings->getViewer3DSnap() != snapHeld) {
             snap.mode = (settings->getViewer3DSnapMode() == Settings::eViewer3DSnapModeIncrements) ? SceneGizmo::eSnapModeIncrements : SceneGizmo::eSnapModeGrid;
+            snap.target = (int)settings->getViewer3DSnapTarget();
         }
+        snap.alignToNormal = settings->getViewer3DSnapAlignToNormal();
+        snap.upAxis = settings->getViewer3DSnapUpAxis();
+        snap.contact = (int)settings->getViewer3DSnapContact();
 
         return snap;
     }
+
+    // The geometry a drag of components or of a geometry node's handle snaps to, and which of its
+    // points, by offset, the drag moves: what moves is not landed on.
+    GeoDetailConstPtr snapDetail;
+    std::vector<char> snapMovedPoints;
+
+    void beginGeometrySnap(const GeoDetailConstPtr& detail,
+                           const std::vector<GeoIndex>& moved,
+                           bool movesAll,
+                           const std::array<GeoNodeHandle::Vec3, 3>& axes)
+    {
+        snapDetail = detail;
+        snapMovedPoints.clear();
+        if (!detail) {
+            return;
+        }
+        const GeoIndexMap& points = detail->pointMap();
+        snapMovedPoints.assign(std::size_t(points.offsetSize()), movesAll ? 1 : 0);
+        std::vector<double> corners;
+        const auto addCorner = [&corners](const std::array<double, 3>& p) {
+            corners.insert(corners.end(), p.begin(), p.end());
+        };
+        if (movesAll) {
+            points.forEachLive([&](GeoIndex, GeoOffset offset) { addCorner(detail->pointPosition(offset)); });
+        } else {
+            for (GeoIndex index : moved) {
+                const GeoOffset offset = points.offsetFromIndex(index);
+                if ((offset != GeoIndexMap::kInvalidOffset) && (std::size_t(offset) < snapMovedPoints.size())) {
+                    snapMovedPoints[std::size_t(offset)] = 1;
+                    addCorner(detail->pointPosition(offset));
+                }
+            }
+        }
+        double rows[9];
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                rows[r * 3 + c] = axes[std::size_t(r)][std::size_t(c)];
+            }
+        }
+        renderer.setDragSnapShape(corners, rows);
+    }
+
+    void endGeometrySnap()
+    {
+        snapDetail.reset();
+        snapMovedPoints.clear();
+    }
+
+    bool movedPoint(GeoOffset offset) const
+    {
+        return (offset >= 0) && (std::size_t(offset) < snapMovedPoints.size()) && snapMovedPoints[std::size_t(offset)];
+    }
+
+    /**
+     * @brief Finds what a translate drag of geometry at pixel lands on, in the geometry shown and
+     * past what the drag moves: the surface under the pointer, or the point or edge nearest it
+     * within the snap radius. The geometry is searched as it was at the press, which outside what
+     * moves is what is drawn.
+     **/
+    bool findGeometrySnapTarget(const GfVec2d& pixel,
+                                int width,
+                                int height,
+                                SceneViewportRenderer::TransformSnap* snap) const
+    {
+        snap->hitKind = SceneGizmo::eSnapTargetNone;
+        const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(handle);
+        if (!snapDetail || (snap->target == (int)Settings::eViewer3DSnapTargetNone) || (handle == kComponentPeakHandle)
+            || ((kind != SceneGizmo::eHandleKindTranslate) && (kind != SceneGizmo::eHandleKindPlane)) || (width <= 0) || (height <= 0)) {
+            return false;
+        }
+        double m[16];
+        if (!renderer.getDrawnView(m, nullptr, nullptr)) {
+            return false;
+        }
+        GfMatrix4d toClip;
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                toClip[r][c] = m[r * 4 + c];
+            }
+        }
+        const GfMatrix4d fromClip = toClip.GetInverse();
+        const GfVec2d ndc(2. * pixel[0] / width - 1., 1. - 2. * pixel[1] / height);
+        const GfVec3d nearPoint = fromClip.Transform(GfVec3d(ndc[0], ndc[1], -1.));
+        const GfVec3d farPoint = fromClip.Transform(GfVec3d(ndc[0], ndc[1], 1.));
+        const GfVec3d origin = nearPoint;
+        const GfVec3d direction = farPoint - nearPoint;
+        if (direction.GetLengthSq() <= 0.) {
+            return false;
+        }
+        const auto project = [&](const GfVec3d& p, GfVec2d* at, double* depth) {
+            const GfVec4d clip = GfVec4d(p[0], p[1], p[2], 1.) * toClip;
+            if (!(clip[3] > 0.)) {
+                return false;
+            }
+            *depth = clip[2] / clip[3];
+            if ((*depth < -1.) || (*depth > 1.)) {
+                return false;
+            }
+            *at = GfVec2d((clip[0] / clip[3] + 1.) * 0.5 * width, (1. - clip[1] / clip[3]) * 0.5 * height);
+
+            return true;
+        };
+        const auto position = [this](GeoOffset point) {
+            const std::array<double, 3> p = snapDetail->pointPosition(point);
+
+            return GfVec3d(p[0], p[1], p[2]);
+        };
+        const GeoDetail& detail = *snapDetail;
+        GfVec3d best(0.);
+        GfVec3d bestNormal(0.);
+        bool found = false;
+
+        if (snap->target == (int)Settings::eViewer3DSnapTargetSurface) {
+            double nearest = std::numeric_limits<double>::infinity();
+            detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
+                if (detail.primitiveType(prim) != eGeoPrimitivePolygon) {
+                    return;
+                }
+                const GeoVertexRange range = detail.primitiveVertices(prim);
+                if (range.count < 3) {
+                    return;
+                }
+                for (GeoOffset v = 0; v < range.count; ++v) {
+                    if (movedPoint(detail.vertexPoint(range.start + v))) {
+                        return;
+                    }
+                }
+                const GfVec3d first = position(detail.vertexPoint(range.start));
+                // Newell's normal holds for faces that are not quite flat.
+                GfVec3d normal(0.);
+                for (GeoOffset v = 0; v < range.count; ++v) {
+                    const GfVec3d a = position(detail.vertexPoint(range.start + v));
+                    const GfVec3d b = position(detail.vertexPoint(range.start + (v + 1) % range.count));
+                    normal += GfVec3d((a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1]));
+                }
+                for (GeoOffset v = 1; v + 1 < range.count; ++v) {
+                    const GfVec3d edge1 = position(detail.vertexPoint(range.start + v)) - first;
+                    const GfVec3d edge2 = position(detail.vertexPoint(range.start + v + 1)) - first;
+                    const GfVec3d across = GfCross(direction, edge2);
+                    const double determinant = GfDot(edge1, across);
+                    if (std::abs(determinant) < 1e-18) {
+                        continue;
+                    }
+                    const GfVec3d toOrigin = origin - first;
+                    const double u = GfDot(toOrigin, across) / determinant;
+                    if ((u < 0.) || (u > 1.)) {
+                        continue;
+                    }
+                    const GfVec3d up = GfCross(toOrigin, edge1);
+                    const double w = GfDot(direction, up) / determinant;
+                    if ((w < 0.) || (u + w > 1.)) {
+                        continue;
+                    }
+                    const double t = GfDot(edge2, up) / determinant;
+                    if ((t < 0.) || (t > 1.) || (t >= nearest)) {
+                        continue;
+                    }
+                    nearest = t;
+                    best = origin + direction * t;
+                    bestNormal = normal;
+                    found = true;
+                }
+            });
+            if (!found) {
+                return false;
+            }
+            // Either side of a face may be the one seen: the normal points back at the eye.
+            if (GfDot(bestNormal, direction) > 0.) {
+                bestNormal = -bestNormal;
+            }
+            bestNormal = (bestNormal.GetLength() > 1e-12) ? bestNormal.GetNormalized() : GfVec3d(0.);
+        } else {
+            const double radius2 = double(kSnapRadiusPixels) * double(kSnapRadiusPixels);
+            double bestDistance2 = std::numeric_limits<double>::infinity();
+            double bestDepth = std::numeric_limits<double>::infinity();
+            const auto consider = [&](const GfVec3d& world, const GfVec3d& along) {
+                GfVec2d at;
+                double depth;
+                if (!project(world, &at, &depth)) {
+                    return;
+                }
+                const double distance2 = (at - pixel).GetLengthSq();
+                if ((distance2 > radius2) || (distance2 > bestDistance2) || ((distance2 == bestDistance2) && (depth >= bestDepth))) {
+                    return;
+                }
+                bestDistance2 = distance2;
+                bestDepth = depth;
+                best = world;
+                bestNormal = along;
+                found = true;
+            };
+            if (snap->target == (int)Settings::eViewer3DSnapTargetVertex) {
+                detail.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
+                    if (!movedPoint(point)) {
+                        consider(position(point), GfVec3d(0.));
+                    }
+                });
+            } else {
+                detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
+                    geoForEachPrimitiveEdge(detail, prim, [&](const GeoEdge& edge) {
+                        if (movedPoint(edge.p0) || movedPoint(edge.p1)) {
+                            return;
+                        }
+                        GfVec3d onEdge;
+                        if (closestEdgePoint(position(edge.p0), position(edge.p1), origin, direction, &onEdge)) {
+                            consider(onEdge, (position(edge.p1) - position(edge.p0)).GetNormalized());
+                        }
+                    });
+                });
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            snap->hitPoint[i] = best[i];
+            snap->hitNormal[i] = bestNormal[i];
+        }
+        snap->hitKind = (snap->target == (int)Settings::eViewer3DSnapTargetSurface) ? SceneGizmo::eSnapTargetSurface
+            : (snap->target == (int)Settings::eViewer3DSnapTargetVertex)            ? SceneGizmo::eSnapTargetVertex
+                                                                                    : SceneGizmo::eSnapTargetEdge;
+
+        return true;
+    } // findGeometrySnapTarget
 
     // The project frame shown, and its rate once a scene or frame was set.
     double frame = 0.;
@@ -13634,6 +14462,9 @@ struct SceneViewport::Implementation {
     QAction* showGridAction = nullptr;
     // Snapping, then its Grid and Increments modes.
     QList<QAction*> snapActions;
+    QList<QAction*> snapTargetActions;
+    QMenu* snapUpAxisMenu = nullptr;
+    QMenu* snapContactMenu = nullptr;
     // The display state displayStateChanged() last announced.
     QString displaySnapshot;
     std::function<void(QMenu*)> contextMenuExtender;
@@ -20733,6 +21564,31 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     if (_imp->renderer.isGeoTransformDrag()) {
         beginGeoDrag();
     }
+    _imp->endGeometrySnap();
+    if (_imp->renderer.isComponentTransformDrag() && _imp->componentDetail) {
+        std::vector<GeoIndex> moved;
+        for (const GeoEditIsland& island : _imp->componentIslands) {
+            for (std::size_t i = 0; i < island.targets.points.size(); ++i) {
+                if (island.targets.weight(i) > 0.) {
+                    moved.push_back(island.targets.points[i]);
+                }
+            }
+        }
+        _imp->beginGeometrySnap(_imp->componentDetail, moved, false, { GeoNodeHandle::Vec3 { 1., 0., 0. }, GeoNodeHandle::Vec3 { 0., 1., 0. }, GeoNodeHandle::Vec3 { 0., 0., 1. } });
+    } else if (_imp->renderer.isGeoTransformDrag() && _imp->geoDragDetail) {
+        const bool all = _imp->geoDragSelection.empty();
+        const std::vector<GeoIndex> moved = all ? std::vector<GeoIndex>() : GeoEdit::targets(*_imp->geoDragDetail, _imp->geoDragSelection).points;
+        std::array<GeoNodeHandle::Vec3, 3> axes = _imp->geoDragHandle.scaleAxes;
+        for (GeoNodeHandle::Vec3& axis : axes) {
+            const double length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+            if (length > 0.) {
+                for (double& v : axis) {
+                    v /= length;
+                }
+            }
+        }
+        _imp->beginGeometrySnap(_imp->geoDragDetail, moved, all, axes);
+    }
     _imp->previewClearOwed = false;
     _imp->handleMoveOwed = false;
     _imp->handleChangeStale = false;
@@ -20771,7 +21627,28 @@ SceneViewport::dragHandle(const QPoint& pos)
     _imp->handleMoveOwed = false;
     _imp->handleChangeStale = false;
     _imp->handleLastPos = pos;
-    if ((_imp->handle == SceneGizmo::kNoHandle) || !_imp->renderer.getTransformDragChange(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &change, &busy, _imp->currentSnap())) {
+    SceneViewportRenderer::TransformSnap snap = _imp->currentSnap();
+    if ((_imp->handle != SceneGizmo::kNoHandle) && (snap.target != (int)Settings::eViewer3DSnapTargetNone)) {
+        const int w = int(width() * dpr);
+        const int h = int(height() * dpr);
+        if (_imp->renderer.isComponentTransformDrag() || _imp->renderer.isGeoTransformDrag()) {
+            _imp->findGeometrySnapTarget(pixel, w, h, &snap);
+            if (_imp->renderer.isGeoTransformDrag() && !_imp->geoDragCreates && !geoHandleTurnsFreely(_imp->geoDragHandle)) {
+                snap.alignToNormal = false;
+            }
+        } else {
+            runWithEngineContext([&]() { _imp->renderer.findSnapTarget(pixel[0], pixel[1], w, h, &snap, &busy); });
+            if (busy) {
+                // Measured once the renderer is free, so the move lands where the pointer is.
+                _imp->handleMoveOwed = true;
+                _imp->handleChangeStale = true;
+                _imp->handleMovePos = pos;
+
+                return;
+            }
+        }
+    }
+    if ((_imp->handle == SceneGizmo::kNoHandle) || !_imp->renderer.getTransformDragChange(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &change, &busy, snap)) {
         if (busy) {
             _imp->handleMoveOwed = true;
             _imp->handleChangeStale = true;
@@ -20781,6 +21658,18 @@ SceneViewport::dragHandle(const QPoint& pos)
         }
 
         return;
+    }
+    {
+        // For scripts: what the move landed on, its kind ("vertex", "edge" or "surface"), world
+        // point and normal; empty when it landed on nothing.
+        int kind = 0;
+        double point[3], normal[3];
+        QVariantList marker;
+        if (_imp->renderer.getSnapMarker(&kind, point, normal)) {
+            static const char* const kindNames[] = { "", "surface", "vertex", "edge" };
+            marker = { QString::fromUtf8(kindNames[std::clamp(kind, 0, 3)]), point[0], point[1], point[2], normal[0], normal[1], normal[2] };
+        }
+        setProperty("natronSceneSnapMarker", marker);
     }
     // Only drawn: writing the nodes on every move would evaluate the graph and sync the scene
     // each time, and the prims would only move as fast as that round trip.
@@ -20885,6 +21774,7 @@ SceneViewport::endHandleDrag()
         // Refused while a handle is dragged, so only once the drag is over.
         setTransformPivot(SceneTransform::ePivotEdited);
     }
+    _imp->endGeometrySnap();
     _imp->componentDetail.reset();
     _imp->componentIslands.clear();
     _imp->componentPeakNormals.clear();
@@ -20985,21 +21875,16 @@ SceneViewport::writeComponentDrag(const SceneTransform::Change& change,
         return false;
     }
     std::string text = _imp->componentBaseText;
-    if ((change.value != 0.) || (change.second != 0.)) {
+    if ((change.value != 0.) || (change.second != 0.) || change.snapped) {
         GeoEditData data = _imp->componentBase;
         if (_imp->handle == kComponentPeakHandle) {
             for (std::size_t i = 0; (i < _imp->componentIslands.size()) && (i < _imp->componentPeakNormals.size()); ++i) {
                 GeoEdit::peak(&data, *_imp->componentDetail, _imp->componentIslands[i].targets, _imp->componentPeakNormals[i], change.value);
             }
         } else {
-            const GfMatrix4d delta = SceneTransformWidget::computeDelta(_imp->componentHandleFrame, _imp->handle, change.value, change.second);
-            // Gf maps row vectors, the edits column vectors.
-            GeoMatrix4 worldDelta;
-            for (int r = 0; r < 4; ++r) {
-                for (int c = 0; c < 4; ++c) {
-                    worldDelta[r * 4 + c] = delta[c][r];
-                }
-            }
+            const GfMatrix4d delta = change.snapped ? SceneTransformWidget::loadMatrix(change.delta)
+                                                    : SceneTransformWidget::computeDelta(_imp->componentHandleFrame, _imp->handle, change.value, change.second);
+            const GeoMatrix4 worldDelta = geoMatrixOf(delta);
             GeoEdit::transformIslands(&data, *_imp->componentDetail, _imp->componentIslands, _imp->componentIslands.front().frame, worldDelta);
         }
         text = data.encode();
@@ -21090,7 +21975,8 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
         return false;
     }
     const bool pivotMode = _imp->renderer.isTransformPivotMode();
-    const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second);
+    const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second) || change.snapped;
+    const GeoMatrix4 snapDelta = geoMatrixOf(SceneTransformWidget::loadMatrix(change.delta));
     UndoHistory* history = _imp->undoHistory.data();
 
     if (_imp->geoDragCreates) {
@@ -21107,8 +21993,10 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
         const NativeEffectBase* native = created ? dynamic_cast<const NativeEffectBase*>(created->getEffectInstance().get()) : nullptr;
         std::vector<GeoNodeHandle> handles;
         std::vector<GeoHandleKnobValue> values;
-        if (native && native->getGeoNodeHandles(_imp->frame, &handles) && !handles.empty()
-            && computeGeoHandleValues(geoHandleInFrame(handles.front(), _imp->geoDragHandle.axes), _imp->handle, false, change.value, change.second, &values)) {
+        const bool valued = native && native->getGeoNodeHandles(_imp->frame, &handles) && !handles.empty()
+            && (change.snapped ? geoHandleWorldValues(geoHandleInFrame(handles.front(), _imp->geoDragHandle.axes), false, snapDelta, &values)
+                               : computeGeoHandleValues(geoHandleInFrame(handles.front(), _imp->geoDragHandle.axes), _imp->handle, false, change.value, change.second, &values));
+        if (valued) {
             std::vector<SceneKnobEdit> edits;
             for (const GeoHandleKnobValue& v : values) {
                 edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, _imp->frame, v.value));
@@ -21124,7 +22012,9 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
     }
 
     std::vector<GeoHandleKnobValue> values;
-    if (moved && computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, pivotMode, change.value, change.second, &values)) {
+    const bool valued = change.snapped ? geoHandleWorldValues(_imp->geoDragHandle, pivotMode, snapDelta, &values)
+                                       : computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, pivotMode, change.value, change.second, &values);
+    if (moved && valued) {
         // The handle was drawn on the picked components: the pivot goes there with the drag.
         for (const GeoHandleKnobValue& r : _imp->geoDragRecentre) {
             const bool dragged = std::any_of(values.begin(), values.end(), [&r](const GeoHandleKnobValue& v) { return (v.knob == r.knob) && (v.dimension == r.dimension); });
@@ -21880,6 +22770,92 @@ SceneViewport::createDisplayActions()
         });
         _imp->snapActions.push_back(action);
     }
+
+    // Unlike the modes, a target may be left unset: moves then snap only by the mode.
+    QActionGroup* snapTargets = new QActionGroup(this);
+    snapTargets->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+    const struct
+    {
+        Settings::Viewer3DSnapTargetEnum target;
+        const char* name;
+        QString label;
+    } snapTargetItems[] = {
+        { Settings::eViewer3DSnapTargetSurface, "snapSurface", tr("Surface") },
+        { Settings::eViewer3DSnapTargetVertex, "snapVertex", tr("Vertex") },
+        { Settings::eViewer3DSnapTargetEdge, "snapEdge", tr("Edge") },
+    };
+    for (const auto& item : snapTargetItems) {
+        QAction* action = new QAction(item.label, this);
+        action->setObjectName(QString::fromUtf8(item.name));
+        action->setCheckable(true);
+        action->setActionGroup(snapTargets);
+        const Settings::Viewer3DSnapTargetEnum target = item.target;
+        QObject::connect(action, &QAction::triggered, this, [this, target](bool on) {
+            setSnapTarget(on ? (int)target : (int)Settings::eViewer3DSnapTargetNone);
+        });
+        _imp->snapTargetActions.push_back(action);
+    }
+    QAction* align = new QAction(tr("Align To Normal"), this);
+    align->setObjectName(QString::fromUtf8("snapAlignToNormal"));
+    align->setCheckable(true);
+    QObject::connect(align, &QAction::triggered, this, [this](bool on) {
+        if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+            settings->setViewer3DSnapAlignToNormal(on);
+        }
+        publishSnapState();
+        syncDisplayActions();
+    });
+    _imp->snapTargetActions.push_back(align);
+
+    _imp->snapUpAxisMenu = new QMenu(tr("Up Axis"), this);
+    _imp->snapUpAxisMenu->menuAction()->setObjectName(QString::fromUtf8("snapUpAxis"));
+    QActionGroup* upAxes = new QActionGroup(this);
+    const char* const upAxisNames[] = { "snapUpAxisX", "snapUpAxisY", "snapUpAxisZ" };
+    const QString upAxisLabels[] = { tr("X"), tr("Y"), tr("Z") };
+    for (int axis = 0; axis < 3; ++axis) {
+        QAction* action = new QAction(upAxisLabels[axis], this);
+        action->setObjectName(QString::fromUtf8(upAxisNames[axis]));
+        action->setCheckable(true);
+        action->setActionGroup(upAxes);
+        QObject::connect(action, &QAction::triggered, this, [this, axis]() {
+            if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+                settings->setViewer3DSnapUpAxis(axis);
+            }
+            publishSnapState();
+            syncDisplayActions();
+        });
+        _imp->snapUpAxisMenu->addAction(action);
+        _imp->snapTargetActions.push_back(action);
+    }
+
+    _imp->snapContactMenu = new QMenu(tr("Contact"), this);
+    _imp->snapContactMenu->menuAction()->setObjectName(QString::fromUtf8("snapContact"));
+    QActionGroup* contacts = new QActionGroup(this);
+    const struct
+    {
+        Settings::Viewer3DSnapContactEnum contact;
+        const char* name;
+        QString label;
+    } contactItems[] = {
+        { Settings::eViewer3DSnapContactBoundsBottom, "snapContactBoundsBottom", tr("Bounds Bottom") },
+        { Settings::eViewer3DSnapContactPivot, "snapContactPivot", tr("Pivot") },
+    };
+    for (const auto& item : contactItems) {
+        QAction* action = new QAction(item.label, this);
+        action->setObjectName(QString::fromUtf8(item.name));
+        action->setCheckable(true);
+        action->setActionGroup(contacts);
+        const Settings::Viewer3DSnapContactEnum contact = item.contact;
+        QObject::connect(action, &QAction::triggered, this, [this, contact]() {
+            if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+                settings->setViewer3DSnapContact(contact);
+            }
+            publishSnapState();
+            syncDisplayActions();
+        });
+        _imp->snapContactMenu->addAction(action);
+        _imp->snapTargetActions.push_back(action);
+    }
     refreshActionShortcuts();
 } // createDisplayActions
 
@@ -21990,6 +22966,21 @@ SceneViewport::syncDisplayActions()
         check(_imp->snapActions[1], snapMode == (int)Settings::eViewer3DSnapModeGrid);
         check(_imp->snapActions[2], snapMode == (int)Settings::eViewer3DSnapModeIncrements);
     }
+    const int snapTarget = settings ? (int)settings->getViewer3DSnapTarget() : 0;
+    const bool snapAlign = settings && settings->getViewer3DSnapAlignToNormal();
+    const int snapUpAxis = settings ? settings->getViewer3DSnapUpAxis() : 1;
+    const int snapContact = settings ? (int)settings->getViewer3DSnapContact() : 0;
+    if (_imp->snapTargetActions.size() == kNumSnapTargetActions) {
+        check(_imp->snapTargetActions[0], snapTarget == (int)Settings::eViewer3DSnapTargetSurface);
+        check(_imp->snapTargetActions[1], snapTarget == (int)Settings::eViewer3DSnapTargetVertex);
+        check(_imp->snapTargetActions[2], snapTarget == (int)Settings::eViewer3DSnapTargetEdge);
+        check(_imp->snapTargetActions[3], snapAlign);
+        for (int axis = 0; axis < 3; ++axis) {
+            check(_imp->snapTargetActions[4 + axis], snapUpAxis == axis);
+        }
+        check(_imp->snapTargetActions[7], snapContact == (int)Settings::eViewer3DSnapContactBoundsBottom);
+        check(_imp->snapTargetActions[8], snapContact == (int)Settings::eViewer3DSnapContactPivot);
+    }
 
     const QString snapshot = QStringList {
         QString::number(renderer.getDrawMode()),
@@ -22013,6 +23004,10 @@ SceneViewport::syncDisplayActions()
         QString::number(quintptr(handleNode.get())),
         QString::number(snapOn),
         QString::number(snapMode),
+        QString::number(snapTarget),
+        QString::number(snapAlign),
+        QString::number(snapUpAxis),
+        QString::number(snapContact),
         QString::number(getSelectionLevel()),
     }
                                  .join(QLatin1Char('\n'));
@@ -22051,6 +23046,32 @@ const QList<QAction*>&
 SceneViewport::getSnapActions() const
 {
     return _imp->snapActions;
+}
+
+void
+SceneViewport::addSnapTargetActions(QMenu* menu) const
+{
+    if (_imp->snapTargetActions.size() != kNumSnapTargetActions) {
+        return;
+    }
+    menu->addActions(_imp->snapTargetActions.mid(0, 3));
+    menu->addSeparator();
+    menu->addAction(_imp->snapTargetActions[3]);
+    menu->addAction(_imp->snapUpAxisMenu->menuAction());
+    menu->addAction(_imp->snapContactMenu->menuAction());
+}
+
+void
+SceneViewport::setSnapTarget(int target)
+{
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        const Settings::Viewer3DSnapTargetEnum snapTarget = (Settings::Viewer3DSnapTargetEnum)std::clamp(target, (int)Settings::eViewer3DSnapTargetNone, (int)Settings::eViewer3DSnapTargetEdge);
+        if (settings->getViewer3DSnapTarget() != snapTarget) {
+            settings->setViewer3DSnapTarget(snapTarget);
+        }
+    }
+    publishSnapState();
+    syncDisplayActions();
 }
 
 void
@@ -22132,6 +23153,13 @@ SceneViewport::publishSnapState()
     setProperty("natronSceneSnap", isSnapping());
     setProperty("natronSceneSnapHeld", _imp->snapHeld);
     setProperty("natronSceneSnapMode", QString::fromUtf8(increments ? "increments" : "grid"));
+    static const char* const targetNames[] = { "none", "surface", "vertex", "edge" };
+    const int target = settings ? std::clamp((int)settings->getViewer3DSnapTarget(), 0, 3) : 0;
+    setProperty("natronSceneSnapTarget", QString::fromUtf8(targetNames[target]));
+    setProperty("natronSceneSnapAlignToNormal", settings && settings->getViewer3DSnapAlignToNormal());
+    setProperty("natronSceneSnapUpAxis", settings ? settings->getViewer3DSnapUpAxis() : 1);
+    const bool pivot = settings && (settings->getViewer3DSnapContact() == Settings::eViewer3DSnapContactPivot);
+    setProperty("natronSceneSnapContact", QString::fromUtf8(pivot ? "pivot" : "boundsBottom"));
 }
 
 const QList<QAction*>&
@@ -22483,6 +23511,8 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     snapping->addActions(_imp->snapActions.mid(0, 1));
     snapping->addSeparator();
     snapping->addActions(_imp->snapActions.mid(1));
+    snapping->addSeparator();
+    addSnapTargetActions(snapping);
 
     // The purposes and lights Storm draws with, and the overlays drawn over it.
     QMenu* display = menu.addMenu(tr("Display"));

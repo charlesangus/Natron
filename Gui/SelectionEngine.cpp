@@ -44,12 +44,17 @@
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/legacyRenderControlInterface.h>
 #include <pxr/imaging/hd/legacyTaskSchema.h>
+#include <pxr/imaging/hd/meshSchema.h>
+#include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primOriginSchema.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hd/renderBufferSchema.h>
 #include <pxr/imaging/hd/renderer.h>
 #include <pxr/imaging/hd/sceneIndexPrimView.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/imaging/hdSt/tokens.h>
 #include <pxr/imaging/hdx/selectionTracker.h>
 #include <pxr/imaging/hdx/taskControllerSceneIndex.h>
@@ -293,7 +298,8 @@ SelectionEngine::testComponentIntersection(const TfToken& pickTarget,
                                            const GfMatrix4d& projectionMatrix,
                                            const UsdPrim& root,
                                            const UsdImagingGLRenderParams& params,
-                                           HdxPickHitVector* hits)
+                                           HdxPickHitVector* hits,
+                                           const SdfPathVector& excluded)
 {
     if (!_renderer || !_taskControllerSceneIndex) {
         return false;
@@ -313,6 +319,13 @@ SelectionEngine::testComponentIntersection(const TfToken& pickTarget,
     context.projectionMatrix = projectionMatrix;
     context.clipPlanes = params.clipPlanes;
     context.collection = _intersectCollection;
+    if (!excluded.empty()) {
+        SdfPathVector paths;
+        for (const SdfPath& path : excluded) {
+            paths.push_back(path.ReplacePrefix(SdfPath::AbsoluteRootPath(), _sceneDelegateId));
+        }
+        context.collection.SetExcludePaths(paths);
+    }
     context.outHits = hits;
     renderControl->SetTaskContextData(HdxPickTokens->pickParams, VtValue(context));
     _Execute(params, _taskControllerSceneIndex->GetPickingTaskPaths());
@@ -326,6 +339,53 @@ SelectionEngine::setComponentSelection(const HdSelectionSharedPtr& selection)
     if (_selTracker) {
         _selTracker->SetSelection(selection);
     }
+}
+
+bool
+SelectionEngine::getDrawnMesh(const SdfPath& path,
+                              VtVec3fArray* points,
+                              GfMatrix4d* toWorld,
+                              VtIntArray* faceCounts,
+                              VtIntArray* faceIndices) const
+{
+    const HdSceneIndexBaseRefPtr scene = sceneInput();
+    if (!scene || path.IsEmpty()) {
+        return false;
+    }
+    const HdSceneIndexPrim prim = scene->GetPrim(path);
+    if ((prim.primType != HdPrimTypeTokens->mesh) || !prim.dataSource) {
+        return false;
+    }
+    const HdMeshTopologySchema topology = HdMeshSchema::GetFromParent(prim.dataSource).GetTopology();
+    const HdIntArrayDataSourceHandle counts = topology.GetFaceVertexCounts();
+    const HdIntArrayDataSourceHandle indices = topology.GetFaceVertexIndices();
+    const HdSampledDataSourceHandle pointsSource = HdPrimvarsSchema::GetFromParent(prim.dataSource).GetPrimvar(HdPrimvarsSchemaTokens->points).GetPrimvarValue();
+    if (!counts || !indices || !pointsSource) {
+        return false;
+    }
+    const VtValue value = pointsSource->GetValue(0.f);
+    if (!value.IsHolding<VtVec3fArray>()) {
+        return false;
+    }
+    *points = value.UncheckedGet<VtVec3fArray>();
+    *faceCounts = counts->GetTypedValue(0.f);
+    *faceIndices = indices->GetTypedValue(0.f);
+    // The scene the renderer is given places each prim relative to its parent.
+    GfMatrix4d world(1.);
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        const HdSceneIndexPrim above = (at == path) ? prim : scene->GetPrim(at);
+        const HdXformSchema xform = HdXformSchema::GetFromParent(above.dataSource);
+        if (const HdMatrixDataSourceHandle matrix = xform.GetMatrix()) {
+            world = world * matrix->GetTypedValue(0.f);
+        }
+        const HdBoolDataSourceHandle resets = xform.GetResetXformStack();
+        if ((resets && resets->GetTypedValue(0.f)) || at.IsAbsoluteRootPath()) {
+            break;
+        }
+    }
+    *toWorld = world;
+
+    return true;
 }
 
 HdSceneIndexBaseRefPtr

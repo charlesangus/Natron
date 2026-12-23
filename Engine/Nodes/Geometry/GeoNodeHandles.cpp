@@ -383,6 +383,86 @@ computeGeoHandleValues(const GeoNodeHandle& handle,
 } // computeGeoHandleValues
 
 bool
+geoHandleTurnsFreely(const GeoNodeHandle& handle)
+{
+    if (!handle.turnsAboutAxes) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const std::vector<GeoNodeHandle::Binding>& rotate = handle.bindings[std::size_t(3 + i)];
+        if ((rotate.size() != 1) || (rotate.front().dimension != i) || (rotate.front().factor != 1.)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+geoHandleWorldValues(const GeoNodeHandle& handle,
+                     bool pivotMode,
+                     const GeoMatrix4& delta,
+                     std::vector<GeoHandleKnobValue>* values)
+{
+    values->clear();
+    const Vec3 translation { delta[3], delta[7], delta[11] };
+    if (pivotMode) {
+        return handle.hasPivot && pivotMoveValues(handle, translation, values);
+    }
+    const auto add = [values](const GeoNodeHandle::Binding& b, double value) {
+        KnobDoublePtr knob = b.knob.lock();
+        if (knob) {
+            values->push_back(GeoHandleKnobValue { knob, b.dimension, value });
+        }
+    };
+    GeoMatrix4 turn = delta;
+    turn[3] = turn[7] = turn[11] = 0.;
+    bool turns = false;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            turns = turns || (std::abs(turn[std::size_t(r * 4 + c)] - ((r == c) ? 1. : 0.)) > 1e-12);
+        }
+    }
+    turns = turns && geoHandleTurnsFreely(handle);
+    // Turning the angles turns about the frame's origin, so the origin goes where the delta takes
+    // it however much the delta turns.
+    const Vec3 moved = geoTransformPoint(turns ? delta : geoMatrixIdentity(), handle.origin);
+    const Vec3 world = turns ? Vec3 { moved[0] - handle.origin[0], moved[1] - handle.origin[1], moved[2] - handle.origin[2] } : translation;
+    // Column j of along is where a unit of translate part j moves the frame.
+    std::array<double, 9> along;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            along[std::size_t(r * 3 + c)] = handle.bindings[std::size_t(c)].empty() ? ((r == c) ? 1. : 0.) : handle.axes[std::size_t(c)][std::size_t(r)];
+        }
+    }
+    const std::optional<std::array<double, 9>> inverse = invert3(along);
+    if (inverse) {
+        for (int j = 0; j < 3; ++j) {
+            const double amount = (*inverse)[std::size_t(j * 3)] * world[0] + (*inverse)[std::size_t(j * 3 + 1)] * world[1] + (*inverse)[std::size_t(j * 3 + 2)] * world[2];
+            for (const GeoNodeHandle::Binding& b : handle.bindings[std::size_t(j)]) {
+                add(b, b.value + b.factor * amount);
+            }
+        }
+    }
+    if (turns) {
+        std::array<double, 3> base;
+        for (int i = 0; i < 3; ++i) {
+            base[std::size_t(i)] = handle.bindings[std::size_t(3 + i)].front().value;
+        }
+        const GeoMatrix4 rotation = geoComposeTransform({ 0., 0., 0. }, base, { 1., 1., 1. }, { 0., 0., 0. }, handle.rotateOrder);
+        const std::array<double, 3> angles = geoDecomposeRotation(geoMatrixMultiply(turn, rotation), handle.rotateOrder, base);
+        for (int i = 0; i < 3; ++i) {
+            const GeoNodeHandle::Binding& b = handle.bindings[std::size_t(3 + i)].front();
+            if (std::abs(angles[std::size_t(i)] - b.value) > 1e-9) {
+                add(b, angles[std::size_t(i)]);
+            }
+        }
+    }
+
+    return !values->empty();
+} // geoHandleWorldValues
+
+bool
 geoHandleRecentre(const GeoNodeHandle& handle,
                   const GeoNodeHandle::Vec3& origin,
                   GeoNodeHandle* recentred,

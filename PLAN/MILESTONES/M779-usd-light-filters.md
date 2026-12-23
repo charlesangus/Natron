@@ -58,7 +58,7 @@ Acceptance sketch:
   - approach: One Type entry per manifest class. Knobs for every attribute, grouped per manifest groups and hidden per type (USDLight::refreshKnobVisibility, USDLight.cpp:527). Author `moonray:<attr>` and `moonray:class` on the prim form P1.T2 chose. Binding attributes follow Edge cases.
   - verify: the unit test covers every class's attributes and the Cookie texture connection
   - size: L
-- [ ] M779.P2.T3 — Includes and Excludes author filterLink
+- [ ] M779.P2.T3 — Includes and Excludes author filterLink (1677988636, awaiting gate; patterns match the own stage, no membershipExpression yet)
   - files: USDLightFilter.{h,cpp}, USDLightFilter_Test.cpp
   - approach: PrimSelector knobs `includes`/`excludes`, set through UsdLuxLightFilter::GetFilterLinkCollectionAPI. Plain paths go to includes/excludes relationships as given. Other patterns per the branch line above.
   - verify: the unit test covers blank, plain, excluded-and-included and pattern cases

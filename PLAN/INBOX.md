@@ -1,5 +1,6 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 2 (run 51367937989, 0ec8d30188): USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory failed after 77 s (also failed its rerun; branch touches no USDRender GPU-memory code); USDRenderNodeTest and NatronUtilityRasterPart4 passed only on retry.
 - **2026-12-23 · flake · refs M906, M908 · from natron-executor-2**
   M755 - MoonRay Image-Driven Refinement gate g5 (run 51345016688, 3c0ba1c2cb): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each passed only on retry.
 

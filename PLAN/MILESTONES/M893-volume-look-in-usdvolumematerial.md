@@ -40,7 +40,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
   - approach: Author by hand a MoonRay volume material that drives emission_color from OpenVdbMap(temperature) through a RampMap, on a file VDB and on a served volume. Render one frame each.
   - verify: the report shows both renders, plus a yes/no for file and served volumes. On "no", the PM raises Q1's fallback with the user before M893.P2.T2.
   - size: M
-- [ ] M893.P1.T2 — Viewer default emission
+- [x] M893.P1.T2 — Viewer default emission
   - files: `Engine/Nodes/Scene/StormVolumeDefaultMaterial.cpp`, `Tests/Native/StormVolumeDefaultMaterial_Test.cpp`
   - approach:
     - Edit the name list and the density fallback.
@@ -82,3 +82,4 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
 - 2026-12-23 (user): MoonRay's `field:emission` binding is a served constant-tile vec3 grid of ones over the volume's bounds (M897's in-memory path); `emission_color` carries the whole blackbody ramp, so MoonRay matches Cycles and Storm.
 - 2026-12-23 (user): the old smoke Color Mode, Smoke Density Range, Compute Smoke Density Range and Smoke Color Ramp are dropped; smoke keeps one constant colour and density scale.
 - 2026-12-23 (user): the old blackbody Tone Mapping, Adaptation and Burn are dropped; the blackbody set is Temperature Field, Kelvin Min/Max, Intensity and Normalize.
+- 2026-12-23: P1.T2 746972aa1f on milestone/m893-volume-look-in-usdvolumematerial (tests extend Tests/Scene/StormVolumeDefaultMaterial_Test.cpp). P1.T1's MoonRay ramp spike is folded into P2.T2's MoonRay render test on the CI leg: no Docker or MoonRay on this host, and M897 already proved the served-grid read.

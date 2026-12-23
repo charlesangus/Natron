@@ -73,6 +73,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 **Verification gate:** full ctest green including `PyroFieldKernel_Test` and `PyroFieldWrangle_Test` on CPU and lavapipe; `Tests/gui/m890_pyro_wrangle.py` passes under Xvfb (a wrangle adding swirl to vel visibly bends a rising plume; screenshot to the user).
 
 ## Decisions
+- Merged feature after M892 - Volume Activate, Vector And Precision Ops (d923af7997; node_icons union minus PyroPostProcess; m881 PYRO_NODES gains PyroFieldWrangle). Gate 4 (run 51419018776) ctest 1582/1582, GUI m890 54/54, m881 21/21 (node_icons only known main-side failures). PR #771 ready; PR CI 51439052865.
 - 2026-12-23: Phase 1 (46ad5228ca on milestone/m890-pyro-field-wrangle). `@vel` is not one of the kernel language's built-in vector names, so `KernelBinding` gained an `attributeType()` hook the parser asks first (default: no opinion; existing bindings unchanged).
 - 2026-12-23: `PyroMicrosolverInputs` gained `const SparseTileField* field` (set by PyroSolver; null gives an empty layout), so makeStep can compile against the resident fields.
 - 2026-12-23: Unlike VolumeWrangle, a knob edit does not abort a running step: a half-written field could be cached, and a step spans one substep.

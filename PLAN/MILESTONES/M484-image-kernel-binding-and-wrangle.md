@@ -94,3 +94,4 @@ Acceptance sketch:
 - 2026-12-21 — Gate 5 green on 4d21acaf2b (run 50887951228): 1514 tests, GPU tests on llvmpipe, `m484_image_wrangle.py` 51 of 51. PR #751, based on M483 - Particle Kernel Graph Node's branch. No hardware GPU has run it.
 - 2026-12-21 — Review round 1 (Codex, PR #751): 4 findings, all fixed in 436de3ca0b; gate 6 green (1514 tests, GUI 51 of 51).
 - 2026-12-21 — (user) ImageWrangle screenshots approved. Merges once M483 - Particle Kernel Graph Node passes UAT and lands.
+- 2026-12-23 — Merged into main as 93424c738d (PR #751; PR CI 51171120205 green after merging main).

@@ -937,7 +937,15 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForCyclesAndStorm)
     EXPECT_EQ(PXR_NS::TfToken("cycles_blackbody"), idOf(blackbody));
     EXPECT_EQ(PXR_NS::TfToken("Color"), outputName);
     EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesBlackbody)), blackbody.GetPath());
-    const PXR_NS::UsdShadeShader kelvin = sourceOf(blackbody, "temperature", &outputName);
+    // Temperatures past Kelvin Min and Kelvin Max clamp to them, as in MoonRay's Planck table.
+    const PXR_NS::UsdShadeShader kelvinClamp = sourceOf(blackbody, "temperature", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_clamp"), idOf(kelvinClamp));
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesKelvinClamp)), kelvinClamp.GetPath());
+    EXPECT_EQ(PXR_NS::TfToken("Result"), outputName);
+    EXPECT_EQ(PXR_NS::TfToken("range"), inputOf<PXR_NS::TfToken>(kelvinClamp, "clamp_type"));
+    EXPECT_FLOAT_EQ(500.f, inputOf<float>(kelvinClamp, "min"));
+    EXPECT_FLOAT_EQ(4000.f, inputOf<float>(kelvinClamp, "max"));
+    const PXR_NS::UsdShadeShader kelvin = sourceOf(kelvinClamp, "value", &outputName);
     EXPECT_EQ(PXR_NS::TfToken("cycles_map_range"), idOf(kelvin));
     EXPECT_EQ(PXR_NS::TfToken("Result"), outputName);
     EXPECT_FLOAT_EQ(0.f, inputOf<float>(kelvin, "from_min"));
@@ -969,7 +977,7 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForCyclesAndStorm)
     EXPECT_EQ(inverse.GetPath(), sourceOf(inverseTerms, "value2").GetPath());
     EXPECT_EQ(inverse.GetPath(), sourceOf(slope, "value1").GetPath());
     EXPECT_EQ(floor.GetPath(), sourceOf(inverse, "value2").GetPath());
-    EXPECT_EQ(kelvin.GetPath(), sourceOf(floor, "value1").GetPath());
+    EXPECT_EQ(kelvinClamp.GetPath(), sourceOf(floor, "value1").GetPath());
     EXPECT_EQ(PXR_NS::TfToken("maximum"), inputOf<PXR_NS::TfToken>(floor, "math_type"));
     EXPECT_EQ(PXR_NS::TfToken("divide"), inputOf<PXR_NS::TfToken>(inverse, "math_type"));
     EXPECT_EQ(PXR_NS::TfToken("multiply_add"), inputOf<PXR_NS::TfToken>(slope, "math_type"));
@@ -1005,18 +1013,27 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForCyclesAndStorm)
     EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialStormUseEmissionColorField))));
     EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialStormUseEmissionRamp))));
 
-    // Off, the temperature is in kelvin as it is.
+    // Off, the temperature is in kelvin, clamped to Kelvin Min and Kelvin Max, given either way round.
     normalize->setValue(false);
+    setDouble(material, kUSDVolumeMaterialParamKelvinMin, 6500.);
+    setDouble(material, kUSDVolumeMaterialParamKelvinMax, 1000.);
     shadeMaterial = materialOf(material, &stage);
     ASSERT_TRUE(bool(shadeMaterial));
     EXPECT_FALSE(hasChild(kUSDVolumeMaterialCyclesKelvin));
     const PXR_NS::UsdShadeShader rawBlackbody = sourceOf(volumeShaderOf(shadeMaterial, kCyclesContext), "emission_color");
-    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesTemperature)), sourceOf(rawBlackbody, "temperature", &outputName).GetPath());
+    const PXR_NS::UsdShadeShader rawClamp = sourceOf(rawBlackbody, "temperature", &outputName);
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesKelvinClamp)), rawClamp.GetPath());
+    EXPECT_EQ(PXR_NS::TfToken("Result"), outputName);
+    EXPECT_EQ(PXR_NS::TfToken("range"), inputOf<PXR_NS::TfToken>(rawClamp, "clamp_type"));
+    EXPECT_FLOAT_EQ(6500.f, inputOf<float>(rawClamp, "min"));
+    EXPECT_FLOAT_EQ(1000.f, inputOf<float>(rawClamp, "max"));
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesTemperature)), sourceOf(rawClamp, "value", &outputName).GetPath());
     EXPECT_EQ(PXR_NS::TfToken("Fac"), outputName);
-    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesTemperature)),
-              sourceOf(childShader(stage, shadeMaterial, kUSDVolumeMaterialCyclesKelvinFloor), "value1").GetPath());
+    EXPECT_EQ(rawClamp.GetPath(), sourceOf(childShader(stage, shadeMaterial, kUSDVolumeMaterialCyclesKelvinFloor), "value1").GetPath());
     storm = volumeShaderOf(shadeMaterial, kStormContext);
     EXPECT_FLOAT_EQ(0.f, inputOf<float>(storm, kUSDVolumeMaterialStormBlackbodyNormalize));
+    EXPECT_FLOAT_EQ(6500.f, inputOf<float>(storm, kUSDVolumeMaterialParamKelvinMin));
+    EXPECT_FLOAT_EQ(1000.f, inputOf<float>(storm, kUSDVolumeMaterialParamKelvinMax));
 }
 
 // MoonRay's BaseVolume takes its emission colour from the volume's own temperature grid, read by an
@@ -1692,6 +1709,61 @@ TEST_F(USDVolumeMaterialCycles, TheLookFollowsTheKnobs)
     }
     const RendererSettings settings(kRenderDelegateCyclesId);
     expectTheLookFollowsTheKnobs(kRenderDelegateCyclesId);
+}
+
+// Cycles' blackbody node and its brightness math, at one temperature throughout the volume, glow
+// brighter and whiter as the temperature climbs, in step with the Planck luminance, and in the
+// hue getBlackbodyEmission() gives Storm and MoonRay.
+TEST_F(USDVolumeMaterialCycles, TheBlackbodyBrightensAndWhitensWithTemperature)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const RendererSettings settings(kRenderDelegateCyclesId);
+    NodePtr material;
+    NodePtr assign = createGraph(&material);
+    ASSERT_NE(assign, nullptr);
+    KnobChoice* mode = knob<KnobChoice>(material, kUSDVolumeMaterialParamEmissionMode);
+    ASSERT_NE(mode, nullptr);
+    mode->setValue((int)eUSDVolumeMaterialEmissionModeBlackbody);
+    setString(material, kUSDVolumeMaterialParamTemperatureField, "density");
+
+    Render baseline;
+    setDouble(material, kUSDVolumeMaterialParamIntensity, 0.);
+    ASSERT_TRUE(render(assign, kRenderDelegateCyclesId, &baseline));
+    const double temperatures[] = { 2500., 3000., 3500., 4500. };
+    // Scaled to the hottest temperature so that no render's glow saturates.
+    const double intensity = 1. / USDVolumeMaterial::getBlackbodyLuminance(temperatures[3]);
+    setDouble(material, kUSDVolumeMaterialParamIntensity, intensity);
+
+    double firstLuminance = 0.;
+    double previousLuminance = 0.;
+    double previousBlue = -1.;
+    for (std::size_t i = 0; i < sizeof(temperatures) / sizeof(temperatures[0]); ++i) {
+        const double t = temperatures[i];
+        setDouble(material, kUSDVolumeMaterialParamKelvinMin, t);
+        setDouble(material, kUSDVolumeMaterialParamKelvinMax, t);
+        Render glow;
+        ASSERT_TRUE(render(assign, kRenderDelegateCyclesId, &glow));
+        const double r = volumeMean(glow, 0) - volumeMean(baseline, 0);
+        const double g = volumeMean(glow, 1) - volumeMean(baseline, 1);
+        const double b = volumeMean(glow, 2) - volumeMean(baseline, 2);
+        const double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        ASSERT_GT(r, 0.) << t << " K";
+        EXPECT_GT(luminance, previousLuminance) << t << " K";
+        EXPECT_GT(b / r, previousBlue) << t << " K";
+        if (i == 0) {
+            firstLuminance = luminance;
+        } else {
+            const double expected = USDVolumeMaterial::getBlackbodyLuminance(t) / USDVolumeMaterial::getBlackbodyLuminance(temperatures[0]);
+            EXPECT_NEAR(1., (luminance / firstLuminance) / expected, 0.15) << t << " K";
+        }
+        previousLuminance = luminance;
+        previousBlue = b / r;
+    }
+    const USDVolumeMaterial::RampColor hottest = USDVolumeMaterial::getBlackbodyEmission(temperatures[3]);
+    ASSERT_GT(hottest[0], 0.f);
+    EXPECT_NEAR(1., previousBlue / (hottest[2] / hottest[0]), 0.25) << "the hue is not the Planck colour getBlackbodyEmission() gives";
 }
 
 TEST_F(USDVolumeMaterialMoonRay, TheLookFollowsTheKnobs)

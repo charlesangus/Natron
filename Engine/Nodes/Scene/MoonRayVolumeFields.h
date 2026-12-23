@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <functional>
+#include <string>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -68,14 +70,16 @@ NATRON_NAMESPACE_ENTER
  * grids through maps, so its volumes need an emission grid of ones
  * (geoVDBOnesGrid()); hdMoonray reads every field of a volume from one file. A volume bound to
  * such a material has its emission bound to an openvdbAsset child named kGeoVDBOnesGridName.
- * When its other kept fields all read one file holding that grid, as those of a volume served
- * from geometry do, the child reads it there. Otherwise each kept field is rebound to a child,
- * __natronMoonRayField_<binding>, reading its grid from a combined file of the volume's grids,
- * each under its binding name (the density picked once, under its own), followed by their ones
- * grid. That file is written to geoVDBCacheDirectory() when hdMoonray first syncs one of the
- * children, on the render thread, once per set of source files, grids and file versions, so
- * each frame of a volume gets one; a cancelled render leaves none. Volumes whose fields cannot
- * be read keep their bindings.
+ * When all its fields read one file holding that grid, as those of a volume served from
+ * geometry do, the child reads it there. Otherwise each kept field but the emission is rebound
+ * to a child, __natronMoonRayField_<binding>, reading its grid from a combined file of the
+ * volume's grids, each under its binding name (the density picked once, under its own), the
+ * emission and left out ones too since the material's maps read grids by binding name, followed
+ * by their ones grid. That file is written to geoVDBCacheDirectory() when hdMoonray first syncs
+ * one of the children, on the render thread, once per set of source files, grids and file
+ * versions, so each frame of a volume gets one; a cancelled render leaves none. A volume whose
+ * combined file cannot be made, or whose fields cannot be read, keeps its bindings, and the
+ * file is not tried again until a source file changes; warningText() says why.
  **/
 namespace MoonRayVolumeFields {
 const PXR_NS::SdfPath& getEmissionMaterialPath();
@@ -91,6 +95,13 @@ bool isBoundVolumeMaterialPath(const PXR_NS::SdfPath& path);
 void registerForMoonRay();
 
 PXR_NS::HdSceneIndexBaseRefPtr New(const PXR_NS::HdSceneIndexBaseRefPtr& input);
+
+/**
+ * @brief For a render's warning: one line per volume whose combined file could not be made, with
+ * why, or empty. The failures are kept for every MoonRay render index of the process, as the
+ * files are shared, so only the volumes @p shown accepts are told, all without it. MT-safe.
+ **/
+std::string warningText(const std::function<bool(const PXR_NS::SdfPath&)>& shown = std::function<bool(const PXR_NS::SdfPath&)>());
 } // namespace MoonRayVolumeFields
 
 NATRON_NAMESPACE_EXIT

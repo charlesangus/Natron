@@ -74,15 +74,15 @@
         },
         "blackbodyNormalize": {
             "default": 1.0,
-            "documentation": "Above 0.5, the temperature runs from 0 at kelvinMin to 1 at kelvinMax; else it is in kelvin."
+            "documentation": "Above 0.5, the temperature runs from 0 at kelvinMin to 1 at kelvinMax; else it is in kelvin. Either way it is clamped to kelvinMin..kelvinMax."
         },
         "kelvinMin": {
             "default": 0.0,
-            "documentation": "The kelvin of a normalized temperature of 0."
+            "documentation": "The kelvin of a normalized temperature of 0, and one end of the range temperatures are clamped to."
         },
         "kelvinMax": {
             "default": 3000.0,
-            "documentation": "The kelvin of a normalized temperature of 1."
+            "documentation": "The kelvin of a normalized temperature of 1, and the other end of the range temperatures are clamped to."
         },
         "emissionRamp0": {
             "default": [1.0, 1.0, 1.0],
@@ -432,12 +432,19 @@ natronVolumeBlackbody(float kelvin)
     return max(xyzToRec709 * xyz, vec3(0.0));
 }
 
+// Clamped to kelvinMin..kelvinMax, the span of MoonRay's Planck table, so the
+// renderers agree past it. GLSL's clamp is undefined for a minimum above the
+// maximum, hence the ordered bounds.
 float
 natronVolumeKelvin(float temperature)
 {
-    return (HdGet_blackbodyNormalize() > 0.5)
+    float kelvin = (HdGet_blackbodyNormalize() > 0.5)
         ? HdGet_kelvinMin() + (HdGet_kelvinMax() - HdGet_kelvinMin()) * temperature
         : temperature;
+
+    return clamp(kelvin,
+                 min(HdGet_kelvinMin(), HdGet_kelvinMax()),
+                 max(HdGet_kelvinMin(), HdGet_kelvinMax()));
 }
 
 vec3

@@ -387,14 +387,23 @@ strippedVolumePath(const QString& path,
     return exported;
 }
 
-// Writes the grids of the volume file at source to path, all but the grid of ones.
+/*
+ * Writes the grids of the volume file at source to path, all but the grid of ones, stored with the
+ * source's compression and each grid's half-float flag as read. Reading and writing stop once
+ * aborted says so, which is the thread's export abort when the export runs under one.
+ */
 bool
 writeStrippedVolume(const QString& source,
                     const QString& path,
                     std::string* error)
 {
+    const GeoVDBAbortFunc aborted = LiveTextureStore::currentExportAbort();
+    GeoVDBWriteOptions options;
+    if (!geoVDBFileCompression(source.toStdString(), &options.compression, error)) {
+        return false;
+    }
     std::vector<GeoVDBGridBaseConstPtr> grids;
-    if (!geoReadVDBFile(source.toStdString(), "*", &grids, error)) {
+    if (!geoReadVDBFile(source.toStdString(), "*", &grids, error, aborted)) {
         return false;
     }
     std::vector<GeoVDBNamedGrid> named;
@@ -405,7 +414,7 @@ writeStrippedVolume(const QString& source,
         }
     }
 
-    return geoWriteVDBFile(named, path.toStdString(), error);
+    return geoWriteVDBFile(named, path.toStdString(), options, error, aborted);
 }
 
 // Writes buffer to path as half-float RGBA OpenEXR, top row first.

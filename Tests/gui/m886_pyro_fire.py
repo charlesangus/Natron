@@ -326,17 +326,25 @@ try:
         path = os.path.join(folder, "%s.%04d.vdb" % (label, LAST_FRAME))
         param(write, "filename").setValue(os.path.join(folder, label + ".####.vdb"))
         app.render(write, LAST_FRAME, LAST_FRAME)
-        state = {"maxima": {}}
+        state = {"maxima": {}, "error": None}
 
         def written():
             if not os.path.exists(path) or os.path.getsize(path) == 0:
                 return False
-            state["maxima"] = vdb_maxima(path)
+            # The poll swallows a predicate's exceptions, so a file the reader rejects is kept
+            # here to be reported rather than lost to the timeout.
+            try:
+                state["maxima"] = vdb_maxima(path)
+            except (ValueError, struct.error) as e:
+                state["error"] = "%s: %s" % (type(e).__name__, e)
+                return False
+            state["error"] = None
             return bool(state["maxima"])
 
         ok = yield ("until", written, RENDER_TIMEOUT_S)
         if not ok:
-            report("NOTE VDBWrite message %r, directory %r" % (write.getPersistentMessage(), sorted(os.listdir(folder))))
+            report("NOTE VDBWrite message %r, directory %r, reader error %r"
+                   % (write.getPersistentMessage(), sorted(os.listdir(folder)), state["error"]))
         require(ok, "the VDBWrite writes %s holding float grids" % os.path.basename(path))
         for name in sorted(state["maxima"]):
             report("NOTE %s %s is at most %.4f" % (label, name, state["maxima"][name]))

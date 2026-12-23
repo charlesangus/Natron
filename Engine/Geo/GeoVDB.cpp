@@ -833,6 +833,16 @@ geoVDBFileGridNames(const std::string& path,
 }
 
 bool
+geoVDBFileCompression(const std::string& path,
+                      int* compression,
+                      std::string* errorMessage)
+{
+    return withVDBFile(path, errorMessage, [&](openvdb::io::File& file) {
+        *compression = (int)file.compression();
+    });
+}
+
+bool
 geoReadVDBFile(const std::string& path,
                std::string_view pattern,
                std::vector<GeoVDBGridBaseConstPtr>* grids,

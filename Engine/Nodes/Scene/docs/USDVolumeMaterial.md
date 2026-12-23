@@ -28,7 +28,9 @@ connected to the material's volume output for that renderer's render context:
   neither `CyclesEmissionGrid` nor the ramp nodes are written.
   In the Blackbody mode a `cycles_attribute`, `CyclesTemperature`, reads the
   Temperature Field; with Normalize on a `cycles_map_range`, `CyclesKelvin`,
-  maps it from 0 to 1 onto Kelvin Min to Kelvin Max. The kelvin goes into a
+  maps it from 0 to 1 onto Kelvin Min to Kelvin Max, and a `cycles_clamp`,
+  `CyclesKelvinClamp`, of type `range` clamps the kelvin to Kelvin Min to
+  Kelvin Max whether Normalize is on or not. The kelvin goes into a
   `cycles_blackbody`, `CyclesBlackbody`, whose `Color` is the emission colour,
   and through a chain of `cycles_math` nodes (`CyclesKelvinFloor`,
   `CyclesInverseKelvin`, `CyclesLuminanceSlope`,
@@ -70,7 +72,8 @@ connected to the material's volume output for that renderer's render context:
   `useEmissionColorField` input is 1. In the Ramp mode its `useEmissionRamp`
   input is 1. In the Blackbody mode `StormEmissionField` reads the Temperature
   Field, `useBlackbody` is 1, `blackbodyNormalize` is 1 or 0 as Normalize,
-  `kelvinMin` and `kelvinMax` are Kelvin Min and Kelvin Max, and
+  `kelvinMin` and `kelvinMax` are Kelvin Min and Kelvin Max, the shader
+  clamping the temperature to them, and
   `emissionStrength` is Intensity. The second and scatter emissions are read
   through `HwFieldReader_float` shaders, `StormSecondEmissionGrid` and
   `StormScatterEmissionGrid`, into the `secondEmissionField` and
@@ -105,8 +108,8 @@ says what it is.
 | Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read |
 | Emission Color Field | empty | the attribute whose colour is `emission_color` | ignored: the field bound as `field:emission` | the colour field read |
 | Temperature Field | `temperature` | the attribute read in the Blackbody mode | `OpenVdbMap` `grid_name` | the field read in the Blackbody mode |
-| Kelvin Min | 0 | `map_range` `to_min` | the ramp's first colour | the kelvin of 0 |
-| Kelvin Max | 3000 | `map_range` `to_max` | the ramp's last colour | the kelvin of 1 |
+| Kelvin Min | 0 | `map_range` `to_min`, `clamp` `min` | the ramp's first colour | the kelvin of 0, a clamp bound |
+| Kelvin Max | 3000 | `map_range` `to_max`, `clamp` `max` | the ramp's last colour | the kelvin of 1, a clamp bound |
 | Intensity | 1 | times the blackbody's luminance | `emission_intensity` | scales the blackbody's light |
 | Normalize | on | writes or leaves out `CyclesKelvin` | the ramp's positions, 0 to 1 or kelvin | `blackbodyNormalize` |
 | Second Emission Field | empty | the attribute read | `OpenVdbMap` `grid_name` | the field read |
@@ -181,7 +184,10 @@ the **Temperature Field** holds, as a flame glows dull red when cool and
 white when hot. With **Normalize** on, the default, the field runs from 0 to
 1, as the pyro solver writes its temperature: 0 is **Kelvin Min** and 1 is
 **Kelvin Max**, and values between map linearly. With it off, the field is
-read in kelvin as it is. The light's luminance is relative to a 2000 K
+read in kelvin as it is. Either way, temperatures outside Kelvin Min to
+Kelvin Max clamp to the nearer end in every renderer, as MoonRay's Planck
+table covers only that span: a field in kelvin hotter than the default Kelvin
+Max of 3000 needs it raised. The light's luminance is relative to a 2000 K
 blackbody's, so **Intensity** 1 makes 2000 K give off a luminance of 1; a
 blackbody at 3000 K is about 65 times as bright, at 6500 K about 6600 times.
 Storm integrates the Planck spectrum against the CIE 1931 colour matching

@@ -536,7 +536,10 @@ USDVolumeMaterial::initializeKnobs()
                                 "brightness. Storm: the Planck spectrum summed in the shader. MoonRay: an OpenVdbMap of the "
                                 "bound volume's temperature grid through a RampMap tabulating the Planck colour into "
                                 "emission_color, which MoonRay multiplies by the field bound as emission. Emission Grid, "
-                                "Emission Color Field, Emission Strength and Emission Color do not apply.")
+                                "Emission Color Field, Emission Strength and Emission Color do not apply. Unlike the "
+                                "other colours of this node, the Planck colour is not in the project working space: "
+                                "Storm and MoonRay give it in linear Rec.709, Cycles in the scene_linear space of its "
+                                "colour configuration, so the renderers agree only while that is linear Rec.709.")
                                  .arg(kStormRampStops));
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("grid", tr("Grid").toStdString(), ""));
@@ -566,14 +569,16 @@ USDVolumeMaterial::initializeKnobs()
                                      "temperature");
     _kelvinMin = makeDoubleKnob(this, page, tr("Kelvin Min"), kUSDVolumeMaterialParamKelvinMin,
                                 tr("With Normalize on, the temperature in kelvin a Temperature Field value of 0 stands "
-                                   "for; values between 0 and 1 run linearly to Kelvin Max, and values past them carry "
-                                   "on along the same line. Cycles: map_range's to_min. MoonRay tabulates the Planck colour "
-                                   "from Kelvin Min to Kelvin Max, whether Normalize is on or not, and holds the colour at "
-                                   "the nearer end past them."),
+                                   "for; values between 0 and 1 run linearly to Kelvin Max. Whether Normalize is on or "
+                                   "not, temperatures outside Kelvin Min to Kelvin Max clamp to the nearer end, in every "
+                                   "renderer. Cycles: map_range's to_min and the clamp node's min. Storm: kelvinMin. "
+                                   "MoonRay: the cool end of its Planck table."),
                                 0., 0., DBL_MAX, 10000.);
     _kelvinMax = makeDoubleKnob(this, page, tr("Kelvin Max"), kUSDVolumeMaterialParamKelvinMax,
                                 tr("With Normalize on, the temperature in kelvin a Temperature Field value of 1 stands "
-                                   "for. Cycles: map_range's to_max. MoonRay: the hot end of its Planck table."),
+                                   "for. Hotter temperatures clamp to it, whether Normalize is on or not, so raise it "
+                                   "for a field in kelvin that runs hotter. Cycles: map_range's to_max and the clamp "
+                                   "node's max. Storm: kelvinMax. MoonRay: the hot end of its Planck table."),
                                 3000., 0., DBL_MAX, 10000.);
     _intensity = makeDoubleKnob(this, page, tr("Intensity"), kUSDVolumeMaterialParamIntensity,
                                 tr("Scales the Blackbody emission. At 1 a point at %1 K gives off light of luminance 1 "
@@ -586,9 +591,9 @@ USDVolumeMaterial::initializeKnobs()
         KnobBoolPtr normalize = AppManager::createKnob<KnobBool>(this, tr("Normalize"));
         normalize->setName(kUSDVolumeMaterialParamNormalize);
         normalize->setHintToolTip(tr("On, the default, Temperature Field holds values from 0 to 1, as the pyro solver "
-                                     "writes them, mapped onto Kelvin Min to Kelvin Max. Off, it holds kelvin, read as "
-                                     "they are, and Kelvin Min and Kelvin Max do not apply, but in MoonRay, where they bound "
-                                     "the temperatures its Planck table covers."));
+                                     "writes them, mapped onto Kelvin Min to Kelvin Max, values below 0 or above 1 "
+                                     "clamping to those ends. Off, it holds kelvin, read as they are, but clamped to "
+                                     "Kelvin Min to Kelvin Max."));
         normalize->setDefaultValue(true);
         normalize->setAnimationEnabled(false);
         page->addKnob(normalize);
@@ -603,9 +608,12 @@ USDVolumeMaterial::initializeKnobs()
     _emissionGrid = makeGridKnob(this, page, tr("Emission Grid"), kUSDVolumeMaterialParamEmissionGrid,
                                  tr("The field the emission is read from, by the name the volume binds it under. Empty, the "
                                     "default, uses the density grid, so the volume glows where it is dense. Cycles and Storm "
-                                    "read the field named. MoonRay reads only the field bound as field:emission, and only when "
-                                    "its grid is an RGB (vec3) one: it renders the volume without a float emission field, and "
-                                    "a volume without an emission field does not glow in MoonRay."),
+                                    "read the field named. MoonRay, in the Ramp mode or with a Second or Scatter Emission, "
+                                    "reads the grid of that name in the bound volume's file through OpenVdbMap, over an "
+                                    "emission field of ones. In the plain Grid mode it reads only the field bound as "
+                                    "field:emission whatever this says, and only when its grid is an RGB (vec3) one: it "
+                                    "renders the volume without a float emission field, and a volume without an emission "
+                                    "field does not glow."),
                                  std::string());
     _emissionColorField = makeGridKnob(this, page, tr("Emission Color Field"), kUSDVolumeMaterialParamEmissionColorField,
                                        tr("An RGB (vec3) field holding the emission's colour and brightness, by the name the "
@@ -981,6 +989,17 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
                 }
                 kelvin = floatOutput(range, "Result");
             }
+            // MoonRay's Planck table spans Kelvin Min to Kelvin Max only, so hotter and colder
+            // temperatures are clamped to its ends here too; range takes the bounds either way round.
+            PXR_NS::UsdShadeShader bounds = defineShader(kUSDVolumeMaterialCyclesKelvinClamp, "cycles_clamp", std::string());
+            if (!bounds
+                || !setToken(bounds, "clamp_type", "range")
+                || !connect(bounds, "value", PXR_NS::SdfValueTypeNames->Float, kelvin)
+                || !setFloat(bounds, "min", kelvinMin)
+                || !setFloat(bounds, "max", kelvinMax)) {
+                return false;
+            }
+            kelvin = floatOutput(bounds, "Result");
 
             return connect(blackbody, "temperature", PXR_NS::SdfValueTypeNames->Float, kelvin)
                 && connect(sink, sinkColor, PXR_NS::SdfValueTypeNames->Color3f, blackbody.CreateOutput(PXR_NS::TfToken("Color"), PXR_NS::SdfValueTypeNames->Color3f))

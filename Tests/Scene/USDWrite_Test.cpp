@@ -3959,4 +3959,14 @@ TEST_F(USDWriteTest, AServedVolumeIsExportedWithoutTheOnesGrid)
     ASSERT_TRUE(geoVDBFileGridNames(cached, &names, &error)) << error;
     // OpenVDB lists a file's grids by name, not in the order they are stored.
     EXPECT_EQ((std::vector<std::string> { kGeoVDBOnesGridName, "density" }), names);
+
+    // The copy is stored as the file it is made from.
+    int sourceCompression = -1;
+    int copiedCompression = -2;
+    ASSERT_TRUE(geoVDBFileCompression(cached, &sourceCompression, &error)) << error;
+    ASSERT_TRUE(geoVDBFileCompression(copied, &copiedCompression, &error)) << error;
+    EXPECT_EQ(sourceCompression, copiedCompression);
+    GeoVDBGridBaseConstPtr source;
+    ASSERT_TRUE(geoReadVDBGrid(cached, "density", &source, &error)) << error;
+    EXPECT_EQ(source->saveFloatAsHalf(), stored->saveFloatAsHalf());
 }

@@ -524,12 +524,42 @@ TEST(StormVolumeDefaultMaterial, TheEmissionFieldIsChosenByNameNeverTheDensityFi
     };
     EXPECT_EQ(TfToken("FIRE"), StormVolumeDefaultMaterial::chooseEmissionField(cased, TfToken("density")));
 
-    // An emission name is never the density, so the lone flames field gets no default material
-    // to glow through.
+    // An emission name is never the density, though the lone flames field still glows.
     const std::vector<StormVolumeDefaultMaterial::Field> flamesOnly = {
         { TfToken("flames"), TfToken("float") },
     };
     EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(flamesOnly).IsEmpty());
+    EXPECT_EQ(TfToken("flames"), StormVolumeDefaultMaterial::chooseEmissionField(flamesOnly, TfToken()));
+}
+
+TEST(StormVolumeDefaultMaterial, AFireOfFlamesAloneGlowsWithoutASmoke)
+{
+    openvdb::initialize();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeVdb(dir, "flames.vdb", openvdb::GridPtrVec { halfFloat("flames") });
+    const HdSceneIndexBaseRefPtr filter = volumeReading(file, { "flames" });
+
+    const SdfPath& material = StormVolumeDefaultMaterial::getFireOnlyMaterialPath();
+    EXPECT_EQ(material, boundMaterial(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/flames"), emissionField(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/flames"), defaultField(filter, SdfPath("/V")));
+    EXPECT_TRUE(contains(filter->GetChildPrimPaths(material.GetParentPath()), material));
+
+    const HdSceneIndexPrim prim = filter->GetPrim(material);
+    ASSERT_EQ(HdPrimTypeTokens->material, prim.primType);
+    const HdMaterialNetworkSchema network = HdMaterialSchema::GetFromParent(prim.dataSource).GetMaterialNetwork(TfTokenVector { TfToken("glslfx") });
+    ASSERT_TRUE(network.IsDefined());
+    const HdMaterialConnectionSchema terminal = network.GetTerminals().Get(HdMaterialSchemaTokens->volume);
+    ASSERT_TRUE(terminal.IsDefined());
+    const HdMaterialNodeSchema shader = network.GetNodes().Get(tokenOf(terminal.GetUpstreamNodePath()));
+    ASSERT_TRUE(shader.IsDefined());
+    const HdSampledDataSourceHandle density = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamDensity)).GetValue();
+    ASSERT_TRUE(bool(density));
+    EXPECT_EQ(VtValue(0.f), density->GetValue(0.f));
+    const HdSampledDataSourceHandle strength = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamEmissionStrength)).GetValue();
+    ASSERT_TRUE(bool(strength));
+    EXPECT_GT(strength->GetValue(0.f).Get<float>(), 0.f);
 }
 
 TEST(StormVolumeDefaultMaterial, TemperatureAndHeatNeverGlowByDefault)
@@ -663,8 +693,8 @@ TEST(StormVolumeDefaultMaterial, TheEmissionMaterialGlowsThroughTheFireRamp)
     EXPECT_GT(hottest[1], hottest[2]);
 }
 
-// The grid of ones served volume files carry for MoonRay is never bound, and its name and type
-// could never make it glow if it were.
+// The grid of ones served volume files carry for MoonRay is never bound, and is never chosen
+// even if it were.
 TEST(StormVolumeDefaultMaterial, TheMoonRayOnesGridNeverGlows)
 {
     const std::vector<StormVolumeDefaultMaterial::Field> fields = {
@@ -673,6 +703,20 @@ TEST(StormVolumeDefaultMaterial, TheMoonRayOnesGridNeverGlows)
         { TfToken(kGeoVDBOnesGridName), TfToken() },
     };
     EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(fields, StormVolumeDefaultMaterial::chooseField(fields)).IsEmpty());
+
+    // Without a density, an untyped or float helper grid would otherwise be the fallback.
+    const std::vector<StormVolumeDefaultMaterial::Field> onesOnly = {
+        { TfToken(kGeoVDBOnesGridName), TfToken() },
+        { TfToken(kGeoVDBOnesGridName), TfToken("float") },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(onesOnly).IsEmpty());
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(onesOnly, true).IsEmpty());
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(onesOnly, TfToken()).IsEmpty());
+    const std::vector<StormVolumeDefaultMaterial::Field> onesAndSmoke = {
+        { TfToken(kGeoVDBOnesGridName), TfToken("float") },
+        { TfToken("smoke"), TfToken() },
+    };
+    EXPECT_EQ(TfToken("smoke"), StormVolumeDefaultMaterial::chooseField(onesAndSmoke));
 
     openvdb::initialize();
     QTemporaryDir dir;

@@ -123,6 +123,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
+#include "Engine/Nodes/Scene/MoonRayVolumeFields.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -4605,6 +4606,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             if (!rejected.empty()) {
                 entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + rejected;
             }
+            const std::string combined = MoonRayVolumeFields::warningText([&stage](const SdfPath& volume) {
+                return bool(stage->GetPrimAtPath(volume));
+            });
+            if (!combined.empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + combined;
+            }
             entry.errors = MoonRayAovs::errorText(stage, notices);
         }
         if (cycles) {
@@ -8141,7 +8148,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             continue;
         }
-        status.warning = CyclesAovs::isCycles(engineRenderer) ? CyclesAovs::rejectionText(stats) : std::string();
+        status.warning = CyclesAovs::isCycles(engineRenderer) ? CyclesAovs::rejectionText(stats) : (MoonRayAovs::isMoonRay(engineRenderer) ? MoonRayVolumeFields::warningText() : std::string());
         if (readsRestart) {
             firstPass = false;
             restartWatch.before(before, cap);

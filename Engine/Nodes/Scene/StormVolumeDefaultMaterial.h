@@ -43,17 +43,19 @@ NATRON_NAMESPACE_ENTER
  *
  * Storm draws an unbound volume with its fallback volume shader, which has no emission and a low
  * albedo, so it is close to black and all but invisible on the viewer's dark background. This
- * filter binds each such volume to one of two Natron materials that the filter itself holds, both
+ * filter binds each such volume to one of three Natron materials that the filter itself holds, all
  * natronVolume.glslfx, the shader USDVolumeMaterial gives Storm, with a 0.8 grey colour and
- * density 1, lit as any other Storm volume material is. getMaterialPath() has no emission.
+ * density 1 but for the third, lit as any other Storm volume material is. getMaterialPath() has no emission.
  * getEmissionMaterialPath() also glows, strength 1, coloured through USDVolumeMaterial's default
  * fire ramp by the field it emits from; a volume is bound to it when chooseEmissionField() finds
  * one. The field readers read the field bindings getFieldAlias() and getEmissionFieldAlias(),
  * which the filter adds to each such volume aimed at the fields chosen, so the materials serve
  * every volume whatever its fields are named. The materials and the bindings exist only in
  * Storm's render index: the stage, USDWrite and the other renderers never see them. A volume none
- * of whose fields chooseField() takes keeps Storm's fallback; so does one whose only fields are
- * level sets.
+ * of whose fields chooseField() takes but with a field chooseEmissionField() finds, a fire of
+ * flames alone, is bound to getFireOnlyMaterialPath(), the emission material at density 0, so it
+ * glows without a smoke. A volume with neither keeps Storm's fallback; so does one whose only
+ * fields are level sets.
  **/
 namespace StormVolumeDefaultMaterial {
 struct Field {
@@ -90,6 +92,8 @@ PXR_NS::TfToken chooseEmissionField(const std::vector<Field>& fields,
 const PXR_NS::SdfPath& getMaterialPath();
 
 const PXR_NS::SdfPath& getEmissionMaterialPath();
+
+const PXR_NS::SdfPath& getFireOnlyMaterialPath();
 
 const PXR_NS::TfToken& getFieldAlias();
 

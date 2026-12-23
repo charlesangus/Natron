@@ -326,7 +326,8 @@ try:
 
         section("viewer")
         require(viewer.connectInput(0, render), "connect the Viewer to the USDRender")
-        yield ("until", viewer_up, STARTUP_TIMEOUT_S)
+        ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
+        check(ok, "the viewer shows the render")
         yield ("sleep", VIEWER_SETTLE_MS)
         for w in widgets_of("ViewerGL"):
             if w.isVisible():

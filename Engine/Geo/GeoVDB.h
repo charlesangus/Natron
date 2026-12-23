@@ -239,6 +239,11 @@ bool geoVDBFileGridNames(const std::string& path,
                          std::vector<std::string>* names,
                          std::string* errorMessage);
 
+/** @brief The openvdb::io::COMPRESS_* flags the .vdb file at @p path is stored with. */
+bool geoVDBFileCompression(const std::string& path,
+                           int* compression,
+                           std::string* errorMessage);
+
 /**
  * @brief Reads the grids of the .vdb file at @p path whose names match @p pattern
  * (geoNameMatchesPattern()), in file order; the others are not read. @p aborted is asked

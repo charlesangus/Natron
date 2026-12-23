@@ -32,9 +32,11 @@
 #include <cstddef>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -42,8 +44,12 @@
 #include <OpenImageIO/imageio.h>
 
 #include <QDir>
+#include <QFileInfo>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
+
+#include <sys/stat.h>
 
 #include "Engine/Geo/GeoOpenVDB.h"
 
@@ -220,10 +226,11 @@ writeVolume(const std::string& path,
 }
 
 // With a volume file, the scene also holds a Volume at kFileVolume whose density and temperature
-// fields read it.
+// fields read it, and with an emission grid a field bound as emission reading that grid.
 void
 writeCamera(const std::string& path,
-            const std::string& volumeFile = std::string())
+            const std::string& volumeFile = std::string(),
+            const std::string& emissionGrid = std::string())
 {
     std::ofstream out(path.c_str());
     out << "#usda 1.0\n";
@@ -240,11 +247,15 @@ writeCamera(const std::string& path,
         out << "    def Volume \"Smoke\"\n    {\n";
         out << "        rel field:density = </World/Smoke/density>\n";
         out << "        rel field:temperature = </World/Smoke/temperature>\n";
-        const char* const fields[] = { "density", "temperature" };
-        for (const char* field : fields) {
-            out << "        def OpenVDBAsset \"" << field << "\"\n        {\n";
+        std::vector<std::pair<std::string, std::string>> fields { { "density", "density" }, { "temperature", "temperature" } };
+        if (!emissionGrid.empty()) {
+            out << "        rel field:emission = </World/Smoke/emission>\n";
+            fields.emplace_back("emission", emissionGrid);
+        }
+        for (const std::pair<std::string, std::string>& field : fields) {
+            out << "        def OpenVDBAsset \"" << field.first << "\"\n        {\n";
             out << "            asset filePath = @" << volumeFile << "@\n";
-            out << "            token fieldName = \"" << field << "\"\n";
+            out << "            token fieldName = \"" << field.second << "\"\n";
             out << "        }\n";
         }
         out << "    }\n";
@@ -430,13 +441,13 @@ protected:
 
     // The scene's USDRead holds the camera and a Volume reading the file, with no emission grid, and
     // the builder's material is assigned to that volume.
-    void buildFileScene()
+    void buildFileScene(const std::string& emissionGrid = std::string())
     {
         ASSERT_TRUE(_tmp.isValid());
         const std::string volumeFile = _tmp.filePath(QString::fromUtf8("sphere.vdb")).toStdString();
         const std::string sceneFile = _tmp.filePath(QString::fromUtf8("scene.usda")).toStdString();
         writeVolume(volumeFile, false);
-        writeCamera(sceneFile, volumeFile);
+        writeCamera(sceneFile, volumeFile, emissionGrid);
         ASSERT_TRUE(buildGraph(sceneFile.c_str(), kFileVolume));
     }
 
@@ -605,6 +616,23 @@ TEST_F(MoonRayVdbMapRenderTest, GoldenAGraphVdbThroughABuilderInputGlows)
 }
 
 namespace {
+// The .vdb files of the VDB cache directory by name, with their inode. A file reused is only
+// touched, its mtime set, whereas writing one goes through a temporary file and a new inode.
+std::map<std::string, ino_t>
+vdbCacheFiles()
+{
+    std::map<std::string, ino_t> files;
+    const QDir dir(QString::fromStdString(geoVDBCacheDirectory()));
+    for (const QFileInfo& info : dir.entryInfoList(QStringList() << QString::fromUtf8("*.vdb"), QDir::Files)) {
+        struct stat st;
+        if (::stat(info.absoluteFilePath().toStdString().c_str(), &st) == 0) {
+            files[info.fileName().toStdString()] = st.st_ino;
+        }
+    }
+
+    return files;
+}
+
 struct Glow {
     double r = 0.;
     double g = 0.;
@@ -747,12 +775,50 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyGlowsOnAVolumeReadFromAFile)
     saveForReview(rendered.rgba, "blackbody-file");
     expectOnlyTheTemperatureSkip(rendered.warning, kFileVolume);
     expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
+    const std::map<std::string, ino_t> written = vdbCacheFiles();
+    ASSERT_FALSE(written.empty()) << "the render wrote no combined file to " << geoVDBCacheDirectory();
 
     MoonRayRender again;
     ASSERT_TRUE(render(&again));
     expectOnlyTheTemperatureSkip(again.warning, kFileVolume);
+    EXPECT_EQ(written, vdbCacheFiles()) << "the second render wrote a file again";
     const Glow first = glowIn(rendered.rgba, 0, kFrame - 1);
     const Glow second = glowIn(again.rgba, 0, kFrame - 1);
     ASSERT_GT(first.luminance(), 0.);
     EXPECT_NEAR(1., second.luminance() / first.luminance(), 0.05);
+}
+
+// A volume read from a file whose field bound as emission is a float grid, which MoonRay renders
+// the volume without, still glows on its hot half in the Ramp mode with that binding as Emission
+// Grid: the material's map reads it by name from the combined file.
+TEST_F(MoonRayVdbMapRenderTest, TheRampReadsTheEmissionBindingOfAVolumeReadFromAFile)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildFileScene("temperature");
+    useTheBlackbody();
+    if (HasFatalFailure()) {
+        return;
+    }
+    const KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionMode));
+    const KnobStringBasePtr grid = std::dynamic_pointer_cast<KnobStringBase>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionGrid));
+    const KnobDoublePtr strength = std::dynamic_pointer_cast<KnobDouble>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionStrength));
+    ASSERT_TRUE(mode != nullptr);
+    ASSERT_TRUE(grid != nullptr);
+    ASSERT_TRUE(strength != nullptr);
+    mode->setValue((int)eUSDVolumeMaterialEmissionModeRamp);
+    grid->setValue(std::string("emission"));
+    strength->setValue(1.);
+
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    saveForReview(rendered.rgba, "ramp-file-emission");
+    const std::string skipped = std::string(kFileVolume) + " (";
+    std::istringstream lines(rendered.warning);
+    std::string line;
+    while (std::getline(lines, line)) {
+        EXPECT_NE(std::string::npos, line.find(skipped)) << rendered.warning;
+    }
+    expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
 }

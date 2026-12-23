@@ -77,6 +77,7 @@
 #define kUSDVolumeMaterialCyclesEmissionRamp "CyclesEmissionRamp"
 #define kUSDVolumeMaterialCyclesTemperature "CyclesTemperature"
 #define kUSDVolumeMaterialCyclesKelvin "CyclesKelvin"
+#define kUSDVolumeMaterialCyclesKelvinClamp "CyclesKelvinClamp"
 #define kUSDVolumeMaterialCyclesBlackbody "CyclesBlackbody"
 #define kUSDVolumeMaterialCyclesKelvinFloor "CyclesKelvinFloor"
 #define kUSDVolumeMaterialCyclesInverseKelvin "CyclesInverseKelvin"

@@ -443,6 +443,8 @@ protected:
         return result;
     }
 
+    // The arcs of type introduced at path itself: an ancestor's arc composes at path too, but
+    // belongs to the ancestor.
     static int countArcs(const PXR_NS::UsdStageRefPtr& stage,
                          const char* path,
                          SceneOps::ScenePrimArc::Type type)
@@ -450,7 +452,7 @@ protected:
         int count = 0;
 
         for (const SceneOps::ScenePrimArc& arc : SceneOps::getPrimComposition(primAt(stage, path)).arcs) {
-            count += (arc.type == type) ? 1 : 0;
+            count += ((arc.type == type) && !arc.ancestral) ? 1 : 0;
         }
 
         return count;

@@ -121,6 +121,9 @@ struct GraftSlot {
     std::vector<GraftEntry> grafts;
     // Whether the graft layer authors the input's stage metadata.
     bool carryMetadata = true;
+    // The timeCodesPerSecond a graft layer not carrying its input's metadata authors, the
+    // consumer's, or 0 for none.
+    double timeCodesPerSecond = 0.;
     // Sublayers input's stack; created once the input has roots.
     PXR_NS::SdfLayerRefPtr wrapper;
     std::string destinationPath;
@@ -6291,6 +6294,10 @@ namespace {
         // at the rate they were authored for.
         if (slot.carryMetadata) {
             carryAuthoredMetadata(slot.input, layer);
+        } else if (slot.timeCodesPerSecond > 0.) {
+            // Unauthored, the layer would take USD's fallback of 24, and the consumer's stack would
+            // scale its references' offsets by the consumer's rate over that.
+            layer->SetTimeCodesPerSecond(slot.timeCodesPerSecond);
         }
         const std::string& wrapperIdentifier = slot.wrapper->GetIdentifier();
         for (const GraftEntry& graft : slot.grafts) {
@@ -6389,7 +6396,7 @@ namespace {
             if (read && !sameRead(slot, *read)) {
                 continue;
             }
-            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.childNames != graft->childNames) || (slot.carryMetadata != graft->carryMetadata) || !sameGrafts(slot.grafts, graft->grafts) || !sameLinks(slot.links, graft->links))) {
+            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.childNames != graft->childNames) || (slot.carryMetadata != graft->carryMetadata) || (slot.timeCodesPerSecond != graft->timeCodesPerSecond) || !sameGrafts(slot.grafts, graft->grafts) || !sameLinks(slot.links, graft->links))) {
                 continue;
             }
             if (consumed) {
@@ -6476,6 +6483,7 @@ namespace {
             h.appendString(slot.destinationPath);
             h.appendString(slot.passThroughRoot);
             h.appendBool(slot.carryMetadata);
+            h.appendDouble(slot.timeCodesPerSecond);
             h.appendU64(slot.grafts.size());
             for (const GraftEntry& graft : slot.grafts) {
                 h.appendString(graft.source.GetString());
@@ -6957,6 +6965,7 @@ graftPrims(const SceneGraftPrimsArgs& args,
         slot.input = args.inputs[i];
         slot.readsRoots = false;
         slot.carryMetadata = args.carryInputMetadata;
+        slot.timeCodesPerSecond = args.carryInputMetadata ? 0. : args.base.getMetadata().timeCodesPerSecond;
         slot.passThroughRoot = args.passThroughRoot;
         slot.passThroughForced = args.passThroughForced;
         slot.loadSet = inputContext.loadSet;

@@ -90,7 +90,7 @@ try:
     from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QContextMenuEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QTabBar, QWidget
     from pxr import Usd
 
     import guitest
@@ -374,8 +374,22 @@ try:
         return found
 
     def node_graph_view():
-        views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
-        return views[0] if views else None
+        graphs = [hold(g) for g in widgets_of("NodeGraph")]
+        views = [v for v in graphs if v.isVisible()]
+        if views:
+            return views[0]
+        # A finished render (renderBlocking) leaves the Progress panel current in the node graph's pane.
+        for graph in graphs:
+            pane = hold(graph.parentWidget())
+            while pane is not None and class_name(pane) != "TabWidget":
+                pane = hold(pane.parentWidget())
+            bars = [hold(b) for b in pane.findChildren(QTabBar)] if pane is not None else []
+            for i in range(bars[0].count() if bars else 0):
+                QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
+                QApplication.processEvents()
+                if graph.isVisible():
+                    return graph
+        return None
 
     def panel_of(node):
         label = node.getLabel()

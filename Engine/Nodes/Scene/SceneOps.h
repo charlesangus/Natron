@@ -186,8 +186,9 @@ struct SceneGraftPrimsArgs {
     // into it: for a caller that authors targets there itself.
     bool passThroughForced = false;
     // Whether each graft layer authors its input's stage metadata, so the result's follows the
-    // strongest input. Off keeps base's: a reference scales its input's time samples from the
-    // input's rate to the graft layer's on its own.
+    // strongest input. Off keeps base's, each graft layer authoring base's timeCodesPerSecond: a
+    // reference scales its input's time samples from the input's rate to the graft layer's on its
+    // own, so a graft's layer offset is in base's time codes.
     bool carryInputMetadata = false;
     // Names the authored layers, for debugging.
     std::string layerTag;

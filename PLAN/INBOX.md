@@ -1,5 +1,7 @@
 ## Pending
 
+- 2026-12-23 — flake: F11 - Texture Painting release gate rerun (run 51363616289, at bbc58f4d8b): `m709_unthreaded_viewer_close` floatPane 123.7 ms against 100 ms (M983 - Viewer Float Slowdown) and `node_icons_present` on main's iconless USDMaterialSettings and USDRenderGeometrySettings (M981). Also `f11_texture_painting_example` failed for real: F33 - Graph Diff And Merge removed `Effect.setLabel`; fixed on the F11 branch. refs: M983, M981
+
 - 2026-12-23 — flake: F11 - Texture Painting release gate (run 51363616289, at bbc58f4d8b) died linking `Tests/Tests`: `ld terminated with signal 9 [Killed]` (runner OOM; M916 - Tests Link Runner OOM); rerun of the failed job. refs: M916
 
 - **2026-12-23 · flake · refs M906 · from natron-executor-6**

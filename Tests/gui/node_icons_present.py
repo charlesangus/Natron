@@ -35,10 +35,11 @@ KNOWN_MISSING = frozenset({
     "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
     "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
     "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroBuoyancy", "PyroDiffuse", "PyroDissipate",
-    "PyroDisturb", "PyroFieldForce", "PyroMerge", "PyroShred", "PyroSolver", "PyroSource", "PyroTurbulence", "PyroVortexConfine",
-    "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
-    "TypedPassthrough", "VDBActivate", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
-    "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen",
+    "PyroDisturb", "PyroFieldForce", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSolver", "PyroSource", "PyroSpeedLimit",
+    "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy", "TypedPassthrough", "VDBActivate",
+    "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
+    "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes",
+    "VolumeSharpen",
     "VolumeVisualize", "VolumeWrangle",
 })
 

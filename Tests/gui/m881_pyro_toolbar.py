@@ -23,8 +23,8 @@ MODE_BUTTON = "toolbarModeButton"
 ICON_SIZE = 24
 PYRO_NODES = [
     "PyroSolver", "PyroSource", "PyroBakeVolume", "VolumeRasterizeAttributes", "PyroBuoyancy", "PyroDiffuse",
-    "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroMerge", "PyroShred", "PyroTurbulence",
-    "PyroVortexConfine", "PyroWind",
+    "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSpeedLimit",
+    "PyroTurbulence", "PyroVortexConfine", "PyroWind",
 ]
 
 try:

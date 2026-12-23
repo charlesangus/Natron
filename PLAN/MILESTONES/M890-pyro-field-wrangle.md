@@ -78,3 +78,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-23: Unlike VolumeWrangle, a knob edit does not abort a running step: a half-written field could be cached, and a step spans one substep.
 - 2026-12-23: The Dissipate equivalence test keeps the literal `@density *= 0.99` and derives the matching rate `1 - 0.99^(1/dt)` from the frame rate and Time Scale.
 - Until phase 2 lands the step reports a GPU-unavailable reason, so a GPU solve runs frames holding this node on the CPU; phase 2 updates the doc sentence saying so.
+- 2026-12-23: Phase 1 gate green: run 51245942904 ctest 1576 (retry-only flakes filed), GUI regate 51258884598 at a111f99644 54/54 (the slice check needed Guides Only on); plume screenshot sent.

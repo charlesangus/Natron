@@ -747,13 +747,20 @@ protected:
                   _transform->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
             << error;
         _viewport->setScene(payload, 1., 24.);
-        // The viewport's worker syncs its stage, which the handles are placed from.
+        // The viewport's worker syncs its stage, which the handles are placed from. The load thread
+        // then commits the loads the draw policy asks for under the viewer lock, held exclusively,
+        // and a hit test meanwhile answers busy with no handle, as a press defers.
+        const auto settled = [this]() {
+            return _viewport->isSceneSynced() && !_viewport->isDrawPolicyPending() && !_viewport->getRenderer().hasOutstandingStageLoads();
+        };
         QElapsedTimer timer;
         timer.start();
-        while (!_viewport->isSceneSynced() && (timer.elapsed() < 30000)) {
+        while (!settled() && (timer.elapsed() < 30000)) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         }
         ASSERT_TRUE(_viewport->isSceneSynced());
+        ASSERT_FALSE(_viewport->isDrawPolicyPending());
+        ASSERT_FALSE(_viewport->getRenderer().hasOutstandingStageLoads());
         ASSERT_TRUE(_viewport->getError().isEmpty()) << _viewport->getError().toStdString();
     }
 
@@ -783,7 +790,9 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     EXPECT_EQ(std::string("/Thing"), primPath);
 
     const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
-    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize));
+    bool busy = false;
+    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, &busy));
+    EXPECT_FALSE(busy);
     sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);

@@ -48,7 +48,7 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
   - files: Gui/GeoDisplay.cpp (`SurfacePrimSource` ~2382, `authorSurface` ~2639), Tests/GeoDisplayMarkers_Test.cpp
   - approach: Do this if 1011.1.T2 places the divergence at the overlay hand-off or in Storm. Stop mutating a served data source's arrays in place. Hold the arrays in an immutable `shared_ptr<const SurfaceArrays>`, and on a mesh change build a new `SurfacePrimSource` and re-add the prim (`PrimsAdded` on an existing path replaces its source), so every `Get` reads one snapshot. The transform-only change can stay a dirty notice on the xform locator. Check the guide prims edited in place the same way (`GuidePrimSource`) and apply the same fix if they carry topology. If 1011.1.T2 places the fault elsewhere, record that and cancel this task.
   - verify: gtest: swap the meshes of a served isosurface many times while another thread reads its primvars and topology through the scene index; every read pair is consistent (indices below the point count, counts summing to the index count). 1011.1.T2's script shows no junk.
-  - size: L
+  - notes: ab01d14df6. Each isosurface and guide mesh change builds a fresh immutable source and re-adds the prim, so Storm resyncs from one snapshot. Tests NewIsosurfaceMeshIsAddedAgainAsAFreshSource and IsosurfaceReadsStayPairedWhileItsMeshIsSwapped. Verify at gate g4.
 
 - [ ] M1011.P2.T1 — Fix the lost-request race in the display mesher
   - files: Engine/Geo/GeoVDBDisplayMesh.cpp, Engine/Geo/GeoVDBDisplayMesh.h, Tests/GeoVDBDisplayMesh_Test.cpp
@@ -61,7 +61,7 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
   - files: Gui/GeoDisplay.cpp, Tests/GeoDisplayMarkers_Test.cpp
   - approach: At ~4646-4654, a volume waiting for new meshes keeps drawing the meshes it already has, matched by prim path. First confirm that VDB From Polygons and VDB Combine outputs share a path. Then track which source node (or detail identity) the held mesh belongs to. Keep showing it only while the pending request is for the same source node; when the viewed node changes, drop it and draw nothing for that volume until its mesh lands. Keep the refresh gates (~3820, ~4140) firing when the mesh lands.
   - verify: gtest: display node A's SDF, switch to node B with the same prim path while B's mesh is held, and nothing is drawn for that path until B lands; a same-node edit keeps the old mesh until the new one lands.
-  - size: L
+  - notes: ab01d14df6. VDBFromPolygons and VDBCombine outputs are both `/geo/volume_0`. A held mesh records its source node (readDetail gains an optional NodeWPtr*). Tests AnotherNodesIsosurfaceIsNotShownWhileItsOwnIsMeshed and AnEditOfTheSameNodeKeepsItsIsosurfaceWhileTheNewOneIsMeshed. Verify at gate g4.
 
 - [ ] M1011.P2.T3 — Match VDB Convert's adaptivity in the viewer
   - files: Engine/Geo/GeoVDBDisplayMesh.h, Engine/Geo/GeoVDBDisplayMesh.cpp, Tests/GeoVDBDisplayMesh_Test.cpp

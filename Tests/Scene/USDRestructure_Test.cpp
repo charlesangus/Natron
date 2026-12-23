@@ -25,6 +25,8 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usd/inherits.h>
+
 #include "Global/Macros.h"
 
 #include <string>
@@ -77,6 +79,26 @@ const char* const kRenameScene = "#usda 1.0\n"
                                  "def Xform \"char_bob_left\"\n{\n}\n"
                                  "def Xform \"char_bob_right\"\n{\n}\n";
 
+const char* const kDuplicateScene = "#usda 1.0\n"
+                                    "def Xform \"World\"\n{\n"
+                                    "    def Xform \"a\" (\n        kind = \"component\"\n    )\n    {\n"
+                                    "        def Mesh \"m\"\n        {\n"
+                                    "            rel material:binding = </Looks/mat>\n"
+                                    "            rel inner = </World/a/n>\n"
+                                    "        }\n"
+                                    "        def Xform \"n\"\n        {\n        }\n"
+                                    "    }\n"
+                                    "    def Xform \"b\"\n    {\n    }\n"
+                                    "    def Xform \"off\" (\n        active = false\n    )\n    {\n"
+                                    "        def Mesh \"m\"\n        {\n        }\n"
+                                    "    }\n"
+                                    "    def Xform \"hidden\"\n    {\n"
+                                    "        token visibility = \"invisible\"\n"
+                                    "        def Mesh \"m\"\n        {\n        }\n"
+                                    "    }\n"
+                                    "}\n"
+                                    "def Scope \"Looks\"\n{\n    def Material \"mat\"\n    {\n    }\n}\n";
+
 const char* const kAsset = "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n)\n"
                            "def Xform \"Asset\"\n{\n"
                            "    def Xform \"Geo\"\n    {\n        def Mesh \"m\"\n        {\n        }\n    }\n"
@@ -108,6 +130,36 @@ primAt(const PXR_NS::UsdStageRefPtr& stage,
        const char* path)
 {
     return stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+}
+
+PXR_NS::TfToken
+visibilityAt(const PXR_NS::UsdStageRefPtr& stage,
+             const char* path)
+{
+    return PXR_NS::UsdGeomImageable(primAt(stage, path)).ComputeVisibility();
+}
+
+PXR_NS::TfToken
+kindAt(const PXR_NS::UsdStageRefPtr& stage,
+       const char* path)
+{
+    PXR_NS::TfToken kind;
+
+    PXR_NS::UsdModelAPI(primAt(stage, path)).GetKind(&kind);
+
+    return kind;
+}
+
+PXR_NS::SdfPathVector
+targetsOf(const PXR_NS::UsdStageRefPtr& stage,
+          const char* path,
+          const char* relationship)
+{
+    PXR_NS::SdfPathVector targets;
+
+    primAt(stage, path).GetRelationship(PXR_NS::TfToken(relationship)).GetTargets(&targets);
+
+    return targets;
 }
 } // anonymous namespace
 
@@ -213,6 +265,47 @@ protected:
                 patternKnob->setValue(pattern);
                 oldKnob->setValue(oldName);
                 newKnob->setValue(newName);
+            }
+        }
+
+        return result;
+    }
+
+    // A USDRead of kDuplicateScene, written into _tmp.
+    NodePtr duplicateScene()
+    {
+        EXPECT_TRUE(_tmp.isValid());
+        const QString path = _tmp.path() + QString::fromUtf8("/duplicate.usda");
+        EXPECT_TRUE(writeFile(path, kDuplicateScene));
+        NodePtr reader = node(PLUGINID_NATRON_USDREAD, "Read1");
+        if (reader) {
+            KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+            EXPECT_TRUE(file != NULL);
+            if (file) {
+                file->setValue(path.toStdString());
+            }
+        }
+
+        return reader;
+    }
+
+    // A USDRestructure on input making total copies of pattern's matches in sourceMode.
+    NodePtr duplicator(const NodePtr& input,
+                       const std::string& pattern,
+                       int sourceMode,
+                       int total)
+    {
+        NodePtr result = node(PLUGINID_NATRON_USDRESTRUCTURE, "Restructure1", { input });
+        if (result) {
+            setChoice(result, kUSDRestructureParamOperation, (int)USDRestructure::eOperationDuplicate);
+            setChoice(result, kUSDRestructureParamSourceMode, sourceMode);
+            KnobString* patternKnob = getKnob<KnobString>(result, kUSDRestructureParamPrimPattern);
+            KnobInt* totalKnob = getKnob<KnobInt>(result, kUSDRestructureParamTotalNumber);
+            EXPECT_TRUE(patternKnob != NULL);
+            EXPECT_TRUE(totalKnob != NULL);
+            if (patternKnob && totalKnob) {
+                patternKnob->setValue(pattern);
+                totalKnob->setValue(total);
             }
         }
 
@@ -439,7 +532,7 @@ TEST_F(USDRestructureTest, AnOperationNotYetImplementedIsAnError)
     ASSERT_TRUE(bool(reader));
     NodePtr restructured = restructure(reader, "/World/a", "/grp");
     ASSERT_TRUE(bool(restructured));
-    setChoice(restructured, kUSDRestructureParamOperation, (int)USDRestructure::eOperationDuplicate);
+    setChoice(restructured, kUSDRestructureParamOperation, (int)USDRestructure::eOperationRemoveArcs);
     expectError(restructured, "not implemented yet");
 }
 
@@ -560,4 +653,274 @@ TEST_F(USDRestructureTest, AnInvalidRenamedNameIsAnError)
     NodePtr restructured = renamer(reader, "/World/cam", "*", "@name-bad");
     ASSERT_TRUE(bool(restructured));
     expectError(restructured, "cam-bad");
+}
+
+TEST(USDRestructureDuplicateName, TheDefaultCountsCopiesFromZero)
+{
+    EXPECT_EQ("a_0", computeDuplicateName("@srcname_@copy", 0, 2, 0, 1, "a", "/World/a"));
+    EXPECT_EQ("a_1", computeDuplicateName("@srcname_@copy", 1, 2, 0, 1, "a", "/World/a"));
+}
+
+TEST(USDRestructureDuplicateName, EveryTokenIsReplaced)
+{
+    EXPECT_EQ("c3of5_s1of2_b", computeDuplicateName("c@copyof@numcopy_s@srcof@numsrc_@srcname", 3, 5, 1, 2, "b", "/World/b"));
+    EXPECT_EQ("/World/b", computeDuplicateName("@srcpath", 0, 1, 0, 1, "b", "/World/b"));
+    EXPECT_EQ("x*", computeDuplicateName("x*", 0, 1, 0, 1, "b", "/World/b"));
+}
+
+TEST_F(USDRestructureTest, DeactivateDeactivatesTheSourceAndKeepsTheCopiesActive)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeDeactivate, 2);
+    ASSERT_TRUE(bool(duplicated));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FALSE(primAt(stage, "/World/a").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/a_0").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/a_1").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/a_0/m").IsDefined());
+    EXPECT_EQ(PXR_NS::TfToken("Mesh"), primAt(stage, "/World/a_1/m").GetTypeName());
+    EXPECT_FALSE(primAt(stage, "/World/a_2").IsValid());
+    // Automatic: every copy under /World is a component, so /World becomes an assembly.
+    EXPECT_EQ(PXR_NS::KindTokens->assembly, kindAt(stage, "/World"));
+    EXPECT_FALSE(duplicated->hasPersistentMessage());
+}
+
+TEST_F(USDRestructureTest, HideHidesTheSourceAndShowsTheCopies)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeHide, 2);
+    ASSERT_TRUE(bool(duplicated));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/World/a").IsActive());
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, visibilityAt(stage, "/World/a"));
+    for (const char* copy : { "/World/a_0", "/World/a_1" }) {
+        EXPECT_TRUE(primAt(stage, copy).IsActive()) << copy;
+        EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityAt(stage, copy)) << copy;
+    }
+    EXPECT_FALSE(primAt(stage, "/World/a_2").IsValid());
+}
+
+TEST_F(USDRestructureTest, FirstDuplicateCountsTheSourceAsCopyZero)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeFirstDuplicate, 3);
+    ASSERT_TRUE(bool(duplicated));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/World/a").IsActive());
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityAt(stage, "/World/a"));
+    EXPECT_FALSE(primAt(stage, "/World/a_0").IsValid());
+    EXPECT_TRUE(primAt(stage, "/World/a_1").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/a_2").IsActive());
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityAt(stage, "/World/a_2"));
+    EXPECT_FALSE(primAt(stage, "/World/a_3").IsValid());
+}
+
+TEST_F(USDRestructureTest, ClassesMakesTheSourceAClass)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeClasses, 2);
+    ASSERT_TRUE(bool(duplicated));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim source = primAt(stage, "/World/a");
+    ASSERT_TRUE(source.IsValid());
+    EXPECT_EQ(PXR_NS::SdfSpecifierClass, source.GetSpecifier());
+    EXPECT_TRUE(source.IsAbstract());
+    for (const char* copy : { "/World/a_0", "/World/a_1" }) {
+        const PXR_NS::UsdPrim prim = primAt(stage, copy);
+        EXPECT_TRUE(prim.IsActive()) << copy;
+        EXPECT_FALSE(prim.IsAbstract()) << copy;
+        EXPECT_EQ(PXR_NS::SdfSpecifierDef, prim.GetSpecifier()) << copy;
+    }
+    EXPECT_TRUE(primAt(stage, "/World/a_0/m").IsDefined());
+    EXPECT_FALSE(primAt(stage, "/World/a_2").IsValid());
+
+    // A source that is a class already is matched too.
+    NodePtr again = node(PLUGINID_NATRON_USDRESTRUCTURE, "Restructure2", { duplicated });
+    ASSERT_TRUE(bool(again));
+    setChoice(again, kUSDRestructureParamOperation, (int)USDRestructure::eOperationDuplicate);
+    setChoice(again, kUSDRestructureParamSourceMode, (int)USDRestructure::eSourceModeClasses);
+    getKnob<KnobString>(again, kUSDRestructureParamPrimPattern)->setValue(std::string("/World/a"));
+    getKnob<KnobString>(again, kUSDRestructureParamDuplicateName)->setValue(std::string("@srcname_more"));
+    const PXR_NS::UsdStageRefPtr more = composeNode(again);
+    ASSERT_TRUE(bool(more));
+    EXPECT_TRUE(primAt(more, "/World/a_more").IsActive());
+    EXPECT_FALSE(primAt(more, "/World/a_more").IsAbstract());
+}
+
+TEST_F(USDRestructureTest, DeactivatedCopiesAnInactiveSourceAsActive)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/off", (int)USDRestructure::eSourceModeDeactivated, 2);
+    ASSERT_TRUE(bool(duplicated));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FALSE(primAt(stage, "/World/off").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/off_0").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/off_1").IsActive());
+    EXPECT_TRUE(primAt(stage, "/World/off_1/m").IsDefined());
+    EXPECT_FALSE(primAt(stage, "/World/off_2").IsValid());
+    EXPECT_FALSE(duplicated->hasPersistentMessage());
+}
+
+TEST_F(USDRestructureTest, HiddenCopiesAnInvisibleSourceAsVisible)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/hidden", (int)USDRestructure::eSourceModeHidden, 2);
+    ASSERT_TRUE(bool(duplicated));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/World/hidden").IsActive());
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, visibilityAt(stage, "/World/hidden"));
+    for (const char* copy : { "/World/hidden_0", "/World/hidden_1" }) {
+        EXPECT_TRUE(primAt(stage, copy).IsActive()) << copy;
+        EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityAt(stage, copy)) << copy;
+    }
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityAt(stage, "/World/hidden_0/m"));
+    EXPECT_FALSE(primAt(stage, "/World/hidden_2").IsValid());
+}
+
+TEST_F(USDRestructureTest, LinksInsideFollowTheCopyAndLinksOutsideKeepTheirTargets)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeDeactivate, 1);
+    ASSERT_TRUE(bool(duplicated));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/a_0/n") }), targetsOf(stage, "/World/a_0/m", "inner"));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/Looks/mat") }), targetsOf(stage, "/World/a_0/m", "material:binding"));
+}
+
+TEST_F(USDRestructureTest, SeparateDestinationCreatesAMissingParent)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a /World/b", (int)USDRestructure::eSourceModeDeactivate, 2);
+    ASSERT_TRUE(bool(duplicated));
+    getKnob<KnobBool>(duplicated, kUSDRestructureParamSeparateDestination)->setValue(true);
+    getKnob<KnobString>(duplicated, kUSDRestructureParamDestination)->setValue(std::string("/dup/grp"));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    for (const char* parent : { "/dup", "/dup/grp" }) {
+        const PXR_NS::UsdPrim prim = primAt(stage, parent);
+        ASSERT_TRUE(prim.IsValid()) << parent;
+        EXPECT_EQ(PXR_NS::TfToken("Xform"), prim.GetTypeName()) << parent;
+        EXPECT_EQ(PXR_NS::SdfSpecifierDef, prim.GetSpecifier()) << parent;
+    }
+    for (const char* copy : { "/dup/grp/a_0", "/dup/grp/a_1", "/dup/grp/b_0", "/dup/grp/b_1" }) {
+        EXPECT_TRUE(primAt(stage, copy).IsActive()) << copy;
+    }
+    EXPECT_TRUE(primAt(stage, "/dup/grp/a_1/m").IsDefined());
+    EXPECT_FALSE(primAt(stage, "/World/a_0").IsValid());
+    EXPECT_FALSE(primAt(stage, "/World/a").IsActive());
+    EXPECT_FALSE(primAt(stage, "/World/b").IsActive());
+    // Automatic: /World/b is not a model, so the destination becomes a group.
+    EXPECT_EQ(PXR_NS::KindTokens->group, kindAt(stage, "/dup/grp"));
+
+    // Off, a missing Destination is an error.
+    getKnob<KnobBool>(duplicated, kUSDRestructureParamCreateParents)->setValue(false);
+    expectError(duplicated, "/dup/grp");
+}
+
+TEST_F(USDRestructureTest, InheritsArcsLinkTheCopiesToTheSource)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeClasses, 2);
+    ASSERT_TRUE(bool(duplicated));
+    setChoice(duplicated, kUSDRestructureParamReferenceType, (int)USDRestructure::eReferenceTypeInherits);
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    for (const char* copy : { "/World/a_0", "/World/a_1" }) {
+        const PXR_NS::UsdPrim prim = primAt(stage, copy);
+        ASSERT_TRUE(prim.IsValid()) << copy;
+        EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/a") }), prim.GetInherits().GetAllDirectInherits()) << copy;
+        EXPECT_FALSE(prim.HasAuthoredReferences()) << copy;
+        EXPECT_FALSE(prim.IsAbstract()) << copy;
+    }
+    EXPECT_TRUE(primAt(stage, "/World/a_1/m").IsDefined());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/a_1/n") }), targetsOf(stage, "/World/a_1/m", "inner"));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/Looks/mat") }), targetsOf(stage, "/World/a_1/m", "material:binding"));
+}
+
+TEST_F(USDRestructureTest, InstanceableCopiesShareOnePrototype)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeDeactivate, 3);
+    ASSERT_TRUE(bool(duplicated));
+    getKnob<KnobBool>(duplicated, kUSDRestructureParamInstanceable)->setValue(true);
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim first = primAt(stage, "/World/a_0");
+    ASSERT_TRUE(first.IsValid());
+    EXPECT_TRUE(first.IsInstance());
+    const PXR_NS::UsdPrim prototype = first.GetPrototype();
+    ASSERT_TRUE(prototype.IsValid());
+    for (const char* copy : { "/World/a_1", "/World/a_2" }) {
+        const PXR_NS::UsdPrim prim = primAt(stage, copy);
+        EXPECT_TRUE(prim.IsInstance()) << copy;
+        EXPECT_EQ(prototype, prim.GetPrototype()) << copy;
+    }
+    EXPECT_EQ((std::size_t)1, stage->GetPrototypes().size());
+    EXPECT_TRUE(primAt(stage, "/World/a_2/m").IsInstanceProxy());
+}
+
+TEST_F(USDRestructureTest, ADuplicateNameCollisionIsAnError)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeDeactivate, 1);
+    ASSERT_TRUE(bool(duplicated));
+    KnobString* name = getKnob<KnobString>(duplicated, kUSDRestructureParamDuplicateName);
+    ASSERT_TRUE(name != NULL);
+    // A sibling holds the name.
+    name->setValue(std::string("b"));
+    expectError(duplicated, "/World/b");
+
+    // Two copies take one name.
+    name->setValue(std::string("@srcname_x"));
+    getKnob<KnobInt>(duplicated, kUSDRestructureParamTotalNumber)->setValue(2);
+    expectError(duplicated, "/World/a_x");
+
+    // Copies of two sources take one name.
+    getKnob<KnobString>(duplicated, kUSDRestructureParamPrimPattern)->setValue(std::string("/World/a /World/b"));
+    getKnob<KnobInt>(duplicated, kUSDRestructureParamTotalNumber)->setValue(1);
+    name->setValue(std::string("same"));
+    expectError(duplicated, "/World/same");
+
+    // A name that is not a prim name.
+    name->setValue(std::string("@srcname-@copy"));
+    expectError(duplicated, "a-0");
+}
+
+TEST_F(USDRestructureTest, ADestinationInsideASourceIsAnError)
+{
+    NodePtr reader = duplicateScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/a", (int)USDRestructure::eSourceModeDeactivate, 1);
+    ASSERT_TRUE(bool(duplicated));
+    getKnob<KnobBool>(duplicated, kUSDRestructureParamSeparateDestination)->setValue(true);
+    getKnob<KnobString>(duplicated, kUSDRestructureParamDestination)->setValue(std::string("/World/a/inner"));
+    expectError(duplicated, "/World/a/inner");
 }

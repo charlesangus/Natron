@@ -54,6 +54,14 @@
 #define kUSDRestructureParamInvalidRelocate "invalidRelocate"
 #define kUSDRestructureParamOldName "oldName"
 #define kUSDRestructureParamNewName "newName"
+#define kUSDRestructureParamSourceMode "sourceMode"
+#define kUSDRestructureParamTotalNumber "totalNumber"
+#define kUSDRestructureParamDuplicateName "duplicateName"
+#define kUSDRestructureParamSeparateDestination "separateDestination"
+#define kUSDRestructureParamDestination "destination"
+#define kUSDRestructureParamParentKind "parentKind"
+#define kUSDRestructureParamReferenceType "referenceType"
+#define kUSDRestructureParamInstanceable "instanceable"
 
 NATRON_NAMESPACE_ENTER
 
@@ -78,6 +86,20 @@ std::string computeRenamedName(const std::string& oldPattern,
                                int index);
 
 /**
+ * @brief The name pattern gives the copy-th of numCopy copies of the src-th of numSrc sources,
+ * named srcName at srcPath: "@copy", "@numcopy", "@src", "@numsrc", "@srcname" and "@srcpath"
+ * stand for those values, the longest token taken where several fit, and the rest is kept as is.
+ * The result is not checked as a prim name.
+ **/
+std::string computeDuplicateName(const std::string& pattern,
+                                 int copy,
+                                 int numCopy,
+                                 int src,
+                                 int numSrc,
+                                 const std::string& srcName,
+                                 const std::string& srcPath);
+
+/**
  * @brief Restructures the namespace of its input scene: Reparent moves the prims Prim Pattern
  * matches under New Parent, outermost matches first, a match under another match moving with it.
  * Each move is authored in the node's layer as a USD relocate when Method allows and the move is
@@ -93,6 +115,13 @@ std::string computeRenamedName(const std::string& oldPattern,
  * parent, with the same Method; a match under a renamed match is renamed too, outermost first. A
  * result that is not a valid prim name, a target that already holds a prim and two matches with
  * one target are node errors.
+ *
+ * Duplicate defines Total Number copies of each outermost match, beside it or under Destination,
+ * each with a Reference Type arc to the match and named by Duplicate Name. Source Mode says
+ * whether the matches count as copies and what active and visibility the matches and the copies
+ * get. Links inside a match follow each copy through the arc; links from inside a match to
+ * outside it keep their targets. A copy name that is not a valid prim name, that holds a prim
+ * already or that another copy takes, and a Destination at or under a match are node errors.
  **/
 class USDRestructure
     : public NativeEffectBase,
@@ -129,6 +158,36 @@ public:
         eInvalidRelocateError
     };
 
+    enum SourceModeEnum {
+        // The matches are deactivated, and the copies authored active.
+        eSourceModeDeactivate = 0,
+        // The matches are made invisible, and the copies authored visible (inherited).
+        eSourceModeHide,
+        // Each match is copy 0 and is left as it is; Total Number counts it.
+        eSourceModeFirstDuplicate,
+        // The matches are made classes (abstract); the copies get nothing more.
+        eSourceModeClasses,
+        // The matches are inactive already; the copies are authored active.
+        eSourceModeDeactivated,
+        // The matches are invisible already; the copies are authored visible (inherited).
+        eSourceModeHidden
+    };
+
+    enum ReferenceTypeEnum {
+        eReferenceTypeReference = 0,
+        eReferenceTypeInherits,
+        eReferenceTypeSpecializes
+    };
+
+    enum ParentKindEnum {
+        eParentKindAutomatic = 0,
+        eParentKindNone,
+        eParentKindAssembly,
+        eParentKindGroup,
+        eParentKindComponent,
+        eParentKindSubcomponent
+    };
+
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Scene", .kind = eDataKindScene },
     };
@@ -139,7 +198,8 @@ public:
         .description = "Restructure the scene's namespace. Reparent moves the prims a pattern selects (a USD path "
                        "expression) under New Parent, with everything beneath them, and keeps the relationships and "
                        "connections that point into or out of them. A move is authored as a USD relocate where that "
-                       "is valid, or as a reference to the old path, which is deactivated.",
+                       "is valid, or as a reference to the old path, which is deactivated. Rename renames them, and "
+                       "Duplicate makes copies of them, each composing its source through a USD arc.",
         .grouping = PLUGIN_GROUP_USD_EDIT,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -208,6 +268,14 @@ private:
     // The moves each evaluation context last authored; defined in USDRestructure.cpp.
     struct MoveMemo;
 
+    // What renderScene() has resolved for Duplicate; defined in USDRestructure.cpp.
+    struct DuplicateInputs;
+
+    StatusEnum renderDuplicates(const SceneRenderActionArgs& args,
+                                const DuplicateInputs& inputs,
+                                ScenePayload* outputScene,
+                                std::string* errorMessage);
+
     PrimSelector _primPattern;
     KnobChoiceWPtr _operation;
     KnobStringWPtr _newParent;
@@ -219,6 +287,14 @@ private:
     KnobChoiceWPtr _invalidRelocate;
     KnobStringWPtr _oldName;
     KnobStringWPtr _newName;
+    KnobChoiceWPtr _sourceMode;
+    KnobIntWPtr _totalNumber;
+    KnobStringWPtr _duplicateName;
+    KnobBoolWPtr _separateDestination;
+    KnobStringWPtr _destination;
+    KnobChoiceWPtr _parentKind;
+    KnobChoiceWPtr _referenceType;
+    KnobBoolWPtr _instanceable;
     PrimPatternCache _matches;
     std::unique_ptr<MoveMemo> _moveMemo;
 };

@@ -54,11 +54,13 @@ typedef std::vector<std::pair<std::string, std::string>> MoveTextList;
 const std::size_t kMoveMemoSlots = 4;
 
 /**
- * @brief Reads New Parent: "/" or an absolute prim path. A blank value sets *path empty, which
- * leaves the scene as it is. False with *errorMessage set for anything else.
+ * @brief Reads New Parent or Destination, named label: "/" or an absolute prim path. A blank
+ * value sets *path empty, which leaves the scene as it is. False with *errorMessage set for
+ * anything else.
  **/
 bool
 parseNewParent(const std::string& value,
+               const QString& label,
                PXR_NS::SdfPath* path,
                std::string* errorMessage)
 {
@@ -74,7 +76,7 @@ parseNewParent(const std::string& value,
             return true;
         }
     }
-    *errorMessage = EffectInstance::tr("New Parent \"%1\" is not / or an absolute prim path such as /World/Group.").arg(QString::fromStdString(value)).toStdString();
+    *errorMessage = EffectInstance::tr("%1 \"%2\" is not / or an absolute prim path such as /World/Group.").arg(label, QString::fromStdString(value)).toStdString();
 
     return false;
 }
@@ -103,6 +105,42 @@ matchGlob(const std::string& pattern,
     }
 
     return false;
+}
+
+// pattern with each token's name replaced by its value, the longest name first where several fit,
+// and the k-th "*" by captures[k] while there is one.
+std::string
+substituteTokens(const std::string& pattern,
+                 std::vector<std::pair<std::string, std::string>> tokens,
+                 const std::vector<std::string>& captures)
+{
+    std::stable_sort(tokens.begin(), tokens.end(), [](const std::pair<std::string, std::string>& a, const std::pair<std::string, std::string>& b) {
+        return a.first.size() > b.first.size();
+    });
+    std::string result;
+    std::size_t nextCapture = 0;
+    for (std::size_t i = 0; i < pattern.size();) {
+        bool replaced = false;
+        for (const std::pair<std::string, std::string>& token : tokens) {
+            if (!token.first.empty() && (pattern.compare(i, token.first.size(), token.first) == 0)) {
+                result += token.second;
+                i += token.first.size();
+                replaced = true;
+                break;
+            }
+        }
+        if (replaced) {
+            continue;
+        }
+        if ((pattern[i] == '*') && (nextCapture < captures.size())) {
+            result += captures[nextCapture++];
+            ++i;
+        } else {
+            result += pattern[i++];
+        }
+    }
+
+    return result;
 }
 
 // What the memo keys a Rename's moves by, in the place of New Parent.
@@ -172,8 +210,172 @@ struct ParentSpec {
     PXR_NS::SdfPath path;
     PXR_NS::SdfSpecifier specifier = PXR_NS::SdfSpecifierDef;
     std::string typeName;
+    PXR_NS::TfToken kind;
 };
 
+// How the parent knobs create a missing parent.
+struct ParentOptions {
+    bool create = true;
+    bool onlyDefineMissing = true;
+    std::string typeName;
+    PXR_NS::SdfSpecifier specifier = PXR_NS::SdfSpecifierDef;
+};
+
+/**
+ * @brief Appends to *parents, ancestors first, the specs that make parent, named label, and its
+ * ancestors exist per options. False with *errorMessage set when parent is missing and options
+ * do not create it.
+ **/
+bool
+gatherParents(const PXR_NS::UsdStageRefPtr& stage,
+              const PXR_NS::SdfPath& parent,
+              const ParentOptions& options,
+              const QString& label,
+              std::vector<ParentSpec>* parents,
+              std::string* errorMessage)
+{
+    if (parent.IsEmpty() || parent.IsAbsoluteRootPath()) {
+        return true;
+    }
+    // A prim inside a payload that is not loaded is not on the stage at all, so a parent there
+    // may well exist: it is neither created nor reported missing.
+    bool unknown = false;
+    if (!stage->GetPrimAtPath(parent)) {
+        for (PXR_NS::SdfPath above = parent.GetParentPath(); !above.IsEmpty() && !above.IsAbsoluteRootPath(); above = above.GetParentPath()) {
+            if (const PXR_NS::UsdPrim ancestor = stage->GetPrimAtPath(above)) {
+                unknown = !ancestor.IsLoaded();
+                break;
+            }
+        }
+        if (!unknown && !options.create) {
+            *errorMessage = EffectInstance::tr("%1 %2 does not exist; turn on Create Parents to create it.").arg(label, QString::fromStdString(parent.GetString())).toStdString();
+
+            return false;
+        }
+    }
+    if (!options.create || unknown) {
+        return true;
+    }
+    std::vector<ParentSpec> chain;
+    for (PXR_NS::SdfPath path = parent; !path.IsEmpty() && !path.IsAbsoluteRootPath(); path = path.GetParentPath()) {
+        ParentSpec spec;
+        spec.path = path;
+        if (stage->GetPrimAtPath(path) && options.onlyDefineMissing) {
+            spec.specifier = PXR_NS::SdfSpecifierOver;
+        } else {
+            spec.specifier = options.specifier;
+            spec.typeName = options.typeName;
+        }
+        chain.insert(chain.begin(), spec);
+    }
+    parents->insert(parents->end(), chain.begin(), chain.end());
+
+    return true;
+}
+
+bool
+authorParents(const PXR_NS::SdfLayerRefPtr& layer,
+              const std::vector<ParentSpec>& parents,
+              std::string* error)
+{
+    for (const ParentSpec& parent : parents) {
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, parent.path);
+        if (!spec) {
+            *error = EffectInstance::tr("USD could not author the parent %1.").arg(QString::fromStdString(parent.path.GetString())).toStdString();
+
+            return false;
+        }
+        spec->SetSpecifier(parent.specifier);
+        if (!parent.typeName.empty()) {
+            spec->SetTypeName(parent.typeName);
+        }
+        if (!parent.kind.IsEmpty()) {
+            spec->SetKind(parent.kind);
+        }
+    }
+
+    return true;
+}
+
+void
+appendParents(const std::vector<ParentSpec>& parents,
+              ContentHasher* h)
+{
+    h->appendU64(parents.size());
+    for (const ParentSpec& parent : parents) {
+        h->appendString(parent.path.GetString());
+        h->appendI64((std::int64_t)parent.specifier);
+        h->appendString(parent.typeName);
+        h->appendString(parent.kind.GetString());
+    }
+}
+
+void
+appendRetargets(const std::vector<SceneMoveRetarget>& retargets,
+                ContentHasher* h)
+{
+    h->appendU64(retargets.size());
+    for (const SceneMoveRetarget& retarget : retargets) {
+        h->appendString(retarget.property.GetString());
+        h->appendBool(retarget.isConnection);
+        h->appendBool(retarget.custom);
+        h->appendI64((std::int64_t)retarget.variability);
+        h->appendString(retarget.typeName.GetAsToken().GetString());
+        h->appendU64(retarget.targets.size());
+        for (const PXR_NS::SdfPath& target : retarget.targets) {
+            h->appendString(target.GetString());
+        }
+    }
+}
+
+PXR_NS::TfToken
+getParentKindToken(int kind)
+{
+    switch ((USDRestructure::ParentKindEnum)kind) {
+    case USDRestructure::eParentKindAssembly:
+        return PXR_NS::KindTokens->assembly;
+    case USDRestructure::eParentKindGroup:
+        return PXR_NS::KindTokens->group;
+    case USDRestructure::eParentKindComponent:
+        return PXR_NS::KindTokens->component;
+    case USDRestructure::eParentKindSubcomponent:
+        return PXR_NS::KindTokens->subcomponent;
+    case USDRestructure::eParentKindAutomatic:
+    case USDRestructure::eParentKindNone:
+        break;
+    }
+
+    return PXR_NS::TfToken();
+}
+
+bool
+isModel(const PXR_NS::UsdPrim& prim)
+{
+    PXR_NS::TfToken kind;
+
+    return prim && PXR_NS::UsdModelAPI(prim).GetKind(&kind) && !kind.IsEmpty() && PXR_NS::KindRegistry::IsA(kind, PXR_NS::KindTokens->model);
+}
+
+// One copy Duplicate defines: the copy-th copy of source, at path.
+struct DuplicateCopy {
+    PXR_NS::SdfPath source;
+    PXR_NS::SdfPath path;
+    int copy = 0;
+};
+
+bool
+authorVisibility(const PXR_NS::SdfPrimSpecHandle& spec,
+                 const PXR_NS::TfToken& value)
+{
+    PXR_NS::SdfAttributeSpecHandle attribute = spec->GetAttributeAtPath(spec->GetPath().AppendProperty(PXR_NS::UsdGeomTokens->visibility));
+    if (!attribute) {
+        attribute = PXR_NS::SdfAttributeSpec::New(spec, PXR_NS::UsdGeomTokens->visibility.GetString(), PXR_NS::SdfValueTypeNames->Token, PXR_NS::SdfVariabilityVarying, false);
+    }
+
+    return attribute && attribute->SetDefaultValue(PXR_NS::VtValue(value));
+}
+
+// What the memo keys a Rename's moves by, in the place of New Parent.
 std::string
 getParentTypeName(int type)
 {
@@ -222,26 +424,33 @@ computeRenamedName(const std::string& oldPattern,
     } else if (!matchGlob(oldPattern, 0, name, 0, &captures)) {
         return std::string();
     }
-    const std::string nameToken = "@name";
-    const std::string indexToken = "@index";
-    std::string result;
-    std::size_t nextCapture = 0;
-    for (std::size_t i = 0; i < newPattern.size();) {
-        if (newPattern.compare(i, nameToken.size(), nameToken) == 0) {
-            result += name;
-            i += nameToken.size();
-        } else if (newPattern.compare(i, indexToken.size(), indexToken) == 0) {
-            result += std::to_string(index);
-            i += indexToken.size();
-        } else if ((newPattern[i] == '*') && (nextCapture < captures.size())) {
-            result += captures[nextCapture++];
-            ++i;
-        } else {
-            result += newPattern[i++];
-        }
-    }
+    const std::vector<std::pair<std::string, std::string>> tokens = {
+        { "@name", name },
+        { "@index", std::to_string(index) },
+    };
 
-    return result;
+    return substituteTokens(newPattern, tokens, captures);
+}
+
+std::string
+computeDuplicateName(const std::string& pattern,
+                     int copy,
+                     int numCopy,
+                     int src,
+                     int numSrc,
+                     const std::string& srcName,
+                     const std::string& srcPath)
+{
+    const std::vector<std::pair<std::string, std::string>> tokens = {
+        { "@copy", std::to_string(copy) },
+        { "@numcopy", std::to_string(numCopy) },
+        { "@src", std::to_string(src) },
+        { "@numsrc", std::to_string(numSrc) },
+        { "@srcname", srcName },
+        { "@srcpath", srcPath },
+    };
+
+    return substituteTokens(pattern, tokens, std::vector<std::string>());
 }
 
 struct USDRestructure::MoveMemo {
@@ -297,6 +506,18 @@ struct USDRestructure::MoveMemo {
 
         return fallback != nullptr;
     }
+};
+
+struct USDRestructure::DuplicateInputs {
+    ScenePayload upstream;
+    PXR_NS::UsdStageRefPtr stage;
+    // The outermost matches, in stage order.
+    std::vector<PXR_NS::SdfPath> sources;
+    // Empty unless Separate Destination is on.
+    PXR_NS::SdfPath destination;
+    int sourceMode = (int)eSourceModeDeactivate;
+    ParentOptions parents;
+    QStringList warnings;
 };
 
 USDRestructure::USDRestructure(NodePtr node)
@@ -386,6 +607,67 @@ USDRestructure::initializeKnobs()
                           "matched, the second by the second, and so on: with Old Name char_*_left, char_*_right renames "
                           "char_bob_left to char_bob_right."));
 
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("deactivate", tr("Deactivate").toStdString(),
+                                       tr("Deactivates the matches, so that only the copies show, each changed on its own.").toStdString()));
+        options.push_back(ChoiceOption("hide", tr("Hide").toStdString(),
+                                       tr("Makes the matches invisible and the copies visible. A match stays editable, and its "
+                                          "edits show in every copy.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("firstDuplicate", tr("First Duplicate").toStdString(),
+                                       tr("Leaves each match as it is and counts it as copy 0, so Total Number less one copies are "
+                                          "made, numbered from 1. Edits to the match show in every copy.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("classes", tr("Classes").toStdString(),
+                                       tr("Makes the matches classes, which are abstract and not drawn or rendered, so the copies "
+                                          "derive from them. Best with Reference Type Inherits.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("deactivated", tr("Deactivated").toStdString(),
+                                       tr("For matches that are inactive already: they are left as they are, and the copies are "
+                                          "made active.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("hidden", tr("Hidden").toStdString(),
+                                       tr("For matches that are invisible already: they are left as they are, and the copies are "
+                                          "made visible.")
+                                           .toStdString()));
+        _sourceMode = addChoice(tr("Source Mode"), kUSDRestructureParamSourceMode,
+                                tr("What happens to the matches, and whether they count as copies. With Deactivated the "
+                                   "pattern matches inactive prims too, and with Classes class prims too."),
+                                options, (int)eSourceModeDeactivate);
+    }
+    {
+        KnobIntPtr totalNumber = createKnob<KnobInt>(tr("Total Number"));
+        totalNumber->setName(kUSDRestructureParamTotalNumber);
+        totalNumber->setHintToolTip(tr("How many copies of each match there are afterwards. With Source Mode First Duplicate "
+                                       "the match is one of them."));
+        totalNumber->setDefaultValue(1);
+        totalNumber->setMinimum(0);
+        totalNumber->setDisplayMinimum(0);
+        totalNumber->setDisplayMaximum(20);
+        totalNumber->setAnimationEnabled(false);
+        page->addKnob(totalNumber);
+        _totalNumber = totalNumber;
+    }
+    _duplicateName = addName(tr("Duplicate Name"), kUSDRestructureParamDuplicateName, "@srcname_@copy",
+                             tr("The name of each copy, which must be unique among its siblings. @copy is the copy's "
+                                "number, counting from 0, and @numcopy is Total Number. @src is the match's position "
+                                "among the matches in stage order, counting from 0, and @numsrc the number of matches. "
+                                "@srcname is the match's name and @srcpath its path."));
+    _separateDestination = addBool(tr("Separate Destination"), kUSDRestructureParamSeparateDestination, false,
+                                   tr("Puts the copies under Destination instead of beside their match."));
+    {
+        KnobStringPtr destination = createKnob<KnobString>(tr("Destination"));
+        destination->setName(kUSDRestructureParamDestination);
+        destination->setPrimPathHint(KnobString::ePrimPathHintPath);
+        destination->setHintToolTip(tr("With Separate Destination, the prim the copies are made under; / makes them root "
+                                       "prims. Create Parents creates it when it is missing. Left blank, the scene passes "
+                                       "through unchanged. It cannot be at or under a match."));
+        destination->setAnimationEnabled(false);
+        page->addKnob(destination);
+        _destination = destination;
+    }
+
     KnobStringPtr newParent = createKnob<KnobString>(tr("New Parent"));
     newParent->setName(kUSDRestructureParamNewParent);
     newParent->setPrimPathHint(KnobString::ePrimPathHintPath);
@@ -396,8 +678,8 @@ USDRestructure::initializeKnobs()
     _newParent = newParent;
 
     _createParents = addBool(tr("Create Parents"), kUSDRestructureParamCreateParents, true,
-                             tr("Creates New Parent and its missing ancestors as Parent Type prims with Parent Specifier. "
-                                "Off, a missing New Parent is an error."));
+                             tr("Creates New Parent, or Destination, and its missing ancestors as Parent Type prims with "
+                                "Parent Specifier. Off, a missing New Parent or Destination is an error."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("Xform", "Xform", ""));
@@ -417,9 +699,43 @@ USDRestructure::initializeKnobs()
                                      tr("The specifier Create Parents authors the parent prims with."), options, (int)eParentSpecifierDefine);
     }
     _onlyDefineMissing = addBool(tr("Only Define Missing"), kUSDRestructureParamOnlyDefineMissing, true,
-                                 tr("Authors only an override on New Parent and its ancestors where they exist, keeping their "
+                                 tr("Authors only an override on New Parent or Destination and its ancestors where they exist, keeping their "
                                     "type and specifier. Off, Create Parents authors Parent Type and Parent Specifier on them "
                                     "too."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("automatic", tr("Automatic").toStdString(),
+                                       tr("assembly when every match copied under the parent is a model (its kind is component, "
+                                          "group or assembly), else group. A parent that has a kind already keeps it.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Authors no kind.").toStdString()));
+        options.push_back(ChoiceOption("assembly", "assembly", ""));
+        options.push_back(ChoiceOption("group", "group", ""));
+        options.push_back(ChoiceOption("component", "component", ""));
+        options.push_back(ChoiceOption("subcomponent", "subcomponent", ""));
+        _parentKind = addChoice(tr("Parent Kind"), kUSDRestructureParamParentKind,
+                                tr("The model kind authored on the prim the copies are made under: Destination, or the "
+                                   "match's parent. Nothing is authored on the pseudo-root."),
+                                options, (int)eParentKindAutomatic);
+    }
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("reference", tr("Reference").toStdString(),
+                                       tr("Each copy internally references its match.").toStdString()));
+        options.push_back(ChoiceOption("inherits", tr("Inherits").toStdString(),
+                                       tr("Each copy inherits from its match, so that the match's opinions, even ones authored "
+                                          "after this node, apply to every copy.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("specializes", tr("Specializes").toStdString(),
+                                       tr("Each copy specializes its match: the match's opinions are the weakest, so anything "
+                                          "else authored on a copy wins.")
+                                           .toStdString()));
+        _referenceType = addChoice(tr("Reference Type"), kUSDRestructureParamReferenceType,
+                                   tr("The composition arc from each copy to its match."), options, (int)eReferenceTypeReference);
+    }
+    _instanceable = addBool(tr("Instanceable"), kUSDRestructureParamInstanceable, false,
+                            tr("Makes each copy instanceable, so that the copies of a match share one prototype. A copy's "
+                               "own properties can still change, but not the prims under it."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("auto", tr("Auto").toStdString(),
@@ -460,9 +776,13 @@ USDRestructure::refreshKnobVisibility()
     const int operation = operationKnob ? operationKnob->getValue() : (int)eOperationReparent;
     const bool reparent = operation == (int)eOperationReparent;
     const bool rename = operation == (int)eOperationRename;
+    const bool duplicate = operation == (int)eOperationDuplicate;
     const bool moves = reparent || rename;
     KnobBoolPtr createParentsKnob = _createParents.lock();
     const bool createParents = createParentsKnob && createParentsKnob->getValue();
+    KnobBoolPtr separateKnob = _separateDestination.lock();
+    const bool separate = separateKnob && separateKnob->getValue();
+    const bool makesParents = reparent || (duplicate && separate);
     KnobChoicePtr methodKnob = _method.lock();
     const bool relocate = methodKnob && (methodKnob->getValue() == (int)eMethodRelocate);
 
@@ -470,10 +790,18 @@ USDRestructure::refreshKnobVisibility()
         { _oldName.lock(), rename },
         { _newName.lock(), rename },
         { _newParent.lock(), reparent },
-        { createParentsKnob, reparent },
-        { _parentType.lock(), reparent },
-        { _parentSpecifier.lock(), reparent },
-        { _onlyDefineMissing.lock(), reparent },
+        { _sourceMode.lock(), duplicate },
+        { _totalNumber.lock(), duplicate },
+        { _duplicateName.lock(), duplicate },
+        { separateKnob, duplicate },
+        { _destination.lock(), duplicate },
+        { _parentKind.lock(), duplicate },
+        { _referenceType.lock(), duplicate },
+        { _instanceable.lock(), duplicate },
+        { createParentsKnob, reparent || duplicate },
+        { _parentType.lock(), reparent || duplicate },
+        { _parentSpecifier.lock(), reparent || duplicate },
+        { _onlyDefineMissing.lock(), reparent || duplicate },
         { methodKnob, moves },
         { _invalidRelocate.lock(), moves },
     };
@@ -483,9 +811,11 @@ USDRestructure::refreshKnobVisibility()
         }
     }
     const std::pair<KnobIPtr, bool> enabled[] = {
-        { _parentType.lock(), createParents },
-        { _parentSpecifier.lock(), createParents },
-        { _onlyDefineMissing.lock(), createParents },
+        { _destination.lock(), separate },
+        { createParentsKnob, makesParents },
+        { _parentType.lock(), makesParents && createParents },
+        { _parentSpecifier.lock(), makesParents && createParents },
+        { _onlyDefineMissing.lock(), makesParents && createParents },
         { _invalidRelocate.lock(), relocate },
     };
     for (const std::pair<KnobIPtr, bool>& entry : enabled) {
@@ -508,7 +838,7 @@ USDRestructure::knobChanged(KnobI* k,
                             double /*time*/,
                             bool /*originatedFromMainThread*/)
 {
-    const KnobIPtr watched[] = { _operation.lock(), _createParents.lock(), _method.lock() };
+    const KnobIPtr watched[] = { _operation.lock(), _createParents.lock(), _method.lock(), _separateDestination.lock() };
 
     for (const KnobIPtr& knob : watched) {
         if (knob && (k == knob.get())) {
@@ -552,7 +882,7 @@ USDRestructure::getMoves(double time,
     const std::string newParentText = newParentKnob->getValueAtTime(time, 0, view);
     PXR_NS::SdfPath newParent;
     std::string error;
-    if (PrimSelector::isBlank(pattern) || !parseNewParent(newParentText, &newParent, &error) || newParent.IsEmpty()) {
+    if (PrimSelector::isBlank(pattern) || !parseNewParent(newParentText, tr("New Parent"), &newParent, &error) || newParent.IsEmpty()) {
         return false;
     }
     PrimSelector::Reach reach;
@@ -651,7 +981,9 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
 
     const int operation = choiceValue(_operation, (int)eOperationReparent);
     const bool rename = operation == (int)eOperationRename;
-    if (!rename && (operation != (int)eOperationReparent)) {
+    const bool duplicate = operation == (int)eOperationDuplicate;
+    const bool reparent = operation == (int)eOperationReparent;
+    if (!rename && !duplicate && !reparent) {
         KnobChoicePtr operationKnob = _operation.lock();
         *errorMessage = tr("The %1 operation is not implemented yet.").arg(QString::fromStdString(operationKnob ? operationKnob->getActiveEntry().label : std::string())).toStdString();
 
@@ -665,8 +997,16 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     KnobStringPtr newParentKnob = _newParent.lock();
     const std::string newParentText = newParentKnob ? newParentKnob->getValue() : std::string();
     PXR_NS::SdfPath newParent;
-    if (!rename && !parseNewParent(newParentText, &newParent, errorMessage)) {
+    if (reparent && !parseNewParent(newParentText, tr("New Parent"), &newParent, errorMessage)) {
         return fail();
+    }
+    const bool separateDestination = duplicate && boolValue(_separateDestination);
+    PXR_NS::SdfPath destination;
+    if (separateDestination) {
+        KnobStringPtr destinationKnob = _destination.lock();
+        if (!parseNewParent(destinationKnob ? destinationKnob->getValue() : std::string(), tr("Destination"), &destination, errorMessage)) {
+            return fail();
+        }
     }
     KnobStringPtr oldNameKnob = _oldName.lock();
     KnobStringPtr newNameKnob = _newName.lock();
@@ -678,7 +1018,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         return fail();
     }
     const ScenePayload upstream = args.getInputScene(0);
-    if (blank || (!rename && newParent.IsEmpty()) || upstream.isEmpty()) {
+    if (blank || (reparent && newParent.IsEmpty()) || (separateDestination && destination.IsEmpty()) || upstream.isEmpty()) {
         *outputScene = upstream;
         clearPersistentMessage(false);
 
@@ -707,6 +1047,16 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         }
 
         return fail();
+    }
+    const int sourceMode = choiceValue(_sourceMode, (int)eSourceModeDeactivate);
+    if (duplicate && ((sourceMode == (int)eSourceModeDeactivated) || (sourceMode == (int)eSourceModeClasses))) {
+        // These modes take sources the default traversal hides: inactive prims, or class prims.
+        const PXR_NS::Usd_PrimFlagsPredicate predicate = (sourceMode == (int)eSourceModeDeactivated) ? PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract) : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsDefined && PXR_NS::UsdPrimIsActive);
+        std::vector<PXR_NS::SdfPath> hidden;
+        if (!SceneOps::selectPrimsWithPredicate(stage, pattern, &hidden, errorMessage, predicate)) {
+            return fail();
+        }
+        found.paths = hidden;
     }
 
     // A plain path below an unloaded payload is found without its prim, and is no loaded match.
@@ -741,11 +1091,31 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         return eStatusOK;
     }
     for (const PXR_NS::SdfPath& source : sources) {
-        if (!rename && newParent.HasPrefix(source)) {
+        if (reparent && newParent.HasPrefix(source)) {
             *errorMessage = tr("New Parent %1 is at or under %2, which cannot move into itself.").arg(QString::fromStdString(newParent.GetString()), QString::fromStdString(source.GetString())).toStdString();
 
             return fail();
         }
+        if (separateDestination && destination.HasPrefix(source)) {
+            *errorMessage = tr("Destination %1 is at or under %2, which cannot be copied into itself.").arg(QString::fromStdString(destination.GetString()), QString::fromStdString(source.GetString())).toStdString();
+
+            return fail();
+        }
+    }
+    if (duplicate) {
+        DuplicateInputs inputs;
+        inputs.upstream = upstream;
+        inputs.stage = stage;
+        inputs.sources = sources;
+        inputs.destination = destination;
+        inputs.sourceMode = sourceMode;
+        inputs.parents.create = createParents;
+        inputs.parents.onlyDefineMissing = onlyDefineMissing;
+        inputs.parents.typeName = parentType;
+        inputs.parents.specifier = parentSpecifier;
+        inputs.warnings = warnings;
+
+        return renderDuplicates(args, inputs, outputScene, errorMessage);
     }
     MoveList moves;
     if (rename) {
@@ -788,35 +1158,14 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     }
 
     std::vector<ParentSpec> parents;
-    if (!rename && !moves.empty() && !newParent.IsAbsoluteRootPath()) {
-        // A prim inside a payload that is not loaded is not on the stage at all, so a New Parent
-        // there may well exist: it is neither created nor reported missing.
-        bool unknown = false;
-        if (!stage->GetPrimAtPath(newParent)) {
-            for (PXR_NS::SdfPath above = newParent.GetParentPath(); !above.IsEmpty() && !above.IsAbsoluteRootPath(); above = above.GetParentPath()) {
-                if (const PXR_NS::UsdPrim ancestor = stage->GetPrimAtPath(above)) {
-                    unknown = !ancestor.IsLoaded();
-                    break;
-                }
-            }
-            if (!unknown && !createParents) {
-                *errorMessage = tr("New Parent %1 does not exist; turn on Create Parents to create it.").arg(QString::fromStdString(newParent.GetString())).toStdString();
-
-                return fail();
-            }
-        }
-        if (createParents && !unknown) {
-            for (PXR_NS::SdfPath path = newParent; !path.IsEmpty() && !path.IsAbsoluteRootPath(); path = path.GetParentPath()) {
-                ParentSpec parent;
-                parent.path = path;
-                if (stage->GetPrimAtPath(path) && onlyDefineMissing) {
-                    parent.specifier = PXR_NS::SdfSpecifierOver;
-                } else {
-                    parent.specifier = parentSpecifier;
-                    parent.typeName = parentType;
-                }
-                parents.insert(parents.begin(), parent);
-            }
+    if (!rename && !moves.empty()) {
+        ParentOptions options;
+        options.create = createParents;
+        options.onlyDefineMissing = onlyDefineMissing;
+        options.typeName = parentType;
+        options.specifier = parentSpecifier;
+        if (!gatherParents(stage, newParent, options, tr("New Parent"), &parents, errorMessage)) {
+            return fail();
         }
     }
 
@@ -894,24 +1243,8 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
         appendMoves(relocates, &facts);
         appendMoves(references, &facts);
-        facts.appendU64(retargets.size());
-        for (const SceneMoveRetarget& retarget : retargets) {
-            facts.appendString(retarget.property.GetString());
-            facts.appendBool(retarget.isConnection);
-            facts.appendBool(retarget.custom);
-            facts.appendI64((std::int64_t)retarget.variability);
-            facts.appendString(retarget.typeName.GetAsToken().GetString());
-            facts.appendU64(retarget.targets.size());
-            for (const PXR_NS::SdfPath& target : retarget.targets) {
-                facts.appendString(target.GetString());
-            }
-        }
-        facts.appendU64(parents.size());
-        for (const ParentSpec& parent : parents) {
-            facts.appendString(parent.path.GetString());
-            facts.appendI64((std::int64_t)parent.specifier);
-            facts.appendString(parent.typeName);
-        }
+        appendRetargets(retargets, &facts);
+        appendParents(parents, &facts);
 
         SceneLayerMemo::AuthorFunc author = [relocates, references, retargets, parents](const SceneLayerEdit& edit,
                                                                                         std::string* error) {
@@ -920,20 +1253,8 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
             SceneNodeAuthoring::authorLayerMetadata(edit);
             const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
             SceneOps::authorRelocates(layer, relocates);
-            for (const ParentSpec& parent : parents) {
-                const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, parent.path);
-                if (!spec) {
-                    *error = EffectInstance::tr("USD could not author the parent %1.").arg(QString::fromStdString(parent.path.GetString())).toStdString();
 
-                    return false;
-                }
-                spec->SetSpecifier(parent.specifier);
-                if (!parent.typeName.empty()) {
-                    spec->SetTypeName(parent.typeName);
-                }
-            }
-
-            return SceneOps::authorMoves(layer, references, retargets, true, error);
+            return authorParents(layer, parents, error) && SceneOps::authorMoves(layer, references, retargets, true, error);
         };
         SceneLayerReads reads;
         reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
@@ -961,5 +1282,210 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
 
     return eStatusOK;
 } // USDRestructure::renderScene
+
+StatusEnum
+USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
+                                 const DuplicateInputs& inputs,
+                                 ScenePayload* outputScene,
+                                 std::string* errorMessage)
+{
+    const auto fail = [this, errorMessage]() {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    };
+    KnobIntPtr totalKnob = _totalNumber.lock();
+    KnobStringPtr nameKnob = _duplicateName.lock();
+    KnobChoicePtr referenceTypeKnob = _referenceType.lock();
+    KnobChoicePtr parentKindKnob = _parentKind.lock();
+    KnobBoolPtr instanceableKnob = _instanceable.lock();
+    const int total = totalKnob ? std::max(0, totalKnob->getValue()) : 1;
+    const std::string namePattern = nameKnob ? nameKnob->getValue() : std::string();
+    const int referenceType = referenceTypeKnob ? referenceTypeKnob->getValue() : (int)eReferenceTypeReference;
+    const int parentKind = parentKindKnob ? parentKindKnob->getValue() : (int)eParentKindAutomatic;
+    const bool instanceable = instanceableKnob && instanceableKnob->getValue();
+    const int sourceMode = inputs.sourceMode;
+    const PXR_NS::UsdStageRefPtr& stage = inputs.stage;
+    const bool separate = !inputs.destination.IsEmpty();
+
+    std::vector<DuplicateCopy> copies;
+    {
+        std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> sourceOf;
+        const int first = (sourceMode == (int)eSourceModeFirstDuplicate) ? 1 : 0;
+        const int numSrc = (int)inputs.sources.size();
+        for (int src = 0; src < numSrc; ++src) {
+            const PXR_NS::SdfPath& source = inputs.sources[src];
+            const PXR_NS::SdfPath parent = separate ? inputs.destination : source.GetParentPath();
+            for (int copy = first; copy < total; ++copy) {
+                const std::string name = computeDuplicateName(namePattern, copy, total, src, numSrc, source.GetName(), source.GetString());
+                if (!PXR_NS::SdfPath::IsValidIdentifier(name)) {
+                    *errorMessage = tr("Duplicating %1 gives \"%2\", which is not a valid prim name.").arg(QString::fromStdString(source.GetString()), QString::fromStdString(name)).toStdString();
+
+                    return fail();
+                }
+                DuplicateCopy entry;
+                entry.source = source;
+                entry.path = parent.AppendChild(PXR_NS::TfToken(name));
+                entry.copy = copy;
+                const std::pair<std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::iterator, bool> inserted = sourceOf.insert(std::make_pair(entry.path, source));
+                if (!inserted.second) {
+                    *errorMessage = tr("Copies of %1 and %2 would both be named %3.").arg(QString::fromStdString(inserted.first->second.GetString()), QString::fromStdString(source.GetString()), QString::fromStdString(entry.path.GetString())).toStdString();
+
+                    return fail();
+                }
+                if (stage->GetPrimAtPath(entry.path)) {
+                    *errorMessage = tr("A copy of %1 cannot be named %2, which already holds a prim.").arg(QString::fromStdString(source.GetString()), QString::fromStdString(entry.path.GetString())).toStdString();
+
+                    return fail();
+                }
+                copies.push_back(entry);
+            }
+        }
+    }
+
+    std::vector<ParentSpec> parents;
+    if (separate && !copies.empty() && !gatherParents(stage, inputs.destination, inputs.parents, tr("Destination"), &parents, errorMessage)) {
+        return fail();
+    }
+    if (parentKind != (int)eParentKindNone) {
+        // Whether every source copied under each parent is a model.
+        std::map<PXR_NS::SdfPath, bool> modelChildren;
+        for (const DuplicateCopy& copy : copies) {
+            const PXR_NS::SdfPath parent = copy.path.GetParentPath();
+            if (parent.IsAbsoluteRootPath()) {
+                continue;
+            }
+            const bool model = isModel(stage->GetPrimAtPath(copy.source));
+            const std::pair<std::map<PXR_NS::SdfPath, bool>::iterator, bool> inserted = modelChildren.insert(std::make_pair(parent, model));
+            inserted.first->second = inserted.first->second && model;
+        }
+        for (const std::pair<const PXR_NS::SdfPath, bool>& entry : modelChildren) {
+            PXR_NS::TfToken kind = getParentKindToken(parentKind);
+            if (parentKind == (int)eParentKindAutomatic) {
+                PXR_NS::TfToken existing;
+                const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(entry.first);
+                if (prim && PXR_NS::UsdModelAPI(prim).GetKind(&existing) && !existing.IsEmpty()) {
+                    continue;
+                }
+                kind = entry.second ? PXR_NS::KindTokens->assembly : PXR_NS::KindTokens->group;
+            }
+            std::vector<ParentSpec>::iterator it = std::find_if(parents.begin(), parents.end(), [&entry](const ParentSpec& parent) {
+                return parent.path == entry.first;
+            });
+            if (it == parents.end()) {
+                ParentSpec over;
+                over.path = entry.first;
+                over.specifier = PXR_NS::SdfSpecifierOver;
+                parents.push_back(over);
+                it = parents.end() - 1;
+            }
+            it->kind = kind;
+        }
+    }
+
+    const bool editsSources = (sourceMode == (int)eSourceModeDeactivate) || (sourceMode == (int)eSourceModeHide) || (sourceMode == (int)eSourceModeClasses);
+    if (copies.empty() && !editsSources) {
+        *outputScene = inputs.upstream;
+    } else {
+        const SceneEvaluationContext& inputContext = args.getInputContext(0);
+        // A prim a payload loads later may take a copy's name.
+        if (inputContext.reach) {
+            inputContext.reach->add({ std::string("/") });
+        }
+        ContentHasher facts;
+        SceneNodeAuthoring::appendUpstreamMetadata(inputs.upstream, &facts);
+        facts.appendI64(sourceMode);
+        facts.appendI64(referenceType);
+        facts.appendBool(instanceable);
+        facts.appendU64(inputs.sources.size());
+        for (const PXR_NS::SdfPath& source : inputs.sources) {
+            facts.appendString(source.GetString());
+        }
+        facts.appendU64(copies.size());
+        for (const DuplicateCopy& copy : copies) {
+            facts.appendString(copy.source.GetString());
+            facts.appendString(copy.path.GetString());
+            facts.appendI64(copy.copy);
+        }
+        appendParents(parents, &facts);
+
+        const std::vector<PXR_NS::SdfPath> sources = editsSources ? inputs.sources : std::vector<PXR_NS::SdfPath>();
+        SceneLayerMemo::AuthorFunc author = [sources, copies, parents, sourceMode, referenceType, instanceable](const SceneLayerEdit& edit,
+                                                                                                                std::string* error) {
+            SceneNodeAuthoring::authorLayerMetadata(edit);
+            const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
+            if (!authorParents(layer, parents, error)) {
+                return false;
+            }
+            for (const PXR_NS::SdfPath& source : sources) {
+                const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, source);
+                bool authored = bool(spec);
+                if (authored && (sourceMode == (int)eSourceModeDeactivate)) {
+                    spec->SetActive(false);
+                } else if (authored && (sourceMode == (int)eSourceModeHide)) {
+                    authored = authorVisibility(spec, PXR_NS::UsdGeomTokens->invisible);
+                } else if (authored && (sourceMode == (int)eSourceModeClasses)) {
+                    spec->SetSpecifier(PXR_NS::SdfSpecifierClass);
+                }
+                if (!authored) {
+                    *error = EffectInstance::tr("USD could not author the source %1.").arg(QString::fromStdString(source.GetString())).toStdString();
+
+                    return false;
+                }
+            }
+            // The arc composes the source from the whole layer stack, this layer's edits to it
+            // included, so a copy undoes them. Internal references and class arcs keep the targets
+            // outside the source as they are and map the ones inside it to the copy, so no link
+            // needs authoring.
+            const bool activate = (sourceMode == (int)eSourceModeDeactivate) || (sourceMode == (int)eSourceModeDeactivated);
+            const bool reveal = (sourceMode == (int)eSourceModeHide) || (sourceMode == (int)eSourceModeHidden);
+            for (const DuplicateCopy& copy : copies) {
+                const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, copy.path);
+                bool authored = bool(spec);
+                if (authored) {
+                    spec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+                    if (referenceType == (int)eReferenceTypeInherits) {
+                        spec->GetInheritPathList().Prepend(copy.source);
+                    } else if (referenceType == (int)eReferenceTypeSpecializes) {
+                        spec->GetSpecializesList().Prepend(copy.source);
+                    } else {
+                        spec->GetReferenceList().Prepend(PXR_NS::SdfReference(std::string(), copy.source));
+                    }
+                    if (instanceable) {
+                        spec->SetInstanceable(true);
+                    }
+                    if (activate) {
+                        spec->SetActive(true);
+                    }
+                    if (reveal) {
+                        authored = authorVisibility(spec, PXR_NS::UsdGeomTokens->inherited);
+                    }
+                }
+                if (!authored) {
+                    *error = EffectInstance::tr("USD could not author the copy %1.").arg(QString::fromStdString(copy.path.GetString())).toStdString();
+
+                    return false;
+                }
+            }
+
+            return true;
+        };
+        SceneLayerReads reads;
+        reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+        reads.factsDigest = facts.finalize();
+        reads.frameRange = false;
+        if (!emitSceneLayer(inputs.upstream, reads, author, outputScene, errorMessage)) {
+            return fail();
+        }
+    }
+
+    if (!inputs.warnings.isEmpty()) {
+        setPersistentMessage(eMessageTypeWarning, inputs.warnings.join(QLatin1Char('\n')).toStdString());
+    } else {
+        clearPersistentMessage(false);
+    }
+
+    return eStatusOK;
+} // USDRestructure::renderDuplicates
 
 NATRON_NAMESPACE_EXIT

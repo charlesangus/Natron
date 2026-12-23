@@ -155,6 +155,8 @@ namespace {
         const HdDataSourceBaseHandle densityField = HdRetainedSmallVectorDataSource::New(1, &densityResult);
         const HdDataSourceBaseHandle emissionResult = connection(emissionReader, result);
         const HdDataSourceBaseHandle emissionField = emission ? HdRetainedSmallVectorDataSource::New(1, &emissionResult) : densityField;
+        // Every field input of the shader needs a reader for Storm to compile it; the second and
+        // scatter emissions read the density at their default strength of 0.
 
         TfTokenVector shaderParams = {
             TfToken(kUSDVolumeMaterialParamDensity),
@@ -188,7 +190,9 @@ namespace {
         const HdDataSourceBaseHandle shaderNode = HdMaterialNodeSchema::Builder()
                                                       .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(shaderId))
                                                       .SetParameters(HdRetainedContainerDataSource::New(shaderParams.size(), shaderParams.data(), shaderValues.data()))
-                                                      .SetInputConnections(HdRetainedContainerDataSource::New(TfToken("densityField"), densityField, TfToken("emissionField"), emissionField))
+                                                      .SetInputConnections(HdRetainedContainerDataSource::New(TfToken("densityField"), densityField, TfToken("emissionField"), emissionField,
+                                                                                                              TfToken(kUSDVolumeMaterialStormSecondEmissionField), densityField,
+                                                                                                              TfToken(kUSDVolumeMaterialStormScatterEmissionField), densityField))
                                                       .Build();
 
         const HdContainerDataSourceHandle nodes = emission ? HdRetainedContainerDataSource::New(shader.GetToken(), shaderNode, densityReader.GetToken(), fieldReader(getFieldAlias()), emissionReader.GetToken(), fieldReader(getEmissionFieldAlias()))

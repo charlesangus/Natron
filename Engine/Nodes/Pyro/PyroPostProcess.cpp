@@ -25,6 +25,7 @@
 
 #include "PyroPostProcess.h"
 
+#include <cctype>
 #include <exception>
 #include <string>
 #include <vector>
@@ -34,7 +35,6 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
-#include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -42,10 +42,24 @@ using namespace GeoAttribOps;
 
 namespace {
 
+// "maxResolution" -> "Max Resolution".
 QString
 labelFor(const char* scriptName)
 {
-    return QString::fromStdString(pyroKnobLabel(scriptName));
+    std::string label;
+    for (const char* c = scriptName; *c; ++c) {
+        const unsigned char ch = (unsigned char)*c;
+        if (label.empty()) {
+            label += (char)std::toupper(ch);
+            continue;
+        }
+        if (std::isupper(ch)) {
+            label += ' ';
+        }
+        label += (char)ch;
+    }
+
+    return QString::fromStdString(label);
 }
 
 } // anonymous namespace

@@ -533,18 +533,21 @@ namespace {
     }
 
     /*
-     * Whether materialSource is a USDVolumeMaterial whose MoonRay network gives off Blackbody
-     * light: its BaseVolume's emission colour comes from the RampMap that material names
-     * kUSDVolumeMaterialMoonRayBlackbody, which only multiplies an emission grid.
+     * Whether materialSource is a USDVolumeMaterial whose MoonRay network colours its emission
+     * from the volume's grids through maps: its BaseVolume's emission colour comes from the
+     * RampMap that material names kUSDVolumeMaterialMoonRayBlackbody or the OpMap it names
+     * kUSDVolumeMaterialMoonRayEmission, and so only multiplies an emission grid.
      */
     bool
-    isMoonRayBlackbody(const HdContainerDataSourceHandle& materialSource)
+    isMoonRayMapEmission(const HdContainerDataSourceHandle& materialSource)
     {
         static const TfToken kContext("moonray");
         static const TfToken kEmissionColor("emission_color");
         static const TfToken kBaseVolume("BaseVolume");
         static const TfToken kRampMap("RampMap");
+        static const TfToken kOpMap("OpMap");
         static const std::string kBlackbodyNode(kUSDVolumeMaterialMoonRayBlackbody);
+        static const std::string kEmissionNode(kUSDVolumeMaterialMoonRayEmission);
         const HdMaterialSchema material = HdMaterialSchema::GetFromParent(materialSource);
         if (!material) {
             return false;
@@ -563,13 +566,15 @@ namespace {
         if (!volume || (nodeIdentifier(volume) != kBaseVolume)) {
             return false;
         }
-        const TfToken ramp = upstreamOf(volume, kEmissionColor);
-        if (ramp.IsEmpty() || (nodeIdentifier(nodes.Get(ramp)) != kRampMap)) {
+        const TfToken source = upstreamOf(volume, kEmissionColor);
+        if (source.IsEmpty()) {
             return false;
         }
-        const std::string& name = ramp.GetString();
+        const TfToken identifier = nodeIdentifier(nodes.Get(source));
+        const std::string& name = source.GetString();
+        const auto named = [&name](const std::string& node) { return (name == node) || TfStringEndsWith(name, "/" + node); };
 
-        return (name == kBlackbodyNode) || TfStringEndsWith(name, "/" + kBlackbodyNode);
+        return ((identifier == kRampMap) && named(kBlackbodyNode)) || ((identifier == kOpMap) && named(kEmissionNode));
     }
 
     // What a field prim reads: its file, resolved, and the grid in it.
@@ -1066,7 +1071,8 @@ namespace {
         }
 
         /*
-         * How a volume bound to a Blackbody material gets the emission grid of ones its emission
+         * How a volume bound to a material whose emission colour comes from maps (Ramp, Blackbody, or a
+         * second or scatter emission) gets the emission grid of ones its emission
          * colour multiplies. Its emission is bound to onesPrim, empty for a volume that keeps its
          * fields. When every other kept field reads one file holding the ones grid, as a served
          * volume's does, onesPrim reads it from servedFile; otherwise those fields, by binding, are
@@ -1084,15 +1090,15 @@ namespace {
                              const DelegateSupport::FieldPlan& plan) const
         {
             OnesPlan ones;
-            bool blackbody = false;
+            bool mapEmission = false;
             for (const SdfPath& material : boundMaterials(volumeSource)) {
                 const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(material);
-                if ((prim.primType == HdPrimTypeTokens->material) && isMoonRayBlackbody(prim.dataSource)) {
-                    blackbody = true;
+                if ((prim.primType == HdPrimTypeTokens->material) && isMoonRayMapEmission(prim.dataSource)) {
+                    mapEmission = true;
                     break;
                 }
             }
-            if (!blackbody) {
+            if (!mapEmission) {
                 return ones;
             }
             std::set<std::string> files;

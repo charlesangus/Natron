@@ -63,8 +63,9 @@ NATRON_NAMESPACE_ENTER
  * do not read from a geometry, is set to a key of the volume's grids and transform and of the
  * maps' parameters: a change of any of them dirties the copy and reloads its maps in place.
  *
- * MoonRay gives off its emission grid times emission_color, and a Blackbody USDVolumeMaterial
- * colours the emission from the temperature, so its volumes need an emission grid of ones
+ * MoonRay gives off its emission grid times emission_color, and a USDVolumeMaterial in the
+ * Ramp or Blackbody mode or with a second or scatter emission colours the emission from the volume's
+ * grids through maps, so its volumes need an emission grid of ones
  * (geoVDBOnesGrid()); hdMoonray reads every field of a volume from one file. A volume bound to
  * such a material has its emission bound to an openvdbAsset child named kGeoVDBOnesGridName.
  * When its other kept fields all read one file holding that grid, as those of a volume served

@@ -36,8 +36,31 @@ connected to the material's volume output for that renderer's render context:
   `CyclesLuminanceExponent`, `CyclesLuminance`) giving the blackbody's
   luminance, which `CyclesEmission` multiplies by Intensity for the emission
   strength.
+  With a Second Emission Field or a Scatter Emission Field named, the
+  emissions are summed as colours: the primary emission's colour and strength
+  go into a `cycles_vector_math` scale, `CyclesPrimaryEmission`, instead of the
+  volume's inputs. A `cycles_attribute`, `CyclesSecondEmissionGrid`, reads the
+  second field; in the Color mode a scale, `CyclesSecondEmission`, multiplies
+  Second Emission Color x Second Emission Strength by it, and in the Ramp mode
+  a `cycles_map_range`, `CyclesSecondEmissionRange`, and a `cycles_rgb_ramp`,
+  `CyclesSecondEmissionRamp`, give the colour that `CyclesSecondEmission`
+  scales by Second Emission Strength. A `cycles_attribute`,
+  `CyclesScatterEmissionGrid`, reads the scatter field and a scale,
+  `CyclesScatterEmission`, multiplies Scatter Emission Color x Scatter Emission
+  Strength by it. `cycles_vector_math` adds, `CyclesEmissionSum` and
+  `CyclesEmissionTotal`, sum the terms into `emission_color`, with
+  `emission_strength` 1.
 - MoonRay (`outputs:moonray:volume`): a `BaseVolume` shader named
-  `MoonRayVolume`.
+  `MoonRayVolume`. In the Ramp mode, and with a Second Emission Field or a
+  Scatter Emission Field named, each emission is a map: an `OpenVdbMap` reads its grid
+  (`MoonRayEmissionGrid`, `MoonRaySecondEmissionGrid`,
+  `MoonRayScatterEmissionGrid`) through an `RgbToFloatMap`, a `RampMap`
+  (`MoonRayEmissionRamp`, `MoonRaySecondEmissionRamp`) colours it in the Ramp
+  modes, and an `OpMap` multiply (`MoonRayPrimaryEmission`,
+  `MoonRaySecondEmission`, `MoonRayScatterEmission`) scales it by its colour
+  and strength. `OpMap` adds, `MoonRayEmissionSum` and the last one,
+  `MoonRayEmission`, sum them into `emission_color`, with `emission_intensity`
+  1; a single emission has black added by `MoonRayEmission`.
 - Storm (`outputs:glslfx:volume`): a shader named `StormVolume` sourced from
   `natronVolume.glslfx`, installed in `Resources/usd/natronLiveTexture`. Its
   density and emission grids are read through `HwFieldReader_float` shaders,
@@ -48,7 +71,15 @@ connected to the material's volume output for that renderer's render context:
   input is 1. In the Blackbody mode `StormEmissionField` reads the Temperature
   Field, `useBlackbody` is 1, `blackbodyNormalize` is 1 or 0 as Normalize,
   `kelvinMin` and `kelvinMax` are Kelvin Min and Kelvin Max, and
-  `emissionStrength` is Intensity.
+  `emissionStrength` is Intensity. The second and scatter emissions are read
+  through `HwFieldReader_float` shaders, `StormSecondEmissionGrid` and
+  `StormScatterEmissionGrid`, into the `secondEmissionField` and
+  `scatterEmissionField` inputs, and the shader adds them to the primary
+  emission. With a field empty its reader reads the density grid and its
+  strength input, `secondEmissionStrength` or `scatterEmissionStrength`, is 0.
+  In the Ramp mode of the second emission `useSecondEmissionRamp` is 1,
+  `secondEmissionRangeMin` and `secondEmissionRangeMax` are Second Emission
+  Range and `secondEmissionRamp0` to `secondEmissionRamp15` are its stops.
 
 Colours are in the project working space and are written unchanged. Animated
 knobs are written as time samples.
@@ -65,11 +96,11 @@ says what it is.
 | Color | 0.5 grey | `color` | `diffuse_color`, Color divided by the extinction colour | luminance only, plus a fill glow of the colour |
 | Absorption Color | black | `absorption_color` | `attenuation_color`, the extinction colour | luminance only |
 | Anisotropy | 0 | `anisotropy` | `anisotropy` | Henyey-Greenstein phase |
-| Emission Mode | Grid | Grid: grid x Emission Color; Ramp: colour from the ramp; Blackbody: `blackbody` | Grid and Ramp: Emission Color; Blackbody: `RampMap` of the Planck colour into `emission_color` | as Cycles, Blackbody by the Planck function |
+| Emission Mode | Grid | Grid: grid x Emission Color; Ramp: colour from the ramp; Blackbody: `blackbody` | Grid: Emission Color; Ramp: `RampMap` of the emission grid into `emission_color`; Blackbody: `RampMap` of the Planck colour into `emission_color` | as Cycles, Blackbody by the Planck function |
 | Emission Strength | 0 | `emission_strength`, times the emission grid in the Grid mode | `emission_intensity` | scales the emission |
 | Emission Color | white | `emission_color` | `emission_color` | emission colour |
-| Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | ignored | 16 evenly spaced stops |
-| Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | ignored | maps the grid onto the stops |
+| Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | `RampMap`, 20 evenly spaced colours | 16 evenly spaced stops |
+| Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | the `RampMap` positions | maps the grid onto the stops |
 | Density Grid | `density` | `density_attribute` | always the field bound as `field:density` | the field read |
 | Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read |
 | Emission Color Field | empty | the attribute whose colour is `emission_color` | ignored: the field bound as `field:emission` | the colour field read |
@@ -78,6 +109,15 @@ says what it is.
 | Kelvin Max | 3000 | `map_range` `to_max` | the ramp's last colour | the kelvin of 1 |
 | Intensity | 1 | times the blackbody's luminance | `emission_intensity` | scales the blackbody's light |
 | Normalize | on | writes or leaves out `CyclesKelvin` | the ramp's positions, 0 to 1 or kelvin | `blackbodyNormalize` |
+| Second Emission Field | empty | the attribute read | `OpenVdbMap` `grid_name` | the field read |
+| Second Emission Mode | Color | Color: grid x Second Emission Color; Ramp: colour from the ramp | as Cycles, the ramp a `RampMap` | as Cycles |
+| Second Emission Color | white | the colour scaled by the grid | the `OpMap` factor | the colour scaled by the grid |
+| Second Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | `RampMap`, 20 evenly spaced colours | 16 evenly spaced stops |
+| Second Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | the `RampMap` positions | maps the grid onto the stops |
+| Second Emission Strength | 1 | scales the second emission | scales the second emission | `secondEmissionStrength` |
+| Scatter Emission Field | empty | the attribute read | `OpenVdbMap` `grid_name` | the field read |
+| Scatter Emission Color | orange (1, 0.45, 0.15) | the colour scaled by the grid | the `OpMap` factor | `scatterEmissionColor` |
+| Scatter Emission Strength | 1 | scales the scatter emission | scales the scatter emission | `scatterEmissionStrength` |
 
 **Density** multiplies the density grid's values: 0 leaves only the emission.
 
@@ -116,10 +156,9 @@ the default ramp's black gives off nothing, and the hottest points are the
 brightest without the grid scaling them a second time. **Emission Color Ramp** has one curve per
 channel over 0 to 1, with the ramp's colours drawn behind them; its default
 runs from black through dark red, orange and yellow-orange to a yellowish
-white. Cycles is given the ramp as a table of 256 colours and Storm as 16, each
-interpolated linearly, so a ramp with sharper detail than that is smoothed.
-The ramp applies to Cycles and Storm only: MoonRay keeps Emission Color
-whatever the ramp says.
+white. Cycles is given the ramp as a table of 256 colours, MoonRay as 20 and
+Storm as 16, each interpolated linearly, so a ramp with sharper detail than
+that is smoothed.
 
 **Density Grid** and **Emission Grid** name fields by the name the volume binds
 them under, its `field:<name>` relationships, as USDVolume's Field Name. An
@@ -129,8 +168,7 @@ emission from `field:emission` when the volume binds one, else from the density
 field; the Blackbody mode binds its own emission field. The grid names on this node do not change what it reads.
 
 **Emission Color Field** names an RGB (vec3) field holding the emission's
-colour and brightness together, such as the emission volume PyroBakeVolume
-writes (`emission`). Named, in the Grid and Ramp modes it replaces Emission
+colour and brightness together. Named, in the Grid and Ramp modes it replaces Emission
 Grid, Emission Color and the emission ramp in Cycles and Storm: a point gives off Emission Strength x the
 field's colour, so Emission Strength must be above 0 for the volume to glow.
 Empty, the default, leaves the emission as the other controls set it. MoonRay
@@ -163,13 +201,35 @@ brightness included, for `emission_color`, with Intensity as
 temperatures from Kelvin Min to Kelvin Max, interpolated linearly. With
 Normalize on its positions run from 0 to 1; with it off they are the
 temperatures themselves, coolest first, so a field below Kelvin Min or above
-Kelvin Max takes the colour at that end. MoonRay's `BaseVolume` multiplies
+Kelvin Max takes the colour at that end.
+
+**Second Emission Field** names a second grid whose light is added to the
+primary emission's, for example a flame grid glowing in one colour beside a
+blackbody. In the **Second Emission Mode** Color, the default, a point gives
+off Second Emission Strength x grid x **Second Emission Color**. In the Ramp
+mode **Second Emission Range** maps the grid onto the **Second Emission Color
+Ramp** as Emission Range maps the emission grid onto its ramp, and a point
+gives off **Second Emission Strength** x ramp colour.
+
+**Scatter Emission Field** names a grid whose value scales a glow of **Scatter
+Emission Color** x **Scatter Emission Strength**, added to the other
+emissions. A blurred copy of a fire's grid, spreading past the flames, gives
+the glow of light scattered by the smoke around them.
+
+An empty field, the default, adds nothing and warns of nothing. Named, the
+field is read like the other grids, and an assign whose volume lacks it
+warns. In MoonRay, with either field named, every emission, the primary one
+included, is read through maps as above, so the primary emission's Ramp mode
+and Emission Color Field apply to MoonRay too while a second or scatter
+emission is on.
+
+MoonRay's `BaseVolume` multiplies
 `emission_color` by the field bound as `field:emission` and gives off nothing
 where the volume has none, and it reads every field from one file. So that the
 blackbody glows on any volume, a MoonRay render binds a vec3 grid that is one
 wherever any of the volume's grids is active and zero elsewhere, so nothing
 outside the volume glows, as `field:emission` of each volume with a
-Blackbody material, in place of any emission field the volume binds. A volume
+Blackbody material or a second or scatter emission, in place of any emission field the volume binds. A volume
 made in the graph carries that grid, named `__natronMoonRayOnes`, in the file it
 is served from. For a volume read from `.vdb` files the render writes one file
 holding the volume's grids and the grid of ones to the geometry cache, once per

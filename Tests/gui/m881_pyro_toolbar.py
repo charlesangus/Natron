@@ -21,7 +21,7 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 MODE_BUTTON = "toolbarModeButton"
 ICON_SIZE = 24
-PYRO_NODES = ["PyroSolver", "PyroSource", "PyroBakeVolume", "PyroPostProcess", "VolumeRasterizeAttributes"]
+PYRO_NODES = ["PyroSolver", "PyroSource", "PyroPostProcess", "VolumeRasterizeAttributes"]
 
 try:
     import NatronGui

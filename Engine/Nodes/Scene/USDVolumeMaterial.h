@@ -58,6 +58,15 @@
 #define kUSDVolumeMaterialParamKelvinMax "kelvinMax"
 #define kUSDVolumeMaterialParamIntensity "intensity"
 #define kUSDVolumeMaterialParamNormalize "normalize"
+#define kUSDVolumeMaterialParamSecondEmissionField "secondEmissionField"
+#define kUSDVolumeMaterialParamSecondEmissionMode "secondEmissionMode"
+#define kUSDVolumeMaterialParamSecondEmissionColor "secondEmissionColor"
+#define kUSDVolumeMaterialParamSecondEmissionColorRamp "secondEmissionColorRamp"
+#define kUSDVolumeMaterialParamSecondEmissionRange "secondEmissionRange"
+#define kUSDVolumeMaterialParamSecondEmissionStrength "secondEmissionStrength"
+#define kUSDVolumeMaterialParamScatterEmissionField "scatterEmissionField"
+#define kUSDVolumeMaterialParamScatterEmissionColor "scatterEmissionColor"
+#define kUSDVolumeMaterialParamScatterEmissionStrength "scatterEmissionStrength"
 
 // The names of the shader prims under the material, one network per renderer.
 #define kUSDVolumeMaterialCyclesShader "CyclesVolume"
@@ -76,14 +85,40 @@
 #define kUSDVolumeMaterialCyclesLogKelvin "CyclesLogKelvin"
 #define kUSDVolumeMaterialCyclesLuminanceExponent "CyclesLuminanceExponent"
 #define kUSDVolumeMaterialCyclesLuminance "CyclesLuminance"
+#define kUSDVolumeMaterialCyclesPrimaryEmission "CyclesPrimaryEmission"
+#define kUSDVolumeMaterialCyclesSecondEmissionGrid "CyclesSecondEmissionGrid"
+#define kUSDVolumeMaterialCyclesSecondEmissionRange "CyclesSecondEmissionRange"
+#define kUSDVolumeMaterialCyclesSecondEmissionRamp "CyclesSecondEmissionRamp"
+#define kUSDVolumeMaterialCyclesSecondEmission "CyclesSecondEmission"
+#define kUSDVolumeMaterialCyclesScatterEmissionGrid "CyclesScatterEmissionGrid"
+#define kUSDVolumeMaterialCyclesScatterEmission "CyclesScatterEmission"
+#define kUSDVolumeMaterialCyclesEmissionSum "CyclesEmissionSum"
+#define kUSDVolumeMaterialCyclesEmissionTotal "CyclesEmissionTotal"
 #define kUSDVolumeMaterialMoonRayShader "MoonRayVolume"
 #define kUSDVolumeMaterialMoonRayTemperature "MoonRayTemperature"
 #define kUSDVolumeMaterialMoonRayTemperatureChannel "MoonRayTemperatureChannel"
 #define kUSDVolumeMaterialMoonRayBlackbody "MoonRayBlackbody"
+#define kUSDVolumeMaterialMoonRayEmissionGrid "MoonRayEmissionGrid"
+#define kUSDVolumeMaterialMoonRayEmissionChannel "MoonRayEmissionChannel"
+#define kUSDVolumeMaterialMoonRayEmissionRamp "MoonRayEmissionRamp"
+#define kUSDVolumeMaterialMoonRayPrimaryEmission "MoonRayPrimaryEmission"
+#define kUSDVolumeMaterialMoonRaySecondEmissionGrid "MoonRaySecondEmissionGrid"
+#define kUSDVolumeMaterialMoonRaySecondEmissionChannel "MoonRaySecondEmissionChannel"
+#define kUSDVolumeMaterialMoonRaySecondEmissionRamp "MoonRaySecondEmissionRamp"
+#define kUSDVolumeMaterialMoonRaySecondEmission "MoonRaySecondEmission"
+#define kUSDVolumeMaterialMoonRayScatterEmissionGrid "MoonRayScatterEmissionGrid"
+#define kUSDVolumeMaterialMoonRayScatterEmissionChannel "MoonRayScatterEmissionChannel"
+#define kUSDVolumeMaterialMoonRayScatterEmission "MoonRayScatterEmission"
+#define kUSDVolumeMaterialMoonRayEmissionSum "MoonRayEmissionSum"
+// The OpMap whose sum of the emissions is the BaseVolume's emission_color when the material has a
+// second or scatter emission; MoonRayVolumeFields binds a grid of ones as emission under it.
+#define kUSDVolumeMaterialMoonRayEmission "MoonRayEmission"
 #define kUSDVolumeMaterialStormShader "StormVolume"
 #define kUSDVolumeMaterialStormDensityField "StormDensityField"
 #define kUSDVolumeMaterialStormEmissionField "StormEmissionField"
 #define kUSDVolumeMaterialStormEmissionColorField "StormEmissionColorField"
+#define kUSDVolumeMaterialStormSecondEmissionGrid "StormSecondEmissionGrid"
+#define kUSDVolumeMaterialStormScatterEmissionGrid "StormScatterEmissionGrid"
 
 // natronVolume.glslfx's emission inputs besides those named as the knobs and the ramp stops, whose
 // names USDVolumeMaterial::getStormRampStopName() gives.
@@ -93,6 +128,11 @@
 #define kUSDVolumeMaterialStormUseEmissionColorField "useEmissionColorField"
 #define kUSDVolumeMaterialStormUseBlackbody "useBlackbody"
 #define kUSDVolumeMaterialStormBlackbodyNormalize "blackbodyNormalize"
+#define kUSDVolumeMaterialStormSecondEmissionField "secondEmissionField"
+#define kUSDVolumeMaterialStormUseSecondEmissionRamp "useSecondEmissionRamp"
+#define kUSDVolumeMaterialStormSecondEmissionRangeMin "secondEmissionRangeMin"
+#define kUSDVolumeMaterialStormSecondEmissionRangeMax "secondEmissionRangeMax"
+#define kUSDVolumeMaterialStormScatterEmissionField "scatterEmissionField"
 
 // The Storm volume shader, installed beside the natronLiveTexture plug-in's plugInfo.json.
 #define kUSDVolumeMaterialShaderFile "natronVolume.glslfx"
@@ -105,6 +145,11 @@ enum USDVolumeMaterialEmissionModeEnum {
     eUSDVolumeMaterialEmissionModeGrid = 0,
     eUSDVolumeMaterialEmissionModeRamp,
     eUSDVolumeMaterialEmissionModeBlackbody,
+};
+
+enum USDVolumeMaterialSecondEmissionModeEnum {
+    eUSDVolumeMaterialSecondEmissionModeColor = 0,
+    eUSDVolumeMaterialSecondEmissionModeRamp,
 };
 
 /**
@@ -159,6 +204,9 @@ public:
     // The stops of the Planck table MoonRay's RampMap is given in the Blackbody mode, evenly spaced
     // from Kelvin Min to Kelvin Max; RampMap takes no more than 20.
     static constexpr int kMoonRayBlackbodyStops = 20;
+    // The evenly spaced stops of the colour ramps MoonRay's RampMap is given for a second
+    // emission or, alongside one, the Ramp emission mode.
+    static constexpr int kMoonRayRampStops = 20;
 
     // The default emission colour ramp's colour at position, 0 to 1: black through red and
     // orange to a yellowish white, as a fire's colours run with its temperature.
@@ -170,6 +218,9 @@ public:
 
     // The name of natronVolume.glslfx's input for emission ramp stop index.
     static std::string getStormRampStopName(int index);
+
+    // The name of natronVolume.glslfx's input for second emission ramp stop index.
+    static std::string getStormSecondRampStopName(int index);
 
     // The blackbody spectrum natronVolume.glslfx sums: this many wavelengths, kBlackbodyStepNm
     // apart from kBlackbodyFirstNm.
@@ -236,6 +287,15 @@ private:
     KnobDoubleWPtr _kelvinMax;
     KnobDoubleWPtr _intensity;
     KnobBoolWPtr _normalize;
+    KnobStringWPtr _secondEmissionField;
+    KnobChoiceWPtr _secondEmissionMode;
+    KnobColorWPtr _secondEmissionColor;
+    KnobParametricWPtr _secondEmissionColorRamp;
+    KnobDoubleWPtr _secondEmissionRange;
+    KnobDoubleWPtr _secondEmissionStrength;
+    KnobStringWPtr _scatterEmissionField;
+    KnobColorWPtr _scatterEmissionColor;
+    KnobDoubleWPtr _scatterEmissionStrength;
 };
 
 NATRON_NAMESPACE_EXIT

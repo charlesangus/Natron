@@ -6,7 +6,7 @@ PyroPostProcess prepares a pyro simulation's volumes for output: it can add wind
 
 ## Input
 
-- **Source** holds the VDB primitives to process, usually PyroSolver's or PyroBakeVolume's output. Anything that is not a volume passes through.
+- **Source** holds the VDB primitives to process, usually PyroSolver's output. Anything that is not a volume passes through.
 
 ## Parameters
 
@@ -26,5 +26,3 @@ PyroPostProcess prepares a pyro simulation's volumes for output: it can add wind
 - **Voxel Size Scale** scales the voxel size of the Resample Volumes: 2 doubles it, which halves the voxels along each axis. 1 does nothing.
 - **Use Half Float** rounds the float and vector volumes' values to half precision and marks them to be saved as half floats, which halves the size of a saved file. A reader that wants 32-bit floats still reads them. Off by default.
 - **Compute Min/Max Values** stores each float or vector volume's smallest and largest value, or a vector's shortest and longest, in its metadata as `pyroMin` and `pyroMax`. Off by default.
-
-Max Vis Resolution is not here: PyroBakeVolume adds the proxy-purpose preview volume.

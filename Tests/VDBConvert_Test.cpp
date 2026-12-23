@@ -34,6 +34,8 @@
 
 #include <gtest/gtest.h>
 
+#include <QTemporaryDir>
+
 #include "Engine/Geo/GeoOpenVDBTools.h"
 
 #include "Engine/Geo/GeoVDB.h"
@@ -347,6 +349,52 @@ TEST(VDBConvertTest, TheValueTypeChangesOnlyWithoutAClassConversion)
     ASSERT_NE(fog, nullptr);
     EXPECT_TRUE(fog->isType<openvdb::FloatGrid>());
     EXPECT_EQ(fog->getGridClass(), openvdb::GRID_FOG_VOLUME);
+}
+
+TEST(VDBConvertTest, SixteenBitWritesAHalfFloatLevelSet)
+{
+    VDBConvertParams params;
+    params.target = eVDBConvertTargetVDB;
+    params.vdbPrecision = eGeoVDBPrecision16;
+    GeoDetailBuilder b(sphereVolume(false));
+    std::string error;
+    ASSERT_TRUE(VDBConvert::apply(b, params, nullptr, nullptr, nullptr, &error)) << error;
+    const GeoDetail halved = b.finish();
+    const openvdb::FloatGrid::ConstPtr half = openvdb::gridConstPtrCast<openvdb::FloatGrid>(firstVDB(halved, "sphere"));
+    ASSERT_NE(half, nullptr);
+    EXPECT_TRUE(half->saveFloatAsHalf());
+    EXPECT_EQ(half->getGridClass(), openvdb::GRID_LEVEL_SET);
+    openvdb::Coord on;
+    float value = 0.f;
+    {
+        auto it = half->cbeginValueOn();
+        ASSERT_TRUE(bool(it));
+        on = it.getCoord();
+        value = *it;
+    }
+    EXPECT_EQ(value, float(openvdb::HalfGrid::ValueType(value)));
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.path().toStdString() + "/half.vdb";
+    ASSERT_TRUE(geoWriteVDBFile(*half, "sphere", path, &error)) << error;
+    openvdb::io::File file(path);
+    file.open();
+    const openvdb::GridPtrVecPtr stored = file.readAllGridMetadata();
+    ASSERT_EQ(stored->size(), 1u);
+    EXPECT_TRUE(stored->front()->saveFloatAsHalf());
+    const openvdb::FloatGrid::Ptr read = openvdb::gridPtrCast<openvdb::FloatGrid>(file.readGrid("sphere"));
+    file.close();
+    ASSERT_NE(read, nullptr);
+    EXPECT_EQ(read->tree().getValue(on), value);
+    EXPECT_EQ(read->activeVoxelCount(), half->activeVoxelCount());
+
+    params.vdbPrecision = eGeoVDBPrecision32;
+    GeoDetailBuilder c(halved);
+    ASSERT_TRUE(VDBConvert::apply(c, params, nullptr, nullptr, nullptr, &error)) << error;
+    const GeoVDBGridBaseConstPtr full = firstVDB(c.finish(), "sphere");
+    ASSERT_NE(full, nullptr);
+    EXPECT_FALSE(full->saveFloatAsHalf());
 }
 
 TEST(VDBResampleTest, DoubleVoxelSizeHalvesTheActiveDimensions)

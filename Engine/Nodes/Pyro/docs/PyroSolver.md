@@ -6,7 +6,7 @@ PyroSolver simulates smoke and fire. You give it volumes to start from, such as 
 
 The solver does four jobs: it takes in the sources, burns the flame, carries everything along with the moving air, and keeps the air from piling up or thinning out. What pushes the air, such as the lift of hot smoke or a wind, comes from pyro microsolvers connected to the **Forces** input. **With nothing connected to Forces, hot smoke does not rise**; it only moves with the velocity the sources and colliders give it, and with the push of an expanding flame.
 
-Shading is separate too: bind a [USDVolumeMaterial](../../Scene/docs/USDVolumeMaterial.md) to the solver's volumes after GeoToUSD to give them a look, and put [PyroPostProcess](PyroPostProcess.md) after the solver to cull, resample or shrink them.
+Shading is separate too: bind a [USDVolumeMaterial](../../Scene/docs/USDVolumeMaterial.md) to the solver's volumes after GeoToUSD to give them a look. General volume nodes finish them for storage: [VDBActivate](../../Geometry/docs/VDBActivate.md) culls and prunes, [VDBResample](../../Geometry/docs/VDBResample.md) resamples, [VDBVectorMerge](../../Geometry/docs/VDBVectorMerge.md) makes vectors of component volumes and [VDBConvert](../../Geometry/docs/VDBConvert.md) at 16-bit shrinks them to half floats.
 
 ## Inputs
 

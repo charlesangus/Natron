@@ -59,7 +59,7 @@ Acceptance sketch:
   - size: M
 
 ## Phase 3.1: Attach and warn
-- [ ] M779.P3.T1 — USDLight Filters pattern authors `light:filters`
+- [ ] M779.P3.T1 — USDLight Filters pattern authors `light:filters` (f9da003ff1, awaiting gate)
   - files: Engine/Nodes/Scene/USDLight.{h,cpp}, Tests/Scene/USDLight_Test.cpp
   - approach: PrimSelector `filters` ("Filters") at the top of the Shaping And Shadow page, shown for every type. Resolved like resolvePortals (USDLight.cpp:136), skipping non-UsdLuxLightFilter prims with a warning. Set through UsdLuxLightAPI CreateFiltersRel.
   - verify: the unit test covers plain, skipped and blank cases; the m778 GUI script's tab-fit check still passes

@@ -1251,13 +1251,19 @@ TEST(SceneDrawBoxes, AClickOnAClusterBoxSaysItStandsForMoreThanItsFirstInstance)
     SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
     record.demoted.assign(100, true);
     record.demotedCount = 100;
+    // A pick ray ends at the far plane, and the shared view's far plane is nearer than the cluster.
+    GfFrustum frustum;
+    frustum.SetPosition(GfVec3d(0, 0, 10));
+    frustum.SetPerspective(60., 1., 1., 10000.);
+    SceneDrawBoxes::Camera camera = budgetCamera();
+    camera.viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
 
     SceneDrawBoxes::BudgetBoxSet set;
-    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), []() { return false; }, &set));
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, camera, []() { return false; }, &set));
     ASSERT_FALSE(set.clusters.empty());
 
     SceneDrawBoxes::BudgetBoxHit hit;
-    ASSERT_TRUE(SceneDrawBoxes::pickBudgetBox(set, viewProjection(), 100, 100, GfVec2d(50, 50), 4., false, &hit));
+    ASSERT_TRUE(SceneDrawBoxes::pickBudgetBox(set, camera.viewProjection, 100, 100, GfVec2d(50, 50), 4., false, &hit));
     EXPECT_TRUE(hit.isInstance);
     EXPECT_TRUE(hit.clustered);
     EXPECT_EQ(hit.instancer, unit.path);

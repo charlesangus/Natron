@@ -244,7 +244,7 @@ public:
             }
             if (path.IsAbsoluteRootOrPrimPath()) {
                 resynced.push_back(path);
-            } else if (isPurposePath(path)) {
+            } else if (isRowPropertyPath(path)) {
                 infoOnly.push_back(path.GetPrimPath());
             }
         }
@@ -254,7 +254,7 @@ public:
             }
             if (path.IsPrimPath()) {
                 infoOnly.push_back(path);
-            } else if (isPurposePath(path)) {
+            } else if (isRowPropertyPath(path)) {
                 infoOnly.push_back(path.GetPrimPath());
             }
         }
@@ -265,10 +265,17 @@ public:
         }
     }
 
-    // Purpose is an attribute, whose edits name its property path rather than the prim's.
-    static bool isPurposePath(const SdfPath& path)
+    // The properties rows are read from: purpose, and a point instancer's protoIndices and
+    // prototypes, which its Instances rows follow. Their edits name the property path rather than
+    // the prim's.
+    static bool isRowPropertyPath(const SdfPath& path)
     {
-        return path.IsPrimPropertyPath() && (path.GetNameToken() == UsdGeomTokens->purpose);
+        if (!path.IsPrimPropertyPath()) {
+            return false;
+        }
+        const TfToken& name = path.GetNameToken();
+
+        return (name == UsdGeomTokens->purpose) || (name == UsdGeomTokens->protoIndices) || (name == UsdGeomTokens->prototypes);
     }
 
     bool hasPending()

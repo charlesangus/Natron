@@ -343,6 +343,19 @@ try:
         ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
         v = view()
         require(ok, "the scene view shows the scene (%r)" % (v.property("natronSceneError") if v else None,))
+        # The Scene Graph panel goes beside the viewer before any instance is located: the split
+        # narrows the view, which moves every instance on screen.
+        home = ancestor_of_class(v, "TabWidget")
+        require(home is not None, "the scene view is in a pane")
+        wide = v.width()
+        split = app.getTabWidget(home.objectName()).splitHorizontally()
+        require(split is not None, "split the viewer's pane")
+        require(app.moveTab("sceneGraph", split), "move the Scene Graph panel beside the viewer")
+        split = None
+        ok = yield ("until", lambda: (graph_tree() is not None and graph_tree().isVisible() and view() is not None
+                                      and view().width() < wide and scene_drawn()), POLL_TIMEOUT_S)
+        require(ok, "the Scene Graph panel shows beside a narrower scene view")
+        v = view()
         report("NOTE scene view %dx%d" % (v.width(), v.height()))
         key(v, Qt.Key_G, CTRL | SHIFT)
         key(v, Qt.Key_G, CTRL)
@@ -488,12 +501,6 @@ try:
         check(ok, "the view again no longer draws instances %r" % (PICKED,))
 
         section("scene graph")
-        home = ancestor_of_class(v, "TabWidget")
-        require(home is not None, "the scene view is in a pane")
-        split = app.getTabWidget(home.objectName()).splitHorizontally()
-        require(split is not None, "split the viewer's pane")
-        require(app.moveTab("sceneGraph", split), "move the Scene Graph panel beside the viewer")
-        split = None
         ok = yield ("until", lambda: graph_tree() is not None and graph_tree().isVisible() and find(INSTANCER).isValid(),
                     POLL_TIMEOUT_S)
         require(ok, "the Scene Graph panel lists %s" % INSTANCER)

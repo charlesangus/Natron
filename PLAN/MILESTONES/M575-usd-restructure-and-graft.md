@@ -88,7 +88,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtest cases cover two moves, nested moves, a null load set staying null, and a vacated source mapping to empty. `SceneReparent_Test` still passes.
   - size: M
 
-- [ ] M575.P1.T3 — A path-mapping interface for upstream lookups
+- [x] M575.P1.T3 — A path-mapping interface for upstream lookups (faec38f3fa; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/ScenePathMapping.h` (new, free of USD headers, as `SceneReparentNode.h` notes), `Engine/Nodes/Scene/SceneReparentNode.{h,cpp}`, `Gui/ViewerTab.cpp`, `Gui/SceneTransformTarget.cpp`, `Tests/Scene/SceneReparent_Test.cpp`
   - approach: Add an abstract `ScenePathMapping` with `getDefinedPrimPath()` and `mapToInputPath(int inputNb, const std::string& outputPath)`. It returns empty when that input doesn't contribute the path, which replaces the `isWrapping()` input clamp. SceneReparentNode implements it from the existing `mapToInputPath()`. `findCameraNode` and the transform-target walk `dynamic_cast` to the interface instead of `SceneReparentNode`.
   - verify: a gtest calls the interface on USDXformPrim in Graft mode (every input) and Wrap mode (input 0 only, others empty). The existing Xvfb scripts covering the viewer camera through a USDXformPrim still pass.

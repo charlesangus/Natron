@@ -1534,6 +1534,7 @@ public:
         for (const auto& fn : unit.functions) {
             _userFunctions[fn->name].push_back(fn.get());
         }
+        collectWrittenParameters();
         collectWrittenBindings();
     }
 
@@ -1660,7 +1661,9 @@ private:
     int _depth = 0;
     std::set<const Function*> _called;
     std::map<std::string, std::vector<const Function*>> _userFunctions;
+    std::set<std::pair<const Function*, std::size_t>> _writtenParameters;
     std::set<std::string> _writtenBindings;
+    std::vector<KernelAttributeRequest> _boundAttributes;
 
     // ---- registers and emission
 
@@ -2429,14 +2432,19 @@ private:
             request.name = e.text;
             request.input = e.input;
             request.typeExplicit = prefixed.has_value();
-            request.type = prefixed ? *prefixed : knownAttributeType(e.text);
+            request.type = prefixed ? *prefixed : _binding.attributeType(e.text, e.input).value_or(knownAttributeType(e.text));
             request.write = _writtenBindings.count(bindingKey(e.text, e.input)) != 0;
             KernelBindResult result = _binding.bindAttribute(request);
             if (!result.variable) {
                 fail(e.loc, result.error.empty() ? "unknown attribute '" + shown + "'" : result.error);
             }
+            const std::string conflict = _binding.checkAttributes(request, _boundAttributes);
+            if (!conflict.empty()) {
+                fail(e.loc, conflict);
+            }
             b.variable = *result.variable;
             b.type = request.type;
+            _boundAttributes.push_back(std::move(request));
         }
         const KernelBank bank = kernelBankOf(b.type);
         const int n = b.type.array ? 1 : kernelComponentCount(b.type.base);
@@ -2481,36 +2489,85 @@ private:
         }
     }
 
+    // Calls f with the root of every place e itself, not its subexpressions, may write to. It looks
+    // at the source alone, so an overloaded call counts as every overload its arguments could match.
+    template <class F>
+    void visitWrites(const Expr& e, const F& f) const
+    {
+        if (e.args.empty()) {
+            return;
+        }
+        if (e.kind == ExprKind::eAssign || e.kind == ExprKind::eIncDec) {
+            f(lvalueRoot(*e.args[0]));
+            return;
+        }
+        if (e.kind != ExprKind::eCall) {
+            return;
+        }
+        const auto user = _userFunctions.find(e.text);
+        if (user != _userFunctions.end()) {
+            for (const Function* fn : user->second) {
+                if (fn->params.size() != e.args.size()) {
+                    continue;
+                }
+                for (std::size_t i = 0; i < e.args.size(); ++i) {
+                    if (_writtenParameters.count({ fn, i })) {
+                        f(*e.args[i]);
+                    }
+                }
+            }
+            return;
+        }
+        if (e.text == "append" || e.text == "push" || e.text == "resize") {
+            f(lvalueRoot(*e.args[0]));
+            return;
+        }
+        std::vector<KernelFunctionSignature> overloads;
+        _binding.functions(e.text, overloads);
+        const std::vector<bool> outputs = outputArguments(e, overloads);
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            if (outputs[i]) {
+                f(lvalueRoot(*e.args[i]));
+            }
+        }
+    }
+
+    // Finds the parameters a function may write to, directly or through the functions it passes them
+    // on to. It repeats until nothing changes because functions may call each other in any order.
+    void collectWrittenParameters()
+    {
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const auto& fn : _unit.functions) {
+                auto f = [&](const Expr& e) {
+                    visitWrites(e, [&](const Expr& root) {
+                        if (root.kind != ExprKind::eVariable) {
+                            return;
+                        }
+                        for (std::size_t i = 0; i < fn->params.size(); ++i) {
+                            const Param& p = fn->params[i];
+                            if (!p.isConst && p.name == root.text) {
+                                changed |= _writtenParameters.emplace(fn.get(), i).second;
+                            }
+                        }
+                    });
+                };
+                for (const StmtPtr& s : fn->body) {
+                    visitStmt(*s, f);
+                }
+            }
+        }
+    }
+
     void collectWrittenBindings()
     {
-        auto note = [&](const Expr& root) {
-            if (root.kind == ExprKind::eBinding) {
-                _writtenBindings.insert(bindingKey(root.text, root.input));
-            }
-        };
         auto f = [&](const Expr& e) {
-            if ((e.kind == ExprKind::eAssign || e.kind == ExprKind::eIncDec) && !e.args.empty()) {
-                note(lvalueRoot(*e.args[0]));
-            }
-            if (e.kind == ExprKind::eCall && !e.args.empty()) {
-                if (e.text == "append" || e.text == "push" || e.text == "resize") {
-                    note(lvalueRoot(*e.args[0]));
+            visitWrites(e, [&](const Expr& root) {
+                if (root.kind == ExprKind::eBinding) {
+                    _writtenBindings.insert(bindingKey(root.text, root.input));
                 }
-                if (_userFunctions.count(e.text)) {
-                    for (const ExprPtr& a : e.args) {
-                        note(*a);
-                    }
-                } else {
-                    std::vector<KernelFunctionSignature> overloads;
-                    _binding.functions(e.text, overloads);
-                    const std::vector<bool> outputs = outputArguments(e, overloads);
-                    for (std::size_t i = 0; i < outputs.size(); ++i) {
-                        if (outputs[i]) {
-                            note(lvalueRoot(*e.args[i]));
-                        }
-                    }
-                }
-            }
+            });
         };
         for (const StmtPtr& s : _unit.main) {
             visitStmt(*s, f);
@@ -3532,6 +3589,7 @@ private:
                 args[i] = readLValue(lvalues[i]);
             }
         }
+        std::vector<KernelLiteral> literals(sig.params.size());
         for (std::size_t i = 0; i < sig.params.size(); ++i) {
             if (!sig.params[i].constant) {
                 continue;
@@ -3540,7 +3598,7 @@ private:
             if (!isLiteral(arg)) {
                 fail(arg.loc, "argument " + std::to_string(i + 1) + " of '" + e.text + "' must be a literal");
             }
-            KernelLiteral literal;
+            KernelLiteral& literal = literals[i];
             literal.type = arg.kind == ExprKind::eInt ? B::eInt : arg.kind == ExprKind::eFloat ? B::eFloat
                                                                                                : B::eString;
             literal.intValue = arg.intValue;
@@ -3550,6 +3608,10 @@ private:
             if (!error.empty()) {
                 fail(arg.loc, error);
             }
+        }
+        const std::string callError = _binding.checkCall(sig, literals);
+        if (!callError.empty()) {
+            fail(e.loc, callError);
         }
         const std::vector<Loc> locs = argLocs(e);
         std::vector<Value> results;

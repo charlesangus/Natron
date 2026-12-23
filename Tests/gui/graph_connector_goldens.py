@@ -66,7 +66,6 @@ try:
         node = app.createNode(plugin_id, -1, None, props)
         gt.require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
         node.setScriptName(name)
-        node.setLabel(name)
         node.setPosition(x, y)
         return node
 

@@ -56,6 +56,7 @@
 #define kUSDGraftRowSourcePath "sourcePath"
 #define kUSDGraftRowDestinationPath "destinationPath"
 #define kUSDGraftRowKeepPosition "keepPosition"
+#define kUSDGraftRowKeepMaterial "keepMaterial"
 
 NATRON_NAMESPACE_ENTER
 

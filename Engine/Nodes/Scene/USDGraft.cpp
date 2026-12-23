@@ -51,6 +51,11 @@
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 
+#include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/relationshipSpec.h>
+#include <pxr/usd/usdShade/materialBindingAPI.h>
+#include <pxr/usd/usdShade/tokens.h>
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -331,6 +336,19 @@ sourceRows()
     keepPosition.animates = false;
     spec.knobs.push_back(keepPosition);
 
+    RepeatedKnobSpec keepMaterial;
+    keepMaterial.type = RepeatedKnobSpec::Type::Bool;
+    keepMaterial.stem = kUSDGraftRowKeepMaterial;
+    keepMaterial.label = EffectInstance::tr("Keep Material").toStdString();
+    keepMaterial.hint = EffectInstance::tr("On, a material the grafted prim gets from a binding on one of its Source ancestors stays bound: "
+                                           "the prim gets a binding of its own to that material, which follows the graft when another row grafts "
+                                           "it, or stays where it is under the Materials Scope. A material elsewhere is not bound, and warns. "
+                                           "Off, the prim takes the bindings of its new ancestors.")
+                            .toStdString();
+    keepMaterial.defaults = { 0. };
+    keepMaterial.animates = false;
+    spec.knobs.push_back(keepMaterial);
+
     return spec;
 } // sourceRows
 // The start time code the strongest layer of stage's stack authors, in the stage's time codes.
@@ -570,6 +588,78 @@ authorKeepOps(const SceneLayerEdit& edit,
 
     return true;
 }
+// A binding a grafted prim keeps, to a material as the output scene names it.
+struct KeepBinding {
+    PXR_NS::TfToken relationship;
+    PXR_NS::SdfPath target;
+};
+
+struct MaterialKeepPlan {
+    PXR_NS::SdfPath grafted;
+    std::vector<KeepBinding> bindings;
+};
+
+// Where the material at target, as Source names it, is in the output: under the deepest source a
+// row grafts, there; under materialsRoot, where it is. False for a material elsewhere.
+bool
+mapKeptMaterial(const PXR_NS::SdfPath& target,
+                const std::vector<SceneGraftPrim>& grafts,
+                const std::string& materialsRoot,
+                PXR_NS::SdfPath* mapped,
+                bool* passedThrough)
+{
+    const SceneGraftPrim* deepest = NULL;
+    for (const SceneGraftPrim& graft : grafts) {
+        if (target.HasPrefix(graft.sourcePath) && (!deepest || (graft.sourcePath.GetPathElementCount() > deepest->sourcePath.GetPathElementCount()))) {
+            deepest = &graft;
+        }
+    }
+    *passedThrough = false;
+    if (deepest) {
+        *mapped = target.ReplacePrefix(deepest->sourcePath, deepest->graftedPath);
+
+        return true;
+    }
+    if (!materialsRoot.empty() && target.HasPrefix(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(materialsRoot)))) {
+        *mapped = target;
+        *passedThrough = true;
+
+        return true;
+    }
+
+    return false;
+}
+
+bool
+authorKeepMaterials(const SceneLayerEdit& edit,
+                    const std::vector<MaterialKeepPlan>& plans,
+                    std::string* error)
+{
+    for (const MaterialKeepPlan& plan : plans) {
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, plan.grafted);
+        if (!spec) {
+            *error = EffectInstance::tr("USD could not author the material of %1.").arg(QString::fromStdString(plan.grafted.GetString())).toStdString();
+
+            return false;
+        }
+        spec->SetSpecifier(PXR_NS::SdfSpecifierOver);
+        PXR_NS::SdfTokenListOp schemas;
+        schemas.SetPrependedItems(PXR_NS::TfTokenVector(1, PXR_NS::TfToken("MaterialBindingAPI")));
+        spec->SetInfo(PXR_NS::TfToken("apiSchemas"), PXR_NS::VtValue(schemas));
+        for (const KeepBinding& binding : plan.bindings) {
+            const PXR_NS::SdfRelationshipSpecHandle rel = PXR_NS::SdfRelationshipSpec::New(spec, binding.relationship.GetString(), false);
+            if (!rel) {
+                *error = EffectInstance::tr("USD could not author the material of %1.").arg(QString::fromStdString(plan.grafted.GetString())).toStdString();
+
+                return false;
+            }
+            rel->GetTargetPathList().ClearEditsAndMakeExplicit();
+            rel->GetTargetPathList().Add(binding.target);
+        }
+    }
+
+    return true;
+}
 } // anonymous namespace
 
 struct USDGraft::Knobs {
@@ -579,6 +669,7 @@ struct USDGraft::Knobs {
         // Where the row grafts before Make Unique moves it off a taken path.
         PXR_NS::SdfPath graftedPath;
         bool keepPosition = false;
+        bool keepMaterial = false;
     };
 
     PXR_NS::SdfPath primPath;
@@ -884,6 +975,8 @@ USDGraft::readKnobs(double time,
         }
         const KnobBoolPtr keepKnob = _imp->rows.getKnob<KnobBool>(row, kUSDGraftRowKeepPosition);
         parsed.keepPosition = keepKnob && keepKnob->getValueAtTime(time, 0, view);
+        const KnobBoolPtr keepMaterialKnob = _imp->rows.getKnob<KnobBool>(row, kUSDGraftRowKeepMaterial);
+        parsed.keepMaterial = keepMaterialKnob && keepMaterialKnob->getValueAtTime(time, 0, view);
         parsed.graftedPath = destinationAsParent ? destination.AppendChild(parsed.sourcePath.GetNameToken()) : destination;
         if (parsed.graftedPath.IsAbsoluteRootPath()) {
             *errorMessage = tr("%1 would graft %2 at /: give it a Destination Path, a Prim Path, or turn on Destination As Parent.").arg(rowName(row), QString::fromStdString(parsed.sourcePath.GetString())).toStdString();
@@ -1062,6 +1155,7 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
     std::vector<SceneGraftPrim> toGraft;
     std::vector<int> graftRows;
     std::vector<bool> graftKeeps;
+    std::vector<bool> graftKeepsMaterial;
     std::vector<std::string> sourceReach;
     std::vector<std::string> mainReach;
     for (const Knobs::Row& row : knobs.rows) {
@@ -1081,6 +1175,7 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
         toGraft.push_back(graft);
         graftRows.push_back(row.number);
         graftKeeps.push_back(row.keepPosition);
+        graftKeepsMaterial.push_back(row.keepMaterial);
     }
     {
         std::vector<PXR_NS::SdfPath> sourcePaths;
@@ -1173,11 +1268,51 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
     }
 
     const AppInstancePtr app = getApp();
+    const std::string materialsRoot = app ? app->getProject()->getProjectMaterialsScope(args.time, args.view) : std::string();
+    std::vector<MaterialKeepPlan> materialKeeps;
+    bool materialsPassThrough = false;
+    for (std::size_t i = 0; i < toGraft.size(); ++i) {
+        if (!graftKeepsMaterial[i]) {
+            continue;
+        }
+        const SceneGraftPrim& graft = toGraft[i];
+        const PXR_NS::UsdPrim prim = sourceStage->GetPrimAtPath(graft.sourcePath);
+        MaterialKeepPlan plan;
+        plan.grafted = graft.graftedPath;
+        for (const PXR_NS::TfToken& purpose : { PXR_NS::UsdShadeTokens->allPurpose, PXR_NS::UsdShadeTokens->full, PXR_NS::UsdShadeTokens->preview }) {
+            PXR_NS::UsdRelationship winner;
+            const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(purpose, &winner);
+            if (!material || !winner || winner.GetPrimPath().HasPrefix(graft.sourcePath)) {
+                continue;
+            }
+            const bool seen = std::any_of(plan.bindings.begin(), plan.bindings.end(), [&winner](const KeepBinding& binding) {
+                return binding.relationship == winner.GetName();
+            });
+            if (seen) {
+                continue;
+            }
+            PXR_NS::SdfPath mapped;
+            bool passedThrough = false;
+            if (mapKeptMaterial(material.GetPath(), toGraft, materialsRoot, &mapped, &passedThrough)) {
+                KeepBinding binding;
+                binding.relationship = winner.GetName();
+                binding.target = mapped;
+                plan.bindings.push_back(binding);
+                materialsPassThrough = materialsPassThrough || passedThrough;
+            } else {
+                warnings.push_back(tr("%1: the material %2 bound to %3 lies outside the Materials Scope and every grafted prim, so it is not kept.").arg(rowName(graftRows[i]), QString::fromStdString(material.GetPath().GetString()), QString::fromStdString(graft.sourcePath.GetString())));
+            }
+        }
+        if (!plan.bindings.empty()) {
+            materialKeeps.push_back(plan);
+        }
+    }
     SceneGraftPrimsArgs graftArgs;
     graftArgs.inputs.push_back(source);
     graftArgs.grafts = toGraft;
     graftArgs.base = base;
-    graftArgs.passThroughRoot = app ? app->getProject()->getProjectMaterialsScope(args.time, args.view) : std::string();
+    graftArgs.passThroughRoot = materialsRoot;
+    graftArgs.passThroughForced = materialsPassThrough;
     graftArgs.carryInputMetadata = false;
     graftArgs.layerTag = getScriptName_mt_safe();
     graftArgs.author = getNode();
@@ -1228,10 +1363,18 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
     memoEntry.grafts = toGraftText(authored);
     _imp->grafts.store(memoEntry);
 
-    if (!keeps.empty()) {
-        SceneLayerMemo::AuthorFunc author = [keeps, sourceStage, mainStage](const SceneLayerEdit& edit,
-                                                                            std::string* error) {
-            return authorKeepOps(edit, keeps, sourceStage, mainStage, error);
+    if (!keeps.empty() || !materialKeeps.empty()) {
+        SceneLayerMemo::AuthorFunc author = [keeps, materialKeeps, sourceStage, mainStage](const SceneLayerEdit& edit,
+                                                                                           std::string* error) {
+            if (!keeps.empty()) {
+                if (!authorKeepOps(edit, keeps, sourceStage, mainStage, error)) {
+                    return false;
+                }
+            } else {
+                SceneNodeAuthoring::authorLayerMetadata(edit);
+            }
+
+            return authorKeepMaterials(edit, materialKeeps, error);
         };
         const ScenePayload stacked = *outputScene;
         if (!_imp->keepLayer.emitLayer(*this, stacked, SceneLayerReads(), author, outputScene, errorMessage)) {

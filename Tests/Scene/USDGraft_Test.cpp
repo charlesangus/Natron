@@ -57,6 +57,8 @@
 #include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
+#include <pxr/usd/usdShade/materialBindingAPI.h>
+
 NATRON_NAMESPACE_USING
 
 namespace {
@@ -359,6 +361,34 @@ protected:
         }
 
         return node;
+    }
+
+    // A USDGraft of source onto main, row 1 grafting /geo/item under /dest with Keep Material as
+    // given.
+    NodePtr materialGraft(const std::string& source,
+                          const std::string& main,
+                          bool keep)
+    {
+        NodePtr node = keepGraft(source, main, "/geo/item", false);
+        EXPECT_TRUE(bool(node));
+        if (!node) {
+            return node;
+        }
+        const KnobBoolPtr keepKnob = rowKnob<KnobBool>(node, kUSDGraftRowKeepMaterial, 1);
+        EXPECT_TRUE(bool(keepKnob));
+        if (keepKnob) {
+            keepKnob->setValue(keep);
+        }
+
+        return node;
+    }
+
+    static std::string boundMaterial(const PXR_NS::UsdStageRefPtr& stage,
+                                     const char* path)
+    {
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(primAt(stage, path)).ComputeBoundMaterial();
+
+        return material ? material.GetPath().GetString() : std::string();
     }
 
     void setFrameRange(int first,
@@ -814,4 +844,83 @@ TEST_F(USDGraftTest, KeepPositionWarnsOnANonTransformablePrim)
     int type = -1;
     EXPECT_FALSE(messageOf(node, &type).isEmpty());
     EXPECT_EQ((int)eMessageTypeWarning, type);
+}
+
+namespace {
+const char* const kMaterialSource = "#usda 1.0\n"
+                                    "def Scope \"materials\"\n{\n"
+                                    "    def Material \"Red\"\n    {\n    }\n}\n"
+                                    "def Scope \"outside\"\n{\n"
+                                    "    def Material \"Green\"\n    {\n    }\n}\n"
+                                    "def Xform \"geo\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
+                                    "    rel material:binding = </%1>\n"
+                                    "    def Xform \"item\"\n    {\n    }\n}\n";
+
+std::string
+materialSource(const char* material)
+{
+    std::string text = kMaterialSource;
+    text.replace(text.find("%1"), 2, material);
+
+    return text;
+}
+
+const char* const kMaterialMain = "#usda 1.0\n"
+                                  "def Scope \"materials\"\n{\n"
+                                  "    def Material \"Blue\"\n    {\n    }\n}\n"
+                                  "def Xform \"dest\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
+                                  "    rel material:binding = </materials/Blue>\n}\n";
+
+const char* const kPlainMain = "#usda 1.0\ndef Xform \"dest\"\n{\n}\n";
+} // anonymous namespace
+
+TEST_F(USDGraftTest, KeepMaterialCarriesAnInheritedMaterialsScopeBinding)
+{
+    NodePtr node = materialGraft(materialSource("materials/Red"), kMaterialMain, true);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(primAt(stage, "/dest/item").IsValid());
+    EXPECT_EQ("/materials/Red", boundMaterial(stage, "/dest/item"));
+    EXPECT_TRUE(primAt(stage, "/materials/Red").IsValid());
+    EXPECT_TRUE(primAt(stage, "/materials/Blue").IsValid());
+    EXPECT_EQ("/materials/Blue", boundMaterial(stage, "/dest"));
+    int type = -1;
+    EXPECT_TRUE(messageOf(node, &type).isEmpty());
+}
+
+TEST_F(USDGraftTest, KeepMaterialOffFallsBackToMainsAncestorBinding)
+{
+    NodePtr node = materialGraft(materialSource("materials/Red"), kMaterialMain, false);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(primAt(stage, "/dest/item").IsValid());
+    EXPECT_EQ("/materials/Blue", boundMaterial(stage, "/dest/item"));
+    EXPECT_FALSE(primAt(stage, "/materials/Red").IsValid());
+
+    NodePtr plain = materialGraft(materialSource("materials/Red"), kPlainMain, false);
+    ASSERT_TRUE(bool(plain));
+    const PXR_NS::UsdStageRefPtr plainStage = composeNode(plain);
+    ASSERT_TRUE(bool(plainStage));
+    EXPECT_EQ("", boundMaterial(plainStage, "/dest/item"));
+}
+
+TEST_F(USDGraftTest, KeepMaterialOutsideTheScopeAndGraftsWarnsAndBindsNothing)
+{
+    NodePtr node = materialGraft(materialSource("outside/Green"), kPlainMain, true);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(primAt(stage, "/dest/item").IsValid());
+    EXPECT_EQ("", boundMaterial(stage, "/dest/item"));
+    int type = -1;
+    const QString message = messageOf(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Source 1")));
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/geo/item")));
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/outside/Green")));
 }

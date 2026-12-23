@@ -110,6 +110,8 @@ struct GraftSlot {
     std::vector<PXR_NS::SdfPath> foundSources;
     // graftPrims(): whether a link points into the passThroughRoot the input defines.
     bool passThroughLinked = false;
+    // graftPrims(): whether the passThroughRoot passes through even when no link points into it.
+    bool passThroughForced = false;
     // The input's root prim names, in the composed stage's order.
     std::vector<std::string> rootNames;
     // The properties under the read prims whose composed targets leave them: for roots, those of
@@ -6361,7 +6363,7 @@ namespace {
             return false;
         }
 
-        return slot.readsRoots || ((slot.requestedSources == probe.requestedSources) && (slot.passThroughRoot == probe.passThroughRoot));
+        return slot.readsRoots || ((slot.requestedSources == probe.requestedSources) && (slot.passThroughRoot == probe.passThroughRoot) && (slot.passThroughForced == probe.passThroughForced));
     }
 
     // The first slot for input not yet consumed whose reads were made on *loadSet, when set, of
@@ -6872,6 +6874,7 @@ namespace {
             const PXR_NS::SdfPath root = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot->passThroughRoot));
             const PXR_NS::UsdPrim rootPrim = stage->GetPrimAtPath(root);
             if (rootPrim && rootPrim.IsDefined() && !rootPrim.IsAbstract()) {
+                slot->passThroughLinked = slot->passThroughForced;
                 for (const std::pair<const PXR_NS::SdfPath, InputLink>& link : links) {
                     for (const PXR_NS::SdfPath& target : link.second.targets) {
                         const bool grafted = std::any_of(slot->foundSources.begin(), slot->foundSources.end(), [&target](const PXR_NS::SdfPath& source) { return target.HasPrefix(source); });
@@ -6955,6 +6958,7 @@ graftPrims(const SceneGraftPrimsArgs& args,
         slot.readsRoots = false;
         slot.carryMetadata = args.carryInputMetadata;
         slot.passThroughRoot = args.passThroughRoot;
+        slot.passThroughForced = args.passThroughForced;
         slot.loadSet = inputContext.loadSet;
         for (const SceneGraftPrim& graft : args.grafts) {
             if (graft.inputIndex == i) {

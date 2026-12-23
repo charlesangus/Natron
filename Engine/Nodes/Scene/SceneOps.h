@@ -182,6 +182,9 @@ struct SceneGraftPrimsArgs {
     // path, /<name>, when a grafted relationship or connection points into it, the links
     // re-pointed there. Empty passes nothing through.
     std::string passThroughRoot;
+    // Pass passThroughRoot through, when an input defines it, even where no grafted prim links
+    // into it: for a caller that authors targets there itself.
+    bool passThroughForced = false;
     // Whether each graft layer authors its input's stage metadata, so the result's follows the
     // strongest input. Off keeps base's: a reference scales its input's time samples from the
     // input's rate to the graft layer's on its own.

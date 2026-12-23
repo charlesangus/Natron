@@ -32,6 +32,7 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 - 2026-12-22 — (planner) Curve kernels run on the CPU only. A cook is at most a few million samples, so a GPU dispatch would cost more than it saves.
 - 2026-12-22 — (planner) Pending the user's answers to the elaboration questions, the tasks assume three things. Operators keep each input curve's own range and rate. Multi-input nodes have a fixed set of input attributes, revealed through the existing Show Port menu. Expression uses the kernel language, not Python.
 
+- 2026-12-23 — (user) UAT round 1: (1) adding/removing/opening nodes makes the Curve Editor's view jump, so it's hard to follow; curve networks need a better way to set what the Curve Editor views. (2) Generators like Wave shouldn't have a frame range, they should generate infinitely; Wave -> Shift otherwise basically doesn't work. Both to be fixed in this milestone.
 ## Phase 488.1: Operator Foundation
 
 - [x] M488.P1.T1 — Shared operator attributes and a per-curve cook helper

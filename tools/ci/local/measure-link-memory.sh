@@ -20,19 +20,18 @@
 #   --out <dir>       -> where link-memory.md, the per-link logs in logs/ and the
 #                        downloaded linkers in tools/ go (default build/link-memory).
 #   --split-dwarf     -> also build a full tree of the same type with -gsplit-dwarf
-#                        (debug: low-memory option OFF; through build.sh, ccache off) and
+#                        (low-memory option OFF; through build.sh, ccache off) and
 #                        measure its Tests link the same way, with --gdb-index for
 #                        lld and mold. This adds a full build and the disk its
 #                        tree uses.
 #
 # The "-g" rows need objects with plain -g DWARF and a plain GNU ld link line, which
-# a tree configured with NATRON_DEBUG_LINK_LOW_MEMORY=ON (the default) is not. When
+# a tree configured with NATRON_LINK_LOW_MEMORY=ON (the default) is not. When
 # --build-dir was configured that way, the "-g" baseline is therefore built in its own
-# scratch tree (build.sh debug with the option OFF, ccache off), and --build-dir itself
+# scratch tree (build.sh with the option OFF, ccache off), and --build-dir itself
 # is measured as a single "as configured" row, labelled with the linker CMake chose.
 # A --build-dir configured with the option OFF is used as the baseline directly.
-# The option only applies to debug trees, so a release tree is always the baseline
-# itself: it is plain -O2 -g and links with GNU ld.
+# The option applies to debug and release trees alike.
 #
 # Options measured on the baseline tree: GNU ld; -Wl,--no-keep-memory; that plus
 # -Wl,--reduce-memory-overheads; -fuse-ld=lld; -fuse-ld=mold. lld and mold come
@@ -288,34 +287,28 @@ build_scratch_tree() {
 
 OVERLAP="$(link_overlap "${BUILD_DIR}")"
 POOL="$(link_pool_depth "${BUILD_DIR}")"
-LOW_MEMORY=""
-if [[ "${BUILD_TYPE}" == "debug" ]]; then
-    LOW_MEMORY="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINK_LOW_MEMORY)"
-fi
+LOW_MEMORY="$(cache_value "${BUILD_DIR}" NATRON_LINK_LOW_MEMORY)"
 
 BASELINE_DIR="${BUILD_DIR}"
 if [[ "${LOW_MEMORY}" == "ON" ]]; then
-    BASELINE_DIR="$(build_scratch_tree -DNATRON_DEBUG_LINK_LOW_MEMORY=OFF)"
+    BASELINE_DIR="$(build_scratch_tree -DNATRON_LINK_LOW_MEMORY=OFF)"
 fi
 measure_tree "${BASELINE_DIR}" "-g" "" || true
 
 if [[ "${LOW_MEMORY}" == "ON" ]]; then
-    CONFIGURED_LINKER="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINKER)"
+    CONFIGURED_LINKER="$(cache_value "${BUILD_DIR}" NATRON_LINK_LOW_MEMORY_LINKER)"
     case "${CONFIGURED_LINKER}" in
         mold) CONFIGURED_KIND=mold ;;
         lld)  CONFIGURED_KIND=lld ;;
         *)    CONFIGURED_KIND=ld ;;
     esac
     prepare_inputs "${BUILD_DIR}" || echo "measure-link-memory.sh: some Tests inputs in ${BUILD_DIR} failed to build" >&2
-    measure "${BUILD_DIR}" "as configured (-gsplit-dwarf)" "${CONFIGURED_LINKER:-unknown linker} (NATRON_DEBUG_LINK_LOW_MEMORY=ON)" "${CONFIGURED_KIND}" "" || true
+    measure "${BUILD_DIR}" "as configured (-gsplit-dwarf)" "${CONFIGURED_LINKER:-unknown linker} (NATRON_LINK_LOW_MEMORY=ON)" "${CONFIGURED_KIND}" "" || true
 fi
 
 DWO_LINE=""
 if [[ "${SPLIT_DWARF}" -eq 1 ]]; then
-    SPLIT_ARGS=(-DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)
-    if [[ "${BUILD_TYPE}" == "debug" ]]; then
-        SPLIT_ARGS=(-DNATRON_DEBUG_LINK_LOW_MEMORY=OFF "${SPLIT_ARGS[@]}")
-    fi
+    SPLIT_ARGS=(-DNATRON_LINK_LOW_MEMORY=OFF -DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)
     SPLIT_DIR="$(build_scratch_tree "${SPLIT_ARGS[@]}")"
     measure_tree "${SPLIT_DIR}" "-gsplit-dwarf" "-Wl,--gdb-index" || true
     DWO_MIB="$(find "${SPLIT_DIR}" -name '*.dwo' -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s / 1048576 }')"

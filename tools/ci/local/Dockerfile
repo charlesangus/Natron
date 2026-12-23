@@ -205,10 +205,10 @@ RUN NATRON_DEPS_FETCH=/opt/natron-deps/fetch.py \
     NATRON_DEPS_MIRROR_ONLY="$NATRON_DEPS_MIRROR_ONLY" \
     /tmp/install-git-lfs.sh && rm -f /tmp/install-git-lfs.sh
 
-# --- mold: the debug build's linker ---------------------------------------
-# CMakeLists.txt links Debug builds with mold and -gsplit-dwarf when ld.mold is
-# on PATH (NATRON_DEBUG_LINK_LOW_MEMORY); without it they fall back to lld or
-# GNU ld, whose debug Tests link peaks near the 16 GB runner's limit. The mold
+# --- mold: the low-memory link's linker ---------------------------------------
+# CMakeLists.txt links Debug and release builds with mold and -gsplit-dwarf when ld.mold is
+# on PATH (NATRON_LINK_LOW_MEMORY); without it they fall back to lld or
+# GNU ld, whose Tests link peaks near the 16 GB runner's limit. The mold
 # pin is shared with tools/ci/local/measure-link-memory.sh so both measure and
 # build with the same release. GCC's -fuse-ld=mold runs ld.mold from PATH.
 RUN set -eu; \

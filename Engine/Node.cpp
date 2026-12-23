@@ -78,6 +78,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileSystemModel.h"
 #include "Engine/Format.h"
+#include "Engine/GPUContextPool.h"
 #include "Engine/GenericSchedulerThreadWatcher.h"
 #include "Engine/Geo/GeoGroupSummary.h"
 #include "Engine/GraphEditRecorder.h"
@@ -534,19 +535,12 @@ Node::getCurrentOpenGLRenderSupport() const
         }
     }
 
-    if (!getApp()->getProject()->isGPURenderingEnabledInProject()) {
+    if (!appPTR->getGPUContextPool()->isRenderingEnabled()) {
         return ePluginOpenGLRenderSupportNone;
     }
 
-    // Ok still turned on, check the value of the opengl support knob in the Node page
-    KnobChoicePtr openglSupportKnob = _imp->openglRenderingEnabledKnob.lock();
-    if (openglSupportKnob) {
-        int index = openglSupportKnob->getValue();
-        if (index == 1) {
-            return ePluginOpenGLRenderSupportNone;
-        } else if (index == 2 && getApp()->isBackground()) {
-            return ePluginOpenGLRenderSupportNone;
-        }
+    if (getEffectiveExecution() == eExecutionCpu) {
+        return ePluginOpenGLRenderSupportNone;
     }
 
     // Descriptor returned that it supported OpenGL, let's see if it turned off/on in the instance the OpenGL rendering
@@ -4393,6 +4387,30 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     _imp->forceCaching = fCaching;
     settingsPage->addKnob(fCaching);
 
+    if (!isEffectViewer() && !dynamic_cast<Backdrop*>(_imp->effect.get())) {
+        const DataKindEnum outputKind = _imp->effect->getOutputDataKind();
+        if (isEffectGroup() || (outputKind == eDataKindImage) || (outputKind == eDataKindRaw)) {
+            KnobChoicePtr execution = AppManager::createKnob<KnobChoice>(_imp->effect.get(), tr("Execution"), 1, false);
+            execution->setName("execution");
+            std::vector<ChoiceOption> executionOptions;
+            executionOptions.push_back(ChoiceOption("auto", "Auto", ""));
+            executionOptions.push_back(ChoiceOption("cpu", "CPU", ""));
+            executionOptions.push_back(ChoiceOption("gpu", "GPU", ""));
+            execution->populateChoices(executionOptions);
+            execution->setDefaultValue(eExecutionAuto);
+            execution->setHashExempt(true);
+            execution->setAnimationEnabled(false);
+            execution->setIsPersistent(true);
+            execution->setEvaluateOnChange(false);
+            execution->setHintToolTip(tr("Where this node renders. Auto lets placement decide from the node's cost and its neighbours. "
+                                         "CPU keeps it on the CPU. GPU sends it to the GPU even when its region is small; when it "
+                                         "cannot run there it renders on the CPU and the node graph shows why. Inside a Group, "
+                                         "Auto takes the Group's setting."));
+            _imp->executionKnob = execution;
+            settingsPage->addKnob(execution);
+        }
+    }
+
     KnobBoolPtr previewEnabled = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Preview"), 1, false);
     assert(previewEnabled);
     previewEnabled->setDefaultValue( makePreviewByDefault() );
@@ -4468,29 +4486,6 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
                                               "Outside of this frame range, it behaves as if the Disable parameter is checked"));
     settingsPage->addKnob(enableLifetimeNodeKnob);
     _imp->enableLifeTimeKnob = enableLifetimeNodeKnob;
-
-    PluginOpenGLRenderSupport glSupport = ePluginOpenGLRenderSupportNone;
-    if (_imp->plugin && _imp->plugin->isOpenGLEnabled()) {
-        glSupport = _imp->plugin->getPluginOpenGLRenderSupport();
-    }
-    if (glSupport != ePluginOpenGLRenderSupportNone) {
-        KnobChoicePtr openglRenderingKnob = AppManager::createKnob<KnobChoice>(_imp->effect.get(), tr("GPU Rendering"), 1, false);
-        assert(openglRenderingKnob);
-        openglRenderingKnob->setAnimationEnabled(false);
-        {
-            std::vector<ChoiceOption> entries;
-            entries.push_back(ChoiceOption("Enabled", "", tr("If a plug-in support GPU rendering, prefer rendering using the GPU if possible.").toStdString() ));
-            entries.push_back(ChoiceOption("Disabled", "", tr("Disable GPU rendering for all plug-ins.").toStdString()));
-            entries.push_back(ChoiceOption("Disabled if background", "", tr("Disable GPU rendering when rendering with NatronRenderer but not in GUI mode.").toStdString()));
-            openglRenderingKnob->populateChoices(entries);
-
-        }
-
-        openglRenderingKnob->setName("enableGPURendering");
-        openglRenderingKnob->setHintToolTip( tr("Select when to activate GPU rendering for this node. Note that if the GPU Rendering parameter in the Project settings is set to disabled then GPU rendering will not be activated regardless of that value.") );
-        settingsPage->addKnob(openglRenderingKnob);
-        _imp->openglRenderingEnabledKnob = openglRenderingKnob;
-    }
 
     KnobStringPtr knobChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("On Param Changed"), 1, false);
     knobChangedCallback->setHintToolTip( tr("Name of a Python function to be called at each  "
@@ -5499,6 +5494,149 @@ Node::isForceCachingEnabled() const
     KnobBoolPtr b = _imp->forceCaching.lock();
 
     return b ? b->getValue() : false;
+}
+
+Node::ExecutionEnum
+Node::getExecution() const
+{
+    KnobChoicePtr k = _imp->executionKnob.lock();
+
+    if (!k) {
+        return eExecutionAuto;
+    }
+    const int v = k->getValue();
+
+    return (v == eExecutionCpu) ? eExecutionCpu : ((v == eExecutionGpu) ? eExecutionGpu : eExecutionAuto);
+}
+
+Node::ExecutionEnum
+Node::getEffectiveExecution() const
+{
+    ExecutionEnum own = getExecution();
+
+    if (own != eExecutionAuto) {
+        return own;
+    }
+    NodeCollectionPtr collection = getGroup();
+    while (collection) {
+        NodeGroup* group = dynamic_cast<NodeGroup*>(collection.get());
+        if (!group) {
+            break;
+        }
+        NodePtr groupNode = group->getNode();
+        if (!groupNode) {
+            break;
+        }
+        own = groupNode->getExecution();
+        if (own != eExecutionAuto) {
+            return own;
+        }
+        collection = groupNode->getGroup();
+    }
+
+    return eExecutionAuto;
+}
+
+namespace {
+
+// Logs each (node, text) the first time it is recorded in the session, so a farm render that falls back says so once.
+void
+noteForcedGpuFallback(const std::string& nodeName,
+                      const std::string& text)
+{
+    static std::mutex mutex;
+    static std::set<std::pair<std::string, std::string>> logged;
+    {
+        std::lock_guard<std::mutex> k(mutex);
+        if (!logged.insert(std::make_pair(nodeName, text)).second) {
+            return;
+        }
+    }
+    qInfo().noquote() << QString::fromUtf8("Node %1: %2").arg(QString::fromStdString(nodeName), QString::fromStdString(text));
+}
+
+// Emitted on every enclosing Group so a Group's badge, which summarises its descendants, learns about a change
+// without walking them on each refresh.
+void
+notifyEnclosingGroupsOfForcedGpuFallback(const Node& node)
+{
+    NodeCollectionPtr collection = node.getGroup();
+    while (collection) {
+        NodeGroup* group = dynamic_cast<NodeGroup*>(collection.get());
+        if (!group) {
+            break;
+        }
+        NodePtr groupNode = group->getNode();
+        if (!groupNode) {
+            break;
+        }
+        Q_EMIT groupNode->descendantForcedGpuFallbackChanged();
+        collection = groupNode->getGroup();
+    }
+}
+
+} // namespace
+
+void
+Node::setForcedGpuPlacementFallback(const std::string& reason)
+{
+    std::string before, after;
+    {
+        std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+        if (_imp->forcedGpuPlacementFallback == reason) {
+            return;
+        }
+        before = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+        _imp->forcedGpuPlacementFallback = reason;
+        after = reason.empty() ? _imp->forcedGpuRuntimeFallback : reason;
+    }
+    if (before != after) {
+        if (!after.empty()) {
+            noteForcedGpuFallback(getFullyQualifiedName(), getForcedGpuFallbackText());
+        }
+        Q_EMIT forcedGpuFallbackChanged();
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
+}
+
+void
+Node::setForcedGpuRuntimeFallback(const std::string& reason)
+{
+    std::string before, after;
+    {
+        std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+        if (_imp->forcedGpuRuntimeFallback == reason) {
+            return;
+        }
+        before = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+        _imp->forcedGpuRuntimeFallback = reason;
+        after = _imp->forcedGpuPlacementFallback.empty() ? reason : _imp->forcedGpuPlacementFallback;
+    }
+    if (before != after) {
+        if (!after.empty()) {
+            noteForcedGpuFallback(getFullyQualifiedName(), getForcedGpuFallbackText());
+        }
+        Q_EMIT forcedGpuFallbackChanged();
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
+}
+
+std::string
+Node::getForcedGpuFallbackText() const
+{
+    std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+    const std::string& reason = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+
+    return reason.empty() ? std::string() : ("forced GPU, ran CPU: " + reason);
+}
+
+void
+Node::clearForcedGpuFallbacksUnlessGpu()
+{
+    if (getEffectiveExecution() != eExecutionGpu) {
+        setForcedGpuPlacementFallback(std::string());
+        setForcedGpuRuntimeFallback(std::string());
+    }
 }
 
 void
@@ -6530,6 +6668,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         QMutexLocker l(&_imp->activatedMutex);
         _imp->activated = false;
     }
+    if (!beingDestroyed && !getForcedGpuFallbackText().empty()) {
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
     if (AppInstancePtr app = getApp()) {
         app->invalidateNodeKeyframeIndicators();
     }
@@ -6822,6 +6963,9 @@ Node::activate(const std::list<NodePtr> & outputsToRestore,
         group->notifyNodeActivated( shared_from_this() );
     }
     Q_EMIT activated(triggerRender);
+    if (!getForcedGpuFallbackText().empty()) {
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
     emitLinksChanged(NodesList());
 
     const bool batchingPython = pythonDeclarationBatchDepth > 0;
@@ -9551,6 +9695,19 @@ Node::onEffectKnobValueChanged(KnobI* what,
         if (strKnob) {
             showSublabel(QString::fromUtf8(strKnob->getValue().c_str()));
         }
+    } else if (what == _imp->executionKnob.lock().get()) {
+        // A Group's value is the children's effective one when they are Auto.
+        clearForcedGpuFallbacksUnlessGpu();
+        NodeGroup* groupEffect = dynamic_cast<NodeGroup*>(_imp->effect.get());
+        if (groupEffect) {
+            NodesList descendants;
+            groupEffect->getNodes_recursive(descendants, false);
+            for (const NodePtr& descendant : descendants) {
+                descendant->clearForcedGpuFallbacksUnlessGpu();
+            }
+        }
+        Q_EMIT executionChanged();
+        ViewerInstance::requestGpuPlacementDryRunForEveryViewer();
     } else if (what == _imp->hideInputs.lock().get()) {
         Q_EMIT hideInputsKnobChanged( _imp->hideInputs.lock()->getValue() );
     } else if (_imp->effect->isReader() && (what->getName() == kReadOIIOAvailableViewsKnobName)) {
@@ -9628,9 +9785,7 @@ Node::onEffectKnobValueChanged(KnobI* what,
                 break;
         }
         ssinfo << "</font>";
-        _imp->nodeInfos.lock()->setValue( ssinfo.str() );
-    } else if (what == _imp->openglRenderingEnabledKnob.lock().get()) {
-        // Do nothing. Knob value will be checked in getCurrentOpenGLRenderSupport() calls.
+        _imp->nodeInfos.lock()->setValue(ssinfo.str());
     } else {
         ret = false;
     }
@@ -9682,19 +9837,6 @@ Node::onEffectKnobValueChanged(KnobI* what,
 
     return ret;
 } // Node::onEffectKnobValueChanged
-
-void
-Node::onOpenGLEnabledKnobChangedOnProject(bool activated)
-{
-    KnobChoicePtr k = _imp->openglRenderingEnabledKnob.lock();
-    if (k) {
-        // Make the enable state for the node knob match the
-        // state of the project level GPU rendering state.
-        // This makes it so you can't change node level GPU
-        // rendering state if the project has GPU rendering disabled.
-        k->setAllDimensionsEnabled(activated);
-    }
-}
 
 void
 Node::getReferencedLayerIDs(std::set<std::string>* ids) const

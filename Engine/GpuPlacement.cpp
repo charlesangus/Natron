@@ -384,6 +384,14 @@ placeGraph(FrameGraph& graph,
     }
 
     const int n = (int)graph.tasks.size();
+    std::vector<FrameGraph::UserPlacement> user(n, FrameGraph::UserPlacement::Auto);
+    for (int i = 0; i < n; ++i) {
+        if (inputs.userPlacement) {
+            user[i] = inputs.userPlacement(graph.tasks[i]);
+        }
+        graph.tasks[i].userPlacement = user[i];
+    }
+
     const std::vector<int> order = topologicalOrder(graph);
     if (order.empty()) {
         for (FrameGraph::Task& task : graph.tasks) {
@@ -404,12 +412,18 @@ placeGraph(FrameGraph& graph,
     for (int t : order) {
         FrameGraph::Task& task = graph.tasks[t];
         if (identity[t]) {
-            task.placementReason = FrameGraph::PlacementReason::Identity;
+            task.placementReason = (user[t] == FrameGraph::UserPlacement::Cpu)
+                ? FrameGraph::PlacementReason::UserCpu
+                : FrameGraph::PlacementReason::Identity;
             continue;
         }
         cached[t] = inputs.isCached && inputs.isCached(task);
         if (cached[t]) {
             task.placementReason = FrameGraph::PlacementReason::Cached;
+            continue;
+        }
+        if (user[t] == FrameGraph::UserPlacement::Cpu) {
+            task.placementReason = FrameGraph::PlacementReason::UserCpu;
             continue;
         }
         GpuRefusal refusal;
@@ -440,6 +454,20 @@ placeGraph(FrameGraph& graph,
         };
         regionGain = [isIdentity, &inputs](const FrameGraph& g, const FrameGraph::Region& region) {
             return judgeByWeight(g, region, isIdentity, inputs.taskWeight, inputs.rootOnDevice);
+        };
+    }
+    if (regionGain) {
+        // Judged before the pixel floor and any gain, so that the shrink loop, which only runs on a refused region,
+        // never takes a forced member or its region apart.
+        const std::function<double(const FrameGraph&, const FrameGraph::Region&)> judged = regionGain;
+        regionGain = [judged, &identity, &user](const FrameGraph& g, const FrameGraph::Region& region) {
+            for (int m : region.members) {
+                if (!identity[m] && (user[m] == FrameGraph::UserPlacement::Gpu)) {
+                    return 1.;
+                }
+            }
+
+            return judged(g, region);
         };
     }
 
@@ -481,6 +509,9 @@ placeGraph(FrameGraph& graph,
         }
 
         if (identity[t]) {
+            if (user[t] == FrameGraph::UserPlacement::Cpu) {
+                continue;
+            }
             std::vector<int> deps = task.dependencies;
             std::sort(deps.begin(), deps.end());
             deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
@@ -684,6 +715,61 @@ placeGraph(FrameGraph& graph,
         }
     }
 } // placeGraph
+
+std::vector<ForcedGpuFallback>
+forcedGpuFallbacks(const FrameGraph& graph)
+{
+    std::vector<ForcedGpuFallback> fallbacks;
+
+    for (int i = 0; i < (int)graph.tasks.size(); ++i) {
+        const FrameGraph::Task& task = graph.tasks[i];
+        if ((task.userPlacement != FrameGraph::UserPlacement::Gpu) || (task.device != FrameGraph::Device::Cpu)) {
+            continue;
+        }
+        if (task.isIdentity || (task.placementReason == FrameGraph::PlacementReason::Identity) || (task.placementReason == FrameGraph::PlacementReason::Cached)) {
+            continue;
+        }
+        ForcedGpuFallback fallback;
+        fallback.task = i;
+        fallback.reason = task.placementReason;
+        fallback.detail = task.placementDetail;
+        fallbacks.push_back(std::move(fallback));
+    }
+
+    return fallbacks;
+}
+
+const char*
+placementReasonText(FrameGraph::PlacementReason reason)
+{
+    switch (reason) {
+    case FrameGraph::PlacementReason::None:
+        // Also what a task keeps when placement did not run, GPU placement being unavailable.
+        return "not placed";
+    case FrameGraph::PlacementReason::InvalidGraph:
+        return "graph has a cycle";
+    case FrameGraph::PlacementReason::NoGpuPath:
+        return "no GPU path";
+    case FrameGraph::PlacementReason::DownscaleUnsupported:
+        return "no downscale";
+    case FrameGraph::PlacementReason::Cached:
+        return "cached";
+    case FrameGraph::PlacementReason::Identity:
+        return "identity";
+    case FrameGraph::PlacementReason::RawRunAllOrNothing:
+        return "raw run on the CPU";
+    case FrameGraph::PlacementReason::WouldFormCycle:
+        return "would form a cycle";
+    case FrameGraph::PlacementReason::CostModel:
+        return "cost model";
+    case FrameGraph::PlacementReason::UserCpu:
+        return "forced CPU";
+    case FrameGraph::PlacementReason::NoGpuDevice:
+        return "no GPU device";
+    }
+
+    return "unknown";
+}
 
 GpuPlacementAvailableFunc
 setGpuPlacementAvailableFunc(GpuPlacementAvailableFunc func)
@@ -1145,6 +1231,19 @@ makeRenderPlacementInputs(const FrameRenderContextPtr& context)
         GpuTransferModel::session().setTransferRates(rates);
     }
 
+    inputs.userPlacement = [](const FrameGraph::Task& task) {
+        switch (task.key.node ? task.key.node->getEffectiveExecution() : Node::eExecutionAuto) {
+        case Node::eExecutionCpu:
+            return FrameGraph::UserPlacement::Cpu;
+        case Node::eExecutionGpu:
+            return FrameGraph::UserPlacement::Gpu;
+        case Node::eExecutionAuto:
+            break;
+        }
+
+        return FrameGraph::UserPlacement::Auto;
+    };
+
     // A partial hit of the device tier stays a GPU candidate: a region renders what is missing into the cached image.
     inputs.isCached = [](const FrameGraph::Task& task) {
         return task.reusesStore || (task.servedFromCache && task.deviceMissingRoI.isNull());
@@ -1153,23 +1252,119 @@ makeRenderPlacementInputs(const FrameRenderContextPtr& context)
     return inputs;
 } // makeRenderPlacementInputs
 
+namespace {
+
+struct ForcedGpuNodeOutcome {
+    NodePtr node;
+    bool fellBack = false;
+    bool ranOnGpu = false;
+    std::string text;
+};
+
+ForcedGpuNodeOutcome&
+outcomeOf(std::vector<ForcedGpuNodeOutcome>& outcomes,
+          const NodePtr& node)
+{
+    for (ForcedGpuNodeOutcome& outcome : outcomes) {
+        if (outcome.node == node) {
+            return outcome;
+        }
+    }
+    outcomes.emplace_back();
+    outcomes.back().node = node;
+
+    return outcomes.back();
+}
+
+// Tells each forced-GPU node of a real graph whether placement kept it on the CPU. A node several tasks of the graph
+// belong to falls back when any of them does. noGpuDevice: the graph was not placed because no GPU is usable, so
+// Task::userPlacement is stamped here; otherwise placeGraph() stamped it, and reading the setting again could disagree
+// with the device it chose if Execution changed in between.
+void
+recordForcedGpuFallbacks(FrameGraph& graph,
+                         const PlacementInputs& inputs,
+                         bool noGpuDevice)
+{
+    std::vector<ForcedGpuNodeOutcome> outcomes;
+    if (noGpuDevice) {
+        for (FrameGraph::Task& task : graph.tasks) {
+            task.userPlacement = inputs.userPlacement ? inputs.userPlacement(task) : FrameGraph::UserPlacement::Auto;
+        }
+        for (const FrameGraph::Task& task : graph.tasks) {
+            if (!task.key.node || (task.userPlacement != FrameGraph::UserPlacement::Gpu)) {
+                continue;
+            }
+            if (task.isIdentity || task.reusesStore || task.servedFromCache) {
+                continue;
+            }
+            ForcedGpuNodeOutcome& outcome = outcomeOf(outcomes, task.key.node);
+            if (!outcome.fellBack) {
+                outcome.fellBack = true;
+                outcome.text = placementReasonText(FrameGraph::PlacementReason::NoGpuDevice);
+            }
+        }
+    } else {
+        for (const FrameGraph::Task& task : graph.tasks) {
+            if (task.key.node && (task.userPlacement == FrameGraph::UserPlacement::Gpu) && (task.device == FrameGraph::Device::Gpu)) {
+                outcomeOf(outcomes, task.key.node).ranOnGpu = true;
+            }
+        }
+        for (const ForcedGpuFallback& fallback : forcedGpuFallbacks(graph)) {
+            const FrameGraph::Task& task = graph.tasks[fallback.task];
+            if (!task.key.node) {
+                continue;
+            }
+            ForcedGpuNodeOutcome& outcome = outcomeOf(outcomes, task.key.node);
+            if (!outcome.fellBack) {
+                outcome.fellBack = true;
+                outcome.text = placementReasonText(fallback.reason);
+                if (!fallback.detail.empty()) {
+                    outcome.text += ": " + fallback.detail;
+                }
+            }
+        }
+    }
+
+    for (const ForcedGpuNodeOutcome& outcome : outcomes) {
+        if (outcome.fellBack) {
+            outcome.node->setForcedGpuPlacementFallback(outcome.text);
+        } else if (outcome.ranOnGpu) {
+            outcome.node->setForcedGpuPlacementFallback(std::string());
+        }
+    }
+}
+
+} // namespace
+
 bool
 placeRenderGraph(FrameGraph& graph,
                  const FrameRenderContextPtr& context,
-                 ShadowPlacement* shadow)
+                 ShadowPlacement* shadow,
+                 bool recordsForcedFallbacks)
 {
     GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
     if (gpu) {
         waitForGpuInitIfWorthIt(*gpu, graph, context);
         gpu->recoverIfLost();
     }
-    if (!isGpuPlacementAvailable() || graph.tasks.empty() || !context) {
+    if (graph.tasks.empty() || !context) {
+        return false;
+    }
+    const PlacementInputs inputs = makeRenderPlacementInputs(context);
+    if (!isGpuPlacementAvailable()) {
+        if (recordsForcedFallbacks) {
+            recordForcedGpuFallbacks(graph, inputs, true);
+        }
+
         return false;
     }
     if (shadow) {
-        *shadow = placeGraphWithShadow(graph, makeRenderPlacementInputs(context));
+        *shadow = placeGraphWithShadow(graph, inputs);
     } else {
-        placeGraph(graph, makeRenderPlacementInputs(context));
+        placeGraph(graph, inputs);
+    }
+    if (recordsForcedFallbacks) {
+        recordForcedGpuFallbacks(graph, inputs, false);
     }
 
     return true;
@@ -1180,12 +1375,18 @@ placeExtensionGraph(FrameGraph& graph,
                     const FrameRenderContextPtr& context,
                     bool rootsReadOnDevice)
 {
-    if (!isGpuPlacementAvailable() || graph.tasks.empty() || !context) {
+    if (graph.tasks.empty() || !context) {
         return false;
     }
     PlacementInputs inputs = makeRenderPlacementInputs(context);
     inputs.rootOnDevice = rootsReadOnDevice;
+    if (!isGpuPlacementAvailable()) {
+        recordForcedGpuFallbacks(graph, inputs, true);
+
+        return false;
+    }
     placeGraph(graph, inputs);
+    recordForcedGpuFallbacks(graph, inputs, false);
 
     return true;
 }

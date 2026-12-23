@@ -2176,21 +2176,6 @@ Project::initializeKnobs()
     _imp->materialsScope->setDefaultValue("/materials");
     page->addKnob(_imp->materialsScope);
 
-    _imp->gpuSupport = AppManager::createKnob<KnobChoice>( this, tr("GPU Rendering") );
-    _imp->gpuSupport->setName("gpuRendering");
-    {
-        std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("Enabled","",tr("Enable GPU rendering if required resources are available and the plugin supports it.").toStdString()));
-        entries.push_back(ChoiceOption("Disabled", "", tr("Disable GPU rendering for all plug-ins.").toStdString()));
-        entries.push_back(ChoiceOption("Disabled if background","",tr("Disable GPU rendering when rendering with NatronRenderer but not in GUI mode.").toStdString()));
-        _imp->gpuSupport->populateChoices(entries);
-    }
-    _imp->gpuSupport->setAnimationEnabled(false);
-    _imp->gpuSupport->setHintToolTip(tr("Select when to activate GPU rendering for plug-ins. Note that if GPU compute is disabled in the Preferences or no OpenGL renderer is available then GPU rendering will not be activated regardless of that value."));
-    _imp->gpuSupport->setEvaluateOnChange(false);
-    _imp->gpuSupport->setAllDimensionsEnabled(appPTR->getGPUContextPool()->isRenderingEnabled());
-    page->addKnob(_imp->gpuSupport);
-
     KnobPagePtr viewsPage = AppManager::createKnob<KnobPage>( this, tr("Views") );
 
     _imp->viewsList = AppManager::createKnob<KnobPath>( this, tr("Views List") );
@@ -2865,26 +2850,6 @@ Project::getProjectViewsCount() const
     return (int)pairs.size();
 }
 
-bool
-Project::isGPURenderingEnabledInProject() const
-{
-    if (!appPTR->getGPUContextPool()->isRenderingEnabled()) {
-        return false;
-    }
-    int index = _imp->gpuSupport->getValue();
-
-    if (index == 0) {
-        return true;
-    } else if (index == 1) {
-        return false;
-    } else if (index == 2) {
-        return !getApp()->isBackground();
-    }
-    assert(false);
-
-    return false;
-}
-
 LayerRegistry::AddResultEnum
 Project::addLayer(const ImageLayerDesc& desc, LayerRegistryEntry::OriginEnum origin, std::string* error)
 {
@@ -3480,10 +3445,6 @@ Project::onKnobValueChanged(KnobI* knob,
             const bool atDefault = (first == _imp->frameRange->getDefaultValue(0)) && (last == _imp->frameRange->getDefaultValue(1));
             _imp->frameRangeEdited->setValue((reason != eValueChangedReasonRestoreDefault) || !atDefault);
         }
-    } else if (knob == _imp->gpuSupport.get()) {
-
-        refreshOpenGLRenderingFlagOnNodes();
-        shouldAutoSave = true;
     } else if (knob == _imp->ocioConfig.get() || knob == _imp->ocioConfigFile.get()) {
         if (!_imp->suppressColorManagementRefresh) {
             refreshColorManagement(true);
@@ -3536,19 +3497,6 @@ Project::onKnobValueChanged(KnobI* knob,
 
     return ret;
 } // Project::onKnobValueChanged
-
-void
-Project::refreshOpenGLRenderingFlagOnNodes()
-{
-    _imp->gpuSupport->setAllDimensionsEnabled(appPTR->getGPUContextPool()->isRenderingEnabled());
-
-    const bool activated = isGPURenderingEnabledInProject();
-    NodesList allNodes;
-    getNodes_recursive(allNodes, false);
-    for (NodesList::iterator it = allNodes.begin(); it!=allNodes.end(); ++it) {
-        (*it)->onOpenGLEnabledKnobChangedOnProject(activated);
-    }
-}
 
 void
 Project::onKnobContentChanged(const KnobI* knob)

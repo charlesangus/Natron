@@ -73,6 +73,16 @@ NATRON_NAMESPACE_ENTER
 class NodeGuiDecorations;
 
 /**
+ * @brief What the colour of a node's device badge says: placement chose the device, the node's Execution forced it,
+ * or the node was forced to the GPU and ran on the CPU instead.
+ **/
+enum PlacementBadgeEnum {
+    ePlacementBadgeAuto,
+    ePlacementBadgeForced,
+    ePlacementBadgeFallback
+};
+
+/**
  * @brief A badge drawn at a corner or edge of a node. Badges are not scene items of their own: a
  * node's badges are all drawn, hit and given tooltips by its NodeGuiDecorations item.
  **/
@@ -101,6 +111,15 @@ public:
                      double diameter,
                      const QColor& fill,
                      const QColor& iconColor);
+
+    /**
+     * @brief A device badge, as NodeGuiDecorations::makePlacementBadge() makes it.
+     **/
+    NodeGuiIndicator(NodeGuiDecorations* layer,
+                     const QString& letter,
+                     PlacementBadgeEnum state,
+                     const QPointF& center,
+                     double diameter);
 
     ~NodeGuiIndicator();
 
@@ -142,6 +161,10 @@ public:
         QPointF textPos;
         QBrush textBrush;
         QRectF textRect;
+        double textScale = 0.8;
+        bool hasTextFont = false;
+        QFont textFont;
+        QPointF textAnchor;
         bool hasIcon = false;
         QPainterPath icon;
         QPen iconPen;
@@ -152,6 +175,25 @@ public:
                        QGraphicsItem* parent);
 
     virtual ~NodeGuiDecorations();
+
+    /**
+     * @brief A flat disc of the given outer diameter, coloured for state, with a dark rim and a letter.
+     **/
+    static Badge makePlacementBadge(const QString& letter,
+                                    PlacementBadgeEnum state,
+                                    const QPointF& center,
+                                    double diameter);
+
+    static void setBadgeCenter(Badge* badge, const QPointF& center);
+
+    // The area badge paints, in the coordinates its geometry is given in.
+    static QRectF badgeBounds(const Badge& badge);
+
+    // Draws badge whether or not it is active. The letter is left out when too small to read.
+    static void paintBadge(QPainter* painter, const Badge& badge, const QFont& font, int fontHeight, bool drawText);
+
+    // The font badge letters are laid out and drawn in.
+    static QFont badgeFont();
 
     std::size_t addBadge(const Badge& badge);
 
@@ -674,6 +716,44 @@ public:
     static QColor contrastingLabelTextColor(const QColor& background);
 
     /**
+     * @brief The fallback badge's text for @p node: its own forced-GPU fallback text or, for a Group with none, the
+     * first descendant's, prefixed with that descendant's label. Empty when nothing fell back.
+     **/
+    static QString forcedFallbackBadgeText(const NodePtr& node);
+
+    /**
+     * @brief One line per node, @p node and its descendants, that has a fallback text. Empty when none does.
+     **/
+    static QString forcedFallbackBadgeToolTip(const NodePtr& node);
+
+    /**
+     * @brief The centre of a device badge on the bottom edge of a node covering nodeRect. indexFromRight counts from
+     * the badge next to the pass-through badge, which is centred on the bottom-right corner.
+     **/
+    static QPointF placementBadgeCenter(const QRectF& nodeRect, double diameter, int indexFromRight);
+
+    /**
+     * @brief As above for this node, in its local coordinates, in whichever style it is drawn: the first sits where
+     * its fallback badge does, the others step left from it.
+     **/
+    QPointF placementBadgeCenter(int indexFromRight) const;
+
+    /**
+     * @brief The outer diameter of the device badges, that of the pass-through badge with its outline.
+     **/
+    static double placementBadgeDiameter();
+
+    /**
+     * @brief The diameter of the template display badge's disc; its rim adds the larger of 1 and a 16th of it.
+     **/
+    static double templateBadgeDiameter();
+
+    /**
+     * @brief Whether this node shows the badge of a node forced to the GPU that ran on the CPU.
+     **/
+    bool isForcedFallbackBadgeShown() const;
+
+    /**
      * @brief The dashed outline a node whose plug-in is missing is drawn with.
      **/
     static QPen missingPluginOutline();
@@ -768,6 +848,7 @@ protected:
         eNodeBadgeLinkedNode,
         eNodeBadgePassThrough,
         eNodeBadgeTemplate,
+        eNodeBadgeForcedFallback,
     };
 
     static double badgeDiameter(NodeBadgeEnum badge);
@@ -973,6 +1054,10 @@ public Q_SLOTS:
 
     void refreshNodeText(const QString & label);
 
+    void refreshForcedFallbackBadge();
+
+    void scheduleForcedFallbackBadgeRefresh();
+
     void onSwitchInputActionTriggered();
 
     void onSettingsPanelClosedChanged(bool closed);
@@ -1146,6 +1231,8 @@ private:
 
     // Call after a badge was shown or hidden.
     void onShownBadgesChanged();
+    // Sets the node's tooltip to @p messageToolTip followed by the forced-GPU fallback lines, if any.
+    void setNodeToolTip(const QString& messageToolTip);
 
     void refreshNameItemTextColor();
 
@@ -1207,6 +1294,11 @@ private:
     QGraphicsRectItem* _messageBorder;
     QGraphicsSimpleTextItem* _messageCaption;
     QString _messageCaptionLine;
+    NodeGuiIndicatorPtr _forcedFallbackBadge;
+    QString _forcedFallbackToolTip;
+    bool _forcedFallbackRefreshScheduled = false;
+    // The tooltip the node's messages and stream warnings set, before the fallback lines are appended.
+    QString _messageToolTip;
     // For a node above the pipes, a sibling of the node in the graph rather than a child, so that it
     // can stack under the pipes while the node's own items stack above them; the node keeps it in
     // step. A backdrop, under the pipes already, keeps it as a child.

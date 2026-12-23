@@ -179,9 +179,23 @@ struct GpuPlacementSnapshot {
 
     // Empty when the snapshot does not come from a render that recorded which nodes computed pixels.
     std::vector<NodeRun> nodeRuns;
+
+    // Which devices the tasks of a node were planned on in the shadow plan, a node on both when its tasks differ, plus
+    // for nodes the plan left out, such as cached ones, the devices the render ran them on.
+    struct NodeDevice {
+        NodeWPtr node;
+        bool cpu = false;
+        bool gpu = false;
+    };
+
+    // In the order the graphs first name each node.
+    std::vector<NodeDevice> devices;
 };
 
 typedef std::shared_ptr<const GpuPlacementSnapshot> GpuPlacementSnapshotPtr;
+
+// Whether a and b would draw the same, which is what decides if the GUI has anything new to show.
+bool sameGpuPlacement(const GpuPlacementSnapshot& a, const GpuPlacementSnapshot& b);
 
 /**
  * @brief Gathers the graphs one viewer render builds, one per split RoI rect and one per A/B input, on its render thread,

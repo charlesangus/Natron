@@ -58,6 +58,7 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    ExecutionKnob_Test.cpp
     DeepBlur_Test.cpp
     DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
@@ -576,6 +577,7 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGuiForcedBadge_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp

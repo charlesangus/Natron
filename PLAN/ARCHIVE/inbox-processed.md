@@ -3882,3 +3882,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers gate 2 (run 51195590373, 430bf6d21d): `USDRenderNodeTest` failed once and passed on retry.
 
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers gate 3 (run 51210241226, 809b69eded): `NatronUtilityRasterPart4` timed out (300 s) once and passed on retry.
+
+- 2026-12-23 — flake: USDRenderMoonRayTest passed only on retry in the F38 main-sync gate (run 51183181666, sync/f38-main-2026-12-22 at 7bc3c68d93, openmoonray 0dd733a1). Third retry-only pass today. refs: none

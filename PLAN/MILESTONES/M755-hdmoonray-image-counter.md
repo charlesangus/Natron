@@ -31,6 +31,8 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
 
 ## Decisions
 
+- 2026-12-23 — Gate g2 found a pre-existing bug on main in the partial-return path this milestone changes: after a resolution change on a reused engine, MoonRay returns a stale partial and USDRender errors ("color AOV is not the size asked for"). It is added as P2.T4, because it sits in the same condition and zooming the viewer mid-render triggers it. The GUI script also now sets a matching project format (lane commit after 92223a8fc7).
+
 - 2026-12-23 — P1 gate green: dev-image run 51248962954 built the MoonRay layer at e9e2126ae825. The first run (51237972053) built it too, but failed the shader-manifest drift check, because moonray.json records the super-repo commit. It was regenerated in d689fa7cec.
 
 - 2026-12-22 — P2.T1's test goes in `ProgressiveRenderTest` (ProgressiveRender_Test.cpp), where the viewer worker's published frames are visible, not USDRenderMoonRay_Test.cpp. `ProgressiveRender::Frame` gains a diagnostics `imageCount` (-1 when absent) so check (a) can read it. The no-leftovers grep is limited to Engine and the two MoonRay test files, because NatronUtilityGolden_Test.cpp has an unrelated `sameColour`.
@@ -83,5 +85,11 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
   - verify: a remote GUI check via `build.sh --gui Tests/gui/usdrender_moonray_refine.py` passes, and the same script fails against current main (record both run ids in the task notes).
   - size: M
   - notes: script in 53b5438d84 (fixture scene-moonray-looks-sphere.usda, counter read from the viewer overlay like m748). Verify pending the phase gate.
+
+- [ ] M755.P2.T4 — No stale MoonRay partial after a resolution change on a reused engine
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (partial-return tests ~4497/4502, `MappedAov::map` ~3260, `RestartWatch::watches` ~993), `Tests/Scene/USDRenderMoonRay_Test.cpp`
+  - approach: a change in request size without a settings change (viewer zoom crossing a mipmap level, auto-proxy, format) reuses the MoonRay engine. hdMoonray keeps the old buffer size and progress until a new image arrives (`ArrasRenderer::allocate`). Both the sample-count and image-count partial tests then fire on stale values, and the colour read fails with "Moonray's color AOV is not the size asked for", putting USDRender in an error state. Main has this too. For MoonRay, return no partial, and read no colour, until the colour buffer matches the requested size. Either make the restart watch cover MoonRay's size change, or reset the published sample and image counts when the size changes. Choose whichever keeps cancels fast and never blocks. Don't rebuild the engine for a size change unless the cheap fix is impossible.
+  - verify: gtest — a refining MoonRay request at 64x64, then the same key at 32x32 with no settings change, returns no error and only partials of the asked size, and converges at 32x32. Run `--gtest_repeat=10` and grep for FAILED.
+  - size: L
 
 **Verification gate:** build; ctest `USDRenderMoonRayTest.*`, `ProgressiveRenderTest.*` (MoonRay cases), `MoonRayDelegate.*`, `RenderDelegates.*`, with the new image in the build; a remote PR CI run green (release and debug-assert legs). The remote GUI gate runs `Tests/gui/usdrender_moonray_refine.py`; Xvfb screenshots of the USDRender viewer mid-refinement go to the user before sign-off.

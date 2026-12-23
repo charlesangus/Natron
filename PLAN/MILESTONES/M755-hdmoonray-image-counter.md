@@ -43,6 +43,7 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
 
 - 2026-12-23 — Fold the USDRender node's MoonRay partial-pass fix into this milestone rather than a separate row (user): one trigger for the viewer and the node, and no colour compare is added to the node path only to be deleted here.
 - 2026-12-04 — The pin bump of this milestone and M763's are separate commits on the same fork branch: whichever lands second bases its super-repo bump on the first's. The fork branches are append-only (never force-push or rebase), per `tools/ci/local/README.md`.
+- 2026-12-23 — Review round 1 (Claude opus; Codex out of quota): 1 major, 6 minor, 1 nit. Seven fixed in 4114c603d9, including the viewer stale frame after a resize that P2.T4 had left open (the viewer worker now also waits for the new size). Two declined: AOVs from one image would need an hdMoonray change, and the held partial must stay a copy because the same request still reads those planes.
 
 ## Phase 755.1: The counter in the fork
 

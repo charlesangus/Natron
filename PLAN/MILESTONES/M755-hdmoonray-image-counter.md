@@ -95,7 +95,7 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
   - size: L
   - notes: ae97f4b4ce adds `colourSized` (MoonRay only), which resolves the colour buffer and requires the requested size before the converged branch or either partial test may return. Test: ARefiningRequestOfANewSizeReturnsOnlyFramesOfThatSize. Left open: the viewer worker's MoonRay path (~8252) carries the same stale state after a size change, and non-colour AOVs could in rare cases lag one pass. Gate g3 running.
 
-- [ ] M755.P2.T5 — hdMoonray resolves exactly the image its count reports
+- [x] M755.P2.T5 — hdMoonray resolves exactly the image its count reports
   - files: hdMoonray fork `plugin/hd_moonray/ArrasRenderer.{h,cc}` (branch natron/m755-image-count), openmoonray gitlink (branch natron/m755-image-count), `tools/ci/local/deps/pins-image.json`, `Engine/Nodes/Scene/Shaders/manifest/moonray.json`
   - approach: `resolve()` read the receiver's counter without a lock, while the `imageCount` stat was updated after the decode, so a frame labelled N could carry image N+1 and the next frame would repeat it (gate g5: 4 of 11 runs). Guard the decode, the stat update and `resolve()` with one frame-buffer mutex, and have `resolve()` compare against `mImageCount`. Then move the pin as in P1.T2.
   - verify: dev-image build green; gate with `ProgressiveRenderTest` repeated 10 times shows no "shows what frame N did".

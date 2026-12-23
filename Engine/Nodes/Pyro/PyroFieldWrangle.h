@@ -51,6 +51,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct PyroFieldKernelLayout;
+struct PyroFieldWrangleGpuForm;
 
 inline constexpr int kPyroFieldWrangleSideInput = 1;
 
@@ -100,6 +101,8 @@ public:
 private:
     struct Compiled {
         std::shared_ptr<const KernelProgram> program;
+        // The program's GPU plan and the state of its background compile.
+        std::shared_ptr<PyroFieldWrangleGpuForm> gpu;
         KernelCompileError error;
     };
 

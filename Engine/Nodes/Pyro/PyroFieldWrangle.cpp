@@ -27,20 +27,200 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 
 #include "Engine/AppManager.h"
 #include "Engine/Geo/Pyro/PyroFieldKernel.h"
+#include "Engine/Geo/Pyro/PyroFieldKernelGpu.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Geo/GeoKernelGpuRunner.h"
+#include "Engine/GpuContext.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
+struct PyroFieldWrangleGpuForm {
+    // What the GPU compiler made of the plan's source.
+    struct Outcome {
+        bool compiles = false;
+        // Set when the compiler refused the source itself, which it refuses again every time.
+        bool rejected = false;
+        std::string why;
+    };
+
+    KernelGpuPlan plan;
+    // Under lock: the compile of plan.source, once started, and how many were started.
+    std::mutex lock;
+    std::shared_future<Outcome> compiled;
+    std::uint64_t attempt = 0;
+};
+
 namespace {
+
+#ifdef NATRON_HAVE_GPU
+
+using GpuOutcome = PyroFieldWrangleGpuForm::Outcome;
+
+// How long a GPU context going away waits for the compiles still running on its runtime.
+const std::chrono::seconds kCompileTeardownWait(2);
+
+// The compile threads still running, by runtime. Never destroyed, as a detached thread may end
+// during static destruction.
+struct CompileThreads {
+    std::mutex mutex;
+    std::condition_variable ended;
+    std::map<const gpu::GpuRuntime*, int> running;
+};
+
+CompileThreads&
+compileThreads()
+{
+    static CompileThreads* threads = new CompileThreads;
+
+    return *threads;
+}
+
+bool
+waitForCompiles(const gpu::GpuRuntime& runtime)
+{
+    CompileThreads& threads = compileThreads();
+    std::unique_lock<std::mutex> lock(threads.mutex);
+
+    return threads.ended.wait_for(lock, kCompileTeardownWait, [&]() { return threads.running[&runtime] == 0; });
+}
+
+// Keeps the runtime hold itself, as nothing waits for it to end but the runtime's teardown, and
+// lets go of it before it counts itself out.
+void
+runCompile(gpu::GpuRuntime* runtime,
+           std::shared_ptr<void> hold,
+           std::string source,
+           std::shared_ptr<std::promise<GpuOutcome>> promise)
+{
+    GpuOutcome outcome;
+    try {
+        outcome.compiles = geoKernelGpuCompiles(source, *runtime, &outcome.why, &outcome.rejected);
+    } catch (const std::exception& e) {
+        outcome.why = std::string("the GPU compiler failed: ") + e.what();
+    } catch (...) {
+        outcome.why = "the GPU compiler failed";
+    }
+    promise->set_value(std::move(outcome));
+    promise.reset();
+    hold.reset();
+
+    CompileThreads& threads = compileThreads();
+    {
+        std::lock_guard<std::mutex> lock(threads.mutex);
+        --threads.running[runtime];
+    }
+    threads.ended.notify_all();
+}
+
+// Fulfils promise with the GPU compile of source on a thread of its own, which primes the
+// runtime's pipeline cache for the solve.
+void
+startCompile(const std::string& source,
+             std::promise<GpuOutcome> promise)
+{
+    GpuOutcome failed;
+    GpuContext* const gpuContext = appPTR ? appPTR->getGpuContext() : nullptr;
+    std::shared_ptr<void> hold = (gpuContext && gpuContext->isAvailable()) ? gpuContext->holdRuntime() : std::shared_ptr<void>();
+    gpu::GpuRuntime* const runtime = hold ? gpuContext->runtime() : nullptr;
+    if (!runtime) {
+        failed.why = "the GPU is unavailable";
+        promise.set_value(std::move(failed));
+
+        return;
+    }
+    static std::once_flag registered;
+    std::call_once(registered, []() { GpuContext::addTeardownWaiter(waitForCompiles); });
+
+    CompileThreads& threads = compileThreads();
+    {
+        std::lock_guard<std::mutex> lock(threads.mutex);
+        ++threads.running[runtime];
+    }
+    const std::shared_ptr<std::promise<GpuOutcome>> shared = std::make_shared<std::promise<GpuOutcome>>(std::move(promise));
+    try {
+        std::thread(runCompile, runtime, std::move(hold), source, shared).detach();
+    } catch (const std::exception& e) {
+        {
+            std::lock_guard<std::mutex> lock(threads.mutex);
+            --threads.running[runtime];
+        }
+        threads.ended.notify_all();
+        failed.why = std::string("the GPU compile could not start: ") + e.what();
+        shared->set_value(std::move(failed));
+    }
+}
+
+// Whether form's kernel is compiled, starting its compile when none is under way; a solve does
+// not wait for it, so the frames before it is ready solve on the CPU.
+bool
+gpuFormReady(PyroFieldWrangleGpuForm& form,
+             std::string* why)
+{
+    std::promise<GpuOutcome> promise;
+    std::shared_future<GpuOutcome> compiled;
+    std::uint64_t attempt = 0;
+    bool starts = false;
+    {
+        std::lock_guard<std::mutex> lock(form.lock);
+        if (!form.compiled.valid()) {
+            form.compiled = promise.get_future().share();
+            ++form.attempt;
+            starts = true;
+        }
+        compiled = form.compiled;
+        attempt = form.attempt;
+    }
+    if (starts) {
+        startCompile(form.plan.source, std::move(promise));
+    }
+    if (compiled.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        if (why) {
+            *why = "its GPU kernel is still compiling";
+        }
+
+        return false;
+    }
+    const GpuOutcome& outcome = compiled.get();
+    if (outcome.compiles) {
+        return true;
+    }
+    if (!outcome.rejected) {
+        // A device failure may pass: a later frame compiles again.
+        std::lock_guard<std::mutex> lock(form.lock);
+        if (form.attempt == attempt) {
+            form.compiled = std::shared_future<GpuOutcome>();
+        }
+    }
+    if (why) {
+        *why = outcome.why;
+    }
+
+    return false;
+}
+
+#endif // NATRON_HAVE_GPU
 
 constexpr std::size_t kMaxCompiled = 16;
 
@@ -78,12 +258,14 @@ class PyroFieldWrangleStep
     : public PyroMicrosolverStep {
 public:
     PyroFieldWrangleStep(std::shared_ptr<const KernelProgram> program,
+                         std::shared_ptr<PyroFieldWrangleGpuForm> gpu,
                          GeoKernelParameters parameters,
                          PyroSideInputTilesConstPtr side,
                          double frame,
                          double time,
                          std::string name)
         : _program(std::move(program))
+        , _gpu(std::move(gpu))
         , _parameters(std::move(parameters))
         , _side(std::move(side))
         , _frame(frame)
@@ -106,11 +288,23 @@ public:
 
     virtual bool gpuRuns(std::string* why) const OVERRIDE FINAL
     {
+#ifdef NATRON_HAVE_GPU
+        if (!_gpu->plan.runsOnGpu()) {
+            if (why) {
+                *why = _gpu->plan.cpuOnlyReason;
+            }
+
+            return false;
+        }
+
+        return gpuFormReady(*_gpu, why);
+#else
         if (why) {
-            *why = "a field wrangle runs on the CPU";
+            *why = "built without the GPU backend";
         }
 
         return false;
+#endif
     }
 
     virtual void applyCpu(SparseTileField& field,
@@ -128,8 +322,29 @@ public:
         }
     }
 
+#ifdef NATRON_HAVE_GPU
+    virtual gpu::GpuStatus recordGpu(PyroMicrosolverGpu& recorder,
+                                     const SparseTileField& field,
+                                     SparseTileFieldGpu& device,
+                                     const PyroSubstep& sub) const OVERRIDE FINAL
+    {
+        PyroFieldKernelRunOptions options;
+        options.frame = _frame;
+        options.time = _time;
+        options.timeInc = sub.dt;
+        options.parameters = &_parameters;
+        gpu::GpuStatus status = pyroFieldKernelRecordGpu(recorder, *_program, _gpu->plan, field, device, options);
+        if (!status && !status.aborted) {
+            status.message = _name + ": " + status.message;
+        }
+
+        return status;
+    }
+#endif
+
 private:
     std::shared_ptr<const KernelProgram> _program;
+    std::shared_ptr<PyroFieldWrangleGpuForm> _gpu;
     GeoKernelParameters _parameters;
     PyroSideInputTilesConstPtr _side;
     double _frame;
@@ -248,6 +463,8 @@ PyroFieldWrangle::compile(const std::string& snippet,
         const PyroFieldKernelBinding binding(layout, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(snippet, binding, *program, compiled->error)) {
+            compiled->gpu = std::make_shared<PyroFieldWrangleGpuForm>();
+            compiled->gpu->plan = kernelGpuPlan(*program, pyroFieldKernelGpuTarget());
             compiled->program = std::move(program);
         }
     }
@@ -313,7 +530,7 @@ PyroFieldWrangle::makeStep(double substepTime,
         side = inputs.tiles[(std::size_t)kPyroFieldWrangleSideInput];
     }
 
-    return std::make_shared<PyroFieldWrangleStep>(compiled->program, std::move(parameters), std::move(side), substepTime,
+    return std::make_shared<PyroFieldWrangleStep>(compiled->program, compiled->gpu, std::move(parameters), std::move(side), substepTime,
                                                   substepTime * inputs.secondsPerFrame, getScriptName_mt_safe());
 }
 

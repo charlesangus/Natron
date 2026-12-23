@@ -27,6 +27,8 @@
 
 #include <cmath>
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,9 +37,19 @@
 #include "Native/PyroMicrosolverTestSupport.h"
 
 #include "Engine/Geo/Pyro/PyroFieldKernel.h"
+#include "Engine/Geo/Pyro/PyroFieldKernelGpu.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
+#include "Engine/Kernel/KernelGpuCodegen.h"
 #include "Engine/Kernel/KernelParser.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Native/NativeGpuParity.h"
+
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#endif
 
 NATRON_NAMESPACE_USING
 
@@ -98,10 +110,11 @@ compile(const std::string& source,
         KernelProgram& program,
         std::string* message,
         const std::string& group = "*",
-        const std::string& writable = "*")
+        const std::string& writable = "*",
+        const GeoKernelParameters* parameters = nullptr)
 {
     const PyroFieldKernelLayout layout = pyroFieldKernelLayout(field, group, writable);
-    const PyroFieldKernelBinding binding(layout);
+    const PyroFieldKernelBinding binding(layout, parameters);
     KernelCompileError error;
     const bool ok = kernelCompile(source, binding, program, error);
     if (!ok && message) {
@@ -126,6 +139,99 @@ run(const std::string& source, SparseTileField& field, int threads = 0)
     options.threads = threads;
     return pyroFieldKernelRun(program, field, options);
 }
+
+std::string
+gpuPlanReason(const std::string& source, const SparseTileField& field)
+{
+    KernelProgram program;
+    std::string message;
+    if (!compile(source, field, program, &message)) {
+        return "does not compile: " + message;
+    }
+    return kernelGpuPlan(program, pyroFieldKernelGpuTarget()).cpuOnlyReason;
+}
+
+#ifdef NATRON_HAVE_GPU
+gpu::GpuStatus
+gpuFailure(const std::string& message)
+{
+    gpu::GpuStatus s;
+    s.result = VK_ERROR_INITIALIZATION_FAILED;
+    s.message = message;
+    return s;
+}
+
+gpu::GpuStatus
+gpuRun(GpuParityRuntime& rt,
+       const std::string& source,
+       SparseTileField& field,
+       const GeoKernelParameters* parameters = nullptr)
+{
+    KernelProgram program;
+    std::string message;
+    if (!compile(source, field, program, &message, "*", "*", parameters)) {
+        return gpuFailure(message);
+    }
+    const KernelGpuPlan plan = kernelGpuPlan(program, pyroFieldKernelGpuTarget());
+    if (!plan.cpuOnlyReason.empty()) {
+        return gpuFailure(plan.cpuOnlyReason);
+    }
+    PyroFieldKernelRunOptions options;
+    options.timeInc = kDt;
+    options.parameters = parameters;
+
+    gpu::GpuRuntime& vk = rt.runtime();
+    SparseTileFieldGpu device;
+    gpu::GpuStatus s = device.upload(vk, field);
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    if (s) {
+        s = vk.newRecordContext(context);
+    }
+    if (s) {
+        PyroMicrosolverGpu recorder(vk, context, std::function<bool()>());
+        s = pyroFieldKernelRecordGpu(recorder, program, plan, field, device, options);
+    }
+    if (s) {
+        s = context->submitAndWait();
+    }
+    if (s) {
+        s = device.download(vk, field);
+    }
+    device.release();
+    return s;
+}
+
+KernelRunResult
+cpuRun(const std::string& source, SparseTileField& field, const GeoKernelParameters* parameters = nullptr)
+{
+    KernelProgram program;
+    std::string message;
+    KernelRunResult failed;
+    failed.status = KernelRunStatus::eFailed;
+    if (!compile(source, field, program, &message, "*", "*", parameters)) {
+        failed.error = message;
+        return failed;
+    }
+    PyroFieldKernelRunOptions options;
+    options.timeInc = kDt;
+    options.parameters = parameters;
+    return pyroFieldKernelRun(program, field, options);
+}
+
+void
+expectSameDensity(const SparseTileField& cpu, const SparseTileField& gpu)
+{
+    const int density = cpu.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    ASSERT_EQ(gpu.scalarFieldIndex(kPyroDensityField), density);
+    ASSERT_EQ(cpu.tileCount(), gpu.tileCount());
+    const float* want = cpu.scalarData(density);
+    const float* got = gpu.scalarData(density);
+    for (std::size_t n = 0; n < cpu.tileCount() * kSparseTileVoxels; ++n) {
+        ASSERT_NEAR(got[n], want[n], 1e-5) << "voxel " << n;
+    }
+}
+#endif // NATRON_HAVE_GPU
 
 } // namespace
 
@@ -256,4 +362,109 @@ TEST(PyroFieldKernel, WrittenFieldsAndVelocityAreReported)
             EXPECT_EQ(f.type, PyroResidentField::Type::eScalar);
         }
     }
+}
+
+TEST(PyroFieldKernel, AVolumeSampleSnippetSolvesOnTheCpu)
+{
+    const SparseTileField field = makeField(cube());
+    const std::string reason = gpuPlanReason("@density = volumesample(0, \"density\", @P);", field);
+    EXPECT_NE(reason.find("volumesample"), std::string::npos) << reason;
+    EXPECT_EQ(gpuPlanReason("@density *= 0.5;", field), std::string());
+}
+
+TEST(PyroFieldKernel, DensityRunsTheSameOnTheGpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    SparseTileField cpu = makeField(cube());
+    const int density = cpu.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    fillPattern(cpu, density);
+    SparseTileField gpu = cpu;
+
+    const std::string source = "@density = @density * 0.001 + @ix * 0.01 + @P.y * 0.25 + @Time;";
+    const KernelRunResult result = cpuRun(source, cpu);
+    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
+    const gpu::GpuStatus s = gpuRun(*rt, source, gpu);
+    ASSERT_TRUE(bool(s)) << s.message;
+    expectSameDensity(cpu, gpu);
+#endif
+}
+
+TEST(PyroFieldKernel, ChannelReadsRunTheSameOnTheGpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    SparseTileField cpu = makeField(cube());
+    const int density = cpu.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(density, 0);
+    fillPattern(cpu, density);
+    SparseTileField gpu = cpu;
+
+    GeoKernelParameters parameters;
+    GeoKernelParameter k;
+    k.values = { 0.75, 0., 0. };
+    parameters["k"] = k;
+    GeoKernelParameter offset;
+    offset.components = 3;
+    offset.values = { 0.5, -2., 3. };
+    parameters["offset"] = offset;
+
+    const std::string source = "@density = @density * 0.001 * ch(\"k\") + chv(\"offset\").y;";
+    const KernelRunResult result = cpuRun(source, cpu, &parameters);
+    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
+    const gpu::GpuStatus s = gpuRun(*rt, source, gpu, &parameters);
+    ASSERT_TRUE(bool(s)) << s.message;
+    expectSameDensity(cpu, gpu);
+#endif
+}
+
+TEST(PyroFieldKernel, VelocityRunsTheSameOnTheGpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    SparseTileField cpu = makeField(cube());
+    pyrotest::AddVelocityStep(0, 0.3f, 0.05f).applyCpu(cpu, PyroSubstep());
+    pyrotest::AddVelocityStep(1, -0.2f, 0.1f).applyCpu(cpu, PyroSubstep());
+    SparseTileField gpu = cpu;
+
+    const std::string source = "@vel += set(0, 1, 0) * @TimeInc + @vel * 0.25;";
+    const KernelRunResult result = cpuRun(source, cpu);
+    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
+    const gpu::GpuStatus s = gpuRun(*rt, source, gpu);
+    ASSERT_TRUE(bool(s)) << s.message;
+
+    ASSERT_EQ(cpu.velocityTileCount(), gpu.velocityTileCount());
+    for (int axis = 0; axis < 3; ++axis) {
+        const float* want = cpu.velocityData(axis);
+        const float* got = gpu.velocityData(axis);
+        for (std::size_t n = 0; n < cpu.velocityTileCount() * kSparseTileVoxels; ++n) {
+            ASSERT_NEAR(got[n], want[n], 1e-5) << "axis " << axis << ", face " << n;
+        }
+    }
+#endif
+}
+
+TEST(PyroFieldKernel, ARunawayLoopFailsTheGpuFrame)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    SparseTileField field = makeField(cube());
+    const gpu::GpuStatus s = gpuRun(*rt, "while (1) { @density += 1; }", field);
+    EXPECT_FALSE(bool(s));
+    EXPECT_NE(s.message.find("budget"), std::string::npos) << s.message;
+    EXPECT_NE(s.message.find(kPyroFieldKernelGpuRunawayMessage), std::string::npos) << s.message;
+#endif
 }

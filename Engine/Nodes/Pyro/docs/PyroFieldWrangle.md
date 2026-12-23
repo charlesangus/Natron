@@ -29,7 +29,7 @@ Functions:
 
 A snippet that does not compile stops the frame. The error, with its line and column, shows on this node, and the solver names the node.
 
-The snippet runs on the CPU; a solve set to use the GPU runs its frames on the CPU while the chain holds this node, and the solver says so.
+A solve set to use the GPU runs the snippet on the GPU. Its GPU kernel compiles in the background the first time, and the frames solved before it is ready run on the CPU. A snippet that calls volumesample, volumesamplev, volumegradient, chs or chramp, or reads Side Input, runs on the CPU, and the solver names this node as the reason. On the GPU, a loop that runs past the GPU's iteration budget stops the frame with an error.
 
 ## Controls
 

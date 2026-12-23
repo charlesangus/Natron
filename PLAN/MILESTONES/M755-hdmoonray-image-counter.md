@@ -31,6 +31,8 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
 
 ## Decisions
 
+- 2026-12-22 — Claimed by natron-executor-2 at the user's request, an exception to that PM's no-new-work stop. Overlap check: M906 - Gate Flakes Round 2 P5.T2 (conditional, refine path ~3700-4013) and M916 - Tests Link Runner OOM P1.T2 (Dockerfile linker, conditional) share files but not regions; permitted.
+
 - 2026-12-23 — Fold the USDRender node's MoonRay partial-pass fix into this milestone rather than a separate row (user): one trigger for the viewer and the node, and no colour compare is added to the node path only to be deleted here.
 - 2026-12-04 — The pin bump of this milestone and M763's are separate commits on the same fork branch: whichever lands second bases its super-repo bump on the first's. The fork branches are append-only (never force-push or rebase), per `tools/ci/local/README.md`.
 

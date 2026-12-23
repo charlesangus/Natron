@@ -11,16 +11,18 @@ Max KELVIN_MAX, with Density low so that the glow shows through.
 
 Checks, each on a Storm render of frame 1 written to $NATRON_GUI_TEST_OUT:
   - dark:     Emission Mode Grid at Emission Strength 0, m893_volume_look_dark.png, the volume
-              giving off no light: the baseline. A pixel of a later render is lit when its 8-bit
-              channels sum above the dark render's by more than LIT_SUM;
+              giving off no light of its own, only the grey scattering fill: the baseline. A
+              pixel of a later render is lit when its 8-bit channels sum above the dark
+              render's by more than LIT_SUM. The volume's footprint is where the dark render's
+              alpha is above 0, grown by MARGIN pixels;
   - fire:     the Blackbody alone, m893_volume_look_fire.png: lit pixels cover at least
-              MIN_LIT_FRACTION of the frame, all of them inside the volume's footprint (alpha
-              above 8) and none in the border ring BORDER pixels wide, and the lit pixels' mean
-              is red-dominant as a fire is;
+              MIN_LIT_FRACTION of the frame, all of them inside the footprint and none in the
+              border ring BORDER pixels wide, and the lit pixels' mean gain over the dark
+              render is red-dominant as a fire is;
   - scatter:  the Blackbody plus a scatter emission on the density grid, red-orange
               SCATTER_COLOR at SCATTER_STRENGTH, m893_volume_look_scatter.png: the scatter
-              brightens the lit pixels' mean red by at least MIN_CHANGE / 255 over the fire
-              render, adds more red than blue, and still lights nothing outside the footprint.
+              brightens the fire's lit pixels' mean red by at least MIN_CHANGE / 255, adds
+              more red than blue, and still lights nothing outside the footprint.
 The viewer is shot on the scatter look as m893_volume_look_viewer.png.
 
 Run through Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
@@ -42,16 +44,21 @@ MODE_GRID = 0
 MODE_BLACKBODY = 2
 KELVIN_MIN = 1000.0
 KELVIN_MAX = 2500.0
-# Low enough that the fire's red stays short of 255, so that the scatter emission can raise it.
-INTENSITY = 0.05
+# The fire's red peaks near 200 of 255 and the scatter emission adds up to about 0.3 linear on
+# top, so that neither clips: a clipped red would hide how much red the scatter adds.
+INTENSITY = 0.2
 DENSITY = 0.5
 SCATTER_COLOR = (1.0, 0.35, 0.1)
-SCATTER_STRENGTH = 2.0
-LIT_SUM = 60
+SCATTER_STRENGTH = 0.25
+# The Blackbody below 2500 K lights almost only the red channel, so the sum's gain is about the red's.
+LIT_SUM = 30
 MIN_LIT_FRACTION = 0.002
 MIN_RED_OVER_BLUE = 1.3
 MIN_CHANGE = 6
 BORDER = 6
+# Emission is added unscaled by the extinction, so the thin rim of the sphere glows where its
+# alpha rounds to 0; on Storm that glow reaches 2 pixels past the dark render's coverage.
+MARGIN = 3
 
 STAGE = """#usda 1.0
 (
@@ -178,36 +185,64 @@ try:
     def channels(c):
         return ((c >> 16) & 255, (c >> 8) & 255, c & 255, (c >> 24) & 255)
 
-    def survey(image, base):
-        """The lit pixels' mean (red, green, blue), how many are lit, how many lit pixels fall outside the
-        volume's footprint or in the border ring, the pixel count, and whether the background is
-        transparent, sampling every second pixel. A pixel is lit when it is brighter than base's by
-        more than LIT_SUM."""
+    def footprint_of(base):
+        """A row-major bytearray, 1 where base's alpha is above 0 or within MARGIN pixels of such a
+        pixel (a square neighbourhood), and whether base has any transparent pixel at all."""
+        w, h = base.width(), base.height()
+        covered = bytearray(w * h)
+        transparent = False
+        for y in range(h):
+            for x in range(w):
+                if (base.pixel(x, y) >> 24) & 255:
+                    covered[y * w + x] = 1
+                else:
+                    transparent = True
+        rows = bytearray(w * h)
+        for y in range(h):
+            for x in range(w):
+                if covered[y * w + x]:
+                    lo, hi = max(0, x - MARGIN), min(w, x + MARGIN + 1)
+                    rows[y * w + lo:y * w + hi] = b"\x01" * (hi - lo)
+        grown = bytearray(w * h)
+        for y in range(h):
+            for x in range(w):
+                if rows[y * w + x]:
+                    for yy in range(max(0, y - MARGIN), min(h, y + MARGIN + 1)):
+                        grown[yy * w + x] = 1
+        return grown, transparent
+
+    def survey(image, base, footprint):
+        """The lit pixels' mean (red, green, blue), their mean gain over base, how many are lit, how
+        many lit pixels fall outside footprint or in the border ring, and the pixel count, sampling
+        every second pixel. A pixel is lit when it is brighter than base's by more than LIT_SUM."""
         w, h = image.width(), image.height()
         if base.size() != image.size():
-            return [0.0, 0.0, 0.0], 0, 0, 0, False
+            return [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0, 0, 0
         sums = [0.0, 0.0, 0.0]
+        gains = [0.0, 0.0, 0.0]
         lit = 0
         outside = 0
         total = 0
-        footprint_known = False
         for y in range(0, h, 2):
             for x in range(0, w, 2):
                 total += 1
-                r, g, b, a = channels(image.pixel(x, y))
+                r, g, b, _ = channels(image.pixel(x, y))
                 br, bg, bb, _ = channels(base.pixel(x, y))
-                footprint_known = footprint_known or a < 128
                 if (r + g + b) - (br + bg + bb) <= LIT_SUM:
                     continue
                 lit += 1
                 sums[0] += r
                 sums[1] += g
                 sums[2] += b
+                gains[0] += r - br
+                gains[1] += g - bg
+                gains[2] += b - bb
                 border = x < BORDER or y < BORDER or x >= w - BORDER or y >= h - BORDER
-                if border or a <= 8:
+                if border or not footprint[y * w + x]:
                     outside += 1
         mean = [s / lit for s in sums] if lit else [0.0, 0.0, 0.0]
-        return mean, lit, outside, total, footprint_known
+        gain = [s / lit for s in gains] if lit else [0.0, 0.0, 0.0]
+        return mean, gain, lit, outside, total
 
     def mean_where_lit(image, lit_in, base):
         """The mean (red, green, blue) of image over the pixels lit in lit_in against base, so that two
@@ -255,6 +290,7 @@ try:
         yield ("sleep", SETTLE_MS)
         dark = render_to("dark")
         require(dark is not None, "the dark look wrote an image")
+        footprint, footprint_known = footprint_of(dark)
 
         section("fire")
         set_blackbody()
@@ -262,22 +298,23 @@ try:
         fire = render_to("fire")
         fire_mean = None
         if check(fire is not None, "the fire look wrote an image"):
-            fire_mean, lit, outside, total, footprint_known = survey(fire, dark)
+            fire_mean, fire_gain, lit, outside, total = survey(fire, dark, footprint)
             fraction = lit / float(total) if total else 0.0
-            report("NOTE fire: %d lit of %d, mean RGB %.1f %.1f %.1f" % (lit, total, fire_mean[0], fire_mean[1], fire_mean[2]))
+            report("NOTE fire: %d lit of %d, mean RGB %.1f %.1f %.1f, gain over dark %.1f %.1f %.1f"
+                   % ((lit, total) + tuple(fire_mean) + tuple(fire_gain)))
             check(fraction >= MIN_LIT_FRACTION, "the blackbody lights the volume (%.4f of the frame, wanted >= %.4f)" % (fraction, MIN_LIT_FRACTION))
             if not footprint_known:
                 report("NOTE the render's background is opaque, so only the border ring tells lit pixels outside the volume")
             check(outside == 0, "no pixel outside the volume is lit (%d)" % outside)
-            check(fire_mean[0] >= fire_mean[1] and fire_mean[0] > MIN_RED_OVER_BLUE * fire_mean[2],
-                  "the fire is red-dominant (R %.1f, G %.1f, B %.1f)" % tuple(fire_mean))
+            check(fire_gain[0] > 0 and fire_gain[0] >= fire_gain[1] and fire_gain[0] > MIN_RED_OVER_BLUE * fire_gain[2],
+                  "the fire is red-dominant (gain over dark R %.1f, G %.1f, B %.1f)" % tuple(fire_gain))
 
         section("scatter")
         set_scatter("density")
         yield ("sleep", SETTLE_MS)
         scatter = render_to("scatter")
         if check(scatter is not None, "the scatter look wrote an image") and fire_mean is not None and scatter.size() == fire.size():
-            mean, lit, outside, total, _ = survey(scatter, dark)
+            mean, _, lit, outside, total = survey(scatter, dark, footprint)
             report("NOTE scatter: %d lit of %d, mean RGB %.1f %.1f %.1f" % (lit, total, mean[0], mean[1], mean[2]))
             before = mean_where_lit(fire, fire, dark)
             after = mean_where_lit(scatter, fire, dark)

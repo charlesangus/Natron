@@ -1,0 +1,100 @@
+# USDLightFilter
+
+Authors a light filter prim at Prim Path (default `/` and the node's name, such as
+`/USDLightFilter1`, following renames until the path is edited). A light filter modifies
+the light that reaches the scene: it is attached to the lights it modifies through the
+Filters knob of USDLight, and it can be limited to some prims with Includes and Excludes.
+
+The node has no input and is a scene source; combine it with other scenes through
+USDMerge, or put it under a USDXformPrim. The filter has to be in the same scene as the
+light that names it, so merge the two before the renderer.
+
+## Type
+
+| Type | Prim | Renderers that honour it |
+|---|---|---|
+| Light Filter | `UsdLuxLightFilter` | none, it is authoring only |
+| Barn Door, Color Ramp, Combine, Cookie, Cookie V2, Decay, Intensity, Rod, Vdb | `UsdLuxLightFilter` with `moonray:class` | MoonRay |
+
+Light Filter is a plain `UsdLuxLightFilter`. It has no inputs of its own, so no renderer
+changes the light because of it. It is written for other tools, and as a target for the
+Filters knob of USDLight.
+
+The MoonRay types author a `UsdLuxLightFilter` with `moonray:class` set to the MoonRay
+class, such as `DecayLightFilter`, and a `moonray:<name>` attribute for every input the
+class has. Only MoonRay reads them; every other renderer leaves them out. Each type has a
+knob for every input of its class, grouped as MoonRay groups them. A knob that does not
+belong to the chosen type is hidden and authors nothing; its value stays on the node, so
+switching back finds it again. An input left at its default is not written. The filter is
+not authored as a typed MoonRay filter prim.
+
+Bindings:
+
+- Projector (Cookie, Cookie V2) is a prim pattern for the `moonray:projector`
+  relationship, naming the prim that projects the cookie.
+- Light Filters (Combine) is a prim pattern for the `moonray:light_filters` relationship,
+  naming the filters the Combine filter merges.
+- Texture Map (Cookie) is a Texture File. It authors an image map shader under the filter
+  and connects it to `moonray:texture_map`. Blank authors none.
+
+Both patterns follow the rule of Includes: plain paths are authored as given, and a
+pattern matches this node's own stage.
+
+## Transform
+
+The Transform group (Translate, Rotate, Scale, Uniform Scale and Rotate Order) places the
+filter, as it does for USDLight. Filters that have a position, such as Rod and the cookie
+projector, read it from the prim's transform. The knobs and animation rules are those of
+USDCamera.
+
+## Includes and Excludes
+
+Includes and Excludes are prim patterns that write the filter's `filterLink`
+collection, as USDLightLink does for a light's links. They say which prims the filter
+affects.
+
+- Includes: the prims the filter affects. Blank, the filter affects everything, except
+  Excludes.
+- Excludes: the prims the filter leaves alone. Blank excludes nothing.
+
+Plain paths are authored as given, for geometry that other nodes author. Any other
+pattern is matched against this node's own stage, so it can match only prims this node's
+scene holds.
+
+Only MoonRay honours filter links. A renderer that does not honour light filters ignores
+them as well.
+
+## Attaching to a light
+
+Set the Filters knob of a USDLight to the filter's prim path. The light's `filters`
+relationship then lists the filter.
+
+## Renderers
+
+| Renderer       | Light filters | Filter links |
+| -------------- | ------------- | ------------ |
+| Storm          | no            | no           |
+| Cycles         | no            | no           |
+| MoonRay        | yes           | yes          |
+| Natron Utility | no            | no           |
+
+A renderer that ignores filters shows the light as if it had none. No error is raised.
+
+MoonRay honours light filters authored as Light Filter with a MoonRay class (the types
+above), and the filter links of Includes and Excludes. The Light Filter type, with no
+class, has no effect on any renderer.
+
+## Examples
+
+Fade a spot light with distance:
+
+- USDLightFilter: Type Decay.
+- USDLight Filters: the filter's prim path, such as `/USDLightFilter1`.
+- USDMerge: the light and the filter.
+
+Keep a gobo off the floor:
+
+- USDLightFilter: Type Cookie, Texture Map set, Excludes `/World/floor`.
+- USDLight Filters: the filter's prim path.
+
+The light projects the image onto everything except the floor.

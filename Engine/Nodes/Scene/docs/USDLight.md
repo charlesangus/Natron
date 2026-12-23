@@ -31,7 +31,7 @@ then four groups:
 - **Contribution** (closed): Diffuse, Specular, Visible In Render and Caustics.
 - **Transform** (open): Translate, Rotate, Scale, Uniform Scale and Rotate Order.
 
-The Shaping And Shadow tab holds the Shaping and Shadow groups, both open.
+The Shaping And Shadow tab holds Filters, then the Shaping and Shadow groups, both open.
 
 ## Inputs on every type
 
@@ -103,6 +103,20 @@ area-only renderers can disregard it.
 prim's XY plane through which a dome's environment enters, such as a window, so the
 renderer samples the dome where its light can reach the scene. A portal emits no light
 of its own. MoonRay has no portal light; USDRender warns that it ignores one.
+
+## Filters
+
+Filters is a prim pattern for the light's `filters` relationship, on the Shaping And
+Shadow tab and shown for every Light Type. It attaches the light filters USDLightFilter
+authors, so the filters modify this light.
+
+- A plain path is authored as a target as given, since filters normally come from other
+  nodes in the graph, merged in downstream.
+- A wildcard pattern matches only prims in this node's own layer. A match that is not a
+  light filter is left out, with a warning naming the first.
+- Blank authors nothing.
+
+Whether the filters change the render depends on the renderer; see USDLightFilter.
 
 ## Shaping
 

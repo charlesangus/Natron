@@ -184,7 +184,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: the script passes under Xvfb, and the screenshots go to the user, one file each.
   - size: M
 
-- [ ] M575.P4.T2 — Params→knob audit
+- [x] M575.P4.T2 — Params→knob audit (report .local/tmp/m575-audit.md, goes in the PR body: 0 In controls without a knob; 4 unlisted knobs, all justified; fix `pivot` label "Pivot Translate" → "Pivot" with the review fixes)
   - files: none (report)
   - approach: For each reference control listed in `## Scope`, give the knob that implements it (script name, label = readable script name, default) or its Out reason. Diff that against the knobs the two nodes actually create.
   - verify: the table is in the PR body; no In control is left without a knob, and no knob is left unlisted.

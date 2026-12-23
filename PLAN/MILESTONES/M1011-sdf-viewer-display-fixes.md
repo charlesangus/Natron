@@ -55,6 +55,7 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
   - approach: In `GeoVDBDisplayMesher::request` (~339-346), a request that excludes the in-flight key K1 sets `_abort`. A later request that includes K1 again drops it from the queue as "current", but leaves `_abort` set, so the worker aborts K1 (~409-413) and never re-queues it. When a request names the in-flight key, clear the pending abort, or re-queue the key once the abort is taken; choose whichever keeps the existing ordering semantics. Add a gtest modelled on `LaterRequestsReplaceEarlierOnes` (~233): hold K1 in the start hook, request {K2} and then {K1}, release, and expect K1 to land and the landed count to advance.
   - verify: the new gtest passes and fails with the fix reverted; the existing GeoVDBDisplayMesh tests pass.
   - size: M
+  - notes: 65835cdf27, test RequestNamingTheMeshInProgressKeepsIt. A narrower race remains, where the worker has already taken the abort before the re-request arrives: the first request legitimately aborted K1, so it was left. Verify pending the phase gate.
 
 - [ ] M1011.P2.T2 — Never show another node's mesh while a new one is pending
   - files: Gui/GeoDisplay.cpp, Tests/GeoDisplayMarkers_Test.cpp
@@ -66,7 +67,7 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
   - files: Engine/Geo/GeoVDBDisplayMesh.h, Engine/Geo/GeoVDBDisplayMesh.cpp, Tests/GeoVDBDisplayMesh_Test.cpp
   - approach: Set the display adaptivity to 0 (~48-51) and remove the raise to at least 0.3 above 10M active voxels (~189-199), so the viewer shows exactly VDB Convert's output (user, 2026-12-22). Update or remove the adaptivity tests that assert the old values. Keep the cache key's adaptivity component, so cached meshes from before the change aren't reused.
   - verify: GeoVDBDisplayMesh tests pass; the 1011.1.T1 comparison holds at the viewer's default adaptivity.
-  - size: M
+  - notes: 65835cdf27. Viewer-vs-convert tests now mesh at the default adaptivity. `geoVDBDisplayAdaptivity` keeps an unused grid parameter, because its callers are in GeoDisplay.cpp, which a parallel task was editing. Verify pending the phase gate.
 
 ## Phase 1011.3: Remaining suspects
 

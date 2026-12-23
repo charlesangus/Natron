@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906, M908 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g6 (run 51379832119, b0be7ad8d9): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each passed only on retry.
+
 - **2026-12-23 · flake · refs M908, M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops PR CI (run 51355176100, d709e5ebd7) debug ctest: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed twice (22 s, then 55.8 s); USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond failed once (2.27 s) and passed on retry. Rerunning failed jobs.
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 2 (run 51367937989, 0ec8d30188): USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory failed after 77 s (also failed its rerun; branch touches no USDRender GPU-memory code); USDRenderNodeTest and NatronUtilityRasterPart4 passed only on retry.
 - **2026-12-23 · flake · refs M906, M908 · from natron-executor-2**

@@ -96,6 +96,15 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 
 ## Decisions
 
+- 2026-12-23 — Review round 1 (Claude opus; Codex exhausted) found 1 major and 7 minor issues. 7 were fixed in fe6ac891ea:
+  - re-queue of an in-flight key whose abort was already taken;
+  - the probe is off until requested and leaves the LRU order untouched;
+  - an unknown-source mesh is dropped while a new one is pending;
+  - the `grid` parameter of `geoVDBDisplayAdaptivity` is removed, and a guard stops a voxel-count raise;
+  - guide re-adds are counted separately from rebuilds.
+
+  One was declined: adaptivity 0 now also covers the USD level-set path (`LevelSetDisplay.cpp`). That follows the user's decision that the viewer meshes SDFs at adaptivity 0 to match VDB Convert, so the Scope `Out` line for that path is narrowed to "except the shared adaptivity".
+
 - 2026-12-23 — Gate g6 on 562b46e4e2 is green apart from a known MoonRay abort flake, which went to the inbox for M906 - Gate Flakes Round 2. The GUI regression passed 176 of 176 checks, every step shows "DIVERGENCE: none", and f22_sdf_display passed 29 of 29. Gates g2 and g5 died on the Tests link OOM (M916 - Tests Link Runner OOM). PR #772 is open as a draft.
 
 - 2026-12-23 — P3 checks found no bugs; guard tests were added instead.

@@ -30,3 +30,5 @@ Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b):
 
 
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle gate 1 (run 51245942904, 46ad5228ca): retry-only passes for `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (122 s) and `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` (79 s); watchdog stall logs in shard 2.
+
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops gate 2 (run 51251496402, ddcc5346ba): retry-only passes for `NatronUtilityRasterPart4` and `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` (126 s).

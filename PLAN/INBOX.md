@@ -594,3 +594,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - **2026-12-23 · flake · refs M906, M916** — from natron-executor-8. M886 - Pyro Dissipate And Diffuse Microsolvers PR CI 51148825981 (36f185861f): release build `ld terminated with signal 9` (runner OOM, rerun); debug ctest retry-only passes for `ParticleSolverGpuGraphTest`, `NatronUtilityGoldenTest`, `USDRenderMoonRayTest`.
 
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers gate 2 (run 51195590373, 430bf6d21d): `USDRenderNodeTest` failed once and passed on retry.
+
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers gate 3 (run 51210241226, 809b69eded): `NatronUtilityRasterPart4` timed out (300 s) once and passed on retry.

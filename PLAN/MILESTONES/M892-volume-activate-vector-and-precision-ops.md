@@ -21,21 +21,21 @@ Covers what remains of PyroPostProcess (`Engine/Geo/Pyro/PyroPost.h:52-90`) with
 - Half precision on a level set: allowed.
 
 ## Phase 892.1: Nodes
-- [ ] M892.P1.T1 — VDBActivate
+- [x] M892.P1.T1 — VDBActivate
   - files: `Engine/Nodes/Geometry/VDBActivate.{h,cpp,reg.inc}` (new), docs, `Tests/Native/VDBActivate_Test.cpp` (new)
   - approach:
     - Use OpenVDB `tools::activate`, `deactivate` and `pruneInactive`.
     - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
   - verify: the culled voxel count matches expectations; bounds mode clips; prune reduces the leaf count.
   - size: M
-- [ ] M892.P1.T2 — VDBVectorMerge and VDBVectorSplit
+- [x] M892.P1.T2 — VDBVectorMerge and VDBVectorSplit
   - files: new node files, docs, `Tests/Native/VDBVector_Test.cpp` (new)
   - approach:
     - Convert `<name>.x/y/z` ↔ `<name>`, with a name-pattern knob.
     - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
   - verify: a split → merge round trip is exact.
   - size: M
-- [ ] M892.P1.T3 — Half precision and PyroPostProcess removal
+- [x] M892.P1.T3 — Half precision and PyroPostProcess removal
   - files: `Engine/Nodes/Geometry/VDBConvert.cpp`, `Engine/Nodes/Pyro/PyroPostProcess.{h,cpp,reg.inc}` (delete), `Engine/Geo/Pyro/PyroPost.{h,cpp}` (delete), `Tests/Native/PyroPost_Test.cpp` (delete), the VDBConvert test, CMake
   - approach:
     - Add a "16" option that writes half storage through the existing VDB file path.
@@ -44,3 +44,10 @@ Covers what remains of PyroPostProcess (`Engine/Geo/Pyro/PyroPost.h:52-90`) with
   - size: M
 
 **Verification gate:** full ctest green including `VDBActivate_Test`, `VDBVector_Test` and the VDBConvert test.
+
+## Decisions
+- 2026-12-23: Implemented in b4efec0cbd on milestone/m892-volume-activate-vector-and-precision-ops.
+- Region activation uses a mask grid and `topologyUnion`, not `tools::activate` (which only activates voxels holding a given value); cull uses `tools::deactivate`, prune `pruneInactive` (`pruneLevelSet` on SDFs). SDFs and bool grids skip the cull with a note.
+- VDBVectorMerge has a Vector Type knob (default Invariant); output is double if any component is double, int if all are int32, else float. Mismatched transforms resample into the `.x` grid.
+- VDBConvert precision "16" sits between Same and 32 (enum values shift; no backward compatibility).
+- `Tests/gui/m547_pyro_look.py` now uses 16-bit VDBConvert where it used PyroPostProcess; `Tests/gui/f22_vdb_menu.py` VDB_IDS gained the three new nodes.

@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906, M916 · from natron-executor-2**
+  PR #772 (M1011 - SDF Viewer Display Fixes) CI run 51333088285: the release build died linking with `ld terminated with signal 9`, and the failed jobs were re-run. Debug ctest: `NatronUtilityGoldenTest` passed only on retry.
+
 - **2026-12-23 · flake · refs M812** — from natron-executor-4. `RotoHoverSpeed24PointsEmptySpace.EmptySpaceHoverIsCheap` failed once and passed on retry in M906 - Gate Flakes Round 2's debug run 51335514194 (76615dc540, shard 2, 8-way repeat load alongside): `RotoHoverHitTest_Test.cpp:917`, median 6.18 ms against the 5 ms limit, test took 103 s. Timing check on a loaded debug runner.
 
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops gate 6 (run 51310241147, 73c139f20d): `NatronUtilityRasterPart4` passed only on retry.

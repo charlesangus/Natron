@@ -1172,11 +1172,15 @@ TEST(SceneGraphModel, InstanceRowsStayThroughEditsThatKeepThemAndCountAtTheIndex
     EXPECT_EQ(2, model.rowCount(group));
     EXPECT_EQ(QString::fromUtf8("[1] cube"), model.index(1, SceneGraphModel::eColumnName, group).data().toString());
     model.setInstanceIndexFrame(10., timeCodesPerSecond);
-    EXPECT_EQ(2, model.rowCount(group));
-    EXPECT_EQ(QString::fromUtf8("[1] ball"), model.index(1, SceneGraphModel::eColumnName, group).data().toString());
-    EXPECT_TRUE(model.canFetchMore(group));
-    model.fetchMore(group);
+    // The tester fetches like a view does on the frame change's dataChanged, and all three
+    // instances fit in one page, so the third row may already be there.
+    if (model.canFetchMore(group)) {
+        model.fetchMore(group);
+    }
     EXPECT_EQ(3, model.rowCount(group));
+    EXPECT_FALSE(model.canFetchMore(group));
+    EXPECT_EQ(QString::fromUtf8("[1] ball"), model.index(1, SceneGraphModel::eColumnName, group).data().toString());
+    EXPECT_EQ(QString::fromUtf8("[2] ball"), model.index(2, SceneGraphModel::eColumnName, group).data().toString());
     model.setInstanceIndexFrame(1., timeCodesPerSecond);
     EXPECT_EQ(2, model.rowCount(group));
     EXPECT_EQ(QString::fromUtf8("[0] cube"), model.index(0, SceneGraphModel::eColumnName, group).data().toString());

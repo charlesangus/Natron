@@ -3279,6 +3279,24 @@ private:
     std::size_t _stride = 0;
 };
 
+// hdMoonray keeps its buffers at their old size until an image of the new size arrives, and until
+// then its progress and convergence are still those of the render before: an engine kept across a
+// change of size has nothing of the render asked for to show before its colour is of that size.
+// True when the engine has no colour buffer, which the read that follows reports.
+bool
+moonRayColourIsOfSize(UsdImagingGLEngine* engine,
+                      int width,
+                      int height)
+{
+    HdRenderBuffer* const colour = engine->GetAovRenderBuffer(HdAovTokens->color);
+    if (!colour) {
+        return true;
+    }
+    colour->Resolve();
+
+    return ((int)colour->GetWidth() == width) && ((int)colour->GetHeight() == height);
+}
+
 float
 componentToFloat(HdFormat componentFormat,
                  const unsigned char* at)
@@ -4384,21 +4402,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 return true;
             };
 
-            // hdMoonray keeps its buffers at their old size until an image of the new size arrives,
-            // and until then its progress and convergence are still those of the render before: an
-            // engine kept across a change of size shows neither a pass nor a final frame of this
-            // render before its colour is of the size asked for.
             const auto colourSized = [&]() {
-                if (!moonRay) {
-                    return true;
-                }
-                HdRenderBuffer* const colour = engine->GetAovRenderBuffer(HdAovTokens->color);
-                if (!colour) {
-                    return true;
-                }
-                colour->Resolve();
-
-                return ((int)colour->GetWidth() == entry.width) && ((int)colour->GetHeight() == entry.height);
+                return !moonRay || moonRayColourIsOfSize(engine, entry.width, entry.height);
             };
 
             for (;;) {
@@ -4937,6 +4942,15 @@ RenderThread::cpuFrame(EngineEntry& entry,
         }
         exposeColor();
         entry.cpuPlanes |= 1u << HydraRender::ePlaneColor;
+        // An image may have arrived since the render's stats were read, and the colour above is then
+        // that newer one: a count read now is never short of the pixels it labels, so the next
+        // request does not return them again as a new image.
+        if (entry.partial && MoonRayAovs::isMoonRay(entry.renderer)) {
+            const int count = moonRayImageCountOf(entry.engine->GetRenderStats());
+            if (count >= 0) {
+                entry.partialImageCount = count;
+            }
+        }
     }
 
     if (wanted & (1u << HydraRender::ePlaneDepth)) {
@@ -8444,12 +8458,26 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             done = false;
             continue;
         }
+        int readImageCount = imageCount;
         if (publish) {
             lock.unlock();
             {
                 std::lock_guard<std::mutex> l(engineMutex);
                 read.reset(new Frame);
-                publish = engine && readFrame(v, read.get(), &error);
+                if (engine && moonRay && !moonRayColourIsOfSize(engine.get(), v.width, v.height)) {
+                    publish = false;
+                } else {
+                    publish = engine && readFrame(v, read.get(), &error);
+                }
+                if (publish && moonRay) {
+                    // An image may have arrived since the pass's stats were read, and the frame is
+                    // then that newer one: a count read now is never short of the pixels it labels,
+                    // so the next pass does not publish them again as a new image.
+                    VtDictionary after = engine->GetRenderStats();
+                    bool afterConverged = false;
+                    readAsStuckForTests(engineRenderer, &after, &afterConverged);
+                    readImageCount = moonRayImageCountOf(after);
+                }
             }
             lock.lock();
             if (quit) {
@@ -8467,7 +8495,10 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             read->samples = samples;
             read->generation = passGeneration;
             read->maxSamples = cap;
-            read->imageCount = imageCount;
+            read->imageCount = readImageCount;
+            if (readImageCount >= 0) {
+                lastImageCount = readImageCount;
+            }
             read->converged = finished;
             read->restart = restartIndex;
             read->serial = ++status.frames;

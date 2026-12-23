@@ -2766,7 +2766,8 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
 // each frame before the last carries a larger image count than the one before it, within the one
 // session, and pixels unlike it. The count is gone once the frame is complete, which can come a
 // pass before MoonRay says it converged: the last image is then published without a count, ahead
-// of the converged frame. That final frame is the image a one-shot render of the same scene gives.
+// of the converged frame, and may be the one the frame before it already showed, read as it
+// arrived. That final frame is the image a one-shot render of the same scene gives.
 TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImage)
 {
     if (!moonRayOrSkip()) {
@@ -2801,7 +2802,7 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImag
             EXPECT_EQ(frames.size() - 1, i) << "a converged frame before the last";
             continue;
         }
-        if (i > 0) {
+        if ((i > 0) && (frame.imageCount >= 0)) {
             EXPECT_FALSE(samePixels(frame, *frames[i - 1])) << "frame " << i << " shows what frame " << (i - 1) << " did";
         }
         if (frame.imageCount < 0) {
@@ -2854,6 +2855,51 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImag
         differing += same ? 0 : 1;
     }
     EXPECT_EQ(0u, differing) << "the final frame differs from the one-shot render";
+}
+
+// A view of a new size keeps the MoonRay engine, whose session goes on reporting the progress and
+// images of the frame of the old size until one of the new size arrives: no frame of the old size
+// is published, nor an error that it is not the size asked for, and the frame refines to
+// convergence at the new size.
+TEST_F(ProgressiveRenderTest, AMoonRayViewOfANewSizePublishesOnlyFramesOfThatSize)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(16);
+    settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(16);
+    settings["maxFps"] = PXR_NS::VtValue(120.f);
+    ASSERT_TRUE(start(settings, kMoonRayRendererId));
+    _render->setMaxSamples(2);
+    ASSERT_TRUE(waitUntil([this]() { return !_published.empty() && !_published.back()->converged; }, "a frame of the old size still refining"));
+
+    const ProgressiveRender::Status before = _render->getStatus();
+    const std::size_t mark = publishedCount();
+    const int kNewSize = 2 * kSize;
+    _view.width = kNewSize;
+    _view.height = kNewSize;
+    _render->setView(_view);
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+    ASSERT_TRUE(collectUntilDone(mark, &frames));
+    ASSERT_FALSE(frames.empty());
+    const std::size_t pixels = (std::size_t)kNewSize * (std::size_t)kNewSize;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const ProgressiveRender::Frame& frame = *frames[i];
+        // A pass of the old view may be published just after the mark, ahead of the restart.
+        if (frame.restart != frames.back()->restart) {
+            continue;
+        }
+        EXPECT_EQ(kNewSize, frame.width) << "frame " << i;
+        EXPECT_EQ(kNewSize, frame.height) << "frame " << i;
+        EXPECT_EQ(pixels * 4, frame.rgba.size()) << "frame " << i;
+    }
+    EXPECT_TRUE(frames.back()->converged);
+    // A stall watch firing on a slow runner makes the engine again too, which says nothing of the size change.
+    const ProgressiveRender::Status after = _render->getStatus();
+    const std::size_t remakes = (after.stallRemakes - before.stallRemakes) + (after.unseenRemakes - before.unseenRemakes) + (after.mismatchRemakes - before.mismatchRemakes);
+    std::printf("[   NOTE   ] %zu frames at the new size, %zu engines made, %zu of them remakes\n", frames.size(), (std::size_t)(after.engines - before.engines), remakes);
+    EXPECT_EQ(remakes, (std::size_t)(after.engines - before.engines)) << "the size change made the engine again, so the old frame was never in its buffers";
 }
 
 // MoonRay reports no reset counts: an edit restarts its render in place, and its frames are

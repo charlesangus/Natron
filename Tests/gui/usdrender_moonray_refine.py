@@ -17,6 +17,7 @@ import hashlib
 import os
 import re
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -150,24 +151,24 @@ try:
         by_count = {}
         shots_taken = 0
         seen_counter = False
-        waited_ms = 0
-        while waited_ms < REFINE_TIMEOUT_S * 1000:
+        deadline = time.monotonic() + REFINE_TIMEOUT_S
+        while time.monotonic() < deadline:
             c = counter()
             if c is not None:
                 seen_counter = True
                 digest = picture_hash()
                 if digest is not None and digest not in images:
                     images.append(digest)
-                    by_count.setdefault(c[0], set()).add(digest)
+                    # An image is filed under its count only if the counter held still across the
+                    # grab, so a repaint between the two reads cannot put it under another count.
+                    if counter() == c:
+                        by_count.setdefault(c[0], set()).add(digest)
                     if shots_taken < SHOTS and len(images) > shots_taken:
                         shots_taken += 1
                         shot("usdrender-moonray-refine-step%d.png" % shots_taken)
-                elif digest is not None:
-                    by_count.setdefault(c[0], set()).add(digest)
             elif seen_counter:
                 break
             yield ("sleep", SAMPLE_MS)
-            waited_ms += SAMPLE_MS
         if not seen_counter:
             shot("usdrender-moonray-refine-no-counter.png")
             report("NOTE viewer messages without a counter: %r" % (guitest.viewer_messages(),))

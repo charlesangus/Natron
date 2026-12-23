@@ -852,12 +852,16 @@ TEST_F(USDRenderMoonRayTest, ARefiningRequestOfANewSizeReturnsOnlyFramesOfThatSi
     const std::size_t newValues = (std::size_t)kSize * (std::size_t)kSize * 4;
     int partials = 0;
     bool convergedSeen = false;
+    std::uint64_t buildsAfterFirst = 0;
     TestWatchdog::setPhase("refine at the new size until converged");
     for (int i = 0; (i < kMaxRequests) && !convergedSeen; ++i) {
         request.sequence = ++sequence;
         HydraRender::Result result;
         std::string error;
         ASSERT_TRUE(HydraRender::render(request, &result, &error)) << "request " << request.sequence << ": " << error;
+        if (i == 0) {
+            buildsAfterFirst = HydraRender::getEngineBuildCount();
+        }
         ASSERT_EQ(newValues, result.rgba.size()) << "request " << request.sequence << ", partial " << result.partial;
         if (!result.partial) {
             convergedSeen = true;
@@ -867,9 +871,11 @@ TEST_F(USDRenderMoonRayTest, ARefiningRequestOfANewSizeReturnsOnlyFramesOfThatSi
         ++partials;
     }
     TestWatchdog::setPhase("test body");
-    std::printf("[   NOTE   ] %d partial frames at the new size, %llu engines made\n", partials, (unsigned long long)(HydraRender::getEngineBuildCount() - builds));
+    // A stall watch firing later, on a slow runner, makes the engine again too: only the first
+    // request of the new size tells whether the size change did.
+    std::printf("[   NOTE   ] %d partial frames at the new size, %llu engines made, %llu after the first request\n", partials, (unsigned long long)(HydraRender::getEngineBuildCount() - builds), (unsigned long long)(HydraRender::getEngineBuildCount() - buildsAfterFirst));
     EXPECT_TRUE(convergedSeen) << "no converged frame in " << kMaxRequests << " requests";
-    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the size change made the engine again, so the old frame was never in its buffers";
+    EXPECT_EQ(builds, buildsAfterFirst) << "the size change made the engine again, so the old frame was never in its buffers";
     EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
 }
 

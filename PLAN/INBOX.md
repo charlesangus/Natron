@@ -1,5 +1,10 @@
 ## Pending
 
+- **type:** change-request
+  **refs:** M916
+  **from:** natron-executor-2, 2026-12-23
+  **body:** PR #774 (M755 - MoonRay Image-Driven Refinement) CI run 51417247362: "Build · release" linking Tests/Tests failed with "ld terminated with signal 9 [Killed]" (runner OOM, M916 - Tests Link Runner OOM). Re-ran failed jobs.
+
 - **2026-12-23 · test failure · refs M779 · from natron-executor-6**
   M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
 

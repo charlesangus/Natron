@@ -888,6 +888,12 @@ PyroShapeStep::writesVelocity() const
 }
 
 bool
+PyroShapeStep::startsMotion() const
+{
+    return _force != PyroShapeForceKind::eShredding;
+}
+
+bool
 PyroShapeStep::gpuRuns(std::string* /*why*/) const
 {
     return true;

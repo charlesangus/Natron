@@ -25,18 +25,13 @@
 
 #include "PyroVortexConfine.h"
 
-#include <cstddef>
 #include <memory>
-#include <vector>
 
-#include "Engine/AppManager.h"
-#include "Engine/ContentHasher.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
-#include "Engine/Nodes/Image/CurveSnapshot.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -64,7 +59,6 @@ PyroVortexConfine::nodeSpec() const
 void
 PyroVortexConfine::initializeKnobs()
 {
-    const PyroControlSettings control;
     const KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     _amount = geoAddDoubleKnob(this, page, tr("Amount").toStdString(), kPyroVortexConfineParamAmount,
@@ -73,61 +67,20 @@ PyroVortexConfine::initializeKnobs()
                                    .toStdString(),
                                kDefaultAmount, 0., 2.);
 
-    _useControlField = geoAddBoolKnob(this, page, tr("Use Control Field").toStdString(), kPyroVortexConfineParamUseControlField,
-                                      tr("Scales the push in each voxel by Control Field, mapped from Control Range and, when "
-                                         "Remap Control Field is on, passed through Control Ramp.")
-                                          .toStdString(),
-                                      control.use);
-    _controlField = geoAddStringKnob(this, page, tr("Control Field").toStdString(), kPyroVortexConfineParamControlField,
-                                     tr("The scalar field that scales the push. A field the solve does not hold leaves the push "
-                                        "at full strength.")
-                                         .toStdString(),
-                                     control.field);
+    addControlFieldKnobs(page,
+                         tr("Scales the push in each voxel by Control Field, mapped from Control Range and, when Remap "
+                            "Control Field is on, passed through Control Ramp.")
+                             .toStdString(),
+                         tr("The scalar field that scales the push. A field the solve does not hold leaves the push at "
+                            "full strength.")
+                             .toStdString(),
+                         tr("The share of the push a voxel gets, by its Control Field value mapped from Control Range.").toStdString());
 
-    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Control Range").toStdString(), 2);
-    range->setName(kPyroVortexConfineParamControlRange);
-    range->setHintToolTip(tr("The values of Control Field mapped to 0 and 1; values outside are clamped. With both equal, "
-                             "values from the first one up map to 1 and the rest to 0.")
-                              .toStdString());
-    range->setDefaultValue(control.remap.range[0], 0);
-    range->setDefaultValue(control.remap.range[1], 1);
-    page->addKnob(range);
-    _controlRange = range;
-
-    KnobButtonPtr compute = createKnob<KnobButton>(tr("Compute Control Range").toStdString());
-    compute->setName(kPyroVortexConfineParamComputeControlRange);
-    compute->setHashExempt(true);
-    compute->setHintToolTip(tr("Sets Control Range to the smallest and largest value of Control Field in the last frame "
-                               "solved and held in memory by the PyroSolver this node's chain feeds.")
+    addExportGuideFieldKnob(page,
+                            tr("Writes the vorticity magnitude, the size of the swirl the push works from, into a "
+                               "scalar field of the solve named after this node with \"_guide\" appended. The "
+                               "PyroSolver adds it to its output after Export Fields.")
                                 .toStdString());
-    page->addKnob(compute);
-    _computeControlRange = compute;
-
-    _remapControlField = geoAddBoolKnob(this, page, tr("Remap Control Field").toStdString(), kPyroVortexConfineParamRemapControlField,
-                                        tr("Passes Control Field, once mapped from Control Range, through Control Ramp. Off "
-                                           "uses the mapped value as it is.")
-                                            .toStdString(),
-                                        control.remap.remap);
-
-    KnobParametricPtr ramp = createKnob<KnobParametric>(tr("Control Ramp").toStdString(), 1);
-    ramp->setName(kPyroVortexConfineParamControlRamp);
-    ramp->setHintToolTip(tr("The share of the push a voxel gets, by its Control Field value mapped from Control Range.").toStdString());
-    ramp->setParametricRange(0., 1.);
-    ramp->setDisplayMinimumsAndMaximums(std::vector<double>(1, 0.), std::vector<double>(1, 1.));
-    for (const double key : { 0., 1. }) {
-        StatusEnum stat = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, key, key, eKeyframeTypeLinear);
-        Q_UNUSED(stat);
-    }
-    ramp->setDefaultCurvesFromCurves();
-    page->addKnob(ramp);
-    _controlRamp = ramp;
-
-    _exportGuideField = geoAddBoolKnob(this, page, tr("Export Guide Field").toStdString(), kPyroVortexConfineParamExportGuideField,
-                                       tr("Writes the vorticity magnitude, the size of the swirl the push works from, into a "
-                                          "scalar field of the solve named after this node with \"_guide\" appended. Name it in "
-                                          "the PyroSolver's Export Fields to output it.")
-                                           .toStdString(),
-                                       false);
 } // PyroVortexConfine::initializeKnobs
 
 PyroVortexSettings
@@ -136,46 +89,9 @@ PyroVortexConfine::readSettings(double time,
 {
     PyroVortexSettings s;
     s.amount = geoKnobValueAt<double>(_amount, kDefaultAmount, time, view);
-    PyroControlSettings& c = s.control;
-    c.use = geoKnobValueAt<bool>(_useControlField, c.use, time, view);
-    const std::vector<std::string> names = pyroSplitNames(geoKnobValueAt<std::string>(_controlField, c.field, time, view));
-    c.field = names.empty() ? std::string() : names.front();
-    c.remap.range[0] = geoKnobValueAt<double>(_controlRange, c.remap.range[0], time, view, 0);
-    c.remap.range[1] = geoKnobValueAt<double>(_controlRange, c.remap.range[1], time, view, 1);
-    c.remap.remap = geoKnobValueAt<bool>(_remapControlField, c.remap.remap, time, view);
-    if (const KnobParametricPtr ramp = _controlRamp.lock()) {
-        const CurveSnapshot curve(ramp->getParametricCurve(0));
-        c.remap.ramp.resize(kPyroControlRampSamples);
-        for (int i = 0; i < kPyroControlRampSamples; ++i) {
-            c.remap.ramp[static_cast<std::size_t>(i)] = (float)curve.valueAt((double)i / (double)(kPyroControlRampSamples - 1));
-        }
-    }
+    s.control = readControlSettings(time, view);
 
     return s;
-} // PyroVortexConfine::readSettings
-
-std::string
-PyroVortexConfine::guideFieldName() const
-{
-    const NodePtr node = getNode();
-
-    return (node ? node->getScriptName_mt_safe() : std::string(PLUGINID_NATRON_PYROVORTEXCONFINE)) + "_guide";
-}
-
-// Export Guide Field can be animated, so the name is folded in whatever it holds now: a rename
-// must re-solve the frames that wrote the guide under the old name.
-void
-PyroVortexConfine::appendNodeContentHash(ContentHasher& h) const
-{
-    h.appendString(guideFieldName());
-}
-
-void
-PyroVortexConfine::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
-{
-    if (const NodePtr node = getNode()) {
-        node->markHashDirty();
-    }
 }
 
 PyroMicrosolverStepConstPtr
@@ -183,32 +99,7 @@ PyroVortexConfine::makeStep(double substepTime,
                             ViewIdx view,
                             const PyroMicrosolverInputs& /*inputs*/) const
 {
-    const bool guide = geoKnobValueAt<bool>(_exportGuideField, false, substepTime, view);
-
-    return std::make_shared<PyroVortexConfineStep>(readSettings(substepTime, view), guide ? guideFieldName() : std::string());
-}
-
-void
-PyroVortexConfine::refreshEnabledKnobs()
-{
-    const KnobBoolPtr use = _useControlField.lock();
-    const KnobBoolPtr remap = _remapControlField.lock();
-    const bool controlled = use && use->getValue();
-    setKnobEnabled(_controlField, controlled);
-    setKnobEnabled(_controlRange, controlled);
-    setKnobEnabled(_computeControlRange, controlled);
-    setKnobEnabled(_remapControlField, controlled);
-    setKnobEnabled(_controlRamp, controlled && remap && remap->getValue());
-}
-
-void
-PyroVortexConfine::computeControlRange()
-{
-    computeRangeOnDownstreamSolver(_controlField, _controlRange, _computeControlRange,
-                                   tr("Compute Control Range needs a PyroSolver downstream of this node, on whose solved frame "
-                                      "held in memory it reads the control field: connect the chain to a Forces input and solve a "
-                                      "frame first.")
-                                       .toStdString());
+    return std::make_shared<PyroVortexConfineStep>(readSettings(substepTime, view), guideFieldAt(substepTime, view));
 }
 
 bool
@@ -218,27 +109,13 @@ PyroVortexConfine::knobChanged(KnobI* k,
                                double /*time*/,
                                bool /*originatedFromMainThread*/)
 {
-    const KnobButtonPtr button = _computeControlRange.lock();
-    if (button && (k == button.get())) {
-        computeControlRange();
-
-        return true;
-    }
-    const KnobBoolPtr use = _useControlField.lock();
-    const KnobBoolPtr remap = _remapControlField.lock();
-    if ((use && (k == use.get())) || (remap && (k == remap.get()))) {
-        refreshEnabledKnobs();
-
-        return true;
-    }
-
-    return false;
+    return controlKnobChanged(k);
 }
 
 void
 PyroVortexConfine::onKnobsLoaded()
 {
-    refreshEnabledKnobs();
+    refreshControlKnobs();
 }
 
 // A new node loads no knobs, so its enabled states come from the defaults here.
@@ -246,7 +123,7 @@ void
 PyroVortexConfine::onEffectCreated(bool /*mayCreateFileDialog*/,
                                    const CreateNodeArgs& /*args*/)
 {
-    refreshEnabledKnobs();
+    refreshControlKnobs();
 }
 
 NATRON_NAMESPACE_EXIT

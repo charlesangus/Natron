@@ -479,9 +479,11 @@ private:
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The exported fields of the solved state @p solved, and an info message naming the fields it lacks.
+    // The exported fields of the solved state @p solved, then those of @p guides it holds, and an
+    // info message naming the exported fields it lacks.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
+                                   const std::vector<std::string>& guides,
                                    std::string* note) const;
 
     // What solving a frame reported.
@@ -490,10 +492,17 @@ private:
         bool warning = false;
     };
 
-    // Outputs the exported fields of solved frame @p frame of @p solved, never null, and posts
-    // @p notes with the missing export fields, or clears the message posted when there are neither.
+    // The guide fields the Forces chain's Export Guide Field toggles name at @p frame. They come from
+    // the knobs, which the solve hash covers, so a frame read back from the cache or a checkpoint
+    // outputs the same guides as one just solved.
+    std::vector<std::string> guideFieldsAt(int frame,
+                                           ViewIdx view) const WARN_UNUSED_RETURN;
+
+    // Outputs the exported fields and guides of solved frame @p frame of @p solved, never null, and
+    // posts @p notes with the missing export fields, or clears the message posted when there are neither.
     StatusEnum outputFrame(const GeoDetailConstPtr& solved,
                            int frame,
+                           ViewIdx view,
                            const FrameNotes& notes,
                            GeoDetailConstPtr* outputDetail);
 

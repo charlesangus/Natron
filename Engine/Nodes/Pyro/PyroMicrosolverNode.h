@@ -34,21 +34,33 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/ViewIdx.h"
 
+#define kPyroMicrosolverParamUseControlField "useControlField"
+#define kPyroMicrosolverParamControlField "controlField"
+#define kPyroMicrosolverParamControlRange "controlRange"
+#define kPyroMicrosolverParamComputeControlRange "computeControlRange"
+#define kPyroMicrosolverParamRemapControlField "remapControlField"
+#define kPyroMicrosolverParamControlRamp "controlRamp"
+#define kPyroMicrosolverParamExportGuideField "exportGuideField"
+
 NATRON_NAMESPACE_ENTER
 
+class ContentHasher;
 class PyroSolver;
 
-/** @brief What a microsolver's side inputs hold at the substep a step is made for. */
+/** @brief What the solver gives a microsolver for the substep a step is made for, besides its knobs. */
 struct PyroMicrosolverInputs {
     // Indexed by input number; null for an input that is not a side input or is not connected.
     std::vector<GeoDetailConstPtr> geometry;
     // Indexed alike and null alike: the geometry's volumes on the simulation's tiles at the substep.
     std::vector<PyroSideInputTilesConstPtr> tiles;
+    // The simulated seconds one frame spans, Time Scale included; 0 when the frame rate is unknown.
+    double secondsPerFrame = 0.;
 };
 
 /**
@@ -93,6 +105,16 @@ public:
     /** @brief The numbers of the inputs that carry geometry makeStep() reads. None by default. */
     virtual std::vector<int> sideInputs() const;
 
+    /** @brief The field Export Guide Field writes: the script name followed by "_guide". */
+    std::string guideFieldName() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The field Export Guide Field has this node's step write at @p time, or empty when the
+     * toggle is off there or the node has none.
+     **/
+    std::string guideFieldAt(double time,
+                             ViewIdx view) const WARN_UNUSED_RETURN;
+
     virtual bool refusesInputNode(int inputNb,
                                   const Node& upstream,
                                   std::string* reason) const OVERRIDE WARN_UNUSED_RETURN;
@@ -121,7 +143,45 @@ protected:
                                         const KnobButtonWPtr& button,
                                         const std::string& noSolverMessage);
 
+    /**
+     * @brief Adds Use Control Field, Control Field, Control Range, Compute Control Range, Remap
+     * Control Field and Control Ramp to @p page, with the tooltips of the three that say what the
+     * control scales.
+     **/
+    void addControlFieldKnobs(const KnobPagePtr& page,
+                              const std::string& useHint,
+                              const std::string& fieldHint,
+                              const std::string& rampHint);
+
+    /** @brief Adds Export Guide Field to @p page, off by default. */
+    void addExportGuideFieldKnob(const KnobPagePtr& page,
+                                 const std::string& hint);
+
+    /** @brief The control field knobs at @p time; the defaults when the node has none. */
+    PyroControlSettings readControlSettings(double time,
+                                            ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /** @brief Enables the control field knobs as Use Control Field and Remap Control Field ask. */
+    void refreshControlKnobs();
+
+    /**
+     * @brief Handles a change of @p k when it is one of the control field knobs: true when it was,
+     * the knobs then refreshed or the range computed.
+     **/
+    bool controlKnobChanged(KnobI* k) WARN_UNUSED_RETURN;
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+
+    virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE;
+
 private:
+    KnobBoolWPtr _useControlField;
+    KnobStringWPtr _controlField;
+    KnobDoubleWPtr _controlRange;
+    KnobButtonWPtr _computeControlRange;
+    KnobBoolWPtr _remapControlField;
+    KnobParametricWPtr _controlRamp;
+    KnobBoolWPtr _exportGuideField;
     // The message computeRangeOnDownstreamSolver() last posted; main thread only.
     std::string _rangePosted;
 };

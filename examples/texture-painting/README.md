@@ -1,8 +1,8 @@
 # Texture painting example
 
 A UV sphere with a textured material, painted in the Viewer's 3D view with USDTexturePaint, with a camera
-projection to paint through and baking to UDIM files. Node names are the defaults; each node's label says
-what it is for, and four backdrops group the graph left to right.
+projection to paint through and baking to UDIM files. Node names are the defaults, and four labelled
+backdrops group the graph left to right.
 
 ## Building the project
 

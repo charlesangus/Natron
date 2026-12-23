@@ -4,7 +4,7 @@
     NatronRenderer -t examples/texture-painting/make_example.py [out.ntpz]
 
 The output defaults to texture-painting.ntpz beside this script (or $NATRON_EXAMPLE_OUT). Node names are
-the defaults (CheckerBoard1, USDSphere1, ...); each node's label says what it is for. Strokes cannot be
+the defaults (CheckerBoard1, USDSphere1, ...); the four backdrops are headed by their Label text. Strokes cannot be
 authored from Python, so the project opens unpainted; Tests/gui/f11_texture_painting_example.py paints a first
 session through the Viewer and is the variant the GUI gate runs. See README.md.
 """
@@ -36,11 +36,10 @@ def default_output():
 def build(app):
     """Creates the graph in app and returns {role: node}. Raises RuntimeError on a missing plugin or knob."""
 
-    def make(plugin_id, label, x, y):
+    def make(plugin_id, x, y):
         node = app.createNode(plugin_id)
         if node is None:
             raise RuntimeError("cannot create " + plugin_id)
-        node.setLabel(label)
         node.setPosition(x, y)
         return node
 
@@ -60,7 +59,8 @@ def build(app):
             centreline.set(0.0)
 
     def backdrop(label, x, y, w, h):
-        b = make("Backdrop", label, x, y)
+        b = make("Backdrop", x, y)
+        knob(b, "Label").setValue(label)
         b.setSize(w, h)
         return b
 
@@ -70,18 +70,18 @@ def build(app):
     backdrop("4. Bake", 1180, 280, 340, 260)
 
     # Texture: CheckerBoard1 -> USDPreviewSurface1 (Diffuse Color input) -> USDSphere1 (Material input).
-    base = make("CheckerBoard", "Base texture", 0, 60)
+    base = make("CheckerBoard", 0, 60)
     checker(base, 64.0, ((0.9, 0.85, 0.7), (0.35, 0.2, 0.1)))
-    surface = make("USDPreviewSurface", "Material", 300, 60)
-    sphere = make("USDSphere", "Sphere (has UVs)", 600, 60)
+    surface = make("USDPreviewSurface", 300, 60)
+    sphere = make("USDSphere", 600, 60)
     # Projection: the camera is part of the scene so Bg2 can project through it.
-    camera = make("USDCamera", "Projection camera", 300, 400)
+    camera = make("USDCamera", 300, 400)
     knob(camera, "translate").set(0.0, 0.0, 3.0)
-    source = make("CheckerBoard", "Projection source", 600, 400)
+    source = make("CheckerBoard", 600, 400)
     checker(source, 270.0, ((0.1, 0.7, 0.9), (0.95, 0.8, 0.1)))
-    merge = make("USDMerge", "Scene + camera", 950, 60)
+    merge = make("USDMerge", 950, 60)
     # Paint
-    paint = make("USDTexturePaint", "Paint", 1260, 60)
+    paint = make("USDTexturePaint", 1260, 60)
     knob(paint, "tileResolution").setValue(TILE_RESOLUTION_1K)
     knob(paint, "bakeOutputPath").setValue(PAINT_PATH)
     knob(paint, "bg2Projection").setValue(BG2_PROJECTION_CAMERA)
@@ -93,7 +93,7 @@ def build(app):
     if viewer is not None:
         viewer.setPosition(1600, 60)
     # Bake: the base material alone, to files under the project folder.
-    bake = make("USDBakeTextures", "Bake textures", 1260, 400)
+    bake = make("USDBakeTextures", 1260, 400)
     knob(bake, "filename").setValue(BAKE_PATH)
     knob(bake, "resolution").setValue(BAKE_SIZE)
     knob(bake, "frameRange").setValue(FRAME_RANGE_MANUAL)

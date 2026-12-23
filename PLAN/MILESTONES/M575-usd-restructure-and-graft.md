@@ -138,7 +138,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtests check that a local reference and an inherits are cleared (the prim composes without them), a payload is cleared without loading it, and an arc inside a referenced asset stays, with the warning naming it.
   - size: M
 
-- [ ] M575.P2.T7 — USDRestructure docs
+- [x] M575.P2.T7 — USDRestructure docs (c5c41a93ee)
   - files: `Engine/Nodes/Scene/docs/USDRestructure.md`
   - approach: In the style of `docs/USDXformPrim.md`, cover each operation and knob, the Auto/Relocate/Reference rules (USDRead content always uses Reference), link following, nested matches, Remove Arcs' limits, and errors. Add "Tolerance: none recorded." and no reference-app names.
   - verify: a reviewer reads the doc against the knob list in `USDRestructure.cpp`; every knob is described, and a grep for Houdini, Solaris, Gaffer, Katana and Nuke finds nothing.

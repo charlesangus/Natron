@@ -162,6 +162,11 @@ VDBConvert::apply(GeoDetailBuilder& builder,
             if (!grid) {
                 return false;
             }
+            if (((params.vdbPrecision == eGeoVDBPrecision32) || (params.vdbPrecision == eGeoVDBPrecision64)) && grid->saveFloatAsHalf()) {
+                openvdb::GridBase::Ptr full = grid->copyGrid();
+                full->setSaveFloatAsHalf(false);
+                grid = full;
+            }
             break;
         case eVDBConvertClassFogToSDF:
             if (fog && scalar) {
@@ -272,6 +277,10 @@ VDBConvert::initializeKnobs()
     {
         std::vector<ChoiceOption> precisions;
         precisions.push_back(ChoiceOption("same", tr("Same").toStdString(), tr("Keep the precision.").toStdString()));
+        precisions.push_back(ChoiceOption("16", tr("16-bit").toStdString(),
+                                          tr("Half floats: 32-bit values rounded to half precision and stored as "
+                                             "half floats in a .vdb file. Integer grids take 32 bits.")
+                                              .toStdString()));
         precisions.push_back(ChoiceOption("32", tr("32-bit").toStdString(), ""));
         precisions.push_back(ChoiceOption("64", tr("64-bit").toStdString(), ""));
         _vdbPrecision = geoAddChoiceKnob(this, page, tr("VDB Precision").toStdString(), kVDBConvertParamVDBPrecision,

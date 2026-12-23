@@ -231,7 +231,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: a debug fast gate shows the suite under its new timeout with margin; Decisions records the serial times and where a future mcrt core would land.
   - size: M
 
-- [ ] M906.P7.T5 — Confirm M846 ended the USDRenderRefine engine-lost flake
+- [x] M906.P7.T5 — Confirm M846 ended the USDRenderRefine engine-lost flake
   - files: `Tests/Scene/USDRenderRefine_Test.cpp` (`MoonRayRefinesUpToTheSettingsSamples` ~456, `TearDown` ~276-280 calling `HydraRender::forget(this)`)
   - approach:
     - Three reports, 2026-12-14 and 2026-12-16 (runs 49392396971, 49420331993, 49691748164), predate or race M846 - USDRender Refine Stale Owner Fix's merge (e4365416b5, 2026-12-16 00:32).
@@ -606,3 +606,4 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - 2026-12-23 — P5.T1 release: `--repeat-test USDRenderViewerRefine:30 --repeat-parallel 8` on main 93424c738d (scratch branch `ne4/m906-main-repeats`), run 51239453791: passed 30 of 30, zero FAILED lines; the run's full ctest also had no retries. Debug repeat pending.
 - 2026-12-23 — P7.T4 crash half (code d1a0b636cd): the shared MoonRay fixture (`MoonRayShaderTestUtils.h`) holds a `LogCapture` per test and prints the last 200 notices on failure or "exited due to signal". A future mcrt core lands nowhere in today's gates: the ctest legs run in a container whose `core_pattern` is the host's (piped), so test.sh only logs that; where the pattern is writable it writes cores into `ctest-logs/stall-shard<N>/`, already uploaded. A runner pre-step (`sudo sysctl kernel.core_pattern=...` on the hosted VM, which shares the kernel) would get cores into gates; not done without a second occurrence (task rule). The timeout half needs serial times and is still open.
 - 2026-12-23 — P2.T1 debug: the same repeat on main in debug, run 51239301002: passed 30 of 30, zero FAILED lines in the repeat. Worst stop fractions: STMap 0.137 (347 ms), LensDistortion 0.118, Roto 0.101, SplineWarp 0.070. With release (51227265996) also clean, M835's retry holds: **P2.T2 not needed**, checked off as such. STMap's worst (0.165 of 0.25, release) is inside the bound with margin, so no event-based abort for it either. The run's ctest failed only on `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (M908's, Scope: Out), reported to M908.
+- 2026-12-23 — P7.T5: `--repeat-test USDRenderRefine:30 --repeat-parallel 8` on main 93424c738d, release run 51250365006: passed 30 of 30, zero FAILED lines, and the full ctest had no retries. M846 ended the engine-lost flake.

@@ -68,10 +68,19 @@
 #define kSplineWarpParamShutter "shutter"
 #define kSplineWarpParamOutputMask "outputMask"
 #define kSplineWarpParamCropToFormat "cropToFormat"
+#define kSplineWarpParamOutputUV "outputUV"
+#define kSplineWarpParamOutputUVLayer "outputUVLayer"
+#define kSplineWarpParamOutputVector "outputVector"
+#define kSplineWarpParamOutputVectorLayer "outputVectorLayer"
 
 // The channel outputMask writes the warped cookie mask to by default.
 #define kSplineWarpOutputMaskLayer "SplineWarpMask"
 #define kSplineWarpOutputMaskChannel "A"
+
+// The layers outputUV and outputVector write to by default: source UVs as U, V, B = 0 and A, and
+// the backward displacement as X and Y.
+#define kSplineWarpOutputUVLayer "SplineWarpUV"
+#define kSplineWarpOutputVectorLayer "SplineWarpVector"
 
 #define kSplineWarpSolverTps "tps"
 #define kSplineWarpSolverMesh "mesh"
@@ -217,9 +226,49 @@ public:
     virtual void addProducedPlanes(double time, ViewIdx view, std::list<ImageLayerDesc>* planes) OVERRIDE FINAL;
 
     /**
+     * @brief Every channel of a data plane is written, whatever the node's channel selection.
+     **/
+    virtual void addProducedPlanesChannels(double time,
+                                           ViewIdx view,
+                                           const std::list<ImageLayerDesc>& outputPlanes,
+                                           ProcessChannelsPerPlaneMap* processChannelsPerPlane) OVERRIDE FINAL;
+
+    /**
      * @brief The outputMask layer, one channel, when addProducedPlanes() produces it.
      **/
     bool getOutputMaskLayer(double time, ViewIdx view, ImageLayerDesc* layer) const;
+
+    enum DataPlaneEnum {
+        eDataPlaneNone,
+        // Source UVs normalised to the Source's format, for STMap.
+        eDataPlaneUV,
+        // The backward displacement in full-resolution pixels, for IDistort.
+        eDataPlaneVector
+    };
+
+    /**
+     * @brief The layer the data plane kind is written to, while its knob is on and its layer
+     * selector names a layer other than colour that neither outputMask nor, for the vectors, the
+     * UVs already write.
+     **/
+    bool getOutputDataLayer(DataPlaneEnum kind, double time, ViewIdx view, ImageLayerDesc* layer) const;
+
+    // Which data plane plane is, eDataPlaneNone for the warped Source and the outputMask plane.
+    DataPlaneEnum getDataPlaneKind(const ImageLayerDesc& plane, double time, ViewIdx view) const;
+
+    bool isDataPlane(const ImageLayerDesc& plane, double time, ViewIdx view) const
+    {
+        return getDataPlaneKind(plane, time, view) != eDataPlaneNone;
+    }
+
+    // Whether either data plane is produced at time.
+    bool hasDataPlane(double time, ViewIdx view) const;
+
+    // Whether Output UV or Output Vector is on at time, whatever its layer selector resolves to.
+    bool isDataOutputOn(double time, ViewIdx view) const;
+
+    // The default layer of kind, with its channels.
+    static ImageLayerDesc defaultOutputDataLayer(DataPlaneEnum kind);
 
     /**
      * @brief The times a render at time averages: with motion blur, the centres of motionBlur's
@@ -474,8 +523,19 @@ private:
     // can show a layer no input carries.
     void registerOutputMaskLayer();
 
+    // Adds a data selector's default layer to the project's layers while it is selected, as
+    // registerOutputMaskLayer() does.
+    void registerOutputDataLayers();
+    // Enables each data layer selector while its knob is on.
+    void updateDataKnobsEnabled();
+
     // The Source's region of definition at full scale, null without a Source or when it fails.
     RectD getSourceBounds(double time, ViewIdx view);
+
+    // The rect the UV data plane spans from 0 to 1, in pixels at scale: the domain an STMap over
+    // the Source maps the UVs back into, the Source's format or, without one, its region of
+    // definition. Null without a Source.
+    RectI getUVDomain(double time, ViewIdx view, const RenderScale& scale);
 
     /**
      * @brief The warps a render at time averages, as getRenderTimes() gives their times. False
@@ -539,6 +599,10 @@ private:
     // The layer refreshOutputMaskLayer() last saw produced, empty for none. Main thread only.
     std::string _outputMaskLayer;
     KnobBoolWPtr _cropToFormat;
+    KnobBoolWPtr _outputUV;
+    KnobLayerSelectWPtr _outputUVLayer;
+    KnobBoolWPtr _outputVector;
+    KnobLayerSelectWPtr _outputVectorLayer;
     MapInput _map;
     // While syncAmountKnobs() sets the amount knobs, which must not write back.
     bool _syncingAmounts;

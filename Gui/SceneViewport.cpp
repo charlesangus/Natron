@@ -1001,6 +1001,28 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<bool> exclusiveOwed { false };
     std::function<void()> readEnded;
 
+    // A shared_mutex is let go by the thread that took it, so a test's hold has a thread of its own.
+    struct StageHold {
+        std::thread thread;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool held = false;
+        bool release = false;
+
+        ~StageHold()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                release = true;
+            }
+            changed.notify_all();
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    };
+    std::unique_ptr<StageHold> stageHold;
+
     // A deferred stage load can become ready on the teardown thread after the renderer is gone, so
     // the stage's wake goes through this shared gate and clearing the callback waits out a call
     // in flight.
@@ -6955,6 +6977,37 @@ SceneViewportRenderer::setReadEndedCallback(const std::function<void()>& callbac
 }
 
 void
+SceneViewportRenderer::holdStageForTests(bool hold)
+{
+    if (!hold) {
+        if (!_imp->stageHold) {
+            return;
+        }
+        _imp->stageHold.reset();
+        if (_imp->readEnded) {
+            _imp->readEnded();
+        }
+
+        return;
+    }
+    if (_imp->stageHold) {
+        return;
+    }
+    _imp->stageHold.reset(new Implementation::StageHold);
+    Implementation::StageHold* state = _imp->stageHold.get();
+    std::shared_mutex* stageMutex = &_imp->stageMutex;
+    state->thread = std::thread([state, stageMutex]() {
+        std::unique_lock<std::shared_mutex> stage(*stageMutex);
+        std::unique_lock<std::mutex> lock(state->mutex);
+        state->held = true;
+        state->changed.notify_all();
+        state->changed.wait(lock, [state]() { return state->release; });
+    });
+    std::unique_lock<std::mutex> lock(state->mutex);
+    state->changed.wait(lock, [state]() { return state->held; });
+}
+
+void
 SceneViewportRenderer::setLoadsWakeCallback(const std::function<void()>& callback)
 {
     std::lock_guard<std::mutex> lock(_imp->loadsWakeGate->mutex);
@@ -12615,8 +12668,13 @@ struct SceneViewport::Implementation {
         QPoint pos;
         QRect rect;
         bool marquee = false;
-        // A handle at pos would have taken the press, so the click selects nothing there.
+        // A handle at pos would have taken the press: it is dragged to releasePos with modifiers,
+        // as one edit, and nothing is selected.
         bool checkHandle = false;
+        QPoint releasePos;
+        Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+        // The press would have been a handle's or nothing, so missing every handle selects nothing.
+        bool handleOnly = false;
         // A drag that no binding gives a role leaves the selection alone if it hit nothing.
         bool emptySelects = true;
         // Picks components rather than prims.
@@ -15247,7 +15305,6 @@ SceneViewport::serviceDeferredInput()
         }
     }
     const Implementation::PressView view = _imp->currentView(this);
-    const qreal dpr = devicePixelRatio();
     const auto publishDeferred = [this](const char* outcome) {
         setProperty("natronSceneDeferredClicks", int(_imp->deferredSelections.size()));
         if (outcome) {
@@ -15255,14 +15312,24 @@ SceneViewport::serviceDeferredInput()
         }
     };
     while (!_imp->deferredSelections.empty()) {
+        // A replayed drag's end is still to be written, and the clicks after it follow it.
+        if (_imp->handleEndOwed) {
+            publishDeferred(nullptr);
+
+            return;
+        }
         const Implementation::DeferredSelection deferred = _imp->deferredSelections.front();
         bool busy = false;
         if (deferred.view == view) {
             if (deferred.checkHandle) {
-                const GfVec2d pixel = Implementation::toPixel(this, deferred.pos);
-                if (_imp->renderer.hitTestTransformHandles(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &busy) != SceneGizmo::kNoHandle) {
+                if (beginHandleDrag(deferred.pos, &busy)) {
                     _imp->deferredSelections.pop_front();
                     publishDeferred("handle");
+                    _imp->dragModifiers = deferred.modifiers;
+                    if (deferred.releasePos != deferred.pos) {
+                        dragHandle(deferred.releasePos);
+                    }
+                    endHandleDrag();
                     continue;
                 }
                 if (busy) {
@@ -15270,6 +15337,11 @@ SceneViewport::serviceDeferredInput()
                     publishDeferred(nullptr);
 
                     return;
+                }
+                if (deferred.handleOnly) {
+                    _imp->deferredSelections.pop_front();
+                    publishDeferred("missed");
+                    continue;
                 }
             }
             if (deferred.drawn && _imp->pickAwaitsFill()) {
@@ -19993,6 +20065,12 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     }
     // Clicks still waiting go first, whichever way this one turns out.
     serviceDeferredInput();
+    // A drag they replayed may have been left to write.
+    if (_imp->handleEndOwed) {
+        e->accept();
+
+        return;
+    }
     const bool queued = !_imp->deferredSelections.empty();
     bool handleOwed = false;
     if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld && !queued && offerOverlayPen(SceneOverlayPenEvent::eKindPress, e->position().toPoint(), e->timestamp())) {
@@ -20192,6 +20270,8 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     deferred.pos = _imp->pressPos;
     deferred.rect = marquee;
     deferred.checkHandle = _imp->pressOwedHandle;
+    deferred.releasePos = e->position().toPoint();
+    deferred.modifiers = e->modifiers();
     deferred.mode = mode;
     deferred.view = _imp->pressView;
     deferred.drawn = _imp->pressDrawn;
@@ -20203,22 +20283,20 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     if (componentsPickable() && (marqueeSelects || clickSelectsHere)) {
         deferred.components = true;
         deferred.marquee = marqueeSelects;
-        if (marqueeSelects) {
-            deferred.checkHandle = false;
-        } else {
+        if (!marqueeSelects) {
             deferred.emptySelects = !dragged;
         }
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
     } else if (dragged && (role == Implementation::eDragRoleMarquee)) {
-        bool busy = !_imp->deferredSelections.empty() || (deferred.drawn && _imp->pickAwaitsFill());
+        // A drag from a press still to find its handle is that handle's if one is there.
+        bool busy = !_imp->deferredSelections.empty() || deferred.checkHandle || (deferred.drawn && _imp->pickAwaitsFill());
         QStringList paths;
         if (!busy) {
             paths = pickPrimsIn(marquee, &busy);
         }
         if (busy) {
             deferred.marquee = true;
-            deferred.checkHandle = false;
             _imp->deferredSelections.push_back(deferred);
             serviceDeferredInput();
         } else {
@@ -20226,6 +20304,10 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
         }
     } else if ((!dragged || (role == Implementation::eDragRoleNone)) && clickSelects && owed) {
         deferred.emptySelects = !dragged;
+        _imp->deferredSelections.push_back(deferred);
+        serviceDeferredInput();
+    } else if (dragged && (role == Implementation::eDragRoleNone) && deferred.checkHandle) {
+        deferred.handleOnly = true;
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
     } else if (!dragged && clickSelects) {

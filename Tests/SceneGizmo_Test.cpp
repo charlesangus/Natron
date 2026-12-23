@@ -720,6 +720,9 @@ protected:
 
     void TearDown() override
     {
+        if (_viewport) {
+            _viewport->getRenderer().holdStageForTests(false);
+        }
         _viewport.reset();
         _history.clear();
         _translate.reset();
@@ -764,6 +767,17 @@ protected:
         ASSERT_TRUE(_viewport->getError().isEmpty()) << _viewport->getError().toStdString();
     }
 
+    // A drag whose press, move or release found the stage held is written once the holder lets go
+    // and the viewport hears of it, an event-loop turn or more after the release.
+    void waitForEdits(int count)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while ((_history.count() < count) && (timer.elapsed() < 30000)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+    }
+
     QPointF handlePixel(int handle)
     {
         double x = 0., y = 0.;
@@ -797,6 +811,7 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    waitForEdits(1);
 
     // Twenty pixels at the depth of the origin, along X only.
     const double moved = 20. * kPixel;
@@ -832,10 +847,39 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     sendMouse(_viewport.get(), QEvent::MouseButtonPress, again, Qt::LeftButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, again + QPointF(-10., 0.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseButtonRelease, again + QPointF(-10., 0.), Qt::LeftButton, Qt::NoButton);
+    waitForEdits(2);
     EXPECT_EQ(2, _history.count());
     EXPECT_NEAR(10. * kPixel, _translate->getValue(0), 0.1 * moved);
     _history.undo();
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+}
+
+TEST_F(SceneGizmoDragTest, ADragPressedWhileTheStageIsHeldIsStillOneEdit)
+{
+    ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
+    const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+
+    // Pressed, dragged and released before the holder lets go, as a quick drag under load is.
+    _viewport->getRenderer().holdStageForTests(true);
+    bool busy = false;
+    EXPECT_EQ(kNoHandle, _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, &busy));
+    EXPECT_TRUE(busy);
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    EXPECT_EQ(0, _history.count());
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(0));
+
+    _viewport->getRenderer().holdStageForTests(false);
+    waitForEdits(1);
+    const double moved = 20. * kPixel;
+    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(1));
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(2));
+    ASSERT_EQ(1, _history.count());
+    _history.undo();
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(0));
 }
 
 TEST_F(SceneGizmoDragTest, AnAnimatedEditKeysTheFrameAndItsUndoRemovesTheKey)

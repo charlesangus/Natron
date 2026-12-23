@@ -325,6 +325,13 @@ public:
     void setReadEndedCallback(const std::function<void()>& callback);
 
     /**
+     * @brief For tests: true takes the viewer lock exclusively on a thread of its own, as an edit
+     * does, and returns once it is held; false lets it go and calls the read-ended callback. Main
+     * thread.
+     **/
+    void holdStageForTests(bool hold);
+
+    /**
      * @brief Called, on any thread, when stage loads held back for a scene being torn down can
      * run. Cleared by the owner before it is destroyed.
      **/

@@ -30,7 +30,7 @@ Code (origin/main, 2026-12-05):
 **Edge cases:**
 - The instancer changes upstream so the index no longer exists: the knob keeps the entry, and the node reports a warning for out-of-range indices (M576's behaviour).
 - Hidden or inactive instances (`invisibleIds`, `inactiveIds`) cannot be picked.
-- Prims mode with a click on an instance selects the instancer prim, as today.
+- Prims mode with a click on an instance selects the outermost PointInstancer prim (before this milestone it returned the prototype gprim).
 - An empty marquee clears the selection, as in Prims mode.
 
 **Assumptions:**
@@ -62,3 +62,4 @@ Code (origin/main, 2026-12-05):
 ## Decisions
 - 2026-12-05 — A Prims / Instances toolbar toggle, as in Solaris (user, grill).
 - 2026-12-05 — Picks feed the selection-to-knob path and Scene Graph instance rows (user, grill).
+- 2026-12-23 — Instance entries use M576's `/path<i>` syntax (square brackets are a USD pattern character class). Prims mode now resolves a point-instance hit to the outermost PointInstancer; previously it returned the prototype gprim. Instance picking is Storm-only.

@@ -58,3 +58,4 @@ Adds the `PyroDissipate` and `PyroDiffuse` microsolvers.
 
 - Gate 2 (run 51114913542): the alpha test read the solve through a density/temperature-only field, so `alpha` was skipped on import; the test now asks for it (ad431efc58). Production already carries `alpha` through the solve. Gate 3: run 51135763322.
 - 2026-12-22 — Gate 3 (run 51135763322, ad431efc58) green: 1568/1568, `USDRenderNodeTest` retry-only (filed). Merged the synced `feature/f35-pyro` (36f185861f, clean); PR #765 ready, PR CI 51148825981.
+- 2026-12-23 — PR CI 51148825981 green after a release link OOM rerun; squash-merged PR #765 into `feature/f35-pyro` as 6c162aec84.

@@ -45,6 +45,8 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
 
+#include <pxr/usd/usd/collectionAPI.h>
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -466,6 +468,249 @@ appendMoves(const MoveList& moves,
         h->appendString(move.second.GetString());
     }
 }
+
+// What Duplicate records about its copies, apart from the copies themselves.
+struct DuplicateRecord {
+    // The customData key; empty records nothing.
+    std::string customDataName;
+    std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::VtStringArray>> customData;
+    // Empty authors no collection.
+    PXR_NS::SdfPath collectionPrim;
+    std::vector<SceneNodeAuthoring::SceneCollectionSpec> collections;
+};
+
+// The collections Duplicate authors, merged by name, each path in one at most once.
+class CollectionSet {
+public:
+    void include(const std::string& name,
+                 const PXR_NS::TfToken& expansionRule,
+                 const PXR_NS::SdfPath& path)
+    {
+        Entry& entry = get(name, expansionRule);
+        if (entry.included.insert(path).second) {
+            entry.spec.includes.push_back(path);
+        }
+    }
+
+    void exclude(const std::string& name,
+                 const PXR_NS::TfToken& expansionRule,
+                 const PXR_NS::SdfPath& path)
+    {
+        Entry& entry = get(name, expansionRule);
+        if (entry.excluded.insert(path).second) {
+            entry.spec.excludes.push_back(path);
+        }
+    }
+
+    void includeRoot(const std::string& name,
+                     const PXR_NS::TfToken& expansionRule)
+    {
+        Entry& entry = get(name, expansionRule);
+        entry.spec.includeRoot = true;
+        entry.spec.writeIncludeRoot = true;
+    }
+
+    // An empty collection called name, unless there is one.
+    void ensure(const std::string& name)
+    {
+        get(name, PXR_NS::TfToken());
+    }
+
+    std::vector<SceneNodeAuthoring::SceneCollectionSpec> specs() const
+    {
+        std::vector<SceneNodeAuthoring::SceneCollectionSpec> result;
+        for (const Entry& entry : _entries) {
+            result.push_back(entry.spec);
+        }
+
+        return result;
+    }
+
+private:
+    struct Entry {
+        SceneNodeAuthoring::SceneCollectionSpec spec;
+        std::set<PXR_NS::SdfPath> included;
+        std::set<PXR_NS::SdfPath> excluded;
+    };
+
+    Entry& get(const std::string& name,
+               const PXR_NS::TfToken& expansionRule)
+    {
+        for (Entry& entry : _entries) {
+            if (entry.spec.name == name) {
+                return entry;
+            }
+        }
+        Entry entry;
+        entry.spec.name = name;
+        entry.spec.expansionRule = expansionRule;
+        entry.spec.writeIncludeRoot = false;
+        _entries.push_back(entry);
+
+        return _entries.back();
+    }
+
+    std::vector<Entry> _entries;
+};
+
+// Whether name fits any of the space separated patterns; none fits when there are none.
+bool
+matchesAnyName(const std::string& patterns,
+               const std::string& name)
+{
+    std::size_t begin = 0;
+    while (begin < patterns.size()) {
+        const std::size_t end = std::min(patterns.find_first_of(" \t\n", begin), patterns.size());
+        if ((end > begin) && matchesOldName(patterns.substr(begin, end - begin), name)) {
+            return true;
+        }
+        begin = end + 1;
+    }
+
+    return false;
+}
+
+PXR_NS::SdfPath
+rewritePrefix(const PXR_NS::SdfPath& path,
+              const PXR_NS::SdfPath& from,
+              const PXR_NS::SdfPath& to)
+{
+    return path.HasPrefix(from) ? path.ReplacePrefix(from, to) : path;
+}
+
+/**
+ * @brief Adds to *collections each collection named by patterns that sits on a source or a prim
+ * under it, its targets under the source rewritten to each of the source's copies (copiesOf) and
+ * the others kept, and its originals as well when keepSource. Relationship-mode collections only:
+ * an expression cannot be rewritten, so those are named in *skipped.
+ **/
+void
+promoteCollections(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::vector<PXR_NS::SdfPath>& sources,
+                   const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::SdfPath>>& copiesOf,
+                   const std::string& patterns,
+                   bool keepSource,
+                   CollectionSet* collections,
+                   std::set<std::string>* skipped)
+{
+    static const std::vector<PXR_NS::SdfPath> noCopies;
+
+    for (const PXR_NS::SdfPath& source : sources) {
+        const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::SdfPath>>::const_iterator found = copiesOf.find(source);
+        const std::vector<PXR_NS::SdfPath>& copies = (found == copiesOf.end()) ? noCopies : found->second;
+        const PXR_NS::UsdPrim root = stage->GetPrimAtPath(source);
+        if (!root) {
+            continue;
+        }
+        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root, PXR_NS::UsdPrimAllPrimsPredicate)) {
+            for (const PXR_NS::UsdCollectionAPI& collection : PXR_NS::UsdCollectionAPI::GetAllCollections(prim)) {
+                const std::string name = collection.GetName().GetString();
+                if (!matchesAnyName(patterns, name)) {
+                    continue;
+                }
+                PXR_NS::TfToken mode;
+                if (collection.GetModeAttr().Get(&mode) && (mode == PXR_NS::UsdTokens->expression)) {
+                    skipped->insert(collection.GetCollectionPath().GetString());
+                    continue;
+                }
+                PXR_NS::TfToken rule;
+                collection.GetExpansionRuleAttr().Get(&rule);
+                bool includeRoot = false;
+                collection.GetIncludeRootAttr().Get(&includeRoot);
+                PXR_NS::SdfPathVector includes;
+                PXR_NS::SdfPathVector excludes;
+                collection.GetIncludesRel().GetTargets(&includes);
+                collection.GetExcludesRel().GetTargets(&excludes);
+                if (includeRoot) {
+                    collections->includeRoot(name, rule);
+                }
+                for (const PXR_NS::SdfPath& copy : copies) {
+                    for (const PXR_NS::SdfPath& path : includes) {
+                        collections->include(name, rule, rewritePrefix(path, source, copy));
+                    }
+                    for (const PXR_NS::SdfPath& path : excludes) {
+                        collections->exclude(name, rule, rewritePrefix(path, source, copy));
+                    }
+                }
+                if (keepSource) {
+                    for (const PXR_NS::SdfPath& path : includes) {
+                        collections->include(name, rule, path);
+                    }
+                    for (const PXR_NS::SdfPath& path : excludes) {
+                        collections->exclude(name, rule, path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+bool
+authorDuplicateRecord(const SceneLayerEdit& edit,
+                      const DuplicateRecord& record,
+                      std::string* error)
+{
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::VtStringArray>& entry : record.customData) {
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, entry.first);
+        if (!spec) {
+            *error = EffectInstance::tr("USD could not author the source %1.").arg(QString::fromStdString(entry.first.GetString())).toStdString();
+
+            return false;
+        }
+        spec->SetCustomData(record.customDataName, PXR_NS::VtValue(entry.second));
+    }
+    if (record.collectionPrim.IsEmpty()) {
+        return true;
+    }
+    const PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
+    if (!stage) {
+        if (error->empty()) {
+            *error = EffectInstance::tr("USD could not open the node's layer.").toStdString();
+        }
+
+        return false;
+    }
+    const PXR_NS::UsdPrim prim = stage->OverridePrim(record.collectionPrim);
+    for (const SceneNodeAuthoring::SceneCollectionSpec& spec : record.collections) {
+        if (!SceneNodeAuthoring::authorCollection(prim, spec, error)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+appendRecord(const DuplicateRecord& record,
+             ContentHasher* h)
+{
+    h->appendString(record.customDataName);
+    h->appendU64(record.customData.size());
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::VtStringArray>& entry : record.customData) {
+        h->appendString(entry.first.GetString());
+        h->appendU64(entry.second.size());
+        for (const std::string& path : entry.second) {
+            h->appendString(path);
+        }
+    }
+    h->appendString(record.collectionPrim.GetString());
+    h->appendU64(record.collections.size());
+    for (const SceneNodeAuthoring::SceneCollectionSpec& spec : record.collections) {
+        h->appendString(spec.name);
+        h->appendString(spec.expansionRule.GetString());
+        h->appendBool(spec.includeRoot);
+        h->appendBool(spec.writeIncludeRoot);
+        h->appendBool(spec.writeMode);
+        h->appendU64(spec.includes.size());
+        for (const PXR_NS::SdfPath& path : spec.includes) {
+            h->appendString(path.GetString());
+        }
+        h->appendU64(spec.excludes.size());
+        for (const PXR_NS::SdfPath& path : spec.excludes) {
+            h->appendString(path.GetString());
+        }
+    }
+}
 } // anonymous namespace
 
 bool
@@ -817,6 +1062,30 @@ USDRestructure::initializeKnobs()
                           tr("Applies the transform once more to each copy than to the one before it, so the copies "
                              "step along. Off, every copy gets the transform once. With Source Mode First Duplicate "
                              "the match is not transformed, and the first copy made gets it once."));
+    _recordCustomData = addBool(tr("Record Custom Data"), kUSDRestructureParamRecordCustomData, false,
+                                tr("Gives each match that has copies a string array of its copies' paths in its customData, "
+                                   "under Custom Data Name."));
+    _customDataName = addName(tr("Custom Data Name"), kUSDRestructureParamCustomDataName, "duplicates",
+                              tr("The customData key the copies' paths are recorded under. A name with colons nests."));
+    {
+        KnobStringPtr collectionPrim = createKnob<KnobString>(tr("Collection Prim"));
+        collectionPrim->setName(kUSDRestructureParamCollectionPrim);
+        collectionPrim->setPrimPathHint(KnobString::ePrimPathHintPath);
+        collectionPrim->setHintToolTip(tr("The prim that holds the collection of the copies, and the promoted collections. "
+                                          "Create Parents creates it when it is missing. Left blank, no collection is authored."));
+        collectionPrim->setAnimationEnabled(false);
+        page->addKnob(collectionPrim);
+        _collectionPrim = collectionPrim;
+    }
+    _collectionName = addName(tr("Collection Name"), kUSDRestructureParamCollectionName, "duplicates",
+                              tr("The name of the collection on Collection Prim that includes every copy."));
+    _promoteCollections = addName(tr("Promote Collections"), kUSDRestructureParamPromoteCollections, "",
+                                  tr("Space separated patterns for the names of collections to copy onto Collection Prim, where "
+                                     "each * stands for any run of characters. The collections are the ones on the matches and "
+                                     "the prims under them. What they include and exclude under a match is rewritten to each "
+                                     "copy, and collections of one name are merged. Left blank, none is promoted."));
+    _promoteSourceCollections = addBool(tr("Promote Source Collections"), kUSDRestructureParamPromoteSourceCollections, false,
+                                        tr("Keeps the original paths in the promoted collections, besides the copies' paths."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("auto", tr("Auto").toStdString(),
@@ -863,7 +1132,11 @@ USDRestructure::refreshKnobVisibility()
     const bool createParents = createParentsKnob && createParentsKnob->getValue();
     KnobBoolPtr separateKnob = _separateDestination.lock();
     const bool separate = separateKnob && separateKnob->getValue();
-    const bool makesParents = reparent || (duplicate && separate);
+    KnobBoolPtr recordKnob = _recordCustomData.lock();
+    KnobStringPtr collectionPrimKnob = _collectionPrim.lock();
+    const bool record = recordKnob && recordKnob->getValue();
+    const bool collects = collectionPrimKnob && !PrimSelector::isBlank(collectionPrimKnob->getValue());
+    const bool makesParents = reparent || (duplicate && (separate || collects));
     KnobChoicePtr methodKnob = _method.lock();
     const bool relocate = methodKnob && (methodKnob->getValue() == (int)eMethodRelocate);
 
@@ -881,6 +1154,12 @@ USDRestructure::refreshKnobVisibility()
         { _instanceable.lock(), duplicate },
         { _pivot.lock(), duplicate },
         { _cumulative.lock(), duplicate },
+        { _recordCustomData.lock(), duplicate },
+        { _customDataName.lock(), duplicate },
+        { _collectionPrim.lock(), duplicate },
+        { _collectionName.lock(), duplicate },
+        { _promoteCollections.lock(), duplicate },
+        { _promoteSourceCollections.lock(), duplicate },
         { createParentsKnob, reparent || duplicate },
         { _parentType.lock(), reparent || duplicate },
         { _parentSpecifier.lock(), reparent || duplicate },
@@ -896,6 +1175,10 @@ USDRestructure::refreshKnobVisibility()
     _transform.setSecret(!duplicate);
     const std::pair<KnobIPtr, bool> enabled[] = {
         { _destination.lock(), separate },
+        { _customDataName.lock(), record },
+        { _collectionName.lock(), collects },
+        { _promoteCollections.lock(), collects },
+        { _promoteSourceCollections.lock(), collects },
         { createParentsKnob, makesParents },
         { _parentType.lock(), makesParents && createParents },
         { _parentSpecifier.lock(), makesParents && createParents },
@@ -922,7 +1205,7 @@ USDRestructure::knobChanged(KnobI* k,
                             double /*time*/,
                             bool /*originatedFromMainThread*/)
 {
-    const KnobIPtr watched[] = { _operation.lock(), _createParents.lock(), _method.lock(), _separateDestination.lock() };
+    const KnobIPtr watched[] = { _operation.lock(), _createParents.lock(), _method.lock(), _separateDestination.lock(), _recordCustomData.lock(), _collectionPrim.lock() };
 
     for (const KnobIPtr& knob : watched) {
         if (knob && (k == knob.get())) {
@@ -1494,8 +1777,84 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
         }
     }
 
+    DuplicateRecord record;
+    {
+        KnobBoolPtr recordKnob = _recordCustomData.lock();
+        KnobStringPtr collectionPrimKnob = _collectionPrim.lock();
+        std::map<PXR_NS::SdfPath, std::vector<PXR_NS::SdfPath>> copiesOf;
+        for (const DuplicateCopy& copy : copies) {
+            copiesOf[copy.source].push_back(copy.path);
+        }
+        if (recordKnob && recordKnob->getValue()) {
+            KnobStringPtr nameKnob = _customDataName.lock();
+            record.customDataName = nameKnob ? nameKnob->getValue() : std::string();
+            if (PrimSelector::isBlank(record.customDataName)) {
+                *errorMessage = tr("Custom Data Name is empty.").toStdString();
+
+                return fail();
+            }
+            for (const PXR_NS::SdfPath& source : inputs.sources) {
+                const std::map<PXR_NS::SdfPath, std::vector<PXR_NS::SdfPath>>::const_iterator found = copiesOf.find(source);
+                if (found == copiesOf.end()) {
+                    continue;
+                }
+                PXR_NS::VtStringArray paths;
+                for (const PXR_NS::SdfPath& path : found->second) {
+                    paths.push_back(path.GetString());
+                }
+                record.customData.push_back(std::make_pair(source, paths));
+            }
+        }
+        if (!parseNewParent(collectionPrimKnob ? collectionPrimKnob->getValue() : std::string(), tr("Collection Prim"), &record.collectionPrim, errorMessage)) {
+            return fail();
+        }
+        if (record.collectionPrim.IsAbsoluteRootPath()) {
+            *errorMessage = tr("Collection Prim must be a prim, not /.").toStdString();
+
+            return fail();
+        }
+        KnobStringPtr promoteKnob = _promoteCollections.lock();
+        const std::string promote = promoteKnob ? promoteKnob->getValue() : std::string();
+        if (record.collectionPrim.IsEmpty()) {
+            if (!PrimSelector::isBlank(promote)) {
+                warnings += tr("Promote Collections needs a Collection Prim, so no collection is promoted.");
+            }
+        } else {
+            KnobStringPtr collectionNameKnob = _collectionName.lock();
+            const std::string collectionName = collectionNameKnob ? collectionNameKnob->getValue() : std::string();
+            if (PrimSelector::isBlank(collectionName)) {
+                *errorMessage = tr("Collection Name is empty.").toStdString();
+
+                return fail();
+            }
+            CollectionSet collections;
+            collections.ensure(collectionName);
+            for (const DuplicateCopy& copy : copies) {
+                collections.include(collectionName, PXR_NS::TfToken(), copy.path);
+            }
+            KnobBoolPtr keepSourceKnob = _promoteSourceCollections.lock();
+            std::set<std::string> skipped;
+            promoteCollections(stage, inputs.sources, copiesOf, promote, keepSourceKnob && keepSourceKnob->getValue(), &collections, &skipped);
+            if (!skipped.empty()) {
+                QStringList names;
+                for (const std::string& name : skipped) {
+                    names += QString::fromStdString(name);
+                }
+                warnings += tr("These collections use a membership expression, which cannot be rewritten for the copies, so they are not promoted: %1.").arg(names.join(QStringLiteral(", ")));
+            }
+            record.collections = collections.specs();
+            const PXR_NS::UsdPrim existing = stage->GetPrimAtPath(record.collectionPrim);
+            for (SceneNodeAuthoring::SceneCollectionSpec& spec : record.collections) {
+                SceneNodeAuthoring::overrideCollectionMode(existing, &spec);
+            }
+        }
+    }
+    if (!record.collectionPrim.IsEmpty() && !gatherParents(stage, record.collectionPrim, inputs.parents, tr("Collection Prim"), &parents, errorMessage)) {
+        return fail();
+    }
+
     const bool editsSources = (sourceMode == (int)eSourceModeDeactivate) || (sourceMode == (int)eSourceModeHide) || (sourceMode == (int)eSourceModeClasses);
-    if (copies.empty() && !editsSources) {
+    if (copies.empty() && !editsSources && record.customData.empty() && record.collectionPrim.IsEmpty()) {
         *outputScene = inputs.upstream;
     } else {
         const SceneEvaluationContext& inputContext = args.getInputContext(0);
@@ -1524,10 +1883,11 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
             }
         }
         appendParents(parents, &facts);
+        appendRecord(record, &facts);
 
         const std::vector<PXR_NS::SdfPath> sources = editsSources ? inputs.sources : std::vector<PXR_NS::SdfPath>();
-        SceneLayerMemo::AuthorFunc author = [this, sources, copies, parents, sourceMode, referenceType, instanceable, animatedTransform](const SceneLayerEdit& edit,
-                                                                                                                                         std::string* error) {
+        SceneLayerMemo::AuthorFunc author = [this, sources, copies, parents, record, sourceMode, referenceType, instanceable, animatedTransform](const SceneLayerEdit& edit,
+                                                                                                                                                 std::string* error) {
             SceneNodeAuthoring::authorLayerMetadata(edit);
             KnobDoublePtr pivot = _pivot.lock();
             if (!pivot) {
@@ -1554,6 +1914,9 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
 
                     return false;
                 }
+            }
+            if (!authorDuplicateRecord(edit, record, error)) {
+                return false;
             }
             // The arc composes the source from the whole layer stack, this layer's edits to it
             // included, so a copy undoes them. Internal references and class arcs keep the targets

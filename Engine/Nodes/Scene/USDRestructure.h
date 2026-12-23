@@ -65,6 +65,12 @@
 #define kUSDRestructureParamInstanceable "instanceable"
 #define kUSDRestructureParamPivot "pivot"
 #define kUSDRestructureParamCumulative "cumulative"
+#define kUSDRestructureParamRecordCustomData "recordCustomData"
+#define kUSDRestructureParamCustomDataName "customDataName"
+#define kUSDRestructureParamCollectionPrim "collectionPrim"
+#define kUSDRestructureParamCollectionName "collectionName"
+#define kUSDRestructureParamPromoteCollections "promoteCollections"
+#define kUSDRestructureParamPromoteSourceCollections "promoteSourceCollections"
 
 NATRON_NAMESPACE_ENTER
 
@@ -131,6 +137,16 @@ std::string computeDuplicateName(const std::string& pattern,
  * (counting from 1, so the match under Source Mode First Duplicate is not one) is transformed n
  * times over, else once. A match that cannot hold a transform is copied untransformed, with a
  * warning unless the transform is the identity.
+ *
+ * Record Custom Data gives each match that has copies a string array under customData Name in its
+ * customData, the paths of its copies. Collection Prim, when set, holds a UsdCollectionAPI
+ * collection called Collection Name that includes every copy, and is defined per Create Parents
+ * when missing. Promote Collections is a space separated list of patterns, "*" standing for any
+ * run of characters, and copies each collection on or under a match whose name fits one onto
+ * Collection Prim: its targets under the match are rewritten to each copy, the others kept, and
+ * collections of one name are merged, a promoted one named Collection Name into the copies
+ * collection. Promote Source Collections adds the original targets too. A collection in
+ * expression mode cannot be rewritten and is skipped with a warning.
  **/
 class USDRestructure
     : public NativeEffectBase,
@@ -307,6 +323,12 @@ private:
     SceneTransformKnobs _transform;
     KnobDoubleWPtr _pivot;
     KnobBoolWPtr _cumulative;
+    KnobBoolWPtr _recordCustomData;
+    KnobStringWPtr _customDataName;
+    KnobStringWPtr _collectionPrim;
+    KnobStringWPtr _collectionName;
+    KnobStringWPtr _promoteCollections;
+    KnobBoolWPtr _promoteSourceCollections;
     PrimPatternCache _matches;
     std::unique_ptr<MoveMemo> _moveMemo;
 };

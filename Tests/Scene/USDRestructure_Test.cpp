@@ -25,6 +25,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/inherits.h>
 
 #include "Global/Macros.h"
@@ -107,6 +108,18 @@ const char* const kDuplicateScene = "#usda 1.0\n"
                                     "    }\n"
                                     "}\n"
                                     "def Scope \"Looks\"\n{\n    def Material \"mat\"\n    {\n    }\n}\n";
+
+const char* const kCollectionScene = "#usda 1.0\n"
+                                     "def Xform \"Geometry\"\n{\n"
+                                     "    def Xform \"orig\"\n    {\n"
+                                     "        def Xform \"lamp\" (\n            prepend apiSchemas = [\"CollectionAPI:lights\"]\n        )\n        {\n"
+                                     "            uniform token collection:lights:expansionRule = \"expandPrims\"\n"
+                                     "            rel collection:lights:includes = </Geometry/orig/lamp/bulb>\n"
+                                     "            def Xform \"bulb\"\n            {\n            }\n"
+                                     "            def Xform \"shade\"\n            {\n            }\n"
+                                     "        }\n"
+                                     "    }\n"
+                                     "}\n";
 
 const char* const kAsset = "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n)\n"
                            "def Xform \"Asset\"\n{\n"
@@ -313,6 +326,24 @@ protected:
         EXPECT_TRUE(_tmp.isValid());
         const QString path = _tmp.path() + QString::fromUtf8("/duplicate.usda");
         EXPECT_TRUE(writeFile(path, kDuplicateScene));
+        NodePtr reader = node(PLUGINID_NATRON_USDREAD, "Read1");
+        if (reader) {
+            KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+            EXPECT_TRUE(file != NULL);
+            if (file) {
+                file->setValue(path.toStdString());
+            }
+        }
+
+        return reader;
+    }
+
+    // A USDRead of kCollectionScene, written into _tmp.
+    NodePtr collectionScene()
+    {
+        EXPECT_TRUE(_tmp.isValid());
+        const QString path = _tmp.path() + QString::fromUtf8("/collections.usda");
+        EXPECT_TRUE(writeFile(path, kCollectionScene));
         NodePtr reader = node(PLUGINID_NATRON_USDREAD, "Read1");
         if (reader) {
             KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
@@ -1059,4 +1090,73 @@ TEST_F(USDRestructureTest, ACopyOfAPrimThatCannotHoldATransformIsLeftAlone)
     const PXR_NS::UsdPrim copy = primAt(stage, "/World/scope_0");
     ASSERT_TRUE(copy.IsValid());
     EXPECT_FALSE(copy.GetAttribute(PXR_NS::TfToken("xformOp:transform:duplicate")).IsValid());
+}
+
+namespace {
+PXR_NS::SdfPathVector
+paths(std::initializer_list<const char*> texts)
+{
+    PXR_NS::SdfPathVector result;
+
+    for (const char* text : texts) {
+        result.push_back(PXR_NS::SdfPath(text));
+    }
+
+    return result;
+}
+} // anonymous namespace
+
+TEST_F(USDRestructureTest, TheCopiesAreRecordedInCustomDataAndACollection)
+{
+    NodePtr reader = collectionScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/Geometry/orig/lamp", (int)USDRestructure::eSourceModeHide, 2);
+    ASSERT_TRUE(bool(duplicated));
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/Geometry/orig/lamp").GetCustomDataByKey(PXR_NS::TfToken("duplicates")).IsEmpty());
+    EXPECT_FALSE(primAt(stage, "/Geometry/col").IsValid());
+
+    getKnob<KnobBool>(duplicated, kUSDRestructureParamRecordCustomData)->setValue(true);
+    getKnob<KnobString>(duplicated, kUSDRestructureParamCustomDataName)->setValue(std::string("copies"));
+    stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::VtValue recorded = primAt(stage, "/Geometry/orig/lamp").GetCustomDataByKey(PXR_NS::TfToken("copies"));
+    ASSERT_TRUE(recorded.IsHolding<PXR_NS::VtStringArray>());
+    const PXR_NS::VtStringArray& recordedPaths = recorded.UncheckedGet<PXR_NS::VtStringArray>();
+    ASSERT_EQ(2u, recordedPaths.size());
+    EXPECT_EQ("/Geometry/orig/lamp_0", recordedPaths[0]);
+    EXPECT_EQ("/Geometry/orig/lamp_1", recordedPaths[1]);
+
+    getKnob<KnobString>(duplicated, kUSDRestructureParamCollectionPrim)->setValue(std::string("/Geometry/col"));
+    stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdPrim holder = primAt(stage, "/Geometry/col");
+    ASSERT_TRUE(holder.IsValid());
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, holder.GetSpecifier());
+    std::vector<PXR_NS::UsdCollectionAPI> collections = PXR_NS::UsdCollectionAPI::GetAllCollections(holder);
+    ASSERT_EQ(1u, collections.size());
+    EXPECT_EQ(PXR_NS::TfToken("duplicates"), collections[0].GetName());
+    EXPECT_EQ(paths({ "/Geometry/orig/lamp_0", "/Geometry/orig/lamp_1" }), targetsOf(stage, "/Geometry/col", "collection:duplicates:includes"));
+
+    // Promote Collections names a collection, but Promote Source Collections is off.
+    getKnob<KnobString>(duplicated, kUSDRestructureParamPromoteCollections)->setValue(std::string("lights"));
+    stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    holder = primAt(stage, "/Geometry/col");
+    EXPECT_EQ(2u, PXR_NS::UsdCollectionAPI::GetAllCollections(holder).size());
+    EXPECT_EQ(paths({ "/Geometry/orig/lamp_0", "/Geometry/orig/lamp_1" }), targetsOf(stage, "/Geometry/col", "collection:duplicates:includes"));
+    EXPECT_EQ(paths({ "/Geometry/orig/lamp_0/bulb", "/Geometry/orig/lamp_1/bulb" }), targetsOf(stage, "/Geometry/col", "collection:lights:includes"));
+
+    getKnob<KnobBool>(duplicated, kUSDRestructureParamPromoteSourceCollections)->setValue(true);
+    stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(paths({ "/Geometry/orig/lamp_0/bulb", "/Geometry/orig/lamp_1/bulb", "/Geometry/orig/lamp/bulb" }), targetsOf(stage, "/Geometry/col", "collection:lights:includes"));
+
+    // A pattern that does not fit promotes nothing.
+    getKnob<KnobString>(duplicated, kUSDRestructureParamPromoteCollections)->setValue(std::string("heavy*"));
+    stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(1u, PXR_NS::UsdCollectionAPI::GetAllCollections(primAt(stage, "/Geometry/col")).size());
 }

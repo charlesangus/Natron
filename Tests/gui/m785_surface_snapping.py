@@ -8,8 +8,10 @@ scene has a polygon sphere /World/Ball (radius 2 at the origin) and a unit cube 
 and to the side of it. The box is moved through the default transform target, which inserts a
 USDEditTransform after the read.
 
-Handles are read from natronSceneTransformHandles (handle, x, y; handle = kind * 3 + axis, kind 3
-the plane squares) and the box's frame from natronSceneTransformFrame (origin, then X, Y and Z
+The box is dragged by a plane square of the Transform tool's handle, which only that tool draws: a
+plane moves the contact onto the target itself, where an arrow would keep it on its axis. Handles
+are read from natronSceneTransformHandles (handle, x, y; handle = kind * 3 + axis, kind 3 the plane
+squares) and the box's frame from natronSceneTransformFrame (origin, then X, Y and Z
 axes) in Local Space. What a move landed on is natronSceneSnapMarker: kind, world point, normal.
 World points are put on screen through natronSceneDrawnView.
 
@@ -382,14 +384,18 @@ try:
         require(centre is not None, "the box is in front of the eye")
         click(v, centre.toPoint())
         require(selection() == [BOX], "a click on the box selects it (got %r)" % (selection(),))
-        translate = control("sceneToolTranslate")
-        require(translate is not None, "the left bar has a Translate button")
-        translate.click()
+        transform = control("sceneToolTransform")
+        require(transform is not None, "the left bar has a Transform button")
+        transform.click()
+        ok = yield ("until", lambda: prop("natronSceneTransformTool") == "transform", POLL_TIMEOUT_S)
+        require(ok, "the Transform button picks the transform tool (%r)" % (prop("natronSceneTransformTool"),))
         local = view_action("local")
-        if local is not None:
-            local.trigger()
+        require(local is not None, "the view has the Local Space action")
+        local.trigger()
+        ok = yield ("until", lambda: prop("natronSceneTransformSpace") == "local", POLL_TIMEOUT_S)
+        require(ok, "Local Space is the transform space (%r)" % (prop("natronSceneTransformSpace"),))
         ok = yield ("until", lambda: plane_handle() is not None and frame(), POLL_TIMEOUT_S)
-        require(ok, "the translate handle draws its plane squares (%r)" % (sorted(handles()),))
+        require(ok, "the transform handle draws its plane squares (%r)" % (sorted(handles()),))
         target = surface_target(None)
         require(target is not None and target[0] > 0.3, "a point on the sphere faces the eye (%r)" % (target,))
         end = on_screen(target[1])

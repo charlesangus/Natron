@@ -1,5 +1,7 @@
 ## Pending
 
+- **2026-12-23 · change-request · refs M1012, F38** — from natron-executor-4. Tag follow-up row M1012 - USD Light Link Script Row Waits with Feature F38 (its script, `Tests/gui/usd_lightlink.py`, lives only on the F38 branch) and set its Epic to match M567 - USD Light Linking (E27); Deps `-`.
+
 - **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**
   M1011 - SDF Viewer Display Fixes gate g8 (4f4642c805): `USDRenderMoonRayTest` and `USDRenderMoonRayDeepTest` passed only on retry.
 

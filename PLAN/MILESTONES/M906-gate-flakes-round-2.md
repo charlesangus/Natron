@@ -316,7 +316,7 @@ Timing flakes of GUI scripts under Xvfb, seen in remote GUI gates on branches th
   - verify: 10 consecutive passes of `m224_brush_strokes.py` in remote GUI gates (release and fast), zero FAIL lines, plus a temporary run with the wait removed and a 300 ms delay in the viewer refresh failing the check (run id in the commit message).
   - size: M
 
-- [ ] M906.P10.T3 — scene_projection_delegates: compare Cycles pictures at the same sample count
+- [x] ~~M906.P10.T3 — scene_projection_delegates: compare Cycles pictures at the same sample count~~ (moved to M1010 - Scene Projection Lens Check Samples)
   - files: `Tests/gui/scene_projection_delegates.py` (the "Lens None shows the lens-free picture again in Cycles" check and the picture comparison it makes: the allowed changed cells, fewer than 12 of about 13,700)
   - approach:
     - M501 - Lens Maps In The Scene gate 3 run 50867385007 (fast, 8561b71714): 93 passed, 1 failed. The script passed in M501 gates 1 and 2, and again when re-run on the same build (run 50874825835). The commit between gates 2 and 3 changes only map-file lenses, which the script does not use (D3 L331).
@@ -326,7 +326,7 @@ Timing flakes of GUI scripts under Xvfb, seen in remote GUI gates on branches th
   - verify: 10 consecutive passes in remote GUI gates (fast), the script printing equal sample counts for the two pictures in each, zero FAIL lines.
   - size: M
 
-- [ ] M906.P10.T4 — usd_lightlink: wait for the stage after Add After and after each row edit
+- [x] ~~M906.P10.T4 — usd_lightlink: wait for the stage after Add After and after each row edit~~ (moved to M1012 - USD Light Link Script Row Waits)
   - files: `Tests/gui/usd_lightlink.py` (the "[3 row buttons]" section; on `milestone/m567-usd-light-linking` until M567 - USD Light Linking merges, so start from main if it has, otherwise through M567's lane), `Engine/Nodes/Scene/` light-link row handling only if the wait shows a product race
   - approach:
     - Gate run 50948744284 (M567 gate, after merging F38): 8 checks in "[3 row buttons]" failed because a row added with Add After and then edited straight away did not reach the stage before the next check. The same SHA's code passed all 267 checks in gate 50969294597, and a new unit test that edits the added row while render writes are queued passes (D3 L489).
@@ -656,3 +656,4 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - 2026-12-23 — P11.T1 second cause and fix (code 76615dc540): a product bug. When `beginHandleDrag` finds the stage held it sets `pressOwedHandle` and the press falls through to the default left-drag binding (Marquee), so a fast press-drag-release under load ended as a marquee selection, and `serviceDeferredInput` never turned a deferred press into a drag. Now deferred selections keep the release position and modifiers; an owed press on a handle replays as begin, drag to the release point, end (one undoable edit), waiting for the next wake if the stage is still held; otherwise selection proceeds as before. Test hook `SceneViewportRenderer::holdStageForTests`; new regression `ADragPressedWhileTheStageIsHeldIsStillOneEdit`; the drag tests wait for the edit (`waitForEdits`, 30 s guard). Left alone: a Ctrl+left owed press in presets where Ctrl+left tumbles still tumbles.
 - 2026-12-23 — P10.T1 move-once (code e856b3764d): fast GUI run 51331614539: m709 passed 3 of 3 (last 83.3 ms: reparent 41.2, splitter collapse 1.0 (was 46.2), show 40.6); m172, m336, m16_project_layout, m146_panel_viewer_slot, m710_stale_cue_hud, m56_visual, scene_viewer_budget and m224 all passed. The 10-pass release and fast runs (m709 and m224 ×10) are next.
 - 2026-12-23 — P7.T6 verify on the fix (43a12e0fd8): `--repeat-test USDRenderNodeTest:30 --repeat-parallel 8`, release run 51317326418: passed 30 of 30, no crash (main 0/30, branch before the fix 1/30). Under 8-way load the two progressive cases took 99-261 s (lost-GPU recover) and 54-174 s (Free GPU Memory), so their first convergence is still slow on a fresh device; the progress-based wait covers it. Full ctest 1585 green, only retry `USDRenderMoonRayTest` (M908's). **P7.T6 done.**
+- 2026-12-23 — P10.T4 split out as follow-up row M1012 - USD Light Link Script Row Waits: M567 - USD Light Linking is done on the F38 branch, not main, so `usd_lightlink.py` is still not on main. Tag for F38 requested via the inbox. P10.T3 was split out as M1010 on 2026-12-22.

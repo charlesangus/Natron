@@ -1,10 +1,6 @@
 # M779 - USD Light Filters
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
-
 Author UsdLux light filters and attach them to lights. A `USDLightFilter` scene source defines a `UsdLuxLightFilter` prim, or a renderer-specific filter type a bundled delegate translates (MoonRay's decay, barn door, rod and cookie filters, if hdMoonray reads them). USDLight gains a Filters prim pattern authoring the light's `filters` relationship, and the filter's `filterLink` collection is authored from Includes and Excludes patterns, as M567 - USD Light Linking does for light links. Phase 1 probes which of Storm, Cycles, MoonRay and Nucleon Utility honour filters at all, and the docs record the table. Light filters are a gap in the 2026-12-05 UsdLux coverage review: M573 - USDLightMixer Node, M567 - USD Light Linking and M664 - Delegate Light Unit Parity all exclude them with no milestone.
-
-Blocked on: M778 - USDLight Full Schema, which reworks USDLight's knob layout and shaping groups that the Filters pattern and the filter node's knobs follow.
 
 Acceptance sketch:
 - A USDLightFilter attached to a USDLight through its Filters pattern changes the render on every delegate the probe found to support it, and the node warns naming the delegates that ignore it.
@@ -16,3 +12,82 @@ Acceptance sketch:
 **Out:**
 - Delegate fork changes to make an unsupported delegate honour filters: recorded as follow-ups from the probe, not done here.
 - Filter rows or columns in M573 - USDLightMixer Node.
+
+**Edge cases:**
+- A Filters target that is on the light's own stage but is not a light filter is left out with a warning. Plain paths are authored as given, because filters usually come from nodes merged downstream (same rule as Portals).
+- Blank Includes leaves `filterLink` at includeRoot (the filter affects everything, the UsdLux default). Blank Excludes authors nothing.
+- A plain `UsdLuxLightFilter` has no parameters of its own, so on every delegate it is authoring only. The docs say so.
+- MoonRay binding attributes: `projector` and Combine's `light_filters` are prim patterns authored as relationships. Cookie `texture_map` is a Texture File knob that authors an ImageMap child shader connected to `inputs:moonray:texture_map`.
+- A filter is Xformable: it gets USDLight's Transform group, since Rod and the cookie projector use it.
+
+## Phase 1.1: Delegate probe
+- [ ] M779.P1.T1 — Probe which delegates honour light filters and filterLink
+  - files: Tests/Scene/USDLightFilterDelegates_Test.cpp (new), Engine/Nodes/Scene/RenderDelegates.{h,cpp}, Tests/SuiteProperties.cmake
+  - approach: Mirror Tests/Scene/USDLightLinkDelegates_Test.cpp (bundledDelegates, Verdict, region levels, kSamePixel), on hand-authored stages with no node. Case a: a plain UsdLuxLightFilter on `light:filters`. Case b: UsdLuxLightFilter plus `moonray:class`=DecayLightFilter with near/far falloff. Case c: the same as a typed `MoonrayLightFilter` prim (the hats/lightfilter/lightfilter_decay.usd shape in hdMoonray f79febe). Case d: filterLink exclude in includes/excludes relationship mode. Case e: filterLink in membershipExpression mode. Each case prints a verdict per delegate. Add `honoursLightFilters(id)` / `honoursFilterLinks(id)` beside honoursLightLinks (RenderDelegates.cpp:210), set to what the probe finds, and assert them as TheConstantsMatchWhatEachDelegateRenders does. Add the suite's REQUIRE_GL/CYCLES/MOONRAY env as SuiteProperties.cmake:315-326 does. Old gtest: no GTEST_SKIP, no ASSERT_TRUE(ptr). Source reading predicts Storm, Cycles (cycles 40694da src/hydra/render_delegate.cpp sprim list) and Utility (UtilityRenderDelegate.cpp:778) ignore filters, having no lightFilter sprim. MoonRay picks the rdl2 class from `moonray:class` (lib/hydramoonray/LightFilter.cc:214) and links via lightFilterLink. Whether the hdMoonrayAdapters plugin (MoonrayLightFilter type) is bundled is unverified; case c answers it.
+  - verify: the suite passes under the remote gate with MoonRay and Cycles required, and prints the table
+  - size: L
+- [ ] M779.P1.T2 — Record the probe table and file follow-ups
+  - files: this milestone's `## Decisions`, .plan/PLAN/INBOX.md
+  - approach: Record per-delegate verdicts for filters and filterLink, and which prim form (b or c) MoonRay needs. Record which filterLink mode works. File one follow-up per ignoring delegate.
+  - verify: Decisions carries the table; check-plan.py is clean
+  - size: S
+
+**Branch:** if MoonRay honours case b or c, run Phase 1.2 and P2.T2. If no delegate honours filters, skip both, ship the generic type only, and raise acceptance bullet 1 with the user. P2.T3 authors membershipExpression only if case e is honoured. Otherwise non-plain patterns match the node's own stage, with the Portals warning.
+
+## Phase 1.2: MoonRay light-filter manifest (branch: MoonRay honours)
+- [ ] M779.P1.T3 — Generate moonray_lightfilters.json from MoonRay's rdl2 LightFilter classes
+  - files: tools/shaders/generate_moonray_manifest.py, tools/shaders/check_manifest.py, Engine/Nodes/Scene/Shaders/manifest/moonray_lightfilters.json (new), Engine/Nodes/docs/shader-manifest.md, Tests/python/test_shader_manifest.py
+  - approach: Add a light-filter output that keeps rdl2 type LightFilter, minus Test* classes. Reuse node_entry. Mark binding attributes (projector, texture_map, light_filters). moonray.json stays unchanged (test line 69 keeps DecayLightFilter absent). Run it in natron-dev against /opt/moonray.
+  - verify: test_shader_manifest.py passes and asserts Decay, BarnDoor, Rod, Cookie, Intensity, ColorRamp and Combine are present with their attributes
+  - size: M
+
+## Phase 2.1: USDLightFilter node
+- [ ] M779.P2.T1 — USDLightFilter node: prim path, generic type, transform
+  - files: Engine/Nodes/Scene/USDLightFilter.{h,cpp,reg.inc} (new), Tests/Scene/USDLightFilter_Test.cpp (new)
+  - approach: A scene source like USDLight: PLUGIN_GROUP_USD_LIGHTS, Prim Path defaulting to `/USDLightFilter1` and following renames (USDLight.cpp:197-218), Transform group as in USDLight, Type choice starting with "Light Filter" (UsdLuxLightFilter). Labels equal readable script names.
+  - verify: the unit test authors the prim, the transform and a rename-follow
+  - size: M
+- [ ] M779.P2.T2 — MoonRay filter types from the manifest, every attribute (branch: MoonRay honours)
+  - files: USDLightFilter.{h,cpp}, USDLightFilter_Test.cpp
+  - approach: One Type entry per manifest class. Knobs for every attribute, grouped per manifest groups and hidden per type (USDLight::refreshKnobVisibility, USDLight.cpp:527). Author `moonray:<attr>` and `moonray:class` on the prim form P1.T2 chose. Binding attributes follow Edge cases.
+  - verify: the unit test covers every class's attributes and the Cookie texture connection
+  - size: L
+- [ ] M779.P2.T3 — Includes and Excludes author filterLink
+  - files: USDLightFilter.{h,cpp}, USDLightFilter_Test.cpp
+  - approach: PrimSelector knobs `includes`/`excludes`, set through UsdLuxLightFilter::GetFilterLinkCollectionAPI. Plain paths go to includes/excludes relationships as given. Other patterns per the branch line above.
+  - verify: the unit test covers blank, plain, excluded-and-included and pattern cases
+  - size: M
+
+## Phase 3.1: Attach and warn
+- [ ] M779.P3.T1 — USDLight Filters pattern authors `light:filters`
+  - files: Engine/Nodes/Scene/USDLight.{h,cpp}, Tests/Scene/USDLight_Test.cpp
+  - approach: PrimSelector `filters` ("Filters") at the top of the Shaping And Shadow page, shown for every type. Resolved like resolvePortals (USDLight.cpp:136), skipping non-UsdLuxLightFilter prims with a warning. Set through UsdLuxLightAPI CreateFiltersRel.
+  - verify: the unit test covers plain, skipped and blank cases; the m778 GUI script's tab-fit check still passes
+  - size: M
+- [ ] M779.P3.T2 — Warn naming the delegates that ignore filters
+  - files: USDLightFilter.cpp, USDLight.cpp, RenderDelegates.{h,cpp}
+  - approach: A shared helper modelled on describeRenderers (USDLightLink.cpp:450) over honoursLightFilters/honoursFilterLinks. USDLightFilter always shows it; USDLight shows it when Filters is non-blank.
+  - verify: the unit tests check the warning text lists the probe's ignoring delegates
+  - size: M
+
+## Phase 4.1: Render check, docs, GUI
+- [ ] M779.P4.T1 — Node-authored filters render per the probe
+  - files: Tests/Scene/USDLightFilterDelegates_Test.cpp
+  - approach: USDLight + USDLightFilter through the nodes. Honouring delegates change the lit region and an Excludes keeps the excluded ball unchanged. Ignoring ones match the unfiltered render within kSamePixel. A live knob edit matches a fresh render.
+  - verify: the suite passes in the remote gate
+  - size: L
+- [ ] M779.P4.T2 — Docs, icon, toolbar listing
+  - files: Engine/Nodes/Scene/docs/USDLightFilter.md (new, with the per-delegate table), docs/USDLight.md (Filters), tools/icons/src/USDLightFilter.svg, Gui/Resources/Images/NativeNodes/USDLightFilter.png, Tests/gui/usd_toolbar_menu.py:27 (insert after "USDLight"), Tests/Native/KnobLabelExemptions.txt (only with a reason)
+  - approach: Follow USDLightLink's files from e327d55d06. Never name other applications.
+  - verify: the KnobLabel test and usd_toolbar_menu.py pass
+  - size: M
+- [ ] M779.P4.T3 — Xvfb GUI script with panel screenshots
+  - files: Tests/gui/m779_usd_light_filters.py (new)
+  - approach: Ground card, spot USDLight, and USDLightFilter merged into the Viewer at 1920x1080. Per type, only its own knobs show. Filters and warnings appear. Screenshots m779_panel_<type> and m779_light_filters_panel.
+  - verify: the script passes via remote --gui
+  - size: M
+
+**Verification gate:** remote `build.sh --tests` green with USDLightFilter, USDLightFilterDelegates (MoonRay+Cycles required), USDLight, KnobLabel and test_shader_manifest; `--gui` runs of m779_usd_light_filters.py, m778_usdlight_full_schema.py and usd_toolbar_menu.py pass; screenshots shared for OK before sign-off.
+
+## Decisions
+- 2026-12-23: elaborated by an opus consultant. Nucleon Utility is in-tree but treated like the delegate forks: filter support there is a follow-up from the probe, not done here. If the probe finds no delegate honours filters (e.g. the hdMoonrayAdapters plugin is not bundled), the milestone pauses for the user before Phase 2 rather than widening scope.

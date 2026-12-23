@@ -30,6 +30,7 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,7 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDReference.h"
 #include "Engine/Nodes/Scene/USDRestructure.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -125,6 +127,18 @@ const char* const kAsset = "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n)\n"
                            "def Xform \"Asset\"\n{\n"
                            "    def Xform \"Geo\"\n    {\n        def Mesh \"m\"\n        {\n        }\n    }\n"
                            "    def Scope \"Look\"\n    {\n        rel target = </Asset/Geo/m>\n    }\n}\n";
+
+const char* const kNestedAsset = "#usda 1.0\n(\n    defaultPrim = \"Outer\"\n)\n"
+                                 "def Xform \"Outer\"\n{\n"
+                                 "    def Xform \"Inner\" (\n        references = @./asset.usda@</Asset>\n    )\n    {\n    }\n}\n";
+
+const char* const kArcScene = "#usda 1.0\n"
+                              "class Scope \"Cls\"\n{\n    def Scope \"fromClass\"\n    {\n    }\n}\n"
+                              "def Xform \"World\"\n{\n"
+                              "    def Xform \"r\" (\n        inherits = </Cls>\n        references = @./asset.usda@</Asset>\n    )\n    {\n    }\n"
+                              "    def Xform \"p\" (\n        payload = @./asset.usda@</Asset>\n    )\n    {\n    }\n"
+                              "    def Xform \"n\" (\n        references = @./nested.usda@\n    )\n    {\n    }\n"
+                              "}\n";
 
 template <typename KNOB>
 KNOB*
@@ -379,6 +393,56 @@ protected:
         return result;
     }
 
+    // A USDRead of kArcScene, with the files it composes, written into _tmp.
+    NodePtr arcScene()
+    {
+        EXPECT_TRUE(_tmp.isValid());
+        EXPECT_TRUE(writeFile(_tmp.path() + QString::fromUtf8("/asset.usda"), kAsset));
+        EXPECT_TRUE(writeFile(_tmp.path() + QString::fromUtf8("/nested.usda"), kNestedAsset));
+        const QString path = _tmp.path() + QString::fromUtf8("/arcs.usda");
+        EXPECT_TRUE(writeFile(path, kArcScene));
+        NodePtr reader = node(PLUGINID_NATRON_USDREAD, "Read1");
+        if (reader) {
+            KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+            EXPECT_TRUE(file != NULL);
+            if (file) {
+                file->setValue(path.toStdString());
+            }
+        }
+
+        return reader;
+    }
+
+    // A USDRestructure on input removing the arcs of pattern's matches, References only.
+    NodePtr removeArcs(const NodePtr& input,
+                       const std::string& pattern)
+    {
+        NodePtr result = node(PLUGINID_NATRON_USDRESTRUCTURE, "Restructure1", { input });
+        if (result) {
+            setChoice(result, kUSDRestructureParamOperation, (int)USDRestructure::eOperationRemoveArcs);
+            KnobString* patternKnob = getKnob<KnobString>(result, kUSDRestructureParamPrimPattern);
+            EXPECT_TRUE(patternKnob != NULL);
+            if (patternKnob) {
+                patternKnob->setValue(pattern);
+            }
+        }
+
+        return result;
+    }
+
+    static int countArcs(const PXR_NS::UsdStageRefPtr& stage,
+                         const char* path,
+                         SceneOps::ScenePrimArc::Type type)
+    {
+        int count = 0;
+
+        for (const SceneOps::ScenePrimArc& arc : SceneOps::getPrimComposition(primAt(stage, path)).arcs) {
+            count += (arc.type == type) ? 1 : 0;
+        }
+
+        return count;
+    }
+
     // A USDReference of kAsset at /World/Asset, written into _tmp.
     NodePtr referencedAsset()
     {
@@ -593,14 +657,92 @@ TEST_F(USDRestructureTest, MethodRelocateWithErrorFailsOnALocalPrim)
     EXPECT_EQ((int)eMessageTypeWarning, type);
 }
 
-TEST_F(USDRestructureTest, AnOperationNotYetImplementedIsAnError)
+TEST_F(USDRestructureTest, RemoveArcsClearsALocalReferenceAndAnInherit)
 {
-    NodePtr reader = localScene();
+    NodePtr reader = arcScene();
     ASSERT_TRUE(bool(reader));
-    NodePtr restructured = restructure(reader, "/World/a", "/grp");
-    ASSERT_TRUE(bool(restructured));
-    setChoice(restructured, kUSDRestructureParamOperation, (int)USDRestructure::eOperationRemoveArcs);
-    expectError(restructured, "not implemented yet");
+    PXR_NS::UsdStageRefPtr before = composeNode(reader);
+    ASSERT_TRUE(bool(before));
+    ASSERT_TRUE(primAt(before, "/World/r/Geo/m").IsDefined());
+    ASSERT_TRUE(primAt(before, "/World/r/fromClass").IsDefined());
+
+    NodePtr removed = removeArcs(reader, "/World/r");
+    ASSERT_TRUE(bool(removed));
+    PXR_NS::UsdStageRefPtr stage = composeNode(removed);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/World/r").IsDefined());
+    EXPECT_FALSE(primAt(stage, "/World/r/Geo").IsValid());
+    // Inherits are off by default.
+    EXPECT_TRUE(primAt(stage, "/World/r/fromClass").IsDefined());
+    EXPECT_EQ(0, countArcs(stage, "/World/r", SceneOps::ScenePrimArc::eReference));
+    EXPECT_FALSE(removed->hasPersistentMessage());
+
+    getKnob<KnobBool>(removed, kUSDRestructureParamRemoveInherits)->setValue(true);
+    stage = composeNode(removed);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FALSE(primAt(stage, "/World/r/fromClass").IsValid());
+    EXPECT_EQ(0, countArcs(stage, "/World/r", SceneOps::ScenePrimArc::eInherit));
+    EXPECT_FALSE(removed->hasPersistentMessage());
+}
+
+TEST_F(USDRestructureTest, RemoveArcsClearsAPayloadWithoutLoadingIt)
+{
+    NodePtr reader = arcScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr removed = removeArcs(reader, "/World/p");
+    ASSERT_TRUE(bool(removed));
+    getKnob<KnobBool>(removed, kUSDRestructureParamRemovePayloads)->setValue(true);
+
+    ScenePayload input;
+    ScenePayload output;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(reader, &input, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(removed, &output, &error)) << error;
+    const SceneLoadSetPtr none = std::make_shared<const SceneLoadSet>(SceneLoadSet::none());
+    {
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(input, none, &error);
+        ASSERT_TRUE(bool(lease.getStage())) << error;
+        const PXR_NS::UsdPrim prim = primAt(lease.getStage(), "/World/p");
+        ASSERT_TRUE(prim.IsValid());
+        EXPECT_FALSE(prim.IsLoaded());
+        EXPECT_EQ(1, countArcs(lease.getStage(), "/World/p", SceneOps::ScenePrimArc::ePayload));
+    }
+    {
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(output, none, &error);
+        ASSERT_TRUE(bool(lease.getStage())) << error;
+        const PXR_NS::UsdPrim prim = primAt(lease.getStage(), "/World/p");
+        ASSERT_TRUE(prim.IsValid());
+        EXPECT_FALSE(prim.HasAuthoredPayloads());
+        EXPECT_EQ(0, countArcs(lease.getStage(), "/World/p", SceneOps::ScenePrimArc::ePayload));
+    }
+    {
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(output, SceneLoadSet::everything(), &error);
+        ASSERT_TRUE(bool(lease.getStage())) << error;
+        EXPECT_FALSE(primAt(lease.getStage(), "/World/p/Geo").IsValid());
+        EXPECT_TRUE(primAt(lease.getStage(), "/World/r/Geo").IsDefined());
+    }
+    EXPECT_FALSE(removed->hasPersistentMessage());
+}
+
+TEST_F(USDRestructureTest, RemoveArcsKeepsAnArcFromAReferencedAssetAndWarns)
+{
+    NodePtr reader = arcScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr removed = removeArcs(reader, "/World/n/Inner");
+    ASSERT_TRUE(bool(removed));
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(removed);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/World/n/Inner/Geo/m").IsDefined());
+    EXPECT_EQ(1, countArcs(stage, "/World/n/Inner", SceneOps::ScenePrimArc::eReference));
+    ASSERT_TRUE(removed->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    removed->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/n/Inner"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("reference"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("asset.usda"))) << message.toStdString();
 }
 
 TEST(USDRestructureRenameName, NewNameWithIndex)

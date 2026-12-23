@@ -71,6 +71,10 @@
 #define kUSDRestructureParamCollectionName "collectionName"
 #define kUSDRestructureParamPromoteCollections "promoteCollections"
 #define kUSDRestructureParamPromoteSourceCollections "promoteSourceCollections"
+#define kUSDRestructureParamRemoveReferences "removeReferences"
+#define kUSDRestructureParamRemovePayloads "removePayloads"
+#define kUSDRestructureParamRemoveInherits "removeInherits"
+#define kUSDRestructureParamRemoveSpecializes "removeSpecializes"
 
 NATRON_NAMESPACE_ENTER
 
@@ -301,6 +305,14 @@ private:
                                 ScenePayload* outputScene,
                                 std::string* errorMessage);
 
+    // What renderScene() has resolved for Remove Arcs; defined in USDRestructure.cpp.
+    struct RemoveArcsInputs;
+
+    StatusEnum renderRemoveArcs(const SceneRenderActionArgs& args,
+                                const RemoveArcsInputs& inputs,
+                                ScenePayload* outputScene,
+                                std::string* errorMessage);
+
     PrimSelector _primPattern;
     KnobChoiceWPtr _operation;
     KnobStringWPtr _newParent;
@@ -310,6 +322,10 @@ private:
     KnobBoolWPtr _onlyDefineMissing;
     KnobChoiceWPtr _method;
     KnobChoiceWPtr _invalidRelocate;
+    KnobBoolWPtr _removeReferences;
+    KnobBoolWPtr _removePayloads;
+    KnobBoolWPtr _removeInherits;
+    KnobBoolWPtr _removeSpecializes;
     KnobStringWPtr _oldName;
     KnobStringWPtr _newName;
     KnobChoiceWPtr _sourceMode;

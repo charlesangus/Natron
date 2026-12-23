@@ -7028,7 +7028,36 @@ namespace {
             collectStackLayers(PXR_NS::SdfLayer::FindRelativeToLayer(layer, subLayerPath), layers);
         }
     }
+
+    std::set<const PXR_NS::SdfLayer*>
+    localStackLayers(const ScenePayload& payload,
+                     const PXR_NS::UsdStageRefPtr& stage)
+    {
+        std::set<const PXR_NS::SdfLayer*> local;
+        for (const SceneLayerEntry& entry : getLayers(payload)) {
+            collectStackLayers(entry.layer, &local);
+        }
+        if (stage) {
+            for (const PXR_NS::SdfLayerHandle& layer : stage->GetLayerStack(false)) {
+                collectStackLayers(layer, &local);
+            }
+        }
+
+        return local;
+    }
 } // anonymous namespace
+
+std::set<std::string>
+getLocalStackIdentifiers(const ScenePayload& payload,
+                         const PXR_NS::UsdStageRefPtr& stage)
+{
+    std::set<std::string> identifiers;
+    for (const PXR_NS::SdfLayer* layer : localStackLayers(payload, stage)) {
+        identifiers.insert(layer->GetIdentifier());
+    }
+
+    return identifiers;
+}
 
 bool
 canRelocate(const ScenePayload& payload,
@@ -7077,13 +7106,7 @@ canRelocate(const ScenePayload& payload,
 
     // USD ignores every opinion the local stack holds at a relocate's source, so a prim it defines
     // or overrides there, a sublayered file's included, would lose them.
-    std::set<const PXR_NS::SdfLayer*> local;
-    for (const SceneLayerEntry& entry : getLayers(payload)) {
-        collectStackLayers(entry.layer, &local);
-    }
-    for (const PXR_NS::SdfLayerHandle& layer : stage->GetLayerStack(false)) {
-        collectStackLayers(layer, &local);
-    }
+    const std::set<const PXR_NS::SdfLayer*> local = localStackLayers(payload, stage);
     for (const PXR_NS::SdfLayer* layer : local) {
         if (layer->HasSpec(source)) {
             return refuse(sourceText + " has opinions in the scene's own layers (" + layer->GetDisplayName() + "), not only through a reference or payload, so it cannot be relocated.");

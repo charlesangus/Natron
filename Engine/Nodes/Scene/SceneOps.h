@@ -373,6 +373,15 @@ bool canRelocate(const ScenePayload& payload,
                  std::string* reason);
 
 /**
+ * @brief The identifiers of the layers of payload's local stack: getLayers() and every layer they
+ * sublayer, as far as they are open, plus stage's own root stack. An arc authored in one of them
+ * can be overridden by a layer stacked on payload; any other arc comes from a layer a reference,
+ * payload or file read brought in.
+ **/
+std::set<std::string> getLocalStackIdentifiers(const ScenePayload& payload,
+                                               const PXR_NS::UsdStageRefPtr& stage);
+
+/**
  * @brief Authors relocates, each a (source, target) pair canRelocate() accepts, as layer's
  * relocates metadata, replacing any it holds. Every layer of a stack contributes its relocates to
  * the stack's composition, and a reference to the stack through createStackLayer() keeps them.

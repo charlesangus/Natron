@@ -830,6 +830,18 @@ struct USDRestructure::DuplicateInputs {
     QStringList warnings;
 };
 
+struct USDRestructure::RemoveArcsInputs {
+    ScenePayload upstream;
+    PXR_NS::UsdStageRefPtr stage;
+    // Every match, nested ones included: each prim's own arcs are its own.
+    std::vector<PXR_NS::SdfPath> matches;
+    bool references = false;
+    bool payloads = false;
+    bool inherits = false;
+    bool specializes = false;
+    QStringList warnings;
+};
+
 USDRestructure::USDRestructure(NodePtr node)
     : NativeEffectBase(node)
     , _moveMemo(new MoveMemo)
@@ -1116,6 +1128,14 @@ USDRestructure::initializeKnobs()
                                         "matches still move."),
                                      options, (int)eInvalidRelocateWarning);
     }
+    _removeReferences = addBool(tr("Remove References"), kUSDRestructureParamRemoveReferences, true,
+                                tr("Clears the references authored on each match."));
+    _removePayloads = addBool(tr("Remove Payloads"), kUSDRestructureParamRemovePayloads, false,
+                              tr("Clears the payloads authored on each match, loaded or not. A payload that is not loaded stays unloaded."));
+    _removeInherits = addBool(tr("Remove Inherits"), kUSDRestructureParamRemoveInherits, false,
+                              tr("Clears the inherits authored on each match."));
+    _removeSpecializes = addBool(tr("Remove Specializes"), kUSDRestructureParamRemoveSpecializes, false,
+                                 tr("Clears the specializes authored on each match."));
     refreshKnobVisibility();
 } // USDRestructure::initializeKnobs
 
@@ -1128,6 +1148,7 @@ USDRestructure::refreshKnobVisibility()
     const bool rename = operation == (int)eOperationRename;
     const bool duplicate = operation == (int)eOperationDuplicate;
     const bool moves = reparent || rename;
+    const bool removeArcs = operation == (int)eOperationRemoveArcs;
     KnobBoolPtr createParentsKnob = _createParents.lock();
     const bool createParents = createParentsKnob && createParentsKnob->getValue();
     KnobBoolPtr separateKnob = _separateDestination.lock();
@@ -1166,6 +1187,10 @@ USDRestructure::refreshKnobVisibility()
         { _onlyDefineMissing.lock(), reparent || duplicate },
         { methodKnob, moves },
         { _invalidRelocate.lock(), moves },
+        { _removeReferences.lock(), removeArcs },
+        { _removePayloads.lock(), removeArcs },
+        { _removeInherits.lock(), removeArcs },
+        { _removeSpecializes.lock(), removeArcs },
     };
     for (const std::pair<KnobIPtr, bool>& entry : visibility) {
         if (entry.first) {
@@ -1350,12 +1375,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     const bool rename = operation == (int)eOperationRename;
     const bool duplicate = operation == (int)eOperationDuplicate;
     const bool reparent = operation == (int)eOperationReparent;
-    if (!rename && !duplicate && !reparent) {
-        KnobChoicePtr operationKnob = _operation.lock();
-        *errorMessage = tr("The %1 operation is not implemented yet.").arg(QString::fromStdString(operationKnob ? operationKnob->getActiveEntry().label : std::string())).toStdString();
-
-        return fail();
-    }
+    const bool removeArcs = operation == (int)eOperationRemoveArcs;
     const std::string pattern = _primPattern.getExpression();
     const bool blank = PrimSelector::isBlank(pattern);
     if (!blank && !PrimSelector::validate(pattern, errorMessage)) {
@@ -1468,6 +1488,19 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
 
             return fail();
         }
+    }
+    if (removeArcs) {
+        RemoveArcsInputs inputs;
+        inputs.upstream = upstream;
+        inputs.stage = stage;
+        inputs.matches = matched;
+        inputs.references = boolValue(_removeReferences);
+        inputs.payloads = boolValue(_removePayloads);
+        inputs.inherits = boolValue(_removeInherits);
+        inputs.specializes = boolValue(_removeSpecializes);
+        inputs.warnings = warnings;
+
+        return renderRemoveArcs(args, inputs, outputScene, errorMessage);
     }
     if (duplicate) {
         DuplicateInputs inputs;
@@ -1649,6 +1682,118 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
 
     return eStatusOK;
 } // USDRestructure::renderScene
+
+StatusEnum
+USDRestructure::renderRemoveArcs(const SceneRenderActionArgs& /*args*/,
+                                 const RemoveArcsInputs& inputs,
+                                 ScenePayload* outputScene,
+                                 std::string* errorMessage)
+{
+    QStringList warnings = inputs.warnings;
+
+    if (!inputs.references && !inputs.payloads && !inputs.inherits && !inputs.specializes) {
+        *outputScene = inputs.upstream;
+        warnings += tr("No arc type is chosen, so the scene is passed through unchanged.");
+    } else {
+        const std::set<std::string> local = SceneOps::getLocalStackIdentifiers(inputs.upstream, inputs.stage);
+        std::vector<PXR_NS::SdfPath> targets;
+        for (const PXR_NS::SdfPath& path : inputs.matches) {
+            const PXR_NS::UsdPrim prim = inputs.stage->GetPrimAtPath(path);
+            if (prim.IsInstanceProxy() || prim.IsInPrototype()) {
+                warnings += tr("%1 is inside an instance, whose arcs cannot be edited, so it is skipped.").arg(QString::fromStdString(path.GetString()));
+                continue;
+            }
+            targets.push_back(path);
+            // Constructs a composition query, which reads the prim index without loading anything.
+            const SceneOps::ScenePrimComposition composition = SceneOps::getPrimComposition(prim);
+            for (const SceneOps::ScenePrimArc& arc : composition.arcs) {
+                QString kind;
+                switch (arc.type) {
+                case SceneOps::ScenePrimArc::eReference:
+                    kind = inputs.references ? tr("reference") : QString();
+                    break;
+                case SceneOps::ScenePrimArc::ePayload:
+                    kind = inputs.payloads ? tr("payload") : QString();
+                    break;
+                case SceneOps::ScenePrimArc::eInherit:
+                    kind = inputs.inherits ? tr("inherit") : QString();
+                    break;
+                case SceneOps::ScenePrimArc::eSpecialize:
+                    kind = inputs.specializes ? tr("specialize") : QString();
+                    break;
+                default:
+                    break;
+                }
+                // An ancestral arc belongs to an ancestor, which is the prim to match to remove it.
+                if (kind.isEmpty() || arc.ancestral || (local.count(arc.introducingLayer) != 0)) {
+                    continue;
+                }
+                warnings += tr("%1 keeps its %2 to %3 (%4), which a layer outside this scene's own layers introduces.")
+                                .arg(QString::fromStdString(path.GetString()), kind, QString::fromStdString(arc.targetPath), QString::fromStdString(arc.targetLayer));
+            }
+        }
+        if (targets.empty()) {
+            *outputScene = inputs.upstream;
+        } else {
+            ContentHasher facts;
+            SceneNodeAuthoring::appendUpstreamMetadata(inputs.upstream, &facts);
+            facts.appendBool(inputs.references);
+            facts.appendBool(inputs.payloads);
+            facts.appendBool(inputs.inherits);
+            facts.appendBool(inputs.specializes);
+            facts.appendU64(targets.size());
+            for (const PXR_NS::SdfPath& path : targets) {
+                facts.appendString(path.GetString());
+            }
+            const bool references = inputs.references;
+            const bool payloads = inputs.payloads;
+            const bool inherits = inputs.inherits;
+            const bool specializes = inputs.specializes;
+            SceneLayerMemo::AuthorFunc author = [targets, references, payloads, inherits, specializes](const SceneLayerEdit& edit,
+                                                                                                       std::string* error) {
+                SceneNodeAuthoring::authorLayerMetadata(edit);
+                for (const PXR_NS::SdfPath& path : targets) {
+                    const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, path);
+                    if (!spec) {
+                        *error = EffectInstance::tr("USD could not author an override at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+                        return false;
+                    }
+                    if (references) {
+                        spec->GetReferenceList().ClearEditsAndMakeExplicit();
+                    }
+                    if (payloads) {
+                        spec->GetPayloadList().ClearEditsAndMakeExplicit();
+                    }
+                    if (inherits) {
+                        spec->GetInheritPathList().ClearEditsAndMakeExplicit();
+                    }
+                    if (specializes) {
+                        spec->GetSpecializesList().ClearEditsAndMakeExplicit();
+                    }
+                }
+
+                return true;
+            };
+            SceneLayerReads reads;
+            reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+            reads.factsDigest = facts.finalize();
+            reads.frameRange = false;
+            if (!emitSceneLayer(inputs.upstream, reads, author, outputScene, errorMessage)) {
+                setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                return eStatusFailed;
+            }
+        }
+    }
+    if (!warnings.isEmpty()) {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+    } else {
+        clearPersistentMessage(false);
+    }
+
+    return eStatusOK;
+} // USDRestructure::renderRemoveArcs
 
 StatusEnum
 USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,

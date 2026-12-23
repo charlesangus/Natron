@@ -223,7 +223,7 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
   - size: M
   - deps: M222.P1.T2, M222.P3.T2, M222.P3.T3
 
-- [ ] M222.P3.T5 — Letter badges in the node graph
+- [x] M222.P3.T5 — Letter badges in the node graph
   - files: `Gui/NodeGui.{h,cpp}`, `Gui/GpuOverlay.{h,cpp}`, `Tests/gui/m222_execution_knob.py`, `Tests/NodeGuiForcedBadge_Test.cpp`, `Tests/GpuOverlayMapping_Test.cpp`, `docs/decisions/2026-12-19-user-control-of-gpu-placement.md`
   - approach: round G/C badges drawn like the passthrough P, on the bottom edge one badge left of it. The letter is the device used; the colour is the state: grey automatic, purple forced, amber fallback. The fallback badge shows with the overlay on or off; the others only with it on. Replaces the red triangle and the word tags.
   - verify: full ctest and both GUI scripts green; screenshots approved by the user
@@ -255,6 +255,8 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 - `m222_execution_knob.py` must also pass locally under Xvfb with `NATRON_GPU=force` on lavapipe, with screenshots shared before sign-off.
 
 ## Decisions
+
+- 2026-12-22: letter-fit close-ups from g15 (8f8d46cb6b) approved by the user; P3.T5 checked.
 
 - 2026-12-19 — Control-model comparison written (Opus consultant; report sent to the user, kept at .local/tmp/m222-control-models.md). Recommendation: per-node Execution knob (Auto/CPU/GPU, replacing the OFX-era enableGPURendering) plus a GPU Region knob (Auto/Start Here/End Here) as edge cuts in placeGraph; no Begin/End nodes. Awaiting the user's pick and answers to the open questions before elaboration.
 - 2026-12-19 — Control model (user): **Execution knob only** — per-node Execution (`execution`) Auto/CPU/GPU. No GPU Region cut knob, no Begin/End nodes.

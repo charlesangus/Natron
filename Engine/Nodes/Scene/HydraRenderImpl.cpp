@@ -2042,6 +2042,9 @@ struct EngineEntry {
     std::uint64_t partialFrame = 0;
     std::size_t partialPasses = 0;
     int partialSamples = 0;
+    // MoonRay's count of the images its session took in, at that render, -1 for none: a new engine's session
+    // counts from 0 again.
+    int partialImageCount = -1;
     // The request (Request::sequence) that render was for.
     std::uint64_t partialSequence = 0;
     // Why the engine was made again for that frame: a frame refined over several requests is made again
@@ -2521,6 +2524,7 @@ public:
         }
         entry.engine.reset();
         entry.paused = false;
+        entry.partialImageCount = -1;
     }
 
     // Whether an engine of renderer let go of here goes on the reaper: Cycles and MoonRay end their sessions as the
@@ -3739,6 +3743,7 @@ RenderThread::makeEngine(EngineEntry& entry,
     const bool cycles = CyclesAovs::isCycles(renderer);
     entry.engine.reset();
     entry.paused = false;
+    entry.partialImageCount = -1;
     entry.timeLimitRaise = 0.;
     entry.rendered = false;
     entry.stopped = false;
@@ -4306,6 +4311,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         const bool tracerCounts = (cycles || moonRay) && request.interactive && (request.refine || (request.refineKey != 0));
         const int targetSamples = tracerCounts ? targetSamplesOf(engine, moonRay) : -1;
         int publishedSamples = continuing ? entry.partialSamples : 0;
+        // MoonRay's sample count, read from how far it says it is, can hold still while images keep arriving.
+        int publishedImageCount = continuing ? entry.partialImageCount : -1;
+        int imageCount = -1;
         int samples = -1;
         bool tracerFinished = false;
         bool remade = false;
@@ -4357,6 +4365,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 engine = entry.engine.get();
                 remade = true;
                 publishedSamples = 0;
+                publishedImageCount = -1;
+                imageCount = -1;
                 samples = -1;
                 reported = false;
                 if (_watch) {
@@ -4431,6 +4441,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                         samples = counted;
                     }
                 }
+                if (moonRay) {
+                    imageCount = moonRayImageCountOf(stats);
+                }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
                     const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, nullptr, !firstMismatch.empty()) : CyclesFrameCheck();
@@ -4482,6 +4495,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     break;
                 }
                 if (tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples)) {
+                    partial = true;
+                    break;
+                }
+                // The count is 0 until the first image, which the progress then shows too.
+                if (moonRay && tracerRefines && restartSeen && !converged && moonRayProgressed(stats) && (imageCount >= 0) && (imageCount != publishedImageCount)) {
                     partial = true;
                     break;
                 }
@@ -4633,6 +4651,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.partialFrame = shown.frame;
         entry.partialPasses = shown.passes;
         entry.partialSamples = partial ? samples : 0;
+        entry.partialImageCount = partial ? imageCount : -1;
         entry.partialSequence = request.sequence;
         entry.partialMismatch = partial ? firstMismatch : std::string();
         if (tracerCounts) {

@@ -313,8 +313,9 @@ struct Request {
     // short rather than sized for throughput.
     bool interactive = false;
     // Whether the caller takes a frame the delegate has not finished and asks again for the rest, as the viewer
-    // does for the frame on screen: Natron Utility then returns after the next pass it shows, and Cycles and MoonRay
-    // once their sample count passes the count last returned, rather than at convergence. Only with interactive.
+    // does for the frame on screen: Natron Utility then returns after the next pass it shows, Cycles once its sample
+    // count passes the count last returned, and MoonRay once its count does or a new image arrives, rather than at
+    // convergence. Only with interactive.
     bool refine = false;
     // With refine, whether a frame left refining is returned as it stands, at the samples or passes it was last
     // returned at, rather than taken to its next pass, whatever the sequence. A frame not refining renders as without.

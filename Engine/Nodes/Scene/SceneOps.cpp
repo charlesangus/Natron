@@ -92,13 +92,33 @@ struct InputLink {
     PXR_NS::SdfValueTypeName typeName;
 };
 
+// A prim of an input a graft layer references, and the path it references it at.
+struct GraftEntry {
+    PXR_NS::SdfPath source;
+    PXR_NS::SdfPath grafted;
+    PXR_NS::SdfLayerOffset offset;
+    bool passedThrough = false;
+};
+
 // One input of a re-parenting node, as last grafted.
 struct GraftSlot {
     ScenePayload input;
+    // Whether the reads below are of the input's roots (reparentRoots()), or of the prims of
+    // requestedSources (graftPrims()), of which foundSources are defined.
+    bool readsRoots = true;
+    std::vector<PXR_NS::SdfPath> requestedSources;
+    std::vector<PXR_NS::SdfPath> foundSources;
+    // graftPrims(): whether a link points into the passThroughRoot the input defines.
+    bool passThroughLinked = false;
     // The input's root prim names, in the composed stage's order.
     std::vector<std::string> rootNames;
-    // The properties of its link index that its stage composes with targets out of their root.
+    // The properties under the read prims whose composed targets leave them: for roots, those of
+    // the link index.
     std::vector<InputLink> links;
+    // What the graft layer references, in authoring order.
+    std::vector<GraftEntry> grafts;
+    // Whether the graft layer authors the input's stage metadata.
+    bool carryMetadata = true;
     // Sublayers input's stack; created once the input has roots.
     PXR_NS::SdfLayerRefPtr wrapper;
     std::string destinationPath;
@@ -6085,25 +6105,66 @@ namespace {
         return true;
     }
 
-    // Where path lies once slot's roots are grafted under destination; the empty path when it lies
-    // under none of them.
-    PXR_NS::SdfPath
-    graftedPathOf(const GraftSlot& slot,
-                  const PXR_NS::SdfPath& destination,
-                  const PXR_NS::SdfPath& path)
+    // The deepest of slot's grafts whose source holds path, the first of them on a tie; null when
+    // none does.
+    const GraftEntry*
+    graftHolding(const GraftSlot& slot,
+                 const PXR_NS::SdfPath& path)
     {
-        const PXR_NS::SdfPath root = rootPrimOf(path);
+        const GraftEntry* found = NULL;
 
-        if (root.IsEmpty()) {
-            return root;
-        }
-        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
-            if (slot.rootNames[i] == root.GetName()) {
-                return path.ReplacePrefix(root, graftedRootOf(slot, destination, i));
+        for (const GraftEntry& graft : slot.grafts) {
+            if (path.HasPrefix(graft.source) && (!found || (graft.source.GetPathElementCount() > found->source.GetPathElementCount()))) {
+                found = &graft;
             }
         }
 
-        return PXR_NS::SdfPath();
+        return found;
+    }
+
+    // Where target lies in the grafted copy of owner, the graft holding the property pointing at
+    // it: inside owner's source it moves with owner, elsewhere with the graft holding it. The empty
+    // path when no graft of slot holds it.
+    PXR_NS::SdfPath
+    graftedTargetOf(const GraftSlot& slot,
+                    const GraftEntry& owner,
+                    const PXR_NS::SdfPath& target)
+    {
+        if (target.HasPrefix(owner.source)) {
+            return target.ReplacePrefix(owner.source, owner.grafted);
+        }
+        const GraftEntry* holding = graftHolding(slot, target);
+
+        return holding ? target.ReplacePrefix(holding->source, holding->grafted) : PXR_NS::SdfPath();
+    }
+
+    bool
+    leavesGraft(const GraftEntry& graft,
+                const std::vector<PXR_NS::SdfPath>& targets)
+    {
+        for (const PXR_NS::SdfPath& target : targets) {
+            if (!target.HasPrefix(graft.source)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool
+    sameGrafts(const std::vector<GraftEntry>& a,
+               const std::vector<GraftEntry>& b)
+    {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if ((a[i].source != b[i].source) || (a[i].grafted != b[i].grafted) || (a[i].offset != b[i].offset) || (a[i].passedThrough != b[i].passedThrough)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Copies onto layer the stage metadata input's layers author, each field from the strongest
@@ -6210,13 +6271,12 @@ namespace {
         return layer;
     }
 
-    // Defines destination/<child name> for each of slot's roots, or /<root> for a passed-through
-    // one, referencing the root in slot's wrapper. Everything above the children is an "over": the
-    // structure layer defines it, and an over sent or withdrawn with this layer changes no prim's
-    // definition, so swapping this layer resyncs only the grafted roots.
+    // Defines each graft's path in slot, referencing its source in slot's wrapper. Everything above
+    // the grafts is an "over": the structure layer or the base defines it, and an over sent or
+    // withdrawn with this layer changes no prim's definition, so swapping this layer resyncs only
+    // the grafted prims.
     PXR_NS::SdfLayerRefPtr
     authorGraftLayer(const GraftSlot& slot,
-                     const PXR_NS::SdfPath& destination,
                      const std::string& tag)
     {
         PXR_NS::SdfLayerRefPtr layer = createNodeLayer(tag + "-graft");
@@ -6227,41 +6287,48 @@ namespace {
         // Graft layers sit in the consumer's stack, which scales each one's time samples by its
         // timeCodesPerSecond against the stage's; carrying the input's keeps the wrapper's samples
         // at the rate they were authored for.
-        carryAuthoredMetadata(slot.input, layer);
+        if (slot.carryMetadata) {
+            carryAuthoredMetadata(slot.input, layer);
+        }
         const std::string& wrapperIdentifier = slot.wrapper->GetIdentifier();
-        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
-            const PXR_NS::SdfPrimSpecHandle child = PXR_NS::SdfCreatePrimInLayer(layer, graftedRootOf(slot, destination, i));
+        for (const GraftEntry& graft : slot.grafts) {
+            const PXR_NS::SdfPrimSpecHandle child = PXR_NS::SdfCreatePrimInLayer(layer, graft.grafted);
             if (!child) {
                 return PXR_NS::SdfLayerRefPtr();
             }
             child->SetSpecifier(PXR_NS::SdfSpecifierDef);
-            child->GetReferenceList().Prepend(PXR_NS::SdfReference(wrapperIdentifier, PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot.rootNames[i]))));
+            child->GetReferenceList().Prepend(PXR_NS::SdfReference(wrapperIdentifier, graft.source, graft.offset));
         }
-        // The reference drops the targets that leave the root; an explicit list here, stronger
+        // The reference drops the targets that leave its source; an explicit list here, stronger
         // than the reference, stands in for its whole list.
         for (const InputLink& link : slot.links) {
-            const PXR_NS::SdfPath property = graftedPathOf(slot, destination, link.property);
-            const PXR_NS::SdfPrimSpecHandle owner = property.IsEmpty() ? PXR_NS::SdfPrimSpecHandle() : PXR_NS::SdfCreatePrimInLayer(layer, property.GetPrimPath());
-            if (!owner) {
-                return PXR_NS::SdfLayerRefPtr();
-            }
-            std::vector<PXR_NS::SdfPath> targets;
-            for (const PXR_NS::SdfPath& target : link.targets) {
-                const PXR_NS::SdfPath grafted = graftedPathOf(slot, destination, target);
-                if (!grafted.IsEmpty()) {
-                    targets.push_back(grafted);
+            for (const GraftEntry& graft : slot.grafts) {
+                if (!link.property.HasPrefix(graft.source) || !leavesGraft(graft, link.targets)) {
+                    continue;
                 }
-            }
-            if (link.isConnection) {
-                if (!PXR_NS::SdfAttributeSpec::New(owner, property.GetName(), link.typeName, link.variability, link.custom)) {
+                const PXR_NS::SdfPath property = link.property.ReplacePrefix(graft.source, graft.grafted);
+                const PXR_NS::SdfPrimSpecHandle owner = PXR_NS::SdfCreatePrimInLayer(layer, property.GetPrimPath());
+                if (!owner) {
                     return PXR_NS::SdfLayerRefPtr();
                 }
-                layer->SetField(property, PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
-            } else {
-                if (!PXR_NS::SdfRelationshipSpec::New(owner, property.GetName(), link.custom)) {
-                    return PXR_NS::SdfLayerRefPtr();
+                std::vector<PXR_NS::SdfPath> targets;
+                for (const PXR_NS::SdfPath& target : link.targets) {
+                    const PXR_NS::SdfPath grafted = graftedTargetOf(slot, graft, target);
+                    if (!grafted.IsEmpty()) {
+                        targets.push_back(grafted);
+                    }
                 }
-                layer->SetField(property, PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
+                if (link.isConnection) {
+                    if (!layer->GetAttributeAtPath(property) && !PXR_NS::SdfAttributeSpec::New(owner, property.GetName(), link.typeName, link.variability, link.custom)) {
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+                    layer->SetField(property, PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
+                } else {
+                    if (!layer->GetRelationshipAtPath(property) && !PXR_NS::SdfRelationshipSpec::New(owner, property.GetName(), link.custom)) {
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+                    layer->SetField(property, PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
+                }
             }
         }
         layer->SetPermissionToEdit(false);
@@ -6285,15 +6352,28 @@ namespace {
         return onlyOvers;
     }
 
-    // The first slot for input not yet consumed whose reads were made on *loadSet, when set, and
-    // whose graft layer is one for graft's destination, pass-through root, names and links, when
-    // set. With consumed, marks it consumed, so two inputs connected to the same stack each keep
-    // a slot of their own.
+    // Whether slot's reads are of the prims probe reads.
+    bool
+    sameRead(const GraftSlot& slot,
+             const GraftSlot& probe)
+    {
+        if (slot.readsRoots != probe.readsRoots) {
+            return false;
+        }
+
+        return slot.readsRoots || ((slot.requestedSources == probe.requestedSources) && (slot.passThroughRoot == probe.passThroughRoot));
+    }
+
+    // The first slot for input not yet consumed whose reads were made on *loadSet, when set, of
+    // the prims read reads, when set, and whose graft layer is one for graft's grafts, names, links
+    // and metadata, when set. With consumed, marks it consumed, so two inputs connected to the same
+    // stack each keep a slot of their own.
     const GraftSlot*
     findSlot(const std::vector<GraftSlot>& slots,
              std::vector<bool>* consumed,
              const ScenePayload& input,
              const SceneLoadSetPtr* loadSet,
+             const GraftSlot* read,
              const GraftSlot* graft)
     {
         for (std::size_t i = 0; i < slots.size(); ++i) {
@@ -6304,7 +6384,10 @@ namespace {
             if (loadSet && !sameLoadSet(slot.loadSet, *loadSet)) {
                 continue;
             }
-            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.childNames != graft->childNames) || !sameLinks(slot.links, graft->links))) {
+            if (read && !sameRead(slot, *read)) {
+                continue;
+            }
+            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.childNames != graft->childNames) || (slot.carryMetadata != graft->carryMetadata) || !sameGrafts(slot.grafts, graft->grafts) || !sameLinks(slot.links, graft->links))) {
                 continue;
             }
             if (consumed) {
@@ -6325,10 +6408,11 @@ namespace {
                    std::vector<bool>* consumed,
                    const ScenePayload& input,
                    const SceneLoadSetPtr* loadSet,
+                   const GraftSlot* read,
                    const GraftSlot* graft)
     {
         if (context) {
-            if (const GraftSlot* found = findSlot(context->slots, consumed, input, loadSet, graft)) {
+            if (const GraftSlot* found = findSlot(context->slots, consumed, input, loadSet, read, graft)) {
                 return found;
             }
         }
@@ -6336,12 +6420,181 @@ namespace {
             if (&other == context) {
                 continue;
             }
-            if (const GraftSlot* found = findSlot(other.slots, NULL, input, loadSet, graft)) {
+            if (const GraftSlot* found = findSlot(other.slots, NULL, input, loadSet, read, graft)) {
                 return found;
             }
         }
 
         return NULL;
+    }
+
+    // Takes from state, or authors, the graft layer of each of slots with grafts. Counts the layers
+    // authored in *authored.
+    bool
+    authorGraftLayers(SceneGraftMemo::State& state,
+                      const GraftContext* memoized,
+                      std::vector<GraftSlot>* slots,
+                      const std::string& tag,
+                      const std::string& failure,
+                      U64* authored,
+                      std::string* errorMessage)
+    {
+        std::vector<bool> consumed(memoized ? memoized->slots.size() : 0, false);
+
+        for (GraftSlot& slot : *slots) {
+            if (slot.grafts.empty()) {
+                continue;
+            }
+            if (const GraftSlot* previous = findSlotShared(state, memoized, &consumed, slot.input, NULL, NULL, &slot)) {
+                slot.wrapper = previous->wrapper;
+                slot.graft = previous->graft;
+                continue;
+            }
+            if (!slot.wrapper) {
+                slot.wrapper = createWrapper(slot.input, tag);
+            }
+            PXR_NS::SdfLayerRefPtr layer = slot.wrapper ? authorGraftLayer(slot, tag) : PXR_NS::SdfLayerRefPtr();
+            if (!layer) {
+                if (errorMessage) {
+                    *errorMessage = failure;
+                }
+
+                return false;
+            }
+            ++*authored;
+            ++s_layersAuthoredOnThread;
+
+            std::shared_ptr<SceneLayerDependencies> dependencies = std::make_shared<SceneLayerDependencies>();
+            dependencies->layers.push_back(slot.wrapper);
+            dependencies->stacks.push_back(slot.input);
+
+            ContentHasher h;
+            h.appendString("graft");
+            h.appendU64(slot.input.getStackHash());
+            h.appendString(slot.destinationPath);
+            h.appendString(slot.passThroughRoot);
+            h.appendBool(slot.carryMetadata);
+            h.appendU64(slot.grafts.size());
+            for (const GraftEntry& graft : slot.grafts) {
+                h.appendString(graft.source.GetString());
+                h.appendString(graft.grafted.GetString());
+                h.appendDouble(graft.offset.GetOffset());
+                h.appendDouble(graft.offset.GetScale());
+                h.appendBool(graft.passedThrough);
+            }
+            // The links read depend on the load set: two evaluations reading different ones author
+            // different layers on the same stack.
+            h.appendU64(slot.links.size());
+            for (const InputLink& link : slot.links) {
+                h.appendString(link.property.GetString());
+                h.appendU64(link.targets.size());
+                for (const PXR_NS::SdfPath& target : link.targets) {
+                    h.appendString(target.GetString());
+                }
+            }
+            slot.graft.layer = layer;
+            slot.graft.hash = h.finalize();
+            slot.graft.dependencies = dependencies;
+        }
+
+        return true;
+    }
+
+    // base with the graft layer of each of slots that has one, attributed to author.
+    ScenePayload
+    appendGraftLayers(const ScenePayload& base,
+                      const std::vector<GraftSlot>& slots,
+                      const NodePtr& author,
+                      bool keepExplicitMetadata)
+    {
+        const std::string authorName = author ? author->getFullyQualifiedName() : std::string();
+        ScenePayload result = base;
+
+        for (const GraftSlot& slot : slots) {
+            if (slot.graft.layer) {
+                SceneLayerEntry graft = slot.graft;
+                graft.author = author;
+                graft.authorName = authorName;
+                if (keepExplicitMetadata) {
+                    graft.explicitMetadata = withoutPrimPaths(getExplicitMetadata(slot.input));
+                }
+                result = appendEntry(result, graft);
+            }
+        }
+
+        return result;
+    }
+
+    // Commits slots and result as what context last grafted, taking another context's output for
+    // the same stack, adds each input's reach to the context it was read on, and fills grafts and
+    // unmappedLinks, when given. Returns the output committed.
+    ScenePayload
+    commitGrafts(SceneGraftMemo::State& state,
+                 const SceneEvaluationContext& context,
+                 const std::vector<SceneEvaluationContext>& inputContexts,
+                 std::vector<GraftSlot>* slots,
+                 ScenePayload result,
+                 U64 graftLayersAuthored,
+                 const std::vector<std::vector<std::string>>& reaches,
+                 std::vector<SceneRootGraft>* grafts,
+                 std::vector<SceneUnmappedLink>* unmappedLinks)
+    {
+        for (const GraftContext& other : state.contexts) {
+            if (result.isSameStack(other.output)) {
+                result = other.output;
+                break;
+            }
+        }
+        GraftContext& committed = state.use(context.id);
+        committed.slots.swap(*slots);
+        committed.output = result;
+        state.graftLayerAuthorCount += graftLayersAuthored;
+        for (std::size_t i = 0; i < reaches.size(); ++i) {
+            const SceneEvaluationContext& inputContext = (i < inputContexts.size()) ? inputContexts[i] : context;
+            if (inputContext.reach && !reaches[i].empty()) {
+                inputContext.reach->add(reaches[i]);
+            }
+        }
+
+        if (grafts) {
+            grafts->clear();
+            for (std::size_t i = 0; i < committed.slots.size(); ++i) {
+                const GraftSlot& slot = committed.slots[i];
+                for (const GraftEntry& entry : slot.grafts) {
+                    SceneRootGraft graft;
+                    graft.inputIndex = i;
+                    graft.sourcePath = entry.source.GetString();
+                    graft.graftedPath = entry.grafted.GetString();
+                    graft.passedThrough = entry.passedThrough;
+                    graft.holdsGprim = entry.passedThrough && slot.passThroughHoldsGprim;
+                    grafts->push_back(graft);
+                }
+            }
+        }
+        if (unmappedLinks) {
+            unmappedLinks->clear();
+            for (std::size_t i = 0; i < committed.slots.size(); ++i) {
+                const GraftSlot& slot = committed.slots[i];
+                for (const InputLink& link : slot.links) {
+                    for (const GraftEntry& owner : slot.grafts) {
+                        if (!link.property.HasPrefix(owner.source) || !leavesGraft(owner, link.targets)) {
+                            continue;
+                        }
+                        for (const PXR_NS::SdfPath& target : link.targets) {
+                            if (graftedTargetOf(slot, owner, target).IsEmpty()) {
+                                SceneUnmappedLink unmapped;
+                                unmapped.inputIndex = i;
+                                unmapped.propertyPath = link.property.ReplacePrefix(owner.source, owner.grafted).GetString();
+                                unmapped.targetPath = target.GetString();
+                                unmappedLinks->push_back(unmapped);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return result;
     }
 } // anonymous namespace
 
@@ -6398,7 +6651,7 @@ reparentRoots(const SceneReparentArgs& args,
         slot.passThroughRoot = args.passThroughRoot;
         slot.loadSet = inputContext.loadSet;
         bool gprimChecked = false;
-        if (const GraftSlot* previous = findSlotShared(state, memoized, &readConsumed, slot.input, &inputContext.loadSet, NULL)) {
+        if (const GraftSlot* previous = findSlotShared(state, memoized, &readConsumed, slot.input, &inputContext.loadSet, &slot, NULL)) {
             slot.rootNames = previous->rootNames;
             slot.links = previous->links;
             slot.wrapper = previous->wrapper;
@@ -6409,7 +6662,7 @@ reparentRoots(const SceneReparentArgs& args,
                 gprimChecked = true;
             }
         } else {
-            if (const GraftSlot* other = findSlotShared(state, memoized, NULL, slot.input, NULL, NULL)) {
+            if (const GraftSlot* other = findSlotShared(state, memoized, NULL, slot.input, NULL, NULL, NULL)) {
                 slot.wrapper = other->wrapper;
             }
             if (!readInput(slot.input, inputContext.loadSet, &slot.rootNames, &slot.links, &slot.readReach, errorMessage)) {
@@ -6459,6 +6712,13 @@ reparentRoots(const SceneReparentArgs& args,
             slot.childNames.push_back(name);
             taken.insert(name);
         }
+        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
+            GraftEntry graft;
+            graft.source = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot.rootNames[i]));
+            graft.grafted = graftedRootOf(slot, destination, i);
+            graft.passedThrough = isPassedThrough(slot, i);
+            slot.grafts.push_back(graft);
+        }
     }
 
     SceneLayerEntry structure = state.structure;
@@ -6483,56 +6743,8 @@ reparentRoots(const SceneReparentArgs& args,
     }
 
     U64 graftLayersAuthored = 0;
-    std::vector<bool> graftConsumed(memoizedSlots, false);
-    for (GraftSlot& slot : slots) {
-        if (slot.rootNames.empty()) {
-            continue;
-        }
-        if (const GraftSlot* previous = findSlotShared(state, memoized, &graftConsumed, slot.input, NULL, &slot)) {
-            slot.wrapper = previous->wrapper;
-            slot.graft = previous->graft;
-            continue;
-        }
-        if (!slot.wrapper) {
-            slot.wrapper = createWrapper(slot.input, args.layerTag);
-        }
-        PXR_NS::SdfLayerRefPtr layer = slot.wrapper ? authorGraftLayer(slot, destination, args.layerTag) : PXR_NS::SdfLayerRefPtr();
-        if (!layer) {
-            if (errorMessage) {
-                *errorMessage = "Could not author the grafts under " + args.destinationPath + ".";
-            }
-
-            return false;
-        }
-        ++graftLayersAuthored;
-        ++s_layersAuthoredOnThread;
-
-        std::shared_ptr<SceneLayerDependencies> dependencies = std::make_shared<SceneLayerDependencies>();
-        dependencies->layers.push_back(slot.wrapper);
-        dependencies->stacks.push_back(slot.input);
-
-        ContentHasher h;
-        h.appendString("graft");
-        h.appendU64(slot.input.getStackHash());
-        h.appendString(slot.destinationPath);
-        h.appendString(slot.passThroughRoot);
-        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
-            h.appendString(slot.rootNames[i]);
-            h.appendString(slot.childNames[i]);
-        }
-        // The links read depend on the load set: two evaluations reading different ones author
-        // different layers on the same stack.
-        h.appendU64(slot.links.size());
-        for (const InputLink& link : slot.links) {
-            h.appendString(link.property.GetString());
-            h.appendU64(link.targets.size());
-            for (const PXR_NS::SdfPath& target : link.targets) {
-                h.appendString(target.GetString());
-            }
-        }
-        slot.graft.layer = layer;
-        slot.graft.hash = h.finalize();
-        slot.graft.dependencies = dependencies;
+    if (!authorGraftLayers(state, memoized, &slots, args.layerTag, "Could not author the grafts under " + args.destinationPath + ".", &graftLayersAuthored, errorMessage)) {
+        return false;
     }
 
     // Last, as the overrides memo commits what it authors: everything that can fail before it has.
@@ -6572,78 +6784,330 @@ reparentRoots(const SceneReparentArgs& args,
         return entry;
     };
     // A payload of its own: the inputs are reached only through the graft layers' references.
-    ScenePayload result = appendEntry(ScenePayload(), attributed(structure));
+    ScenePayload base = appendEntry(ScenePayload(), attributed(structure));
     if (overrides.layer) {
-        result = appendEntry(result, attributed(overrides));
+        base = appendEntry(base, attributed(overrides));
     }
-    for (const GraftSlot& slot : slots) {
-        if (slot.graft.layer) {
-            SceneLayerEntry graft = attributed(slot.graft);
-            if (args.keepExplicitMetadata) {
-                graft.explicitMetadata = withoutPrimPaths(getExplicitMetadata(slot.input));
-            }
-            result = appendEntry(result, graft);
-        }
-    }
-    for (const GraftContext& other : state.contexts) {
-        if (result.isSameStack(other.output)) {
-            result = other.output;
-            break;
-        }
-    }
+    const ScenePayload result = appendGraftLayers(base, slots, args.author, args.keepExplicitMetadata);
 
     state.structurePath = args.destinationPath;
     state.structureDestinationType = args.destinationType;
     state.structureAncestorType = args.ancestorType;
     state.structure = structure;
-    // memoized is not read past here: use() may move or evict entries.
-    GraftContext& committed = state.use(context.id);
-    committed.slots.swap(slots);
-    committed.output = result;
-    state.graftLayerAuthorCount += graftLayersAuthored;
-    for (std::size_t i = 0; i < reaches.size(); ++i) {
-        const SceneEvaluationContext& inputContext = (i < args.inputContexts.size()) ? args.inputContexts[i] : context;
-        if (inputContext.reach && !reaches[i].empty()) {
-            inputContext.reach->add(reaches[i]);
-        }
-    }
+    // memoized is not read past here: commitGrafts() may move or evict entries.
+    *output = commitGrafts(state, context, args.inputContexts, &slots, result, graftLayersAuthored, reaches, grafts, unmappedLinks);
 
-    if (grafts) {
-        grafts->clear();
-        for (std::size_t i = 0; i < committed.slots.size(); ++i) {
-            const GraftSlot& slot = committed.slots[i];
-            for (std::size_t j = 0; j < slot.rootNames.size(); ++j) {
-                SceneRootGraft graft;
-                graft.inputIndex = i;
-                graft.sourcePath = "/" + slot.rootNames[j];
-                graft.graftedPath = graftedRootOf(slot, destination, j).GetString();
-                graft.passedThrough = isPassedThrough(slot, j);
-                graft.holdsGprim = graft.passedThrough && slot.passThroughHoldsGprim;
-                grafts->push_back(graft);
-            }
-        }
-    }
-    if (unmappedLinks) {
-        unmappedLinks->clear();
-        for (std::size_t i = 0; i < committed.slots.size(); ++i) {
-            const GraftSlot& slot = committed.slots[i];
-            for (const InputLink& link : slot.links) {
-                for (const PXR_NS::SdfPath& target : link.targets) {
-                    if (graftedPathOf(slot, destination, target).IsEmpty()) {
-                        SceneUnmappedLink unmapped;
-                        unmapped.inputIndex = i;
-                        unmapped.propertyPath = graftedPathOf(slot, destination, link.property).GetString();
-                        unmapped.targetPath = target.GetString();
-                        unmappedLinks->push_back(unmapped);
+    return true;
+} // reparentRoots
+
+namespace {
+    // Adds to *links the properties at or under prim, the source of a graft, with a relationship
+    // target or attribute connection out of source, each listed once.
+    void
+    collectGraftLinks(const PXR_NS::UsdPrim& prim,
+                      const PXR_NS::SdfPath& source,
+                      std::map<PXR_NS::SdfPath, InputLink>* links)
+    {
+        for (const PXR_NS::UsdPrim& descendant : PXR_NS::UsdPrimRange(prim)) {
+            for (const PXR_NS::UsdProperty& property : descendant.GetAuthoredProperties()) {
+                if (links->count(property.GetPath())) {
+                    continue;
+                }
+                InputLink link;
+                link.property = property.GetPath();
+                if (property.Is<PXR_NS::UsdRelationship>()) {
+                    const PXR_NS::UsdRelationship relationship = property.As<PXR_NS::UsdRelationship>();
+                    relationship.GetTargets(&link.targets);
+                    link.custom = relationship.IsCustom();
+                } else if (property.Is<PXR_NS::UsdAttribute>()) {
+                    const PXR_NS::UsdAttribute attribute = property.As<PXR_NS::UsdAttribute>();
+                    if (!attribute.HasAuthoredConnections()) {
+                        continue;
                     }
+                    attribute.GetConnections(&link.targets);
+                    link.isConnection = true;
+                    link.custom = attribute.IsCustom();
+                    link.variability = attribute.GetVariability();
+                    link.typeName = attribute.GetTypeName();
+                } else {
+                    continue;
+                }
+                GraftEntry graft;
+                graft.source = source;
+                if (leavesGraft(graft, link.targets)) {
+                    (*links)[link.property] = link;
                 }
             }
         }
     }
-    *output = result;
+
+    // Reads slot's requestedSources on its input's stage composed with its load set: which are
+    // defined, the links out of them, and whether one points into the passThroughRoot the input
+    // defines, under no defined source, which then passes through with its own links. Pure overs
+    // and classes define nothing to graft, as for roots.
+    bool
+    readGraftSources(GraftSlot* slot,
+                     std::string* errorMessage)
+    {
+        if (slot->input.isEmpty()) {
+            return true;
+        }
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(slot->input, slot->loadSet, errorMessage);
+        if (!lease.isValid()) {
+            return false;
+        }
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        std::map<PXR_NS::SdfPath, InputLink> links;
+        std::vector<std::string> reachPrefixes;
+        for (const PXR_NS::SdfPath& source : slot->requestedSources) {
+            reachPrefixes.push_back(source.GetString());
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(source);
+            if (!prim || !prim.IsDefined() || prim.IsAbstract()) {
+                continue;
+            }
+            slot->foundSources.push_back(source);
+            collectGraftLinks(prim, source, &links);
+        }
+        if (!slot->passThroughRoot.empty()) {
+            const PXR_NS::SdfPath root = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot->passThroughRoot));
+            const PXR_NS::UsdPrim rootPrim = stage->GetPrimAtPath(root);
+            if (rootPrim && rootPrim.IsDefined() && !rootPrim.IsAbstract()) {
+                for (const std::pair<const PXR_NS::SdfPath, InputLink>& link : links) {
+                    for (const PXR_NS::SdfPath& target : link.second.targets) {
+                        const bool grafted = std::any_of(slot->foundSources.begin(), slot->foundSources.end(), [&target](const PXR_NS::SdfPath& source) { return target.HasPrefix(source); });
+                        if (target.HasPrefix(root) && !grafted) {
+                            slot->passThroughLinked = true;
+                        }
+                    }
+                }
+            }
+            if (slot->passThroughLinked) {
+                collectGraftLinks(rootPrim, root, &links);
+                if (!rootHoldsGprim(slot->input, slot->loadSet, slot->passThroughRoot, &slot->passThroughHoldsGprim, &slot->passThroughReach, errorMessage)) {
+                    return false;
+                }
+            }
+        }
+        for (std::pair<const PXR_NS::SdfPath, InputLink>& link : links) {
+            slot->links.push_back(std::move(link.second));
+        }
+        slot->readReach = getLoadReach(stage, reachPrefixes);
+
+        return true;
+    }
+
+    // Whether path can be grafted from or at: an absolute prim path without variant selections,
+    // which / is not.
+    bool
+    isGraftPath(const PXR_NS::SdfPath& path)
+    {
+        return path.IsAbsolutePath() && path.IsPrimPath() && !path.ContainsPrimVariantSelection();
+    }
+} // anonymous namespace
+
+bool
+graftPrims(const SceneGraftPrimsArgs& args,
+           SceneGraftMemo* memo,
+           ScenePayload* output,
+           std::vector<SceneRootGraft>* grafts,
+           std::vector<SceneUnmappedLink>* unmappedLinks,
+           std::string* errorMessage)
+{
+    if (!memo || !output) {
+        return false;
+    }
+    if (!checkUsdRuntime(errorMessage)) {
+        return false;
+    }
+    for (const SceneGraftPrim& graft : args.grafts) {
+        std::string problem;
+        if (graft.inputIndex >= args.inputs.size()) {
+            problem = "The graft of " + graft.sourcePath.GetString() + " names input " + std::to_string(graft.inputIndex + 1) + ", which there is not.";
+        } else if (!isGraftPath(graft.sourcePath)) {
+            problem = "\"" + graft.sourcePath.GetString() + "\" is not an absolute prim path to graft from.";
+        } else if (!isGraftPath(graft.graftedPath)) {
+            problem = "\"" + graft.graftedPath.GetString() + "\" is not an absolute prim path to graft at.";
+        }
+        if (!problem.empty()) {
+            if (errorMessage) {
+                *errorMessage = problem;
+            }
+
+            return false;
+        }
+    }
+
+    // Reading the inputs' stages and layers: no layer reload may run meanwhile. Taken before the
+    // memo's mutex, so a thread waiting on the mutex holds no write off.
+    SceneWriteBarrier::ReadScope read;
+    SceneGraftMemo::State& state = memo->getState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const SceneEvaluationContext& context = SceneEvaluationContext::current();
+    const GraftContext* memoized = state.find(context.id);
+
+    std::vector<GraftSlot> slots(args.inputs.size());
+    std::vector<bool> readConsumed(memoized ? memoized->slots.size() : 0, false);
+    std::vector<std::vector<std::string>> reaches(args.inputs.size());
+    for (std::size_t i = 0; i < args.inputs.size(); ++i) {
+        GraftSlot& slot = slots[i];
+        const SceneEvaluationContext& inputContext = (i < args.inputContexts.size()) ? args.inputContexts[i] : context;
+        slot.input = args.inputs[i];
+        slot.readsRoots = false;
+        slot.carryMetadata = args.carryInputMetadata;
+        slot.passThroughRoot = args.passThroughRoot;
+        slot.loadSet = inputContext.loadSet;
+        for (const SceneGraftPrim& graft : args.grafts) {
+            if (graft.inputIndex == i) {
+                slot.requestedSources.push_back(graft.sourcePath);
+            }
+        }
+        std::sort(slot.requestedSources.begin(), slot.requestedSources.end());
+        slot.requestedSources.erase(std::unique(slot.requestedSources.begin(), slot.requestedSources.end()), slot.requestedSources.end());
+        if (slot.requestedSources.empty()) {
+            continue;
+        }
+        if (const GraftSlot* previous = findSlotShared(state, memoized, &readConsumed, slot.input, &inputContext.loadSet, &slot, NULL)) {
+            slot.foundSources = previous->foundSources;
+            slot.passThroughLinked = previous->passThroughLinked;
+            slot.passThroughHoldsGprim = previous->passThroughHoldsGprim;
+            slot.links = previous->links;
+            slot.wrapper = previous->wrapper;
+            slot.readReach = previous->readReach;
+            slot.passThroughReach = previous->passThroughReach;
+        } else {
+            if (const GraftSlot* other = findSlotShared(state, memoized, NULL, slot.input, NULL, NULL, NULL)) {
+                slot.wrapper = other->wrapper;
+            }
+            if (!readGraftSources(&slot, errorMessage)) {
+                return false;
+            }
+            ++state.inputReadCount;
+        }
+        reaches[i].insert(reaches[i].end(), slot.readReach.begin(), slot.readReach.end());
+        reaches[i].insert(reaches[i].end(), slot.passThroughReach.begin(), slot.passThroughReach.end());
+        for (const SceneGraftPrim& graft : args.grafts) {
+            if ((graft.inputIndex == i) && std::binary_search(slot.foundSources.begin(), slot.foundSources.end(), graft.sourcePath)) {
+                GraftEntry entry;
+                entry.source = graft.sourcePath;
+                entry.grafted = graft.graftedPath;
+                entry.offset = graft.layerOffset;
+                slot.grafts.push_back(entry);
+            }
+        }
+        if (slot.passThroughLinked) {
+            GraftEntry entry;
+            entry.source = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot.passThroughRoot));
+            entry.grafted = entry.source;
+            entry.passedThrough = true;
+            slot.grafts.push_back(entry);
+        }
+    }
+
+    U64 graftLayersAuthored = 0;
+    if (!authorGraftLayers(state, memoized, &slots, args.layerTag, "Could not author the grafted prims.", &graftLayersAuthored, errorMessage)) {
+        return false;
+    }
+    const ScenePayload result = appendGraftLayers(args.base, slots, args.author, false);
+    // memoized is not read past here: commitGrafts() may move or evict entries.
+    *output = commitGrafts(state, context, args.inputContexts, &slots, result, graftLayersAuthored, reaches, grafts, unmappedLinks);
 
     return true;
-} // reparentRoots
+} // graftPrims
+
+namespace {
+    // Adds layer and every layer it sublayers, as far as they are open, to *layers.
+    void
+    collectStackLayers(const PXR_NS::SdfLayerHandle& layer,
+                       std::set<const PXR_NS::SdfLayer*>* layers)
+    {
+        // Handles are compared through their pointers: TfWeakPtr's operator== recurses under C++20.
+        if (!layer || !layers->insert(PXR_NS::get_pointer(layer)).second) {
+            return;
+        }
+        for (const std::string& subLayerPath : layer->GetSubLayerPaths()) {
+            collectStackLayers(PXR_NS::SdfLayer::FindRelativeToLayer(layer, subLayerPath), layers);
+        }
+    }
+} // anonymous namespace
+
+bool
+canRelocate(const ScenePayload& payload,
+            const PXR_NS::UsdStageRefPtr& stage,
+            const PXR_NS::SdfPath& source,
+            const PXR_NS::SdfPath& target,
+            std::string* reason)
+{
+    const auto refuse = [reason](const std::string& why) {
+        if (reason) {
+            *reason = why;
+        }
+
+        return false;
+    };
+    const std::string sourceText = source.GetString();
+
+    if (!stage) {
+        return refuse("There is no scene to relocate " + sourceText + " in.");
+    }
+    if (source.IsAbsoluteRootPath()) {
+        return refuse("The pseudo-root / cannot be relocated.");
+    }
+    if (!isGraftPath(source)) {
+        return refuse("\"" + sourceText + "\" is not an absolute prim path.");
+    }
+    if (source.IsRootPrimPath()) {
+        return refuse(sourceText + " is a root prim, which USD cannot relocate.");
+    }
+    if (!isGraftPath(target)) {
+        return refuse("\"" + target.GetString() + "\" is not an absolute prim path to relocate " + sourceText + " to.");
+    }
+    if (target.HasPrefix(source)) {
+        return refuse(sourceText + " cannot be relocated to " + target.GetString() + ", at or under itself.");
+    }
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(source);
+    if (!prim || !prim.IsDefined()) {
+        return refuse("There is no prim at " + sourceText + " to relocate.");
+    }
+    if (prim.IsInstanceProxy()) {
+        return refuse(sourceText + " is inside an instance, which USD cannot relocate.");
+    }
+    if (prim.IsPrototype() || prim.IsInPrototype()) {
+        return refuse(sourceText + " is an instance prototype, which USD cannot relocate.");
+    }
+
+    // USD ignores every opinion the local stack holds at a relocate's source, so a prim it defines
+    // or overrides there, a sublayered file's included, would lose them.
+    std::set<const PXR_NS::SdfLayer*> local;
+    for (const SceneLayerEntry& entry : getLayers(payload)) {
+        collectStackLayers(entry.layer, &local);
+    }
+    for (const PXR_NS::SdfLayerHandle& layer : stage->GetLayerStack(false)) {
+        collectStackLayers(layer, &local);
+    }
+    for (const PXR_NS::SdfLayer* layer : local) {
+        if (layer->HasSpec(source)) {
+            return refuse(sourceText + " has opinions in the scene's own layers (" + layer->GetDisplayName() + "), not only through a reference or payload, so it cannot be relocated.");
+        }
+    }
+    // A variant of an ancestor authored in the local stack holds opinions at the source's path too.
+    for (const PXR_NS::SdfPrimSpecHandle& spec : prim.GetPrimStack()) {
+        if (spec && local.count(PXR_NS::get_pointer(spec->GetLayer())) && (spec->GetPath().StripAllVariantSelections() == source)) {
+            return refuse(sourceText + " has opinions in a variant of the scene's own layers (" + spec->GetLayer()->GetDisplayName() + "), not only through a reference or payload, so it cannot be relocated.");
+        }
+    }
+
+    return true;
+} // canRelocate
+
+void
+authorRelocates(const PXR_NS::SdfLayerRefPtr& layer,
+                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& relocates)
+{
+    if (!layer) {
+        return;
+    }
+    layer->SetRelocates(PXR_NS::SdfRelocates(relocates.begin(), relocates.end()));
+}
 
 namespace {
     // path as the absolute root or an absolute prim path; the empty path when it is neither.

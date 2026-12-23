@@ -145,7 +145,7 @@ struct SceneRootGraft {
 
 /**
  * @brief A relationship target or attribute connection a graft could not carry: it lies under no
- * root prim its input grafts, so no grafted path stands for it. The grafted property is authored
+ * prim its input grafts, so no grafted path stands for it. The grafted property is authored
  * without it.
  **/
 struct SceneUnmappedLink {
@@ -154,6 +154,45 @@ struct SceneUnmappedLink {
     std::string propertyPath;
     // The target as the input names it.
     std::string targetPath;
+};
+
+/**
+ * @brief One prim SceneOps::graftPrims grafts: sourcePath of input inputIndex, referenced at
+ * graftedPath with layerOffset applied to its time samples. The offset is in the time codes of
+ * the layer authoring the reference, the graft layer, whose rate the result's stage sets.
+ **/
+struct SceneGraftPrim {
+    std::size_t inputIndex = 0;
+    PXR_NS::SdfPath sourcePath;
+    PXR_NS::SdfPath graftedPath;
+    PXR_NS::SdfLayerOffset layerOffset;
+};
+
+/**
+ * @brief What SceneOps::graftPrims grafts, and onto what.
+ **/
+struct SceneGraftPrimsArgs {
+    std::vector<ScenePayload> inputs;
+    // Applied input by input, weakest first; within an input, two grafts at one path compose.
+    std::vector<SceneGraftPrim> grafts;
+    // The scene the graft layers are stacked on, empty for a payload of their own. It defines the
+    // grafted paths' ancestors: the graft layers author only "over" specs above each graft.
+    ScenePayload base;
+    // A root prim name, such as the project's materials scope, that an input keeps at its own
+    // path, /<name>, when a grafted relationship or connection points into it, the links
+    // re-pointed there. Empty passes nothing through.
+    std::string passThroughRoot;
+    // Whether each graft layer authors its input's stage metadata, so the result's follows the
+    // strongest input. Off keeps base's: a reference scales its input's time samples from the
+    // input's rate to the graft layer's on its own.
+    bool carryInputMetadata = false;
+    // Names the authored layers, for debugging.
+    std::string layerTag;
+    // The node grafting, which every graft layer's entry records as its author.
+    NodePtr author;
+    // The context each input was evaluated on, index for index with inputs. Empty:
+    // SceneEvaluationContext::current() for every input.
+    std::vector<SceneEvaluationContext> inputContexts;
 };
 
 /**
@@ -289,6 +328,57 @@ bool reparentRoots(const SceneReparentArgs& args,
                    std::vector<SceneRootGraft>* grafts,
                    std::vector<SceneUnmappedLink>* unmappedLinks,
                    std::string* errorMessage);
+
+/**
+ * @brief Grafts the prims args.grafts lists, the layers memoized in memo per evaluation context as
+ * reparentRoots() memoizes its own. Sets *output to args.base with one graft layer per input that
+ * grafts a prim, in input order. A graft layer defines each graftedPath with an internal reference
+ * to its sourcePath, carrying its layer offset, in the input's stack layer (createStackLayer()).
+ * The payload holds the stack layers and input stacks itself.
+ *
+ * A graft whose source the input's stage, composed on its context's load set, does not define is
+ * skipped and left out of grafts; the stage's reach over each source is added to the context's.
+ *
+ * A reference drops the relationship targets and attribute connections that leave its source.
+ * For each property under a grafted source with such a target, the graft layer authors an explicit
+ * target list at the property's grafted path: a target under the property's own source moves with
+ * it, one under another prim the same input grafts moves to where that prim landed (the deepest
+ * grafted source holding it wins), and one under
+ * /<passThroughRoot> stays there, that root then grafted at its own path. The rest are left out
+ * and listed in unmappedLinks, when given.
+ *
+ * When grafts is given, it receives where each grafted prim landed, as SceneRootGraft entries.
+ * Returns false with *errorMessage set when a graft names an input that args lacks, a source or
+ * grafted path is not an absolute prim path or is /, or authoring fails.
+ **/
+bool graftPrims(const SceneGraftPrimsArgs& args,
+                SceneGraftMemo* memo,
+                ScenePayload* output,
+                std::vector<SceneRootGraft>* grafts,
+                std::vector<SceneUnmappedLink>* unmappedLinks,
+                std::string* errorMessage);
+
+/**
+ * @brief Whether moving source to target on stage, composed from payload, can be authored as a
+ * relocate (authorRelocates()). It can when source is neither / nor a root prim, target is an
+ * absolute prim path off source's subtree, no layer of payload's stack (getLayers() and their
+ * sublayers) holds a spec at source or in a variant at its path, so the prim comes only through a
+ * reference or payload arc, and the prim is defined and neither an instance proxy nor a prototype
+ * or inside one. Sets *reason, when given, to why not.
+ **/
+bool canRelocate(const ScenePayload& payload,
+                 const PXR_NS::UsdStageRefPtr& stage,
+                 const PXR_NS::SdfPath& source,
+                 const PXR_NS::SdfPath& target,
+                 std::string* reason);
+
+/**
+ * @brief Authors relocates, each a (source, target) pair canRelocate() accepts, as layer's
+ * relocates metadata, replacing any it holds. Every layer of a stack contributes its relocates to
+ * the stack's composition, and a reference to the stack through createStackLayer() keeps them.
+ **/
+void authorRelocates(const PXR_NS::SdfLayerRefPtr& layer,
+                     const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& relocates);
 
 /**
  * @brief The load set an input of a graft under destinationPath is read with, for an output

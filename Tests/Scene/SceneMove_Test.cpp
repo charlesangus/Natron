@@ -28,13 +28,19 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QString>
+#include <QTemporaryDir>
+
+#include "Engine/Nodes/Scene/SceneLayerMemo.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
 
@@ -441,4 +447,158 @@ TEST(SceneMoveTest, MovedPathToInputRoundTripsMappedPath)
         const PXR_NS::SdfPath input(path);
         EXPECT_EQ(input, SceneOps::mapMovedPathToInput(moves, SceneOps::mapMovedPath(moves, input))) << path;
     }
+}
+
+namespace {
+// An asset whose /Asset/Look points into /Asset/Geo, so a relationship authored across the
+// reference arc follows a relocate of Geo.
+const char* const kRelocAsset = "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n)\n"
+                                "def Xform \"Asset\"\n{\n"
+                                "    def Xform \"Geo\"\n    {\n        def Mesh \"m\"\n        {\n        }\n    }\n"
+                                "    def Scope \"Look\"\n    {\n        rel target = </Asset/Geo/m>\n    }\n}\n";
+
+bool
+writeFile(const std::string& path,
+          const std::string& text)
+{
+    std::ofstream out(path.c_str());
+
+    out << text;
+
+    return bool(out);
+}
+
+PXR_NS::SdfLayerRefPtr
+nodeLayer(const std::string& body)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneMoveTest");
+
+    EXPECT_TRUE(layer->ImportFromString("#usda 1.0\n" + body));
+
+    return layer;
+}
+
+// The scene /World/Asset references assetPath into, and that scene with /World/Asset/Geo
+// relocated to /World/Moved by a layer on top.
+struct RelocScene {
+    ScenePayload input;
+    PXR_NS::SdfLayerRefPtr relocates;
+    ScenePayload relocated;
+};
+
+bool
+relocScene(const std::string& assetPath,
+           RelocScene* scene)
+{
+    scene->input = SceneOps::appendLayer(ScenePayload(), nodeLayer("def Xform \"World\"\n{\n    def \"Asset\" (\n        references = @" + assetPath + "@\n    )\n    {\n    }\n}\n"), 1);
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene->input);
+    if (!stage) {
+        return false;
+    }
+    std::string reason;
+    EXPECT_TRUE(SceneOps::canRelocate(scene->input, stage, PXR_NS::SdfPath("/World/Asset/Geo"), PXR_NS::SdfPath("/World/Moved"), &reason)) << reason;
+    scene->relocates = SceneOps::createNodeLayer("SceneMoveTest");
+    SceneOps::authorRelocates(scene->relocates, { { PXR_NS::SdfPath("/World/Asset/Geo"), PXR_NS::SdfPath("/World/Moved") } });
+    scene->relocated = SceneOps::appendLayer(scene->input, scene->relocates, 2);
+
+    return true;
+}
+} // anonymous namespace
+
+TEST(SceneMoveTest, RelocatedPrimUnderAReferenceTakesItsDescendantsAndLinks)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string assetPath = tmp.filePath(QString::fromUtf8("asset.usda")).toStdString();
+    ASSERT_TRUE(writeFile(assetPath, kRelocAsset));
+    RelocScene scene;
+    ASSERT_TRUE(relocScene(assetPath, &scene));
+
+    const PXR_NS::SdfRelocates authored = scene.relocates->GetRelocates();
+    ASSERT_EQ(1u, authored.size());
+    EXPECT_EQ(PXR_NS::SdfPath("/World/Asset/Geo"), authored[0].first);
+    EXPECT_EQ(PXR_NS::SdfPath("/World/Moved"), authored[0].second);
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene.relocated);
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Moved")).IsDefined());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Moved/m")).IsDefined());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset/Geo")).IsValid());
+    EXPECT_EQ(std::vector<PXR_NS::SdfPath>({ PXR_NS::SdfPath("/World/Moved/m") }), relationshipTargets(stage, "/World/Asset/Look.target"));
+
+    SceneOps::authorRelocates(scene.relocates, {});
+    EXPECT_TRUE(scene.relocates->GetRelocates().empty());
+}
+
+TEST(SceneMoveTest, PrimsTheScenesOwnLayersHoldCannotBeRelocated)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string assetPath = tmp.filePath(QString::fromUtf8("asset.usda")).toStdString();
+    ASSERT_TRUE(writeFile(assetPath, kRelocAsset));
+    RelocScene scene;
+    ASSERT_TRUE(relocScene(assetPath, &scene));
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene.input);
+    ASSERT_TRUE(static_cast<bool>(stage));
+
+    std::string reason;
+    EXPECT_FALSE(SceneOps::canRelocate(scene.input, stage, PXR_NS::SdfPath("/World/Asset"), PXR_NS::SdfPath("/World/Moved"), &reason));
+    EXPECT_FALSE(reason.empty());
+    reason.clear();
+    EXPECT_FALSE(SceneOps::canRelocate(scene.input, stage, PXR_NS::SdfPath("/World"), PXR_NS::SdfPath("/Other"), &reason));
+    EXPECT_FALSE(reason.empty());
+    reason.clear();
+    EXPECT_FALSE(SceneOps::canRelocate(scene.input, stage, PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::SdfPath("/Other"), &reason));
+    EXPECT_FALSE(reason.empty());
+    reason.clear();
+    EXPECT_FALSE(SceneOps::canRelocate(scene.input, stage, PXR_NS::SdfPath("/World/Asset/Geo"), PXR_NS::SdfPath("/World/Asset/Geo/Deeper"), &reason));
+    EXPECT_FALSE(reason.empty());
+    reason.clear();
+    EXPECT_FALSE(SceneOps::canRelocate(scene.input, stage, PXR_NS::SdfPath("/World/Missing/Geo"), PXR_NS::SdfPath("/World/Moved"), &reason));
+    EXPECT_FALSE(reason.empty());
+    reason.clear();
+    EXPECT_TRUE(SceneOps::canRelocate(scene.input, stage, PXR_NS::SdfPath("/World/Asset/Look"), PXR_NS::SdfPath("/Look"), &reason)) << reason;
+
+    // A file a node's entry layer sublayers, as a reader's does, is the scene's own layer stack.
+    const std::string scenePath = tmp.filePath(QString::fromUtf8("scene.usda")).toStdString();
+    ASSERT_TRUE(writeFile(scenePath, "#usda 1.0\ndef Xform \"World\"\n{\n    def Xform \"Geo\"\n    {\n        def Mesh \"m\"\n        {\n        }\n    }\n}\n"));
+    const PXR_NS::SdfLayerRefPtr fileLayer = PXR_NS::SdfLayer::FindOrOpen(scenePath);
+    ASSERT_TRUE(static_cast<bool>(fileLayer));
+    const PXR_NS::SdfLayerRefPtr entry = SceneOps::createNodeLayer("SceneMoveTest");
+    entry->InsertSubLayerPath(fileLayer->GetIdentifier());
+    const ScenePayload read = SceneOps::appendLayer(ScenePayload(), entry, 3);
+    const PXR_NS::UsdStageRefPtr readStage = SceneOps::compose(read);
+    ASSERT_TRUE(static_cast<bool>(readStage));
+    ASSERT_TRUE(readStage->GetPrimAtPath(PXR_NS::SdfPath("/World/Geo")).IsDefined());
+    reason.clear();
+    EXPECT_FALSE(SceneOps::canRelocate(read, readStage, PXR_NS::SdfPath("/World/Geo"), PXR_NS::SdfPath("/World/Moved"), &reason));
+    EXPECT_NE(std::string::npos, reason.find("scene.usda")) << reason;
+}
+
+TEST(SceneMoveTest, RelocateComposesAfterItsRootIsGrafted)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string assetPath = tmp.filePath(QString::fromUtf8("asset.usda")).toStdString();
+    ASSERT_TRUE(writeFile(assetPath, kRelocAsset));
+    RelocScene scene;
+    ASSERT_TRUE(relocScene(assetPath, &scene));
+
+    SceneReparentArgs args;
+    args.inputs = { scene.relocated };
+    args.destinationPath = "/T1";
+    args.destinationType = "Xform";
+    args.ancestorType = "Xform";
+    args.layerTag = "SceneMoveTest";
+    SceneGraftMemo memo;
+    ScenePayload output;
+    std::string error;
+    ASSERT_TRUE(SceneOps::reparentRoots(args, &memo, &output, NULL, NULL, &error)) << error;
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(output);
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/T1/World/Moved/m")).IsDefined());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/T1/World/Asset/Geo")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).IsValid());
+    EXPECT_EQ(std::vector<PXR_NS::SdfPath>({ PXR_NS::SdfPath("/T1/World/Moved/m") }), relationshipTargets(stage, "/T1/World/Asset/Look.target"));
 }

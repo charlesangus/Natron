@@ -146,7 +146,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
 
 ## Phase 575.3: USDGraft
 
-- [ ] M575.P3.T1 — USDGraft node with rows
+- [x] M575.P3.T1 — USDGraft node with rows (cf4ff61cdc; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDGraft.{h,cpp,reg.inc}`, the registry include list, `Tests/Scene/USDGraft_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: Inputs Main (0) and Source (1). Knobs: `primPath`, `kind`, `parentType`, `parentSpecifier`, `makeUnique` and `destinationAsParent`. A `sourceCount` row count (at most 1024) shows rows of `enable<i>`, `sourcePath<i>` and `destinationPath<i>`, with Add After and Remove per row, declared as one `NativeKnobRepeat` block (`Engine/Nodes/NativeKnobRepeat.{h,cpp}`, Add After/Remove from M567.P3.T1) holding the row knobs; no change to the helper. Rows past the count are deleted, not hidden. `renderScene` resolves destinations (Destination As Parent, Make Unique with `_<n>`, missing ancestors per Parent Type, Specifier and Kind) and calls `SceneOps::graftPrims` on Main's payload. Unmapped links and missing sources become warnings. Input contexts map load sets per row (the destination's rule maps back to the source path; Main passes through), and the node implements `ScenePathMapping` for both inputs.
   - verify: gtests cover grafting `/geo/sphere` to `/new/ball` with Destination As Parent on and off, two rows on one destination with Make Unique on (`_1`) and off (composed), a missing source (a warning), a link between two grafted rows following, and a binding into `/materials` carried over.

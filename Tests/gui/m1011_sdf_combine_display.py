@@ -1,17 +1,24 @@
-"""Reproduces junk in the 3D viewer's display of SDFs and names the first stage between the grid and the screen where
+"""Regression for the 3D viewer's display of SDF combines: after every kind of edit the drawn isosurface must be the
+one VDB Convert makes of the same node. On a divergence it names the first stage between the grid and the screen where
 the drawn isosurface goes wrong.
 
 Graph: sphere A (GeoPrimitive, radius 1, at the origin) into VDBFromPolygons A; sphere B (radius 1) moved by a
 GeoTransform to x = OFFSET into VDBFromPolygons B; three VDBCombines of A with B: SDF union, intersection and
 difference. A VDBConvert to polygons, rewired to whichever node is checked, gives the reference picture.
 
+The viewer meshes at adaptivity 0, as VDB Convert does, so the drawn point and polygon counts must equal those of
+geoSdfToPolygons of the same grids exactly, and the bounds must agree.
+
 Steps, each ending with the viewer idle on one node:
-  from_polygons, union, intersection, difference  view each node in turn;
+  initial_<node>        view each of from_polygons, union, intersection, difference in turn;
   union_move_b          view the union and, while it meshes, move sphere B;
   difference_voxel      view the difference and, while it meshes, change VDBFromPolygons A's voxel size;
   switch_operation      view the intersection and, while it meshes, switch its operation to union then difference;
   toggle                switch the viewer between the SDF nodes every TOGGLE_MS, ending on the union;
-  toggle_edit           the same with sphere B moved back mid-way, ending on the difference.
+  toggle_edit           the same with sphere B moved back mid-way, ending on the difference;
+  from_polygons, union, intersection, difference
+                        with the intersection's operation restored, switch the viewer quickly between the nodes
+                        several times, end on each node in turn and compare it again after idle.
 
 After each step, once the viewer has stayed idle for STABLE_S, natronGeoSdfProbe is read: per isosurface, the grids,
 the mesher's cached meshes, surfaceArrays() of them, the meshes last authored, the arrays the overlay prim serves and
@@ -30,7 +37,8 @@ A step with no divergence reports one. Exit status 0 only if no step diverged, s
 script fails.
 
 Screenshots in $NATRON_GUI_TEST_OUT: m1011_<step>.png (screen), m1011_<step>_view.png (the SDF in the view) and
-m1011_<step>_ref_view.png (the reference polygons in the view).
+m1011_<step>_ref_view.png (the reference polygons in the view). The union, intersection and difference steps come
+after all the edit steps, so m1011_<op>_view.png and m1011_<op>_ref_view.png are the pair to compare.
 """
 import math
 import os
@@ -64,6 +72,7 @@ GRID_TOLERANCE = 0.08
 MASK_LEVELS = 20
 MASK_STRIDE = 4
 MASK_MISMATCH = 0.08
+BOUNDS_TOLERANCE = 1e-3
 
 try:
     import NatronEngine
@@ -127,6 +136,7 @@ try:
 
     state = {"offset": OFFSET, "voxel": VOXEL_SIZE,
              "ops": {"union": SDF_UNION, "intersection": SDF_INTERSECTION, "difference": SDF_DIFFERENCE}}
+    ORDER = ("from_polygons", "union", "intersection", "difference")
     nodes = {"from_polygons": sdf_a}
     nodes.update(combines)
 
@@ -286,7 +296,7 @@ try:
                                 % (mesher["points"], mesher["faces"], entry["referencePoints"],
                                    entry["referencePolygons"]))
                 apart = bounds_apart(mesher["bounds"], entry["referenceBounds"])
-                if apart > voxel:
+                if apart > BOUNDS_TOLERANCE:
                     mesh.append("cached mesh bounds %s, geoSdfToPolygons %s"
                                 % (fmt(mesher["bounds"]), fmt(entry["referenceBounds"])))
         stages.append(("mesher", mesh))
@@ -309,6 +319,14 @@ try:
                 hand.append("served arrays (%d points, %d faces, %d indices) are not those of the cached meshes "
                             "(%d, %d, %d)" % (served["points"], served["faces"], served["indices"], flat["points"],
                                               flat["faces"], flat["indices"]))
+            if entry["referenceMeshed"]:
+                if (served["points"], served["faces"]) != (entry["referencePoints"], entry["referencePolygons"]):
+                    hand.append("the viewer draws %d points and %d polygons, VDB Convert makes %d and %d"
+                                % (served["points"], served["faces"], entry["referencePoints"],
+                                   entry["referencePolygons"]))
+                if bounds_apart(flat["bounds"], entry["referenceBounds"]) > BOUNDS_TOLERANCE:
+                    hand.append("the viewer draws bounds %s, VDB Convert makes %s"
+                                % (fmt(flat["bounds"]), fmt(entry["referenceBounds"])))
             if not same_digests(authored, flat):
                 hand.append("the meshes last authored (%d points, %d faces) are not the cached ones"
                             % (authored["points"], authored["faces"]))
@@ -402,20 +420,29 @@ try:
     def view_node(label):
         connect_viewer(nodes[label])
 
+    def toggle_rounds(edit_after_first=False):
+        for i in range(TOGGLE_ROUNDS):
+            for label in ORDER:
+                view_node(label)
+                yield ("sleep", TOGGLE_MS)
+            if edit_after_first and i == 0:
+                translate_b.set(OFFSET, 0.0, 0.0)
+                state["offset"] = OFFSET
+
     def steps():
         yield from first_show(sdf_a)
-        yield from verify("from_polygons", "from_polygons")
+        yield from verify("initial_from_polygons", "from_polygons")
 
         view_node("union")
         ok = yield ("until", stays(lambda: sdf_idle(True)), MESH_TIMEOUT_S)
         if ok:
             QTest.keyClick(view(), Qt.Key_A)
             yield settle()
-        yield from verify("union", "union")
+        yield from verify("initial_union", "union")
 
         for label in ("intersection", "difference"):
             view_node(label)
-            yield from verify(label, label)
+            yield from verify("initial_" + label, label)
 
         view_node("union")
         yield from wait_meshing("union_move_b")
@@ -438,23 +465,20 @@ try:
         state["ops"]["intersection"] = SDF_DIFFERENCE
         yield from verify("switch_operation", "intersection")
 
-        order = ("from_polygons", "union", "intersection", "difference")
-        for _ in range(TOGGLE_ROUNDS):
-            for label in order:
-                view_node(label)
-                yield ("sleep", TOGGLE_MS)
+        yield from toggle_rounds()
         view_node("union")
         yield from verify("toggle", "union")
 
-        for i in range(TOGGLE_ROUNDS):
-            for label in order:
-                view_node(label)
-                yield ("sleep", TOGGLE_MS)
-            if i == 0:
-                translate_b.set(OFFSET, 0.0, 0.0)
-                state["offset"] = OFFSET
+        yield from toggle_rounds(edit_after_first=True)
         view_node("difference")
         yield from verify("toggle_edit", "difference")
+
+        operation.setValue(SDF_INTERSECTION)
+        state["ops"]["intersection"] = SDF_INTERSECTION
+        for label in ORDER:
+            yield from toggle_rounds()
+            view_node(label)
+            yield from verify(label, label)
 
     run(steps())
 except Exception:

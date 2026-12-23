@@ -221,7 +221,7 @@ BAD_ROWS=0
 SYMBOLS_LINE=""
 
 # Resolve a code address of the freshly linked binary back to a source line. With
-# -gsplit-dwarf the line tables live in the .dwo files, so this fails when they are
+# -gsplit-dwarf the function and type DWARF live in the .dwo files, so this fails when they are
 # missing or the linked binary cannot find them.
 fetch_llvm_symbolizer() {
     python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm-symbolizer" --extract --only bin/llvm-symbolizer
@@ -250,7 +250,13 @@ check_symbols() {
     for tool in llvm-symbolizer gdb addr2line; do
         command -v "${tool}" >/dev/null 2>&1 || { report="${report}; ${tool}: not installed"; continue; }
         case "${tool}" in
-            llvm-symbolizer) out="$(llvm-symbolizer --no-inlines -f -C --obj="${bin}" "0x${addr}" 2>&1 | head -6 | paste -sd' ' || true)" ;;
+            llvm-symbolizer)
+                out="$(llvm-symbolizer --no-inlines -f -C --obj="${bin}" "0x${addr}" 2>&1 | head -6 | paste -sd' ' || true)"
+                # Without zlib it prints one error per compressed debug section.
+                if [[ "${out}" == *"not built with LLVM_ENABLE_ZLIB"* ]]; then
+                    out="cannot read the zlib-compressed debug sections (built without zlib)"
+                fi
+                ;;
             gdb)             out="$(gdb -batch -ex "info line *0x${addr}" "${bin}" 2>&1 | head -3 | paste -sd' ' || true)" ;;
             addr2line)       out="$(addr2line -C -f -e "${bin}" "0x${addr}" 2>&1 | paste -sd' ' || true)" ;;
         esac

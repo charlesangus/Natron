@@ -235,7 +235,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: two full fast gates show no ParticleSolverGpuGraphTest retry or timeout; its serial time is recorded in Decisions.
   - size: M
 
-- [ ] M906.P7.T4 — USDRenderMoonRayLooksTest timeout and the mcrt crash
+- [x] M906.P7.T4 — USDRenderMoonRayLooksTest timeout and the mcrt crash
   - files: `Tests/Scene/USDRenderMoonRayLooks_Test.cpp` (`GoldenProcedurals` ~161), `Tests/SuiteProperties.cmake` (~172, `NATRON_TEST_REQUIRE_MOONRAY=1`; no long timeout today)
   - approach:
     - **Timeout:** the suite hit the 300 s ctest timeout in M835's PR CI 50219104172 (debug). A golden took 228 s once (M678's repeat 50379153183). Measure the suite's serial release and debug times and apply the 3 × serial rule.
@@ -666,3 +666,4 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - 2026-12-23 — **m709 floatPane budget (user decision):** keep the product fixes and set the floatPane budget to 175 ms on CI runners, without another round of benches; it should be fine on real machines at that level. Only the floatPane check changes; the main-thread gap and timer checks keep 100 ms. Measured before the decision: branch 83-120 ms (fast) and 103 ms (release), main 145-170 ms.
 - 2026-12-23 — m709 budget committed (5bf0256c48, milestone/m906-gate-flakes-round-2): `FLOAT_PANE_BUDGET_MS = 175.0` for the floatPane check only. Verifying with m709 ×10 against the existing branch AppImages, GUI-only (`--from-run 51337667557` release, `--from-run 51337673179` fast, `--gui-ref` 5bf0256c48).
 - 2026-12-23 — P11.T1 part 2 verify (76615dc540), debug run 51335514194, `--repeat-test SceneGizmoDragTest:50 --repeat-parallel 8`: **failed 10 of 50** (part 1 alone was 5 of 50). The new `ADragPressedWhileTheStageIsHeldIsStillOneEdit` failed 7 times with 0 edits after the 30 s wait (`SceneGizmo_Test.cpp:877/880`); `DraggingAnArrowSetsTranslateAsOneUndoableEdit` failed 3 times, 0 edits (`:818/822`). Logs in `.local/tmp/m906-p11t1-v2/`. Full ctest otherwise green, retry-only passes for SceneGizmoDragTest, `RotoHoverSpeed24PointsEmptySpace` and `USDRenderMoonRayTest` (M908's). P7.T4 debug check: `USDRenderMoonRayLooksTest` passed in 204.4 s, under its 900 s timeout. Sent to an opus fixer.
+- 2026-12-23 — P7.T4 verify: the debug run 51335514194 on a head with the 900 s entry ran `USDRenderMoonRayLooksTest` in 204.4 s (4.4× margin). Serial times and the core location are recorded above. **P7.T4 done.**

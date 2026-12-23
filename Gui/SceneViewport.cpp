@@ -83,6 +83,7 @@
 #include <QUndoCommand>
 #include <QWheelEvent>
 #include <QWidgetAction>
+#include <QWindow>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDebug>
 
@@ -10388,7 +10389,10 @@ SceneViewportRenderer::RetiredEngines::destroy()
 std::unique_ptr<SceneViewportRenderer::RetiredEngines>
 SceneViewportRenderer::releaseGLRetiringEngines()
 {
-    const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
+    // Not lockExclusive(): a sync can hold the viewer lock for longer than a pane takes to float.
+    // Without it the engines are handed back whole, since edits to the stage they listen to may be
+    // under way; the GL objects that go now are touched only by the thread render() runs on.
+    const std::unique_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
     std::unique_ptr<RetiredEngines> retired;
 
     if (_imp->engine) {
@@ -10396,7 +10400,7 @@ SceneViewportRenderer::releaseGLRetiringEngines()
     }
     if (!_imp->retiredEngines.empty()) {
         const StormGLSection section(std::try_to_lock);
-        if (!section.owns() || !_imp->destroyRetiredEngines(false)) {
+        if (!lock.owns_lock() || !section.owns() || !_imp->destroyRetiredEngines(false)) {
             retired.reset(new RetiredEngines);
             retired->_imp->engines = std::move(_imp->retiredEngines);
             retired->_imp->owner = _imp.get();
@@ -19390,6 +19394,15 @@ SceneViewport::paintEvent(QPaintEvent* e)
         // as long as the render thread's context, of the same share group, is inside a render. The
         // widget's framebuffer keeps the last image for the window to compose meanwhile.
         refreshPaintHold();
+
+        return;
+    }
+    const QWindow* shownIn = window()->windowHandle();
+    if (!shownIn || !shownIn->isExposed()) {
+        // A window being made, as a pane floated, paints its widgets from show() before it is on
+        // screen: the scene and overlays would be drawn on the main thread for a framebuffer
+        // nobody sees. Framebuffer grabs do not come through here and still draw.
+        update();
 
         return;
     }

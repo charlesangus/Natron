@@ -1344,10 +1344,10 @@ public:
     };
 
     /**
-     * @brief releaseGL() for a context about to go, never waiting for another thread's Storm work
-     * or engine build or destruction: an engine whose destruction would is handed back instead,
-     * for its caller to destroy later in a context sharing with this one. Null if none was.
-     * Needs the context of render() current.
+     * @brief releaseGL() for a context about to go, never waiting for the viewer lock or another
+     * thread's Storm work or engine build or destruction: an engine whose destruction would is
+     * handed back instead, for its caller to destroy later in a context sharing with this one.
+     * Null if none was. Needs the context of render() current, on the thread render() runs on.
      **/
     std::unique_ptr<RetiredEngines> releaseGLRetiringEngines();
 

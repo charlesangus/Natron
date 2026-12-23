@@ -1,5 +1,7 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M908, M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers PR CI (run 51251690194, 804295f0ac): debug `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed including its retry (abort 1.45 s, then 2.20 s, against 1 s; USDRenderMoonRay_Test.cpp:680); `USDComponentThumbnailTest` passed only on retry (USDComponentThumbnail_Test.cpp:1238). M889 touches no USD/MoonRay code; re-ran failed jobs.
+
 ### 2026-12-23T08:00 — flake: USDRenderMoonRayTest.ARefiningRequestReturnsEachNewImage passed only on retry
 - kind: change-request
 - refs: M906

@@ -33,6 +33,7 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QFont>
+#include <QFontMetrics>
 #include <QFontMetricsF>
 #include <QGraphicsRectItem>
 #include <QPainter>
@@ -60,9 +61,11 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 // The outlines sit above backdrops (10) and below the pipes (15) so the pipes stay readable through the fill; the markers
-// sit above the pipes they mark and below the nodes (20).
+// sit above the pipes they mark and below the nodes (20); the device badges, on the nodes' bottom edges, sit above the
+// band of depths the nodes are stacked in, from 20 up to but excluding 21.
 const double kOutlineDepth = 14.;
 const double kMarkerDepth = 17.;
+const double kBadgeDepth = 21.;
 const double kOutlinePadding = 12.;
 const double kMarkerHalfSize = 6.;
 const double kMarkerDistance = 26.;
@@ -196,7 +199,7 @@ GpuRegionItem::GpuRegionItem(NodeGraph* graph,
     , _slots()
     , _bounds()
 {
-    setZValue(layer == eLayerOutlines ? kOutlineDepth : kMarkerDepth);
+    setZValue(layer == eLayerOutlines ? kOutlineDepth : (layer == eLayerMarkers ? kMarkerDepth : kBadgeDepth));
     setAcceptedMouseButtons(Qt::NoButton);
     setAcceptHoverEvents(false);
     setFlag(QGraphicsItem::ItemUsesExtendedStyleOption);
@@ -231,6 +234,10 @@ GpuRegionItem::place(Slot* slot)
         tag.at = mapFromScene(tag.at);
         tag.bounds = labelRect(tag.text, tag.at, true);
         bounds = bounds.united(tag.bounds);
+    }
+    for (NodeGuiDecorations::Badge& badge : slot->shapes.badges) {
+        NodeGuiDecorations::setBadgeCenter(&badge, mapFromScene(badge.ellipseRect.center()));
+        bounds = bounds.united(NodeGuiDecorations::badgeBounds(badge));
     }
     slot->bounds = bounds;
 }
@@ -346,8 +353,18 @@ GpuRegionItem::paint(QPainter* painter,
         }
         if (!lowDetail) {
             for (const Tag& tag : slot.shapes.tags) {
-                if (tag.bounds.intersects(exposed)) {
-                    drawLabel(painter, tag.bounds, tag.text, kRegionColor.lighter(120));
+                if (!tag.bounds.intersects(exposed)) {
+                    continue;
+                }
+                drawLabel(painter, tag.bounds, tag.text, kRegionColor.lighter(120));
+            }
+            if (!slot.shapes.badges.empty()) {
+                const QFont font = NodeGuiDecorations::badgeFont();
+                const int fontHeight = QFontMetrics(font).height();
+                for (const NodeGuiDecorations::Badge& badge : slot.shapes.badges) {
+                    if (NodeGuiDecorations::badgeBounds(badge).intersects(exposed)) {
+                        NodeGuiDecorations::paintBadge(painter, badge, font, fontHeight, true);
+                    }
                 }
             }
         }
@@ -363,15 +380,21 @@ GpuRegionOverlay::GpuRegionOverlay(NodeGraph* graph,
     , _graph(graph)
     , _outlines(new GpuRegionItem(graph, GpuRegionItem::eLayerOutlines, nodeRoot))
     , _markers(new GpuRegionItem(graph, GpuRegionItem::eLayerMarkers, nodeRoot))
+    , _badges(new GpuRegionItem(graph, GpuRegionItem::eLayerBadges, nodeRoot))
     , _watchedViewer()
     , _snapshot()
     , _regions()
+    , _devices()
+    , _badgeEntries()
+    , _badgeRects()
     , _faded()
     , _fadedSet()
     , _fadedNames()
     , _draws()
     , _regionsOfNode()
     , _changedRegions()
+    , _badgedNodes()
+    , _badgesChanged(false)
     , _pending(false)
     , _remapPending(true)
     , _changesPending(false)
@@ -380,8 +403,10 @@ GpuRegionOverlay::GpuRegionOverlay(NodeGraph* graph,
 {
     _outlines->setObjectName(QString::fromUtf8("GpuRegionOutlineItem"));
     _markers->setObjectName(QString::fromUtf8("GpuRegionMarkerItem"));
+    _badges->setObjectName(QString::fromUtf8("GpuRegionBadgeItem"));
     _outlines->hide();
     _markers->hide();
+    _badges->hide();
 
     QObject::connect(appPTR->getCurrentSettings().get(), SIGNAL(settingChanged(KnobI*)), this, SLOT(onSettingChanged(KnobI*)));
     Gui* gui = graph->getGui();
@@ -417,7 +442,7 @@ GpuRegionOverlay::schedule(bool topology)
 void
 GpuRegionOverlay::noteNodeChanged(NodeGui* node)
 {
-    if (!node || (_regionsOfNode.empty() && _fadedSet.empty())) {
+    if (!node || (_regionsOfNode.empty() && _badgedNodes.empty() && _fadedSet.empty())) {
         return;
     }
     if (_fadedSet.count(node)) {
@@ -427,10 +452,14 @@ GpuRegionOverlay::noteNodeChanged(NodeGui* node)
         }
     }
     const std::unordered_map<NodeGui*, std::vector<std::size_t>>::const_iterator found = _regionsOfNode.find(node);
-    if (found == _regionsOfNode.end()) {
+    const bool badged = _badgedNodes.count(node) != 0;
+    if ((found == _regionsOfNode.end()) && !badged) {
         return;
     }
-    _changedRegions.insert(found->second.begin(), found->second.end());
+    if (found != _regionsOfNode.end()) {
+        _changedRegions.insert(found->second.begin(), found->second.end());
+    }
+    _badgesChanged = _badgesChanged || badged;
     if (!_changesPending) {
         _changesPending = true;
         QMetaObject::invokeMethod(this, "refreshChangedRegions", Qt::QueuedConnection);
@@ -441,11 +470,16 @@ void
 GpuRegionOverlay::refreshChangedRegions()
 {
     _changesPending = false;
-    if (_pending || !_outlines || !_markers || !isEnabled()) {
+    if (_pending || !_outlines || !_markers || !_badges || !isEnabled()) {
         // A full refresh is on its way, or the overlay is off and draws nothing.
         _changedRegions.clear();
+        _badgesChanged = false;
 
         return;
+    }
+    if (_badgesChanged) {
+        _badgesChanged = false;
+        _badges->setShapes(0, drawBadges());
     }
     for (std::size_t region : _changedRegions) {
         if (region >= _regions.size()) {
@@ -458,6 +492,19 @@ GpuRegionOverlay::refreshChangedRegions()
     }
     _changedRegions.clear();
     publishCounts();
+}
+
+void
+GpuRegionOverlay::onExecutionChanged()
+{
+    if (_pending || _devices.empty()) {
+        return;
+    }
+    _badgesChanged = true;
+    if (!_changesPending) {
+        _changesPending = true;
+        QMetaObject::invokeMethod(this, "refreshChangedRegions", Qt::QueuedConnection);
+    }
 }
 
 void
@@ -614,6 +661,12 @@ GpuRegionOverlay::exitLabel(FrameGraph::PlacementReason reason,
     case FrameGraph::PlacementReason::CostModel:
         text = tr("cost model");
         break;
+    case FrameGraph::PlacementReason::UserCpu:
+        text = tr("forced CPU");
+        break;
+    case FrameGraph::PlacementReason::NoGpuDevice:
+        text = tr("no GPU device");
+        break;
     }
     if (!detail.empty()) {
         text += QString::fromUtf8(": ") + QString::fromUtf8(detail.c_str());
@@ -648,14 +701,79 @@ GpuRegionOverlay::fallbackLabel(const GpuPlacementSnapshot::Region& region)
     return text;
 }
 
+QString
+GpuRegionOverlay::deviceBadgeLabel(bool cpu,
+                                   bool gpu)
+{
+    if (cpu && gpu) {
+        return QString::fromUtf8("CPU+GPU");
+    }
+    if (gpu) {
+        return QString::fromUtf8("GPU");
+    }
+    if (cpu) {
+        return QString::fromUtf8("CPU");
+    }
+
+    return QString();
+}
+
+std::vector<GpuRegionOverlay::DeviceBadge>
+GpuRegionOverlay::deviceBadges(bool cpu,
+                               bool gpu,
+                               Node::ExecutionEnum execution)
+{
+    std::vector<DeviceBadge> badges;
+
+    if (cpu) {
+        DeviceBadge badge;
+        badge.letter = QString::fromUtf8("C");
+        badge.state = (execution == Node::eExecutionCpu) ? ePlacementBadgeForced : ePlacementBadgeAuto;
+        badges.push_back(badge);
+    }
+    if (gpu) {
+        DeviceBadge badge;
+        badge.letter = QString::fromUtf8("G");
+        badge.state = (execution == Node::eExecutionGpu) ? ePlacementBadgeForced : ePlacementBadgeAuto;
+        badges.push_back(badge);
+    }
+
+    return badges;
+}
+
+std::pair<bool, bool>
+GpuRegionOverlay::mergeDevices(const std::vector<std::pair<bool, bool>>& flags)
+{
+    std::pair<bool, bool> merged(false, false);
+
+    for (const std::pair<bool, bool>& flag : flags) {
+        merged.first = merged.first || flag.first;
+        merged.second = merged.second || flag.second;
+    }
+
+    return merged;
+}
+
 void
 GpuRegionOverlay::remap()
 {
     _regions.clear();
     _runs.clear();
+    _devices.clear();
     const NodeCollectionPtr collection = _graph->getGroup();
     if (!_snapshot || !collection) {
         return;
+    }
+    // A node on Auto takes the Execution of the Groups around it, so theirs recolour its badge too.
+    for (NodeCollectionPtr enclosing = collection; enclosing;) {
+        NodeGroup* group = dynamic_cast<NodeGroup*>(enclosing.get());
+        const NodePtr groupNode = group ? group->getNode() : NodePtr();
+        if (!groupNode) {
+            break;
+        }
+        QObject::connect(groupNode.get(), SIGNAL(executionChanged()), this, SLOT(onExecutionChanged()),
+                         Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+        enclosing = groupNode->getGroup();
     }
     std::map<NodeGui*, std::size_t> runIndex;
     for (const GpuPlacementSnapshot::NodeRun& run : _snapshot->nodeRuns) {
@@ -673,6 +791,34 @@ GpuRegionOverlay::remap()
         } else {
             // A Group node stays coloured when anything it stands for ran.
             _runs[found->second].ran = _runs[found->second].ran || run.ran;
+        }
+    }
+    {
+        std::map<NodeGui*, std::size_t> deviceIndex;
+        std::vector<std::vector<std::pair<bool, bool>>> flags;
+        for (const GpuPlacementSnapshot::NodeDevice& device : _snapshot->devices) {
+            const NodePtr shown = mapNodeToCollection(device.node.lock(), collection);
+            const NodeGuiPtr gui = guiOf(shown);
+            if (!gui) {
+                continue;
+            }
+            std::map<NodeGui*, std::size_t>::iterator found = deviceIndex.find(gui.get());
+            if (found == deviceIndex.end()) {
+                deviceIndex[gui.get()] = _devices.size();
+                MappedDevice entry;
+                entry.gui = gui;
+                _devices.push_back(entry);
+                flags.push_back(std::vector<std::pair<bool, bool>>());
+                found = deviceIndex.find(gui.get());
+                QObject::connect(shown.get(), SIGNAL(executionChanged()), this, SLOT(onExecutionChanged()),
+                                 Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+            }
+            flags[found->second].push_back(std::make_pair(device.cpu, device.gpu));
+        }
+        for (std::size_t i = 0; i < _devices.size(); ++i) {
+            const std::pair<bool, bool> merged = mergeDevices(flags[i]);
+            _devices[i].cpu = merged.first;
+            _devices[i].gpu = merged.second;
         }
     }
     for (const GpuPlacementSnapshot::Region& region : _snapshot->regions) {
@@ -809,16 +955,23 @@ GpuRegionOverlay::clear()
     _snapshot.reset();
     _regions.clear();
     _runs.clear();
+    _devices.clear();
+    _badgeEntries.clear();
+    _badgeRects.clear();
     _draws.clear();
     _regionsOfNode.clear();
     _changedRegions.clear();
+    _badgedNodes.clear();
+    _badgesChanged = false;
     _fadedNames.clear();
     _remapPending = true;
     setFaded(std::vector<NodeGuiWPtr>());
     _outlines->setAllShapes(std::vector<GpuRegionItem::Shapes>());
     _markers->setAllShapes(std::vector<GpuRegionItem::Shapes>());
+    _badges->setAllShapes(std::vector<GpuRegionItem::Shapes>());
     _outlines->hide();
     _markers->hide();
+    _badges->hide();
 }
 
 void
@@ -848,6 +1001,13 @@ GpuRegionOverlay::indexRegions()
                     add(edge->getSource(), r);
                 }
             }
+        }
+    }
+    _badgedNodes.clear();
+    for (const MappedDevice& device : _devices) {
+        const NodeGuiPtr gui = device.gui.lock();
+        if (gui) {
+            _badgedNodes.insert(gui.get());
         }
     }
 }
@@ -934,6 +1094,50 @@ GpuRegionOverlay::drawRegion(const MappedRegion& region) const
     return draw;
 } // GpuRegionOverlay::drawRegion
 
+GpuRegionItem::Shapes
+GpuRegionOverlay::drawBadges()
+{
+    GpuRegionItem::Shapes shapes;
+
+    _badgeEntries.clear();
+    _badgeRects.clear();
+    for (const MappedDevice& device : _devices) {
+        const NodeGuiPtr gui = device.gui.lock();
+        const NodePtr node = gui ? gui->getNode() : NodePtr();
+        if (!node || !gui->isVisible() || !(device.cpu || device.gpu)) {
+            continue;
+        }
+        const Node::ExecutionEnum execution = node->getEffectiveExecution();
+        const bool fellBack = gui->isForcedFallbackBadgeShown();
+        const QString name = QString::fromUtf8(node->getScriptName_mt_safe().c_str());
+        QString entry = name + QLatin1Char('=') + deviceBadgeLabel(device.cpu || fellBack, device.gpu);
+        if (execution != Node::eExecutionAuto) {
+            entry += QString::fromUtf8(",forced");
+        }
+        if (fellBack) {
+            entry += QString::fromUtf8(",fallback");
+        }
+        _badgeEntries.push_back(entry);
+        if (fellBack) {
+            // The node shows its fallback badge itself, whether the overlay is on or not.
+            continue;
+        }
+        const std::vector<DeviceBadge> badges = deviceBadges(device.cpu, device.gpu, execution);
+        for (std::size_t i = 0; i < badges.size(); ++i) {
+            const int indexFromRight = (int)(badges.size() - 1 - i);
+            const NodeGuiDecorations::Badge badge = NodeGuiDecorations::makePlacementBadge(badges[i].letter, badges[i].state,
+                                                                                           gui->mapToScene(gui->placementBadgeCenter(indexFromRight)),
+                                                                                           NodeGui::placementBadgeDiameter());
+            shapes.badges.push_back(badge);
+            const QRectF& disc = badge.ellipseRect;
+            _badgeRects << QString::fromUtf8("%1=%2,%3,%4,%5").arg(name).arg(disc.x()).arg(disc.y()).arg(disc.width()).arg(disc.height());
+        }
+    }
+    _badgeEntries.sort();
+
+    return shapes;
+}
+
 void
 GpuRegionOverlay::publishCounts()
 {
@@ -977,6 +1181,8 @@ GpuRegionOverlay::publishCounts()
     _outlines->setProperty("exitLabels", exitLabels);
     _outlines->setProperty("regionRects", regionRects);
     _outlines->setProperty("pipeLines", pipeLines);
+    _outlines->setProperty("deviceBadges", _badgeEntries);
+    _outlines->setProperty("deviceBadgeRects", _badgeRects);
     _outlines->setProperty("refreshCount", _refreshCount);
     _outlines->setProperty("redrawCount", _redrawCount);
 }
@@ -985,7 +1191,7 @@ void
 GpuRegionOverlay::refresh()
 {
     _pending = false;
-    if (!_outlines || !_markers) {
+    if (!_outlines || !_markers || !_badges) {
         return;
     }
 
@@ -1004,6 +1210,7 @@ GpuRegionOverlay::refresh()
         ++_refreshCount;
         indexRegions();
         _changedRegions.clear();
+        _badgesChanged = false;
 
         std::vector<NodeGuiWPtr> faded;
         _fadedNames.clear();
@@ -1029,8 +1236,10 @@ GpuRegionOverlay::refresh()
         }
         _outlines->setAllShapes(std::move(outlines));
         _markers->setAllShapes(std::move(markers));
+        _badges->setAllShapes(std::vector<GpuRegionItem::Shapes>(1, drawBadges()));
         _outlines->show();
         _markers->show();
+        _badges->show();
         setFaded(faded);
     }
     publishCounts();

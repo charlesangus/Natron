@@ -123,7 +123,6 @@ public:
     KnobChoicePtr upAxis;
     KnobDoublePtr metersPerUnit;
     KnobStringPtr materialsScope;
-    KnobChoicePtr gpuSupport;
     KnobIntPtr frameRange;
     KnobBoolPtr lockFrameRange;
     KnobBoolPtr frameRangeEdited;

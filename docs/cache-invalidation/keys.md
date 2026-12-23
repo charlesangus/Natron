@@ -112,7 +112,7 @@ key and the expression results, not through `computeContentHash`.
 
 `Project::computeContentDigestWithoutFileStamps` (Project.cpp:3504) covers format, PAR, fps, views,
 OCIO source, working colorspace, layers and concatenation. It leaves out the frame range (comment
-at :3518-3519) and GPU rendering (:3544-3545). `getContentDigest` (Project.cpp:3460) adds the OCIO
+at :3518-3519). `getContentDigest` (Project.cpp:3460) adds the OCIO
 file stamp when the source is a file. The default config is a built-in URI (Project.cpp:1458).
 
 Only nodes that read the frame range hash it (step 8). A frame range edit calls

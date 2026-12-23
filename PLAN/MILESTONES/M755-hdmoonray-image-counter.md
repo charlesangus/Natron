@@ -47,11 +47,13 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
   - size: M
   - notes: fork commit 3590f984b4ef463534dd75a814ecf46fc34714a7 on natron/v2026.29.1 (on 15dd872). The counter's image-only semantics were not confirmed from source (mcrt_dataio not on this host); P1.T2 checks it through the super-repo.
 
-- [ ] M755.P1.T2 — Pin the new hdMoonray commit
+- [x] M755.P1.T2 — Pin the new hdMoonray commit
   - files: `tools/ci/local/Dockerfile` (`NATRON_MOONRAY_COMMIT`, ~70), `tools/ci/local/README.md` (MoonRay layer, ~100-135, only if the process text changes)
   - approach: follow `tools/ci/local/README.md` "To move the pin": in `charlesangus/openmoonray` branch `natron/v2026.29.1` bump the `moonray/hydra/hdMoonray` gitlink to T1's commit, commit and push (append only), then set `NATRON_MOONRAY_COMMIT` to the new super-repo SHA, a full 40-character SHA. Check that `NATRON_MOONRAY_COMMIT` on main has not moved since this milestone was planned (another milestone, M763, may have moved it): base the bump on the current super-repo tip. The published `natron-dev` image then rebuilds the MoonRay layer; do not pull a new image locally, the gate does it.
   - verify: `git grep -n NATRON_MOONRAY_COMMIT tools/ci/local/Dockerfile` shows a 40-character SHA that `gh api repos/charlesangus/openmoonray/commits/<sha>` resolves, and `gh api repos/charlesangus/openmoonray/contents/moonray/hydra/hdMoonray?ref=<sha> --jq .sha` equals T1's commit.
   - size: M
+
+- P1.T2 notes: hdMoonray c11abc34c660 (branch natron/m755-image-count, cherry-pick of 3590f984 onto 2bd9e906); openmoonray e9e2126ae825 (branch natron/m755-image-count, on a5254a1); pins-image.json version e9e2126ae825, snapshot uploaded; lane commit f8b0dee1ab; dev-image.yml run 51237972053.
 
 **Verification gate:** `tools/ci/local/build-moonray.sh` completes in the remote image build with the new pin (the Dockerfile MoonRay layer builds); no ctest yet depends on the counter.
 

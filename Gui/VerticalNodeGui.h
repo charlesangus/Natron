@@ -117,6 +117,8 @@ private:
         eNodeBadgePassThrough,
         eNodeBadgeAvailableViews,
         eNodeBadgeStreamIssues,
+        // Outermost, so that the overlay's device badges, stepping outwards from it, cover no other badge.
+        eNodeBadgeForcedFallback,
     };
 
     VerticalConnectorDots* _dots;

@@ -195,6 +195,19 @@ findRegion(const GpuPlacementSnapshot& snapshot,
     return nullptr;
 }
 
+const GpuPlacementSnapshot::NodeDevice*
+findDevice(const GpuPlacementSnapshot& snapshot,
+           const NodePtr& node)
+{
+    for (const GpuPlacementSnapshot::NodeDevice& device : snapshot.devices) {
+        if (device.node.lock() == node) {
+            return &device;
+        }
+    }
+
+    return nullptr;
+}
+
 bool
 isPipe(const GpuPlacementSnapshot::Pipe& pipe,
        const NodePtr& destNode,
@@ -1170,6 +1183,146 @@ TEST_F(ViewerRootOnDevice, AFallbackInOnlyOneGraphIsMixed)
     ASSERT_EQ(1u, snapshot->regions.size());
     EXPECT_TRUE(snapshot->regions[0].fellBack);
     EXPECT_TRUE(snapshot->regions[0].fallbackMixed);
+}
+
+TEST_F(ViewerRootOnDevice, APlacedGraphMarksItsRegionMembersGpuAndTheRestCpu)
+{
+    ASSERT_TRUE(makeChain());
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(_colorCorrect, RectI(0, 0, kWidth, kHeight), &run, &error)) << error;
+
+    GpuPlacementSnapshotBuilder builder;
+    addPlacedGraph(run.graph, placementOf({ _grade }), std::vector<RegionFallback>(), &builder);
+    const GpuPlacementSnapshotPtr snapshot = builder.build();
+
+    ASSERT_TRUE(bool(snapshot));
+    ASSERT_EQ(1u, snapshot->regions.size());
+    const GpuPlacementSnapshot::NodeDevice* grade = findDevice(*snapshot, _grade);
+    const GpuPlacementSnapshot::NodeDevice* blur = findDevice(*snapshot, _blur);
+    ASSERT_TRUE(grade != nullptr);
+    ASSERT_TRUE(blur != nullptr);
+    EXPECT_TRUE(grade->gpu);
+    EXPECT_FALSE(grade->cpu);
+    EXPECT_TRUE(blur->cpu);
+    EXPECT_FALSE(blur->gpu);
+}
+
+// Read -> Grade (forced GPU) -> Blur (forced CPU) -> ColorCorrect, with every region refused on its merits: only the
+// Grade's is placed, and its pipe into the Blur says why the Blur is not in it.
+TEST_F(ViewerRootOnDevice, RenderPlacementInputsTakeEachNodesExecution)
+{
+    ASSERT_TRUE(makeChain());
+    ASSERT_TRUE(setKnobValue(_grade, "execution", "gpu"));
+    ASSERT_TRUE(setKnobValue(_blur, "execution", "cpu"));
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(_colorCorrect, RectI(0, 0, kWidth, kHeight), &run, &error)) << error;
+
+    PlacementInputs inputs = placementOf({ _grade, _blur, _colorCorrect });
+    inputs.userPlacement = makeRenderPlacementInputs(run.context).userPlacement;
+    ASSERT_TRUE(bool(inputs.userPlacement));
+    inputs.regionGain = [](const FrameGraph&, const FrameGraph::Region&) {
+        return -1.;
+    };
+    GpuPlacementSnapshotBuilder builder;
+    addPlacedGraph(run.graph, inputs, std::vector<RegionFallback>(), &builder);
+    const GpuPlacementSnapshotPtr snapshot = builder.build();
+
+    ASSERT_TRUE(bool(snapshot));
+    ASSERT_EQ(1u, snapshot->regions.size());
+    const GpuPlacementSnapshot::Region* region = findRegion(*snapshot, _grade);
+    ASSERT_TRUE(region != nullptr);
+    EXPECT_EQ(1u, region->members.size());
+    ASSERT_EQ(1u, region->exits.size());
+    EXPECT_TRUE(isPipe(region->exits[0].pipe, _blur, 0));
+    EXPECT_EQ(FrameGraph::PlacementReason::UserCpu, region->exits[0].reason);
+    EXPECT_TRUE(region->exits[0].detail.empty());
+    EXPECT_FALSE(region->exits[0].mixed);
+
+    const GpuPlacementSnapshot::NodeDevice* grade = findDevice(*snapshot, _grade);
+    const GpuPlacementSnapshot::NodeDevice* blur = findDevice(*snapshot, _blur);
+    const GpuPlacementSnapshot::NodeDevice* colorCorrect = findDevice(*snapshot, _colorCorrect);
+    ASSERT_TRUE(grade != nullptr);
+    ASSERT_TRUE(blur != nullptr);
+    ASSERT_TRUE(colorCorrect != nullptr);
+    EXPECT_TRUE(grade->gpu);
+    EXPECT_FALSE(grade->cpu);
+    EXPECT_TRUE(blur->cpu);
+    EXPECT_FALSE(blur->gpu);
+    EXPECT_TRUE(colorCorrect->cpu);
+    EXPECT_FALSE(colorCorrect->gpu);
+}
+
+TEST_F(ViewerRootOnDevice, AnUnplacedGraphMarksEveryNodeCpu)
+{
+    ASSERT_TRUE(makeChain());
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(_colorCorrect, RectI(0, 0, kWidth, kHeight), &run, &error)) << error;
+
+    GpuPlacementSnapshotBuilder builder;
+    builder.addUnplacedGraph(run.graph);
+    builder.finishGraph(EffectInstance::eRenderRoIRetCodeOk, std::vector<RegionFallback>());
+    const GpuPlacementSnapshotPtr snapshot = builder.build();
+
+    ASSERT_TRUE(bool(snapshot));
+    ASSERT_EQ(run.graph.tasks.size(), snapshot->devices.size());
+    for (const GpuPlacementSnapshot::NodeDevice& device : snapshot->devices) {
+        EXPECT_TRUE(device.cpu);
+        EXPECT_FALSE(device.gpu);
+    }
+
+    GpuPlacementSnapshotBuilder bare;
+    bare.addUnplacedGraph();
+    bare.finishGraph(EffectInstance::eRenderRoIRetCodeOk, std::vector<RegionFallback>());
+    const GpuPlacementSnapshotPtr none = bare.build();
+    ASSERT_TRUE(bool(none));
+    EXPECT_TRUE(none->devices.empty());
+}
+
+TEST_F(ViewerRootOnDevice, GraphsThatDisagreeOnANodeSetBothDeviceFlags)
+{
+    ASSERT_TRUE(makeChain());
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(_colorCorrect, RectI(0, 0, kWidth, kHeight), &run, &error)) << error;
+
+    GpuPlacementSnapshotBuilder builder;
+    addPlacedGraph(run.graph, placementOf({ _grade, _blur, _colorCorrect }), std::vector<RegionFallback>(), &builder);
+    addPlacedGraph(run.graph, placementOf({ _grade, _colorCorrect }), std::vector<RegionFallback>(), &builder);
+    const GpuPlacementSnapshotPtr snapshot = builder.build();
+
+    ASSERT_TRUE(bool(snapshot));
+    const GpuPlacementSnapshot::NodeDevice* blur = findDevice(*snapshot, _blur);
+    const GpuPlacementSnapshot::NodeDevice* grade = findDevice(*snapshot, _grade);
+    ASSERT_TRUE(blur != nullptr);
+    ASSERT_TRUE(grade != nullptr);
+    EXPECT_TRUE(blur->cpu);
+    EXPECT_TRUE(blur->gpu);
+    EXPECT_FALSE(grade->cpu);
+    EXPECT_TRUE(grade->gpu);
+}
+
+TEST_F(ViewerRootOnDevice, AChangeInDevicesAloneCountsAsAChangedPlacement)
+{
+    ASSERT_TRUE(makeChain());
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(_colorCorrect, RectI(0, 0, kWidth, kHeight), &run, &error)) << error;
+
+    GpuPlacementSnapshotBuilder builder;
+    addPlacedGraph(run.graph, placementOf({ _grade }), std::vector<RegionFallback>(), &builder);
+    const GpuPlacementSnapshotPtr snapshot = builder.build();
+    ASSERT_TRUE(bool(snapshot));
+
+    GpuPlacementSnapshot same = *snapshot;
+    EXPECT_TRUE(sameGpuPlacement(*snapshot, same));
+
+    GpuPlacementSnapshot changed = *snapshot;
+    ASSERT_FALSE(changed.devices.empty());
+    changed.devices[0].cpu = !changed.devices[0].cpu;
+    EXPECT_FALSE(sameGpuPlacement(*snapshot, changed));
 }
 
 TEST_F(ViewerRootOnDevice, AnAbortedOrEmptyRenderPublishesNothing)

@@ -45,7 +45,7 @@ INK_CONTRAST = 60
 BADGE_GAP = 4.0
 BADGE_SLACK = 1.5
 # From the body outwards.
-BADGE_ORDER = ("message", "template", "linkedNode", "expression", "passThrough", "availableViews", "streamIssues")
+BADGE_ORDER = ("message", "template", "linkedNode", "expression", "passThrough", "availableViews", "streamIssues", "forcedFallback")
 LABEL = "first line\nsecond line"
 
 try:

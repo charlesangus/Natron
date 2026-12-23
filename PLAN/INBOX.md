@@ -1,5 +1,7 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M812** — from natron-executor-4. `RotoHoverSpeed24PointsEmptySpace.EmptySpaceHoverIsCheap` failed once and passed on retry in M906 - Gate Flakes Round 2's debug run 51335514194 (76615dc540, shard 2, 8-way repeat load alongside): `RotoHoverHitTest_Test.cpp:917`, median 6.18 ms against the 5 ms limit, test took 103 s. Timing check on a loaded debug runner.
+
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops gate 6 (run 51310241147, 73c139f20d): `NatronUtilityRasterPart4` passed only on retry.
 
 - 2026-12-23 — flake: F11 - Texture Painting release gate (run 51318715457, at e1ff48da06) failed `m709_unthreaded_viewer_close` floatPane at 126.4 ms against 100 ms (M983 - Viewer Float Slowdown) and `node_icons_present` on main's iconless USDMaterialSettings and USDRenderGeometrySettings (M981). refs: M983, M981

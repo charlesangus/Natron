@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906, M908 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g5 (run 51345016688, 3c0ba1c2cb): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each passed only on retry.
+
 - **2026-12-23 · flake · refs M906, M916 · from natron-executor-2**
   PR #772 (M1011 - SDF Viewer Display Fixes) CI run 51333088285: the release build died linking with `ld terminated with signal 9`, and the failed jobs were re-run. Debug ctest: `NatronUtilityGoldenTest` passed only on retry.
 

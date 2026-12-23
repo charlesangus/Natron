@@ -857,6 +857,16 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         authored = authorValue(light.CreateColorTemperatureAttr(), edit, isAnimated(colorTemperature), floatAt(colorTemperature));
     }
 
+    if (authored) {
+        std::vector<PXR_NS::SdfPath> filters;
+        if (!resolveFilters(stage, _filters.getExpression(), &filters, &filterWarning, &filterError)) {
+            *errorMessage = tr("Filters: %1").arg(QString::fromStdString(filterError)).toStdString();
+
+            return false;
+        }
+        authored = filters.empty() || light.CreateFiltersRel().SetTargets(filters);
+    }
+
     if (authored && isShapeable(type) && enableShaping->getValue()) {
         const PXR_NS::UsdLuxShapingAPI shaping = PXR_NS::UsdLuxShapingAPI::Apply(prim);
         const std::string iesPath = getIESPath();

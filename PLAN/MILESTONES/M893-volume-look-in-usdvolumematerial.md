@@ -58,7 +58,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
     - The authored USD has the expected shader graph per mode and renderer.
     - A Storm render of a temperature ramp increases monotonically in luminance and shifts red → white.
   - size: L
-- [ ] M893.P2.T2 — Blackbody in MoonRay
+- [x] M893.P2.T2 — Blackbody in MoonRay
   - files: `USDVolumeMaterial.cpp` (MoonRay authoring), `Tests/Native/USDVolumeMaterial_Test.cpp`
   - approach:
     - Author the spike's route, with the Planck ramp tabulated at the Kelvin range. On Q1's fallback, implement the chosen option instead.
@@ -71,7 +71,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
   - verify: under Xvfb, the GUI script renders fire with blackbody and scatter in Storm. Renders go to the user. The build has no PyroBake references.
   - size: M
 
-- [ ] M893.P2.T4 — MoonRay ones grid for Blackbody emission
+- [x] M893.P2.T4 — MoonRay ones grid for Blackbody emission
   - files: `GeoUsdConvert` served-volume writer, `MoonRayVolumeFields` filter, `Geo` VDB file helpers (`geoEnsureVDBFile`), USD export path, `Tests/Scene/MoonRayVdbMapRender_Test.cpp`, `Tests/Scene/USDVolumeMaterial_Test.cpp`
   - approach: served volumes gain an unbound constant-tile vec3 ones grid; the MoonRay field filter binds it as `field:emission` for Blackbody materials, and for volumes read from .vdb files writes a combined file (grids + ones) per volume and frame and rebinds every field to it; exports strip the helper grid; Storm never sees it as an emission field.
   - verify: the render tests drop the fixture's hand-written ones grid and still glow, for a served volume and a file-read volume; an exported volume has no helper grid; the Storm default material ignores it.
@@ -80,7 +80,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
 **Verification gate:** full ctest green including `StormVolumeDefaultMaterial_Test` and `USDVolumeMaterial_Test`; `Tests/gui/m893_volume_look.py` passes under Xvfb; renders approved; spike report attached to the PR.
 
 ## Decisions
-- Gate 2 (run 51367937989, 0ec8d30188) compiled; 9 own failures fixed in fe54b8c365 (MoonRay density fallback keeps flames; served-file readers skip the ones grid; test expectations for sorted grid names, render brightness). Gate 3 running.
+- Gate 2 (run 51367937989, 0ec8d30188) compiled; 9 own failures fixed in fe54b8c365 (MoonRay density fallback keeps flames; served-file readers skip the ones grid; test expectations for sorted grid names, render brightness). Gate 3 (run 51389585059, fe54b8c365) green: 1578 tests incl. MoonRay Blackbody renders (retry-only USDRenderNodeTest); P2.T2 and P2.T4 checked off.
 - 2026-12-18 (user): if the MoonRay OpenVdbMap → Planck ramp → emission_color spike fails, write a custom MoonRay volume shader for exact blackbody colour inside this milestone (an L task, new build artefact), rather than a flat colour or a MoonRay-only baked grid.
 - 2026-12-18 (user suggestion, adopted): the MoonRay (and Cycles) fire look is an editable USDMaterialBuilder network, not a compiled shader: `OpenVdbMap` (bake .vdb) → `RgbToFloatMap` → `RampMap` (blackbody ramp, as `kFireRamp`) → `BaseVolume.emission_color`; Cycles uses its `cycles_volume` terminal with the same ramp; Storm stays on `natronVolume.glslfx` (the builder has no Storm target). The spike proves the network renders coloured fire from the bake's per-frame .vdb. A compiled MoonRay shader is written only if the map cannot read that grid. A single MaterialX network was assessed and rejected: no `blackbody` mapping in either backend, and MoonRay/Storm per-voxel reads hit the same grid-read limit. Analysis by consultant, 2026-12-18.
 - 2026-12-18 (user): the MoonRay route now builds on M897 - MoonRay In-Memory VDB Maps. M893.P1.T1's spike narrows to the blackbody ramp network; the bake-grid read is M897's spike. M893.P2.T2 depends on M897. The compiled-shader fallback is dropped.

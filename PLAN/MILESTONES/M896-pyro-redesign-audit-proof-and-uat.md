@@ -52,5 +52,10 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
     - A "Round 2+" section.
   - verify: every round-1 defect in the 2026-12-18 decision has a step that would catch it.
   - size: M
+- [ ] M896.P1.T5 — VolumeRasterizeAttributes uses the shared group knobs
+  - files: `Engine/Nodes/Pyro/VolumeRasterizeAttributes.{h,cpp}`, `Engine/Nodes/Pyro/docs/VolumeRasterizeAttributes.md`, its gtest file under `Tests/` (find with `grep -rl VolumeRasterizeAttributes Tests`)
+  - approach: replace the points-only `Group` string knob (`kVolumeRasterizeParamGroup`, made with `geoOpsAddStringKnob`, resolved through `geoSelectElements`) with a `GeoGroupKnobs` member (`Engine/Nodes/Geometry/GeoGroupKnobs.h`, M633 - Shared Geometry Group Selection), as `PyroSourceNode` already does since M884 - PyroSolver Core With Forces Input. A primitive group then converts to its points, as on the other points-only geometry nodes. Keep the script name `group`; update the doc page.
+  - verify: a gtest splats a primitive group of a two-primitive mesh and gets only that primitive's points into the volume; the existing VolumeRasterizeAttributes tests still pass.
+  - size: M
 
 **Verification gate:** full ctest green; `Tests/gui/m896_pyro_explosion.py` plus every n*_pyro/volume GUI script passes under Xvfb; the audit has no unexplained gaps; UAT doc reviewed.

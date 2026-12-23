@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-23T11:00 — flakes: four tests passed only on retry in PR #766 CI (debug)
+- kind: change-request
+- refs: M906
+- from: natron-executor-2 (M222 - User Control Of GPU Placement, PR CI run 51256166177, 7b46d357c0)
+- body: In the debug ctest leg, 4 of 1583 tests failed the first attempt and passed on retry: ParticleSolverGpuGraphTest, NatronUtilityGoldenTest, USDRenderMoonRayLooksTest and USDRenderMoonRayTest. The lane changes GPU placement and region fallback (GpuPlacement.cpp, RenderScheduler.cpp). Of the four, ParticleSolverGpuGraphTest is the one that could touch it: check whether its first failure involves placement. The other three are known MoonRay and golden flakes.
+
 ### 2026-12-23T09:30 — flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly
 - kind: change-request
 - refs: M906

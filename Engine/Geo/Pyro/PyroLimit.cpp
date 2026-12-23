@@ -111,20 +111,57 @@ limitTerms(const SparseTileField& field,
     return t;
 }
 
-// The factor bringing speed bound @p speed under the limit: the twin of pyro_limit.slang's limitFactor.
+// The factor for a centre whose speed bound has, per axis, the part @p scaled from faces the step
+// scales and the part @p fixed from background faces it cannot: the largest f in [0, 1] with
+// |f * scaled + fixed| at most the target speed, 0 when the fixed part alone is faster. The twin of
+// pyro_limit.slang's limitFactor.
 float
 limitFactor(const PyroLimitParams& p,
-            float speed)
+            const std::array<float, 3>& scaled,
+            const std::array<float, 3>& fixed)
 {
-    float f = 1.f;
+    const std::array<float, 3> c = { scaled[0] + fixed[0], scaled[1] + fixed[1], scaled[2] + fixed[2] };
+    float speed2 = c[0] * c[0];
+    speed2 = speed2 + c[1] * c[1];
+    speed2 = speed2 + c[2] * c[2];
+    const float speed = std::sqrt(speed2);
+    bool limited = false;
+    float target = speed;
     if (p.soft != 0u) {
         if (speed > p.knee) {
             const float over = speed - p.knee;
-            const float eased = p.knee + p.range * (over / (p.range + over));
-            f = eased / speed;
+            target = p.knee + p.range * (over / (p.range + over));
+            limited = true;
         }
     } else if (speed > p.maxSpeed) {
-        f = p.maxSpeed / speed;
+        target = p.maxSpeed;
+        limited = true;
+    }
+    float fixed2 = fixed[0] * fixed[0];
+    fixed2 = fixed2 + fixed[1] * fixed[1];
+    fixed2 = fixed2 + fixed[2] * fixed[2];
+    float f = 1.f;
+    if (limited) {
+        if (fixed2 == 0.f) {
+            f = target / speed;
+        } else {
+            // The larger root of |scaled|^2 f^2 + 2 (scaled . fixed) f + |fixed|^2 - target^2, in
+            // the form that does not cancel.
+            const float room = target * target - fixed2;
+            f = 0.f;
+            if (room > 0.f) {
+                float cross = scaled[0] * fixed[0];
+                cross = cross + scaled[1] * fixed[1];
+                cross = cross + scaled[2] * fixed[2];
+                float scaled2 = scaled[0] * scaled[0];
+                scaled2 = scaled2 + scaled[1] * scaled[1];
+                scaled2 = scaled2 + scaled[2] * scaled[2];
+                const float root = cross + std::sqrt(cross * cross + scaled2 * room);
+                if (root > 0.f) {
+                    f = std::min(room / root, 1.f);
+                }
+            }
+        }
     }
 
     return f;
@@ -195,16 +232,20 @@ pyroApplySpeedLimit(SparseTileField& field,
 
     std::vector<float> factor(faces, 1.f);
     forEachVelocityVoxel(field, [&](std::int32_t slot, const SparseTileCoord& tile, int i, int j, int k, std::size_t at) {
-        std::array<float, 3> c;
-        for (int a = 0; a < 3; ++a) {
+        std::array<float, 3> scaled;
+        std::array<float, 3> fixed;
+        for (std::size_t a = 0; a < 3; ++a) {
             const std::ptrdiff_t hi = velocityAt(neighbours, slot, tile, i + (a == 0 ? 1 : 0), j + (a == 1 ? 1 : 0), k + (a == 2 ? 1 : 0));
-            const float upper = (hi < 0) ? background[static_cast<std::size_t>(a)] : u[static_cast<std::size_t>(a)][static_cast<std::size_t>(hi)];
-            c[static_cast<std::size_t>(a)] = 0.5f * (std::abs(u[static_cast<std::size_t>(a)][at]) + std::abs(upper));
+            const float lower = std::abs(u[a][at]);
+            if (hi < 0) {
+                scaled[a] = 0.5f * lower;
+                fixed[a] = 0.5f * std::abs(background[a]);
+            } else {
+                scaled[a] = 0.5f * (lower + std::abs(u[a][static_cast<std::size_t>(hi)]));
+                fixed[a] = 0.f;
+            }
         }
-        float speed2 = c[0] * c[0];
-        speed2 = speed2 + c[1] * c[1];
-        speed2 = speed2 + c[2] * c[2];
-        float f = limitFactor(p, std::sqrt(speed2));
+        float f = limitFactor(p, scaled, fixed);
         if (p.useControl != 0u) {
             const float s = p.latticeScale;
             const SparseTileVec3d index = { static_cast<double>((static_cast<float>(i) + 0.5f) * s - 0.5f),

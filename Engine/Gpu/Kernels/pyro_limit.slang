@@ -113,22 +113,6 @@ int3 limitUnit(uint axis)
     return int3(axis == 0u ? 1 : 0, axis == 1u ? 1 : 0, axis == 2u ? 1 : 0);
 }
 
-// limitFactor in PyroLimit.cpp.
-float limitFactor(PyroLimitParams prm, float speed)
-{
-    float f = 1.0;
-    if (prm.soft != 0u) {
-        if (speed > prm.knee) {
-            const float over = speed - prm.knee;
-            const float eased = prm.knee + prm.range * divideRounded(over, prm.range + over);
-            f = divideRounded(eased, speed);
-        }
-    } else if (speed > prm.maxSpeed) {
-        f = divideRounded(prm.maxSpeed, speed);
-    }
-    return f;
-}
-
 struct LimitVoxel {
     int slot;
     int3 tile;
@@ -146,6 +130,65 @@ LimitVoxel limitVoxelOf(uint voxel)
     return v;
 }
 
+// limitFactor in PyroLimit.cpp.
+float limitFactor(PyroLimitParams prm, float3 scaled, float3 fixed)
+{
+    const float3 c = float3(scaled.x + fixed.x, scaled.y + fixed.y, scaled.z + fixed.z);
+    float speed2 = c.x * c.x;
+    speed2 = speed2 + c.y * c.y;
+    speed2 = speed2 + c.z * c.z;
+    const float speed = sqrtRounded(speed2);
+    bool limited = false;
+    float target = speed;
+    if (prm.soft != 0u) {
+        if (speed > prm.knee) {
+            const float over = speed - prm.knee;
+            target = prm.knee + prm.range * divideRounded(over, prm.range + over);
+            limited = true;
+        }
+    } else if (speed > prm.maxSpeed) {
+        target = prm.maxSpeed;
+        limited = true;
+    }
+    float fixed2 = fixed.x * fixed.x;
+    fixed2 = fixed2 + fixed.y * fixed.y;
+    fixed2 = fixed2 + fixed.z * fixed.z;
+    float f = 1.0;
+    if (limited) {
+        if (fixed2 == 0.0) {
+            f = divideRounded(target, speed);
+        } else {
+            const float room = target * target - fixed2;
+            f = 0.0;
+            if (room > 0.0) {
+                float cross = scaled.x * fixed.x;
+                cross = cross + scaled.y * fixed.y;
+                cross = cross + scaled.z * fixed.z;
+                float scaled2 = scaled.x * scaled.x;
+                scaled2 = scaled2 + scaled.y * scaled.y;
+                scaled2 = scaled2 + scaled.z * scaled.z;
+                const float root = cross + sqrtRounded(cross * cross + scaled2 * room);
+                if (root > 0.0)
+                    f = min(divideRounded(room, root), 1.0);
+            }
+        }
+    }
+    return f;
+}
+
+// One axis of a centre's speed bound in limitFactor's split: x from the faces the step scales, y
+// from a background face.
+float2 limitAxisBound(PyroLimitParams prm, uint axis, uint voxel, LimitVoxel v)
+{
+    const int hi = limitAt(v.slot, v.tile, v.ijk + limitUnit(axis));
+    const float lower = abs(limitVelocity(prm, axis, int(voxel)));
+    const float upper = abs(limitVelocity(prm, axis, hi));
+    float2 r = float2(0.5 * (lower + upper), 0.0);
+    if (hi < 0)
+        r = float2(0.5 * lower, 0.5 * upper);
+    return r;
+}
+
 uint limitThreadIndex(uint3 gid, uint3 lid)
 {
     return (gid.y * limitPush.groupsX + gid.x) * kLimitThreads + lid.x;
@@ -161,13 +204,10 @@ void pyro_limit_factor(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
         return;
     const PyroLimitParams prm = limitParams[0];
     const LimitVoxel v = limitVoxelOf(voxel);
-    const float cx = 0.5 * (abs(limitVelocity(prm, 0u, int(voxel))) + abs(limitVelocity(prm, 0u, limitAt(v.slot, v.tile, v.ijk + limitUnit(0u)))));
-    const float cy = 0.5 * (abs(limitVelocity(prm, 1u, int(voxel))) + abs(limitVelocity(prm, 1u, limitAt(v.slot, v.tile, v.ijk + limitUnit(1u)))));
-    const float cz = 0.5 * (abs(limitVelocity(prm, 2u, int(voxel))) + abs(limitVelocity(prm, 2u, limitAt(v.slot, v.tile, v.ijk + limitUnit(2u)))));
-    float speed2 = cx * cx;
-    speed2 = speed2 + cy * cy;
-    speed2 = speed2 + cz * cz;
-    float f = limitFactor(prm, sqrtRounded(speed2));
+    const float2 bx = limitAxisBound(prm, 0u, voxel, v);
+    const float2 by = limitAxisBound(prm, 1u, voxel, v);
+    const float2 bz = limitAxisBound(prm, 2u, voxel, v);
+    float f = limitFactor(prm, float3(bx.x, by.x, bz.x), float3(bx.y, by.y, bz.y));
     if (prm.useControl != 0u) {
         const SparseTileLattice lattice = { limitCoords, limitNeighbours, limitPush.scalarTiles };
         const SparseTileChannel channel = { limitControl, 1u, 0u, prm.controlBackground };

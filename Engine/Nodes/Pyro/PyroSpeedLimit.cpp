@@ -71,7 +71,8 @@ PyroSpeedLimit::initializeKnobs()
     // In PyroSpeedLimitMode order.
     std::vector<ChoiceOption> modes;
     modes.push_back(ChoiceOption("clamp", tr("Clamp").toStdString(),
-                                 tr("Scales any faster velocity down to Max Speed, leaving slower velocity exactly as it is.")
+                                 tr("Scales any faster velocity down to Max Speed. Velocity well under it, away from faster voxels, is left "
+                                    "exactly as it is.")
                                      .toStdString()));
     modes.push_back(ChoiceOption("soft", tr("Soft").toStdString(),
                                  tr("Leaves velocity up to half of Max Speed as it is and eases faster velocity towards Max "

@@ -466,20 +466,37 @@ pyroApplySharpenGpu(gpu::GpuRecordContext& ctx,
         }
     }
 
+    const std::vector<Target> targets = targetsOf(field, settings, nullptr);
+    std::uint64_t scratchBytes = 0;
+    for (const Target& target : targets) {
+        const std::uint64_t tiles = (target.kind == TargetKind::eVelocity) ? device.velocityTileCount() : device.tileCount();
+        const std::uint64_t stride = (target.kind == TargetKind::eVector) ? 3 : 1;
+        scratchBytes = std::max(scratchBytes, tiles * kSparseTileVoxels * stride * sizeof(float));
+    }
+    if (scratchBytes == 0) {
+        return {};
+    }
+    // Every field reuses the same three buffers: the copy that starts a field is ordered after the
+    // previous field's apply, the last work to read them.
+    std::array<gpu::GpuBuffer*, 3> scratch = { nullptr, nullptr, nullptr };
+    for (gpu::GpuBuffer*& buffer : scratch) {
+        if (gpu::GpuStatus s = ctx.scratch(scratchBytes, buffer); !s) {
+            return s;
+        }
+    }
+    gpu::GpuBuffer* blurred = scratch[0];
+
     const auto sharpen = [&](const gpu::GpuBuffer& data, bool velocity, std::uint32_t axis, int stride, const float* background) -> gpu::GpuStatus {
         const std::uint32_t tiles = velocity ? device.velocityTileCount() : device.tileCount();
         if (tiles == 0) {
             return {};
         }
         const std::uint64_t bytes = static_cast<std::uint64_t>(tiles) * kSparseTileVoxels * static_cast<std::uint64_t>(stride) * sizeof(float);
-        gpu::GpuBuffer* blurred = nullptr;
-        if (gpu::GpuStatus s = ctx.scratch(bytes, blurred); !s) {
-            return s;
-        }
         if (gpu::GpuStatus s = ctx.copyBuffer(data, 0, *blurred, 0, bytes); !s) {
             return s;
         }
-        if (gpu::GpuStatus s = sparseTileBlurGpu(ctx, device, velocity, *blurred, stride, background, velocity ? velocityBlur : scalarBlur); !s) {
+        if (gpu::GpuStatus s = sparseTileBlurGpu(ctx, device, velocity, *blurred, stride, background, velocity ? velocityBlur : scalarBlur, *scratch[1], *scratch[2]);
+            !s) {
             return s;
         }
         ctx.computeBarrier();
@@ -503,7 +520,7 @@ pyroApplySharpenGpu(gpu::GpuRecordContext& ctx,
         return {};
     };
 
-    for (const Target& target : targetsOf(field, settings, nullptr)) {
+    for (const Target& target : targets) {
         if (target.kind == TargetKind::eScalar) {
             if (target.index >= device.scalarFieldCount()) {
                 return initializationFailure("pyro sharpen: a listed scalar field is missing on the device");

@@ -162,6 +162,21 @@ limitRingField(double velocityScale = 1.,
     return field;
 }
 
+// The ring carried by a fast flow that leaves the active tiles into a background wind slower than
+// any limit the tests set.
+SparseTileField
+limitWindField(double velocityScale = 1.)
+{
+    SparseTileField field = limitRingField(velocityScale);
+    field.setVelocityBackground(SparseTileVec3f { 0.25f, -0.15f, 0.2f });
+    fillVelocity(field, [](double x, double y, double z) {
+        const SparseTileVec3d ring = limitRingVelocity(x, y, z);
+        return SparseTileVec3d { ring[0] + 0.8, ring[1] - 0.5, ring[2] + 0.6 };
+    });
+
+    return field;
+}
+
 PyroStepSettings
 limitRingSettings()
 {
@@ -342,8 +357,8 @@ squaredRamp()
     return ramp;
 }
 
-// Cd sharpening as the solver applied it before the microsolvers: explicit six-neighbour
-// diffusion to the variance radius^2, a voxel outside the dense block reading as itself.
+// Explicit six-neighbour diffusion of Cd to variance radius^2, a voxel outside the block reading
+// as itself, then the unsharp step.
 std::vector<float>
 explicitColorSharpen(const std::vector<float>& rgb,
                      int n,
@@ -553,8 +568,9 @@ TEST(PyroSharpen, AZeroAmountIsBitIdenticalToNoStep)
     EXPECT_TRUE(sameFloats(before.scalarData(density), field.scalarData(density), field.tileCount() * kSparseTileVoxels));
 }
 
-// A velocity whose x component is a wave along x: sharpening each face on its own lattice scales
-// the wave by the same factor at every face away from the edges of the active tiles.
+// A velocity whose x component is a wave along x: away from the edges of the active tiles, a
+// gaussian on the velocity lattice scales it by its response R at that wave, so every face gains
+// 1 + amount * dt * (1 - R). A blur measured in scalar voxels at scale 2 would gain three times as much.
 TEST(PyroSharpen, VelocityIsSharpenedOnItsFaces)
 {
     const double wave = 2. * M_PI / 0.4;
@@ -571,22 +587,30 @@ TEST(PyroSharpen, VelocityIsSharpenedOnItsFaces)
         s.radius = 0.05;
         PyroSharpenStep(s).applyCpu(field, limitSubstep());
 
+        const double h = field.velocityVoxelSize();
+        ASSERT_DOUBLE_EQ(kLimitVoxel * scale, h);
+        const std::vector<float> weights = sparseTileFilterWeights(SparseTileFilterKernel::eGaussian, 3. * s.radius / h);
+        const int taps = static_cast<int>(weights.size() / 2);
+        double response = 0.;
+        for (int t = -taps; t <= taps; ++t) {
+            response += (double)weights[static_cast<std::size_t>(t + taps)] * std::cos(wave * t * h);
+        }
+        const double gain = 1. + (double)static_cast<float>(s.amount * limitSubstep().dt) * (1. - response);
+        EXPECT_GT(gain, 1.02) << scale;
+
         const int reach = static_cast<int>(std::lround(kHalf / scale)) - 6;
-        double lo = 1e30;
-        double hi = -1e30;
+        int checked = 0;
         for (int i = -reach; i < reach; ++i) {
             const double was = before.velocityValue(0, i, 0, 0);
             if (std::abs(was) < 0.2) {
                 continue;
             }
-            const double ratio = (double)field.velocityValue(0, i, 0, 0) / was;
-            lo = std::min(lo, ratio);
-            hi = std::max(hi, ratio);
+            ++checked;
+            EXPECT_NEAR(gain, (double)field.velocityValue(0, i, 0, 0) / was, 1e-5) << scale << " face " << i;
             EXPECT_EQ(0.f, field.velocityValue(1, i, 0, 0));
             EXPECT_EQ(0.f, field.velocityValue(2, i, 0, 0));
         }
-        EXPECT_GT(lo, 1.) << scale;
-        EXPECT_LT(hi - lo, 1e-4 * hi) << scale;
+        EXPECT_GT(checked, 0) << scale;
     }
 }
 
@@ -718,16 +742,61 @@ TEST(PyroSpeedLimit, NoCentreIsFasterThanTheLimitAfterTheStep)
     }
 }
 
-TEST(PyroSpeedLimit, SoftModeSlowsMoreThanClampBelowTheLimit)
+// Fast flow crossing the edge of the active tiles into a background wind: the centres there read
+// the wind on their upper faces, which the step cannot scale.
+TEST(PyroSpeedLimit, NoCentreIsFasterThanTheLimitWhereTheFlowMeetsTheBackground)
 {
-    PyroSpeedLimitSettings s;
-    s.maxSpeed = 0.4;
-    SparseTileField clamped = limitRingField();
-    PyroSpeedLimitStep(s).applyCpu(clamped, limitSubstep());
-    s.mode = PyroSpeedLimitMode::eSoft;
-    SparseTileField soft = limitRingField();
-    PyroSpeedLimitStep(s).applyCpu(soft, limitSubstep());
-    EXPECT_LT(maxCentreSpeed(soft), maxCentreSpeed(clamped));
+    for (const PyroSpeedLimitMode mode : { PyroSpeedLimitMode::eClamp, PyroSpeedLimitMode::eSoft }) {
+        SparseTileField field = limitWindField();
+        PyroSpeedLimitSettings s;
+        s.maxSpeed = 0.4;
+        s.mode = mode;
+        ASSERT_GT(maxCentreSpeed(field), s.maxSpeed);
+        PyroSpeedLimitStep(s).applyCpu(field, limitSubstep());
+        EXPECT_LE(maxCentreSpeed(field), s.maxSpeed * (1. + 1e-5)) << (int)mode;
+        for (int axis = 0; axis < 3; ++axis) {
+            EXPECT_NE(0.f, field.velocityValue(axis, kHalf - 1, kHalf - 1, kHalf - 1)) << (int)mode << " axis " << axis;
+        }
+    }
+}
+
+// A uniform velocity of 0.4 L is under the soft knee, and one of 0.75 L eases to
+// L / 2 + r * x / (r + x) with r = L / 2 and x = L / 4, which is 2 L / 3. Clamp leaves both alone.
+TEST(PyroSpeedLimit, SoftModeEasesFromHalfTheLimit)
+{
+    const double limit = 0.4;
+    const auto limited = [limit](PyroSpeedLimitMode mode, double speed) {
+        SparseTileField field = limitRingField();
+        fillVelocity(field, [speed](double, double, double) {
+            return SparseTileVec3d { speed, 0., 0. };
+        });
+        const SparseTileField before = field;
+        PyroSpeedLimitSettings s;
+        s.maxSpeed = limit;
+        s.mode = mode;
+        PyroSpeedLimitStep(s).applyCpu(field, limitSubstep());
+
+        return std::make_pair(before, field);
+    };
+    for (const double speed : { 0.4 * limit, 0.75 * limit }) {
+        const std::pair<SparseTileField, SparseTileField> clamp = limited(PyroSpeedLimitMode::eClamp, speed);
+        EXPECT_TRUE(sameVelocities(clamp.first, clamp.second)) << speed;
+    }
+    const std::pair<SparseTileField, SparseTileField> under = limited(PyroSpeedLimitMode::eSoft, 0.4 * limit);
+    EXPECT_TRUE(sameVelocities(under.first, under.second));
+
+    const std::pair<SparseTileField, SparseTileField> over = limited(PyroSpeedLimitMode::eSoft, 0.75 * limit);
+    const double eased = 2. * limit / 3.;
+    // The upper centres read a still background, so they are under the knee, and the faces they
+    // share take the factor of the centre below.
+    for (int i = -kHalf; i < kHalf; ++i) {
+        for (int j = -kHalf; j < kHalf; j += 5) {
+            for (int k = -kHalf; k < kHalf; k += 5) {
+                EXPECT_NEAR(eased, over.second.velocityValue(0, i, j, k), 1e-5 * eased) << i << " " << j << " " << k;
+            }
+        }
+    }
+    EXPECT_NEAR(eased, maxCentreSpeed(over.second), 1e-5 * eased);
 }
 
 TEST(PyroSpeedLimit, ALimitAboveTheMaximumIsBitIdentical)
@@ -874,12 +943,13 @@ TEST_P(PyroLimitGpuTest, SpeedLimitGpuMatchesCpu)
         s.control.remap.remap = true;
         s.control.remap.ramp = squaredRamp();
     }
-    expectGpuMatchesCpu(*rt, std::make_shared<PyroSpeedLimitStep>(s), limitRingField((c == 2) ? 2. : 1.));
+    const double scale = (c == 2) ? 2. : 1.;
+    expectGpuMatchesCpu(*rt, std::make_shared<PyroSpeedLimitStep>(s), (c == 0) ? limitRingField(scale) : limitWindField(scale));
 #endif
 }
 
-// Case 0 has no control field, case 1 a remapped one and Cd, case 2 the same on a velocity lattice
-// twice as coarse.
+// Case 0 has no control field, case 1 a remapped one and, for sharpening, Cd, case 2 the same on a
+// velocity lattice twice as coarse. The speed limit's cases 1 and 2 run in a background wind.
 INSTANTIATE_TEST_CASE_P(Cases, PyroLimitGpuTest, ::testing::Range(0, 3));
 
 NATRON_NAMESPACE_EXIT

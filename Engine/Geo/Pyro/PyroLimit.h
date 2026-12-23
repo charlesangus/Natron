@@ -42,17 +42,24 @@
 NATRON_NAMESPACE_ENTER
 
 /*
- * The speed limit scales the staggered velocity so that no velocity voxel centre moves faster than
- * Max Speed. A centre's speed bound is S = |c| with c_a = (|u_a,lo| + |u_a,hi|) / 2 from its two
- * faces on each axis, never below the speed of the centred velocity, and it gets a factor f with
- * f * S at most the limit L. Each face is scaled by the smaller factor of the two centres it lies
- * between, so the centred velocity of every centre, faces of either sign mixed, is at most f * S
- * after the step. Faces outside the active tiles read the velocity background and are not scaled.
+ * The speed limit scales the staggered velocity so that no active velocity voxel centre moves
+ * faster than Max Speed after the step. A centre's speed bound is S = |c| with
+ * c_a = (|u_a,lo| + |u_a,hi|) / 2 from its two faces on each axis, never below the speed of the
+ * centred velocity. Clamp targets T = L above L; Soft leaves S up to L / 2 and targets
+ * T = L / 2 + r * x / (r + x) above it, r = L / 2 and x = S - L / 2, which is continuous with its
+ * slope there. Each face is scaled by the smaller factor of the two centres it lies between.
  *
- * Clamp: f = L / S above L, 1 below. Soft: 1 up to L / 2, then the speed eases towards L as
- * L / 2 + r * x / (r + x), r = L / 2 and x = S - L / 2, which is continuous with its slope there.
- * A control field weight w blends the factor as 1 - w * (1 - f). A limit at or above every S
- * leaves the velocity bit for bit as it was, and so does the soft limit when every S is at most L / 2.
+ * A centre's factor is f = T / S when all its faces are active. An upper face outside the active
+ * tiles reads the velocity background, which the step cannot scale, so c splits into a scaled part
+ * A and a fixed part B, and f is the largest value in [0, 1] with |f * A + B| at most T. Either way
+ * the centred velocity of every active centre, faces of either sign mixed, is at most T after the
+ * step, except where B alone is faster than T: that needs a background faster than L (Soft) or
+ * 2 L (Clamp), and there the centre's own faces are stopped.
+ *
+ * A control field weight w blends the factor as 1 - w * (1 - f), so a weight under 1 lets a centre
+ * stay above the target. A limit at or above every S leaves the velocity bit for bit as it was, and
+ * so does the soft limit when every S is at most L / 2. A slow centre next to a fast one shares a
+ * face with it and is slowed with it.
  */
 
 enum class PyroSpeedLimitMode {

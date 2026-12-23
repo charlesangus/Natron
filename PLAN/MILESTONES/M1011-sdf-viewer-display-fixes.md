@@ -126,3 +126,4 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 - 2026-12-22 — (user) While a mesh is pending, the old mesh stays only for edits to the same node; a different node's mesh is never shown.
 - 2026-12-22 — (user) The broken display is junk, a dense pile of overlapping nonsense polygons, not another node's result. 1011.1.T2 and 1011.2.T4 were added for it. The stale-mesh and lost-request fixes stay as bugs the diagnosis found, but they are not the cause of this report.
 - 2026-12-22 — The user's sources were native primitives, so 1011.3.T2 (USD transform) is a lower-priority check, not a suspected cause of this report.
+- **Screenshots approved (user, 2026-12-23):** the union, intersection and difference shots from gate g6 next to VDB Convert, and the fixed switch_operation shot.

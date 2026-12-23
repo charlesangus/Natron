@@ -1070,7 +1070,7 @@ future core work has solid ground to build on.
 | M1008 | Scene Render Errors Reach evaluateScene | todo | - |  | E9 |  |  | [M1008-scene-render-errors-reach-evaluatescene.md](PLAN/MILESTONES/M1008-scene-render-errors-reach-evaluatescene.md) |
 | M1009 | Viewer Render Survives Input Deletion | todo | - |  | E14 |  |  | [M1009-viewer-render-survives-input-deletion.md](PLAN/MILESTONES/M1009-viewer-render-survives-input-deletion.md) |
 | M1010 | Scene Projection Lens Check Samples | todo | - |  | E9 | F34 |  | [M1010-scene-projection-lens-check-samples.md](PLAN/MILESTONES/M1010-scene-projection-lens-check-samples.md) |
-| M1011 | SDF Viewer Display Fixes | doing | - | natron-executor-2 | E9 |  | response | [M1011-sdf-viewer-display-fixes.md](PLAN/MILESTONES/M1011-sdf-viewer-display-fixes.md) |
+| M1011 | SDF Viewer Display Fixes | doing | - | natron-executor-2 | E9 |  |  | [M1011-sdf-viewer-display-fixes.md](PLAN/MILESTONES/M1011-sdf-viewer-display-fixes.md) |
 
 # Epics
 
@@ -1170,7 +1170,6 @@ future core work has solid ground to build on.
 
 # Open questions
 
-- **M1011 - SDF Viewer Display Fixes, screenshot sign-off (natron-executor-2, 2026-12-23):** gate g6 shows no junk after the edit-while-meshing steps. Union, intersection and difference were sent in chat next to their VDB Convert output. Approve them? PR #772 is in review meanwhile.
 
 
 

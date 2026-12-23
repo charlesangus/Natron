@@ -256,6 +256,8 @@ Give the user a per-node **Execution** knob (Auto / CPU / GPU) on top of the aut
 
 ## Decisions
 
+- 2026-12-23 — Merged as PR #766 (squash 332805e060) after gate g16 (rebased onto main 93424c738d, with the badge layout from M524 - Vertical Node Style) and green PR CI run 51256166177. Four tests passed only on retry and were filed to the inbox (M906). No screenshot shows a G or C badge on a vertical-style node.
+
 - 2026-12-22: letter-fit close-ups from g15 (8f8d46cb6b) approved by the user; P3.T5 checked.
 
 - 2026-12-19 — Control-model comparison written (Opus consultant; report sent to the user, kept at .local/tmp/m222-control-models.md). Recommendation: per-node Execution knob (Auto/CPU/GPU, replacing the OFX-era enableGPURendering) plus a GPU Region knob (Auto/Start Here/End Here) as edge cuts in placeGraph; no Begin/End nodes. Awaiting the user's pick and answers to the open questions before elaboration.

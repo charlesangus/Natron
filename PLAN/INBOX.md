@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · test failure · refs M779 · from natron-executor-6**
+  M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
+
 - **2026-12-23 · flake · refs M906 · from natron-executor-6**
   F38 main-sync gate rerun (run 51399425633, ab55f6956f): `GeoWrangleGpuTest`, `USDRenderNodeTest` and `USDRenderMoonRayTest` passed only on retry.
 

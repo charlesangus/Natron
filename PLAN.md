@@ -966,7 +966,7 @@ future core work has solid ground to build on.
 | M902 | Anchor Navigation And History | todo | M900 |  | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
 | M903 | Anchors Panel | todo | M902 |  | E31 |  |  | [M903-anchors-panel.md](PLAN/MILESTONES/M903-anchors-panel.md) |
 | M904 | Inputs From Anchors | todo | M900 |  | E31 |  |  | [M904-inputs-from-anchors.md](PLAN/MILESTONES/M904-inputs-from-anchors.md) |
-| M906 | Gate Flakes Round 2 | todo | - |  | E14 |  |  | [M906-gate-flakes-round-2.md](PLAN/MILESTONES/M906-gate-flakes-round-2.md) |
+| M906 | Gate Flakes Round 2 | doing | - | natron-executor-4 | E14 |  |  | [M906-gate-flakes-round-2.md](PLAN/MILESTONES/M906-gate-flakes-round-2.md) |
 | M907 | Main GUI Script Failures | todo | - |  | E14 |  |  | [M907-main-gui-script-failures.md](PLAN/MILESTONES/M907-main-gui-script-failures.md) |
 | M908 | MoonRay First Pass Blocks Cancel | todo | M678 |  | E8 |  |  | [M908-moonray-first-pass-blocks-cancel.md](PLAN/MILESTONES/M908-moonray-first-pass-blocks-cancel.md) |
 | M909 | Lavapipe Progressive Utility GPU Free | todo | - |  | E14 |  |  | [M909-lavapipe-progressive-utility-gpu-free.md](PLAN/MILESTONES/M909-lavapipe-progressive-utility-gpu-free.md) |
@@ -976,7 +976,7 @@ future core work has solid ground to build on.
 | M913 | Override Shutter With Active Render Settings | todo | M750 |  | E9 |  |  | [M913-override-shutter-with-active-render-settings.md](PLAN/MILESTONES/M913-override-shutter-with-active-render-settings.md) |
 | M914 | Cycles Coloured Points Heap Corruption | todo | M852 |  | E9 |  |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
 | M915 | Unpublished On-The-Fly Planes | todo | M201 |  | E14 |  |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
-| M916 | Tests Link Runner OOM | todo | M768 |  | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
+| M916 | Tests Link Runner OOM | doing | M768 | natron-executor-4 | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
 | M917 | NodeGroup Input Order Survives Load | todo | M482 |  | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
 | M918 | Island Load Below Stall | todo | - |  | E9 |  |  | [M918-island-load-below-stall.md](PLAN/MILESTONES/M918-island-load-below-stall.md) |
 | M919 | Zero-Net Gizmo Drag Inserts Nothing | todo | M879 |  | E9 |  |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |

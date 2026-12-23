@@ -178,7 +178,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
 
 ## Phase 575.4: GUI check and audit
 
-- [ ] M575.P4.T1 — Xvfb GUI script and screenshots
+- [ ] M575.P4.T1 — Xvfb GUI script and screenshots (script d9e0e8e393; awaiting gate and screenshot OK)
   - files: `Tests/gui/usd_restructure_graft.py`
   - approach: Under Xvfb at 1920x1080, build USDCamera + Card → USDXformPrim → USDRestructure renaming the camera, and check the viewer can look through the renamed camera (`findCameraNode` through the interface). Reparent the card and check the transform handle edits USDXformPrim's knobs. Build USDGraft from a second USDRead-free scene, add three rows with Add After, remove the middle one, and check the remaining rows' knobs. Take screenshots of both node panels with every operation section shown.
   - verify: the script passes under Xvfb, and the screenshots go to the user, one file each.

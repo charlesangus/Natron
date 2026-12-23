@@ -394,13 +394,15 @@ jobs:
       # only build inputs, and Testing/ holds this job's golden-recording run. An extra-argument
       # build packs its real tree next to the build/<preset> link, which tar stores as a link.
       # A debug tree's .dwo files must ship: with -gsplit-dwarf they hold its debug info. A release
-      # tree's total ~11 GB and nothing downstream reads them, so they stay behind.
+      # tree's total ~11 GB and nothing downstream reads them, so they stay behind unless
+      # debug_symbols asks for them: stage-bundle.sh packs them into the symbols with dwp.
       - name: Pack build tree
         if: >-
           (inputs.tests || (inputs.appimage && inputs.preset != 'debug'))
           && !cancelled() && steps.build.outcome == 'success'
         env:
           BUILD_DIR: ${{ steps.build.outputs.build_dir }}
+          KEEP_DWO: ${{ inputs.debug_symbols }}
         run: |
           trees=("build/$PRESET")
           real="build/$(basename "$BUILD_DIR")"
@@ -408,7 +410,7 @@ jobs:
             trees+=("$real")
           fi
           excludes=(--exclude='*.o' --exclude='*.a' --exclude="$real/Testing")
-          if [[ "$PRESET" != debug ]]; then
+          if [[ "$PRESET" != debug && "$KEEP_DWO" != true ]]; then
             excludes+=(--exclude='*.dwo')
           fi
           tar -cf build-tree.tar "${excludes[@]}" "${trees[@]}"

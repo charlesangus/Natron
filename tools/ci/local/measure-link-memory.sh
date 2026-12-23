@@ -217,11 +217,43 @@ fi
 
 ROWS=()
 BASELINE_KB=""
+BAD_ROWS=0
+SYMBOLS_LINE=""
+
+# Resolve a code address of the freshly linked binary back to a source line. With
+# -gsplit-dwarf the line tables live in the .dwo files, so this fails when they are
+# missing or the linked binary cannot find them.
+check_symbols() {
+    local bin="$1" addr line gdb_out report
+    addr="$(nm -C "${bin}" 2>/dev/null | awk '$2 == "T" && $3 == "main" { print $1; exit }')"
+    [[ -n "${addr}" ]] || addr="$(nm -C "${bin}" 2>/dev/null | awk '$2 == "T" { print $1; exit }')"
+    if [[ -z "${addr}" ]]; then
+        SYMBOLS_LINE="- Symbols: did not resolve (no text symbol found in the linked Tests/Tests)"
+        return 1
+    fi
+    line="$(addr2line -C -f -e "${bin}" "0x${addr}" 2>/dev/null | paste -sd' ' || true)"
+    report="addr2line 0x${addr}: ${line:-no output}"
+    if [[ -z "${line}" || "${line}" == *"?? ??:0"* || "${line}" == *"??:?"* || "${line}" == *"??:0"* ]]; then
+        SYMBOLS_LINE="- Symbols: did not resolve (${report})"
+        return 1
+    fi
+    if command -v gdb >/dev/null 2>&1; then
+        gdb_out="$(gdb -batch -ex 'info line main' "${bin}" 2>&1 | head -3 | paste -sd' ' || true)"
+        report="${report}; gdb: ${gdb_out:-no output}"
+        if [[ "${gdb_out}" != *"Line "* || "${gdb_out}" == *"not defined"* ]]; then
+            SYMBOLS_LINE="- Symbols: did not resolve (${report})"
+            return 1
+        fi
+    else
+        report="${report}; gdb not installed"
+    fi
+    SYMBOLS_LINE="- Symbols: resolved (${report})"
+}
 
 # measure <dir> <tree label> <option label> <linker: ld|lld|mold> <extra flags>
 measure() {
     local dir="$1" tree="$2" label="$3" linker="$4" flags="$5"
-    local cmd slug out log time_file avail_mib t0 t1 rc=0 rss_kb rss_mib delta wall size_mib debug_mib
+    local cmd slug out log time_file avail_mib t0 t0_s t1 rc=0 bad="" rss_kb rss_mib delta wall size_mib debug_mib
     cmd="$(ninja -C "${dir}" -t commands Tests/Tests | tail -1)"
     if [[ "$(grep -o ' -o Tests/Tests ' <<<"${cmd}" | wc -l)" -ne 1 ]]; then
         echo "measure-link-memory.sh: cannot find '-o Tests/Tests' in the link command of ${dir}" >&2
@@ -231,17 +263,40 @@ measure() {
     out="${OUT_DIR}/bin/Tests-${slug}"
     log="${LOGS}/${slug}.log"
     time_file="${LOGS}/${slug}.time"
+    # mold forks by default and the parent returns once the child is detached, so time -v would
+    # report only the parent's few MiB.
+    if [[ "${linker}" == "mold" && "${flags}" != *--no-fork* ]]; then
+        flags="${flags} -Wl,--no-fork"
+    fi
     cmd="${cmd/ -o Tests\/Tests / -o ${out} ${flags} -Wl,-v }"
+    rm -f -- "${out:?}" "${time_file:?}"
     avail_mib="$(meminfo_mib MemAvailable)"
     echo "== measure-link-memory.sh: ${tree} / ${label} (MemAvailable ${avail_mib} MiB) =="
     t0="${EPOCHREALTIME}"
+    t0_s="${EPOCHSECONDS}"
     (cd "${dir}" && run_timed "${time_file}" bash -c "${cmd}") >"${log}" 2>&1 || rc=$?
     t1="${EPOCHREALTIME}"
     wall="$(awk -v a="${t0}" -v b="${t1}" 'BEGIN { printf "%.0f", b - a }')"
     rss_kb="$(sed -n 's/.*Maximum resident set size (kbytes): *//p' "${time_file}" 2>/dev/null || true)"
     rss_mib="$(awk -v k="${rss_kb:-0}" 'BEGIN { printf "%d", k / 1024 }')"
-    if [[ "${label}" == "GNU ld" && "${tree}" == "-g" && "${rc}" -eq 0 ]]; then
+    if [[ "${label}" == "GNU ld" && "${tree}" == "-g" && "${rc}" == 0 ]]; then
         BASELINE_KB="${rss_kb}"
+    fi
+    # A link that exited 0 must have produced a fresh binary and used real memory; anything else
+    # is a measurement that did not run the link, and must not reach the table as a result.
+    if [[ "${rc}" -eq 0 ]]; then
+        if [[ ! -f "${out}" ]]; then
+            bad="no output binary"
+        elif [[ "$(stat -c %Y "${out}")" -lt "${t0_s}" ]]; then
+            bad="output binary predates the link"
+        elif [[ "${rss_mib}" -lt 256 ]]; then
+            bad="peak RSS ${rss_mib} MiB is too small for a full link (child process not measured?)"
+        fi
+    fi
+    if [[ -n "${bad}" ]]; then
+        echo "measure-link-memory.sh: ${tree} / ${label}: ${bad}" >&2
+        BAD_ROWS=$((BAD_ROWS + 1))
+        rc="invalid: ${bad}"
     fi
     delta="n/a"
     if [[ -n "${BASELINE_KB}" && -n "${rss_kb}" ]]; then
@@ -249,9 +304,12 @@ measure() {
     fi
     size_mib="n/a"
     debug_mib="n/a"
-    if [[ "${rc}" -eq 0 && -f "${out}" ]]; then
+    if [[ "${rc}" == 0 && -f "${out}" ]]; then
         size_mib="$(stat -c %s "${out}" | awk '{ printf "%d", $1 / 1048576 }')"
         debug_mib="$(size -A "${out}" | awk '/^\.debug/ { s += $2 } END { printf "%d", s / 1048576 }')"
+    fi
+    if [[ "${rc}" == 0 && "${SYMBOLS_CHECK:-0}" -eq 1 ]]; then
+        check_symbols "${out}" || BAD_ROWS=$((BAD_ROWS + 1))
     fi
     rm -f -- "${out:?}"
     ROWS+=("| ${tree} | ${label} | $(linker_version "${linker}") | ${rc} | ${rss_mib} | ${delta} | ${wall} | ${size_mib} | ${debug_mib} | ${avail_mib} |")
@@ -303,7 +361,8 @@ if [[ "${LOW_MEMORY}" == "ON" ]]; then
         *)    CONFIGURED_KIND=ld ;;
     esac
     prepare_inputs "${BUILD_DIR}" || echo "measure-link-memory.sh: some Tests inputs in ${BUILD_DIR} failed to build" >&2
-    measure "${BUILD_DIR}" "as configured (-gsplit-dwarf)" "${CONFIGURED_LINKER:-unknown linker} (NATRON_LINK_LOW_MEMORY=ON)" "${CONFIGURED_KIND}" "" || true
+    SYMBOLS_CHECK=1 measure "${BUILD_DIR}" "as configured (-gsplit-dwarf)" "${CONFIGURED_LINKER:-unknown linker} (NATRON_LINK_LOW_MEMORY=ON)" "${CONFIGURED_KIND}" "" || true
+    [[ -n "${SYMBOLS_LINE}" ]] || SYMBOLS_LINE="- Symbols: did not resolve (the configured Tests link did not produce a binary to check)"
 fi
 
 DWO_LINE=""
@@ -325,6 +384,7 @@ CGROUP_MAX="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unknown)"
     echo "- Tree: ${BUILD_DIR} (CMAKE_BUILD_TYPE '$(cache_value "${BUILD_DIR}" CMAKE_BUILD_TYPE)')"
     echo "- Each link below ran alone; the build's other edges were finished."
     [[ -n "${DWO_LINE}" ]] && echo "${DWO_LINE}"
+    [[ -n "${SYMBOLS_LINE}" ]] && echo "${SYMBOLS_LINE}"
     echo
     echo "| Tree | Option | Linker | Exit | Max RSS (MiB) | vs GNU ld -g | Wall (s) | Binary (MiB) | .debug_* (MiB) | MemAvailable before (MiB) |"
     echo "|---|---|---|---|---|---|---|---|---|---|"
@@ -336,4 +396,9 @@ cat "${TABLE}"
 echo "===== END LINK MEMORY TABLE ====="
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     cat "${TABLE}" >>"${GITHUB_STEP_SUMMARY}"
+fi
+
+if [[ "${BAD_ROWS}" -gt 0 ]]; then
+    echo "measure-link-memory.sh: ${BAD_ROWS} measurement(s) invalid or unresolved; see the table above" >&2
+    exit 1
 fi

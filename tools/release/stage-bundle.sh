@@ -226,6 +226,14 @@ keep_symbols() {
         mkdir -p "$SYMBOLS_DIR/.build-id/${build_id:0:2}"
         objcopy --only-keep-debug --strip-debug "$target" "$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug" \
             || echo "  warning: no symbol file for ${target#"$STAGE_DIR"/}" >&2
+        # -gsplit-dwarf leaves only skeleton units in the binary; the line tables and types sit in
+        # .dwo files that a tarball of the symbols dir would not otherwise carry. gdb reads the
+        # package next to the debug file.
+        if command -v dwp >/dev/null 2>&1 \
+            && [[ "$(LC_ALL=C readelf --debug-dump=info "$target" 2>/dev/null | grep -c 'DW_AT_GNU_dwo_name\|DW_AT_dwo_name' || true)" -gt 0 ]]; then
+            dwp -e "$target" -o "$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug.dwp" 2>/dev/null \
+                || { rm -f -- "$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug.dwp"; echo "  warning: no dwp for ${target#"$STAGE_DIR"/}" >&2; }
+        fi
     fi
     if [[ "$(dirname "$target")" == "$STAGE_DIR/bin" && "$target" != *.bin ]] \
         && header="$(LC_ALL=C readelf -h "$target" 2>/dev/null || true)" \

@@ -134,7 +134,7 @@ try:
         write = app.createWriter(os.path.join(section_dir(name), "frame.####.png"), group)
         require(write is not None, "create the %s Write" % name)
         write.setPosition(x, y)
-        write.setLabel(name + "Write")
+        write.setScriptName(name + "Write")
         write.getParam("frameRange").setValue(2)
         write.getParam("firstFrame").setValue(1)
         write.getParam("lastFrame").setValue(FRAMES)

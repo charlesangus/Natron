@@ -16688,6 +16688,71 @@ SceneViewport::publishOutOfDate()
     Q_EMIT outOfDateChanged(outOfDate);
 }
 
+namespace {
+
+QVariantList
+boundsVariant(bool hasBounds,
+              const GeoBounds& bounds)
+{
+    if (!hasBounds) {
+        return QVariantList();
+    }
+
+    return QVariantList { bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2] };
+}
+
+QVariantMap
+sdfArraysVariant(const GeoSdfSurfaceProbe::Arrays& a)
+{
+    return QVariantMap {
+        { QStringLiteral("points"), a.points },
+        { QStringLiteral("normals"), a.normals },
+        { QStringLiteral("faces"), a.faces },
+        { QStringLiteral("indices"), a.indices },
+        { QStringLiteral("countSum"), a.countSum },
+        { QStringLiteral("badIndices"), a.badIndices },
+        { QStringLiteral("badFaces"), a.badFaces },
+        { QStringLiteral("bounds"), boundsVariant(a.hasBounds, a.bounds) },
+        { QStringLiteral("pointsDigest"), QVariant::fromValue<qulonglong>(a.pointsDigest) },
+        { QStringLiteral("countsDigest"), QVariant::fromValue<qulonglong>(a.countsDigest) },
+        { QStringLiteral("indicesDigest"), QVariant::fromValue<qulonglong>(a.indicesDigest) },
+    };
+}
+
+QVariantList
+sdfProbeVariant(const std::vector<GeoSdfSurfaceProbe>& probes)
+{
+    QVariantList list;
+    for (const GeoSdfSurfaceProbe& p : probes) {
+        list.push_back(QVariantMap {
+            { QStringLiteral("path"), QString::fromStdString(p.path) },
+            { QStringLiteral("ready"), p.ready },
+            { QStringLiteral("grids"), p.grids },
+            { QStringLiteral("voxelSize"), p.voxelSize },
+            { QStringLiteral("activeVoxels"), p.activeVoxels },
+            { QStringLiteral("adaptivity"), p.adaptivity },
+            { QStringLiteral("cached"), p.cached },
+            { QStringLiteral("mesher"), sdfArraysVariant(p.mesher) },
+            { QStringLiteral("surfaceArrays"), sdfArraysVariant(p.surfaceArrays) },
+            { QStringLiteral("authored"), sdfArraysVariant(p.authored) },
+            { QStringLiteral("served"), p.served },
+            { QStringLiteral("servedArrays"), sdfArraysVariant(p.servedArrays) },
+            { QStringLiteral("servedVersion"), QVariant::fromValue<qulonglong>(p.servedVersion) },
+            { QStringLiteral("pointsReadVersion"), QVariant::fromValue<qulonglong>(p.pointsReadVersion) },
+            { QStringLiteral("topologyReadVersion"), QVariant::fromValue<qulonglong>(p.topologyReadVersion) },
+            { QStringLiteral("referenceMeshed"), p.referenceMeshed },
+            { QStringLiteral("referenceError"), QString::fromStdString(p.referenceError) },
+            { QStringLiteral("referencePoints"), p.referencePoints },
+            { QStringLiteral("referencePolygons"), p.referencePolygons },
+            { QStringLiteral("referenceBounds"), boundsVariant(p.referenceHasBounds, p.referenceBounds) },
+        });
+    }
+
+    return list;
+}
+
+} // namespace
+
 void
 SceneViewport::publishGeoMarkers(const GeoLabelPaint& paint)
 {
@@ -21026,6 +21091,7 @@ SceneViewport::paintGL()
         publishGeoMarkers(labelPaint);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
         setProperty("natronGeoRefreshRebuilds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshRebuildCount()));
+        setProperty("natronGeoRefreshReadds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshReaddCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
         setProperty("natronGeoSurfaceColourPrims", int(_imp->renderer.getShownOverrideCount()));
@@ -21059,6 +21125,21 @@ SceneViewport::paintGL()
         }
         setProperty("natronGeoSdfMeshes", _imp->geoDisplay->getSdfSurfaceCount());
         setProperty("natronGeoSdfPending", _imp->geoDisplay->getSdfPendingCount());
+        {
+            // A test asks for a probe of the isosurfaces by setting natronGeoSdfProbeRequest to a
+            // token it has not used, and natronGeoSdfProbeReference for the reference meshes too;
+            // the token comes back once natronGeoSdfProbe holds the answer. Until the first
+            // request the syncs keep nothing for a probe, so that one waits for a sync.
+            const QVariant request = property("natronGeoSdfProbeRequest");
+            if (request.isValid() && _imp->geoDisplay->setSdfProbing(true)) {
+                _imp->requestGuideEdit();
+            }
+            if (request.isValid() && (request != property("natronGeoSdfProbeToken")) && !_imp->geoDisplay->isSdfProbeOwed()) {
+                const bool withReference = property("natronGeoSdfProbeReference").toBool();
+                setProperty("natronGeoSdfProbe", sdfProbeVariant(_imp->geoDisplay->probeSdfSurfaces(withReference)));
+                setProperty("natronGeoSdfProbeToken", request);
+            }
+        }
         int geoFrame = 0;
         setProperty("natronGeoFrame", _imp->geoDisplay->getRefreshFrame(&geoFrame) ? QVariant(geoFrame) : QVariant());
         if (property("natronGeoPublishBounds").toBool()) {

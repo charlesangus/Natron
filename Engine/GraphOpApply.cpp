@@ -396,9 +396,6 @@ private:
                 return OpResult::invalid(e.what());
             }
         }
-        if (op.label) {
-            node->setLabel(*op.label);
-        }
 
         return OpResult();
     }
@@ -598,6 +595,17 @@ private:
         if (op.tracker) {
             tracker->fromSerialization(*op.tracker);
         }
+
+        return OpResult();
+    }
+
+    OpResult applyOne(const Serialization::SetOriginOp& op)
+    {
+        NodePtr node = find(op.nodeId);
+        if (!node) {
+            return missing(op.nodeId);
+        }
+        node->setOrigin(op.templateKey, op.templateNodeId);
 
         return OpResult();
     }
@@ -824,6 +832,7 @@ applyGraphOps(const ProjectPtr& project,
 {
     assert(QThread::currentThread() == qApp->thread());
     GraphEditRecorder::Suppress suppress;
+    ApplyingGraphOpsFlag_RAII applying(project->getApp());
     LiveGraph graph(project);
     std::vector<OpResult> results;
     results.reserve(ops.size());

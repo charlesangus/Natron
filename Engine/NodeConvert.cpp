@@ -666,7 +666,6 @@ struct NodeConvertCommand::Implementation {
     void create(const NodePtr& node)
     {
         const std::string name = node->getScriptName_mt_safe();
-        const std::string label = node->getLabel_mt_safe();
         double x = 0., y = 0.;
         node->getPosition(&x, &y);
 
@@ -694,9 +693,6 @@ struct NodeConvertCommand::Implementation {
         }
         if (replacement->getScriptName_mt_safe() != name) {
             replacement->setScriptName_no_error_check(name);
-        }
-        if (label != name) {
-            replacement->setLabel(label);
         }
         converted = replacement;
 

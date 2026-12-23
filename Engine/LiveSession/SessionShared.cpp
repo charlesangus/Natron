@@ -252,6 +252,8 @@ graphOpKeys(const Serialization::GraphOp& op)
             return { "roto:" + edit.nodeId };
         } else if constexpr (std::is_same_v<T, SetTrackerDataOp>) {
             return { "tracker:" + edit.nodeId };
+        } else if constexpr (std::is_same_v<T, SetOriginOp>) {
+            return { "origin:" + edit.nodeId };
         } else {
             static_assert(std::is_same_v<T, SetProjectDataOp>);
             std::vector<std::string> keys;

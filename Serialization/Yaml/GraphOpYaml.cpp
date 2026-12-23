@@ -97,7 +97,7 @@ namespace {
                 }
                 emitKey(em, "node");
                 em << YAML::Value;
-                emitNodeMap(em, std::list<NodeSerializationPtr>(1, op.node), std::string(), sink, usedPaths, true);
+                emitNodeMap(em, std::list<NodeSerializationPtr>(1, op.node), std::string(), sink, usedPaths, true, true);
             } else if constexpr (std::is_same_v<T, DeleteNodeOp>) {
                 emitStringEntry(em, "node", op.nodeId);
             } else if constexpr (std::is_same_v<T, SetKnobOp>) {
@@ -129,9 +129,6 @@ namespace {
             } else if constexpr (std::is_same_v<T, RenameOp>) {
                 emitStringEntry(em, "node", op.nodeId);
                 emitStringEntry(em, "name", op.scriptName);
-                if (op.label) {
-                    emitStringEntry(em, "label", *op.label);
-                }
             } else if constexpr (std::is_same_v<T, SetNodeUiOp>) {
                 emitStringEntry(em, "node", op.nodeId);
                 emitPairEntry(em, "pos", op.position);
@@ -165,6 +162,14 @@ namespace {
                     emitTrackerContext(em, *op.tracker, BlobEncodeContext { &sink, op.nodeId, usedPaths });
                 } else {
                     emitNullEntry(em, "tracker");
+                }
+            } else if constexpr (std::is_same_v<T, SetOriginOp>) {
+                emitStringEntry(em, "node", op.nodeId);
+                if (op.templateKey.empty()) {
+                    emitNullEntry(em, "template");
+                } else {
+                    emitStringEntry(em, "template", op.templateKey);
+                    emitStringEntry(em, "templateNode", op.templateNodeId);
                 }
             } else {
                 static_assert(std::is_same_v<T, SetProjectDataOp>);
@@ -332,9 +337,6 @@ namespace {
             RenameOp op;
             op.nodeId = requiredId(reader, map, "node");
             op.scriptName = requiredString(reader, map, "name");
-            if (YAML::Node label = reader.get("label")) {
-                op.label = readString(label, context + ".label");
-            }
             result = std::move(op);
         } else if (name == "setNodeUi") {
             SetNodeUiOp op;
@@ -366,6 +368,18 @@ namespace {
             YAML::Node tracker = required(reader, map, "tracker");
             if (!tracker.IsNull()) {
                 op.tracker = readTrackerContext(tracker, NoBlobSource(), context + ".tracker", warnings);
+            }
+            result = std::move(op);
+        } else if (name == "setOrigin") {
+            SetOriginOp op;
+            op.nodeId = requiredId(reader, map, "node");
+            YAML::Node templateKey = required(reader, map, "template");
+            if (!templateKey.IsNull()) {
+                op.templateKey = readString(templateKey, context + ".template");
+                if (op.templateKey.empty()) {
+                    fail(templateKey, context + ".template", "expected a template key or null");
+                }
+                op.templateNodeId = requiredId(reader, map, "templateNode");
             }
             result = std::move(op);
         } else if (name == "setProjectData") {

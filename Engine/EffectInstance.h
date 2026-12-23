@@ -86,6 +86,7 @@
 #define PLUGINID_NATRON_WRITE "Write"
 #define PLUGINID_NATRON_MISSING_PLUGIN "MissingPlugin"
 #define PLUGINID_NATRON_ONEVIEW "OneView"
+#define PLUGINID_NATRON_TEMPLATE "Template"
 
 #define kReaderParamNameOriginalFrameRange "originalFrameRange"
 
@@ -1531,6 +1532,14 @@ protected:
      * read what an override sets.
      **/
     virtual void onCurrentFrameMetadataChanged(const NodeMetadata& /*metadata*/) { }
+
+    /**
+     * @brief Called at the end of every refreshCurrentFrameMetadata(), whatever the metadata: on an
+     * edit of this node or of its inputs and on a timeline step, before the viewers are asked to
+     * render. An effect whose persistent message follows from its state brings the message up to
+     * date here, since a state served from the cache renders nothing. Main thread only.
+     **/
+    virtual void refreshStateMessage(double /*time*/) { }
 
     friend class ClipPreferencesRunning_RAII;
     // Returns the previous state, so that the scopes nest.

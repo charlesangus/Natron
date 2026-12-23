@@ -10,7 +10,7 @@ Acceptance sketch:
 ## Scope
 
 **Out:**
-- Delegate fork changes to make an unsupported delegate honour filters: recorded as follow-ups from the probe, not done here.
+- Delegate fork changes to make an unsupported delegate honour filters: recorded as follow-ups from the probe, not done here. Exception (user, 2026-12-23): the hdMoonray fork fix that passes light-filter parameters through the scene-index path is in scope (M779.P1.T4).
 - Filter rows or columns in M573 - USDLightMixer Node.
 
 **Edge cases:**
@@ -31,6 +31,12 @@ Acceptance sketch:
   - approach: Record per-delegate verdicts for filters and filterLink, and which prim form (b or c) MoonRay needs. Record which filterLink mode works. File one follow-up per ignoring delegate.
   - verify: Decisions carries the table; check-plan.py is clean
   - size: S
+
+- [ ] M779.P1.T4 — hdMoonray: pass light-filter parameters through the scene-index path, then re-pin
+  - files: charlesangus/hdMoonray (plugin/adapters/MoonrayLightFilterAdapter.cc and plugInfo, new branch off the commit F38 pins), MoonRay pin chain in this repo (pins-image.json, the moonray/hdmoonray manifest source.commit, tools/ci/local/Dockerfile pin if any), mirrored source tarball
+  - approach: Give MoonrayLightFilterAdapter a GetImagingSubprimData override that overlays an HdLightSchemaTokens->light container on the base data; Get(name) returns UsdImagingDataSourceAttributeNew for UsdImagingPrimAdapter::LookupLightParamAttribute(prim, name), as lightAPIAdapter.cpp:66-77 does; GetNames lists the prim's moonray:* and inputs:* attributes; projector and light_filters relationship targets served the same way Get() serves them today. Register the adapter for plain LightFilter too so the moonray:class form works. Keep HdsiLightLinkingSceneIndex's lightFilterLink overlay working (it is added downstream in UtilityRendererPlugin.cpp:223-237). Then follow the existing pin chain (as the 2026-12-22 F38 main-sync did): fork commit, pins-image.json, manifest source.commit, mirror.py upload and verify.
+  - verify: the P1.T1 probe shows MoonRay honouring the moonray:class and typed decay cases and filterLink under the remote gate
+  - size: L
 
 **Branch:** if MoonRay honours case b or c, run Phase 1.2 and P2.T2. If no delegate honours filters, skip both, ship the generic type only, and raise acceptance bullet 1 with the user. P2.T3 authors membershipExpression only if case e is honoured. Otherwise non-plain patterns match the node's own stage, with the Portals warning.
 
@@ -91,3 +97,5 @@ Acceptance sketch:
 
 ## Decisions
 - 2026-12-23: elaborated by an opus consultant. Nucleon Utility is in-tree but treated like the delegate forks: filter support there is a follow-up from the probe, not done here. If the probe finds no delegate honours filters (e.g. the hdMoonrayAdapters plugin is not bundled), the milestone pauses for the user before Phase 2 rather than widening scope.
+- 2026-12-23: probe gate 51402458976 — every delegate ignores every case, MoonRay included. Diagnosis (opus consultant): UsdImagingGLEngine runs the scene-index path, where the light-filter adapter provides no `light` container, so HdSceneIndexAdapterSceneDelegate::GetLightParamValue returns nothing for moonray:class and every moonray:* parameter; hdMoonray falls back to a default DecayLightFilter that does nothing. The light's `filters` list and the lightFilter sprim do reach hdMoonray. Storm, Cycles and Nucleon Utility have no lightFilter sprim.
+- 2026-12-23 (user): fix it in the hdMoonray fork (M779.P1.T4), re-pin and re-mirror MoonRay, rather than a Natron-side scene index or authoring-only.

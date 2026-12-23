@@ -320,9 +320,12 @@ GeoViewerLayer::getTemplate() const
 }
 
 GeoDetailConstPtr
-GeoViewerLayer::readDetail()
+GeoViewerLayer::readDetail(NodeWPtr* sourceNode)
 {
     std::lock_guard<std::mutex> lock(_slot->mutex);
+    if (sourceNode) {
+        *sourceNode = _slot->sourceNode;
+    }
     _slot->providedFrame = _slot->frame;
     _slot->hasProvidedFrame = _slot->hasFrame;
 

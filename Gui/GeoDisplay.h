@@ -146,7 +146,8 @@ struct GeoSdfSurfaceProbe {
     bool served = false;
     Arrays servedArrays;
     // How many times the overlay prim's arrays were replaced, and that count as of the renderer's
-    // last read of its points and of its topology; all 0 for an over in the guide layer.
+    // last read of its points and of its topology, 0 until it reads the source serving them now;
+    // all 0 for an over in the guide layer.
     U64 servedVersion = 0;
     U64 pointsReadVersion = 0;
     U64 topologyReadVersion = 0;
@@ -326,6 +327,9 @@ public:
      * thread.
      **/
     std::vector<GeoSdfSurfaceProbe> probeSdfSurfaces(bool withReference) const;
+
+    // For tests: called on the meshing thread as each isosurface mesh of a volume starts.
+    void setSdfMesherStartHook(const std::function<void()>& hook);
 
     // The same for USD volumes of the stage whose fields are level sets.
     int getLevelSetSurfaceCount() const;

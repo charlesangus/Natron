@@ -2224,9 +2224,10 @@ removeSurfaceOver(const SdfLayerHandle& layer,
 }
 
 /**
- * @brief A guide prim of the overlay scene index, held by it and edited in place, so that new
- * points or a new width are sent as dirtied locators rather than as a new prim, which Hydra would
- * build again. Hydra reads it while it draws, so the values are under a mutex.
+ * @brief A guide prim of the overlay scene index. Its points, topology and colours are fixed, and
+ * other ones take a source of their own added at the same path: Hydra reads an added prim afresh
+ * in full, while dirtied locators can leave it pairing some of what it kept with what it read
+ * since. Only the width is edited in place, under a mutex as Hydra may read it while it draws.
  **/
 class GuidePrimSource
     : public HdContainerDataSource {
@@ -2244,33 +2245,6 @@ public:
                                                                                                     : HdPrimTypeTokens->basisCurves;
     }
 
-    // @p colours holds one colour for the whole guide, or one per point when @p perPoint.
-    void set(const GuideBuffer& buffer,
-             float width,
-             const VtVec3fArray& colours,
-             bool perPoint)
-    {
-        GfRange3d range;
-        for (const GfVec3f& p : buffer.points) {
-            range.UnionWith(GfVec3d(p));
-        }
-        VtIntArray indices;
-        if (_shape == eGuideShapeMesh) {
-            indices.resize(buffer.points.size());
-            for (std::size_t i = 0; i < indices.size(); ++i) {
-                indices[i] = int(i);
-            }
-        }
-        std::lock_guard<std::mutex> lock(_mutex);
-        _points = buffer.points;
-        _range = range;
-        _indices = std::move(indices);
-        _counts = (_shape == eGuideShapeSegments) ? VtIntArray(buffer.points.size() / 2, 2) : buffer.counts;
-        _width = width;
-        _colours = colours;
-        _perPoint = perPoint;
-    }
-
     // True if the width changed.
     bool setWidth(float width)
     {
@@ -2281,19 +2255,6 @@ public:
         _width = width;
 
         return true;
-    }
-
-    // What a new set() dirties; the width alone dirties widthLocators().
-    HdDataSourceLocatorSet rebuildLocators() const
-    {
-        HdDataSourceLocatorSet locators { HdPrimvarsSchema::GetDefaultLocator(), HdExtentSchema::GetDefaultLocator() };
-        if (_shape == eGuideShapeMesh) {
-            locators.insert(HdMeshSchema::GetDefaultLocator());
-        } else if (_shape != eGuideShapePoints) {
-            locators.insert(HdBasisCurvesSchema::GetDefaultLocator());
-        }
-
-        return locators;
     }
 
     static HdDataSourceLocatorSet widthLocators()
@@ -2318,7 +2279,6 @@ public:
         if (name == HdPurposeSchema::GetSchemaToken()) {
             return HdPurposeSchema::Builder().SetPurpose(HdRetainedTypedSampledDataSource<TfToken>::New(HdRenderTagTokens->guide)).Build();
         }
-        std::lock_guard<std::mutex> lock(_mutex);
         if (name == HdPrimvarsSchema::GetSchemaToken()) {
             return primvars();
         }
@@ -2327,7 +2287,7 @@ public:
                 return HdDataSourceBaseHandle();
             }
             // Points and lines are drawn as wide as their width, past their centres.
-            const GfVec3d pad(0.5 * double(_width));
+            const GfVec3d pad(0.5 * double(width()));
 
             return HdExtentSchema::Builder()
                 .SetMin(HdRetainedTypedSampledDataSource<GfVec3d>::New(_range.GetMin() - pad))
@@ -2361,12 +2321,54 @@ public:
     }
 
 private:
-    explicit GuidePrimSource(GuideShapeEnum shape)
+    // @p colours holds one colour for the whole guide, or one per point when @p perPoint.
+    GuidePrimSource(GuideShapeEnum shape,
+                    const GuideBuffer& buffer,
+                    float width,
+                    const VtVec3fArray& colours,
+                    bool perPoint)
         : _shape(shape)
+        , _points(buffer.points)
+        , _range(pointRange(buffer.points))
+        , _indices(meshIndices(shape, buffer.points.size()))
+        , _counts((shape == eGuideShapeSegments) ? VtIntArray(buffer.points.size() / 2, 2) : buffer.counts)
+        , _colours(colours)
+        , _perPoint(perPoint)
+        , _width(width)
     {
     }
 
-    // Needs _mutex.
+    static GfRange3d pointRange(const VtVec3fArray& points)
+    {
+        GfRange3d range;
+        for (const GfVec3f& p : points) {
+            range.UnionWith(GfVec3d(p));
+        }
+
+        return range;
+    }
+
+    static VtIntArray meshIndices(GuideShapeEnum shape,
+                                  std::size_t pointCount)
+    {
+        VtIntArray indices;
+        if (shape == eGuideShapeMesh) {
+            indices.resize(pointCount);
+            for (std::size_t i = 0; i < pointCount; ++i) {
+                indices[i] = int(i);
+            }
+        }
+
+        return indices;
+    }
+
+    float width() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _width;
+    }
+
     HdContainerDataSourceHandle primvars() const
     {
         std::vector<TfToken> names;
@@ -2380,7 +2382,7 @@ private:
         if (_shape != eGuideShapeMesh) {
             names.push_back(HdPrimvarsSchemaTokens->widths);
             sources.push_back(HdPrimvarSchema::Builder()
-                                  .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(VtFloatArray(1, _width))))
+                                  .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(VtFloatArray(1, width()))))
                                   .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->constant))
                                   .Build());
         }
@@ -2395,15 +2397,15 @@ private:
     }
 
     const GuideShapeEnum _shape;
-    mutable std::mutex _mutex;
-    VtVec3fArray _points;
-    GfRange3d _range;
+    const VtVec3fArray _points;
+    const GfRange3d _range;
     // Each point in order, for a mesh guide.
-    VtIntArray _indices;
-    VtIntArray _counts;
-    float _width = 0.f;
-    VtVec3fArray _colours;
-    bool _perPoint = false;
+    const VtIntArray _indices;
+    const VtIntArray _counts;
+    const VtVec3fArray _colours;
+    const bool _perPoint;
+    mutable std::mutex _mutex;
+    float _width;
 };
 
 HD_DECLARE_DATASOURCE_HANDLES(GuidePrimSource);
@@ -2413,23 +2415,22 @@ typedef std::map<std::string, GuidePrimSourceHandle> GuidePrimSources;
 /**
  * @brief The isosurface of a volume in the overlay scene index: the mesh authorSurfaceOver()
  * authors in the guide layer, which leaves its colour and opacity to the fallbacks too, so that it
- * looks the same. Edited in place like a guide prim, under a mutex for the same reason.
+ * looks the same. Its arrays never change, for the reason a guide prim's points do not: a new mesh
+ * comes as a new source added at the same path. Only the transform is edited in place.
  **/
 class SurfacePrimSource
     : public HdContainerDataSource {
 public:
     HD_DECLARE_DATASOURCE(SurfacePrimSource);
 
-    void set(const std::vector<GeoVDBDisplayMeshConstPtr>& meshes)
+    // How many times the arrays at its path were replaced before these.
+    U64 version() const
     {
-        SurfaceArrays arrays = surfaceArrays(meshes);
-        std::lock_guard<std::mutex> lock(_mutex);
-        _arrays = std::move(arrays);
-        ++_version;
+        return _version;
     }
 
-    // What it serves now, and the versions the last reads of its points and topology got;
-    // looking does not count as a read.
+    // What it serves, its version, and the version each of the last reads of its points and of its
+    // topology got, 0 before any; looking does not count as a read.
     struct Peek {
         SurfaceArrays arrays;
         U64 version = 0;
@@ -2439,9 +2440,7 @@ public:
 
     Peek peek() const
     {
-        std::lock_guard<std::mutex> lock(_mutex);
-
-        return Peek { _arrays, _version, _pointsReadVersion, _topologyReadVersion };
+        return Peek { *_arrays, _version, _pointsReadVersion, _topologyReadVersion };
     }
 
     // Whether @p world differs from the transform held before.
@@ -2454,11 +2453,6 @@ public:
         _world = world;
 
         return true;
-    }
-
-    static HdDataSourceLocatorSet rebuildLocators()
-    {
-        return HdDataSourceLocatorSet { HdPrimvarsSchema::GetDefaultLocator(), HdExtentSchema::GetDefaultLocator(), HdMeshSchema::GetDefaultLocator() };
     }
 
     TfTokenVector GetNames() override
@@ -2476,25 +2470,26 @@ public:
             // A pick reports the scene path of what it hit, and a prim without one hits nothing.
             return GeoSceneIndex::primOriginSource(_volumePath);
         }
-        std::lock_guard<std::mutex> lock(_mutex);
         if (name == HdXformSchema::GetSchemaToken()) {
+            std::lock_guard<std::mutex> lock(_mutex);
             // Placed as the served prims are, so that no ancestor the merge happens to keep moves it.
             return HdXformSchema::Builder()
                 .SetMatrix(HdRetainedTypedSampledDataSource<GfMatrix4d>::New(_world))
                 .SetResetXformStack(HdRetainedTypedSampledDataSource<bool>::New(true))
                 .Build();
         }
+        const SurfaceArrays& arrays = *_arrays;
         if (name == HdPrimvarsSchema::GetSchemaToken()) {
             _pointsReadVersion = _version;
             const TfToken names[] = { HdPrimvarsSchemaTokens->points, HdTokens->normals };
             const HdDataSourceBaseHandle sources[] = {
                 HdPrimvarSchema::Builder()
-                    .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(_arrays.points)))
+                    .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(arrays.points)))
                     .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->vertex))
                     .SetRole(HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->point))
                     .Build(),
                 HdPrimvarSchema::Builder()
-                    .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(_arrays.normals)))
+                    .SetPrimvarValue(HdRetainedSampledDataSource::New(VtValue(arrays.normals)))
                     .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->vertex))
                     .SetRole(HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->normal))
                     .Build(),
@@ -2504,9 +2499,9 @@ public:
         }
         if (name == HdExtentSchema::GetSchemaToken()) {
             GfVec3d min(0.), max(0.);
-            if (!_arrays.extent.IsEmpty()) {
-                min = GfVec3d(_arrays.extent.GetMin());
-                max = GfVec3d(_arrays.extent.GetMax());
+            if (!arrays.extent.IsEmpty()) {
+                min = GfVec3d(arrays.extent.GetMin());
+                max = GfVec3d(arrays.extent.GetMax());
             }
 
             return HdExtentSchema::Builder()
@@ -2518,8 +2513,8 @@ public:
             _topologyReadVersion = _version;
             return HdMeshSchema::Builder()
                 .SetTopology(HdMeshTopologySchema::Builder()
-                                 .SetFaceVertexCounts(HdRetainedTypedSampledDataSource<VtIntArray>::New(_arrays.counts))
-                                 .SetFaceVertexIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(_arrays.indices))
+                                 .SetFaceVertexCounts(HdRetainedTypedSampledDataSource<VtIntArray>::New(arrays.counts))
+                                 .SetFaceVertexIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(arrays.indices))
                                  .SetOrientation(HdMeshTopologySchema::BuildOrientationDataSource(UsdGeomTokens->rightHanded))
                                  .Build())
                 .SetSubdivisionScheme(HdRetainedTypedSampledDataSource<TfToken>::New(UsdGeomTokens->none))
@@ -2531,19 +2526,25 @@ public:
     }
 
 private:
-    explicit SurfacePrimSource(const SdfPath& volumePath)
+    SurfacePrimSource(const SdfPath& volumePath,
+                      const std::shared_ptr<const SurfaceArrays>& arrays,
+                      U64 version,
+                      const GfMatrix4d& world)
         : _volumePath(volumePath)
+        , _arrays(arrays ? arrays : std::make_shared<const SurfaceArrays>())
+        , _version(version)
+        , _world(world)
     {
     }
 
     // The convert's path of the volume shown, as GeoSceneIndex gives its prims.
     const SdfPath _volumePath;
+    const std::shared_ptr<const SurfaceArrays> _arrays;
+    const U64 _version;
     mutable std::mutex _mutex;
-    SurfaceArrays _arrays;
-    GfMatrix4d _world { 1.0 };
-    U64 _version = 0;
-    U64 _pointsReadVersion = 0;
-    U64 _topologyReadVersion = 0;
+    GfMatrix4d _world;
+    std::atomic<U64> _pointsReadVersion { 0 };
+    std::atomic<U64> _topologyReadVersion { 0 };
 };
 
 HD_DECLARE_DATASOURCE_HANDLES(SurfacePrimSource);
@@ -2722,33 +2723,31 @@ public:
         }
         const SdfPath overlayPath = _index->indexPath(path);
         const SurfacePrimSources::iterator it = _surfaces->find(overlayPath);
-        if (it != _surfaces->end()) {
-            HdDataSourceLocatorSet locators;
-            if (meshes) {
-                it->second->set(*meshes);
-                locators = SurfacePrimSource::rebuildLocators();
-            }
-            if (it->second->setWorld(world)) {
-                locators.insert(HdXformSchema::GetDefaultLocator());
-            }
-            if (locators.IsEmpty()) {
+        if ((it != _surfaces->end()) && !meshes) {
+            if (!it->second->setWorld(world)) {
                 return false;
             }
-            _dirtied.push_back(HdSceneIndexObserver::DirtiedPrimEntry(overlayPath, locators));
+            _dirtied.push_back(HdSceneIndexObserver::DirtiedPrimEntry(overlayPath, HdXformSchema::GetDefaultLocator()));
 
             return true;
         }
-        if (!_index->GetPrim(overlayPath).primType.IsEmpty()) {
+        if ((it == _surfaces->end()) && !_index->GetPrim(overlayPath).primType.IsEmpty()) {
             TF_CODING_ERROR("The isosurface of %s would merge with the prim served at its path", path.GetText());
 
             return false;
         }
-        const SurfacePrimSourceHandle source = SurfacePrimSource::New(path);
+        std::shared_ptr<const SurfaceArrays> arrays;
+        U64 version = 0;
         if (meshes) {
-            source->set(*meshes);
+            arrays = std::make_shared<const SurfaceArrays>(surfaceArrays(*meshes));
+            version = (it != _surfaces->end()) ? it->second->version() + 1 : 1;
         }
-        source->setWorld(world);
-        _surfaces->emplace(overlayPath, source);
+        const SurfacePrimSourceHandle source = SurfacePrimSource::New(path, arrays, version, world);
+        if (it != _surfaces->end()) {
+            it->second = source;
+        } else {
+            _surfaces->emplace(overlayPath, source);
+        }
         _added.push_back({ overlayPath, HdPrimTypeTokens->mesh, source });
 
         return true;
@@ -2788,7 +2787,8 @@ public:
         _dirtied.clear();
     }
 
-    // The guide prims added or removed rather than edited in place.
+    // The guide prims added at a new path or removed. A new source at a path already served is
+    // not one: Hydra keeps the prim and reads it again.
     U64 rebuilds = 0;
 
 private:
@@ -2811,8 +2811,8 @@ private:
         }
         const SdfPath path = guideRootPath().AppendChild(TfToken(name));
         if (it != _sources->end()) {
-            it->second->set(buffer, width, colours, perPoint);
-            _dirtied.push_back(HdSceneIndexObserver::DirtiedPrimEntry(path, it->second->rebuildLocators()));
+            it->second = GuidePrimSource::New(shape, buffer, width, colours, perPoint);
+            _added.push_back({ path, GuidePrimSource::primType(shape), it->second });
 
             return;
         }
@@ -2822,8 +2822,7 @@ private:
                                HdRetainedContainerDataSource::New(HdPurposeSchema::GetSchemaToken(),
                                                                   HdPurposeSchema::Builder().SetPurpose(HdRetainedTypedSampledDataSource<TfToken>::New(HdRenderTagTokens->guide)).Build()) });
         }
-        const GuidePrimSourceHandle source = GuidePrimSource::New(shape);
-        source->set(buffer, width, colours, perPoint);
+        const GuidePrimSourceHandle source = GuidePrimSource::New(shape, buffer, width, colours, perPoint);
         _sources->emplace(name, source);
         _added.push_back({ path, GuidePrimSource::primType(shape), source });
         ++rebuilds;
@@ -3014,6 +3013,14 @@ labelKey(LabelKindEnum kind,
     }
 
     return key;
+}
+
+// Whether @p a and @p b are of the same node, gone or not, without locking either.
+bool
+sameNode(const NodeWPtr& a,
+         const NodeWPtr& b)
+{
+    return !a.owner_before(b) && !b.owner_before(a);
 }
 
 // A volume shown as the isosurface of its level sets.
@@ -3561,9 +3568,14 @@ struct GeoDisplay::Implementation {
         return stagedGeometry && index && (index == stagedIndex);
     }
 
-    // The meshes each volume shown as an isosurface was last authored with, empty while it waits
-    // for its first: what the over at each path holds.
-    std::map<SdfPath, std::vector<GeoVDBDisplayMeshConstPtr>> authoredSurfaces;
+    struct AuthoredSurface {
+        // Empty while it waits for its first, or for its first from another node.
+        std::vector<GeoVDBDisplayMeshConstPtr> meshes;
+        // The node the detail last shown at the path was evaluated from.
+        NodeWPtr sourceNode;
+    };
+    // What the over at the path of each volume shown as an isosurface holds.
+    std::map<SdfPath, AuthoredSurface> authoredSurfaces;
     // The mesher's landed count the surfaces were last collected at.
     std::atomic<U64> surfacesLanded { 0 };
     std::atomic<int> sdfSurfaces { 0 };
@@ -4071,8 +4083,11 @@ GeoDisplay::editGeometry(SceneStage& stage,
         return edited;
     }
     std::shared_ptr<const GeoUsdConvert> convert;
+    NodeWPtr sourceNode;
+    // False when the node the shown detail came from is not known for sure.
+    bool sourceKnown = true;
     if (fromIndex) {
-        const GeoDetailConstPtr detail = _imp->stagedGeometry->readDetail();
+        const GeoDetailConstPtr detail = _imp->stagedGeometry->readDetail(&sourceNode);
         const std::shared_ptr<const GeoUsdConvert> served = index->convert();
         if (!served || (served->detail() != detail)) {
             const auto beforeAdding = [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
@@ -4102,6 +4117,8 @@ GeoDisplay::editGeometry(SceneStage& stage,
             _imp->refreshRebuilds += counter.resyncs;
         }
         convert = _imp->stagedGeometry->layerConvert();
+        // The layer reads its detail itself, so a detail served since then has another node.
+        sourceKnown = convert && (convert->detail() == _imp->stagedGeometry->getDetail(&sourceNode));
     }
     if (renderChanged) {
         *renderChanged = edited;
@@ -4733,15 +4750,22 @@ GeoDisplay::editGeometry(SceneStage& stage,
             int ready = 0, pending = 0;
             for (const SdfSurface& surface : surfaces) {
                 shown.insert(surface.path);
-                const auto entry = _imp->authoredSurfaces.emplace(surface.path, std::vector<GeoVDBDisplayMeshConstPtr>());
-                // A volume waiting for new meshes keeps showing the ones it has.
-                const bool meshesOwed = surface.ready && (entry.first->second != surface.meshes);
-                const bool changed = writer->authorSurface(surface.path, surface.world, meshesOwed ? &surface.meshes : nullptr);
+                const auto entry = _imp->authoredSurfaces.emplace(surface.path, Implementation::AuthoredSurface());
+                Implementation::AuthoredSurface& held = entry.first->second;
+                const bool sameSource = !sourceKnown || sameNode(held.sourceNode, sourceNode);
+                // A volume waiting for new meshes keeps showing the ones it has only while they
+                // are of the same node: one node's result never stands in for another's.
+                const bool meshesOwed = surface.ready ? (held.meshes != surface.meshes) : (!sameSource && !held.meshes.empty());
+                const std::vector<GeoVDBDisplayMeshConstPtr> meshes = surface.ready ? surface.meshes : std::vector<GeoVDBDisplayMeshConstPtr>();
+                const bool changed = writer->authorSurface(surface.path, surface.world, meshesOwed ? &meshes : nullptr);
                 if (changed || entry.second) {
                     surfacesRenderChanged = true;
                 }
                 if (meshesOwed) {
-                    entry.first->second = surface.meshes;
+                    held.meshes = meshes;
+                }
+                if (sourceKnown) {
+                    held.sourceNode = sourceNode;
                 }
                 if (surface.ready) {
                     ++ready;
@@ -4772,7 +4796,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
                 entry.levelSets = surface.levelSets;
                 const auto authored = _imp->authoredSurfaces.find(surface.path);
                 if (authored != _imp->authoredSurfaces.end()) {
-                    entry.authored = authored->second;
+                    entry.authored = authored->second.meshes;
                 }
                 if (guideOverlay) {
                     const SurfacePrimSources::const_iterator source = _imp->surfaceSources.find(index->indexPath(surface.path));
@@ -5285,6 +5309,12 @@ int
 GeoDisplay::getLevelSetPendingCount() const
 {
     return _imp->levelSets.getPendingCount();
+}
+
+void
+GeoDisplay::setSdfMesherStartHook(const std::function<void()>& hook)
+{
+    _imp->mesher.setStartHook(hook);
 }
 
 void

@@ -4384,6 +4384,23 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 return true;
             };
 
+            // hdMoonray keeps its buffers at their old size until an image of the new size arrives,
+            // and until then its progress and convergence are still those of the render before: an
+            // engine kept across a change of size shows neither a pass nor a final frame of this
+            // render before its colour is of the size asked for.
+            const auto colourSized = [&]() {
+                if (!moonRay) {
+                    return true;
+                }
+                HdRenderBuffer* const colour = engine->GetAovRenderBuffer(HdAovTokens->color);
+                if (!colour) {
+                    return true;
+                }
+                colour->Resolve();
+
+                return ((int)colour->GetWidth() == entry.width) && ((int)colour->GetHeight() == entry.height);
+            };
+
             for (;;) {
                 // A cancel during the idle settle or the poll must not cost a sync of the stage.
                 if (cancel && cancel->requested()) {
@@ -4444,7 +4461,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (moonRay) {
                     imageCount = moonRayImageCountOf(stats);
                 }
-                if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
+                if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested()) && colourSized()) {
                     // Read again: the stats above predate the convergence.
                     const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, nullptr, !firstMismatch.empty()) : CyclesFrameCheck();
                     if (check.verdict == CyclesFrameCheck::eAccept) {
@@ -4494,12 +4511,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     cancelled = true;
                     break;
                 }
-                if (tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples)) {
+                if (tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples) && colourSized()) {
                     partial = true;
                     break;
                 }
                 // The count is 0 until the first image, which the progress then shows too.
-                if (moonRay && tracerRefines && restartSeen && !converged && moonRayProgressed(stats) && (imageCount >= 0) && (imageCount != publishedImageCount)) {
+                if (moonRay && tracerRefines && restartSeen && !converged && moonRayProgressed(stats) && (imageCount >= 0) && (imageCount != publishedImageCount) && colourSized()) {
                     partial = true;
                     break;
                 }

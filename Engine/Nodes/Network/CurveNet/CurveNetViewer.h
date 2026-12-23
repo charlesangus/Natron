@@ -46,7 +46,7 @@ NATRON_NAMESPACE_ENTER
 class CurveNetViewer
     : public NetworkNode {
 public:
-    static const int kInputCount = 10;
+    static constexpr int kInputCount = 10;
 
     static EffectInstance* BuildEffect(NodePtr node);
 

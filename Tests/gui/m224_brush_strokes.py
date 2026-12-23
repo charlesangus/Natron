@@ -25,6 +25,7 @@ WATCHDOG_S = 300
 SETTLE_MS = 300
 RENDER_MS = 1500
 CONVERGE_S = 5.0
+POLL_TIMEOUT_S = 30.0
 PEN_INTERVAL_MS = 8
 STROKE_GAPS_MS = (0, 30, 0, 80, 0, 10)
 SAMPLES = 10
@@ -98,7 +99,17 @@ try:
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         pts = line(gl, 0.5)
-        check(all(is_dark(rg.Grab(gl).colour(p.x(), p.y())) for p in pts), "%s: the viewer is dark before the stroke" % label)
+
+        def samples():
+            grab = rg.Grab(gl)
+            return [grab.colour(p.x(), p.y()) for p in pts]
+
+        # A picture from the previous phase can still be on screen when the phase is set up.
+        ok = yield ("until", lambda: all(is_dark(c) for c in samples()), POLL_TIMEOUT_S)
+        now = samples()
+        report("%s: viewer at the pre-stroke check: samples=%s paused=%s size=%dx%d"
+               % (label, now, button.isChecked(), gl.width(), gl.height()))
+        check(ok, "%s: the viewer is dark before the stroke (last samples %s)" % (label, now))
         rg.press(gl, pts[0])
         lit = []
         for i in range(1, len(pts)):

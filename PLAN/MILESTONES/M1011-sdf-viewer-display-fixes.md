@@ -95,6 +95,10 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 
 ## Decisions
 
+- 2026-12-23 — P3 checks found no bugs; guard tests were added instead.
+  - **P3.T1:** VDBCombine's output is already clean. It builds from input 0 (`VDBCombine.cpp:681`), swaps the result into A's prim (:405/:425), and deletes the combined B prims when B is unconnected (:432-436). Guarded by `SdfDifferenceIsOneLevelSetDrawnAsConvertMeshesIt`.
+  - **P3.T2:** the transform is correct. The viewer converts with `placeAtSource` off (`GeoDisplay.cpp` ~3967/4099, `GeoViewerLayer.h:87`), so the grid is never moved into prim space and the transform is applied once. Guarded by `LevelSetReadFromATransformedUsdPrimIsDrawnWhereConvertPutsIt`.
+
 - 2026-12-23 — P1 results (gate g3, run 51252181923, b2bebcc9b8+1256c925ae):
   - **P1.T1:** the viewer mesher matches `geoSdfToPolygons` for a sphere and for union, intersection and difference, so the mesher and the CSG are sound.
   - **P1.T2:** the junk reproduces after edits made while meshing (difference after a voxel-size change, intersection after an operation switch, difference after toggling with an edit). In every failing step:

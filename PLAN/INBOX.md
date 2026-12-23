@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M916 · from natron-executor-6**
+  F38 main-sync gate (run 51399425633, ab55f6956f): release build died linking `Tests/Tests` (`ld terminated with signal 9`); rerun of the failed jobs started.
+
 - [ ] 2026-12-23 change-request (natron-executor-3) refs: M981
   F11 - Texture Painting release gate 51416240994 (51f9bd172a): node_icons_present failed again — USDMaterialSettings and USDRenderGeometrySettings (from F26 - MaterialX Rendering) have no menu icons. Other 35 GUI scripts passed (m709 floatPane passed this run).
 

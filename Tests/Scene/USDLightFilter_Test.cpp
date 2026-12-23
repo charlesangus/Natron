@@ -25,6 +25,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usdLux/lightFilter.h>
 
 #include "Global/Macros.h"
@@ -144,4 +145,105 @@ TEST_F(USDLightFilterTest, RenamingTheNodeMovesTheDefaultPrimPathUntilItIsEdited
     node->setScriptName("Gobo2");
     EXPECT_EQ(std::string("/Rig/Filter"), primPath->getValue());
     EXPECT_EQ(std::string("/Gobo2"), primPath->getDefaultValue(0));
+}
+
+namespace {
+PXR_NS::SdfPathVector
+linkTargets(const PXR_NS::UsdPrim& prim,
+            const char* name)
+{
+    PXR_NS::SdfPathVector targets;
+    prim.GetRelationship(PXR_NS::TfToken(name)).GetTargets(&targets);
+
+    return targets;
+}
+
+KnobString*
+stringKnob(const NodePtr& node,
+           const char* name)
+{
+    return dynamic_cast<KnobString*>(node->getKnobByName(name).get());
+}
+} // anonymous namespace
+
+TEST_F(USDLightFilterTest, BlankIncludesAndExcludesAuthorNothing)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(stringKnob(node, kUSDLightFilterParamIncludes) != NULL);
+    ASSERT_TRUE(stringKnob(node, kUSDLightFilterParamExcludes) != NULL);
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/" + node->getScriptName_mt_safe()));
+    ASSERT_TRUE(bool(prim));
+    EXPECT_TRUE(linkTargets(prim, "collection:filterLink:includes").empty());
+    EXPECT_TRUE(linkTargets(prim, "collection:filterLink:excludes").empty());
+    bool includeRoot = false;
+    EXPECT_TRUE(PXR_NS::UsdLuxLightFilter(prim).GetFilterLinkCollectionAPI().GetIncludeRootAttr().Get(&includeRoot));
+    EXPECT_TRUE(includeRoot);
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(USDLightFilterTest, PlainIncludePathsAreAuthoredAsGiven)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    ASSERT_TRUE(bool(node));
+    stringKnob(node, kUSDLightFilterParamIncludes)->setValue(std::string("/World/GeoA /World/GeoB"));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/" + node->getScriptName_mt_safe()));
+    ASSERT_TRUE(bool(prim));
+    const PXR_NS::SdfPathVector includes = linkTargets(prim, "collection:filterLink:includes");
+    ASSERT_EQ((std::size_t)2, includes.size());
+    EXPECT_EQ(PXR_NS::SdfPath("/World/GeoA"), includes[0]);
+    EXPECT_EQ(PXR_NS::SdfPath("/World/GeoB"), includes[1]);
+    EXPECT_TRUE(linkTargets(prim, "collection:filterLink:excludes").empty());
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(USDLightFilterTest, PlainExcludeWithBlankIncludesLeavesTheIncludeRoot)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    ASSERT_TRUE(bool(node));
+    stringKnob(node, kUSDLightFilterParamExcludes)->setValue(std::string("/World/Hero"));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/" + node->getScriptName_mt_safe()));
+    ASSERT_TRUE(bool(prim));
+    const PXR_NS::SdfPathVector excludes = linkTargets(prim, "collection:filterLink:excludes");
+    ASSERT_EQ((std::size_t)1, excludes.size());
+    EXPECT_EQ(PXR_NS::SdfPath("/World/Hero"), excludes[0]);
+    EXPECT_TRUE(linkTargets(prim, "collection:filterLink:includes").empty());
+    bool includeRoot = false;
+    EXPECT_TRUE(PXR_NS::UsdLuxLightFilter(prim).GetFilterLinkCollectionAPI().GetIncludeRootAttr().Get(&includeRoot));
+    EXPECT_TRUE(includeRoot);
+}
+
+TEST_F(USDLightFilterTest, APatternMatchesOnlyTheNodesOwnStage)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    ASSERT_TRUE(bool(node));
+    const std::string path = "/" + node->getScriptName_mt_safe();
+    KnobString* includes = stringKnob(node, kUSDLightFilterParamIncludes);
+
+    includes->setValue(std::string("/*"));
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+    ASSERT_TRUE(bool(prim));
+    const PXR_NS::SdfPathVector includeTargets = linkTargets(prim, "collection:filterLink:includes");
+    ASSERT_EQ((std::size_t)1, includeTargets.size());
+    EXPECT_EQ(PXR_NS::SdfPath(path), includeTargets[0]);
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    includes->setValue(std::string("/Nothing/*"));
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+    ASSERT_TRUE(bool(prim));
+    EXPECT_TRUE(linkTargets(prim, "collection:filterLink:includes").empty());
+    EXPECT_TRUE(node->hasPersistentMessage());
 }

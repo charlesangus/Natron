@@ -25,6 +25,7 @@
 
 #include "USDLightFilter.h"
 
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usdLux/lightFilter.h>
 
 NATRON_NAMESPACE_ENTER
@@ -49,6 +51,39 @@ struct FilterType {
 const FilterType kFilterTypes[] = {
     { kUSDLightFilterTypeLightFilterID, "Light Filter", "A generic light filter prim (UsdLuxLightFilter), with no inputs of its own." },
 };
+
+/**
+ * @brief The prims expression names, for a filterLink relationship. A union of plain paths is taken
+ * as given, since the geometry usually comes from nodes merged downstream; any other pattern is
+ * matched against the node's own stage. Returns false with *errorMessage set when expression does
+ * not parse.
+ **/
+bool
+resolveLinkTargets(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::string& expression,
+                   std::vector<PXR_NS::SdfPath>* targets,
+                   bool* matchedOnStage,
+                   std::string* errorMessage)
+{
+    *matchedOnStage = false;
+    if (PrimSelector::isBlank(expression)) {
+        return true;
+    }
+    PrimSelector::Reach reach;
+    if (!PrimSelector::getReach(expression, &reach, errorMessage)) {
+        return false;
+    }
+    if (reach.literalOnly) {
+        for (const std::string& literal : reach.literals) {
+            targets->push_back(PXR_NS::SdfPath(literal));
+        }
+
+        return true;
+    }
+    *matchedOnStage = true;
+
+    return SceneOps::selectPrims(stage, expression, targets, errorMessage);
+}
 } // anonymous namespace
 
 USDLightFilter::USDLightFilter(NodePtr node)
@@ -100,6 +135,14 @@ USDLightFilter::initializeKnobs()
     page->addKnob(transformGroup);
 
     _transform.create(this, transformGroup);
+
+    _includes.create(this, page, kUSDLightFilterParamIncludes, tr("Includes"),
+                     tr("The prims the filter affects (the filterLink collection's includes). Blank leaves the filter "
+                        "affecting everything. Plain paths are authored as given, for geometry other nodes author; a "
+                        "pattern is matched against this node's own stage."));
+    _excludes.create(this, page, kUSDLightFilterParamExcludes, tr("Excludes"),
+                     tr("The prims the filter leaves alone (the filterLink collection's excludes). Blank excludes "
+                        "nothing. Plain paths are authored as given; a pattern is matched against this node's own stage."));
 }
 
 bool
@@ -129,6 +172,44 @@ USDLightFilter::authorLayer(const SceneLayerEdit& edit,
         return false;
     }
 
+    std::string warning;
+    const struct {
+        const PrimSelector* selector;
+        const char* label;
+        bool isInclude;
+    } links[] = { { &_includes, "Includes", true }, { &_excludes, "Excludes", false } };
+    for (const auto& link : links) {
+        std::vector<PXR_NS::SdfPath> targets;
+        bool matchedOnStage = false;
+        std::string linkError;
+        if (!resolveLinkTargets(stage, link.selector->getExpression(), &targets, &matchedOnStage, &linkError)) {
+            *errorMessage = tr("%1: %2").arg(tr(link.label)).arg(QString::fromStdString(linkError)).toStdString();
+
+            return false;
+        }
+        if (targets.empty()) {
+            if (matchedOnStage) {
+                const QString consequence = link.isInclude ? tr("so the filter keeps affecting everything") : tr("so nothing is excluded");
+                if (!warning.empty()) {
+                    warning += "\n";
+                }
+                warning += tr("%1 matches no prim on this node's stage, %2.").arg(tr(link.label)).arg(consequence).toStdString();
+            }
+            continue;
+        }
+        const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdLuxLightFilter(prim).GetFilterLinkCollectionAPI();
+        const PXR_NS::UsdRelationship rel = link.isInclude ? collection.CreateIncludesRel() : collection.CreateExcludesRel();
+        if (!rel || !rel.SetTargets(targets)) {
+            *errorMessage = tr("USD could not author the filter link %1 at %2.").arg(tr(link.label)).arg(QString::fromStdString(path.GetString())).toStdString();
+
+            return false;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> guard(_warningLock);
+        _warning = warning;
+    }
+
     return SceneNodeAuthoring::authorTransform(_transform, PXR_NS::UsdGeomXformable(prim), edit, errorMessage);
 }
 
@@ -144,7 +225,16 @@ USDLightFilter::renderScene(const SceneRenderActionArgs& /*args*/,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    std::string warning;
+    {
+        std::lock_guard<std::mutex> guard(_warningLock);
+        warning = _warning;
+    }
+    if (warning.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, warning);
+    }
 
     return eStatusOK;
 }

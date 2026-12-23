@@ -28,10 +28,12 @@
 
 #include "Global/Macros.h"
 
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -40,6 +42,9 @@
 #define PLUGINID_NATRON_USDLIGHTFILTER "USDLightFilter"
 
 #define kUSDLightFilterParamType "type"
+
+#define kUSDLightFilterParamIncludes "includes"
+#define kUSDLightFilterParamExcludes "excludes"
 
 #define kUSDLightFilterGroupTransform "transformGroup"
 
@@ -95,6 +100,11 @@ private:
     KnobStringWPtr _primPath;
     KnobChoiceWPtr _type;
     SceneTransformKnobs _transform;
+    PrimSelector _includes;
+    PrimSelector _excludes;
+
+    mutable std::mutex _warningLock;
+    mutable std::string _warning;
 };
 
 NATRON_NAMESPACE_EXIT

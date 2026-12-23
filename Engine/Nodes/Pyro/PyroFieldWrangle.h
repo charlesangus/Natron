@@ -51,6 +51,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct PyroFieldKernelLayout;
+struct PyroFieldWrangleGpuCompile;
 struct PyroFieldWrangleGpuForm;
 
 inline constexpr int kPyroFieldWrangleSideInput = 1;
@@ -117,6 +118,8 @@ private:
     std::shared_ptr<const Compiled> compile(const std::string& snippet,
                                             const PyroFieldKernelLayout& layout,
                                             const GeoKernelParameters& parameters) const;
+    // The GPU compile state of source, made on first use. Under _compiledLock.
+    std::shared_ptr<PyroFieldWrangleGpuCompile> gpuCompileOf(const std::string& source) const;
     void postError(const std::string& message) const;
     void clearError() const;
 
@@ -125,9 +128,11 @@ private:
     KnobStringWPtr _writableFields;
     KnobButtonWPtr _createParameters;
 
-    // One entry per layout key: the layout changes as the snippet's new fields become resident.
+    // One entry per layout key, least recently used first: the layout changes as fields become resident.
     mutable std::mutex _compiledLock;
     mutable std::vector<std::pair<std::string, std::shared_ptr<const Compiled>>> _compiled;
+    // By GPU source, least recently used first.
+    mutable std::vector<std::pair<std::string, std::shared_ptr<PyroFieldWrangleGpuCompile>>> _gpuCompiles;
 
     // Whether makeStep() posted the message on the node, so that a good compile clears only its own.
     mutable std::atomic<bool> _errorPosted { false };

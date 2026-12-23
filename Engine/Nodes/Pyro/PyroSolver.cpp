@@ -70,6 +70,7 @@
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverChain.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -3197,6 +3198,13 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         // The panel is polled between substeps too, so one heavy frame does not hold up a cancel.
         return running.editedSinceStart() || aborted() || !progress.poll((double)(solving - 1 - from) / (double)total);
     };
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr renderInfo = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    if (renderInfo) {
+        hooks.abortedOnAnyThread = [renderInfo]() {
+            return renderInfo->isAborted();
+        };
+    }
     for (int h = from + 1; h <= frame; ++h) {
         solving = h;
         if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {

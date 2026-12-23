@@ -60,7 +60,8 @@ const KernelGpuTarget& pyroFieldKernelGpuTarget();
  * device. Compiles plan.source when the pipeline cache lacks it. Ends with a compute barrier.
  *
  * A program with loops is submitted through recorder.flush() so that its runaway flag can be read:
- * an element that runs past its jump budget fails the run, and nothing is written.
+ * an element that runs past its jump budget fails the run. Nothing is written from then on, but
+ * when the tiles take more than one chunk, the chunks run before it keep what they wrote.
  **/
 gpu::GpuStatus pyroFieldKernelRecordGpu(PyroMicrosolverGpu& recorder,
                                         const KernelProgram& program,

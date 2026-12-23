@@ -49,7 +49,7 @@ NATRON_NAMESPACE_ENTER
 struct PyroFieldKernelField {
     std::string name;
     PyroResidentField::Type type = PyroResidentField::Type::eScalar;
-    // Matches Writable.
+    // Never set on an excluded field.
     bool writable = true;
     // Resident, but left out by Group: reads give 0 and writes are compile errors.
     bool excluded = false;
@@ -59,14 +59,17 @@ struct PyroFieldKernelField {
  * @brief What a field kernel compiles against: the simulation's fields, the velocity among them as
  * the vector field "vel". A written @name that is no field of the layout is created, as a scalar
  * or a vector by the type the snippet gives it, when it matches both Group and Writable; any
- * other write that the layout does not allow is a compile error.
+ * other write that the layout does not allow is a compile error. sideFields are those of the side
+ * input, input 1, when it is known; reading one as the other kind of value is a compile error.
  **/
 struct PyroFieldKernelLayout {
     std::vector<PyroFieldKernelField> fields;
+    std::vector<PyroFieldKernelField> sideFields;
     std::string group = "*";
     std::string writable = "*";
 
     const PyroFieldKernelField* find(std::string_view name) const;
+    const PyroFieldKernelField* findSide(std::string_view name) const;
 
     /** @brief Equal for layouts a program compiles the same against. */
     std::string key() const;
@@ -81,15 +84,18 @@ PyroFieldKernelLayout pyroFieldKernelLayout(const SparseTileField& field,
                                             const std::string& group,
                                             const std::string& writable);
 
+/** @brief The scalar and vector fields of @p side, as PyroFieldKernelLayout::sideFields holds them. */
+std::vector<PyroFieldKernelField> pyroFieldKernelSideFields(const SparseTileField& side);
+
 /**
  * @brief Exposes a layout to the kernel language, for a run over the voxels of a simulation's active
  * tiles.
  *
  * @name is the field named name at the voxel centre: a float for a scalar field, a vector for a
  * vector field. @vel is the velocity interpolated to the voxel centre from its faces; what the
- * snippet adds to it is spread back onto the faces. An unprefixed name takes its field's type.
- * @opinput1_name reads the field named name of the side input at the voxel centre. Reading a field
- * that is not there gives 0.
+ * snippet adds to it is spread back onto the faces. @opinput1_name reads the field named name of
+ * the side input at the voxel centre. An unprefixed name takes its field's type, when the layout
+ * holds it. Reading a field that is not there gives 0.
  *
  * Builtins (read-only): @P (the voxel centre in world space), @ix @iy @iz, @Frame, @Time (in
  * simulated seconds) and @TimeInc (the substep, in simulated seconds).
@@ -117,6 +123,8 @@ public:
     std::string checkLiteralArgument(const KernelFunctionSignature& function,
                                      std::size_t argument,
                                      const KernelLiteral& value) const override;
+    std::string checkLiteralArguments(const KernelFunctionSignature& function,
+                                      const std::vector<std::optional<KernelLiteral>>& arguments) const override;
 
 private:
     const PyroFieldKernelLayout& _layout;

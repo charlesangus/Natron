@@ -364,6 +364,52 @@ TEST(PyroFieldKernel, WrittenFieldsAndVelocityAreReported)
     }
 }
 
+TEST(PyroFieldKernel, ReadingAFieldAsTheOtherKindIsACompileErrorWithItsLine)
+{
+    SparseTileField field = makeField(cube());
+    (void)field.addVectorField("Cd", { 0.f, 0.f, 0.f });
+    SparseTileField side = makeField(cube());
+    (void)side.addVectorField("wind", { 0.f, 0.f, 0.f });
+    (void)side.addScalarField("mask", 0.f);
+    PyroFieldKernelLayout layout = pyroFieldKernelLayout(field, "*", "*");
+    layout.sideFields = pyroFieldKernelSideFields(side);
+    const PyroFieldKernelBinding binding(layout);
+
+    const struct {
+        const char* source;
+        const char* says;
+    } refused[] = {
+        { "@density = 1;\n@density = volumesample(0, \"Cd\", @P);", "holds vectors" },
+        { "@density = 1;\nv@Cd = volumesamplev(0, \"density\", @P);", "holds scalars" },
+        { "@density = 1;\nv@Cd = volumegradient(0, \"vel\", @P);", "needs a scalar field" },
+        { "@density = 1;\nv@Cd = volumegradient(0, \"Cd\", @P);", "needs a scalar field" },
+        { "@density = 1;\n@density = volumesample(1, \"wind\", @P);", "holds vectors" },
+        { "@density = 1;\nv@Cd = volumesamplev(1, \"mask\", @P);", "holds scalars" },
+        { "@density = 1;\n@density = f@opinput1_wind;", "holds vectors" },
+    };
+    for (const auto& c : refused) {
+        KernelProgram program;
+        KernelCompileError error;
+        EXPECT_FALSE(kernelCompile(c.source, binding, program, error)) << c.source;
+        EXPECT_EQ(error.line, 2) << c.source << ": " << error.message;
+        EXPECT_NE(error.message.find(c.says), std::string::npos) << c.source << ": " << error.message;
+    }
+
+    const char* const accepted[] = {
+        "v@Cd = volumesamplev(0, \"Cd\", @P);",
+        "v@Cd = volumegradient(0, \"density\", @P);",
+        "v@Cd = volumesamplev(1, \"wind\", @P);",
+        "@density = volumesample(1, \"mask\", @P);",
+        "v@Cd = @opinput1_wind;",
+        "@density = volumesample(1, \"absent\", @P);",
+    };
+    for (const char* source : accepted) {
+        KernelProgram program;
+        KernelCompileError error;
+        EXPECT_TRUE(kernelCompile(source, binding, program, error)) << source << ": " << error.message;
+    }
+}
+
 TEST(PyroFieldKernel, AVolumeSampleSnippetSolvesOnTheCpu)
 {
     const SparseTileField field = makeField(cube());

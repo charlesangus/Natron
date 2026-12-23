@@ -3538,6 +3538,7 @@ private:
                 args[i] = readLValue(lvalues[i]);
             }
         }
+        std::vector<std::optional<KernelLiteral>> literals(sig.params.size());
         for (std::size_t i = 0; i < sig.params.size(); ++i) {
             if (!sig.params[i].constant) {
                 continue;
@@ -3556,6 +3557,10 @@ private:
             if (!error.empty()) {
                 fail(arg.loc, error);
             }
+            literals[i] = std::move(literal);
+        }
+        if (const std::string error = _binding.checkLiteralArguments(sig, literals); !error.empty()) {
+            fail(e.loc, error);
         }
         const std::vector<Loc> locs = argLocs(e);
         std::vector<Value> results;

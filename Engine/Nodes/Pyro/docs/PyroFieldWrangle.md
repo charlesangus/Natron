@@ -13,12 +13,12 @@ PyroFieldWrangle is a pyro microsolver that runs a geometry kernel language snip
 
 - Scalar fields such as `@density` and `@temperature` are floats; vector fields such as `@Cd` are vectors.
 - `@vel` is the velocity at the voxel's centre, interpolated from the velocity faces. What the snippet adds to it is spread back onto the faces, so `@vel += set(0, 1, 0) * @TimeInc;` accelerates the smoke upwards by 1 unit per second squared.
-- Writing a field the simulation lacks adds it, starting at 0 everywhere: `@heat = @temperature * 2;` makes a scalar field and `v@swirl = cross(@P, set(0, 1, 0));` a vector one. Give a new vector field the `v@` prefix, and do the same for a vector volume of Side Input read with `@opinput1_`.
+- Writing a field the simulation lacks adds it, starting at 0 everywhere: `@heat = @temperature * 2;` makes a scalar field and `v@swirl = cross(@P, set(0, 1, 0));` a vector one. Give a new vector field the `v@` prefix. `@opinput1_name` takes the type of the Side Input volume it names.
 
 Also bound:
 
 - `@P` is the voxel's centre in world space, `@ix`, `@iy` and `@iz` its index.
-- `@Frame` is the frame the substep solves towards, `@Time` the simulated seconds and `@TimeInc` the substep's length in seconds. Multiply a rate by `@TimeInc` so the result does not depend on the number of substeps.
+- `@Frame` is the substep's frame, fractional on every substep but a frame's last one (frame 3's two substeps see 2.5 and 3), `@Time` the simulated seconds and `@TimeInc` the substep's length in seconds. Multiply a rate by `@TimeInc` so the result does not depend on the number of substeps.
 
 Functions:
 
@@ -27,9 +27,9 @@ Functions:
 - `volumegradient(0, "name", pos)` is the gradient of a scalar field.
 - `ch`, `chf`, `chi`, `chv`, `chs` and `chramp` read user parameters; **Create Parameters** adds them.
 
-A snippet that does not compile stops the frame. The error, with its line and column, shows on this node, and the solver names the node.
+A snippet that does not compile stops the frame, and so does one that reads a field as the other kind of value, such as the float form of `volumesample` on a vector field or `volumegradient` on `vel`. The error, with its line and column, shows on this node, and the solver names the node.
 
-A solve set to use the GPU runs the snippet on the GPU. Its GPU kernel compiles in the background the first time, and the frames solved before it is ready run on the CPU. A snippet that calls volumesample, volumesamplev, volumegradient, chs or chramp, or reads Side Input, runs on the CPU, and the solver names this node as the reason. On the GPU, a loop that runs past the GPU's iteration budget stops the frame with an error.
+A solve set to use the GPU runs the snippet on the GPU. Its GPU kernel compiles in the background the first time, and the frames solved before it is ready run on the CPU. A snippet that calls volumesample, volumesamplev, volumegradient, chs or chramp, or reads Side Input, runs on the CPU, and the solver names this node as the reason. On the GPU, a loop that runs past the GPU's iteration budget stops the frame with an error; on the CPU, cancelling the solve stops such a loop.
 
 ## Controls
 

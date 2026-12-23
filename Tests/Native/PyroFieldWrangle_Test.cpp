@@ -26,10 +26,12 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -475,4 +477,53 @@ TEST_F(PyroFieldWrangleTest, WritingANonWritableFieldFailsTheFrame)
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error));
     EXPECT_NE(std::string::npos, messageOf(wrangleNode).find("temperature")) << messageOf(wrangleNode);
     EXPECT_NE(std::string::npos, messageOf(node).find(wrangleNode->getScriptName_mt_safe() + ": line 1")) << messageOf(node);
+}
+
+TEST_F(PyroFieldWrangleTest, ACancelStopsARunawayLoopOnTheCpu)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDWRANGLE);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroFieldWrangle> effect = wrangle(node);
+    ASSERT_TRUE(effect != nullptr);
+    setString(node, kPyroFieldWrangleParamSnippet, "while (1) { @density += 1; }");
+    SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+    field.setActiveTiles({ { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 } });
+    PyroMicrosolverInputs inputs;
+    inputs.field = &field;
+    const PyroMicrosolverStepConstPtr step = effect->makeStep(1., ViewIdx(0), inputs);
+    ASSERT_TRUE(step != nullptr);
+
+    std::atomic<int> polls { 0 };
+    PyroSubstep cancelled;
+    cancelled.dt = 1. / 24.;
+    cancelled.aborted = [&polls]() { return ++polls > 3; };
+    EXPECT_NO_THROW(step->applyCpu(field, cancelled));
+    EXPECT_GT(polls.load(), 3);
+
+    // A stop the stepper does not see itself must fail the frame rather than pass a half-run step.
+    PyroSubstep unseen;
+    unseen.dt = cancelled.dt;
+    unseen.aborted = []() { return false; };
+    unseen.abortedOnAnyThread = []() { return true; };
+    EXPECT_THROW(step->applyCpu(field, unseen), std::runtime_error);
+}
+
+TEST_F(PyroFieldWrangleTest, AFieldReadAsTheOtherKindIsANodeErrorWithItsLine)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDWRANGLE);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroFieldWrangle> effect = wrangle(node);
+    ASSERT_TRUE(effect != nullptr);
+    SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+    PyroMicrosolverInputs inputs;
+    inputs.field = &field;
+
+    setString(node, kPyroFieldWrangleParamSnippet, "@density *= 0.5;\n@density = volumesample(0, \"vel\", @P);");
+    EXPECT_THROW((void)effect->makeStep(1., ViewIdx(0), inputs), std::runtime_error);
+    EXPECT_NE(std::string::npos, messageOf(node).find("line 2")) << messageOf(node);
+    EXPECT_NE(std::string::npos, messageOf(node).find("holds vectors")) << messageOf(node);
+
+    setString(node, kPyroFieldWrangleParamSnippet, "@density = length(volumesamplev(0, \"vel\", @P));");
+    EXPECT_TRUE(effect->makeStep(1., ViewIdx(0), inputs) != nullptr);
+    EXPECT_EQ(std::string(), messageOf(node));
 }

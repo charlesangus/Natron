@@ -17,14 +17,12 @@ import sparse_tiles;
 static const uint kFieldThreads = 256u;
 static const uint kNoColumn = 0xffffffffu;
 
-// The gather modes.
 static const uint kGatherZero = 0u;
 static const uint kGatherField = 1u;
 static const uint kGatherVelocity = 2u;
 static const uint kGatherPosition = 3u;
 static const uint kGatherIndex = 4u;
 
-// The scatter modes.
 static const uint kScatterField = 0u;
 static const uint kScatterVelocity = 1u;
 

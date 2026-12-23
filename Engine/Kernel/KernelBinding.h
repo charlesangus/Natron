@@ -114,6 +114,19 @@ public:
     {
         return std::string();
     }
+
+    /**
+     * @brief Called for each context function call once checkLiteralArgument() accepted each of
+     * its constant arguments, with them in parameter order, unset for a parameter that is not
+     * constant, so a context can check arguments that only mean something together, such as a
+     * field name and the input it is read from. A non-empty result is a compile error reported at
+     * the call.
+     **/
+    virtual std::string checkLiteralArguments(const KernelFunctionSignature& /*function*/,
+                                              const std::vector<std::optional<KernelLiteral>>& /*arguments*/) const
+    {
+        return std::string();
+    }
 };
 
 NATRON_NAMESPACE_EXIT

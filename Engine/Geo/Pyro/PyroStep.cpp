@@ -688,6 +688,8 @@ PyroStepper::step(int frame,
             sub.fraction = (g + end) / settings.globalSubsteps;
             sub.index = index++;
             sub.dt = quantize ? globalDt * (end - begin) : globalDt / count;
+            sub.aborted = hooks.aborted;
+            sub.abortedOnAnyThread = hooks.abortedOnAnyThread;
             const bool stepped = substep(settings, hooks, sub, &onGpu, out, error);
             // The substep polls the callback too and may have stopped part way, with or without a
             // failure; the stopped substep counts as run because it may have touched the field.

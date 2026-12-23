@@ -175,7 +175,6 @@ struct FieldColumnsPush {
 };
 static_assert(sizeof(FieldColumnsPush) == 25 * 4, "FieldColumnsPush must match the shader's push constants");
 
-// A gather or scatter of one binding.
 struct Pass {
     std::uint32_t mode = 0;
     std::uint32_t flags = 0;

@@ -177,6 +177,34 @@ kindName(FieldType type)
     return type == FieldType::eVector ? "vectors" : "scalars";
 }
 
+const PyroFieldKernelField*
+findField(const std::vector<PyroFieldKernelField>& fields, std::string_view name)
+{
+    for (const PyroFieldKernelField& f : fields) {
+        if (f.name == name) {
+            return &f;
+        }
+    }
+    return nullptr;
+}
+
+// Whether fields hold name only as the other kind of value than wanted, which a run refuses.
+bool
+heldAsOther(const std::vector<PyroFieldKernelField>& fields, std::string_view name, bool vector)
+{
+    bool other = false;
+    for (const PyroFieldKernelField& f : fields) {
+        if (f.name != name) {
+            continue;
+        }
+        if ((f.type == FieldType::eVector) == vector) {
+            return false;
+        }
+        other = true;
+    }
+    return other;
+}
+
 // Where a value is read from: a field of the simulation or of the side input.
 struct Source {
     enum class Kind {
@@ -792,12 +820,13 @@ FieldWorker::call(const KernelCall& call)
 const PyroFieldKernelField*
 PyroFieldKernelLayout::find(std::string_view name) const
 {
-    for (const PyroFieldKernelField& f : fields) {
-        if (f.name == name) {
-            return &f;
-        }
-    }
-    return nullptr;
+    return findField(fields, name);
+}
+
+const PyroFieldKernelField*
+PyroFieldKernelLayout::findSide(std::string_view name) const
+{
+    return findField(sideFields, name);
 }
 
 std::string
@@ -812,6 +841,14 @@ PyroFieldKernelLayout::key() const
         key += ':';
         key += f.type == FieldType::eVector ? 'v' : 's';
         key += f.excluded ? 'x' : (f.writable ? 'w' : 'r');
+    }
+    key += '\n';
+    key += '|';
+    for (const PyroFieldKernelField& f : sideFields) {
+        key += '\n';
+        key += f.name;
+        key += ':';
+        key += f.type == FieldType::eVector ? 'v' : 's';
     }
     return key;
 }
@@ -842,6 +879,26 @@ pyroFieldKernelLayout(const SparseTileField& field,
     return layout;
 }
 
+std::vector<PyroFieldKernelField>
+pyroFieldKernelSideFields(const SparseTileField& side)
+{
+    std::vector<PyroFieldKernelField> fields;
+    const auto add = [&](const std::string& name, FieldType type) {
+        PyroFieldKernelField f;
+        f.name = name;
+        f.type = type;
+        f.writable = false;
+        fields.push_back(std::move(f));
+    };
+    for (int k = 0; k < side.scalarFieldCount(); ++k) {
+        add(side.scalarFieldName(k), FieldType::eScalar);
+    }
+    for (int k = 0; k < side.vectorFieldCount(); ++k) {
+        add(side.vectorFieldName(k), FieldType::eVector);
+    }
+    return fields;
+}
+
 PyroFieldKernelBinding::PyroFieldKernelBinding(const PyroFieldKernelLayout& layout,
                                                const GeoKernelParameters* parameters)
     : _layout(layout)
@@ -869,10 +926,10 @@ std::optional<KernelType>
 PyroFieldKernelBinding::attributeType(std::string_view name,
                                       std::int32_t input) const
 {
-    if (input != 0) {
+    if ((input != 0) && (input != 1)) {
         return std::nullopt;
     }
-    const PyroFieldKernelField* f = _layout.find(name);
+    const PyroFieldKernelField* f = input == 0 ? _layout.find(name) : _layout.findSide(name);
     if (!f) {
         return std::nullopt;
     }
@@ -903,11 +960,16 @@ PyroFieldKernelBinding::bindAttribute(const KernelAttributeRequest& request) con
     v.type = type;
     v.id = 0;
     v.readOnly = request.input != 0;
+    const bool vector = type.base == B::eVector;
     if (request.input != 0) {
+        if (heldAsOther(_layout.sideFields, request.name, vector)) {
+            result.error = "the field '" + request.name + "' of input 1 holds " + (vector ? "scalars" : "vectors")
+                + " and cannot be used as " + kernelTypeName(type);
+            return result;
+        }
         result.variable = v;
         return result;
     }
-    const bool vector = type.base == B::eVector;
     const PyroFieldKernelField* f = _layout.find(request.name);
     if (f) {
         if (f->excluded) {
@@ -967,6 +1029,35 @@ PyroFieldKernelBinding::checkLiteralArgument(const KernelFunctionSignature& func
             : std::string("a field wrangle reads input 0, the simulation, or input 1, the side input");
     }
     return geoKernelParameterError(_parameters, function.name, value.text);
+}
+
+std::string
+PyroFieldKernelBinding::checkLiteralArguments(const KernelFunctionSignature& function,
+                                              const std::vector<std::optional<KernelLiteral>>& arguments) const
+{
+    const std::vector<FnEntry>& table = functionTable();
+    if (function.id < 0 || std::size_t(function.id) >= table.size()) {
+        return std::string();
+    }
+    const Fn fn = table[std::size_t(function.id)].fn;
+    if ((fn == Fn::eParameter) || (arguments.size() < 2) || !arguments[0] || !arguments[1]) {
+        return std::string();
+    }
+    const std::int64_t input = arguments[0]->intValue;
+    if ((input != 0) && (input != 1)) {
+        return std::string();
+    }
+    const std::string& name = arguments[1]->text;
+    const bool vector = (fn == Fn::eSample) && (function.result.base == B::eVector);
+    if (!heldAsOther(input == 0 ? _layout.fields : _layout.sideFields, name, vector)) {
+        return std::string();
+    }
+    const std::string what = "the field '" + name + "' of input " + std::to_string(input);
+    if (fn == Fn::eGradient) {
+        return "'" + function.name + "' needs a scalar field, and " + what + " holds vectors";
+    }
+    return "'" + function.name + "' gives " + (vector ? "a vector" : "a float") + " here, but " + what + " holds "
+        + (vector ? "scalars" : "vectors");
 }
 
 std::vector<PyroResidentField>

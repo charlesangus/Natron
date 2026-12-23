@@ -1,0 +1,199 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_USDRestructure_h
+#define Engine_Nodes_Scene_USDRestructure_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
+
+// Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
+// Py_LIMITED_API, which USD's headers cannot be compiled under.
+
+#define PLUGINID_NATRON_USDRESTRUCTURE "USDRestructure"
+
+#define kUSDRestructureParamPrimPattern "primPattern"
+#define kUSDRestructureParamOperation "operation"
+#define kUSDRestructureParamNewParent "newParent"
+#define kUSDRestructureParamCreateParents "createParents"
+#define kUSDRestructureParamParentType "parentType"
+#define kUSDRestructureParamParentSpecifier "parentSpecifier"
+#define kUSDRestructureParamOnlyDefineMissing "onlyDefineMissing"
+#define kUSDRestructureParamMethod "method"
+#define kUSDRestructureParamInvalidRelocate "invalidRelocate"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief Restructures the namespace of its input scene: Reparent moves the prims Prim Pattern
+ * matches under New Parent, outermost matches first, a match under another match moving with it.
+ * Each move is authored in the node's layer as a USD relocate when Method allows and the move is
+ * valid as one (SceneOps::canRelocate()), and otherwise as a definition at the new path that
+ * internally references the old one, which is deactivated (SceneOps::authorMoves()).
+ * Relationships and connections that point into or out of a moved prim are retargeted.
+ *
+ * A target that already holds a prim, two matches with one target, a New Parent at or under a
+ * match, a missing New Parent with Create Parents off and an invalid pattern are node errors. A
+ * move Method Relocate cannot author is reported per Invalid Relocate.
+ **/
+class USDRestructure
+    : public NativeEffectBase,
+      public ScenePathMapping {
+public:
+    enum OperationEnum {
+        eOperationReparent = 0,
+        eOperationRename,
+        eOperationDuplicate,
+        eOperationRemoveArcs
+    };
+
+    enum ParentTypeEnum {
+        eParentTypeXform = 0,
+        eParentTypeScope,
+        eParentTypeNone
+    };
+
+    enum ParentSpecifierEnum {
+        eParentSpecifierDefine = 0,
+        eParentSpecifierOver
+    };
+
+    enum MethodEnum {
+        eMethodAuto = 0,
+        eMethodRelocate,
+        eMethodReference
+    };
+
+    enum InvalidRelocateEnum {
+        eInvalidRelocateDoNothing = 0,
+        eInvalidRelocateMessage,
+        eInvalidRelocateWarning,
+        eInvalidRelocateError
+    };
+
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Scene", .kind = eDataKindScene },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_USDRESTRUCTURE,
+        .label = "USDRestructure",
+        .description = "Restructure the scene's namespace. Reparent moves the prims a pattern selects (a USD path "
+                       "expression) under New Parent, with everything beneath them, and keeps the relationships and "
+                       "connections that point into or out of them. A move is authored as a USD relocate where that "
+                       "is valid, or as a reference to the old path, which is deactivated.",
+        .grouping = PLUGIN_GROUP_USD_EDIT,
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDRestructure.png",
+        .isWriter = false,
+        .outputKind = eDataKindScene,
+        .inputs = kInputs,
+        .primPathKnob = kUSDRestructureParamPrimPattern,
+        .primPathKnobTakesPattern = true,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new USDRestructure(node);
+    }
+
+    explicit USDRestructure(NodePtr node);
+
+    virtual ~USDRestructure();
+
+    // The node defines no prim of its own: the parents it creates hold no opinions of the node's.
+    virtual std::string getDefinedPrimPath() const OVERRIDE FINAL;
+
+    /**
+     * @brief Where the prim at outputPath in the node's scene was in input 0's scene, undoing the
+     * moves the knobs name (a pattern of plain paths) or the last evaluation authored. Empty for a
+     * path a move vacated and for any other input.
+     **/
+    virtual std::string mapToInputPath(int inputNb, const std::string& outputPath) const OVERRIDE FINAL;
+
+private:
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+    virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
+                                   ScenePayload* outputScene,
+                                   std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual SceneEvaluationContext getSceneInputContext(int inputNb,
+                                                        const SceneEvaluationContext& ctx,
+                                                        double time,
+                                                        ViewIdx view) const OVERRIDE FINAL;
+    virtual void mapSceneInputReach(int inputNb,
+                                    double time,
+                                    ViewIdx view,
+                                    const std::vector<std::string>& in,
+                                    std::vector<std::string>* out) const OVERRIDE FINAL;
+
+    void refreshKnobVisibility();
+
+    /**
+     * @brief The (source, target) paths of the moves the node makes on context at time and view:
+     * from the knobs alone when Prim Pattern is a union of plain paths, else what the last
+     * evaluation of context, or failing that of any context, authored for the same Prim Pattern
+     * and New Parent. False when there are none to tell.
+     **/
+    bool getMoves(double time,
+                  ViewIdx view,
+                  U64 context,
+                  std::vector<std::pair<std::string, std::string>>* moves) const;
+
+    // The moves each evaluation context last authored; defined in USDRestructure.cpp.
+    struct MoveMemo;
+
+    PrimSelector _primPattern;
+    KnobChoiceWPtr _operation;
+    KnobStringWPtr _newParent;
+    KnobBoolWPtr _createParents;
+    KnobChoiceWPtr _parentType;
+    KnobChoiceWPtr _parentSpecifier;
+    KnobBoolWPtr _onlyDefineMissing;
+    KnobChoiceWPtr _method;
+    KnobChoiceWPtr _invalidRelocate;
+    PrimPatternCache _matches;
+    std::unique_ptr<MoveMemo> _moveMemo;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_USDRestructure_h

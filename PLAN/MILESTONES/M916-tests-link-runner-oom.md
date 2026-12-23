@@ -55,8 +55,8 @@ Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after t
 - 2026-12-22, F33 - Graph Diff And Merge PR CI run 51147101039 (1359314948, main merged) (D3 L592).
 - 2026-12-23, M886 - Pyro Dissipate And Diffuse Microsolvers PR CI run 51148825981 (36f185861f), rerun (D3 L594).
 - 2026-12-23, F38 main-sync gate run 51183181666 (F38 + F26 MaterialX) (D3 L3).
-
 - 2026-12-23, M906 - Gate Flakes Round 2 repeat run 51242098389 (release, 1f31cd8e3e): Build · release died with exit 137 and "runner has received a shutdown signal" at 04:40, during the Tests/GuiTests compiles at the end of the build; rerun --failed.
+
 Remedies proposed in the inbox (D3 L3, L397, L470, L478, L515): a Ninja link job pool of depth 1 so the big link runs alone; `-Wl,--no-keep-memory`; mold or lld; splitting `Tests` into several executables; making the link wait for the compiles; `build.sh --measure-link-memory` / `tools/ci/local/measure-link-memory.sh` for sizing. Phase 916.1's tasks T1 and T2 cover measuring and choosing among the linker options and the remote pool; T4, T5 and T6 below cover the rest.
 
 ## Phase 916.1: Measure and apply

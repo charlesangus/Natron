@@ -79,10 +79,17 @@ meshSurface(const GridT& grid,
             out.faceVertexIndices.push_back(int(polygon[(size - k) % size]));
         }
     };
+    // Reserved once from the totals: a reserve per pool would reallocate on every one, copying quadratically.
+    std::size_t faceTotal = 0, cornerTotal = 0;
     for (std::size_t n = 0; n < mesher.polygonPoolListSize(); ++n) {
         const openvdb::tools::PolygonPool& pool = mesher.polygonPoolList()[n];
-        out.faceVertexCounts.reserve(out.faceVertexCounts.size() + pool.numQuads() + pool.numTriangles());
-        out.faceVertexIndices.reserve(out.faceVertexIndices.size() + pool.numQuads() * 4 + pool.numTriangles() * 3);
+        faceTotal += pool.numQuads() + pool.numTriangles();
+        cornerTotal += pool.numQuads() * 4 + pool.numTriangles() * 3;
+    }
+    out.faceVertexCounts.reserve(faceTotal);
+    out.faceVertexIndices.reserve(cornerTotal);
+    for (std::size_t n = 0; n < mesher.polygonPoolListSize(); ++n) {
+        const openvdb::tools::PolygonPool& pool = mesher.polygonPoolList()[n];
         for (std::size_t q = 0; q < pool.numQuads(); ++q) {
             addPolygon(pool.quad(q), 4);
         }

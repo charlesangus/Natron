@@ -152,7 +152,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 
 ## Phase 906.5: USDRenderViewerRefineTest
 
-- [ ] M906.P5.T1 — Check the refine suite on main, with M835's Cycles wait in place
+- [x] M906.P5.T1 — Check the refine suite on main, with M835's Cycles wait in place
   - files: `Tests/Scene/USDRender_Test.cpp` (`USDRenderViewerRefineTest` ~5013, `kRefineSamples` ~5016, `AViewerRequestTakesPartialPassesUntilTheFinalSamples` ~5187, `AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass` ~5229, `AnEngineLostTwiceRendersTheFinalSamplesWithAWarning` ~5365, `FirstPassPlaybackShowsOneUncachedPassPerFrameAndTheStoppedFrameRefines` ~5617), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (the Cycles "Rendering Done" wait M835.P8.T2 added, `checkCyclesFrame` ~664)
   - approach:
     - Run `--repeat-test USDRenderViewerRefine:30` on current main with `NATRON_TEST_PROBE=1` (the refine pass probe ~4013): on release at parallel 8, then on debug at parallel 8.
@@ -164,7 +164,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: the two run ids and FAILED counts are in Decisions.
   - size: M
 
-- [ ] M906.P5.T2 — Fix the refine race that remains
+- [x] M906.P5.T2 — (not needed) Fix the refine race that remains
   - files: as P5.T1's evidence: the refine path in `HydraRenderImpl.cpp` (~3700-4013) or `Tests/Scene/USDRender_Test.cpp`
   - approach:
     - Only if P5.T1 reproduced. From the logged pass sequence, decide whether a pass is published final short of `kRefineSamples` (product: fix it and add a check that a pass reported final always carries the full samples), or the test waits on the wrong signal (test: wait on the final pass's completion).
@@ -608,3 +608,5 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - 2026-12-23 — P2.T1 debug: the same repeat on main in debug, run 51239301002: passed 30 of 30, zero FAILED lines in the repeat. Worst stop fractions: STMap 0.137 (347 ms), LensDistortion 0.118, Roto 0.101, SplineWarp 0.070. With release (51227265996) also clean, M835's retry holds: **P2.T2 not needed**, checked off as such. STMap's worst (0.165 of 0.25, release) is inside the bound with margin, so no event-based abort for it either. The run's ctest failed only on `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (M908's, Scope: Out), reported to M908.
 - 2026-12-23 — P7.T5: `--repeat-test USDRenderRefine:30 --repeat-parallel 8` on main 93424c738d, release run 51250365006: passed 30 of 30, zero FAILED lines, and the full ctest had no retries. M846 ended the engine-lost flake.
 - 2026-12-23 — P4.T2 (code e93c17c8e4): debug `--repeat-test NatronUtilityCancelLatencyMeshes:30 --repeat-parallel 3`, run 51243065372: passed 30 of 30, zero FAILED lines, worst stop 65.9 ms (bound 500, half-bound 250). Its full debug ctest (1583 entries, all green): the three new entries took Meshes 140 s, Points 137 s, PixelPoints 56 s, against the old single suite's 296-404 s. Only retry: `USDRenderMoonRayTest` (M908's). Release repeat pending.
+- 2026-12-23 — P5.T1 debug: the same repeat on main in debug, run 51255749383: passed 30 of 30 (all iteration rc 0). With release clean too, **P5.T2 not needed**. That run's full debug ctest failed `NatronUtilityRasterPart4` (Timeout at 300 s, on main without P3.T1's kernel sharing; P3.T2/T3's case) and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (M908's).
+- 2026-12-23 — Inbox flake reports folded in (other PMs' gates): `USDRenderMoonRayTest` retry-only (51231222598, M908's); `NatronUtilityGoldenTest.TexturedSubdivisionGpu` retry-only in 51231222598, PR CI 51198126321 and 51245942904 (P9.T1's evidence); `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` retry-only in 51245942904 (79 s) and 51251496402 (126 s) (P7.T6's evidence); `NatronUtilityRasterPart4` retry-only in 51251496402 (P3.T2/T3).

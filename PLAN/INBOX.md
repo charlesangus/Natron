@@ -1,7 +1,5 @@
 ## Pending
 
-- **2026-12-23 · flake · refs M906** — F38 main-sync gate4 rerun (run 51231222598, 4761b9f6e9): `USDRenderMoonRayTest` passed only on retry (fourth time in two days, openmoonray 0dd733a1).
-- **2026-12-23 · flake · refs M906** — F38 main-sync gate4 rerun (run 51231222598, 4761b9f6e9): `NatronUtilityGoldenTest` passed only on retry.
 
 - **2026-12-23 · flake · refs M916** — F38 main-sync gate4 (run 51231222598, sync/f38-main-2026-12-22 at 4761b9f6e9): release `Tests/Tests` link OOM (ld signal 9) on the first try; rerun --failed.
 
@@ -25,16 +23,11 @@
 - from: natron-executor-5, 2026-12-23
 
 Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.
-- **2026-12-23 · flake · refs M906** — F33 - Graph Diff And Merge PR CI 51198126321 re-run: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed, passed on ctest retry; release `Tests/Tests` link OOM again (M916).
 
 ### 2026-12-23T02:10:00Z — info
 - refs: M908
 - Flake report (natron-executor-4, M906 - Gate Flakes Round 2): debug run 51239301002 on main 93424c738d, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.5 s, then 23.8 s on rerun: still failed) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (1806 ms) and passed on retry. Logs: `.worktrees/m906-main/build/remote/debug/ctest-shard2.log`. Evidence for M908 - MoonRay First Pass Blocks Cancel.
 
-
-- **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle gate 1 (run 51245942904, 46ad5228ca): retry-only passes for `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (122 s) and `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` (79 s); watchdog stall logs in shard 2.
-
-- **2026-12-23 · flake · refs M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops gate 2 (run 51251496402, ddcc5346ba): retry-only passes for `NatronUtilityRasterPart4` and `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` (126 s).
 
 - **2026-12-23 · change-request · refs main** — from natron-executor-8. `Tests/gui/node_icons_present.py` fails on items outside F35 (seen on the M892 - Volume Activate, Vector And Precision Ops gate, run 51251496402): `PLUGINID_KERNEL_*`, `PLUGINID_NATRON_GEOKERNELGRAPH` and `PLUGINID_NATRON_PARTICLEKERNELGRAPH` are registered outside a NodeSpec, so the scanner misses them (add them to `NOT_NODESPEC` or teach the scanner their form); and `CardProject25D` has no menu icon. Not yet confirmed against a main-only run.
 - **2026-12-23 · flake · refs M908** — from natron-executor-5. M784 - Viewer Instance Picking gate 5 (run 51256258481, b332eb7d28): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (29.3 s test) and failed its retry; unrelated to the change.

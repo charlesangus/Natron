@@ -152,10 +152,12 @@ public:
     virtual std::string getDefinedPrimPath() const OVERRIDE FINAL;
 
     /**
-     * @brief For a path at or under a graft, the path in Source (input 1) it was grafted from and
-     * nothing in Main (input 0); for any other path, the same path in Main and nothing in Source.
-     * The grafts are those the last evaluation authored for the same knobs, or else those the
-     * knobs alone give, without the suffixes Make Unique takes from Main's prims.
+     * @brief For a path at or under a graft, the path in Source (input 1) it was grafted from, and
+     * the same path in Main (input 0) when the graft composed with a prim Main held there, else
+     * nothing; for a path under the Materials Scope root passed through, the same path in both;
+     * for any other path, the same path in Main and nothing in Source. The grafts are those the
+     * last evaluation authored for the same knobs, or else those the knobs alone give, without the
+     * suffixes Make Unique takes from Main's prims: those are learned on the first evaluation.
      **/
     virtual std::string mapToInputPath(int inputNb, const std::string& outputPath) const OVERRIDE FINAL;
 
@@ -194,11 +196,16 @@ private:
      * @brief The (source, grafted) paths of the grafts on context at time and view, in row order:
      * what the last evaluation of context, or failing that of any context, authored for the same
      * knobs, else what the knobs alone give. False when the knobs name none or are invalid.
+     * composed, when given, receives the grafted paths that composed with a prim Main held there,
+     * and passedThrough the name of the root passed through at its own path, both as that
+     * evaluation found them and empty when the knobs alone give the grafts.
      **/
     bool getGrafts(double time,
                    ViewIdx view,
                    U64 context,
-                   std::vector<std::pair<std::string, std::string>>* grafts) const;
+                   std::vector<std::pair<std::string, std::string>>* grafts,
+                   std::vector<std::string>* composed = nullptr,
+                   std::string* passedThrough = nullptr) const;
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

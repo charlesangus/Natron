@@ -173,7 +173,7 @@ links for Duplicate.
   copies of a match share one prototype. A copy's own properties can still change,
   but not the prims under it.
 - **Translate, Rotate, Scale, Uniform Scale, Rotate Order** (`translate`, `rotate`,
-  `scale`, `uniformScale`, `rotateOrder`) and **Pivot Translate** (`pivot`): a
+  `scale`, `uniformScale`, `rotateOrder`) and **Pivot** (`pivot`): a
   transform given to each copy as an `xformOp:transform:duplicate` op, first in its
   op order, so it applies after the match's own ops, which follow it. The pivot is the
   point the rotation and scale are about, in the parent's space. An animated knob

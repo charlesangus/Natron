@@ -49,6 +49,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDReference.h"
@@ -127,6 +128,18 @@ const char* const kAsset = "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n)\n"
                            "def Xform \"Asset\"\n{\n"
                            "    def Xform \"Geo\"\n    {\n        def Mesh \"m\"\n        {\n        }\n    }\n"
                            "    def Scope \"Look\"\n    {\n        rel target = </Asset/Geo/m>\n    }\n}\n";
+
+// kAsset with a link from inside Geo to outside it.
+const char* const kLinkedAsset = "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n)\n"
+                                 "def Xform \"Asset\"\n{\n"
+                                 "    def Xform \"Geo\"\n    {\n        def Mesh \"m\"\n        {\n            rel look = </Asset/Look>\n        }\n    }\n"
+                                 "    def Scope \"Look\"\n    {\n        rel target = </Asset/Geo/m>\n    }\n}\n";
+
+const char* const kVariantArcScene = "#usda 1.0\n"
+                                     "def Xform \"World\"\n{\n"
+                                     "    def Xform \"vr\" (\n        variants = {\n            string look = \"withRef\"\n        }\n        prepend variantSets = \"look\"\n    )\n    {\n"
+                                     "        variantSet \"look\" = {\n            \"withRef\" (\n                references = @./asset.usda@</Asset>\n            ) {\n            }\n        }\n    }\n"
+                                     "}\n";
 
 const char* const kNestedAsset = "#usda 1.0\n(\n    defaultPrim = \"Outer\"\n)\n"
                                  "def Xform \"Outer\"\n{\n"
@@ -394,13 +407,13 @@ protected:
     }
 
     // A USDRead of kArcScene, with the files it composes, written into _tmp.
-    NodePtr arcScene()
+    NodePtr arcScene(const char* text = kArcScene)
     {
         EXPECT_TRUE(_tmp.isValid());
         EXPECT_TRUE(writeFile(_tmp.path() + QString::fromUtf8("/asset.usda"), kAsset));
         EXPECT_TRUE(writeFile(_tmp.path() + QString::fromUtf8("/nested.usda"), kNestedAsset));
         const QString path = _tmp.path() + QString::fromUtf8("/arcs.usda");
-        EXPECT_TRUE(writeFile(path, kArcScene));
+        EXPECT_TRUE(writeFile(path, text));
         NodePtr reader = node(PLUGINID_NATRON_USDREAD, "Read1");
         if (reader) {
             KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
@@ -443,12 +456,12 @@ protected:
         return count;
     }
 
-    // A USDReference of kAsset at /World/Asset, written into _tmp.
-    NodePtr referencedAsset()
+    // A USDReference of text, kAsset by default, at /World/Asset, written into _tmp.
+    NodePtr referencedAsset(const char* text = kAsset)
     {
         EXPECT_TRUE(_tmp.isValid());
         const QString path = _tmp.path() + QString::fromUtf8("/asset.usda");
-        EXPECT_TRUE(writeFile(path, kAsset));
+        EXPECT_TRUE(writeFile(path, text));
         NodePtr reference = node(PLUGINID_NATRON_USDREFERENCE, "Reference1");
         if (reference) {
             KnobString* primPath = getKnob<KnobString>(reference, kSceneParamPrimPath);
@@ -634,6 +647,74 @@ TEST_F(USDRestructureTest, AutoRelocatesAReferencedChildAndReferencesALocalPrim)
     EXPECT_FALSE(referenced->hasPersistentMessage());
 }
 
+TEST_F(USDRestructureTest, ARelocateAuthorsNoLinksUnderItsTarget)
+{
+    NodePtr reference = referencedAsset(kLinkedAsset);
+    ASSERT_TRUE(bool(reference));
+    NodePtr relocated = restructure(reference, "/World/Asset/Geo", "/World/grp");
+    ASSERT_TRUE(bool(relocated));
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(relocated);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(primAt(stage, "/World/grp/Geo/m").IsDefined());
+    for (const char* path : { "/World/grp/Geo", "/World/grp/Geo/m", "/World/Asset/Look" }) {
+        for (const PXR_NS::SdfPrimSpecHandle& spec : primAt(stage, path).GetPrimStack()) {
+            EXPECT_NE(std::string::npos, spec->GetLayer()->GetIdentifier().find("asset.usda")) << path << " " << spec->GetLayer()->GetIdentifier();
+        }
+    }
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/Asset/Look") }), targetsOf(stage, "/World/grp/Geo/m", "look"));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/grp/Geo/m") }), targetsOf(stage, "/World/Asset/Look", "target"));
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(relocated, &payload, &error)) << error;
+    stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    std::string reason;
+    EXPECT_TRUE(SceneOps::canRelocate(payload, stage, PXR_NS::SdfPath("/World/grp/Geo"), PXR_NS::SdfPath("/World/elsewhere"), &reason)) << reason;
+    EXPECT_FALSE(relocated->hasPersistentMessage());
+}
+
+TEST_F(USDRestructureTest, TheMappingFollowsOnlyTheAuthoredMoves)
+{
+    NodePtr reader = localScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr restructured = restructure(reader, "/World/a /World/nope", "/grp");
+    ASSERT_TRUE(bool(restructured));
+    ASSERT_TRUE(bool(composeNode(restructured)));
+    const ScenePathMapping* mapping = dynamic_cast<const ScenePathMapping*>(restructured->getEffectInstance().get());
+    ASSERT_TRUE(mapping != NULL);
+    EXPECT_EQ(std::string("/World/a/m"), mapping->mapToInputPath(0, "/grp/a/m"));
+    EXPECT_EQ(std::string("/grp/nope"), mapping->mapToInputPath(0, "/grp/nope"));
+    EXPECT_EQ(std::string("/World/nope"), mapping->mapToInputPath(0, "/World/nope"));
+
+    // A failed evaluation of the same knobs moves nothing, so the mapping forgets the move.
+    getKnob<KnobString>(restructured, kUSDRestructureParamPrimPattern)->setValue(std::string("/World/a"));
+    ASSERT_TRUE(bool(composeNode(restructured)));
+    EXPECT_EQ(std::string("/World/a"), mapping->mapToInputPath(0, "/grp/a"));
+    setChoice(restructured, kUSDRestructureParamMethod, (int)USDRestructure::eMethodRelocate);
+    setChoice(restructured, kUSDRestructureParamInvalidRelocate, (int)USDRestructure::eInvalidRelocateError);
+    expectError(restructured, "relocated");
+    EXPECT_EQ(std::string("/grp/a"), mapping->mapToInputPath(0, "/grp/a"));
+    EXPECT_EQ(std::string("/World/a"), mapping->mapToInputPath(0, "/World/a"));
+
+    // So does a refused relocate that only warns, leaving the prim where it is.
+    setChoice(restructured, kUSDRestructureParamInvalidRelocate, (int)USDRestructure::eInvalidRelocateWarning);
+    ASSERT_TRUE(bool(composeNode(restructured)));
+    EXPECT_EQ(std::string("/World/a"), mapping->mapToInputPath(0, "/World/a"));
+}
+
+TEST_F(USDRestructureTest, PivotIsLabelledByItsScriptName)
+{
+    NodePtr reader = localScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr restructured = restructure(reader, "/World/a", "/grp");
+    ASSERT_TRUE(bool(restructured));
+    KnobDouble* pivot = getKnob<KnobDouble>(restructured, kUSDRestructureParamPivot);
+    ASSERT_TRUE(pivot != NULL);
+    EXPECT_EQ(std::string("Pivot"), pivot->getLabel());
+}
+
 TEST_F(USDRestructureTest, MethodRelocateWithErrorFailsOnALocalPrim)
 {
     NodePtr reader = localScene();
@@ -682,6 +763,24 @@ TEST_F(USDRestructureTest, RemoveArcsClearsALocalReferenceAndAnInherit)
     ASSERT_TRUE(bool(stage));
     EXPECT_FALSE(primAt(stage, "/World/r/fromClass").IsValid());
     EXPECT_EQ(0, countArcs(stage, "/World/r", SceneOps::ScenePrimArc::eInherit));
+    EXPECT_FALSE(removed->hasPersistentMessage());
+}
+
+TEST_F(USDRestructureTest, RemoveArcsClearsAReferenceInsideASelectedVariant)
+{
+    NodePtr reader = arcScene(kVariantArcScene);
+    ASSERT_TRUE(bool(reader));
+    PXR_NS::UsdStageRefPtr before = composeNode(reader);
+    ASSERT_TRUE(bool(before));
+    ASSERT_TRUE(primAt(before, "/World/vr/Geo/m").IsDefined());
+
+    NodePtr removed = removeArcs(reader, "/World/vr");
+    ASSERT_TRUE(bool(removed));
+    PXR_NS::UsdStageRefPtr stage = composeNode(removed);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(primAt(stage, "/World/vr").IsDefined());
+    EXPECT_FALSE(primAt(stage, "/World/vr/Geo").IsValid());
+    EXPECT_EQ(0, countArcs(stage, "/World/vr", SceneOps::ScenePrimArc::eReference));
     EXPECT_FALSE(removed->hasPersistentMessage());
 }
 

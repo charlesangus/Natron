@@ -553,6 +553,28 @@ TEST_F(USDGraftTest, MainPrimsWinOrTakeTheSuffix)
     EXPECT_TRUE(primAt(stage, "/taken/sphere_1/child").IsValid());
 }
 
+TEST_F(USDGraftTest, AComposedGraftMapsToBothInputs)
+{
+    NodePtr node = graft();
+    ASSERT_TRUE(bool(node));
+    setCount(node, 2);
+    setRow(node, 1, "/geo/sphere", "taken");
+    setRow(node, 2, "/alt/sphere", "new");
+
+    ASSERT_TRUE(bool(composeNode(node)));
+    const ScenePathMapping* mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
+    ASSERT_TRUE(mapping != NULL);
+    EXPECT_EQ(std::string("/taken/sphere/mainChild"), mapping->mapToInputPath(0, "/taken/sphere/mainChild"));
+    EXPECT_EQ(std::string("/geo/sphere/child"), mapping->mapToInputPath(1, "/taken/sphere/child"));
+    EXPECT_EQ(std::string(), mapping->mapToInputPath(0, "/new/sphere/altChild"));
+    EXPECT_EQ(std::string("/alt/sphere/altChild"), mapping->mapToInputPath(1, "/new/sphere/altChild"));
+
+    setBool(node, kUSDGraftParamMakeUnique, true);
+    ASSERT_TRUE(bool(composeNode(node)));
+    EXPECT_EQ(std::string(), mapping->mapToInputPath(0, "/taken/sphere_1/child"));
+    EXPECT_EQ(std::string("/geo/sphere/child"), mapping->mapToInputPath(1, "/taken/sphere_1/child"));
+}
+
 TEST_F(USDGraftTest, MissingSourceWarnsAndGraftsNothing)
 {
     NodePtr node = graft();
@@ -630,6 +652,11 @@ TEST_F(USDGraftTest, BindingIntoMaterialsIsCarried)
     ASSERT_EQ(1u, bindings.size());
     EXPECT_EQ(PXR_NS::SdfPath("/materials/mat"), bindings[0]);
     EXPECT_TRUE(primAt(stage, "/materials/mat").IsValid());
+
+    const ScenePathMapping* mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
+    ASSERT_TRUE(mapping != NULL);
+    EXPECT_EQ(std::string("/materials/mat"), mapping->mapToInputPath(0, "/materials/mat"));
+    EXPECT_EQ(std::string("/materials/mat"), mapping->mapToInputPath(1, "/materials/mat"));
 }
 
 TEST_F(USDGraftTest, UnconnectedSourcePassesMainThrough)
@@ -814,6 +841,111 @@ TEST_F(USDGraftTest, KeepPositionFollowsAnAnimatedSourceParent)
         EXPECT_LT(maxDifference(worldAt(stage, "/dest/item", time), worldAt(source, "/parent/item", time)), 1e-9) << time;
     }
     EXPECT_GT(maxDifference(worldAt(stage, "/dest/item", 1.), worldAt(stage, "/dest/item", 3.)), 1.);
+}
+
+namespace {
+const char* const kNestedKeepSource = "#usda 1.0\n(\n    timeCodesPerSecond = 24\n)\n"
+                                      "def Xform \"parent\"\n{\n"
+                                      "    double3 xformOp:translate = (3, -2, 5)\n"
+                                      "    float3 xformOp:rotateXYZ = (20, 35, -50)\n"
+                                      "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                                      "    def Xform \"item\"\n    {\n"
+                                      "        double3 xformOp:translate = (1, 2, 3)\n"
+                                      "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                      "    }\n}\n"
+                                      "def Xform \"other\"\n{\n"
+                                      "    double3 xformOp:translate = (-6, 4, 2)\n"
+                                      "    double3 xformOp:scale = (1.5, 0.5, 2)\n"
+                                      "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n"
+                                      "    def Xform \"inner\"\n    {\n"
+                                      "        double3 xformOp:translate = (2, 0, -1)\n"
+                                      "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                      "    }\n}\n";
+
+const char* const kComposedKeepMain = "#usda 1.0\n(\n    timeCodesPerSecond = 24\n)\n"
+                                      "def Xform \"dest\"\n{\n"
+                                      "    double3 xformOp:translate = (7, 1, -4)\n"
+                                      "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                      "    def Xform \"item\"\n    {\n"
+                                      "        double3 xformOp:scale = (2, 2, 2)\n"
+                                      "        uniform token[] xformOpOrder = [\"xformOp:scale\"]\n"
+                                      "    }\n}\n";
+
+const char* const kKeepMain48 = "#usda 1.0\n(\n    timeCodesPerSecond = 48\n)\n"
+                                "def Xform \"dest\"\n{\n"
+                                "    double3 xformOp:scale = (2, 3, 4)\n"
+                                "    double3 xformOp:translate = (7, 1, -4)\n"
+                                "    uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n}\n";
+} // anonymous namespace
+
+TEST_F(USDGraftTest, KeepPositionUnderAnotherRowsGraft)
+{
+    NodePtr node = keepGraft(kNestedKeepSource, kKeepMain, "/parent/item", true);
+    ASSERT_TRUE(bool(node));
+    setCount(node, 2);
+    setRow(node, 2, "/other/inner", "dest/item");
+    const KnobBoolPtr keepKnob = rowKnob<KnobBool>(node, kUSDGraftRowKeepPosition, 2);
+    ASSERT_TRUE(bool(keepKnob));
+    keepKnob->setValue(true);
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ScenePayload sourcePayload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node->getInput(1), &sourcePayload, &error)) << error;
+    const PXR_NS::UsdStageRefPtr source = SceneOps::compose(sourcePayload);
+    ASSERT_TRUE(bool(source));
+    ASSERT_TRUE(primAt(stage, "/dest/item/inner").IsValid());
+
+    EXPECT_LT(maxDifference(worldAt(stage, "/dest/item", 1.), worldAt(source, "/parent/item", 1.)), 1e-9);
+    EXPECT_LT(maxDifference(worldAt(stage, "/dest/item/inner", 1.), worldAt(source, "/other/inner", 1.)), 1e-9);
+}
+
+TEST_F(USDGraftTest, KeepPositionKeepsMainsOpOrderOnAComposedPrim)
+{
+    NodePtr node = keepGraft(kKeepSource, kComposedKeepMain, "/parent/item", true);
+    ASSERT_TRUE(bool(node));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    ScenePayload sourcePayload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node->getInput(1), &sourcePayload, &error)) << error;
+    const PXR_NS::UsdStageRefPtr source = SceneOps::compose(sourcePayload);
+    ASSERT_TRUE(bool(source));
+
+    PXR_NS::VtTokenArray order;
+    PXR_NS::UsdGeomXformable(primAt(stage, "/dest/item")).GetXformOpOrderAttr().Get(&order);
+    ASSERT_EQ(2u, order.size());
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:transform:graftKeep"), order[0]);
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:scale"), order[1]);
+    PXR_NS::GfMatrix4d scale;
+    scale.SetScale(2.);
+    EXPECT_LT(maxDifference(worldAt(stage, "/dest/item", 1.), scale * worldAt(source, "/parent", 1.)), 1e-9);
+}
+
+TEST_F(USDGraftTest, KeepPositionFollowsAnOffsetSourceAcrossTimeCodesPerSecond)
+{
+    setFrameRange(11, 13);
+    NodePtr node = keepGraft(kAnimatedKeepSource, kKeepMain48, "/parent/item", true);
+    ASSERT_TRUE(bool(node));
+    KnobDouble* offsetKnob = getKnob<KnobDouble>(node, kUSDGraftParamFrameOffset);
+    ASSERT_TRUE(offsetKnob != NULL);
+    offsetKnob->setValue(10.);
+    // The whole parent, grafted where Main has no transform, shows how USD maps Source's time
+    // onto Main's through the same offset, so it tells where the kept item must be.
+    setCount(node, 2);
+    setRow(node, 2, "/parent", "ref");
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+    ASSERT_TRUE(bool(stage));
+    std::vector<double> times;
+    primAt(stage, "/dest/item").GetAttribute(PXR_NS::TfToken("xformOp:transform:graftKeep")).GetTimeSamples(&times);
+    ASSERT_EQ(3u, times.size());
+    for (double time : times) {
+        EXPECT_LT(maxDifference(worldAt(stage, "/dest/item", time), worldAt(stage, "/ref/parent/item", time)), 1e-9) << time;
+    }
+    EXPECT_GT(maxDifference(worldAt(stage, "/dest/item", times.front()), worldAt(stage, "/dest/item", times.back())), 1.);
 }
 
 TEST_F(USDGraftTest, KeepPositionOffAuthorsNoOp)

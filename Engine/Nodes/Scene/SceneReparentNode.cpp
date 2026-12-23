@@ -45,11 +45,24 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+PXR_NS::SdfPath
+absolutePath(const std::string& text)
+{
+    if (!PXR_NS::SdfPath::IsValidPathString(text)) {
+        return PXR_NS::SdfPath();
+    }
+    const PXR_NS::SdfPath path(text);
+
+    return (path.IsAbsoluteRootPath() || (path.IsAbsolutePath() && path.IsPrimPath())) ? path : PXR_NS::SdfPath();
+}
+
+// An invalid path becomes an empty one, which the move mapping treats as unknown: the load set is
+// dropped and the reach widens to the whole scene.
 std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>
 wrapMoves(const std::string& wrapped,
           const std::string& moved)
 {
-    return std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>(1, std::make_pair(PXR_NS::SdfPath(wrapped), PXR_NS::SdfPath(moved)));
+    return std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>(1, std::make_pair(absolutePath(wrapped), absolutePath(moved)));
 }
 
 enum KindEnum {
@@ -255,6 +268,12 @@ SceneReparentNode::mapToInputPath(int inputNb,
     }
 
     return path.HasPrefix(moved) ? path.ReplacePrefix(moved, wrapped).GetString() : path.GetString();
+}
+
+bool
+SceneReparentNode::contributesFromInput(int inputNb) const
+{
+    return (inputNb == 0) || ((inputNb > 0) && !isWrapping());
 }
 
 bool

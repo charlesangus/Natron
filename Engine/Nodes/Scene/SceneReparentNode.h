@@ -98,6 +98,7 @@ public:
      * followed.
      **/
     virtual std::string mapToInputPath(int inputNb, const std::string& outputPath) const OVERRIDE FINAL;
+    virtual bool contributesFromInput(int inputNb) const OVERRIDE FINAL;
 
 protected:
     explicit SceneReparentNode(NodePtr node);

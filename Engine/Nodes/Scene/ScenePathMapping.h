@@ -50,6 +50,15 @@ public:
      * inputNb. Empty when that input does not contribute the path, which ends the walk through it.
      **/
     virtual std::string mapToInputPath(int inputNb, const std::string& outputPath) const = 0;
+
+    /**
+     * @brief Whether any prim of the node's scene comes from input inputNb. A walk that looks for
+     * any prim of a kind, rather than one path, skips the inputs this is false for.
+     **/
+    virtual bool contributesFromInput(int inputNb) const
+    {
+        return inputNb >= 0;
+    }
 };
 
 NATRON_NAMESPACE_EXIT

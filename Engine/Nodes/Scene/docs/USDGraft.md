@@ -77,6 +77,9 @@ already has `/World/new/sphere`:
 - Make Unique on: the graft is `/World/new/sphere_1`, and Main's sphere is untouched. A second
   row grafting another `sphere` to the same place gets `/World/new/sphere_2`.
 
+The suffixes depend on Main's prims, so they are learned when the node first evaluates. Before
+that, a path the viewer or an upstream lookup maps through the node is taken as unsuffixed.
+
 ## Frame offset
 
 One time offset applies to the samples of every row's grafted prims. It is authored on the graft
@@ -101,7 +104,11 @@ With Keep Position on, a row's grafted prim stays where it is in Source's world 
 new parent puts it. The node authors a transform op, `xformOp:transform:graftKeep`, first in the
 grafted prim's op order and in a layer above the graft. It cancels the difference between the
 world transforms of the two parents: the inverse of the destination parent's world transform times
-the Source parent's. It is sampled at every frame of the project range when either parent's
+the Source parent's. The destination parent is taken as the grafted scene has it, so a row grafted
+under another row's graft follows that graft and its own kept position. Where a graft composes with
+a prim of Main (Make Unique off), the op joins the composed op order, which is Main's when Main
+authors one, so Main's transform is kept and the prim moves with it to the Source parent's place.
+It is sampled at every frame of the project range when either parent's
 transform might change in time, and authored as a single value otherwise. With Keep Position off,
 the prim takes its new parent's transform. A grafted prim that is not transformable gets a node
 warning and no op.
@@ -135,7 +142,8 @@ Errors fail the scene action.
 - `Source <n>: Destination Path "<value>" is not a prim path under Prim Path, such as new/ball.`
 - `Source <n> would graft <path> at /: give it a Destination Path, a Prim Path, or turn on
   Destination As Parent.`
-- `USD could not compose the Source scene.` and `USD could not compose the Main scene.`
+- `USD could not compose the Source scene.`, `USD could not compose the Main scene.` and `USD
+  could not compose the grafted scene.`
 - `Could not graft the Source prims.`
 - `USD could not author the parent <path>.`, `USD could not author the position of <path>.` and
   `USD could not author the material of <path>.`, for failures writing the node's layers.
@@ -143,6 +151,7 @@ Errors fail the scene action.
 Warnings leave the rest of the scene intact and clear when the cause does.
 
 - `Source <n>: the Source scene has no prim at <path>, so the row grafts nothing.`
+- `Source <n>: <path> could not be grafted, so the row grafts nothing.`
 - `Source <n>: <path> is not transformable, so its position is not kept.`
 - `Source <n>: the material <path> bound to <path> lies outside the Materials Scope and every
   grafted prim, so it is not kept.`

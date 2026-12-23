@@ -7108,8 +7108,9 @@ canRelocate(const ScenePayload& payload,
         return refuse(sourceText + " is an instance prototype, which USD cannot relocate.");
     }
 
-    // USD ignores every opinion the local stack holds at a relocate's source, so a prim it defines
-    // or overrides there, a sublayered file's included, would lose them.
+    // USD ignores every opinion the local stack holds at or below a relocate's source, so a prim it
+    // defines or overrides there, a sublayered file's included, would lose them. A layer holding a
+    // spec below the source holds one at it too, since Sdf keeps every spec's parent.
     const std::set<const PXR_NS::SdfLayer*> local = localStackLayers(payload, stage);
     for (const PXR_NS::SdfLayer* layer : local) {
         if (layer->HasSpec(source)) {
@@ -7458,7 +7459,8 @@ mapMovedPathToInput(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath
 void
 gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
                     const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
-                    std::vector<SceneMoveRetarget>* retargets)
+                    std::vector<SceneMoveRetarget>* retargets,
+                    const std::vector<bool>& relocated)
 {
     retargets->clear();
     if (!stage || moves.empty()) {
@@ -7486,17 +7488,19 @@ gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
             }
             // Move by move, as the references compose them: one carries the targets under its
             // source for a property under it and drops the rest, and none re-points a property
-            // outside it.
+            // outside it. A relocate re-points them all itself.
             PXR_NS::SdfPath propertyPath = property.GetPath();
             bool changes = false;
-            for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+            for (std::size_t m = 0; m < moves.size(); ++m) {
+                const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move = moves[m];
                 const bool inside = propertyPath.HasPrefix(move.first);
+                const bool relocate = (m < relocated.size()) && relocated[m];
                 for (PXR_NS::SdfPath& target : retarget.targets) {
                     if (target.HasPrefix(move.first)) {
                         target = target.ReplacePrefix(move.first, move.second);
-                        changes = changes || !inside;
+                        changes = changes || (!inside && !relocate);
                     } else {
-                        changes = changes || inside;
+                        changes = changes || (inside && !relocate);
                     }
                 }
                 if (inside) {

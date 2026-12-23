@@ -188,17 +188,11 @@ public:
     };
 
     enum SourceModeEnum {
-        // The matches are deactivated, and the copies authored active.
         eSourceModeDeactivate = 0,
-        // The matches are made invisible, and the copies authored visible (inherited).
         eSourceModeHide,
-        // Each match is copy 0 and is left as it is; Total Number counts it.
         eSourceModeFirstDuplicate,
-        // The matches are made classes (abstract); the copies get nothing more.
         eSourceModeClasses,
-        // The matches are inactive already; the copies are authored active.
         eSourceModeDeactivated,
-        // The matches are invisible already; the copies are authored visible (inherited).
         eSourceModeHidden
     };
 

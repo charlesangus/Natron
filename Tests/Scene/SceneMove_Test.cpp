@@ -575,6 +575,29 @@ TEST(SceneMoveTest, PrimsTheScenesOwnLayersHoldCannotBeRelocated)
     EXPECT_NE(std::string::npos, reason.find("scene.usda")) << reason;
 }
 
+TEST(SceneMoveTest, ALocalOpinionBelowTheSourceRefusesTheRelocate)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string assetPath = tmp.filePath(QString::fromUtf8("asset.usda")).toStdString();
+    ASSERT_TRUE(writeFile(assetPath, kRelocAsset));
+    RelocScene scene;
+    ASSERT_TRUE(relocScene(assetPath, &scene));
+
+    const char* const overs[] = {
+        "over \"World\"\n{\n    over \"Asset\"\n    {\n        over \"Geo\"\n        {\n            over \"m\"\n            {\n                custom double size = 2\n            }\n        }\n    }\n}\n",
+        "over \"World\"\n{\n    over \"Asset\" (\n        variants = {\n            string look = \"a\"\n        }\n        prepend variantSets = \"look\"\n    )\n    {\n        variantSet \"look\" = {\n            \"a\" {\n                over \"Geo\"\n                {\n                    over \"m\"\n                    {\n                    }\n                }\n            }\n        }\n    }\n}\n",
+    };
+    for (const char* over : overs) {
+        const ScenePayload edited = SceneOps::appendLayer(scene.input, nodeLayer(over), 4);
+        const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(edited);
+        ASSERT_TRUE(static_cast<bool>(stage));
+        std::string reason;
+        EXPECT_FALSE(SceneOps::canRelocate(edited, stage, PXR_NS::SdfPath("/World/Asset/Geo"), PXR_NS::SdfPath("/World/Moved"), &reason)) << over;
+        EXPECT_FALSE(reason.empty()) << over;
+    }
+}
+
 TEST(SceneMoveTest, RelocateComposesAfterItsRootIsGrafted)
 {
     QTemporaryDir tmp;

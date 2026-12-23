@@ -442,7 +442,6 @@ authorVisibility(const PXR_NS::SdfPrimSpecHandle& spec,
     return attribute && attribute->SetDefaultValue(PXR_NS::VtValue(value));
 }
 
-// What the memo keys a Rename's moves by, in the place of New Parent.
 std::string
 getParentTypeName(int type)
 {
@@ -1060,7 +1059,7 @@ USDRestructure::initializeKnobs()
                                "own properties can still change, but not the prims under it."));
     _transform.create(this, page);
     {
-        KnobDoublePtr pivot = createKnob<KnobDouble>(tr("Pivot Translate"), 3);
+        KnobDoublePtr pivot = createKnob<KnobDouble>(tr("Pivot"), 3);
         pivot->setName(kUSDRestructureParamPivot);
         pivot->setHintToolTip(tr("The point the rotation and scale are about, in the space the transform applies in: the "
                                  "parent's space, after the match's own ops."));
@@ -1281,6 +1280,11 @@ USDRestructure::getMoves(double time,
     if (!PrimSelector::getReach(pattern, &reach, &error)) {
         return false;
     }
+    // Once rendered, the memo holds the moves actually authored, which leave out literals with no
+    // prim, collisions and refused relocates.
+    if (_moveMemo->find(context, pattern, newParentText, moves)) {
+        return !moves->empty();
+    }
     if (reach.literalOnly) {
         std::vector<PXR_NS::SdfPath> sources;
         for (const std::string& literal : reach.literals) {
@@ -1296,7 +1300,7 @@ USDRestructure::getMoves(double time,
         return !moves->empty();
     }
 
-    return _moveMemo->find(context, pattern, newParentText, moves) && !moves->empty();
+    return false;
 }
 
 std::string
@@ -1354,11 +1358,6 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
                             ScenePayload* outputScene,
                             std::string* errorMessage)
 {
-    const auto fail = [this, errorMessage]() {
-        setPersistentMessage(eMessageTypeError, *errorMessage);
-
-        return eStatusFailed;
-    };
     const auto choiceValue = [](const KnobChoiceWPtr& weak,
                                 int defaultValue) {
         KnobChoicePtr knob = weak.lock();
@@ -1377,12 +1376,35 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     const bool reparent = operation == (int)eOperationReparent;
     const bool removeArcs = operation == (int)eOperationRemoveArcs;
     const std::string pattern = _primPattern.getExpression();
+    KnobStringPtr newParentKnob = _newParent.lock();
+    const std::string newParentText = newParentKnob ? newParentKnob->getValue() : std::string();
+    KnobStringPtr oldNameKnob = _oldName.lock();
+    KnobStringPtr newNameKnob = _newName.lock();
+    const std::string oldName = oldNameKnob ? oldNameKnob->getValue() : std::string();
+    const std::string newName = newNameKnob ? newNameKnob->getValue() : std::string();
+    const auto rememberMoves = [&](const MoveList& authored) {
+        MoveMemo::Entry entry;
+        entry.context = args.context.id;
+        entry.pattern = pattern;
+        entry.newParent = rename ? renameMemoKey(oldName, newName) : newParentText;
+        entry.moves = toMoveText(authored);
+        _moveMemo->store(entry);
+    };
+    // A pass-through or a failure moves nothing, so the mapping must stop following older moves.
+    const auto passThrough = [&]() {
+        rememberMoves(MoveList());
+    };
+    const auto fail = [this, errorMessage, &passThrough]() {
+        passThrough();
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    };
+
     const bool blank = PrimSelector::isBlank(pattern);
     if (!blank && !PrimSelector::validate(pattern, errorMessage)) {
         return fail();
     }
-    KnobStringPtr newParentKnob = _newParent.lock();
-    const std::string newParentText = newParentKnob ? newParentKnob->getValue() : std::string();
     PXR_NS::SdfPath newParent;
     if (reparent && !parseNewParent(newParentText, tr("New Parent"), &newParent, errorMessage)) {
         return fail();
@@ -1395,10 +1417,6 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
             return fail();
         }
     }
-    KnobStringPtr oldNameKnob = _oldName.lock();
-    KnobStringPtr newNameKnob = _newName.lock();
-    const std::string oldName = oldNameKnob ? oldNameKnob->getValue() : std::string();
-    const std::string newName = newNameKnob ? newNameKnob->getValue() : std::string();
     if (rename && !blank && PrimSelector::isBlank(newName)) {
         *errorMessage = tr("New Name is empty.").toStdString();
 
@@ -1406,6 +1424,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     }
     const ScenePayload upstream = args.getInputScene(0);
     if (blank || (reparent && newParent.IsEmpty()) || (separateDestination && destination.IsEmpty()) || upstream.isEmpty()) {
+        passThrough();
         *outputScene = upstream;
         clearPersistentMessage(false);
 
@@ -1472,6 +1491,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         warnings += QString::fromStdString(referenceWarnings);
     }
     if (sources.empty()) {
+        passThrough();
         *outputScene = upstream;
         setPersistentMessage(eMessageTypeWarning, SceneNodeAuthoring::describeNoMatch(pattern, found, tr("the scene is passed through unchanged").toStdString()));
 
@@ -1636,8 +1656,10 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         if (inputContext.reach) {
             inputContext.reach->add({ std::string("/") });
         }
+        std::vector<bool> relocated(relocates.size(), true);
+        relocated.resize(authored.size(), false);
         std::vector<SceneMoveRetarget> retargets;
-        SceneOps::gatherMoveRetargets(stage, authored, &retargets);
+        SceneOps::gatherMoveRetargets(stage, authored, &retargets, relocated);
 
         ContentHasher facts;
         SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
@@ -1665,12 +1687,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         }
     }
 
-    MoveMemo::Entry entry;
-    entry.context = args.context.id;
-    entry.pattern = pattern;
-    entry.newParent = rename ? renameMemoKey(oldName, newName) : newParentText;
-    entry.moves = toMoveText(authored);
-    _moveMemo->store(entry);
+    rememberMoves(authored);
 
     if (!warnings.isEmpty()) {
         setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
@@ -1704,6 +1721,17 @@ USDRestructure::renderRemoveArcs(const SceneRenderActionArgs& /*args*/,
                 continue;
             }
             targets.push_back(path);
+            // Arcs a local layer authors inside a selected variant compose from the variant's own
+            // site, which an empty list at the match's path does not reach.
+            for (const PXR_NS::SdfPrimSpecHandle& spec : prim.GetPrimStack()) {
+                if (!spec) {
+                    continue;
+                }
+                const PXR_NS::SdfPath specPath = spec->GetPath();
+                if (specPath.ContainsPrimVariantSelection() && (specPath.StripAllVariantSelections() == path) && local.count(spec->GetLayer()->GetIdentifier()) && (std::find(targets.begin(), targets.end(), specPath) == targets.end())) {
+                    targets.push_back(specPath);
+                }
+            }
             // Constructs a composition query, which reads the prim index without loading anything.
             const SceneOps::ScenePrimComposition composition = SceneOps::getPrimComposition(prim);
             for (const SceneOps::ScenePrimArc& arc : composition.arcs) {

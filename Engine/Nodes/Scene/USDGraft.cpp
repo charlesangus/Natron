@@ -28,9 +28,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <list>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -446,8 +448,9 @@ getFrameLayerOffset(int mode,
 struct KeepPlan {
     PXR_NS::SdfPath grafted;
     PXR_NS::SdfPath source;
-    // The source prim's composed xformOpOrder.
-    PXR_NS::VtTokenArray sourceOps;
+    // The grafted prim's xformOpOrder as the graft output composes it, so Main's wins where the
+    // graft composes with a prim of Main.
+    PXR_NS::VtTokenArray ops;
     bool timeVarying = false;
     PXR_NS::SdfLayerOffset offset;
 };
@@ -510,46 +513,99 @@ worldOf(PXR_NS::UsdGeomXformCache& cache,
     return cache.GetLocalToWorldTransform(prim);
 }
 
-// The op value that carries the prim from under the destination parent to where the source parent
-// has it. USD composes row vectors, a prim's world matrix being its local matrix times its
-// parent's, and the first op in the order being the rightmost factor of the local matrix: the new
-// world matrix is local * keep * destination, which must equal local * source.
-PXR_NS::GfMatrix4d
-keepMatrix(const KeepPlan& plan,
-           const PXR_NS::UsdStageRefPtr& sourceStage,
-           const PXR_NS::UsdStageRefPtr& mainStage,
-           PXR_NS::UsdGeomXformCache& sourceCache,
-           PXR_NS::UsdGeomXformCache& mainCache,
-           PXR_NS::UsdTimeCode outputTime,
-           double sourceTimeScale)
-{
-    if (startsWithReset(plan.sourceOps)) {
-        return PXR_NS::GfMatrix4d(1.);
+// The keep ops of a set of plans, each worked out on the graft output, which lacks them: a plan
+// whose destination lies inside another plan's grafted prim takes that prim's keep op into its
+// destination's world transform.
+class KeepSolver {
+public:
+    KeepSolver(const std::vector<KeepPlan>& plans,
+               const PXR_NS::UsdStageRefPtr& sourceStage,
+               const PXR_NS::UsdStageRefPtr& outputStage,
+               double sourceTimeScale)
+        : _plans(plans)
+        , _sourceStage(sourceStage)
+        , _outputStage(outputStage)
+        , _sourceTimeScale(sourceTimeScale)
+    {
+        for (std::size_t i = 0; i < plans.size(); ++i) {
+            _planAt.insert(std::make_pair(plans[i].grafted, i));
+        }
     }
-    PXR_NS::UsdTimeCode sourceTime = PXR_NS::UsdTimeCode::Default();
-    if (!outputTime.IsDefault()) {
-        sourceTime = PXR_NS::UsdTimeCode((plan.offset.GetInverse() * outputTime.GetValue()) * sourceTimeScale);
-    }
-    const PXR_NS::GfMatrix4d sourceWorld = worldOf(sourceCache, sourceStage->GetPrimAtPath(plan.source.GetParentPath()), sourceTime);
-    const PXR_NS::GfMatrix4d mainWorld = worldOf(mainCache, nearestExisting(mainStage, plan.grafted.GetParentPath()), outputTime);
 
-    return sourceWorld * mainWorld.GetInverse();
-}
+    // The op value that carries plan i's prim from under its destination parent to where the
+    // source parent has it. USD composes row vectors, a prim's world matrix being its local matrix
+    // times its parent's, and the first op in the order being the rightmost factor of the local
+    // matrix: the new world matrix is local * keep * destination, which must equal local * source.
+    PXR_NS::GfMatrix4d keepAt(std::size_t i,
+                              PXR_NS::UsdTimeCode outputTime)
+    {
+        const KeepPlan& plan = _plans[i];
+        if (startsWithReset(plan.ops)) {
+            return PXR_NS::GfMatrix4d(1.);
+        }
+        const SolvedKey key(i, outputTime.IsDefault(), outputTime.IsDefault() ? 0. : outputTime.GetValue());
+        const std::map<SolvedKey, PXR_NS::GfMatrix4d>::const_iterator known = _solved.find(key);
+        if (known != _solved.end()) {
+            return known->second;
+        }
+        PXR_NS::UsdTimeCode sourceTime = PXR_NS::UsdTimeCode::Default();
+        if (!outputTime.IsDefault()) {
+            sourceTime = PXR_NS::UsdTimeCode((plan.offset.GetInverse() * outputTime.GetValue()) * _sourceTimeScale);
+        }
+        const PXR_NS::GfMatrix4d sourceWorld = worldOf(_sourceCache, _sourceStage->GetPrimAtPath(plan.source.GetParentPath()), sourceTime);
+        const PXR_NS::GfMatrix4d destinationWorld = destinationWorldOf(plan.grafted.GetParentPath(), outputTime);
+        const PXR_NS::GfMatrix4d keep = sourceWorld * destinationWorld.GetInverse();
+        _solved.insert(std::make_pair(key, keep));
+
+        return keep;
+    }
+
+private:
+    typedef std::tuple<std::size_t, bool, double> SolvedKey;
+
+    PXR_NS::GfMatrix4d destinationWorldOf(const PXR_NS::SdfPath& parent,
+                                          PXR_NS::UsdTimeCode time)
+    {
+        PXR_NS::GfMatrix4d world(1.);
+        for (PXR_NS::UsdPrim prim = nearestExisting(_outputStage, parent); prim && !prim.IsPseudoRoot(); prim = prim.GetParent()) {
+            const std::map<PXR_NS::SdfPath, std::size_t>::const_iterator kept = _planAt.find(prim.GetPath());
+            const PXR_NS::GfMatrix4d keep = (kept != _planAt.end()) ? keepAt(kept->second, time) : PXR_NS::GfMatrix4d(1.);
+            bool resets = false;
+            _outputCache.SetTime(time);
+            const PXR_NS::GfMatrix4d local = _outputCache.GetLocalTransformation(prim, &resets);
+            world = world * (local * keep);
+            if (resets) {
+                break;
+            }
+        }
+
+        return world;
+    }
+
+    const std::vector<KeepPlan>& _plans;
+    PXR_NS::UsdStageRefPtr _sourceStage;
+    PXR_NS::UsdStageRefPtr _outputStage;
+    double _sourceTimeScale;
+    std::map<PXR_NS::SdfPath, std::size_t> _planAt;
+    std::map<SolvedKey, PXR_NS::GfMatrix4d> _solved;
+    PXR_NS::UsdGeomXformCache _sourceCache;
+    PXR_NS::UsdGeomXformCache _outputCache;
+};
 
 bool
 authorKeepOps(const SceneLayerEdit& edit,
               const std::vector<KeepPlan>& plans,
               const PXR_NS::UsdStageRefPtr& sourceStage,
-              const PXR_NS::UsdStageRefPtr& mainStage,
+              const PXR_NS::UsdStageRefPtr& outputStage,
               std::string* error)
 {
     SceneNodeAuthoring::authorLayerMetadata(edit);
     const double outputRate = SceneNodeAuthoring::getTimeCodesPerSecond(edit);
     const double sourceTimeScale = (outputRate > 0.) ? sourceStage->GetTimeCodesPerSecond() / outputRate : 1.;
-    PXR_NS::UsdGeomXformCache sourceCache;
-    PXR_NS::UsdGeomXformCache mainCache;
+    KeepSolver solver(plans, sourceStage, outputStage, sourceTimeScale);
 
-    for (const KeepPlan& plan : plans) {
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+        const KeepPlan& plan = plans[i];
         const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, plan.grafted);
         if (!spec) {
             *error = EffectInstance::tr("USD could not author the position of %1.").arg(QString::fromStdString(plan.grafted.GetString())).toStdString();
@@ -563,20 +619,20 @@ authorKeepOps(const SceneLayerEdit& edit,
             for (double frame : SceneNodeAuthoring::getSampleFrames(edit)) {
                 const PXR_NS::UsdTimeCode time = SceneNodeAuthoring::frameToTimeCode(edit, frame);
 
-                edit.layer->SetTimeSample(op->GetPath(), time.GetValue(), keepMatrix(plan, sourceStage, mainStage, sourceCache, mainCache, time, sourceTimeScale));
+                edit.layer->SetTimeSample(op->GetPath(), time.GetValue(), solver.keepAt(i, time));
             }
         } else if (authored) {
-            authored = op->SetDefaultValue(PXR_NS::VtValue(keepMatrix(plan, sourceStage, mainStage, sourceCache, mainCache, PXR_NS::UsdTimeCode::Default(), sourceTimeScale)));
+            authored = op->SetDefaultValue(PXR_NS::VtValue(solver.keepAt(i, PXR_NS::UsdTimeCode::Default())));
         }
 
         PXR_NS::VtTokenArray order;
-        const std::size_t next = startsWithReset(plan.sourceOps) ? 1 : 0;
-        for (std::size_t i = 0; i < next; ++i) {
-            order.push_back(plan.sourceOps[i]);
+        const std::size_t next = startsWithReset(plan.ops) ? 1 : 0;
+        for (std::size_t j = 0; j < next; ++j) {
+            order.push_back(plan.ops[j]);
         }
         order.push_back(keepOpName());
-        for (std::size_t i = next; i < plan.sourceOps.size(); ++i) {
-            order.push_back(plan.sourceOps[i]);
+        for (std::size_t j = next; j < plan.ops.size(); ++j) {
+            order.push_back(plan.ops[j]);
         }
         const PXR_NS::SdfAttributeSpecHandle orderSpec = PXR_NS::SdfAttributeSpec::New(spec, PXR_NS::UsdGeomTokens->xformOpOrder.GetString(), PXR_NS::SdfValueTypeNames->TokenArray, PXR_NS::SdfVariabilityUniform, false);
         if (!authored || !orderSpec || !orderSpec->SetDefaultValue(PXR_NS::VtValue(order))) {
@@ -691,6 +747,10 @@ struct USDGraft::Implementation {
             U64 context = 0;
             std::string key;
             GraftTextList grafts;
+            // The grafted paths that composed with a prim Main already held there.
+            std::vector<std::string> composed;
+            // The root passed through at its own path, or empty.
+            std::string passedThrough;
         };
 
         mutable std::mutex mutex;
@@ -714,7 +774,7 @@ struct USDGraft::Implementation {
 
         bool find(U64 context,
                   const std::string& key,
-                  GraftTextList* grafts) const
+                  Entry* found) const
         {
             std::lock_guard<std::mutex> lock(mutex);
             const Entry* fallback = nullptr;
@@ -723,7 +783,7 @@ struct USDGraft::Implementation {
                     continue;
                 }
                 if (entry.context == context) {
-                    *grafts = entry.grafts;
+                    *found = entry;
 
                     return true;
                 }
@@ -732,7 +792,7 @@ struct USDGraft::Implementation {
                 }
             }
             if (fallback) {
-                *grafts = fallback->grafts;
+                *found = *fallback;
             }
 
             return fallback != nullptr;
@@ -999,15 +1059,32 @@ bool
 USDGraft::getGrafts(double time,
                     ViewIdx view,
                     U64 context,
-                    std::vector<std::pair<std::string, std::string>>* grafts) const
+                    std::vector<std::pair<std::string, std::string>>* grafts,
+                    std::vector<std::string>* composed,
+                    std::string* passedThrough) const
 {
     grafts->clear();
+    if (composed) {
+        composed->clear();
+    }
+    if (passedThrough) {
+        passedThrough->clear();
+    }
     Knobs knobs;
     std::string error;
     if (!readKnobs(time, view, &knobs, &error) || knobs.rows.empty()) {
         return false;
     }
-    if (_imp->grafts.find(context, knobs.key, grafts)) {
+    Implementation::GraftMemo::Entry found;
+    if (_imp->grafts.find(context, knobs.key, &found)) {
+        *grafts = found.grafts;
+        if (composed) {
+            *composed = found.composed;
+        }
+        if (passedThrough) {
+            *passedThrough = found.passedThrough;
+        }
+
         return !grafts->empty();
     }
     std::set<PXR_NS::SdfPath> taken;
@@ -1034,7 +1111,12 @@ USDGraft::mapToInputPath(int inputNb,
         return std::string();
     }
     GraftTextList text;
-    getGrafts(getCurrentTime(), ViewIdx(0), SceneEvaluationContext::current().id, &text);
+    std::vector<std::string> composed;
+    std::string passedThrough;
+    getGrafts(getCurrentTime(), ViewIdx(0), SceneEvaluationContext::current().id, &text, &composed, &passedThrough);
+    if (!passedThrough.empty() && path.HasPrefix(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(passedThrough)))) {
+        return outputPath;
+    }
     // The deepest graft holding the path wins, the first row among equals.
     const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>* holder = nullptr;
     const GraftList grafts = toGraftList(text);
@@ -1047,7 +1129,9 @@ USDGraft::mapToInputPath(int inputNb,
         return (inputNb == 0) ? outputPath : std::string();
     }
     if (inputNb == 0) {
-        return std::string();
+        const bool mainHeld = std::find(composed.begin(), composed.end(), holder->second.GetString()) != composed.end();
+
+        return mainHeld ? outputPath : std::string();
     }
 
     return path.ReplacePrefix(holder->second, holder->first).GetString();
@@ -1102,21 +1186,30 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
                       ScenePayload* outputScene,
                       std::string* errorMessage)
 {
-    const auto fail = [this, errorMessage]() {
+    Knobs knobs;
+    Implementation::GraftMemo::Entry memoEntry;
+    memoEntry.context = args.context.id;
+    bool knobsRead = false;
+    // A failure grafts nothing, so the mapping must stop following older grafts.
+    const auto fail = [this, errorMessage, &memoEntry, &knobsRead]() {
+        if (knobsRead) {
+            Implementation::GraftMemo::Entry cleared;
+            cleared.context = memoEntry.context;
+            cleared.key = memoEntry.key;
+            _imp->grafts.store(cleared);
+        }
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     };
 
-    Knobs knobs;
     if (!readKnobs(args.time, args.view, &knobs, errorMessage)) {
         return fail();
     }
+    knobsRead = true;
+    memoEntry.key = knobs.key;
     const ScenePayload main = args.getInputScene(0);
     const ScenePayload source = args.getInputScene(1);
-    Implementation::GraftMemo::Entry memoEntry;
-    memoEntry.context = args.context.id;
-    memoEntry.key = knobs.key;
     if (knobs.rows.empty() || source.isEmpty()) {
         *outputScene = main;
         _imp->grafts.store(memoEntry);
@@ -1340,34 +1433,80 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
             authored.push_back(std::make_pair(graft.sourcePath, graft.graftedPath));
             if (graftKeeps[i]) {
                 const PXR_NS::UsdPrim prim = sourceStage->GetPrimAtPath(graft.sourcePath);
-                const PXR_NS::UsdGeomXformable xformable(prim);
-                if (!xformable) {
+                if (!PXR_NS::UsdGeomXformable(prim)) {
                     warnings.push_back(tr("%1: %2 is not transformable, so its position is not kept.").arg(rowName(graftRows[i]), QString::fromStdString(graft.sourcePath.GetString())));
                 } else {
                     KeepPlan plan;
                     plan.grafted = graft.graftedPath;
                     plan.source = graft.sourcePath;
-                    xformable.GetXformOpOrderAttr().Get(&plan.sourceOps);
-                    plan.timeVarying = mightVary(prim.GetParent()) || mightVary(nearestExisting(mainStage, graft.graftedPath.GetParentPath()));
+                    plan.timeVarying = mightVary(prim.GetParent());
                     plan.offset = graft.layerOffset;
                     keeps.push_back(plan);
                 }
             }
         } else {
-            warnings.push_back(tr("%1: the Source scene has no prim at %2, so the row grafts nothing.").arg(rowName(graftRows[i]), QString::fromStdString(graft.sourcePath.GetString())));
+            warnings.push_back(tr("%1: %2 could not be grafted, so the row grafts nothing.").arg(rowName(graftRows[i]), QString::fromStdString(graft.sourcePath.GetString())));
+        }
+    }
+    // The destination parents and op orders come from the graft output: a parent may be another
+    // row's graft, and a graft composing with a prim of Main takes Main's stronger op order.
+    SceneQueryPool::Lease outputLease;
+    PXR_NS::UsdStageRefPtr outputStage;
+    if (!keeps.empty()) {
+        outputLease = SceneQueryPool::instance().borrow(*outputScene, args.context.loadSet, errorMessage);
+        outputStage = outputLease.isValid() ? outputLease.getStage() : PXR_NS::UsdStageRefPtr();
+        if (!outputStage) {
+            if (errorMessage->empty()) {
+                *errorMessage = tr("USD could not compose the grafted scene.").toStdString();
+            }
+
+            return fail();
+        }
+        for (KeepPlan& plan : keeps) {
+            const PXR_NS::UsdGeomXformable xformable(outputStage->GetPrimAtPath(plan.grafted));
+            if (xformable) {
+                xformable.GetXformOpOrderAttr().Get(&plan.ops);
+            }
+            plan.timeVarying = plan.timeVarying || mightVary(nearestExisting(outputStage, plan.grafted.GetParentPath()));
+        }
+        // A keep op that varies moves every graft nested under its prim in time too.
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (KeepPlan& plan : keeps) {
+                if (plan.timeVarying) {
+                    continue;
+                }
+                for (const KeepPlan& outer : keeps) {
+                    if (outer.timeVarying && (outer.grafted != plan.grafted) && plan.grafted.HasPrefix(outer.grafted)) {
+                        plan.timeVarying = true;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
         }
     }
     for (const SceneUnmappedLink& link : unmapped) {
         warnings.push_back(tr("%1 points to %2, which no row grafts, so the link is dropped.").arg(QString::fromStdString(link.propertyPath), QString::fromStdString(link.targetPath)));
     }
     memoEntry.grafts = toGraftText(authored);
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& graft : authored) {
+        if (mainStage && mainStage->GetPrimAtPath(graft.second)) {
+            memoEntry.composed.push_back(graft.second.GetString());
+        }
+    }
+    for (const SceneRootGraft& root : grafted) {
+        if (root.passedThrough) {
+            memoEntry.passedThrough = PXR_NS::SdfPath(root.graftedPath).GetName();
+        }
+    }
     _imp->grafts.store(memoEntry);
 
     if (!keeps.empty() || !materialKeeps.empty()) {
-        SceneLayerMemo::AuthorFunc author = [keeps, materialKeeps, sourceStage, mainStage](const SceneLayerEdit& edit,
-                                                                                           std::string* error) {
+        SceneLayerMemo::AuthorFunc author = [keeps, materialKeeps, sourceStage, outputStage](const SceneLayerEdit& edit,
+                                                                                             std::string* error) {
             if (!keeps.empty()) {
-                if (!authorKeepOps(edit, keeps, sourceStage, mainStage, error)) {
+                if (!authorKeepOps(edit, keeps, sourceStage, outputStage, error)) {
                     return false;
                 }
             } else {

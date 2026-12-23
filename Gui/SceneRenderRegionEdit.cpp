@@ -77,13 +77,15 @@ namespace {
             if (isSettingsNode(node) && (primPath.empty() || (primPathOf(node) == primPath))) {
                 return node;
             }
-            if (!primPath.empty()) {
-                mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
-            }
+            mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
         }
         for (int i = 0; i < inputs; ++i) {
             std::string inputPath = primPath;
-            if (mapping) {
+            if (mapping && primPath.empty()) {
+                if (!mapping->contributesFromInput(i)) {
+                    continue;
+                }
+            } else if (mapping) {
                 inputPath = mapping->mapToInputPath(i, primPath);
                 if (inputPath.empty()) {
                     continue;

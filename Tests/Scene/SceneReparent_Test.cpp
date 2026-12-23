@@ -919,6 +919,7 @@ TEST_F(ScenePathMappingTest, EveryInputMapsInGraftModeAndInputZeroAloneInWrapMod
         EXPECT_EQ(std::string("/Box/Geo"), mapping->mapToInputPath(i, "/Grp/Box/Geo")) << i;
         EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/Grp")) << i;
         EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/Other/Box")) << i;
+        EXPECT_TRUE(mapping->contributesFromInput(i)) << i;
     }
 
     mode->setValue((int)eSceneReparentModeWrap);
@@ -930,5 +931,7 @@ TEST_F(ScenePathMappingTest, EveryInputMapsInGraftModeAndInputZeroAloneInWrapMod
     for (int i = 1; i < 3; ++i) {
         EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/World/Wrap1/Box/Geo")) << i;
         EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/World/Ball")) << i;
+        EXPECT_FALSE(mapping->contributesFromInput(i)) << i;
     }
+    EXPECT_TRUE(mapping->contributesFromInput(0));
 }

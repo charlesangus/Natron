@@ -461,10 +461,15 @@ PXR_NS::SdfPath mapMovedPathToInput(const std::vector<std::pair<PXR_NS::SdfPath,
  * dangling; and a target outside a move's source from a property under it, which the reference
  * standing for the move does not carry. Each is listed whole, with its property and targets as
  * mapMovedPath() moves them. Reads every prim of stage.
+ *
+ * relocated, when not empty, has one entry per move, true for a move authored as a USD relocate.
+ * USD remaps every target across a relocate, wherever its property lies, so a relocate alone
+ * lists nothing: a property is listed only when another move changes one of its targets.
  **/
 void gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
                          const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
-                         std::vector<SceneMoveRetarget>* retargets);
+                         std::vector<SceneMoveRetarget>* retargets,
+                         const std::vector<bool>& relocated = std::vector<bool>());
 
 /**
  * @brief Authors moves, ordered as mapMovedPath() takes them, into layer by reference: each

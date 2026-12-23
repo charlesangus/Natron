@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-23T08:00 — flake: USDRenderMoonRayTest.ARefiningRequestReturnsEachNewImage passed only on retry
+- kind: change-request
+- refs: M906
+- from: natron-executor-2 (M755 - MoonRay Image-Driven Refinement gate g1, run 51259897417)
+- body: In M755 - MoonRay Image-Driven Refinement's gate g1 (lane branch, new test), shard 2 passed this test only on retry. The first attempt failed at USDRender_MoonRay_Test.cpp:784, where a repeated request's pixels differed. The cause was a real engine bug, fixed in 92223a8fc7: a held partial pass kept moved-from planes. Filed per the every-failure rule. If the test fails again after the fix, it is a genuine flake.
+
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops gate 3 (run 51265965594, b4b4003fd5): `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` failed first try (111.6 s), passed on retry.
 
 - **2026-12-23 · flake · refs M906, M908** — from natron-executor-8. M890 - Pyro Field Wrangle gate 2 (run 51263057344, f8cfa41ea9): retry-only passes for `NatronUtilityRasterPart4` and `USDRenderMoonRayTest` (`AbortOfALargeFrameReturnsPromptly` failed first try).

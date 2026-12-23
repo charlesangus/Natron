@@ -590,3 +590,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - **2026-12-22 · flake · refs M916, M906** — F33 - Graph Diff And Merge PR CI 51147101039 (1359314948, main merged): release `Tests/Tests` link killed by runner OOM (`ld terminated with signal 9`, more M916 evidence); debug ctest `USDRenderMoonRayTest` failed once, passed on ctest's retry.
 
 - **2026-12-23 · flake · refs M906, M916** — from natron-executor-8. M886 - Pyro Dissipate And Diffuse Microsolvers PR CI 51148825981 (36f185861f): release build `ld terminated with signal 9` (runner OOM, rerun); debug ctest retry-only passes for `ParticleSolverGpuGraphTest`, `NatronUtilityGoldenTest`, `USDRenderMoonRayTest`.
+
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers gate 2 (run 51195590373, 430bf6d21d): `USDRenderNodeTest` failed once and passed on retry.

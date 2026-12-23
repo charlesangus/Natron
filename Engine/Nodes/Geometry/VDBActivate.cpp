@@ -195,9 +195,10 @@ void
 clipToRegion(GridT& grid,
              const openvdb::BoolGrid& mask)
 {
+    // topologyIntersection would replace every branch the mask misses with a +background tile,
+    // flipping an SDF's interior outside, so the voxels outside the mask are deactivated in place.
     openvdb::BoolTree clipped(grid.tree(), false, openvdb::TopologyCopy());
-    grid.topologyIntersection(mask);
-    clipped.topologyDifference(grid.tree());
+    clipped.topologyDifference(mask.tree());
     // Deactivating alone would leave the clipped values behind for samplers that read inactive
     // voxels, so they take the background.
     typename GridT::Accessor acc = grid.getAccessor();

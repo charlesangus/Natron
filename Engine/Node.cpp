@@ -6540,7 +6540,10 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     if (parentCol && !beingDestroyed) {
         parentCol->notifyNodeDeactivated( shared_from_this() );
     } else if (parentCol) {
-        parentCol->notifyNodeDestroying(shared_from_this());
+        // A node whose last owner is gone is destroyed from its deleter, where shared_from_this() throws.
+        if (const NodePtr self = weak_from_this().lock()) {
+            parentCol->notifyNodeDestroying(self);
+        }
     }
 
     if (hideGui && !beingDestroyed) {

@@ -1,5 +1,7 @@
 ## Pending
 
+- 2026-12-23 — flake: USDRenderMoonRayTest passed only on retry in the F38 main-sync gate (run 51183181666, sync/f38-main-2026-12-22 at 7bc3c68d93, openmoonray 0dd733a1). Third retry-only pass today. refs: none
+
 - 2026-12-22 — change-request: `Tests/gui/node_icons_present.py` fails on main: F26 - MaterialX Rendering (#635) added USDMaterialSettings and USDRenderGeometrySettings with no menu icon (`iconless ['USDMaterialSettings', 'USDRenderGeometrySettings']`). Seen in the F11 - Texture Painting release gate (run 51192006584) after merging main; F11 adds neither node. Fold into M981 - Icons For CardProject25D And Cryptomatte or a new icon row. refs: M981
 
 ### 2026-12-22T23:59:00Z — change-request

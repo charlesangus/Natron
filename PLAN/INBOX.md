@@ -24,3 +24,4 @@
 - from: natron-executor-5, 2026-12-23
 
 Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.
+- **2026-12-23 · flake · refs M906** — F33 - Graph Diff And Merge PR CI 51198126321 re-run: `NatronUtilityGoldenTest.TexturedSubdivisionGpu` failed, passed on ctest retry; release `Tests/Tests` link OOM again (M916).

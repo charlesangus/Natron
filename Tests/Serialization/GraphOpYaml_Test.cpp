@@ -74,7 +74,6 @@ makeNode(const std::string& id,
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->id = id;
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->pluginID = pluginID;
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;
@@ -121,12 +120,9 @@ TEST(GraphOpYaml, DeleteRenameAndSetInput)
 {
     EXPECT_EQ(std::get<DeleteNodeOp>(roundTrip(DeleteNodeOp { "id000001" })).nodeId, "id000001");
 
-    const RenameOp rename = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2", std::nullopt }));
+    const RenameOp rename = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2" }));
+    EXPECT_EQ(rename.nodeId, "id000001");
     EXPECT_EQ(rename.scriptName, "Sharpen2");
-    EXPECT_FALSE(rename.label.has_value());
-    const RenameOp relabel = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2", std::string("Edge sharpen") }));
-    ASSERT_TRUE(relabel.label.has_value());
-    EXPECT_EQ(*relabel.label, "Edge sharpen");
 
     const SetInputOp connect = std::get<SetInputOp>(roundTrip(SetInputOp { "id000001", "Source", "id000002" }));
     EXPECT_EQ(connect.inputLabel, "Source");
@@ -258,6 +254,18 @@ TEST(GraphOpYaml, SetRotoAndTrackerData)
     EXPECT_FALSE(std::get<SetTrackerDataOp>(roundTrip(SetTrackerDataOp { "id000001", std::nullopt })).tracker.has_value());
 }
 
+TEST(GraphOpYaml, SetOriginTellsSetFromCleared)
+{
+    const SetOriginOp set = std::get<SetOriginOp>(roundTrip(SetOriginOp { "id000001", "grade_tpl", "id000002" }));
+    EXPECT_EQ(set.nodeId, "id000001");
+    EXPECT_EQ(set.templateKey, "grade_tpl");
+    EXPECT_EQ(set.templateNodeId, "id000002");
+    const SetOriginOp cleared = std::get<SetOriginOp>(roundTrip(SetOriginOp { "id000001", std::string(), std::string() }));
+    EXPECT_EQ(cleared.nodeId, "id000001");
+    EXPECT_TRUE(cleared.templateKey.empty());
+    EXPECT_TRUE(cleared.templateNodeId.empty());
+}
+
 TEST(GraphOpYaml, SetProjectData)
 {
     SetProjectDataOp op;
@@ -316,7 +324,7 @@ TEST(GraphOpYaml, BatchKeepsOrder)
     const std::vector<GraphOp> ops {
         DeleteNodeOp { "id000003" },
         SetInputOp { "id000001", "Source", "id000002" },
-        RenameOp { "id000002", "Grade2", std::nullopt },
+        RenameOp { "id000002", "Grade2" },
     };
     const std::string text = encodeGraphOpsYaml(ops);
     const std::vector<DecodedGraphOp> decoded = decodeGraphOpsYaml(text);

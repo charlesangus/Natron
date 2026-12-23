@@ -151,9 +151,10 @@ public:
 
     /**
      * @brief The detail served, read for drawing: getServedFrame() reports its frame from now on,
-     * as it does for a read of the layer. Any thread.
+     * as it does for a read of the layer. *sourceNode, when given, is the node serveFrame() was
+     * told that detail was evaluated from. Any thread.
      **/
-    GeoDetailConstPtr readDetail();
+    GeoDetailConstPtr readDetail(NodeWPtr* sourceNode = nullptr);
 
     /**
      * @brief The frame the detail last read, by readDetail() or by the layer, was evaluated at.

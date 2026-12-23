@@ -170,8 +170,8 @@ try:
         gt.close_all_panels()
         yield ("sleep", SETTLE_MS)
         named_original = geometry(named)
-        named_original_name = named.getLabel()
-        named.setLabel(LONG_NAME)
+        named_original_name = named.getScriptName()
+        named.setScriptName(LONG_NAME)
         yield ("until", lambda: size_differs(named, named_original[2:]), REFRESH_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
         renamed = geometry(named)
@@ -179,7 +179,7 @@ try:
 
         gt.section("c-clear")
         label.set("")
-        named.setLabel(named_original_name)
+        named.setScriptName(named_original_name)
         yield ("until", lambda: not size_differs(node, original[2:]) and not size_differs(named, named_original[2:]),
                REFRESH_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
@@ -234,7 +234,7 @@ try:
         gt.require(bd_label is not None, "the Backdrop has a label param")
         before = geometry(backdrop)
         bd_label.set(BACKDROP_LABEL)
-        backdrop.setLabel("Backdrop_with_a_much_longer_name_than_the_default_one")
+        backdrop.setScriptName("Backdrop_with_a_much_longer_name_than_the_default_one")
         yield ("sleep", SETTLE_MS)
         yield ("sleep", SETTLE_MS)
         after = geometry(backdrop)
@@ -279,7 +279,7 @@ try:
         after = geometry(wide)
         check(abs(after[2] - BACKDROP_GROWN[0]) <= TOL and abs(after[3] - BACKDROP_GROWN[1]) <= TOL,
               "e-backdrop-wrap-at-edge: changing the label text leaves the size alone (%r)" % (after,))
-        wide.setLabel(BACKDROP_NAME)
+        wide.setScriptName(BACKDROP_NAME)
         yield ("sleep", SETTLE_MS)
         after = geometry(wide)
         check(abs(after[2] - BACKDROP_GROWN[0]) <= TOL and abs(after[3] - BACKDROP_GROWN[1]) <= TOL,

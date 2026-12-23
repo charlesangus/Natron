@@ -406,7 +406,6 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
         if (id == PLUGINID_NATRON_MISSING_PLUGIN) {
             Serialization::NodeSerializationPtr missing = std::make_shared<Serialization::NodeSerialization>();
             missing->scriptName = "Missing1";
-            missing->label = "Missing1";
             missing->pluginID = "com.example.NotInstalled";
             args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, missing);
         }

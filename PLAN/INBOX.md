@@ -1,5 +1,10 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906 · from natron-executor-2**
+  M1011 - SDF Viewer Display Fixes gate g7 (run 51292457279, fe6ac891ea): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed twice, including the rerun (49 s abort). `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (2000 ms) and passed on retry. Neither test touches M1011's files.
+- **2026-12-23 · test failure · refs M1011 · from natron-executor-2**
+  Same gate: `GeoVDBDisplayMesh` hit the 300 s ctest timeout in the lane's new `LargeLevelSetMeshesAtTheAdaptivityAsked` (stack in geoMeshVDBForDisplay memmove). A fixer is on it in the lane.
+
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers PR CI rerun (run 51251690194): retry-only passes for `NatronUtilityGoldenTest`, `SceneGizmoDragTest` and `USDRenderMoonRayTest`.
 
 ### 2026-12-23T11:00 — flakes: four tests passed only on retry in PR #766 CI (debug)

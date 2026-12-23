@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/USDLightFilter.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/usd/usdLux/cylinderLight.h>
@@ -962,6 +963,11 @@ USDLight::renderScene(const SceneRenderActionArgs& /*args*/,
         std::lock_guard<std::mutex> guard(_filterWarningLock);
         if (!_filterWarning.empty()) {
             warnings += QString::fromStdString(_filterWarning);
+        }
+    }
+    if (!_filters.getExpression().empty()) {
+        for (const std::string& line : USDLightFilter::describeIgnoringRenderers(false)) {
+            warnings += QString::fromStdString(line);
         }
     }
     if (!warnings.isEmpty()) {

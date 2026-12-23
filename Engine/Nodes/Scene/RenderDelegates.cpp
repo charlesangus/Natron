@@ -28,6 +28,7 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <utility>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -234,6 +235,25 @@ bool
 honoursFilterLinks(const std::string& id)
 {
     return resolveSceneDefault(id) == kMoonRayRendererId;
+}
+
+std::vector<std::string>
+bundledWithout(bool (*honours)(const std::string& id))
+{
+    static const std::pair<const char*, const char*> kBundled[] = {
+        { kRenderDelegateStormId, "Storm" },
+        { kRenderDelegateUtilityId, "Natron Utility" },
+        { kRenderDelegateCyclesId, "Cycles" },
+        { kMoonRayRendererId, "MoonRay" },
+    };
+    std::vector<std::string> names;
+    for (const std::pair<const char*, const char*>& renderer : kBundled) {
+        if (!honours(renderer.first)) {
+            names.push_back(renderer.second);
+        }
+    }
+
+    return names;
 }
 
 std::string

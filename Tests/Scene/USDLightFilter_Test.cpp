@@ -75,7 +75,25 @@ protected:
 
         return stage;
     }
+
+    static std::string messageOf(const NodePtr& node)
+    {
+        if (!node->hasPersistentMessage()) {
+            return std::string();
+        }
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+        EXPECT_EQ((int)eMessageTypeWarning, type);
+
+        return message.toStdString();
+    }
 };
+
+namespace {
+const char kFilterOnly[] = "Renderers that ignore light filters: Storm, Natron Utility, Cycles. The filters are authored all the same.";
+const char kFilterAndLinks[] = "Renderers that ignore light filters and filter links: Storm, Natron Utility, Cycles. The filters and links are authored all the same.";
+} // anonymous namespace
 
 TEST_F(USDLightFilterTest, AuthorsALightFilterPrimAtTheDefaultPath)
 {
@@ -99,7 +117,7 @@ TEST_F(USDLightFilterTest, AuthorsALightFilterPrimAtTheDefaultPath)
     const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(primPath->getValue()));
     ASSERT_TRUE(bool(prim));
     EXPECT_TRUE(prim.IsA<PXR_NS::UsdLuxLightFilter>());
-    EXPECT_FALSE(node->hasPersistentMessage());
+    EXPECT_EQ(std::string(kFilterOnly), messageOf(node));
 }
 
 TEST_F(USDLightFilterTest, TheTransformLandsOnThePrimsXformOps)
@@ -182,7 +200,7 @@ TEST_F(USDLightFilterTest, BlankIncludesAndExcludesAuthorNothing)
     bool includeRoot = false;
     EXPECT_TRUE(PXR_NS::UsdLuxLightFilter(prim).GetFilterLinkCollectionAPI().GetIncludeRootAttr().Get(&includeRoot));
     EXPECT_TRUE(includeRoot);
-    EXPECT_FALSE(node->hasPersistentMessage());
+    EXPECT_EQ(std::string(kFilterOnly), messageOf(node));
 }
 
 TEST_F(USDLightFilterTest, PlainIncludePathsAreAuthoredAsGiven)
@@ -200,7 +218,7 @@ TEST_F(USDLightFilterTest, PlainIncludePathsAreAuthoredAsGiven)
     EXPECT_EQ(PXR_NS::SdfPath("/World/GeoA"), includes[0]);
     EXPECT_EQ(PXR_NS::SdfPath("/World/GeoB"), includes[1]);
     EXPECT_TRUE(linkTargets(prim, "collection:filterLink:excludes").empty());
-    EXPECT_FALSE(node->hasPersistentMessage());
+    EXPECT_EQ(std::string(kFilterAndLinks), messageOf(node));
 }
 
 TEST_F(USDLightFilterTest, PlainExcludeWithBlankIncludesLeavesTheIncludeRoot)
@@ -237,7 +255,7 @@ TEST_F(USDLightFilterTest, APatternMatchesOnlyTheNodesOwnStage)
     const PXR_NS::SdfPathVector includeTargets = linkTargets(prim, "collection:filterLink:includes");
     ASSERT_EQ((std::size_t)1, includeTargets.size());
     EXPECT_EQ(PXR_NS::SdfPath(path), includeTargets[0]);
-    EXPECT_FALSE(node->hasPersistentMessage());
+    EXPECT_EQ(std::string(kFilterAndLinks), messageOf(node));
 
     includes->setValue(std::string("/Nothing/*"));
     stage = compose(node);
@@ -245,5 +263,31 @@ TEST_F(USDLightFilterTest, APatternMatchesOnlyTheNodesOwnStage)
     prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
     ASSERT_TRUE(bool(prim));
     EXPECT_TRUE(linkTargets(prim, "collection:filterLink:includes").empty());
-    EXPECT_TRUE(node->hasPersistentMessage());
+    const std::string message = messageOf(node);
+    EXPECT_NE(std::string::npos, message.find("Includes matches no prim on this node's stage")) << message;
+    EXPECT_NE(std::string::npos, message.find(kFilterAndLinks)) << message;
+}
+
+TEST_F(USDLightFilterTest, TheWarningNamesTheRenderersThatIgnoreFiltersAndNotMoonRay)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    ASSERT_TRUE(bool(node));
+
+    ASSERT_TRUE(bool(compose(node)));
+    const std::string message = messageOf(node);
+    EXPECT_EQ(std::string(kFilterOnly), message);
+    EXPECT_NE(std::string::npos, message.find("Storm"));
+    EXPECT_NE(std::string::npos, message.find("Natron Utility"));
+    EXPECT_NE(std::string::npos, message.find("Cycles"));
+    EXPECT_EQ(std::string::npos, message.find("MoonRay"));
+}
+
+TEST_F(USDLightFilterTest, ExcludesAloneAddTheFilterLinkRenderers)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    ASSERT_TRUE(bool(node));
+    stringKnob(node, kUSDLightFilterParamExcludes)->setValue(std::string("/World/Hero"));
+
+    ASSERT_TRUE(bool(compose(node)));
+    EXPECT_EQ(std::string(kFilterAndLinks), messageOf(node));
 }

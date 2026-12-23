@@ -29,8 +29,12 @@
 #include <string>
 #include <vector>
 
+#include <QString>
+#include <QStringList>
+
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -145,6 +149,36 @@ USDLightFilter::initializeKnobs()
                         "nothing. Plain paths are authored as given; a pattern is matched against this node's own stage."));
 }
 
+std::vector<std::string>
+USDLightFilter::describeIgnoringRenderers(bool filterLinks)
+{
+    QStringList noFilter;
+    QStringList noLink;
+    for (const std::string& name : RenderDelegates::bundledWithout(&RenderDelegates::honoursLightFilters)) {
+        noFilter.push_back(QString::fromStdString(name));
+    }
+    if (filterLinks) {
+        for (const std::string& name : RenderDelegates::bundledWithout(&RenderDelegates::honoursFilterLinks)) {
+            noLink.push_back(QString::fromStdString(name));
+        }
+    }
+    const QString separator = QString::fromLatin1(", ");
+    std::vector<std::string> lines;
+    if (!noFilter.isEmpty() && (noFilter == noLink)) {
+        lines.push_back(tr("Renderers that ignore light filters and filter links: %1. The filters and links are authored all the same.").arg(noFilter.join(separator)).toStdString());
+
+        return lines;
+    }
+    if (!noFilter.isEmpty()) {
+        lines.push_back(tr("Renderers that ignore light filters: %1. The filters are authored all the same.").arg(noFilter.join(separator)).toStdString());
+    }
+    if (!noLink.isEmpty()) {
+        lines.push_back(tr("Renderers that ignore filter links: %1. The links are authored all the same.").arg(noLink.join(separator)).toStdString());
+    }
+
+    return lines;
+}
+
 bool
 USDLightFilter::authorLayer(const SceneLayerEdit& edit,
                             std::string* errorMessage) const
@@ -230,11 +264,11 @@ USDLightFilter::renderScene(const SceneRenderActionArgs& /*args*/,
         std::lock_guard<std::mutex> guard(_warningLock);
         warning = _warning;
     }
-    if (warning.empty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warning);
+    const bool linked = !_includes.getExpression().empty() || !_excludes.getExpression().empty();
+    for (const std::string& line : describeIgnoringRenderers(linked)) {
+        warning += (warning.empty() ? std::string() : std::string("\n")) + line;
     }
+    setPersistentMessage(eMessageTypeWarning, warning);
 
     return eStatusOK;
 }

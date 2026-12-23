@@ -752,7 +752,7 @@ TEST_F(USDLightTest, FiltersBecomeLightFiltersRelationshipTargets)
         ASSERT_EQ((std::size_t)2, targets.size());
         EXPECT_EQ(PXR_NS::SdfPath("/World/FilterA"), targets[0]);
         EXPECT_EQ(PXR_NS::SdfPath("/World/FilterB"), targets[1]);
-        EXPECT_FALSE(light->hasPersistentMessage());
+        EXPECT_EQ(std::string("Renderers that ignore light filters: Storm, Natron Utility, Cycles. The filters are authored all the same."), warningOf(light));
 
         // The light itself is no filter: left out, with a warning naming it.
         filters->setValue("/World/FilterA " + lightPath);
@@ -764,6 +764,8 @@ TEST_F(USDLightTest, FiltersBecomeLightFiltersRelationshipTargets)
         EXPECT_EQ(PXR_NS::SdfPath("/World/FilterA"), targets[0]);
         const std::string warning = warningOf(light);
         EXPECT_NE(std::string::npos, warning.find(lightPath)) << warning;
+        EXPECT_NE(std::string::npos, warning.find("Renderers that ignore light filters: Storm, Natron Utility, Cycles.")) << warning;
+        EXPECT_EQ(std::string::npos, warning.find("MoonRay")) << warning;
 
         filters->setValue(std::string());
         (void)composeLight(light, &stage);

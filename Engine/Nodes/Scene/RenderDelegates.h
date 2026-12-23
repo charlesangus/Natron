@@ -121,6 +121,13 @@ bool honoursShadowLinks(const std::string& id);
 bool honoursLightFilters(const std::string& id);
 bool honoursFilterLinks(const std::string& id);
 
+/**
+ * @brief The display names of the bundled renderers (Storm, Natron Utility, Cycles, MoonRay) for which
+ * honours is false, in that order. Reads no plug-in, unlike list(): a node cannot tell which renderer
+ * will render its scene, so it names them all.
+ **/
+std::vector<std::string> bundledWithout(bool (*honours)(const std::string& id));
+
 // The error a consumer shows when id cannot render: not installed, or unavailable and why.
 std::string unavailableMessage(const std::string& id);
 

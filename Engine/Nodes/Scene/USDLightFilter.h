@@ -30,6 +30,7 @@
 
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -83,6 +84,12 @@ public:
     explicit USDLightFilter(NodePtr node);
 
     virtual ~USDLightFilter();
+
+    /**
+     * @brief The warning lines naming the bundled renderers that leave out light filters, and when
+     * filterLinks the ones that leave out their Includes and Excludes.
+     **/
+    static std::vector<std::string> describeIgnoringRenderers(bool filterLinks);
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

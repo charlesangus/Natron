@@ -78,7 +78,7 @@ Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b):
 - **2026-12-23 · flake · refs M908** — from natron-executor-5. M785 - Viewer Surface Snapping gate 3 (run 51384203739, bbbc34ee36): `NatronUtilityRasterPart4` and `USDRenderMoonRayTest` passed only on ctest retry (MoonRay AbortOfALargeFrameReturnsPromptly, 57.6 s); unrelated to the change.
 
 ### 2026-12-23 — change-request (M785 - Viewer Surface Snapping follow-up)
-- refs: M785
+- refs: none (new milestone for F50 - Set Dressing Tools; came from M785)
 - from: natron-executor-5
 
 Deferred review finding (PR #775, finding 7): add GUI coverage for Edge snap, Contact Pivot, multi-selection bounds-bottom with Align To Normal about the contact point, the no-hit fallback to Grid/plain drag, and one undo step per snapped drag. Also from the same review (finding 6, declined for now): Vertex/Edge snaps don't land on point instances because a picked prototype mesh carries no per-instance transform; Surface does. A follow-up milestone "Viewer Snapping Coverage And Instance Vertices" in F50 - Set Dressing Tools could cover both.

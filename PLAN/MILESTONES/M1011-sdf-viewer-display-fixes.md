@@ -71,13 +71,13 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 
 ## Phase 1011.3: Remaining suspects
 
-- [ ] M1011.P3.T1 — Mesh each level-set grid of a volume the way VDB Convert does
+- [x] M1011.P3.T1 — Mesh each level-set grid of a volume the way VDB Convert does
   - files: Gui/GeoDisplay.cpp, Engine/Nodes/Geometry/VDBCombine.cpp, Tests/GeoDisplayMarkers_Test.cpp
   - approach: At ~2997-3005 and ~2132-2150 the viewer meshes every level-set grid on a volume into one display mesh. Check whether VDBCombine removes the consumed B prims or grids from its output. If B survives, its sphere is drawn over the CSG result. That is a VDBCombine output bug: fix it there so the output holds only the result, as VDB Convert's group selection assumes. If the output is already clean, record that in `## Decisions` and change nothing.
   - verify: gtest: VDBCombine difference of two spheres yields one level-set grid, and the viewer display mesh's bounds match `geoSdfToPolygons` of that grid.
   - size: M
 
-- [ ] M1011.P3.T2 — Check the volume transform for USD-placed SDFs
+- [x] M1011.P3.T2 — Check the volume transform for USD-placed SDFs
   - files: Gui/GeoDisplay.cpp (~3002/3010), Engine/Nodes/Geometry/GeoSceneIndex.cpp (~1575), Engine/Nodes/Geometry/GeoUsdConvert.cpp (~797-805, 2384-2390, 4128-4149, 5075-5077), Tests/GeoDisplayMarkers_Test.cpp
   - approach: The viewer meshes the detail-space grid and then applies the prim's world transform, while the USD path moves grids into prim space first and authors that transform only in that case. With `placeAtSource` on, or with `unsourcedToPrim` not identity, the transform may be applied twice. Write a gtest with a transformed USD source prim. If the displayed bounds differ from the transformed `geoSdfToPolygons` bounds, apply the transform once, consistent with the staged path.
   - verify: the gtest passes, displayed bounds within a voxel of the reference.
@@ -89,6 +89,7 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
   - files: Tests/gui/m1011_sdf_combine_display.py (extend 1011.1.T2's repro script into the regression, or fold it in)
   - approach: Keep 1011.1.T2's edit-while-meshing steps and its consistency checks. Sphere → VDBFromPolygons, then VDBCombine union, intersection and difference with a second, offset sphere. For each node, view it, wait for the mesher to go idle, and compare the drawn point count and bounds with VDBConvert → polygons of the same node. Then toggle the viewer quickly between the nodes several times, wait for idle, and repeat the comparison. Follow the PySide wrapper-lifetime rules (no parentItem()) and pre-seed checkForUpdates=false.
   - verify: the script passes in a remote `--gui` gate.
+  - notes: 562b46e4e2 replaces the repro script, which was renamed into this one. Milestone gate g5 is running.
   - size: M
 
 **Verification gate:** all GeoVDBDisplayMesh, GeoDisplayMarkers and GeoSceneIndex gtests pass in full ctest; a remote gate with `--gui Tests/gui/m1011_sdf_combine_display.py Tests/gui/f22_sdf_display.py` passes; Xvfb screenshots of union, intersection and difference next to their VDB Convert polygon output, taken after the edit-while-meshing steps, show no junk and are shared with the user and approved; PR CI green.

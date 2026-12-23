@@ -33,6 +33,8 @@
 #include <type_traits>
 #include <vector>
 
+#include <openvdb/tree/LeafManager.h>
+
 #include "Engine/Geo/GeoOpenVDBTools.h"
 
 #include "Engine/Geo/GeoVDB.h"
@@ -218,7 +220,7 @@ double
 measure(const ValueT& v)
 {
     if constexpr (openvdb::VecTraits<ValueT>::IsVec) {
-        return double(v.length());
+        return std::sqrt(double(v.lengthSqr()));
     } else {
         return double(v);
     }
@@ -270,13 +272,14 @@ VDBActivate::apply(GeoDetailBuilder& builder,
     }
 
     for (const VDBSelected& s : vdbSelect(builder.detail(), params.group)) {
-        const openvdb::GridBase::Ptr copy = s.grid->deepCopyGrid();
-        const openvdb::BoolGrid::Ptr mask = (params.region == eVDBActivateRegionNone) ? openvdb::BoolGrid::Ptr() : regionMask(*copy, params, target.get());
+        openvdb::GridBase::Ptr copy;
         bool culled = !params.cull;
-        const bool edited = copy->apply<ActivateGridTypes>([&](const auto& constGrid) {
-            using GridT = std::decay_t<decltype(constGrid)>;
-            // GridBase::apply hands out a const grid; the deep copy above is private to this call.
-            GridT& g = const_cast<GridT&>(constGrid);
+        const bool edited = s.grid->apply<ActivateGridTypes>([&](const auto& src) {
+            using GridT = std::decay_t<decltype(src)>;
+            typename GridT::Ptr gridPtr = src.deepCopy();
+            GridT& g = *gridPtr;
+            copy = gridPtr;
+            const openvdb::BoolGrid::Ptr mask = (params.region == eVDBActivateRegionNone) ? openvdb::BoolGrid::Ptr() : regionMask(src, params, target.get());
             using ValueT = typename GridT::ValueType;
             if (mask) {
                 if (params.regionOperation == eVDBActivateRegionOperationActivate) {
@@ -291,10 +294,23 @@ VDBActivate::apply(GeoDetailBuilder& builder,
             if constexpr (!std::is_same_v<ValueT, bool>) {
                 if (params.cull && !isLevelSet(g)) {
                     const ValueT background = g.background();
-                    for (auto it = g.tree().beginValueOn(); it; ++it) {
-                        if (measure(*it) < params.cullThreshold) {
-                            it.setValue(background);
-                            it.setValueOff();
+                    using TreeT = typename GridT::TreeType;
+                    const double threshold = params.cullThreshold;
+                    openvdb::tree::LeafManager<TreeT> leaves(g.tree());
+                    leaves.foreach ([&](typename TreeT::LeafNodeType& leaf, size_t) {
+                        for (auto it = leaf.beginValueOn(); it; ++it) {
+                            if (measure(*it) < threshold) {
+                                it.setValue(background);
+                                it.setValueOff();
+                            }
+                        }
+                    });
+                    auto tiles = g.tree().beginValueOn();
+                    tiles.setMaxDepth(TreeT::DEPTH - 2);
+                    for (; tiles; ++tiles) {
+                        if (measure(*tiles) < threshold) {
+                            tiles.setValue(background);
+                            tiles.setValueOff();
                         }
                     }
                     culled = true;

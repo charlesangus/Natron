@@ -490,13 +490,10 @@ halfStoredCopy(const GridT& grid)
     return copy;
 }
 
-/** @p grid as half floats (see eGeoVDBPrecision16); itself for a grid already flagged or one OpenVDB stores no halves of. */
+/** @p grid as half floats (see eGeoVDBPrecision16); itself for a grid OpenVDB stores no halves of. Values are rounded even when the grid is already flagged, since edits keep the flag. */
 GeoVDBGridBaseConstPtr
 halfStored(const GeoVDBGridBaseConstPtr& grid)
 {
-    if (grid->saveFloatAsHalf()) {
-        return grid;
-    }
     if (const openvdb::FloatGrid* g = dynamic_cast<const openvdb::FloatGrid*>(grid.get())) {
         return halfStoredCopy(*g);
     }
@@ -1879,6 +1876,9 @@ geoCleanupVDB(const openvdb::GridBase& grid,
         using GridT = std::decay_t<decltype(g)>;
         using ValueT = typename GridT::ValueType;
         typename GridT::Ptr copy = g.deepCopy();
+        if (params.clearHalfFlag) {
+            copy->setSaveFloatAsHalf(false);
+        }
         pruneGrid(*copy, params.pruneTolerance);
         if constexpr (std::is_floating_point_v<ValueT>) {
             if (copy->getGridClass() == openvdb::GRID_LEVEL_SET) {

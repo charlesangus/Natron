@@ -324,6 +324,8 @@ struct GeoVDBCleanupParams {
     // SDFs only, with signedFloodFill: every voxel inside the surface is made active. Without the
     // flood fill, inactive values inside may still read as outside.
     bool activateInsideVoxels = false;
+    // The copy is stored at full precision rather than as half floats.
+    bool clearHalfFlag = false;
 };
 
 /** @brief A copy of @p grid pruned and, for an SDF, flood filled as @p params asks. */

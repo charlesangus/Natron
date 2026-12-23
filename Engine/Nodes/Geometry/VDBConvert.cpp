@@ -156,17 +156,14 @@ VDBConvert::apply(GeoDetailBuilder& builder,
         }
 
         GeoVDBGridBaseConstPtr grid = s.grid;
+        GeoVDBCleanupParams cleanup = params.cleanup;
         switch (params.vdbClass) {
         case eVDBConvertClassNoChange:
             grid = geoVDBConvertValues(grid, params.vdbType, params.vdbPrecision, error);
             if (!grid) {
                 return false;
             }
-            if (((params.vdbPrecision == eGeoVDBPrecision32) || (params.vdbPrecision == eGeoVDBPrecision64)) && grid->saveFloatAsHalf()) {
-                openvdb::GridBase::Ptr full = grid->deepCopyGrid();
-                full->setSaveFloatAsHalf(false);
-                grid = full;
-            }
+            cleanup.clearHalfFlag = (params.vdbPrecision == eGeoVDBPrecision32) || (params.vdbPrecision == eGeoVDBPrecision64);
             break;
         case eVDBConvertClassFogToSDF:
             if (fog && scalar) {
@@ -189,7 +186,7 @@ VDBConvert::apply(GeoDetailBuilder& builder,
             }
             break;
         }
-        grid = geoCleanupVDB(*grid, params.cleanup);
+        grid = geoCleanupVDB(*grid, cleanup);
         geoReplaceVDBGrid(builder, s.primitive, grid);
     }
     if (!meshed.empty()) {

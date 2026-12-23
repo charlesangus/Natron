@@ -64,11 +64,8 @@ enum VDBActivateRegionEnum {
 };
 
 enum VDBActivateRegionOperationEnum {
-    // Voxels in the region become active; the others keep their state.
     eVDBActivateRegionOperationActivate = 0,
-    // Voxels outside the region become inactive.
     eVDBActivateRegionOperationClip,
-    // The active voxels become exactly the region.
     eVDBActivateRegionOperationActivateAndClip,
 };
 

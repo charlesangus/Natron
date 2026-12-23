@@ -117,7 +117,7 @@ bool
 VDBVectorMerge::apply(GeoDetailBuilder& builder,
                       const VDBVectorMergeParams& params,
                       VDBNotes* notes,
-                      std::string* error)
+                      std::string* /*error*/)
 {
     VDBNotes scratch;
     if (!notes) {
@@ -148,6 +148,8 @@ VDBVectorMerge::apply(GeoDetailBuilder& builder,
             GeoOffset& slot = trios[found.first->second].primitive[std::size_t(c)];
             if (slot < 0) {
                 slot = prim;
+            } else {
+                notes->info.push_back(full + " was ignored: " + name + kComponentSuffix[c] + " is already taken by an earlier VDB.");
             }
         }
     });
@@ -210,9 +212,6 @@ VDBVectorMerge::apply(GeoDetailBuilder& builder,
         const openvdb::GridBase::Ptr vector = anyDouble ? vectorGrid<double>(components, vectorType, trio.name)
             : allInt                                    ? vectorGrid<openvdb::Int32>(components, vectorType, trio.name)
                                                         : vectorGrid<float>(components, vectorType, trio.name);
-        if (!vector) {
-            return vdbFail(error, trio.name + " could not be merged.");
-        }
         geoReplaceVDBGrid(builder, trio.primitive[0], vector);
         geoSetVDBName(builder, trio.primitive[0], trio.name);
         if (!params.keepComponents) {

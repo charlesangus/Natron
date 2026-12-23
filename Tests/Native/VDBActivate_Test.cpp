@@ -212,7 +212,7 @@ TEST(VDBActivateTest, PruneDropsTheLeavesTheCullEmptied)
     EXPECT_EQ(pruned->activeVoxelCount(), kept->activeVoxelCount());
 }
 
-TEST(VDBActivateTest, SdfsSkipTheCullAndKeepTheirInsideWhenPruned)
+TEST(VDBActivateTest, SdfsSkipTheCull)
 {
     geoInitializeOpenVDB();
     const openvdb::FloatGrid::Ptr sphere = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(0.f), 0.1f);
@@ -223,9 +223,98 @@ TEST(VDBActivateTest, SdfsSkipTheCullAndKeepTheirInsideWhenPruned)
     const openvdb::FloatGrid::ConstPtr out = activated(detailOf(sphere), params, nullptr, &notes);
     ASSERT_NE(out, nullptr);
     EXPECT_EQ(out->activeVoxelCount(), sphere->activeVoxelCount());
-    EXPECT_LT(out->tree().getValue(openvdb::Coord(0)), 0.f);
     EXPECT_TRUE(notes.warnings.empty());
     EXPECT_EQ(notes.info.size(), 1u);
+}
+
+TEST(VDBActivateTest, ClippedSdfInteriorKeepsItsSignThroughThePrune)
+{
+    geoInitializeOpenVDB();
+    const openvdb::FloatGrid::Ptr sphere = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(0.f), 0.1f);
+    ASSERT_LT(sphere->tree().getValue(openvdb::Coord(-3)), 0.f);
+    VDBActivateParams params;
+    params.region = eVDBActivateRegionBounds;
+    params.regionOperation = eVDBActivateRegionOperationClip;
+    params.boundsMin = { 0.5, -0.1, -0.1 };
+    params.boundsMax = { 0.6, 0.1, 0.1 };
+    params.prune = true;
+    const openvdb::FloatGrid::ConstPtr out = activated(detailOf(sphere), params);
+    ASSERT_NE(out, nullptr);
+    EXPECT_FALSE(out->tree().isValueOn(openvdb::Coord(-3)));
+    EXPECT_LT(out->tree().getValue(openvdb::Coord(-3)), 0.f);
+    EXPECT_GT(out->tree().getValue(openvdb::Coord(30)), 0.f);
+}
+
+TEST(VDBActivateTest, DeactivateBackgroundDropsTheVoxelsWithinTheTolerance)
+{
+    const openvdb::FloatGrid::Ptr source = block(openvdb::CoordBBox(openvdb::Coord(0), openvdb::Coord(15)), [](const openvdb::Coord& c) {
+        return (c.x() < 8) ? 0.0005f : 0.5f;
+    });
+    VDBActivateParams params;
+    params.deactivateBackground = true;
+    params.backgroundTolerance = 0.001;
+    params.prune = false;
+    const openvdb::FloatGrid::ConstPtr out = activated(detailOf(source), params);
+    ASSERT_NE(out, nullptr);
+    EXPECT_EQ(out->activeVoxelCount(), openvdb::Index64(8 * 16 * 16));
+    EXPECT_FALSE(out->tree().isValueOn(openvdb::Coord(3, 3, 3)));
+    EXPECT_TRUE(out->tree().isValueOn(openvdb::Coord(9, 3, 3)));
+
+    params.backgroundTolerance = 0.;
+    EXPECT_EQ(activated(detailOf(source), params)->activeVoxelCount(), openvdb::Index64(16 * 16 * 16));
+}
+
+TEST(VDBActivateTest, ActivateByReferenceAddsTheReferenceVoxels)
+{
+    const GeoDetail source = detailOf(uniformBlock(0, 3));
+    const GeoDetail reference = detailOf(uniformBlock(4, 7), "mask");
+    VDBActivateParams params;
+    params.region = eVDBActivateRegionReference;
+    params.regionOperation = eVDBActivateRegionOperationActivate;
+    params.prune = false;
+    EXPECT_EQ(activated(source, params, &reference)->activeVoxelCount(), openvdb::Index64(2 * 4 * 4 * 4));
+    params.regionOperation = eVDBActivateRegionOperationActivateAndClip;
+    EXPECT_EQ(activated(source, params, &reference)->activeVoxelCount(), openvdb::Index64(4 * 4 * 4));
+}
+
+template <typename GridT>
+typename GridT::ConstPtr
+culledVectors(const typename GridT::ValueType& value,
+              double threshold)
+{
+    geoInitializeOpenVDB();
+    typename GridT::Ptr grid = GridT::create(typename GridT::ValueType(0));
+    grid->tree().setValueOn(openvdb::Coord(1), value);
+    VDBActivateParams params;
+    params.cull = true;
+    params.cullThreshold = threshold;
+    params.prune = false;
+    GeoDetailBuilder b(detailOf(grid));
+    std::string error;
+    EXPECT_TRUE(VDBActivate::apply(b, params, nullptr, nullptr, &error)) << error;
+    const GeoDetail out = b.finish();
+    typename GridT::ConstPtr result;
+    out.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (!result && (out.primitiveType(prim) == eGeoPrimitiveVDB)) {
+            result = openvdb::gridConstPtrCast<GridT>(geoVDBGrid(out, prim));
+        }
+    });
+
+    return result;
+}
+
+TEST(VDBActivateTest, CullMeasuresTheVectorLengthInFullPrecision)
+{
+    const openvdb::Vec3SGrid::ConstPtr kept = culledVectors<openvdb::Vec3SGrid>(openvdb::Vec3f(1.f, 1.f, 0.f), 1.2);
+    ASSERT_NE(kept, nullptr);
+    EXPECT_EQ(kept->activeVoxelCount(), openvdb::Index64(1));
+    const openvdb::Vec3SGrid::ConstPtr dropped = culledVectors<openvdb::Vec3SGrid>(openvdb::Vec3f(1.f, 0.f, 0.f), 1.2);
+    ASSERT_NE(dropped, nullptr);
+    EXPECT_EQ(dropped->activeVoxelCount(), openvdb::Index64(0));
+
+    const openvdb::Vec3IGrid::ConstPtr intKept = culledVectors<openvdb::Vec3IGrid>(openvdb::Vec3i(1, 1, 0), 1.2);
+    ASSERT_NE(intKept, nullptr);
+    EXPECT_EQ(intKept->activeVoxelCount(), openvdb::Index64(1));
 }
 
 class VDBActivateNodeTest

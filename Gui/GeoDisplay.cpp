@@ -2745,6 +2745,7 @@ public:
         const SurfacePrimSourceHandle source = SurfacePrimSource::New(path, arrays, version, world);
         if (it != _surfaces->end()) {
             it->second = source;
+            ++readds;
         } else {
             _surfaces->emplace(overlayPath, source);
         }
@@ -2790,6 +2791,9 @@ public:
     // The guide prims added at a new path or removed. A new source at a path already served is
     // not one: Hydra keeps the prim and reads it again.
     U64 rebuilds = 0;
+    // The guide and isosurface prims given a new source at a path already served, which Hydra
+    // reads again in full.
+    U64 readds = 0;
 
 private:
     bool existsInLayer(const std::string& name) const
@@ -2813,6 +2817,7 @@ private:
         if (it != _sources->end()) {
             it->second = GuidePrimSource::New(shape, buffer, width, colours, perPoint);
             _added.push_back({ path, GuidePrimSource::primType(shape), it->second });
+            ++readds;
 
             return;
         }
@@ -3076,8 +3081,8 @@ collectSdfSurfaces(const GeoUsdConvert& convert,
         surface.world = GeoSceneIndex::convertWorld(convert, surface.path);
         surface.inPrototype = inPrototype;
         bool hasBounds = false;
+        const double a = geoVDBDisplayAdaptivity(adaptivity);
         for (const std::pair<GeoOffset, GeoVDBGridConstPtr>& levelSet : levelSets) {
-            const double a = geoVDBDisplayAdaptivity(*levelSet.second->grid(), adaptivity);
             surface.levelSets.push_back(GeoVDBDisplayMesher::Request { levelSet.second, a });
             if (GeoVDBDisplayMeshConstPtr mesh = mesher.find(*levelSet.second, a)) {
                 surface.meshes.push_back(std::move(mesh));
@@ -3314,6 +3319,7 @@ struct GeoDisplay::Implementation {
     std::atomic<bool> layerStaged { false };
     std::atomic<U64> refreshes { 0 };
     std::atomic<U64> refreshRebuilds { 0 };
+    std::atomic<U64> refreshReadds { 0 };
     std::atomic<int> refreshFrame { 0 };
     std::atomic<bool> hasRefreshFrame { false };
     std::atomic<long long> shownPoints { -1 };
@@ -3580,13 +3586,19 @@ struct GeoDisplay::Implementation {
     std::atomic<U64> surfacesLanded { 0 };
     std::atomic<int> sdfSurfaces { 0 };
     std::atomic<int> sdfPending { 0 };
+    // Whether syncs collect what probeSdfSurfaces() reads, and whether the next one owes it a
+    // collection because probing was turned on since the last.
+    std::atomic<bool> sdfProbing { false };
+    std::function<void()> layerRefreshedHook;
+    std::atomic<bool> sdfProbeOwed { false };
     // What probeSdfSurfaces() reads: each volume the last collection of surfaces showed. Needs
     // mutex.
     struct SdfProbeEntry {
         SdfPath path;
         bool ready = false;
-        std::vector<GeoVDBDisplayMesher::Request> levelSets;
-        std::vector<GeoVDBDisplayMeshConstPtr> authored;
+        // Weak, so a probe never keeps a grid or a mesh the view has let go.
+        std::vector<std::pair<std::weak_ptr<const GeoVDBGrid>, double>> levelSets;
+        std::vector<std::weak_ptr<const GeoVDBDisplayMesh>> authored;
         // The overlay's source, read when probed; null once it leaves the overlay.
         SurfacePrimSourceHandle source;
         // An over in the guide layer is read at the sync instead, as only that thread edits it.
@@ -3918,7 +3930,7 @@ GeoDisplay::hasGeometryEdits() const
             return true;
         }
     }
-    if ((_imp->sdfPending > 0) && (_imp->mesher.getLandedCount() != _imp->surfacesLanded)) {
+    if (((_imp->sdfPending > 0) && (_imp->mesher.getLandedCount() != _imp->surfacesLanded)) || _imp->sdfProbeOwed) {
         return true;
     }
     std::shared_ptr<const GeoUsdConvert> convert;
@@ -4067,6 +4079,8 @@ GeoDisplay::editGeometry(SceneStage& stage,
         _imp->authored = false;
         _imp->summary.clear();
         _imp->authoredSurfaces.clear();
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        _imp->sdfProbe.clear();
     }
     if (!fromIndex) {
         _imp->refreshServedVolumes(nullptr, nullptr);
@@ -4075,7 +4089,9 @@ GeoDisplay::editGeometry(SceneStage& stage,
         {
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->clearSurfaceColours();
+            _imp->sdfProbe.clear();
         }
+        _imp->sdfProbeOwed = false;
         if (renderChanged) {
             *renderChanged = edited;
         }
@@ -4117,6 +4133,9 @@ GeoDisplay::editGeometry(SceneStage& stage,
             _imp->refreshRebuilds += counter.resyncs;
         }
         convert = _imp->stagedGeometry->layerConvert();
+        if (_imp->layerRefreshedHook) {
+            _imp->layerRefreshedHook();
+        }
         // The layer reads its detail itself, so a detail served since then has another node.
         sourceKnown = convert && (convert->detail() == _imp->stagedGeometry->getDetail(&sourceNode));
     }
@@ -4245,7 +4264,7 @@ GeoDisplay::editGeometry(SceneStage& stage,
     // Any new detail or convert: the volumes are found through the convert's partitions, and only
     // a surface whose meshes differ is authored again.
     const bool surfacesOwed = detailsChanged || convertsChanged || (options.sdfAdaptivity != _imp->authoredOptions.sdfAdaptivity)
-        || ((_imp->sdfPending > 0) && (landed != _imp->surfacesLanded));
+        || ((_imp->sdfPending > 0) && (landed != _imp->surfacesLanded)) || _imp->sdfProbeOwed;
     const bool optionsChanged = !(options == _imp->authoredOptions);
     // A Marker visualiser is built again for another detail, attribute or setting of its own, and
     // not for a size, which only changes the width of its prims.
@@ -4752,7 +4771,8 @@ GeoDisplay::editGeometry(SceneStage& stage,
                 shown.insert(surface.path);
                 const auto entry = _imp->authoredSurfaces.emplace(surface.path, Implementation::AuthoredSurface());
                 Implementation::AuthoredSurface& held = entry.first->second;
-                const bool sameSource = !sourceKnown || sameNode(held.sourceNode, sourceNode);
+                // With the node unknown, new geometry may be another node's.
+                const bool sameSource = sourceKnown ? sameNode(held.sourceNode, sourceNode) : !detailsChanged;
                 // A volume waiting for new meshes keeps showing the ones it has only while they
                 // are of the same node: one node's result never stands in for another's.
                 const bool meshesOwed = surface.ready ? (held.meshes != surface.meshes) : (!sameSource && !held.meshes.empty());
@@ -4787,16 +4807,18 @@ GeoDisplay::editGeometry(SceneStage& stage,
             _imp->sdfPending = pending;
         }
         writer->send();
-        if (surfacesOwed) {
+        if (surfacesOwed && _imp->sdfProbing) {
             std::vector<Implementation::SdfProbeEntry> probe;
             for (const SdfSurface& surface : surfaces) {
                 Implementation::SdfProbeEntry entry;
                 entry.path = surface.path;
                 entry.ready = surface.ready;
-                entry.levelSets = surface.levelSets;
+                for (const GeoVDBDisplayMesher::Request& levelSet : surface.levelSets) {
+                    entry.levelSets.emplace_back(levelSet.grid, levelSet.adaptivity);
+                }
                 const auto authored = _imp->authoredSurfaces.find(surface.path);
                 if (authored != _imp->authoredSurfaces.end()) {
-                    entry.authored = authored->second.meshes;
+                    entry.authored.assign(authored->second.meshes.begin(), authored->second.meshes.end());
                 }
                 if (guideOverlay) {
                     const SurfacePrimSources::const_iterator source = _imp->surfaceSources.find(index->indexPath(surface.path));
@@ -4811,9 +4833,11 @@ GeoDisplay::editGeometry(SceneStage& stage,
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->sdfProbe = std::move(probe);
         }
+        _imp->sdfProbeOwed = false;
     }
     if (_imp->authored && detailsChanged) {
         _imp->refreshRebuilds += writer->rebuilds;
+        _imp->refreshReadds += writer->readds;
     }
     if (guideOverlay) {
         std::lock_guard<std::mutex> lock(_imp->mutex);
@@ -4905,6 +4929,12 @@ U64
 GeoDisplay::getRefreshRebuildCount() const
 {
     return _imp->refreshRebuilds;
+}
+
+U64
+GeoDisplay::getRefreshReaddCount() const
+{
+    return _imp->refreshReadds;
 }
 
 long long
@@ -5248,19 +5278,24 @@ GeoDisplay::probeSdfSurfaces(bool withReference) const
         probe.referenceMeshed = withReference;
         std::vector<GeoVDBDisplayMeshConstPtr> cached;
         GeoSdfSurfaceProbe::Arrays reference;
-        for (const GeoVDBDisplayMesher::Request& levelSet : entry.levelSets) {
-            const openvdb::GridBase& grid = *levelSet.grid->grid();
+        for (const std::pair<std::weak_ptr<const GeoVDBGrid>, double>& levelSet : entry.levelSets) {
+            const GeoVDBGridConstPtr held = levelSet.first.lock();
+            if (!held || !held->grid()) {
+                probe.referenceMeshed = false;
+                continue;
+            }
+            const openvdb::GridBase& grid = *held->grid();
             probe.voxelSize = geoVDBVoxelSize(grid);
             probe.activeVoxels += geoVDBActiveVoxelCount(grid);
-            probe.adaptivity = levelSet.adaptivity;
-            if (GeoVDBDisplayMeshConstPtr mesh = _imp->mesher.find(*levelSet.grid, levelSet.adaptivity)) {
+            probe.adaptivity = levelSet.second;
+            if (GeoVDBDisplayMeshConstPtr mesh = _imp->mesher.peek(*held, levelSet.second)) {
                 cached.push_back(std::move(mesh));
             }
             if (!withReference) {
                 continue;
             }
             GeoSdfToPolygonsParams params;
-            params.adaptivity = levelSet.adaptivity;
+            params.adaptivity = levelSet.second;
             GeoDetailBuilder out;
             std::string error;
             if (!geoSdfToPolygons(grid, params, nullptr, out, &error)) {
@@ -5281,7 +5316,13 @@ GeoDisplay::probeSdfSurfaces(bool withReference) const
         probe.cached = !entry.levelSets.empty() && (cached.size() == entry.levelSets.size());
         probe.mesher = summariseMeshes(cached);
         probe.surfaceArrays = summariseArrays(surfaceArrays(cached));
-        probe.authored = summariseArrays(surfaceArrays(entry.authored));
+        std::vector<GeoVDBDisplayMeshConstPtr> authored;
+        for (const std::weak_ptr<const GeoVDBDisplayMesh>& mesh : entry.authored) {
+            if (GeoVDBDisplayMeshConstPtr m = mesh.lock()) {
+                authored.push_back(std::move(m));
+            }
+        }
+        probe.authored = summariseArrays(surfaceArrays(authored));
         if (entry.source) {
             const SurfacePrimSource::Peek peek = entry.source->peek();
             probe.served = true;
@@ -5309,6 +5350,37 @@ int
 GeoDisplay::getLevelSetPendingCount() const
 {
     return _imp->levelSets.getPendingCount();
+}
+
+bool
+GeoDisplay::setSdfProbing(bool probing)
+{
+    if (!probing) {
+        _imp->sdfProbing = false;
+        _imp->sdfProbeOwed = false;
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        _imp->sdfProbe.clear();
+
+        return false;
+    }
+    if (_imp->sdfProbing.exchange(true)) {
+        return false;
+    }
+    _imp->sdfProbeOwed = true;
+
+    return true;
+}
+
+bool
+GeoDisplay::isSdfProbeOwed() const
+{
+    return _imp->sdfProbeOwed;
+}
+
+void
+GeoDisplay::setLayerRefreshedHook(const std::function<void()>& hook)
+{
+    _imp->layerRefreshedHook = hook;
 }
 
 void

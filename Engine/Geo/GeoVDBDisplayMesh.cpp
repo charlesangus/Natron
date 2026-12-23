@@ -199,8 +199,7 @@ geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
 }
 
 double
-geoVDBDisplayAdaptivity(const openvdb::GridBase& /*grid*/,
-                        double adaptivity)
+geoVDBDisplayAdaptivity(double adaptivity)
 {
     return std::isfinite(adaptivity) ? std::clamp(adaptivity, 0., 1.) : kGeoVDBDisplayAdaptivity;
 }
@@ -212,7 +211,7 @@ geoMeshVDBForDisplay(const openvdb::GridBase& grid,
                      const GeoVDBAbortFunc& aborted)
 {
     *mesh = GeoVDBDisplayMesh();
-    const double a = std::isfinite(adaptivity) ? std::clamp(adaptivity, 0., 1.) : kGeoVDBDisplayAdaptivity;
+    const double a = geoVDBDisplayAdaptivity(adaptivity);
     if (grid.getGridClass() != openvdb::GRID_LEVEL_SET) {
         return false;
     }
@@ -255,6 +254,15 @@ GeoVDBDisplayMeshCache::find(const GeoVDBDisplayMeshKey& key)
     _entries.splice(_entries.begin(), _entries, it->second);
 
     return it->second->second;
+}
+
+GeoVDBDisplayMeshConstPtr
+GeoVDBDisplayMeshCache::peek(const GeoVDBDisplayMeshKey& key) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const auto it = _index.find(key);
+
+    return (it == _index.end()) ? GeoVDBDisplayMeshConstPtr() : it->second->second;
 }
 
 void
@@ -324,6 +332,13 @@ GeoVDBDisplayMesher::find(const GeoVDBGrid& grid,
     return _cache.find(GeoVDBDisplayMeshKey(grid, adaptivity));
 }
 
+GeoVDBDisplayMeshConstPtr
+GeoVDBDisplayMesher::peek(const GeoVDBGrid& grid,
+                          double adaptivity) const
+{
+    return _cache.peek(GeoVDBDisplayMeshKey(grid, adaptivity));
+}
+
 void
 GeoVDBDisplayMesher::request(const std::vector<Request>& requests)
 {
@@ -372,6 +387,13 @@ GeoVDBDisplayMesher::setStartHook(const std::function<void()>& hook)
     _startHook = hook;
 }
 
+void
+GeoVDBDisplayMesher::setAbortHook(const std::function<void()>& hook)
+{
+    std::lock_guard<std::mutex> lock(_listenerMutex);
+    _abortHook = hook;
+}
+
 bool
 GeoVDBDisplayMesher::isIdle() const
 {
@@ -415,7 +437,30 @@ GeoVDBDisplayMesher::run()
             startHook();
         }
         std::shared_ptr<GeoVDBDisplayMesh> mesh = std::make_shared<GeoVDBDisplayMesh>();
-        const bool meshed = geoMeshVDBForDisplay(*job.second.grid->grid(), job.second.adaptivity, mesh.get(), [this]() { return _abort.load(); });
+        bool abortTaken = false;
+        const bool meshed = geoMeshVDBForDisplay(*job.second.grid->grid(), job.second.adaptivity, mesh.get(), [this, &abortTaken]() {
+            if (_abort.load()) {
+                abortTaken = true;
+            }
+
+            return abortTaken;
+        });
+        if (!meshed && abortTaken) {
+            std::function<void()> abortHook;
+            {
+                std::lock_guard<std::mutex> lock(_listenerMutex);
+                abortHook = _abortHook;
+            }
+            if (abortHook) {
+                abortHook();
+            }
+            std::lock_guard<std::mutex> lock(_mutex);
+            // A request since the abort named this mesh again and dropped it from the queue as the one in progress.
+            if (!_quit && !_abort.load()) {
+                _queue.push_front(std::move(job));
+                continue;
+            }
+        }
         // The grid can be the last reference to a large tree: it goes before the next wait.
         job.second.grid.reset();
         if (!meshed) {

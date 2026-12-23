@@ -279,6 +279,12 @@ public:
      **/
     U64 getRefreshRebuildCount() const;
 
+    /**
+     * @brief The guide and isosurface prims those in-place edits gave a new source at the path
+     * they were served at, which the renderer reads again in full; not rebuilds, as the prim stays.
+     **/
+    U64 getRefreshReaddCount() const;
+
     // The point count of the detail the last sync showed, from either path; -1 for none.
     long long getShownPointCount() const;
 
@@ -321,12 +327,26 @@ public:
     int getSdfPendingCount() const;
 
     /**
+     * @brief For tests: whether syncs keep what probeSdfSurfaces() reads; off, as made, they keep
+     * nothing. True when this turns it on, after which the next sync collects it.
+     **/
+    bool setSdfProbing(bool probing);
+
+    // Whether probing was turned on and no sync has collected what probeSdfSurfaces() reads since.
+    bool isSdfProbeOwed() const;
+
+    /**
      * @brief For tests: each volume the last sync showed as an isosurface, read back at every
-     * stage between its grids and what the renderer is served. Read-only; with @p withReference
+     * stage between its grids and what the renderer is served, while setSdfProbing() is on.
+     * Leaves the mesher's cache order as it was; with @p withReference
      * it also meshes each grid with geoSdfToPolygons() at the viewer's adaptivity, on the calling
      * thread.
      **/
     std::vector<GeoSdfSurfaceProbe> probeSdfSurfaces(bool withReference) const;
+
+    // For tests: called on the syncing thread once the geometry layer is refreshed, before the
+    // detail served is read back. Set only while no sync runs.
+    void setLayerRefreshedHook(const std::function<void()>& hook);
 
     // For tests: called on the meshing thread as each isosurface mesh of a volume starts.
     void setSdfMesherStartHook(const std::function<void()>& hook);

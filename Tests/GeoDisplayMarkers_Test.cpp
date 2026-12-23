@@ -1102,6 +1102,7 @@ TEST_F(GeoDisplayMarkersTest, NewIsosurfaceMeshIsAddedAgainAsAFreshSource)
 {
     const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
     _display.setGeometrySceneIndex(get_pointer(index));
+    _display.setSdfProbing(true);
     serve(makeLevelSet(1.f));
     ASSERT_TRUE(syncUntilSurfacesLand());
     const PXR_NS::SdfPath path = surfacePath(index);
@@ -1147,6 +1148,7 @@ TEST_F(GeoDisplayMarkersTest, IsosurfaceReadsStayPairedWhileItsMeshIsSwapped)
 {
     const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
     _display.setGeometrySceneIndex(get_pointer(index));
+    _display.setSdfProbing(true);
     const GeoDetailConstPtr large = makeLevelSet(1.f);
     const GeoDetailConstPtr small = makeLevelSet(0.6f);
     // Both meshed first, so that each swap below is served from the cache within one sync.
@@ -1272,6 +1274,123 @@ TEST_F(GeoDisplayMarkersTest, AnEditOfTheSameNodeKeepsItsIsosurfaceWhileTheNewOn
     ASSERT_TRUE(landed.served);
     EXPECT_TRUE(landed.consistent());
     EXPECT_NE(landed.points, first.points);
+}
+
+TEST_F(GeoDisplayMarkersTest, ADeletedNodesIsosurfaceIsNotShownWhileTheNextIsMeshed)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    NodePtr nodeA = nodeIdentity();
+    const NodePtr nodeB = nodeIdentity();
+    serveFrom(makeLevelSet(1.f), nodeA, 1);
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    const PXR_NS::SdfPath path = surfacePath(index);
+    ASSERT_FALSE(path.IsEmpty());
+    const SurfaceRead first = readSurface(index->overlay()->GetPrim(path).dataSource);
+    ASSERT_TRUE(first.served);
+    EXPECT_GT(first.points, 0u);
+
+    nodeA.reset();
+    MeshGate gate;
+    _display.setSdfMesherStartHook(gate.hook());
+    serveFrom(makeLevelSet(0.6f), nodeB, 2);
+    sync();
+    ASSERT_TRUE(gate.waitStarted());
+    sync();
+    EXPECT_EQ(_display.getSdfPendingCount(), 1);
+    const SurfaceRead pending = readSurface(index->overlay()->GetPrim(path).dataSource);
+    EXPECT_EQ(pending.points, 0u);
+    EXPECT_TRUE(pending.indices.empty());
+
+    gate.release();
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    _display.setSdfMesherStartHook(std::function<void()>());
+    const SurfaceRead landed = readSurface(index->overlay()->GetPrim(path).dataSource);
+    ASSERT_TRUE(landed.served);
+    EXPECT_TRUE(landed.consistent());
+    EXPECT_GT(landed.points, 0u);
+    EXPECT_NE(landed.points, first.points);
+}
+
+TEST_F(GeoDisplayMarkersTest, AnIsosurfaceOfAnUnknownNodeIsNotShownWhileTheNewOneIsMeshed)
+{
+    _display.setSdfProbing(true);
+    const NodePtr nodeA = nodeIdentity();
+    const NodePtr nodeB = nodeIdentity();
+    serveFrom(makeLevelSet(1.f), nodeA, 1);
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    EXPECT_TRUE(_display.stagesGeometryLayer());
+    std::vector<GeoSdfSurfaceProbe> probe = _display.probeSdfSurfaces(false);
+    ASSERT_EQ(probe.size(), 1u);
+    EXPECT_GT(probe.front().authored.points, 0LL);
+
+    MeshGate gate;
+    _display.setSdfMesherStartHook(gate.hook());
+    // The layer converts B's detail, and A's is served before the sync asks whose it shows, so
+    // the node of the detail converted is not known.
+    bool hooked = false;
+    _display.setLayerRefreshedHook([&]() {
+        if (!hooked) {
+            hooked = true;
+            serveFrom(makeLevelSet(0.8f), nodeA, 3);
+        }
+    });
+    serveFrom(makeLevelSet(0.6f), nodeB, 2);
+    sync();
+    _display.setLayerRefreshedHook(std::function<void()>());
+    ASSERT_TRUE(hooked);
+    ASSERT_TRUE(gate.waitStarted());
+    EXPECT_EQ(_display.getSdfPendingCount(), 1);
+    probe = _display.probeSdfSurfaces(false);
+    ASSERT_EQ(probe.size(), 1u);
+    EXPECT_FALSE(probe.front().ready);
+    EXPECT_EQ(probe.front().authored.points, 0LL);
+    EXPECT_EQ(probe.front().authored.faces, 0LL);
+    if (probe.front().served) {
+        EXPECT_EQ(probe.front().servedArrays.points, 0LL);
+    }
+
+    gate.release();
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    _display.setSdfMesherStartHook(std::function<void()>());
+    probe = _display.probeSdfSurfaces(false);
+    ASSERT_EQ(probe.size(), 1u);
+    EXPECT_TRUE(probe.front().ready);
+    EXPECT_GT(probe.front().authored.points, 0LL);
+}
+
+TEST_F(GeoDisplayMarkersTest, AMovedPointAddsItsGuidesAgainWithoutCountingARebuild)
+{
+    const PXR_NS::SdfPath markers("/NatronGeometryDisplay/PointMarkers");
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    const GeoDetailConstPtr quad = makeQuad();
+    serve(quad);
+    _display.setOptions(allGeometryGuides());
+    sync();
+    ASSERT_TRUE(bool(index->overlay()->GetPrim(markers).dataSource));
+    const U64 rebuilds = _display.getRefreshRebuildCount();
+    const U64 readds = _display.getRefreshReaddCount();
+
+    PathNotices notices(markers);
+    index->overlay()->AddObserver(PXR_NS::HdSceneIndexObserverPtr(&notices));
+    const GeoDetailConstPtr movedQuad = withFirstPointMoved(quad);
+    serve(movedQuad);
+    sync();
+    index->overlay()->RemoveObserver(PXR_NS::HdSceneIndexObserverPtr(&notices));
+
+    // The renderer reads the prim again in full, counted as a re-add and not as a rebuild.
+    const std::vector<std::string> expected { "added " + PXR_NS::HdPrimTypeTokens->points.GetString() };
+    EXPECT_EQ(notices.notices, expected);
+    EXPECT_EQ(_display.getRefreshRebuildCount(), rebuilds);
+    EXPECT_GT(_display.getRefreshReaddCount(), readds);
+
+    // A change no guide is drawn from adds none again.
+    const U64 moved = _display.getRefreshReaddCount();
+    serve(withPscale(movedQuad));
+    sync();
+    EXPECT_EQ(_display.getRefreshReaddCount(), moved);
+    EXPECT_EQ(_display.getRefreshRebuildCount(), rebuilds);
 }
 
 TEST_F(GeoDisplayMarkersTest, ServedFogVolumeGetsAVolumeGuideAtItsPath)

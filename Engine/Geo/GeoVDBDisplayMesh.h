@@ -87,8 +87,7 @@ bool geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
                                    const std::vector<std::size_t>& primitives);
 
 /** @brief @p adaptivity clamped to [0, 1], the default when it is not finite. */
-double geoVDBDisplayAdaptivity(const openvdb::GridBase& grid,
-                               double adaptivity);
+double geoVDBDisplayAdaptivity(double adaptivity);
 
 /**
  * @brief Meshes the zero isosurface of @p grid at @p adaptivity into @p mesh. False, with @p mesh
@@ -130,6 +129,9 @@ public:
 
     /** @brief Null when absent; a hit becomes the most recently used. */
     GeoVDBDisplayMeshConstPtr find(const GeoVDBDisplayMeshKey& key);
+
+    /** @brief As find(), leaving the order of use as it was. */
+    GeoVDBDisplayMeshConstPtr peek(const GeoVDBDisplayMeshKey& key) const;
 
     void insert(const GeoVDBDisplayMeshKey& key,
                 GeoVDBDisplayMeshConstPtr mesh);
@@ -173,12 +175,19 @@ public:
     GeoVDBDisplayMeshConstPtr find(const GeoVDBGrid& grid,
                                    double adaptivity);
 
+    /** @brief As find(), leaving the cache's order of use as it was. */
+    GeoVDBDisplayMeshConstPtr peek(const GeoVDBGrid& grid,
+                                   double adaptivity) const;
+
     void request(const std::vector<Request>& requests);
 
     void setListener(const std::function<void()>& listener);
 
     /** @brief Called on the mesh thread as each mesh starts, once it can be aborted; for tests. */
     void setStartHook(const std::function<void()>& hook);
+
+    /** @brief Called on the mesh thread when a mesh has taken an abort, before the next request is looked at; for tests. */
+    void setAbortHook(const std::function<void()>& hook);
 
     /** @brief No mesh queued or in progress. */
     bool isIdle() const;
@@ -207,6 +216,7 @@ private:
     std::mutex _listenerMutex;
     std::function<void()> _listener;
     std::function<void()> _startHook;
+    std::function<void()> _abortHook;
     std::thread _thread;
 };
 

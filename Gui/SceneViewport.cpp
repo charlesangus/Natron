@@ -19843,6 +19843,7 @@ SceneViewport::paintGL()
         publishGeoMarkers(labelPaint);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
         setProperty("natronGeoRefreshRebuilds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshRebuildCount()));
+        setProperty("natronGeoRefreshReadds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshReaddCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
         setProperty("natronGeoSurfaceColourPrims", int(_imp->renderer.getShownOverrideCount()));
@@ -19879,9 +19880,13 @@ SceneViewport::paintGL()
         {
             // A test asks for a probe of the isosurfaces by setting natronGeoSdfProbeRequest to a
             // token it has not used, and natronGeoSdfProbeReference for the reference meshes too;
-            // the token comes back once natronGeoSdfProbe holds the answer.
+            // the token comes back once natronGeoSdfProbe holds the answer. Until the first
+            // request the syncs keep nothing for a probe, so that one waits for a sync.
             const QVariant request = property("natronGeoSdfProbeRequest");
-            if (request.isValid() && (request != property("natronGeoSdfProbeToken"))) {
+            if (request.isValid() && _imp->geoDisplay->setSdfProbing(true)) {
+                _imp->requestGuideEdit();
+            }
+            if (request.isValid() && (request != property("natronGeoSdfProbeToken")) && !_imp->geoDisplay->isSdfProbeOwed()) {
                 const bool withReference = property("natronGeoSdfProbeReference").toBool();
                 setProperty("natronGeoSdfProbe", sdfProbeVariant(_imp->geoDisplay->probeSdfSurfaces(withReference)));
                 setProperty("natronGeoSdfProbeToken", request);

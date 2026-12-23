@@ -488,7 +488,7 @@ LevelSetDisplay::edit(const UsdStageRefPtr& stage,
             }
             GeoVDBDisplayMesher::Request request;
             request.grid = grid;
-            request.adaptivity = geoVDBDisplayAdaptivity(*grid->grid(), adaptivity);
+            request.adaptivity = geoVDBDisplayAdaptivity(adaptivity);
             const GeoVDBDisplayMeshConstPtr mesh = _imp->mesher.find(*grid, request.adaptivity);
             if (mesh) {
                 entry.meshes.push_back(mesh);

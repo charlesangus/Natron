@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -269,13 +270,21 @@ TEST(GeoVDBDisplayMesh, FogAndOtherGridsAreNotMeshed)
 
 TEST(GeoVDBDisplayMesh, AdaptivityIsClamped)
 {
-    openvdb::FloatGrid::Ptr grid = sphere();
-    EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, -1.), 0.);
-    EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, 2.), 1.);
-    EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, 0.25), 0.25);
-    EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, std::nan("")), kGeoVDBDisplayAdaptivity);
+    EXPECT_EQ(geoVDBDisplayAdaptivity(-1.), 0.);
+    EXPECT_EQ(geoVDBDisplayAdaptivity(2.), 1.);
+    EXPECT_EQ(geoVDBDisplayAdaptivity(0.25), 0.25);
+    EXPECT_EQ(geoVDBDisplayAdaptivity(std::nan("")), kGeoVDBDisplayAdaptivity);
     EXPECT_EQ(kGeoVDBDisplayAdaptivity, 0.);
-    EXPECT_EQ(geoVDBDisplayAdaptivity(*grid, kGeoVDBDisplayAdaptivity), 0.);
+    EXPECT_EQ(geoVDBDisplayAdaptivity(kGeoVDBDisplayAdaptivity), 0.);
+}
+
+TEST(GeoVDBDisplayMesh, LargeLevelSetMeshesAtTheAdaptivityAsked)
+{
+    // Over ten million active voxels: a large grid meshes at the adaptivity asked, as a small one does.
+    openvdb::FloatGrid::Ptr grid = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(400.f, openvdb::Vec3f(0.f, 0.f, 0.f), 1.f);
+    ASSERT_GT(geoVDBActiveVoxelCount(*grid), 10000000LL);
+    EXPECT_EQ(geoVDBDisplayAdaptivity(kGeoVDBDisplayAdaptivity), 0.);
+    expectViewerMatchesConvert(*grid);
 }
 
 TEST(GeoVDBDisplayMesh, KeysFollowContentAndAdaptivity)
@@ -415,6 +424,89 @@ TEST(GeoVDBDisplayMesh, RequestNamingTheMeshInProgressKeepsIt)
     EXPECT_TRUE(mesher.find(*first, 0.) != nullptr);
     EXPECT_TRUE(mesher.find(*second, 0.) == nullptr);
     EXPECT_EQ(mesher.getLandedCount(), U64(1));
+}
+
+TEST(GeoVDBDisplayMesh, RequestNamingTheMeshInProgressAfterItsAbortWasTakenMeshesItAgain)
+{
+    GeoVDBDisplayMesher mesher;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool started = false;
+    bool released = false;
+    bool aborted = false;
+    bool settled = false;
+    mesher.setStartHook([&]() {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (started) {
+            return;
+        }
+        started = true;
+        changed.notify_all();
+        changed.wait_for(lock, std::chrono::seconds(10), [&]() { return released; });
+    });
+    // Holds the worker once the first mesh has taken its abort, before it looks at the queue again.
+    mesher.setAbortHook([&]() {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (aborted) {
+            return;
+        }
+        aborted = true;
+        changed.notify_all();
+        changed.wait_for(lock, std::chrono::seconds(10), [&]() { return settled; });
+    });
+    const GeoVDBGridConstPtr first = wrap(sphere(0.5));
+    const GeoVDBGridConstPtr second = wrap(sphere(1.));
+    mesher.request({ GeoVDBDisplayMesher::Request { first, 0. } });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(changed.wait_for(lock, std::chrono::seconds(10), [&]() { return started; }));
+    }
+    mesher.request({ GeoVDBDisplayMesher::Request { second, 0. } });
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+    }
+    changed.notify_all();
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(changed.wait_for(lock, std::chrono::seconds(10), [&]() { return aborted; }));
+    }
+    // The first mesh is still the one in progress, its abort already taken.
+    EXPECT_FALSE(mesher.isIdle());
+    mesher.request({ GeoVDBDisplayMesher::Request { first, 0. } });
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        settled = true;
+    }
+    changed.notify_all();
+    ASSERT_TRUE(waitLanded(mesher, 1));
+    EXPECT_TRUE(mesher.find(*first, 0.) != nullptr);
+    EXPECT_TRUE(mesher.find(*second, 0.) == nullptr);
+    EXPECT_EQ(mesher.getLandedCount(), U64(1));
+    mesher.setAbortHook(std::function<void()>());
+    mesher.setStartHook(std::function<void()>());
+}
+
+TEST(GeoVDBDisplayMesh, CachePeekLeavesTheOrderOfUse)
+{
+    GeoVDBDisplayMesh mesh;
+    ASSERT_TRUE(geoMeshVDBForDisplay(*sphere(), 0., &mesh));
+    const GeoVDBDisplayMeshConstPtr shared = std::make_shared<const GeoVDBDisplayMesh>(mesh);
+    // Room for two meshes, not three.
+    GeoVDBDisplayMeshCache cache(shared->getSizeInBytes() * 2 + shared->getSizeInBytes() / 2);
+    GeoVDBDisplayMeshKey a, b, c;
+    a.hash = 1;
+    b.hash = 2;
+    c.hash = 3;
+    cache.insert(a, shared);
+    cache.insert(b, shared);
+    EXPECT_TRUE(cache.peek(a) == shared);
+    EXPECT_TRUE(cache.peek(c) == nullptr);
+    // a is still the least recently used, so it is the one dropped.
+    cache.insert(c, shared);
+    EXPECT_TRUE(cache.peek(a) == nullptr);
+    EXPECT_TRUE(cache.peek(b) == shared);
+    EXPECT_TRUE(cache.peek(c) == shared);
 }
 
 TEST(GeoVDBDisplayMesh, CacheDropsLeastRecentlyUsedPastItsBudget)

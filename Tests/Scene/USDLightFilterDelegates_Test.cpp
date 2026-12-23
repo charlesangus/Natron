@@ -17,6 +17,12 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include "Global/Macros.h"
@@ -34,13 +40,24 @@
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/type.h>
 
+#include "BaseTest.h"
 #include "CyclesTestUtils.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDInline.h"
+#include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDLightFilter.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/ViewIdx.h"
 #include "LightLevelsTestUtils.h"
 
 NATRON_NAMESPACE_USING
@@ -592,10 +609,247 @@ filtersVerdict(const Measurement& m)
 
     return eVerdictIgnored;
 }
+
+const char* const kDecayClass = "DecayLightFilter";
+const char* const kLightPath = "/World/Key";
+const char* const kFilterPath = "/World/Filter";
+// Every piece of the scene is farther from the light than these, so the decay filter leaves the whole of it lit.
+const double kFarStart = 1.;
+const double kFarEnd = 2.;
+
+// The nodes that author the probe's scene: its geometry and camera as usda, the key light, and a decay
+// filter.
+struct FilterGraph {
+    NodePtr geometry;
+    NodePtr light;
+    NodePtr filter;
+    NodePtr merge;
+};
+
+template <typename KNOB>
+KNOB*
+knobOf(const NodePtr& node,
+       const std::string& name)
+{
+    KNOB* knob = dynamic_cast<KNOB*>(node->getKnobByName(name).get());
+
+    if (!knob) {
+        ADD_FAILURE() << node->getScriptName_mt_safe() << " has no knob " << name << " of the expected type";
+    }
+
+    return knob;
+}
+
+bool
+setDouble(const NodePtr& node,
+          const std::string& name,
+          double value,
+          int dimension = 0)
+{
+    KnobDouble* knob = knobOf<KnobDouble>(node, name);
+
+    if (knob) {
+        knob->setValue(value, ViewSpec::all(), dimension);
+    }
+
+    return knob != NULL;
+}
+
+bool
+setBool(const NodePtr& node,
+        const std::string& name,
+        bool value)
+{
+    KnobBool* knob = knobOf<KnobBool>(node, name);
+
+    if (knob) {
+        knob->setValue(value);
+    }
+
+    return knob != NULL;
+}
+
+bool
+setString(const NodePtr& node,
+          const std::string& name,
+          const std::string& value)
+{
+    KnobString* knob = knobOf<KnobString>(node, name);
+
+    if (knob) {
+        knob->setValue(value);
+    }
+
+    return knob != NULL;
+}
+
+bool
+setChoice(const NodePtr& node,
+          const std::string& name,
+          const std::string& id)
+{
+    KnobChoice* knob = knobOf<KnobChoice>(node, name);
+
+    if (knob) {
+        knob->setValueFromID(id, 0);
+    }
+
+    return knob != NULL;
+}
+
+std::string
+decayKnob(const char* attribute)
+{
+    const std::string name = USDLightFilter::getMoonRayKnobName(kDecayClass, attribute);
+
+    EXPECT_FALSE(name.empty()) << kDecayClass << "." << attribute;
+
+    return name;
+}
+
+bool
+setNearFalloff(const FilterGraph& graph,
+               double start,
+               double end)
+{
+    return setDouble(graph.filter, decayKnob("near_start"), start) && setDouble(graph.filter, decayKnob("near_end"), end);
+}
+
+// The light is keyLight()'s. Normalize is off, as UsdLux's fallback leaves it in the usda, though the light
+// node's default is on.
+bool
+setUpGraph(const FilterGraph& graph)
+{
+    return setString(graph.geometry, kUSDInlineParamUSDSource, scene(std::string()))
+        && setString(graph.light, kSceneParamPrimPath, kLightPath)
+        && setChoice(graph.light, kUSDLightParamType, "sphere")
+        && setDouble(graph.light, kUSDLightParamRadius, 1.)
+        && setDouble(graph.light, kUSDLightParamIntensity, kLightHeight * kLightHeight)
+        && setBool(graph.light, kUSDLightParamNormalize, false)
+        && setBool(graph.light, kUSDLightParamShadowEnable, true)
+        && setDouble(graph.light, kSceneParamTranslate, kLightHeight, 2)
+        && setString(graph.filter, kSceneParamPrimPath, kFilterPath)
+        && setChoice(graph.filter, kUSDLightFilterParamType, kDecayClass)
+        && setBool(graph.filter, decayKnob("falloff_near"), true)
+        && setNearFalloff(graph, kNearStart, kNearEnd)
+        && graph.merge->connectInput(graph.geometry, 0)
+        && graph.merge->connectInput(graph.light, 1)
+        && graph.merge->connectInput(graph.filter, 2);
+}
+
+bool
+setFiltered(const FilterGraph& graph,
+            bool filtered)
+{
+    return setString(graph.light, kUSDLightParamFilters, filtered ? std::string(kFilterPath) : std::string());
+}
+
+// Renders what the graph's merge gives on owner's engine, which is kept. *freshEngine tells whether the
+// render made that engine. False after a gtest failure.
+bool
+renderGraph(const DelegateCase& delegate,
+            const FilterGraph& graph,
+            const void* owner,
+            Frame* frame,
+            bool* freshEngine = NULL)
+{
+    HydraRender::Request request;
+    std::string error;
+
+    if (graph.merge->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &request.scene, &error) != EffectInstance::eRenderRoIRetCodeOk) {
+        ADD_FAILURE() << "the nodes gave no scene: " << error;
+
+        return false;
+    }
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(request.scene);
+    if (!stage) {
+        ADD_FAILURE() << "the nodes' scene did not compose";
+
+        return false;
+    }
+    request.owner = owner;
+    request.time = PXR_NS::UsdTimeCode(1.);
+    request.width = kFrameSize;
+    request.height = kFrameSize;
+    request.renderer = delegate.id;
+    request.settings = delegate.settings;
+    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+    HydraRender::Result result;
+    if (!HydraRender::render(request, &result, &error)) {
+        ADD_FAILURE() << delegate.name << ": " << error;
+
+        return false;
+    }
+    if (result.rgba.size() != std::size_t(kFrameSize * kFrameSize * 4)) {
+        ADD_FAILURE() << delegate.name << " gave " << result.rgba.size() << " values for " << kFrameSize << " x " << kFrameSize << " pixels";
+
+        return false;
+    }
+    frame->rgba = result.rgba;
+    if (freshEngine) {
+        *freshEngine = result.trace.freshEngine;
+    }
+
+    return true;
+}
+
+// Renders the graph on an engine of its own. False after a gtest failure.
+bool
+renderGraphFresh(const DelegateCase& delegate,
+                 const FilterGraph& graph,
+                 Frame* frame)
+{
+    static const int owner = 0;
+    const bool rendered = renderGraph(delegate, graph, &owner, frame);
+
+    HydraRender::release(&owner);
+
+    return rendered;
+}
 } // anon namespace
 
+// The node-driven cases need a project for their nodes. The probe's own case shares their fixture, as gtest
+// takes one fixture per suite and the suite's ctest entry is what requires every bundled delegate.
+class USDLightFilterDelegates
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::releaseAllCpuEngines();
+        SceneQueryPool::instance().releaseIdle();
+
+        BaseTest::TearDown();
+    }
+
+    // False after a gtest failure.
+    bool makeGraph(FilterGraph* graph)
+    {
+        graph->geometry = createNode(QString::fromUtf8(PLUGINID_NATRON_USDINLINE));
+        graph->light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+        graph->filter = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+        graph->merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        if (!graph->geometry || !graph->light || !graph->filter || !graph->merge) {
+            ADD_FAILURE() << "a node could not be created";
+
+            return false;
+        }
+        if (!setUpGraph(*graph)) {
+            ADD_FAILURE() << "the nodes could not be set up";
+
+            return false;
+        }
+
+        return true;
+    }
+};
+
 // One test for every delegate, so that a failure shows what each of them does.
-TEST(USDLightFilterDelegates, TheConstantsMatchWhatEachDelegateRenders)
+TEST_F(USDLightFilterDelegates, TheConstantsMatchWhatEachDelegateRenders)
 {
     const std::vector<DelegateCase> delegates = bundledDelegates();
     const bool typedAvailable = typedFilterAvailable();
@@ -629,5 +883,94 @@ TEST(USDLightFilterDelegates, TheConstantsMatchWhatEachDelegateRenders)
             EXPECT_LE(m.worstPixel, kSamePixel) << m.name << " ignores light filters, yet a filter changed its render; measured:\n"
                                                 << table;
         }
+    }
+}
+
+TEST_F(USDLightFilterDelegates, NodeAuthoredFiltersRenderAsTheConstantsSay)
+{
+    FilterGraph graph;
+    ASSERT_TRUE(makeGraph(&graph));
+
+    for (const DelegateCase& delegate : bundledDelegates()) {
+        Frame unfilteredFrame;
+        Frame filteredFrame;
+        Frame linkedFrame;
+
+        if (!setFiltered(graph, false) || !renderGraphFresh(delegate, graph, &unfilteredFrame)
+            || !setFiltered(graph, true) || !renderGraphFresh(delegate, graph, &filteredFrame)
+            || !setString(graph.filter, kUSDLightFilterParamExcludes, "/World/B") || !renderGraphFresh(delegate, graph, &linkedFrame)
+            || !setString(graph.filter, kUSDLightFilterParamExcludes, std::string())) {
+            HydraRender::releaseAllCpuEngines();
+            continue;
+        }
+
+        const Levels unfiltered = levelsOf(unfilteredFrame);
+        const Levels filtered = levelsOf(filteredFrame);
+        const Levels linked = levelsOf(linkedFrame);
+        const std::string table = levelsRow(delegate.name, "nodes, unfiltered", unfiltered) + levelsRow(delegate.name, "nodes, decay", filtered)
+            + levelsRow(delegate.name, "nodes, decay excluding B", linked);
+        printRow(table);
+
+        EXPECT_GT(unfiltered.ballA, kLitLevel) << delegate.name << ": ball A is not lit";
+        EXPECT_GT(unfiltered.ballB, kLitLevel) << delegate.name << ": ball B is not lit";
+        EXPECT_GT(unfiltered.ground, kLitLevel) << delegate.name << ": the ground is not lit";
+
+        const bool filters = RenderDelegates::honoursLightFilters(delegate.id);
+        const bool links = filters && RenderDelegates::honoursFilterLinks(delegate.id);
+        EXPECT_STREQ(verdictName(expectedVerdict(filters)), verdictName(filterVerdict(unfiltered, filtered))) << delegate.name << "'s decay filter from the nodes; measured:\n"
+                                                                                                              << table;
+        if (filters) {
+            EXPECT_STREQ(verdictName(expectedVerdict(links)), verdictName(linkVerdict(unfiltered, linked))) << delegate.name << "'s Excludes from the nodes; measured:\n"
+                                                                                                            << table;
+            if (links) {
+                EXPECT_TRUE(unchanged(linked.ballB, unfiltered.ballB)) << delegate.name << ": the excluded ball B is filtered; measured:\n"
+                                                                       << table;
+            }
+        } else {
+            EXPECT_LE(worstPixel(unfilteredFrame, filteredFrame), kSamePixel) << delegate.name << " ignores light filters, yet the nodes' filter changed its render";
+            EXPECT_LE(worstPixel(unfilteredFrame, linkedFrame), kSamePixel) << delegate.name << " ignores light filters, yet the nodes' linked filter changed its render";
+        }
+        HydraRender::releaseAllCpuEngines();
+    }
+}
+
+TEST_F(USDLightFilterDelegates, AFalloffEditOnALiveEngineMatchesAFreshRender)
+{
+    FilterGraph graph;
+    ASSERT_TRUE(makeGraph(&graph));
+    ASSERT_TRUE(setFiltered(graph, true));
+
+    for (const DelegateCase& delegate : bundledDelegates()) {
+        static const int owner = 0;
+        Frame before;
+        Frame after;
+        Frame fresh;
+        bool firstFresh = false;
+        bool editFresh = true;
+
+        const bool live = setNearFalloff(graph, kFarStart, kFarEnd) && renderGraph(delegate, graph, &owner, &before, &firstFresh)
+            && setNearFalloff(graph, kNearStart, kNearEnd) && renderGraph(delegate, graph, &owner, &after, &editFresh);
+
+        HydraRender::release(&owner);
+        if (!live || !renderGraphFresh(delegate, graph, &fresh)) {
+            HydraRender::releaseAllCpuEngines();
+            continue;
+        }
+
+        const Levels beforeLevels = levelsOf(before);
+        const Levels afterLevels = levelsOf(after);
+        const Levels freshLevels = levelsOf(fresh);
+        const std::string table = levelsRow(delegate.name, "live, decay past the scene", beforeLevels) + levelsRow(delegate.name, "live, decay edited", afterLevels)
+            + levelsRow(delegate.name, "fresh, decay edited", freshLevels);
+        printRow(table);
+
+        EXPECT_TRUE(firstFresh) << delegate.name;
+        EXPECT_FALSE(editFresh) << delegate.name << ": the falloff edit made the engine again";
+        EXPECT_TRUE(allUnchanged(freshLevels, afterLevels)) << delegate.name << ": the live engine and a fresh one disagree; measured:\n"
+                                                            << table;
+        EXPECT_STREQ(verdictName(expectedVerdict(RenderDelegates::honoursLightFilters(delegate.id))), verdictName(filterVerdict(beforeLevels, afterLevels)))
+            << delegate.name << "'s live falloff edit; measured:\n"
+            << table;
+        HydraRender::releaseAllCpuEngines();
     }
 }

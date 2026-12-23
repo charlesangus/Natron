@@ -71,6 +71,12 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
   - verify: under Xvfb, the GUI script renders fire with blackbody and scatter in Storm. Renders go to the user. The build has no PyroBake references.
   - size: M
 
+- [ ] M893.P2.T4 — MoonRay ones grid for Blackbody emission
+  - files: `GeoUsdConvert` served-volume writer, `MoonRayVolumeFields` filter, `Geo` VDB file helpers (`geoEnsureVDBFile`), USD export path, `Tests/Scene/MoonRayVdbMapRender_Test.cpp`, `Tests/Scene/USDVolumeMaterial_Test.cpp`
+  - approach: served volumes gain an unbound constant-tile vec3 ones grid; the MoonRay field filter binds it as `field:emission` for Blackbody materials, and for volumes read from .vdb files writes a combined file (grids + ones) per volume and frame and rebinds every field to it; exports strip the helper grid; Storm never sees it as an emission field.
+  - verify: the render tests drop the fixture's hand-written ones grid and still glow, for a served volume and a file-read volume; an exported volume has no helper grid; the Storm default material ignores it.
+  - size: L
+
 **Verification gate:** full ctest green including `StormVolumeDefaultMaterial_Test` and `USDVolumeMaterial_Test`; `Tests/gui/m893_volume_look.py` passes under Xvfb; renders approved; spike report attached to the PR.
 
 ## Decisions

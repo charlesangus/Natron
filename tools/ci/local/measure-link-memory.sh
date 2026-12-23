@@ -223,31 +223,55 @@ SYMBOLS_LINE=""
 # Resolve a code address of the freshly linked binary back to a source line. With
 # -gsplit-dwarf the line tables live in the .dwo files, so this fails when they are
 # missing or the linked binary cannot find them.
+fetch_llvm_symbolizer() {
+    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm-symbolizer" --extract --only bin/llvm-symbolizer
+    ln -sfn ../llvm-symbolizer/bin/llvm-symbolizer "${TOOLS}/bin/llvm-symbolizer"
+}
+
+# "<file>:<line>" with a real file and a line above zero, as each tool prints a resolved address.
+resolves_to_line() {
+    grep -Eq '(^|[ "])[^ ?"]+:[1-9][0-9]*( |:|$)|Line [1-9][0-9]* of "[^"?]+"' <<<"$1"
+}
+
+# GNU addr2line (bfd) does not read split DWARF 5, so its ??:? on a -gsplit-dwarf binary says
+# nothing about the debug info; llvm-symbolizer and gdb do, and either one resolving is the check.
 check_symbols() {
-    local bin="$1" addr line gdb_out report
-    addr="$(nm -C "${bin}" 2>/dev/null | awk '$2 == "T" && $3 == "main" { print $1; exit }')"
-    [[ -n "${addr}" ]] || addr="$(nm -C "${bin}" 2>/dev/null | awk '$2 == "T" { print $1; exit }')"
+    local bin="$1" addr sym tool out resolved="" report=""
+    read -r addr sym < <(nm -C "${bin}" 2>/dev/null | awk '
+        $2 == "T" && $3 ~ /^Natron::[A-Za-z_][A-Za-z0-9_:]*\(/ { print $1, substr($0, index($0, $3)); found = 1; exit }
+        $2 == "T" && $3 == "main" && main == "" { main = $1 }
+        END { if (!found && main != "") print main, "main" }') || true
     if [[ -z "${addr}" ]]; then
-        SYMBOLS_LINE="- Symbols: did not resolve (no text symbol found in the linked Tests/Tests)"
+        SYMBOLS_LINE="- Symbols: did not resolve (no Natron:: or main text symbol in the linked Tests/Tests)"
         return 1
     fi
-    line="$(addr2line -C -f -e "${bin}" "0x${addr}" 2>/dev/null | paste -sd' ' || true)"
-    report="addr2line 0x${addr}: ${line:-no output}"
-    if [[ -z "${line}" || "${line}" == *"?? ??:0"* || "${line}" == *"??:?"* || "${line}" == *"??:0"* ]]; then
+    command -v llvm-symbolizer >/dev/null 2>&1 || fetch_llvm_symbolizer >&2 \
+        || echo "measure-link-memory.sh: no llvm-symbolizer; the symbol check relies on gdb" >&2
+    for tool in llvm-symbolizer gdb addr2line; do
+        command -v "${tool}" >/dev/null 2>&1 || { report="${report}; ${tool}: not installed"; continue; }
+        case "${tool}" in
+            llvm-symbolizer) out="$(llvm-symbolizer --no-inlines -f -C --obj="${bin}" "0x${addr}" 2>&1 | head -6 | paste -sd' ' || true)" ;;
+            gdb)             out="$(gdb -batch -ex "info line *0x${addr}" "${bin}" 2>&1 | head -3 | paste -sd' ' || true)" ;;
+            addr2line)       out="$(addr2line -C -f -e "${bin}" "0x${addr}" 2>&1 | paste -sd' ' || true)" ;;
+        esac
+        report="${report}; $(command -v "${tool}"): ${out:-no output}"
+        if [[ -z "${resolved}" && "${tool}" != addr2line ]] && resolves_to_line "${out}"; then
+            resolved="${tool}"
+        fi
+    done
+    report="0x${addr} ${sym}${report}"
+    # gdb trusts --gdb-index for name lookups, so an incomplete index fails these even when the
+    # address lookup above works.
+    if command -v gdb >/dev/null 2>&1; then
+        out="$(gdb -batch -ex 'info line main' "${bin}" 2>&1 | head -3 | paste -sd' ' || true)"
+        report="${report}; gdb info line main: ${out:-no output}"
+        resolves_to_line "${out}" || resolved=""
+    fi
+    if [[ -z "${resolved}" ]]; then
         SYMBOLS_LINE="- Symbols: did not resolve (${report})"
         return 1
     fi
-    if command -v gdb >/dev/null 2>&1; then
-        gdb_out="$(gdb -batch -ex 'info line main' "${bin}" 2>&1 | head -3 | paste -sd' ' || true)"
-        report="${report}; gdb: ${gdb_out:-no output}"
-        if [[ "${gdb_out}" != *"Line "* || "${gdb_out}" == *"not defined"* ]]; then
-            SYMBOLS_LINE="- Symbols: did not resolve (${report})"
-            return 1
-        fi
-    else
-        report="${report}; gdb not installed"
-    fi
-    SYMBOLS_LINE="- Symbols: resolved (${report})"
+    SYMBOLS_LINE="- Symbols: resolved by ${resolved} (${report})"
 }
 
 # measure <dir> <tree label> <option label> <linker: ld|lld|mold> <extra flags>

@@ -98,6 +98,12 @@ set(_natron_long_suite_timeouts
     Backends/NatronUtilityDeep 900
     # About 115 to 125 s in the loaded four-way run in every configuration.
     Backends/NatronUtilityProjection 900
+    # About 87 s alone; in the loaded four-way run 66 s release, 72 s fast and 147 s debug, and past
+    # 300 s twice.
+    ParticleSolverGpuGraphTest 900
+    # In the loaded four-way run: 123 s debug, 173 s release and 260 s fast, with one golden alone
+    # taking 228 s; past 300 s once in debug.
+    USDRenderMoonRayLooksTest 900
 )
 
 set(_natron_long_suites "")

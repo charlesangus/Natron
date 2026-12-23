@@ -332,6 +332,13 @@ public:
     void holdStageForTests(bool hold);
 
     /**
+     * @brief Main thread: calls the read-ended callback, from a thread of its own, once the viewer
+     * lock has been free to take exclusively since this call. For input a busy stage deferred,
+     * whatever holds the lock and whether or not that holder announces its end.
+     **/
+    void wakeWhenStageFree();
+
+    /**
      * @brief Called, on any thread, when stage loads held back for a scene being torn down can
      * run. Cleared by the owner before it is destroyed.
      **/
@@ -2162,6 +2169,13 @@ public:
      * frames of a newly viewed node leave the stage out for it. Main thread.
      **/
     bool isDrawPolicyPending() const;
+
+    /**
+     * @brief Whether a press, click or drag the stage deferred still has to land: a click or a
+     * replayed drag queued, a press under way that has yet to find its handle or prim, or a
+     * handle drag's end still to be written. Main thread.
+     **/
+    bool hasDeferredInput() const;
 
     // unloadRows(), with *queued set to whether it asked for an unload.
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);

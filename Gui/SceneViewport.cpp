@@ -1062,6 +1062,31 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> backgroundStops { 0 };
     std::atomic<U64> backgroundCancels { 0 };
 
+    // Not every holder of stageMutex tells the viewport when it lets go: readers that never look
+    // at exclusiveOwed, and writers whose only follow-up is a repaint, which a hidden or
+    // unexposed viewport never gets. Input deferred on the lock waits on this thread instead,
+    // which takes the lock as an edit would and calls readEnded once it has it.
+    struct StageFreeWake {
+        std::thread thread;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool armed = false;
+        bool quit = false;
+
+        ~StageFreeWake()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                quit = true;
+            }
+            changed.notify_all();
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    };
+    std::unique_ptr<StageFreeWake> stageFreeWake;
+
     mutable std::mutex stageEditorMutex;
     std::shared_ptr<SceneStageEditor> stageEditor;
     // The Storm engine merges it in at the root, where the stage's prims are.
@@ -6651,6 +6676,9 @@ SceneViewportRenderer::~SceneViewportRenderer()
     _imp->volumeFiles.reset();
     _imp->standInBoxes.reset();
     _imp->boxes.reset();
+    // A test's hold first: the wake may be waiting for it to let go.
+    _imp->stageHold.reset();
+    _imp->stageFreeWake.reset();
     SceneWriteBarrier::unregisterParticipant(_imp->participant);
     // The engine owns GL objects: whoever owns this must have called releaseGL() in its context.
     if (_imp->refineTexture || _imp->refineDepthTexture) {
@@ -7005,6 +7033,39 @@ SceneViewportRenderer::holdStageForTests(bool hold)
     });
     std::unique_lock<std::mutex> lock(state->mutex);
     state->changed.wait(lock, [state]() { return state->held; });
+}
+
+void
+SceneViewportRenderer::wakeWhenStageFree()
+{
+    if (!_imp->stageFreeWake) {
+        _imp->stageFreeWake.reset(new Implementation::StageFreeWake);
+        Implementation::StageFreeWake* wake = _imp->stageFreeWake.get();
+        Implementation* imp = _imp.get();
+        wake->thread = std::thread([wake, imp]() {
+            for (;;) {
+                {
+                    std::unique_lock<std::mutex> lock(wake->mutex);
+                    wake->changed.wait(lock, [wake]() { return wake->armed || wake->quit; });
+                    if (wake->quit) {
+                        return;
+                    }
+                    wake->armed = false;
+                }
+                {
+                    const std::unique_lock<std::shared_mutex> stage = imp->lockExclusive();
+                }
+                if (imp->readEnded) {
+                    imp->readEnded();
+                }
+            }
+        });
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->stageFreeWake->mutex);
+        _imp->stageFreeWake->armed = true;
+    }
+    _imp->stageFreeWake->changed.notify_one();
 }
 
 void
@@ -15303,6 +15364,10 @@ SceneViewport::serviceDeferredInput()
             _imp->handleEndOwed = false;
             endHandleDrag();
         }
+        // Released, so no move comes to retry it.
+        if (_imp->handleEndOwed) {
+            _imp->renderer.wakeWhenStageFree();
+        }
     }
     const Implementation::PressView view = _imp->currentView(this);
     const auto publishDeferred = [this](const char* outcome) {
@@ -15314,6 +15379,7 @@ SceneViewport::serviceDeferredInput()
     while (!_imp->deferredSelections.empty()) {
         // A replayed drag's end is still to be written, and the clicks after it follow it.
         if (_imp->handleEndOwed) {
+            _imp->renderer.wakeWhenStageFree();
             publishDeferred(nullptr);
 
             return;
@@ -15333,7 +15399,9 @@ SceneViewport::serviceDeferredInput()
                     continue;
                 }
                 if (busy) {
+                    // Busy here is the viewer lock, whose holder may never say it let go.
                     _imp->retryIfEngineHeldUp();
+                    _imp->renderer.wakeWhenStageFree();
                     publishDeferred(nullptr);
 
                     return;
@@ -15409,6 +15477,8 @@ SceneViewport::serviceDeferredInput()
                 return;
             }
             if (busy) {
+                _imp->renderer.wakeWhenStageFree();
+
                 return;
             }
             _imp->pressOwedHandle = false;
@@ -15750,6 +15820,12 @@ SceneViewport::isDrawPolicyPending() const
         || (std::max(imp.appliedMatch, imp.droppedMatch) < imp.matchesIssued.load())
         || (imp.loadRoundsServiced < imp.loadRoundsTaken.load())
         || (imp.drawStates && (imp.drawStates->getOutstandingCount() > 0)) || !imp.policyEdits.empty();
+}
+
+bool
+SceneViewport::hasDeferredInput() const
+{
+    return !_imp->deferredSelections.empty() || _imp->handleEndOwed || _imp->pressOwedHandle || _imp->pressOwedPick;
 }
 
 void
@@ -20138,6 +20214,9 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
         }
     }
     _imp->pressOwedHandle = handleOwed;
+    if (handleOwed) {
+        _imp->renderer.wakeWhenStageFree();
+    }
     _imp->pressOwedPick = pickOwed;
     _imp->pressView = _imp->currentView(this);
     _imp->pressDrawn = !_imp->renderer.isDrawFilling();

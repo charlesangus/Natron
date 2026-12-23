@@ -5216,7 +5216,10 @@ RenderThread::frame(EngineEntry& entry,
         if (!cpuFrame(entry, planes, error)) {
             return false;
         }
-        // The planes move out rather than copy: a window asked of them after converts them again.
+        // The planes move out rather than copy: a window asked of them after converts them again. A pass of a frame
+        // still refining is copied and kept instead, as the delegate goes on drawing into the buffers they are
+        // converted from, and a request repeating that pass must get the same pixels.
+        const bool keep = entry.partial;
         HydraRender::Result& converted = entry.cpuResult;
         const struct {
             HydraRender::PlaneEnum plane;
@@ -5229,7 +5232,12 @@ RenderThread::frame(EngineEntry& entry,
         };
         for (const auto& plane : moved) {
             plane.to->clear();
-            if (planes & (1u << plane.plane)) {
+            if (!(planes & (1u << plane.plane))) {
+                continue;
+            }
+            if (keep) {
+                *plane.to = *plane.from;
+            } else {
                 *plane.to = std::move(*plane.from);
                 plane.from->clear();
                 entry.cpuPlanes &= ~(1u << plane.plane);

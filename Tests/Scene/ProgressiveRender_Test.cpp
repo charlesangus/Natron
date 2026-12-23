@@ -2764,8 +2764,9 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
 
 // A MoonRay render publishes a frame only for a pass that brought a new image from its session:
 // each frame before the last carries a larger image count than the one before it, within the one
-// session, and pixels unlike it. Its final frame, published once the count is gone, is the image a
-// one-shot render of the same scene gives.
+// session, and pixels unlike it. The count is gone once the frame is complete, which can come a
+// pass before MoonRay says it converged: the last image is then published without a count, ahead
+// of the converged frame. That final frame is the image a one-shot render of the same scene gives.
 TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImage)
 {
     if (!moonRayOrSkip()) {
@@ -2790,6 +2791,7 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImag
     ASSERT_TRUE(last.converged);
     std::size_t refining = 0;
     int previousCount = -1;
+    bool complete = false;
     std::cout << "[   NOTE   ] image count per frame:";
     for (std::size_t i = 0; i < frames.size(); ++i) {
         const ProgressiveRender::Frame& frame = *frames[i];
@@ -2802,8 +2804,13 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImag
         if (i > 0) {
             EXPECT_FALSE(samePixels(frame, *frames[i - 1])) << "frame " << i << " shows what frame " << (i - 1) << " did";
         }
+        if (frame.imageCount < 0) {
+            EXPECT_GE(previousCount, 0) << "frame " << i << " has no image count and none came before it";
+            complete = true;
+            continue;
+        }
+        EXPECT_FALSE(complete) << "frame " << i << " has an image count after a frame without one";
         ++refining;
-        EXPECT_GE(frame.imageCount, 0) << "frame " << i;
         EXPECT_GT(frame.imageCount, previousCount) << "frame " << i;
         previousCount = frame.imageCount;
     }

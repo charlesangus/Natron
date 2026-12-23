@@ -150,6 +150,9 @@ try:
                 break
             yield ("sleep", SAMPLE_MS)
             waited_ms += SAMPLE_MS
+        if not seen_counter:
+            shot("usdrender-moonray-refine-no-counter.png")
+            report("NOTE viewer messages without a counter: %r" % (guitest.viewer_messages(),))
         require(seen_counter, "the viewer shows a samples counter (%r)" % (overlay(),))
         check(counter() is None, "the render converges and the counter disappears (%r)" % (overlay(),))
         report("NOTE distinct images per sample count: %r" % (sorted((k, len(v)) for k, v in by_count.items()),))

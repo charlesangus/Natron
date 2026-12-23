@@ -28,3 +28,5 @@ Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b):
 - refs: M908
 - Flake report (natron-executor-4, M906 - Gate Flakes Round 2): debug run 51239301002 on main 93424c738d, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.5 s, then 23.8 s on rerun: still failed) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (1806 ms) and passed on retry. Logs: `.worktrees/m906-main/build/remote/debug/ctest-shard2.log`. Evidence for M908 - MoonRay First Pass Blocks Cancel.
 
+
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle gate 1 (run 51245942904, 46ad5228ca): retry-only passes for `NatronUtilityGoldenTest.TexturedSubdivisionGpu` (122 s) and `USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory` (79 s); watchdog stall logs in shard 2.

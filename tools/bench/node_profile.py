@@ -65,7 +65,7 @@ NODES = {
     "saturation": ("Saturation", {"saturation": 1.3}, False),
     "colorlookup": ("ColorLookup", {"clampBlack": True, "clampWhite": True}, False),
     "keyer": ("Keyer", {"keySource": 2}, False),
-    "chromakeyer": ("ChromaKeyer", {"keyColor": (0.1, 0.9, 0.1, 1.0)}, False),
+    "screenkeyer": ("ScreenKeyer", {"screenColor": (0.1, 0.9, 0.1)}, False),
     "erode": ("ErodeDilate", {"size": (6, 6)}, False),
     "erode21": ("ErodeDilate", {"size": (21, 21)}, False),
     "dilate": ("ErodeDilate", {"size": (-6, -6)}, False),

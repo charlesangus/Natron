@@ -674,7 +674,7 @@ networkFilterOf(NodeGraph* graph)
     filter.key = node ? node->getFullyQualifiedName() : std::string();
     std::vector<std::string> creatable;
     bool anyRefused = false;
-    for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
+    for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkBuilder::networkMenuPlugins()) {
         if (builder->refusesNewNode(registered.first, nullptr)) {
             anyRefused = true;
         } else {

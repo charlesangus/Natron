@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 
 #include <QWaitCondition>
 #include <QReadWriteLock>
@@ -192,7 +193,6 @@ public:
         , inputsLabelsMutex()
         , inputLabels()
         , scriptName()
-        , label()
         , cacheID()
         , cacheIDClaimed(false)
         , nodeId()
@@ -226,6 +226,7 @@ public:
         , refreshInfoButton()
         , useFullScaleImagesWhenRenderScaleUnsupported()
         , forceCaching()
+        , executionKnob()
         , hideInputs()
         , beforeFrameRender()
         , beforeRender()
@@ -410,6 +411,13 @@ public:
         return effect;
     }
 
+    void publishEffect(const EffectInstancePtr& newEffect)
+    {
+        QMutexLocker l(&effectPointerMutex);
+
+        effect = newEffect;
+    }
+
     ///The accepted components in input and in output of the plug-in
     ///These two are also protected by inputsMutex
     std::vector<std::list<ImageLayerDesc>> inputsComponents;
@@ -419,13 +427,14 @@ public:
     std::vector<std::string> inputLabels; // inputs name, protected by inputsLabelsMutex
     std::vector<std::string> inputHints; // protected by inputsLabelsMutex
     std::vector<bool> inputsVisibility; // protected by inputsMutex
-    std::string scriptName; //node name internally and as visible to python
-    std::string label; // node label as visible in the GUI
+    std::string scriptName; // node name internally and as visible to python
 
     // A UUID, not the script name: the caches are shared by every project in the process.
     std::string cacheID;
     bool cacheIDClaimed; // protected by nameMutex
     std::string nodeId; // protected by nameMutex
+    std::string originTemplate; // protected by nameMutex, see Node::getOriginTemplate()
+    std::string originNode; // protected by nameMutex
     DeactivatedState deactivatedState;
     // The node's Python object while it is deactivated, put back as is when it is activated again:
     // declaring it anew would make an object for every one of its parameters.
@@ -468,7 +477,7 @@ public:
     U64 hashFlushDeferredVisit = 0; //< the flush pass whose leaf mark of the node left a walk from it owed to a later reach; same locking
     QMutex hashRecomputeMutex; //< serializes recomputes of this node; no other node's is taken under it
 
-    mutable std::mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
+    mutable std::shared_mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;
 
@@ -520,7 +529,6 @@ public:
     // renders the viewers the writer renders once.
     std::atomic<bool> templateDisplayApplying { false };
     KnobBoolWPtr disableNodeKnob;
-    KnobChoiceWPtr openglRenderingEnabledKnob;
     KnobIntWPtr lifeTimeKnob;
     KnobBoolWPtr enableLifeTimeKnob;
     KnobStringWPtr knobChangedCallback;
@@ -532,6 +540,10 @@ public:
     KnobButtonWPtr refreshInfoButton;
     KnobBoolWPtr useFullScaleImagesWhenRenderScaleUnsupported;
     KnobBoolWPtr forceCaching;
+    KnobChoiceWPtr executionKnob;
+    mutable std::mutex forcedGpuFallbackMutex;
+    std::string forcedGpuPlacementFallback;
+    std::string forcedGpuRuntimeFallback;
     KnobBoolWPtr hideInputs;
     KnobStringWPtr beforeFrameRender;
     KnobStringWPtr beforeRender;

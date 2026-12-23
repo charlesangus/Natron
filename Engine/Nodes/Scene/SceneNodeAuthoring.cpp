@@ -75,6 +75,7 @@
 
 #include <QDir>
 #include <QString>
+#include <QStringList>
 
 NATRON_NAMESPACE_ENTER
 
@@ -109,8 +110,8 @@ setSceneKnobSecret(const KnobIPtr& knob,
 }
 
 void
-SceneTransformKnobs::create(KnobHolder* holder,
-                            const KnobPagePtr& page)
+SceneTransformKnobs::createIn(KnobHolder* holder,
+                              const std::function<void(const KnobIPtr&)>& add)
 {
     KnobDoublePtr translateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Translate"), 3);
     translateKnob->setName(kSceneParamTranslate);
@@ -118,7 +119,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         translateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(translateKnob);
+    add(translateKnob);
     translate = translateKnob;
 
     KnobDoublePtr rotateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Rotate"), 3);
@@ -127,7 +128,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         rotateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(rotateKnob);
+    add(rotateKnob);
     rotate = rotateKnob;
 
     KnobDoublePtr scaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Scale"), 3);
@@ -136,14 +137,14 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         scaleKnob->setDefaultValue(1., d);
     }
-    page->addKnob(scaleKnob);
+    add(scaleKnob);
     scale = scaleKnob;
 
     KnobDoublePtr uniformScaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Uniform Scale"));
     uniformScaleKnob->setName(kSceneParamUniformScale);
     uniformScaleKnob->setHintToolTip(EffectInstance::tr("Scale along every axis, multiplied into the scale."));
     uniformScaleKnob->setDefaultValue(1.);
-    page->addKnob(uniformScaleKnob);
+    add(uniformScaleKnob);
     uniformScale = uniformScaleKnob;
 
     KnobChoicePtr rotateOrderKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Rotate Order"));
@@ -162,9 +163,23 @@ SceneTransformKnobs::create(KnobHolder* holder,
     }
     rotateOrderKnob->setDefaultValue((int)eSceneRotateOrderXYZ);
     rotateOrderKnob->setAnimationEnabled(false);
-    page->addKnob(rotateOrderKnob);
+    add(rotateOrderKnob);
     rotateOrder = rotateOrderKnob;
-} // SceneTransformKnobs::create
+} // SceneTransformKnobs::createIn
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobPagePtr& page)
+{
+    createIn(holder, [&page](const KnobIPtr& knob) { page->addKnob(knob); });
+}
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobGroupPtr& group)
+{
+    createIn(holder, [&group](const KnobIPtr& knob) { group->addKnob(knob); });
+}
 
 void
 SceneTransformKnobs::setSecret(bool secret) const
@@ -1581,6 +1596,109 @@ describeNoMatch(const std::string& pattern,
         .arg(QString::fromStdString(pattern))
         .arg(QString::fromStdString(consequence))
         .toStdString();
+}
+
+std::vector<PXR_NS::SdfPath>
+findGraftedMaterials(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::string& pattern,
+                     const std::string& scope)
+{
+    std::vector<PXR_NS::SdfPath> found;
+    PrimSelector::Reach reach;
+    std::string error;
+
+    if (!stage || !PXR_NS::SdfPath::IsValidIdentifier(scope) || !PrimSelector::getReach(pattern, &reach, &error) || !reach.literalOnly) {
+        return found;
+    }
+    const PXR_NS::SdfPath scopePath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(scope));
+    const PXR_NS::UsdPrim scopePrim = stage->GetPrimAtPath(scopePath);
+    if (!scopePrim) {
+        return found;
+    }
+    const auto add = [&found](const PXR_NS::SdfPath& path) {
+        if (std::find(found.begin(), found.end(), path) == found.end()) {
+            found.push_back(path);
+        }
+    };
+    // The scope is walked once, the first time a literal needs it, and not once per literal.
+    bool walked = false;
+    std::map<PXR_NS::TfToken, std::vector<PXR_NS::SdfPath>> byName;
+    for (const std::string& literal : reach.literals) {
+        if (!PXR_NS::SdfPath::IsValidPathString(literal)) {
+            continue;
+        }
+        const PXR_NS::SdfPath path(literal);
+        if (!path.IsAbsolutePath() || !path.IsPrimPath() || path.HasPrefix(scopePath)) {
+            continue;
+        }
+        const PXR_NS::UsdPrim moved = stage->GetPrimAtPath(scopePath.AppendPath(path.MakeRelativePath(PXR_NS::SdfPath::AbsoluteRootPath())));
+        if (moved && moved.IsA<PXR_NS::UsdShadeMaterial>()) {
+            add(moved.GetPath());
+            continue;
+        }
+        // A path wrong only above the material, such as /F26 for a material made at /Looks/F26,
+        // still names it.
+        if (!walked) {
+            walked = true;
+            for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(scopePrim)) {
+                if (prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+                    byName[prim.GetName()].push_back(prim.GetPath());
+                }
+            }
+        }
+        const auto named = byName.find(path.GetNameToken());
+        if (named != byName.end()) {
+            for (const PXR_NS::SdfPath& material : named->second) {
+                add(material);
+            }
+        }
+    }
+
+    return found;
+} // findGraftedMaterials
+
+std::string
+describeGraftedMaterials(const std::vector<PXR_NS::SdfPath>& grafted,
+                         const std::string& scope)
+{
+    if (grafted.empty()) {
+        return std::string();
+    }
+    QStringList paths;
+    for (const PXR_NS::SdfPath& path : grafted) {
+        paths += QString::fromStdString(path.GetString());
+    }
+
+    return EffectInstance::tr(" A material assigned from a Material input moves under /%1: did you mean %2?")
+        .arg(QString::fromStdString(scope))
+        .arg(paths.join(QLatin1String(", ")))
+        .toStdString();
+}
+
+std::string
+describeNoMaterialMatch(const EffectInstance* effect,
+                        const ScenePayload& upstream,
+                        const SceneEvaluationContext& context,
+                        SceneQueryPool::Lease* lease,
+                        const std::string& pattern,
+                        const PatternMatches& matches,
+                        const std::string& consequence)
+{
+    std::string message = describeNoMatch(pattern, matches, consequence);
+    const AppInstancePtr app = effect ? effect->getApp() : AppInstancePtr();
+    const std::string scope = (app && app->getProject()) ? app->getProject()->getProjectMaterialsScope() : std::string();
+    PrimSelector::Reach reach;
+    std::string error;
+
+    if (scope.empty() || upstream.isEmpty() || !PrimSelector::getReach(pattern, &reach, &error) || !reach.literalOnly) {
+        return message;
+    }
+    if (!lease->isValid()) {
+        *lease = SceneQueryPool::instance().borrow(upstream, context.loadSet, &error);
+    }
+    message += describeGraftedMaterials(findGraftedMaterials(lease->getStage(), pattern, scope), scope);
+
+    return message;
 }
 
 double

@@ -79,6 +79,7 @@
         <file>Resources/Icons/lucide/arrow-right-to-line.svg</file>
         <file>Resources/Icons/lucide/arrow-right.svg</file>
         <file>Resources/Icons/lucide/arrow-up.svg</file>
+        <file>Resources/Icons/lucide/bell.svg</file>
         <file>Resources/Icons/lucide/blend.svg</file>
         <file>Resources/Icons/lucide/bold.svg</file>
         <file>Resources/Icons/lucide/box.svg</file>
@@ -277,6 +278,13 @@
         <file>Resources/Icons/natron/link-cursor.svg</file>
         <file>Resources/Icons/natron/link-mult-cursor.svg</file>
         <file>Resources/Icons/natron/look-through.svg</file>
+        <file>Resources/Icons/natron/kernel-arithmetic.svg</file>
+        <file>Resources/Icons/natron/kernel-constant.svg</file>
+        <file>Resources/Icons/natron/kernel-context.svg</file>
+        <file>Resources/Icons/natron/kernel-logic.svg</file>
+        <file>Resources/Icons/natron/kernel-noise.svg</file>
+        <file>Resources/Icons/natron/kernel-trigonometry.svg</file>
+        <file>Resources/Icons/natron/kernel-vector.svg</file>
         <file>Resources/Icons/natron/loop.svg</file>
         <file>Resources/Icons/natron/marker-break.svg</file>
         <file>Resources/Icons/natron/marker-c.svg</file>

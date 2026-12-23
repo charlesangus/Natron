@@ -86,6 +86,7 @@
 #define PLUGINID_NATRON_WRITE "Write"
 #define PLUGINID_NATRON_MISSING_PLUGIN "MissingPlugin"
 #define PLUGINID_NATRON_ONEVIEW "OneView"
+#define PLUGINID_NATRON_TEMPLATE "Template"
 
 #define kReaderParamNameOriginalFrameRange "originalFrameRange"
 
@@ -711,6 +712,51 @@ public:
     {
         return false;
     };
+
+    /**
+     * @brief Whether this node stands for an input of the NodeGroup that contains it: the group
+     * gains an input for it, and graph walks step from it to what feeds that input of the group.
+     **/
+    virtual bool isGroupInputConnector() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: whether the group's input it stands for is optional.
+     **/
+    virtual bool isGroupInputOptional() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: whether the group's input it stands for is a mask.
+     **/
+    virtual bool isGroupInputMask() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a group input connector: the key ordering the group's inputs, lowest first, or -1
+     * for none, in which case the input comes after all keyed ones, in activation order. It must be
+     * persisted with the node: a project restores a group's nodes in name order, not input order.
+     **/
+    virtual int getGroupInputOrder() const WARN_UNUSED_RETURN
+    {
+        return -1;
+    }
+
+    /**
+     * @brief Stores the key getGroupInputOrder() returns. The group assigns one to a connector that
+     * has none, or whose key another of its inputs already holds. A connector that keeps no key
+     * ignores it. A change made after activation must call
+     * NodeCollection::notifyInputOrderChanged().
+     **/
+    virtual void setGroupInputOrder(int /*order*/)
+    {
+    }
 
     /**
      * @brief Is the input a roto brush ?
@@ -1486,6 +1532,14 @@ protected:
      * read what an override sets.
      **/
     virtual void onCurrentFrameMetadataChanged(const NodeMetadata& /*metadata*/) { }
+
+    /**
+     * @brief Called at the end of every refreshCurrentFrameMetadata(), whatever the metadata: on an
+     * edit of this node or of its inputs and on a timeline step, before the viewers are asked to
+     * render. An effect whose persistent message follows from its state brings the message up to
+     * date here, since a state served from the cache renders nothing. Main thread only.
+     **/
+    virtual void refreshStateMessage(double /*time*/) { }
 
     friend class ClipPreferencesRunning_RAII;
     // Returns the previous state, so that the scopes nest.
@@ -2745,7 +2799,8 @@ public:
                                      double par = 1.,
                                      std::map<int, EffectInstancePtr>* reroutesMap = nullptr);
 
-    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel) WARN_UNUSED_RETURN;
+    // bypassCache neither reads nor fills the actions cache, for a hash that is never asked for again.
+    FramesNeededMap getFramesNeeded_public(U64 hash, double time, ViewIdx view, unsigned int mipmapLevel, bool bypassCache = false) WARN_UNUSED_RETURN;
 
     void getFrameRange_public(U64 hash, double *first, double *last, bool bypasscache = false);
 
@@ -4610,6 +4665,13 @@ private:
     RenderRoIRetCode evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
                                                 GeoDetailConstPtr* outputDetail,
                                                 std::string* errorMessage) WARN_UNUSED_RETURN;
+    // evaluateGeometryUnrecorded() once frameArgs, with the context the output is rendered under,
+    // are installed. actionCaches is false when this answer is not asked for again.
+    RenderRoIRetCode evaluateGeometryUnderArgs(const EvaluateGeometryArgs& args,
+                                               const ParallelRenderArgsPtr& frameArgs,
+                                               bool actionCaches,
+                                               GeoDetailConstPtr* outputDetail,
+                                               std::string* errorMessage) WARN_UNUSED_RETURN;
 
     bool onOverlayDrawListPenDown(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenMotion(double time, ViewIdx view, const QPointF& pos);
@@ -4778,6 +4840,16 @@ public:
  * It is used to build a new instance of an effect. Basically it should just call the constructor.
  **/
 typedef EffectInstance* (*EffectBuilder)(NodePtr);
+
+/**
+ * @brief Whether effect is a group input connector (EffectInstance::isGroupInputConnector()),
+ * the stock Input node or any other. Null is none.
+ **/
+inline bool
+actsAsGroupInput(const EffectInstance* effect)
+{
+    return effect && effect->isGroupInputConnector();
+}
 
 NATRON_NAMESPACE_EXIT
 

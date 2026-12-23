@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOREMESH "GeoRemesh"
@@ -208,7 +209,7 @@ private:
                                ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _hardEdgesGroup;
     KnobStringWPtr _hardPointsGroup;
     KnobBoolWPtr _hardenByAngle;

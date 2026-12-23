@@ -73,6 +73,8 @@ NATRON_NAMESPACE_ENTER
 struct GpuImageView;
 class RectI;
 class UtilityDeviceResource;
+class MtlxColour;
+class Project;
 #endif
 
 struct SceneStageSnapshot;
@@ -240,6 +242,11 @@ struct Request {
     PXR_NS::SdfPath camera;
     FitModeEnum fit = eFitModeExpand;
     double pixelAspect = 1.;
+    // The camera's linear exposure scale: the light read back, in rgba, the colour plane and the AOVs
+    // AovLayers::isLight() names, is multiplied by it. The deep data is not, as its samples are shared with
+    // the delegate. Storm's own compensation is on by default, so a request that sets this turns off its
+    // enableExposureCompensation setting too.
+    double exposureScale = 1.;
     // Whether a light at the camera lights the scene too. Without it, only the scene's own lights
     // do, and a scene with none renders its lit surfaces black.
     bool headlight = false;
@@ -321,6 +328,10 @@ struct Request {
     // key its last partial result was for, whose engine had to be made again, reports Result::engineLost. An
     // interactive Cycles or MoonRay request that sets it reports its sample counts in Result even without refine.
     std::uint64_t refineKey = 0;
+    // The project's OCIO config and working space, which MaterialX colour constants are converted
+    // into for a delegate that takes MaterialX through a translation; null leaves them as authored.
+    // A change of its cacheKey() retranslates the owner's materials, the engine kept.
+    std::shared_ptr<const MtlxColour> mtlxColour;
 };
 
 // How a path tracer's render ended: what its delegate reported when the render stopped waiting on
@@ -360,6 +371,10 @@ struct RenderTrace {
  **/
 PXR_NS::GfVec2d shutterInterval(const Request& request) WARN_UNUSED_RETURN;
 
+// The Request::mtlxColour of project: its OCIO config and working space. Null without a project; a project
+// with no usable config gives an invalid colour that fails every tagged colour.
+std::shared_ptr<const MtlxColour> mtlxColourOf(const Project* project) WARN_UNUSED_RETURN;
+
 // Whether request's delegate blurs the camera's motion within shutterInterval(request).
 bool cameraMotionBlur(const Request& request) WARN_UNUSED_RETURN;
 
@@ -397,7 +412,7 @@ PXR_NS::CameraUtilFraming framing(const Request& request) WARN_UNUSED_RETURN;
 
 // The AOVs, width x height pixels each, the bottom row first as Natron's images.
 struct Result {
-    std::vector<float> rgba; // 4 per pixel, as Storm shades it, with no colour transform
+    std::vector<float> rgba; // 4 per pixel, as the delegate shades it times Request::exposureScale, with no colour transform
     std::vector<float> depth; // the distance along the camera's view axis, +inf where nothing was hit
     std::vector<float> primId; // hashToFloat(primPathHash(path)), 0 where nothing was hit
     std::map<std::uint32_t, std::string> primPaths; // the paths of the hashes primId holds
@@ -407,6 +422,9 @@ struct Result {
     // What the delegate cannot render of the scene, one line per kind of prim, material, light or
     // volume field, for the node's warning; empty if it renders everything it is checked for.
     std::string warning;
+    // What the delegate renders only approximately, one line per kind, for the node's information;
+    // empty if it approximates nothing it is checked for.
+    std::string info;
     // The errors the delegate logged that name no prim of the scene, one per line; empty if none.
     std::string errors;
     // Diagnostics for tests, as RenderTrace; default for Storm, which renders on the render thread.
@@ -976,6 +994,12 @@ public:
      * nothing. The sample cap of setMaxSamples() applies over the prim's samples.
      **/
     void setSettings(const std::map<std::string, PXR_NS::VtValue>& settings);
+
+    /**
+     * @brief The colour MaterialX constants are converted into, as Request::mtlxColour. A change of
+     * its cacheKey() retranslates the materials and restarts.
+     **/
+    void setMtlxColour(const std::shared_ptr<const MtlxColour>& colour);
 
     // The sample cap in samples per pixel on every delegate; <= 0 for the delegate's default, the
     // prim's samples if it sets them. MoonRay takes it as the pixel samples whose square reaches it

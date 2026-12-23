@@ -2225,34 +2225,6 @@ noteRootOffDevice(const std::string& reason)
     qInfo().noquote() << QString::fromLatin1("Viewer frame root not on the device: %1").arg(QString::fromStdString(reason));
 }
 
-const char*
-placementReasonText(FrameGraph::PlacementReason reason)
-{
-    switch (reason) {
-    case FrameGraph::PlacementReason::None:
-        // Also what a task keeps when placement did not run, GPU placement being unavailable.
-        return "not placed";
-    case FrameGraph::PlacementReason::InvalidGraph:
-        return "graph has a cycle";
-    case FrameGraph::PlacementReason::NoGpuPath:
-        return "no GPU path";
-    case FrameGraph::PlacementReason::DownscaleUnsupported:
-        return "no downscale";
-    case FrameGraph::PlacementReason::Cached:
-        return "cached";
-    case FrameGraph::PlacementReason::Identity:
-        return "identity";
-    case FrameGraph::PlacementReason::RawRunAllOrNothing:
-        return "raw run on the CPU";
-    case FrameGraph::PlacementReason::WouldFormCycle:
-        return "would form a cycle";
-    case FrameGraph::PlacementReason::CostModel:
-        return "cost model";
-    }
-
-    return "unknown";
-}
-
 // Counts a frame the hand-off refused, logging each reason the first time it is given in the session.
 void
 noteHandoffRefusal(const RenderStatsPtr& stats,
@@ -2326,10 +2298,11 @@ buildViewerFrameGraph(const FrameRenderContextPtr& context,
 bool
 addPlacedGraphToSnapshot(FrameGraph* graph,
                          const FrameRenderContextPtr& context,
-                         GpuPlacementSnapshotBuilder* builder)
+                         GpuPlacementSnapshotBuilder* builder,
+                         bool recordsForcedFallbacks)
 {
     ShadowPlacement shadow;
-    if (placeRenderGraph(*graph, context, &shadow)) {
+    if (placeRenderGraph(*graph, context, &shadow, recordsForcedFallbacks)) {
         builder->addGraph(*graph, shadow);
 
         return true;
@@ -2437,7 +2410,7 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
         } else {
             if (placementBuilder) {
                 context->setRecordsRenderedNodes(true);
-                if (addPlacedGraphToSnapshot(&graph, context, placementBuilder)) {
+                if (addPlacedGraphToSnapshot(&graph, context, placementBuilder, true)) {
                     gGpuShadowPlacementCount.fetch_add(1, std::memory_order_relaxed);
                 }
             } else {
@@ -2796,6 +2769,20 @@ GpuPlacementSnapshotBuilder::build() const
         }
     }
 
+    std::set<NodeWPtr, NodeOwnerLess> listedDevices;
+    for (const GraphPlan& graph : _graphs) {
+        for (const TaskPlan& task : graph.tasks) {
+            if (listedDevices.insert(task.node).second) {
+                const NodeTally& tally = nodeTallies[task.node];
+                GpuPlacementSnapshot::NodeDevice device;
+                device.node = task.node;
+                device.cpu = tally.cpuTasks > 0;
+                device.gpu = tally.gpuTasks > 0;
+                snapshot->devices.push_back(std::move(device));
+            }
+        }
+    }
+
     return snapshot;
 } // GpuPlacementSnapshotBuilder::build
 
@@ -2882,13 +2869,20 @@ sameNodeRun(const GpuPlacementSnapshot::NodeRun& a,
 }
 
 bool
-sameGpuPlacement(const GpuPlacementSnapshot& a,
-                 const GpuPlacementSnapshot& b)
+sameNodeDevice(const GpuPlacementSnapshot::NodeDevice& a,
+               const GpuPlacementSnapshot::NodeDevice& b)
 {
-    return std::equal(a.regions.begin(), a.regions.end(), b.regions.begin(), b.regions.end(), sameRegion) && std::equal(a.nodeRuns.begin(), a.nodeRuns.end(), b.nodeRuns.begin(), b.nodeRuns.end(), sameNodeRun);
+    return sameNode(a.node, b.node) && (a.cpu == b.cpu) && (a.gpu == b.gpu);
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+bool
+sameGpuPlacement(const GpuPlacementSnapshot& a,
+                 const GpuPlacementSnapshot& b)
+{
+    return std::equal(a.regions.begin(), a.regions.end(), b.regions.begin(), b.regions.end(), sameRegion) && std::equal(a.nodeRuns.begin(), a.nodeRuns.end(), b.nodeRuns.begin(), b.nodeRuns.end(), sameNodeRun) && std::equal(a.devices.begin(), a.devices.end(), b.devices.begin(), b.devices.end(), sameNodeDevice);
+}
 
 ViewerInstance::ViewerInstancePrivate::GpuPlacementStamp
 ViewerInstance::ViewerInstancePrivate::currentGpuPlacementStamp() const
@@ -2950,6 +2944,20 @@ withEarlierRuns(const GpuPlacementSnapshotPtr& run,
             now.ran = now.ran || before.ran;
         }
     }
+    std::map<NodeWPtr, std::size_t, NodeOwnerLess> deviceOfNode;
+    for (std::size_t i = 0; i < merged->devices.size(); ++i) {
+        deviceOfNode.insert(std::make_pair(merged->devices[i].node, i));
+    }
+    for (const GpuPlacementSnapshot::NodeDevice& before : earlier->devices) {
+        const std::pair<std::map<NodeWPtr, std::size_t, NodeOwnerLess>::iterator, bool> added = deviceOfNode.insert(std::make_pair(before.node, merged->devices.size()));
+        if (added.second) {
+            merged->devices.push_back(before);
+        } else {
+            GpuPlacementSnapshot::NodeDevice& now = merged->devices[added.first->second];
+            now.cpu = now.cpu || before.cpu;
+            now.gpu = now.gpu || before.gpu;
+        }
+    }
 
     return merged;
 }
@@ -2974,9 +2982,21 @@ composeGpuPlacement(const GpuPlacementSnapshot& placement,
 {
     std::shared_ptr<GpuPlacementSnapshot> out = std::make_shared<GpuPlacementSnapshot>();
     out->regions = placement.regions;
+    out->devices = placement.devices;
     std::map<NodeWPtr, std::vector<std::size_t>, NodeOwnerLess> runRegionsOfNode;
     if (run) {
         out->nodeRuns = run->nodeRuns;
+        // A plan made while the cache held a node's image leaves that node out, yet a later render of the same state
+        // may run it, and its tag then says where.
+        std::set<NodeWPtr, NodeOwnerLess> planned;
+        for (const GpuPlacementSnapshot::NodeDevice& device : out->devices) {
+            planned.insert(device.node);
+        }
+        for (const GpuPlacementSnapshot::NodeDevice& device : run->devices) {
+            if (planned.insert(device.node).second) {
+                out->devices.push_back(device);
+            }
+        }
         for (std::size_t r = 0; r < run->regions.size(); ++r) {
             for (const GpuPlacementSnapshot::Member& member : run->regions[r].members) {
                 std::vector<std::size_t>& regions = runRegionsOfNode[member.node];
@@ -3393,7 +3413,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
         return;
     }
-    addPlacedGraphToSnapshot(&graph, context, builder);
+    addPlacedGraphToSnapshot(&graph, context, builder, false);
 } // ViewerInstance::planGpuPlacementOfInput
 
 void
@@ -3409,13 +3429,10 @@ ViewerInstance::runGpuPlacementDryRun(const AbortableRenderInfoPtr& abortInfo)
     }
     const ViewerInstancePrivate::GpuPlacementStamp stamp = _imp->currentGpuPlacementStamp();
     GpuPlacementSnapshotBuilder builder;
-    if (!isGpuPlacementAvailable()) {
-        builder.addUnplacedGraph();
-    } else {
-        const SequenceTime time = (SequenceTime)getTimeline()->currentFrame();
-        for (int i = 0; i < ui.inputCount; ++i) {
-            planGpuPlacementOfInput(i, time, ui, abortInfo, &builder);
-        }
+    // Planned even when no GPU is usable, so that the overlay still tags each node of the unplaced graph CPU.
+    const SequenceTime time = (SequenceTime)getTimeline()->currentFrame();
+    for (int i = 0; i < ui.inputCount; ++i) {
+        planGpuPlacementOfInput(i, time, ui, abortInfo, &builder);
     }
     if (!abortInfo->isAborted() && _imp->publishGpuPlacement(builder, stamp, true)) {
         Q_EMIT gpuPlacementSnapshotChanged();
@@ -5662,7 +5679,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                     if (!it->cachedData) {
                         std::size_t size = cachedFrameParams->getStorageInfo().numComponents * cachedFrameParams->getStorageInfo().dataTypeSize * cachedFrameParams->getStorageInfo().bounds.area();
                         QString s = tr("Failed to allocate a texture of %1.").arg( printAsRAM(size) );
-                        Dialogs::errorDialog( tr("Out of memory").toStdString(), s.toStdString() );
+                        Notifications::error(tr("Out of memory").toStdString(), s.toStdString());
 
                         return eViewerRenderRetCodeFail;
                     }

@@ -302,6 +302,10 @@ portConvertsOn(const std::string& target,
         return true;
     }
 
+    if (std::find(conversions.types.begin(), conversions.types.end(), std::make_pair(output.type, input.type)) != conversions.types.end()) {
+        return true;
+    }
+
     return std::find(conversions.classes.begin(), conversions.classes.end(), std::make_pair(output.typeClass, input.typeClass)) != conversions.classes.end();
 }
 
@@ -335,6 +339,9 @@ canConnectPorts(const std::vector<std::string>& outputTargets,
 
     for (const std::string& target : outputTargets) {
         if (std::find(inputTargets.begin(), inputTargets.end(), target) == inputTargets.end()) {
+            continue;
+        }
+        if (!output.targets.empty() && (std::find(output.targets.begin(), output.targets.end(), target) == output.targets.end())) {
             continue;
         }
         shared = true;

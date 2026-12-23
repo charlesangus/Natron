@@ -53,7 +53,9 @@
 #include "RenderBothWays.h"
 #include "WarpChainTestEffects.h"
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -77,7 +79,7 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
-#include "Engine/Nodes/Keyer/ChromaKeyer.h"
+#include "Engine/Nodes/Keyer/ColorDifferenceKeyer.h"
 #include "Engine/Nodes/Keyer/Keyer.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
@@ -186,7 +188,9 @@ protected:
         }
         GpuContextOptions options;
         options.mode = GpuResolvedMode::Force;
+#ifdef NATRON_HAVE_GPU
         options.device = gputest::cpuFallbackSelector();
+#endif
         std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
         options.infoLog = [unavailable](const std::string& line) {
             *unavailable = line;
@@ -378,6 +382,16 @@ protected:
             return task.servedFromCache && task.deviceMissingRoI.isNull();
         };
         placeGraph(run->graph, inputs);
+    }
+
+    static void forceGpu(FrameRun* run,
+                         const NodePtr& node)
+    {
+        for (FrameGraph::Task& task : run->graph.tasks) {
+            if (task.key.node == node) {
+                task.userPlacement = FrameGraph::UserPlacement::Gpu;
+            }
+        }
     }
 
     // False when the frame does not finish within kFrameTimeoutMs, or does not end within kFrameTimeoutMs of being
@@ -701,17 +715,17 @@ TEST_F(GpuRegionFallbackTest, KeyerWithEmptyMaskMatchesCpu)
     expectRegionMatchesCpu(keyer, { grade, keyer });
 }
 
-TEST_F(GpuRegionFallbackTest, ChromaKeyerWithoutMaskMatchesCpu)
+TEST_F(GpuRegionFallbackTest, ColorDifferenceKeyerWithoutMaskMatchesCpu)
 {
     if (!gpuOrSkip()) {
         return;
     }
     NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
     NodePtr grade = makeGrade(1.5, 0.1);
-    NodePtr keyer = makeNode(PLUGINID_NATRON_CHROMAKEYER, PLUGIN_MAJOR_NATRON_CHROMAKEYER);
+    NodePtr keyer = makeNode(PLUGINID_NATRON_COLORDIFFERENCEKEYER, PLUGIN_MAJOR_NATRON_COLORDIFFERENCEKEYER);
     ASSERT_TRUE(source && grade && keyer);
     connectNodes(source, grade, 0, true);
-    connectNodes(grade, keyer, kChromaKeyerInputSource, true);
+    connectNodes(grade, keyer, kColorDifferenceKeyerInputSource, true);
 
     expectRegionMatchesCpu(keyer, { grade, keyer });
 }
@@ -801,6 +815,149 @@ TEST_F(GpuRegionFallbackTest, RegionWithoutFallbackReportsNone)
     placeOnGpu(&run, { grade });
     ASSERT_TRUE(render(&run));
     EXPECT_TRUE(run.future->getRegionFallbacks().empty());
+}
+
+TEST_F(GpuRegionFallbackTest, ForcedGpuMemberRecordsTheRuntimeFallbackAndClearsItOnSuccess)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    NodePtr grade = makeGrade(1.5, 0.1);
+    ASSERT_TRUE(source && grade);
+    connectNodes(source, grade, 0, true);
+
+    _scheduler->setRegionBody([](const FrameRenderContextPtr&,
+                                 const FrameGraph&,
+                                 int,
+                                 const RenderScheduler::CpuFallbackLease&,
+                                 std::map<ImageLayerDesc, ImagePtr>*,
+                                 RenderScheduler::RegionReport* report) {
+        report->cpuFallback = "out of device memory";
+
+        return EffectInstance::eRenderRoIRetCodeOk;
+    });
+    {
+        FrameRun run;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(grade, &run, &error)) << error;
+        placeOnGpu(&run, { grade });
+        forceGpu(&run, grade);
+        ASSERT_TRUE(render(&run));
+    }
+    EXPECT_EQ(std::string("forced GPU, ran CPU: out of device memory"), grade->getForcedGpuFallbackText());
+
+    _scheduler->setRegionBody([](const FrameRenderContextPtr&,
+                                 const FrameGraph&,
+                                 int,
+                                 const RenderScheduler::CpuFallbackLease&,
+                                 std::map<ImageLayerDesc, ImagePtr>*,
+                                 RenderScheduler::RegionReport* report) {
+        report->deviceLost = true;
+
+        return EffectInstance::eRenderRoIRetCodeFailed;
+    });
+    {
+        FrameRun run;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(grade, &run, &error)) << error;
+        placeOnGpu(&run, { grade });
+        forceGpu(&run, grade);
+        ASSERT_TRUE(render(&run));
+    }
+    EXPECT_EQ(std::string("forced GPU, ran CPU: device lost"), grade->getForcedGpuFallbackText());
+
+    _scheduler->setRegionBody([](const FrameRenderContextPtr&,
+                                 const FrameGraph& graph,
+                                 int region,
+                                 const RenderScheduler::CpuFallbackLease&,
+                                 std::map<ImageLayerDesc, ImagePtr>*,
+                                 RenderScheduler::RegionReport* report) {
+        report->memberRanOnDevice.assign(graph.regions[region].members.size(), 1);
+
+        return EffectInstance::eRenderRoIRetCodeOk;
+    });
+    {
+        FrameRun run;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(grade, &run, &error)) << error;
+        placeOnGpu(&run, { grade });
+        forceGpu(&run, grade);
+        ASSERT_TRUE(render(&run));
+    }
+    EXPECT_TRUE(grade->getForcedGpuFallbackText().empty());
+}
+
+TEST_F(GpuRegionFallbackTest, PartialFallbackSparesForcedGpuMembersThatRanOnTheDevice)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    NodePtr first = makeGrade(1.5, 0.1);
+    NodePtr second = makeGrade(1.2, 0.05);
+    ASSERT_TRUE(source && first && second);
+    connectNodes(source, first, 0, true);
+    connectNodes(first, second, 0, true);
+    first->setForcedGpuRuntimeFallback("out of device memory");
+
+    const Node* ranOnDevice = first.get();
+    _scheduler->setRegionBody([ranOnDevice](const FrameRenderContextPtr&,
+                                            const FrameGraph& graph,
+                                            int region,
+                                            const RenderScheduler::CpuFallbackLease&,
+                                            std::map<ImageLayerDesc, ImagePtr>*,
+                                            RenderScheduler::RegionReport* report) {
+        const std::vector<int>& members = graph.regions[region].members;
+        report->memberRanOnDevice.assign(members.size(), 0);
+        for (std::size_t i = 0; i < members.size(); ++i) {
+            if (graph.tasks[members[i]].key.node.get() == ranOnDevice) {
+                report->memberRanOnDevice[i] = 1;
+            }
+        }
+        report->cpuFallback = "out of device memory";
+
+        return EffectInstance::eRenderRoIRetCodeOk;
+    });
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(second, &run, &error)) << error;
+    placeOnGpu(&run, { first, second });
+    ASSERT_EQ(1u, run.graph.regions.size());
+    forceGpu(&run, first);
+    forceGpu(&run, second);
+    ASSERT_TRUE(render(&run));
+
+    EXPECT_TRUE(first->getForcedGpuFallbackText().empty());
+    EXPECT_EQ(std::string("forced GPU, ran CPU: out of device memory"), second->getForcedGpuFallbackText());
+}
+
+TEST_F(GpuRegionFallbackTest, AutoMemberNeverRecordsARuntimeFallback)
+{
+    if (!gpuOrSkip()) {
+        return;
+    }
+    _scheduler->setRegionBody([](const FrameRenderContextPtr&,
+                                 const FrameGraph&,
+                                 int,
+                                 const RenderScheduler::CpuFallbackLease&,
+                                 std::map<ImageLayerDesc, ImagePtr>*,
+                                 RenderScheduler::RegionReport* report) {
+        report->cpuFallback = "out of device memory";
+
+        return EffectInstance::eRenderRoIRetCodeOk;
+    });
+    NodePtr source = makeNode(PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD);
+    NodePtr grade = makeGrade(1.5, 0.1);
+    ASSERT_TRUE(source && grade);
+    connectNodes(source, grade, 0, true);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(grade, &run, &error)) << error;
+    placeOnGpu(&run, { grade });
+    ASSERT_TRUE(render(&run));
+    EXPECT_TRUE(grade->getForcedGpuFallbackText().empty());
 }
 
 TEST_F(GpuRegionFallbackTest, DeviceLossSurfacesOnTheFrameResult)

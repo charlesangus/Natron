@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBTRANSFER "GeoAttribTransfer"
@@ -58,7 +59,7 @@ enum GeoAttribTransferKernelEnum {
 };
 
 struct GeoAttribTransferParams {
-    // Group patterns (see geoSelectElements()). Read over points for point attributes and over
+    // Group patterns (see geoSelectGroupAs()). Read over points for point attributes and over
     // primitives for primitive and vertex attributes on the source; over each attribute's own
     // class on the destination. Empty selects every element.
     std::string destinationGroup;
@@ -157,8 +158,8 @@ private:
                                        ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _destinationGroup;
-    KnobStringWPtr _sourceGroup;
+    GeoGroupKnobs _destinationGroup;
+    GeoGroupKnobs _sourceGroup;
     KnobStringWPtr _pointAttributes;
     KnobStringWPtr _vertexAttributes;
     KnobStringWPtr _primitiveAttributes;

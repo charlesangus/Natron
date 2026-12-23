@@ -82,6 +82,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class MtlxColour;
 class SceneLoadSet;
 struct SceneRenderCamera;
 
@@ -335,11 +336,18 @@ private:
 
     struct SpecAovs;
 
-    // The channels of a deep output over spec's declared layers, each as its name in the output and
-    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'; A alone when opacityOnly.
+    struct DeepChannel {
+        // The channel's name in the output, and that of the delegate's deep channel that fills it.
+        std::string name;
+        std::string source;
+        // Whether it holds light, which the camera's exposure scales.
+        bool light;
+    };
+
+    // The channels of a deep output over spec's declared layers: R, G, B and A, then those layers'; A alone when opacityOnly.
     static void deepChannelPlan(const SpecAovs* spec,
                                 bool opacityOnly,
-                                std::vector<std::pair<std::string, std::string>>* plan);
+                                std::vector<DeepChannel>* plan);
 
     typedef std::pair<double, int> FrameKey;
 
@@ -610,12 +618,18 @@ private:
 
     /**
      * @brief Shows what a render that stands left to say: the delegate's errors, else the setup's and
-     * the delegate's warnings, and the device it rendered on when it named one.
+     * the delegate's warnings, else what it rendered only approximately (info), with the device it
+     * rendered on when it named one.
      **/
     void showRenderMessages(const std::string& setupWarning,
                             const std::string& resultWarning,
+                            const std::string& info,
                             const std::string& errors,
                             const std::string& device);
+
+    // The colour the project's MaterialX constants are converted into: its OCIO config and working
+    // space.
+    std::shared_ptr<const MtlxColour> mtlxColour() const WARN_UNUSED_RETURN;
 
     // The Natron Utility device the active settings prim asks for at time and view, Auto without one.
     std::string utilityDevice(double time, ViewIdx view) const;

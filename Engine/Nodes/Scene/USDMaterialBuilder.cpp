@@ -66,7 +66,7 @@ USDMaterialBuilder::USDMaterialBuilder(const NodePtr& node)
 std::vector<std::string>
 USDMaterialBuilder::builderTargets()
 {
-    return { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetPreview };
+    return { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetMaterialX, kShaderTargetPreview };
 }
 
 USDMaterialBuilder::~USDMaterialBuilder()

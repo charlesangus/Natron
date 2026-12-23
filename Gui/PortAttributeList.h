@@ -52,13 +52,11 @@ struct PortAttributeEntry {
     std::string attribute;
     QString label;
     std::string page;
-    // Whether the attribute already is a port of the node.
-    bool isPort = false;
 };
 
 /**
  * @brief The popup a pipe dropped on a port node's body opens: a filter field over the node's
- * attributes the pipe can feed, under a heading per page, ports or not. Clicking an attribute,
+ * hidden attributes the pipe can feed, under a heading per page. Clicking an attribute,
  * or pressing Return in the filter field, picks it: the current one, else the first listed. Up
  * and Down move the current one.
  *
@@ -75,9 +73,10 @@ class PortAttributeList
 
 public:
     /**
-     * @brief The attributes of target, a network node, that output of source can feed, grouped
-     * by page in the order of the knobs' pages, then in layout order. None when either node is not
-     * a network node, source lacks output, or the connection would make a cycle.
+     * @brief The attributes of target, a network node, that are not ports and that output of
+     * source can feed, grouped by page in the order of the knobs' pages, then in layout order.
+     * None when either node is not a network node, source lacks output, or the connection would
+     * make a cycle.
      **/
     static std::vector<PortAttributeEntry> compatibleAttributes(const NodePtr& target,
                                                                 const NodePtr& source,

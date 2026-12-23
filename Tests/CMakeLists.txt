@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -57,6 +57,7 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    ExecutionKnob_Test.cpp
     DeepBlur_Test.cpp
     DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
@@ -205,8 +206,10 @@ set(Tests_SOURCES
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
+    NodeLabel_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
+    ProjectMerge_Test.cpp
     LiveSessionConvergence_Test.cpp
     LiveSessionProject_Test.cpp
     LiveSessionPresence_Test.cpp
@@ -334,6 +337,8 @@ set(Tests_SOURCES
     RenderContext_Test.cpp
     RenderContextMetadata_Test.cpp
     RenderContextRequest_Test.cpp
+    ModalDialogSites_Test.cpp
+    NotificationCenter_Test.cpp
     RenderContinuation_Test.cpp
     RenderIsolation_Test.cpp
     RenderProfile_Test.cpp
@@ -389,6 +394,9 @@ list(APPEND Tests_SOURCES ${Tests_NATIVE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the serialization-boundary tests.
 file(GLOB Tests_SERIALIZATION_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Serialization/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_SERIALIZATION_SOURCES})
+# Same CONFIGURE_DEPENDS auto-pickup for the engine core tests.
+file(GLOB Tests_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/*_Test.cpp)
+list(APPEND Tests_SOURCES ${Tests_ENGINE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the port network tests.
 file(GLOB Tests_NETWORK_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Network/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_NETWORK_SOURCES})
@@ -399,6 +407,7 @@ list(APPEND Tests_SOURCES ${Tests_FLOW_SOURCES})
 file(GLOB Tests_SCENE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Scene/*_Test.cpp)
 # Authors the layers of SceneTestEffect.h's stubs, which wmain.cpp registers.
 list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/SceneTestAuthoring.cpp)
+list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/MtlxParity.cpp)
 list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
@@ -420,6 +429,20 @@ target_link_libraries(Tests
         # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
         Imath::Imath
 )
+# Scene/MtlxParity.cpp renders MaterialX's own GLSL as the reference the render backends are held
+# to. MaterialX's own config names its targets <Lib>, a Conan build materialx::<Lib>.
+foreach(_natron_mtlx_lib MaterialXRenderGlsl MaterialXGenGlsl MaterialXRender MaterialXGenShader MaterialXFormat MaterialXCore)
+    if(TARGET materialx::${_natron_mtlx_lib})
+        target_link_libraries(Tests PRIVATE materialx::${_natron_mtlx_lib})
+    elseif(TARGET ${_natron_mtlx_lib})
+        target_link_libraries(Tests PRIVATE ${_natron_mtlx_lib})
+    else()
+        message(FATAL_ERROR "MaterialX target ${_natron_mtlx_lib} not found; Tests/Scene/MtlxParity.cpp needs it.")
+    endif()
+endforeach()
+unset(_natron_mtlx_lib)
+# MtlxParity.cpp probes the X display itself, since MaterialX exits the process without one.
+target_link_libraries(Tests PRIVATE ${X11_LIBRARIES})
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
 # executable only exports what a linked library happens to reference unless told to.
@@ -473,12 +496,15 @@ target_compile_definitions(Tests
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
         NATRON_TESTS_PYPLUGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Gui/Resources/PyPlugs"
         NATRON_TESTS_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Engine"
+        NATRON_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
         NATRON_TESTS_PYTHON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
         # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
         NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
         NATRON_TEST_OFX_PLUGIN_DIR="${NATRON_TEST_OFX_PLUGIN_DIR}"
+        NATRON_TESTS_NATRON_MERGE="$<TARGET_FILE:natron-merge>"
 )
+add_dependencies(Tests natron-merge)
 # The Engine binary directory holds the aggregates Engine/CMakeLists.txt generates, such as
 # NativeRegistryAll.inc, which NativePluginList_Test expands itself.
 target_include_directories(Tests
@@ -545,6 +571,7 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGuiForcedBadge_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
@@ -575,6 +602,7 @@ set(GuiTests_SOURCES
     USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
     ValueKnobGlobalModeTarget_Test.cpp
+    VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
@@ -663,7 +691,12 @@ natron_add_gtest_suites(Tests
     TEST_FILTER "VolumeRenderCycles.ALiveFieldEditMovesTheVolume:CyclesDelegate.DrawFilterHidesPrimsAndLights"
     PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S} DISABLED TRUE ENVIRONMENT "${NATRON_REPEAT_ENV}"
 )
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
+if(NATRON_GPU)
+    set(NATRON_GPU_BUILT ON)
+else()
+    set(NATRON_GPU_BUILT OFF)
+endif()
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_GPU_BUILT ${NATRON_GPU_BUILT})\nset(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
 
@@ -687,3 +720,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ShaderDocsPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/shaders/audit_shader_nodes.py --check-docs)
 endif()
+
+add_executable(merge_scenario_writer merge/write_scenarios.cpp)
+target_link_libraries(merge_scenario_writer PRIVATE NatronSerialization)
+target_include_directories(merge_scenario_writer PRIVATE .. Serialization)
+set_target_properties(merge_scenario_writer PROPERTIES AUTOMOC OFF)
+add_test(NAME NatronMergeGitDriver
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/merge/git_driver_test.sh $<TARGET_FILE:natron-merge> $<TARGET_FILE:merge_scenario_writer>)
+add_test(NAME NatronMergeLinkCheck
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/merge/link_check.sh $<TARGET_FILE:natron-merge>)

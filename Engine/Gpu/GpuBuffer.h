@@ -70,6 +70,11 @@ public:
 
     // Host pointer for Staging and HostImported buffers, null for the others.
     void* mapped() const { return mapped_; }
+
+    // Makes what the device wrote to a Staging buffer visible through mapped(), whose memory need not be
+    // host-coherent. Call it after waiting for the submission that wrote it and before reading.
+    GpuStatus invalidate(VkDeviceSize offset, VkDeviceSize bytes) const;
+
     VkDeviceMemory memory() const { return memory_; }
     VkDeviceSize memoryOffset() const { return memoryOffset_; }
 

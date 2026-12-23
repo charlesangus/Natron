@@ -116,6 +116,7 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RenderStats.h"
@@ -216,6 +217,41 @@ moonRayOrSkip()
 
     return false;
 }
+
+// With NATRON_TEST_PROBE set, names the machine in the log: MoonRay's output can depend on its
+// instruction set and core count.
+class ProbeMachine : public ::testing::Environment {
+public:
+    virtual void SetUp() override
+    {
+        if (!utilityProfile::probeEnabled() || _printed) {
+            return;
+        }
+        _printed = true;
+        std::ifstream cpuinfo("/proc/cpuinfo");
+        std::string line;
+        std::string model;
+        std::string flags;
+        int cores = 0;
+        while (std::getline(cpuinfo, line)) {
+            const std::size_t colon = line.find(':');
+            const std::string value = (colon == std::string::npos) ? std::string() : line.substr(std::min(colon + 2, line.size()));
+            if (line.compare(0, 9, "processor") == 0) {
+                ++cores;
+            } else if (model.empty() && (line.compare(0, 10, "model name") == 0)) {
+                model = value;
+            } else if (flags.empty() && (line.compare(0, 5, "flags") == 0)) {
+                flags = value;
+            }
+        }
+        std::fprintf(stderr, "[  PROBE   ] machine: cpu \"%s\", avx512 %d, cores %d\n", model.c_str(), (int)(flags.find("avx512") != std::string::npos), cores);
+    }
+
+private:
+    bool _printed = false;
+};
+
+::testing::Environment* const probeMachine = ::testing::AddGlobalTestEnvironment(new ProbeMachine);
 
 std::uint32_t
 bitsOf(float value)
@@ -1637,6 +1673,147 @@ TEST_F(USDRenderMoonRayTest, CuratedKnobsReachTheDelegate)
 }
 
 namespace {
+// The attributes RDLA text at path writes for the object named header, such as
+// RenderOutput("/a"), keyed by attribute name with the value text as written. Attributes left at
+// their default are not written. False if the object is not there.
+bool
+rdlaObjectAttributes(const std::string& path,
+                     const std::string& header,
+                     std::map<std::string, std::string>* attributes)
+{
+    std::ifstream file(path);
+    std::string line;
+    bool inObject = false;
+
+    attributes->clear();
+    while (std::getline(file, line)) {
+        if (!inObject) {
+            inObject = (line == header + " {");
+        } else if (line.compare(0, 1, "}") == 0) {
+            return true;
+        } else {
+            const std::size_t open = line.find("[\"");
+            const std::size_t close = (open == std::string::npos) ? open : line.find("\"]", open + 2);
+            const std::size_t equals = (close == std::string::npos) ? close : line.find(" = ", close);
+            if (equals != std::string::npos) {
+                std::string value = line.substr(equals + 3);
+                if (!value.empty() && (value[value.size() - 1] == ',')) {
+                    value.erase(value.size() - 1);
+                }
+                (*attributes)[line.substr(open + 2, close - open - 2)] = value;
+            }
+        }
+    }
+
+    return inObject;
+}
+} // anon namespace
+
+// A card lit by the fixture's sun and dome at 2 samples a pixel is noisy; the finished frame of a
+// denoised render is read, as the first image of a frame is never denoised. The card covers the
+// frame's centre, so the flat region is its middle. The guided render asks for colour alone, so
+// its guides come from the delegate's hidden outputs, which the scene MoonRay writes to rdlOutput
+// shows active and flagged; the denoiser would quietly run unguided without them.
+TEST_F(USDRenderMoonRayTest, DenoisingReducesTheNoiseOfAFlatRegion)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>());
+    NodePtr node = createGraph(kLooksPlane);
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = moonRaySettingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    KnobInt* samples = dynamic_cast<KnobInt*>(settings->knob(kMoonRayRendererId, MoonRaySettings::samplesKey()).get());
+    KnobBool* enableDenoise = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, "enableDenoise").get());
+    KnobBool* albedo = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, "denoiseAlbedoGuiding").get());
+    KnobBool* normal = dynamic_cast<KnobBool*>(settings->knob(kMoonRayRendererId, "denoiseNormalGuiding").get());
+    ASSERT_TRUE(samples != nullptr);
+    ASSERT_TRUE(enableDenoise != nullptr);
+    ASSERT_TRUE(albedo != nullptr);
+    ASSERT_TRUE(normal != nullptr);
+    KnobString* rdlOutput = dynamic_cast<KnobString*>(settings->knob(kMoonRayRendererId, "rdlOutput").get());
+    ASSERT_NE(rdlOutput, nullptr);
+    samples->setValue(2);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string guidedScene = tmp.path().toStdString() + "/denoise-guides.rdla";
+
+    struct Setup {
+        const char* name;
+        bool denoise;
+        bool guides;
+    };
+    const Setup setups[] = { { "denoise off", false, false }, { "denoise on", true, false }, { "denoise on with guides", true, true } };
+    double variance[3] = { 0., 0., 0. };
+    double mean[3] = { 0., 0., 0. };
+    for (int i = 0; i < 3; ++i) {
+        enableDenoise->setValue(setups[i].denoise);
+        albedo->setValue(setups[i].guides);
+        normal->setValue(setups[i].guides);
+        std::vector<RenderedPlane> planes;
+        if (setups[i].guides) {
+            rdlOutput->setValue(guidedScene);
+            appPTR->clearAllCaches();
+            std::string error;
+            std::list<ImageLayerDesc> colour;
+            colour.push_back(ImageLayerDesc::getRGBAComponents());
+            ASSERT_TRUE(renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), colour, &planes, &error, false)) << setups[i].name << ": " << error;
+            rdlOutput->setValue(std::string());
+            ASSERT_EQ(1u, planes.size()) << setups[i].name;
+            ASSERT_EQ((std::size_t)kSize * kSize * 4, planes[0].pixels.size()) << setups[i].name;
+        } else {
+            ASSERT_TRUE(renderAll(node, &planes, true)) << setups[i].name;
+        }
+
+        QString message;
+        int type = 0;
+        if (node->hasPersistentMessage()) {
+            node->getPersistentMessage(&message, &type, false);
+        }
+        EXPECT_FALSE(message.contains(QString::fromUtf8("optix"), Qt::CaseInsensitive)) << setups[i].name << ": " << message.toStdString();
+
+        const std::vector<float>& rgba = planes[0].pixels;
+        double sum = 0.;
+        double sumSquares = 0.;
+        int count = 0;
+        for (int row = 12; row < 20; ++row) {
+            for (int column = 12; column < 20; ++column) {
+                const std::size_t p = pixel(row, column) * 4;
+                const double luma = 0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2];
+                sum += luma;
+                sumSquares += luma * luma;
+                ++count;
+            }
+        }
+        mean[i] = sum / count;
+        variance[i] = sumSquares / count - mean[i] * mean[i];
+        std::printf("[ DENOISE  ] %s: mean %g, variance %g\n", setups[i].name, mean[i], variance[i]);
+    }
+
+    EXPECT_GT(mean[0], 0.) << "the card is black";
+    ASSERT_GT(variance[0], 0.) << "the undenoised render has no noise to remove";
+    EXPECT_LT(variance[1], variance[0] / 2.) << "denoise on: " << variance[1] << " against " << variance[0];
+    EXPECT_LT(variance[2], variance[0] / 2.) << "denoise on with guides: " << variance[2] << " against " << variance[0];
+    // The denoiser removes noise, not light.
+    EXPECT_NEAR(mean[0], mean[1], 0.25 * mean[0]);
+    EXPECT_NEAR(mean[0], mean[2], 0.25 * mean[0]);
+
+    ASSERT_TRUE(QFileInfo::exists(QString::fromStdString(guidedScene))) << guidedScene;
+    struct Guide {
+        const char* header;
+        const char* input;
+    };
+    const Guide guides[] = { { "RenderOutput(\"/_denoise/albedo\")", "\"as albedo\"" }, { "RenderOutput(\"/_denoise/normal\")", "\"as normal\"" } };
+    for (const Guide& guide : guides) {
+        std::map<std::string, std::string> attributes;
+        ASSERT_TRUE(rdlaObjectAttributes(guidedScene, guide.header, &attributes)) << guide.header << " is not in " << guidedScene;
+        EXPECT_EQ(std::string(guide.input), attributes["denoiser_input"]) << guide.header;
+        EXPECT_EQ(0u, attributes.count("active")) << guide.header << " is inactive";
+    }
+}
+
+namespace {
 // The value of variable in the SceneVariables block of the RDLA text at path; NaN if it is not there.
 double
 rdlaSceneVariable(const std::string& path,
@@ -2958,6 +3135,7 @@ namespace {
  */
 const double kVeilPresence = 0.5;
 const double kVeilDistance = 6.5;
+const double kBackDistance = 12.;
 // The fog's front face, z = -1, and its extinction per unit: emission-only, so no light reaches it
 // but its own.
 const double kFogFront = 9.;
@@ -3431,32 +3609,137 @@ flattenedChannels(const HydraDeepBuffer& deep,
     return flat;
 }
 
-// The worst difference, over every pixel and channel, between a's and b's flattened deep frames, and
-// between their flat colours.
-void
-worstDifferences(const HydraRender::Result& a,
-                 const HydraRender::Result& b,
-                 double* worstDeep,
-                 double* worstFlat)
+std::string
+describePixel(const HydraRender::Result& result,
+              int x,
+              int y)
+{
+    std::ostringstream text;
+    text << "flat rgba";
+    for (std::size_t i = pixel(y, x) * 4; i < std::min(pixel(y, x) * 4 + 4, result.rgba.size()); ++i) {
+        text << " " << result.rgba[i];
+    }
+    text << ", deep samples (";
+    for (std::size_t c = 0; c < result.deep.channelNames.size(); ++c) {
+        text << (c ? " " : "") << result.deep.channelNames[c];
+    }
+    text << "):";
+    const std::uint32_t count = result.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+    for (std::uint32_t s = 0; s < count; ++s) {
+        text << " [";
+        for (std::size_t c = 0; c < result.deep.channelNames.size(); ++c) {
+            text << (c ? " " : "") << result.deep.channel((int)c, (std::uint32_t)x, (std::uint32_t)y)[s];
+        }
+        text << "]";
+    }
+
+    return text.str();
+}
+
+struct WorstDifference {
+    double value = 0.;
+    int x = 0;
+    int y = 0;
+
+    void add(double difference,
+             int atX,
+             int atY)
+    {
+        if (difference > value) {
+            value = difference;
+            x = atX;
+            y = atY;
+        }
+    }
+
+    std::string describe(const char* nameA,
+                         const HydraRender::Result& a,
+                         const char* nameB,
+                         const HydraRender::Result& b) const
+    {
+        std::ostringstream text;
+        text << "worst at pixel " << x << "," << y << "; " << nameA << ": " << describePixel(a, x, y) << "; " << nameB << ": " << describePixel(b, x, y);
+
+        return text.str();
+    }
+};
+
+// How far a render's deep frame may flatten from the flat colour of that same render. Both come from the same camera
+// samples, so noise between renders does not count: only the half-float rounding of the flat colour and the merging of
+// volume segments do, under 5e-4 in the renders measured. A camera sample missing from either moves a pixel far more.
+const double kOwnFlatBound = 0.01;
+
+WorstDifference
+worstAgainstOwnFlat(const HydraRender::Result& result,
+                    const std::vector<std::string>& names)
 {
     const std::vector<std::string> rgba = { "R", "G", "B", "A" };
-    *worstDeep = 0.;
-    *worstFlat = 0.;
+    WorstDifference worst;
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
-            const std::vector<double> deepA = flattenedChannels(a.deep, x, y, rgba);
-            const std::vector<double> deepB = flattenedChannels(b.deep, x, y, rgba);
-            for (std::size_t c = 0; c < rgba.size(); ++c) {
-                *worstDeep = std::max(*worstDeep, std::abs(deepA[c] - deepB[c]));
-                const std::size_t i = pixel(y, x) * 4 + c;
-                *worstFlat = std::max(*worstFlat, (double)std::abs(a.rgba[i] - b.rgba[i]));
+            const std::vector<double> flat = flattenedChannels(result.deep, x, y, names);
+            for (std::size_t c = 0; c < names.size(); ++c) {
+                if (result.deep.channelIndex(names[c]) < 0) {
+                    continue;
+                }
+                const std::size_t channel = std::find(rgba.begin(), rgba.end(), names[c]) - rgba.begin();
+                worst.add(std::abs(flat[c] - result.rgba[pixel(y, x) * 4 + channel]), x, y);
             }
         }
     }
+
+    return worst;
+}
+
+void
+expectDeepMatchesOwnFlat(const char* name,
+                         const HydraRender::Result& result,
+                         const std::vector<std::string>& names)
+{
+    const WorstDifference worst = worstAgainstOwnFlat(result, names);
+    EXPECT_LE(worst.value, kOwnFlatBound) << name << ": the flattened deep frame against the flat colour of the same render, worst at pixel "
+                                          << worst.x << "," << worst.y << "; " << describePixel(result, worst.x, worst.y);
+}
+
+// Pixels of deepScene(true, ...) that every camera sample of a pixel sees alike, the pixel filter's reach included.
+struct CardRegion {
+    const char* name;
+    // Columns [x1, x2) of rows [6, 26).
+    int x1;
+    int x2;
+    bool veil;
+    bool back;
+};
+
+const int kRegionRow1 = 6;
+const int kRegionRow2 = 26;
+const CardRegion kCardRegions[] = {
+    { "the Back card alone", 4, 6, false, true },
+    { "the Veil over the Back card", 10, 16, true, true },
+    { "the Veil alone", 21, 29, true, false },
+};
+
+std::vector<double>
+regionMean(const HydraRender::Result& result,
+           const CardRegion& region)
+{
+    std::vector<double> mean(4, 0.);
+    for (int y = kRegionRow1; y < kRegionRow2; ++y) {
+        for (int x = region.x1; x < region.x2; ++x) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                mean[c] += result.rgba[pixel(y, x) * 4 + c];
+            }
+        }
+    }
+    for (double& value : mean) {
+        value /= (double)(kRegionRow2 - kRegionRow1) * (region.x2 - region.x1);
+    }
+
+    return mean;
 }
 
 // Opacity Only draws no light, even in the flat colour rendered beside it, and the delegate it
-// rendered with gives a Full render after it the light, colour and alpha of the one before it.
+// rendered with gives a Full render after it the light, colour and alpha of the ones before it.
 TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore)
 {
     if (!moonRayOrSkip()) {
@@ -3479,22 +3762,23 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMat
     static const int owner = 0;
     HydraRender::Request request;
     ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
-    // Two Full renders by engines made apart measure how far MoonRay's lit renders of this scene
-    // differ from run to run; the engine made after Opacity Only is held to that.
     HydraRender::Result before;
     HydraRender::Result repeat;
+    HydraRender::Result third;
     HydraRender::Result opacity;
     HydraRender::Result after;
     const std::uint64_t builds = HydraRender::getEngineBuildCount();
     bool rendered = renderDeepAndColour(request, false, &before);
     HydraRender::release(&owner);
-    rendered = rendered && renderDeepAndColour(request, false, &repeat) && renderDeepAndColour(request, true, &opacity);
+    rendered = rendered && renderDeepAndColour(request, false, &repeat);
+    HydraRender::release(&owner);
+    rendered = rendered && renderDeepAndColour(request, false, &third) && renderDeepAndColour(request, true, &opacity);
     const std::uint64_t buildsBeforeAfter = HydraRender::getEngineBuildCount();
     rendered = rendered && renderDeepAndColour(request, false, &after);
     const std::uint64_t buildsAfter = HydraRender::getEngineBuildCount();
     HydraRender::release(&owner);
     ASSERT_TRUE(rendered);
-    EXPECT_EQ(builds + 3, buildsBeforeAfter) << "an engine for each of the first three renders";
+    EXPECT_EQ(builds + 4, buildsBeforeAfter) << "an engine for each of the first four renders";
     EXPECT_EQ(buildsBeforeAfter + 1, buildsAfter) << "the Full render after Opacity Only has an engine of its own";
 
     EXPECT_LT(opacity.deep.channelIndex("R"), 0);
@@ -3506,16 +3790,95 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMat
         EXPECT_LE(std::abs(opacity.rgba[veil + c]), 1e-4f) << "channel " << c << " of the Veil under Opacity Only";
     }
 
-    double repeatDeep = 0.;
-    double repeatFlat = 0.;
-    worstDifferences(before, repeat, &repeatDeep, &repeatFlat);
-    double worstDeep = 0.;
-    double worstFlat = 0.;
-    worstDifferences(before, after, &worstDeep, &worstFlat);
-    // The worst of 4096 values from two independent renders: another pair's worst stays within half
-    // as much again of it, and 2e-3 covers the half-float rounding of a pair that happens to match.
-    EXPECT_LE(worstDeep, 1.5 * repeatDeep + 2e-3) << "the deep frame of the Full render after Opacity Only; two Full renders differ by " << repeatDeep;
-    EXPECT_LE(worstFlat, 1.5 * repeatFlat + 2e-3) << "the flat colour of the Full render after Opacity Only; two Full renders differ by " << repeatFlat;
+    const std::vector<std::string> rgba = { "R", "G", "B", "A" };
+    const std::vector<std::string> fullChannels = before.deep.channelNames;
+    EXPECT_EQ((std::set<std::string> { "R", "G", "B", "A", "Z", "ZBack" }), std::set<std::string>(fullChannels.begin(), fullChannels.end()));
+    EXPECT_EQ(fullChannels, after.deep.channelNames) << "the deep channels of the Full render after Opacity Only";
+    expectDeepMatchesOwnFlat("before", before, rgba);
+    expectDeepMatchesOwnFlat("repeat", repeat, rgba);
+    expectDeepMatchesOwnFlat("third", third, rgba);
+    expectDeepMatchesOwnFlat("opacity only", opacity, rgba);
+    expectDeepMatchesOwnFlat("after", after, rgba);
+
+    // The lit colour of identical renders differs by up to 0.025 at a few of the 1024 pixels, which are not the same
+    // ones each time, so renders are compared by the means of regions. The smallest region has 40 pixels: its mean
+    // moves by this bound only if a fifth of them move by that much and the same way. Without the light it falls to
+    // 0, and each region is asked to be lit by ten times the bound, so that losing over a tenth of the light fails too.
+    const double kRegionBound = 0.005;
+    const struct {
+        const char* name;
+        const HydraRender::Result* result;
+    } others[] = { { "repeat", &repeat }, { "third", &third }, { "after Opacity Only", &after } };
+    for (const CardRegion& region : kCardRegions) {
+        const std::vector<double> expected = regionMean(before, region);
+        EXPECT_GE(std::max(std::max(expected[0], expected[1]), expected[2]), 10. * kRegionBound) << region.name << " is not lit";
+        for (const auto& other : others) {
+            const std::vector<double> mean = regionMean(*other.result, region);
+            for (std::size_t c = 0; c < rgba.size(); ++c) {
+                EXPECT_NEAR(expected[c], mean[c], kRegionBound) << "the mean " << rgba[c] << " of " << region.name << ", " << other.name;
+            }
+        }
+    }
+}
+
+// A card that faces the camera has one depth, though the camera rays to it differ in length, so a pixel it covers holds
+// one deep sample of it, at that depth. Depth taken as the distance along one of the pixel's rays, scaled by another's
+// direction, is off by up to 0.04 here; the bound leaves room only for float rounding, about 1e-6 of the depth.
+TEST_F(USDRenderMoonRayDeepTest, ACardFacingTheCameraIsOneSampleAtItsDepth)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(node && reader);
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    HydraRender::Result result;
+    const bool rendered = renderDeepAndColour(request, false, &result);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered);
+
+    const int zIndex = result.deep.channelIndex("Z");
+    const int zBackIndex = result.deep.channelIndex("ZBack");
+    ASSERT_GE(zIndex, 0);
+    ASSERT_GE(zBackIndex, 0);
+    const double kDepthBound = 1e-3;
+    for (const CardRegion& region : kCardRegions) {
+        std::vector<double> cards;
+        if (region.veil) {
+            cards.push_back(kVeilDistance);
+        }
+        if (region.back) {
+            cards.push_back(kBackDistance);
+        }
+        int wrongCount = 0;
+        WorstDifference worst;
+        for (int y = kRegionRow1; y < kRegionRow2; ++y) {
+            for (int x = region.x1; x < region.x2; ++x) {
+                const std::uint32_t count = result.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+                if (count != cards.size()) {
+                    EXPECT_EQ(cards.size(), (std::size_t)count) << region.name << ", pixel " << x << "," << y << "; " << describePixel(result, x, y);
+                    ++wrongCount;
+                    if (wrongCount == 4) {
+                        FAIL() << "too many pixels with other than a sample for each card";
+                    }
+                    continue;
+                }
+                const float* z = result.deep.channel(zIndex, (std::uint32_t)x, (std::uint32_t)y);
+                const float* zback = result.deep.channel(zBackIndex, (std::uint32_t)x, (std::uint32_t)y);
+                for (std::uint32_t i = 0; i < count; ++i) {
+                    worst.add(std::max(std::abs(z[i] - cards[i]), std::abs(zback[i] - cards[i])), x, y);
+                }
+            }
+        }
+        EXPECT_LE(worst.value, kDepthBound) << region.name << ", worst at pixel " << worst.x << "," << worst.y << "; " << describePixel(result, worst.x, worst.y);
+    }
 }
 
 // Opacity Only gives fog with a card inside it the coverage Full gives: tracing camera rays alone
@@ -3541,25 +3904,21 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyGivesFogTheCoverageOfFull)
     HydraRender::release(&owner);
     ASSERT_TRUE(rendered);
 
+    // In front of the opaque Back card a sample missing from the Veil leaves the alpha at 1 and shows in the colour only.
+    expectDeepMatchesOwnFlat("full", full, { "R", "G", "B", "A" });
+    expectDeepMatchesOwnFlat("opacity only", opacity, { "A" });
     const std::vector<std::string> alpha = { "A" };
-    double worst = 0.;
-    int worstX = 0;
-    int worstY = 0;
+    WorstDifference worst;
     double least = 1.;
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
             const double fullAlpha = flattenedChannels(full.deep, x, y, alpha)[0];
             least = std::min(least, fullAlpha);
-            const double d = std::abs(flattenedChannels(opacity.deep, x, y, alpha)[0] - fullAlpha);
-            if (d > worst) {
-                worst = d;
-                worstX = x;
-                worstY = y;
-            }
+            worst.add(std::abs(flattenedChannels(opacity.deep, x, y, alpha)[0] - fullAlpha), x, y);
         }
     }
     EXPECT_GT(least, 0.) << "a pixel the fog does not cover";
-    EXPECT_LE(worst, 0.01) << "at pixel " << worstX << "," << worstY;
+    EXPECT_LE(worst.value, 0.01) << worst.describe("full", full, "opacity only", opacity);
 }
 
 // A low Volume Compression Res merges a VDB fog's volume samples into fewer than a high one keeps,
@@ -3603,25 +3962,27 @@ TEST_F(USDRenderMoonRayDeepTest, VolumeCompressionResMergesFogSamples)
 
     std::uint64_t lowSamples = 0;
     std::uint64_t highSamples = 0;
-    double worst = 0.;
-    double worstFlat = 0.;
+    WorstDifference worst;
+    WorstDifference worstFlat;
     int partial = 0;
     const std::vector<std::string> alpha = { "A" };
+    expectDeepMatchesOwnFlat("low", low, alpha);
+    expectDeepMatchesOwnFlat("high", high, alpha);
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
             lowSamples += low.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
             highSamples += high.deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
             const double flatLow = flattenedChannels(low.deep, x, y, alpha)[0];
-            worst = std::max(worst, std::abs(flatLow - flattenedChannels(high.deep, x, y, alpha)[0]));
-            worstFlat = std::max(worstFlat, (double)std::abs(low.rgba[pixel(y, x) * 4 + 3] - high.rgba[pixel(y, x) * 4 + 3]));
+            worst.add(std::abs(flatLow - flattenedChannels(high.deep, x, y, alpha)[0]), x, y);
+            worstFlat.add(std::abs(low.rgba[pixel(y, x) * 4 + 3] - high.rgba[pixel(y, x) * 4 + 3]), x, y);
             if (flatLow > 0.05 && flatLow < 0.99) {
                 ++partial;
             }
         }
     }
     EXPECT_LT(lowSamples, highSamples);
-    EXPECT_LE(worst, 0.01);
-    EXPECT_LE(worstFlat, 0.01) << "the flat render's alpha";
+    EXPECT_LE(worst.value, 0.01) << worst.describe("low", low, "high", high);
+    EXPECT_LE(worstFlat.value, 0.01) << "the flat render's alpha; " << worstFlat.describe("low", low, "high", high);
     EXPECT_GT(partial, 20) << "pixels where the fog, not an opaque card, decides the alpha";
 }
 
@@ -3927,7 +4288,7 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardFlattensToTheColourOfTheS
     }
     const double rmse = std::sqrt(squares / (4. * kSize * kSize));
     EXPECT_LE(rmse, 6e-4) << "colour at " << (colourIsHalf ? "half" : "float") << " precision; worst " << worst
-                          << " at pixel " << worstX << "," << worstY;
+                          << " at pixel " << worstX << "," << worstY << "; " << describePixel(result, worstX, worstY);
 }
 
 // A half-presence card inside the fog box lies inside one of MoonRay's volume segments. Held out

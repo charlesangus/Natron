@@ -213,6 +213,16 @@ qt_add_resources(NatronEngine ShaderManifest
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_layout.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_map.json"
 )
+# The kernel node manifest and page layout Nodes/Network/Kernel/KernelNodeLibrary reads, as
+# :/Kernel/kernel.json and :/Kernel/kernel_layout.json.
+set(NatronEngine_KERNEL_MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Kernel/manifest")
+qt_add_resources(NatronEngine KernelManifest
+    PREFIX "/Kernel"
+    BASE "${NatronEngine_KERNEL_MANIFEST_DIR}"
+    FILES
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel.json"
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel_layout.json"
+)
 # The nodes whose docs/<PluginID>.md is a user-facing reference rather than a developer note
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.
@@ -224,6 +234,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyExtrude.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoBoolean.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoWrangle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/docs/ImageWrangle.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeWrangle.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBSmoothSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBReshapeSDF.md
@@ -265,9 +276,13 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoSmooth.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Particles/docs/ParticleKernelGraph.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialSettings.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDRenderGeometrySettings.md
 )
 # tools/shaders/audit_shader_nodes.py names each shader's page after its plug-in ID.
 file(GLOB NatronEngine_SHADER_NODE_DOCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/shaders/*/*.md")

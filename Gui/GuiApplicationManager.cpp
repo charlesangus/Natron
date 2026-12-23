@@ -75,6 +75,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
+#include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
 #include "Engine/Nodes/Particles/ParticleRender.h"
 #include "Engine/Nodes/Particles/ParticleWrangle.h"
@@ -1922,6 +1923,7 @@ const ParticleMenuEntry particleMenuOrdered[] = {
     { PLUGINID_NATRON_PARTICLECOLLIDE, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEKILL, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEWRANGLE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEKERNELGRAPH, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLERENDER, nullptr, nullptr },
 };
 const int particleMenuCount = sizeof(particleMenuOrdered) / sizeof(particleMenuOrdered[0]);
@@ -2008,8 +2010,18 @@ GuiApplicationManager::getNetworkNodesMenu()
     root->setObjectName(QString::fromUtf8(kNetworkNodesMenuObjectName));
     _imp->networkNodesMenu = root;
 
-    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkNode::registeredPlugins()) {
+    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkBuilder::networkMenuPlugins()) {
         const QString pluginID = QString::fromStdString(entry.first);
+        // A loop's begin and end are listed once, as the pair, which creates them together.
+        const LoopPairKind* pair = nullptr;
+        for (const LoopPairKind& kind : loopPairKinds()) {
+            if (kind.endPort && ((entry.first == kind.beginPluginID) || (entry.first == kind.endPluginID))) {
+                pair = &kind;
+            }
+        }
+        if (pair && (entry.first != pair->beginPluginID)) {
+            continue;
+        }
         const PluginsMap& plugins = getPluginsList();
         const PluginsMap::const_iterator found = plugins.find(entry.first);
         if ((found == plugins.end()) || found->second.empty()) {
@@ -2030,8 +2042,13 @@ GuiApplicationManager::getNetworkNodesMenu()
         for (const std::string& target : entry.second) {
             targets.push_back(QString::fromStdString(target));
         }
+        QString label = plugin->getLabelWithoutSuffix();
+        const QString beginSuffix = QString::fromUtf8(" Begin");
+        if (pair && label.endsWith(beginSuffix)) {
+            label.chop(beginSuffix.size());
+        }
         QAction* action = new QAction(menu);
-        action->setText(escapedMenuText(plugin->getLabelWithoutSuffix()));
+        action->setText(escapedMenuText(label));
         action->setProperty(kNodesMenuPropPluginOwned, true);
         action->setProperty(kNodesMenuPropPluginID, pluginID);
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());
@@ -2047,9 +2064,23 @@ GuiApplicationManager::getNetworkNodesMenu()
                 aliases.push_back(QString::fromStdString(alias));
             }
             category = QString::fromStdString(layout->category);
+        } else if (!plugin->getGrouping().isEmpty()) {
+            // A builder listed here has no network layout; its innermost grouping files it with
+            // the network types sharing it.
+            category = plugin->getGrouping().last();
         }
         action->setProperty(kNodesMenuPropSearchAliases, aliases.join(QLatin1Char(',')));
         action->setProperty(kNodesMenuPropNetworkCategory, category);
+        if (pair) {
+            const QString name = QString::fromUtf8(pair->name);
+            action->setProperty(kNodesMenuPropLoopPair, name);
+            refreshLoopPairActionProperties(action, plugin);
+            QObject::connect(action, &QAction::triggered, this, [this, name]() {
+                _imp->createLoopPairFromNodesMenu(name);
+            });
+            menu->addAction(action);
+            continue;
+        }
         refreshPluginActionProperties(action, plugin);
         const int major = plugin->getMajorVersion();
         const int minor = plugin->getMinorVersion();
@@ -2329,7 +2360,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
                                                           const QString& groupPath)
 {
     for (const LoopPairKind& kind : loopPairKinds()) {
-        if (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP)) {
+        if (kind.endPort || (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP))) {
             continue;
         }
         const QString beginID = QString::fromUtf8(kind.beginPluginID);

@@ -49,6 +49,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -70,6 +71,8 @@ class QResizeEvent;
 class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
+
+class MtlxColour;
 
 namespace EngineLifecycle {
 class TryWaiter;
@@ -298,7 +301,8 @@ public:
      **/
     bool setScene(const ScenePayload& payload, double frame, double framesPerSecond, std::string* error);
 
-    void setFrame(double frame, double framesPerSecond);
+    // True when the stage editor would author something else at the frame.
+    bool setFrame(double frame, double framesPerSecond);
 
     // Shows nothing. Keeps the stage and the engine for the next scene.
     void clearScene();
@@ -935,19 +939,7 @@ public:
     bool hasLookThroughTransform() const;
 
     // The exposure of the camera looked through at the shown time, as the last render read it.
-    struct CameraExposure {
-        // The camera authors an exposure attribute: exposure, or one of the exposure:* terms.
-        bool authored = false;
-        // log2 of scale.
-        double stops = 0.;
-        // The camera's linear exposure scale as USD computes it, 1 when nothing is authored.
-        double scale = 1.;
-
-        bool operator==(const CameraExposure& other) const
-        {
-            return (authored == other.authored) && (stops == other.stops) && (scale == other.scale);
-        }
-    };
+    using CameraExposure = NATRON_NAMESPACE::CameraExposure;
 
     // The free camera has none.
     CameraExposure getCameraExposure() const;
@@ -1413,6 +1405,12 @@ public:
     // The background colour as it shows: through the display transform, without the viewer's gain
     // and gamma, which act on rendered pixels only.
     void getBackgroundColor(float rgb[3]) const;
+
+    /**
+     * @brief The colour the progressive render converts MaterialX constants into; null leaves them
+     * as authored. A change of its cacheKey() retranslates the materials and restarts the render.
+     **/
+    void setMtlxColour(const std::shared_ptr<const MtlxColour>& colour);
 
     /**
      * @brief The cap on the samples per pixel of a progressive render; <= 0 for the delegate's

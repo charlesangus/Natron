@@ -1,5 +1,7 @@
 ## Pending
 
+- 2026-12-23 — flake: F11 - Texture Painting release gate (run 51363616289, at bbc58f4d8b) died linking `Tests/Tests`: `ld terminated with signal 9 [Killed]` (runner OOM; M916 - Tests Link Runner OOM); rerun of the failed job. refs: M916
+
 - **2026-12-23 · flake · refs M906 · from natron-executor-6**
   F39 - Edge Extend Family gate3 (run 51373117688, 77323906f1): `USDRenderMoonRayTest` and `NatronUtilityGoldenTest` passed only on retry.
 

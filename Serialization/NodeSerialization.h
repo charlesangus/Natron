@@ -89,12 +89,38 @@ struct NodeLayoutSerialization {
 };
 
 /**
+ * @brief Where a node came from when it was brought in by a template import: the import's key
+ * in the project's template list and the ID of the node in that template. Both empty for a node
+ * the artist made.
+ **/
+struct NodeOriginSerialization {
+    std::string templateKey;
+    std::string nodeId;
+
+    bool isSet() const
+    {
+        return !templateKey.empty();
+    }
+
+    bool operator==(const NodeOriginSerialization& other) const
+    {
+        return templateKey == other.templateKey && nodeId == other.nodeId;
+    }
+
+    bool operator!=(const NodeOriginSerialization& other) const
+    {
+        return !(*this == other);
+    }
+};
+
+/**
  * @brief What a viewer's 3D view shows of its scene, beside the scene itself: the draw states set on
  * its rows and the payloads its stage has loaded. Paths are absolute USD prim paths and need not
  * exist in the scene the file is opened with. None of it reaches the node's output.
  **/
 struct SceneViewSerialization {
-    // Prim path to the state set on it: "bbox", "passThrough", "geometry", "loadAndDraw" or "hide".
+    // Prim path to the state set on it: "bbox", "passThrough", "geometry", "geometryLoad", "geometryForced",
+    // "geometryLoadForced" or "hide".
     std::map<std::string, std::string> drawStates;
 
     // The paths of drawStates whose Pass Through was set for a row below, not chosen for the row.
@@ -152,7 +178,7 @@ struct ViewerBarsSerialization {
 struct NodeSerialization {
     // The node's persistent ID, 32 lowercase hex characters, or empty when it is not known.
     std::string id;
-    std::string label;
+    NodeOriginSerialization origin;
     std::string scriptName;
     std::string pluginID;
     int pluginMajorVersion;
@@ -197,7 +223,7 @@ struct NodeSerialization {
 
     NodeSerialization()
         : id()
-        , label()
+        , origin()
         , scriptName()
         , pluginID()
         , pluginMajorVersion(-1)

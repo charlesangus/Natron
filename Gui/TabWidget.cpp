@@ -58,6 +58,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AssetGalleryPanel.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
@@ -70,7 +71,9 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/GuiDensity.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/Histogram.h"
+#include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PropertiesBinWrapper.h"
@@ -447,9 +450,12 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction( tr("Properties bin here"), this, SLOT(movePropertiesBinHere()) );
     menu.addAction( tr("Script editor here"), this, SLOT(moveScriptEditorHere()) );
     menu.addAction( tr("Progress Panel here"), this, SLOT(moveProgressPanelHere()) );
+    menu.addAction(tr("Messages here"), this, SLOT(moveMessagesPanelHere()));
     menu.addAction(tr("Scene Graph here"), this, SLOT(moveSceneGraphHere()));
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
+    menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
+    menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
     if ( !userPanels.empty() ) {
@@ -885,6 +891,12 @@ TabWidget::moveProgressPanelHere()
 }
 
 void
+TabWidget::moveMessagesPanelHere()
+{
+    moveTab(_imp->gui->getMessagesPanel(), _imp->gui->getMessagesPanel(), this);
+}
+
+void
 TabWidget::moveSceneGraphHere()
 {
     moveTab(_imp->gui->getSceneGraphPanel(), _imp->gui->getSceneGraphPanel(), this);
@@ -897,6 +909,12 @@ TabWidget::moveGeoSpreadsheetHere()
 }
 
 void
+TabWidget::moveAssetGalleryHere()
+{
+    moveTab(_imp->gui->getAssetGalleryPanel(), _imp->gui->getAssetGalleryPanel(), this);
+}
+
+void
 TabWidget::newSceneGraphHere()
 {
     SceneGraphPanel* panel = _imp->gui->addNewSceneGraphPanel();
@@ -904,6 +922,12 @@ TabWidget::newSceneGraphHere()
     appendTab(panel, panel);
 
     _imp->gui->getApp()->triggerAutoSave();
+}
+
+void
+TabWidget::moveLiveSessionUsersHere()
+{
+    moveTab(_imp->gui->getLiveSessionUsersPanel(), _imp->gui->getLiveSessionUsersPanel(), this);
 }
 
 TabWidget*
@@ -1007,15 +1031,17 @@ TabWidget::splitVertically(bool autoSave)
 
 bool
 TabWidget::appendTab(PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
-    return appendTab(QIcon(), widget, object);
+    return appendTab(QIcon(), widget, object, makeCurrent);
 }
 
 bool
-TabWidget::appendTab(const QIcon & icon,
+TabWidget::appendTab(const QIcon& icon,
                      PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
     {
         QMutexLocker l(&_imp->tabWidgetStateMutex);
@@ -1054,8 +1080,12 @@ TabWidget::appendTab(const QIcon & icon,
         // Parented here hidden, as a tab that is not current is: the rebuild shows the pane's current
         // tab once at its end.
         widget->getWidget()->setParent(this);
-    } else {
+    } else if (makeCurrent || _imp->tabs.size() == 1) {
         makeCurrentTab(_imp->tabs.size() - 1);
+    } else {
+        // Parented here hidden, as in a rebuild: the tab stays behind the pane's current one.
+        widget->getWidget()->setParent(this);
+        widget->getWidget()->hide();
     }
 
     return true;
@@ -2144,7 +2174,7 @@ TabWidget::enterEvent(QEnterEvent* e)
     if (_imp->gui) {
         _imp->gui->setLastEnteredTabWidget(this);
     }
-    QFrame::leaveEvent(e);
+    QFrame::enterEvent(e);
 }
 
 void
@@ -2170,7 +2200,7 @@ TabWidget::onTabScriptNameChanged(PanelWidget* tab,
 
     std::string paneName = objectName_mt_safe().toStdString();
     if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName) ) {
-        Dialogs::errorDialog(paneName, newName + " is a Python keyword");
+        Notifications::error(paneName, newName + " is a Python keyword");
 
         return;
     }

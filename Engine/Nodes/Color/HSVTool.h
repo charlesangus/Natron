@@ -37,7 +37,7 @@
 #define PLUGINID_NATRON_HSVTOOL "HSVTool"
 #define PLUGIN_MAJOR_NATRON_HSVTOOL 1
 
-#define kHSVToolParamEnableRectangle "enableRectangle"
+#define kHSVToolParamEnableRectangle "srcAnalysisRectangle"
 #define kHSVToolParamBottomLeft "bottomLeft"
 #define kHSVToolParamSize "size"
 #define kHSVToolParamSetSrcFromRectangle "setSrcFromRectangle"
@@ -52,7 +52,7 @@
 #define kHSVToolParamSaturationAdjustmentGain "saturationAdjustmentGain"
 #define kHSVToolParamSaturationRangeRolloff "saturationRangeRolloff"
 #define kHSVToolParamBrightnessRange "brightnessRange"
-#define kHSVToolParamBrightnessRangeOpen "brightnessRangeOpen"
+#define kHSVToolParamBrightnessRangeOpen "noUpperLimit"
 #define kHSVToolParamBrightnessAdjustment "brightnessAdjustment"
 #define kHSVToolParamBrightnessAdjustmentGain "brightnessAdjustmentGain"
 #define kHSVToolParamBrightnessRangeRolloff "brightnessRangeRolloff"

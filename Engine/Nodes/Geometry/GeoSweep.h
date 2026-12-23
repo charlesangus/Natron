@@ -35,6 +35,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOSWEEP "GeoSweep"
@@ -142,9 +143,10 @@ public:
         .id = PLUGINID_NATRON_GEOSWEEP,
         .label = "GeoSweep",
         .description = "Sweep cross sections along curves into tubes, ribbons and other surfaces.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSweep.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -186,7 +188,7 @@ private:
 
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _surfaceShape;
     KnobIntWPtr _columns;
     KnobDoubleWPtr _radius;

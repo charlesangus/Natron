@@ -40,6 +40,7 @@
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
+#include "Engine/Nodes/Geometry/GeoKernelCook.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOWRANGLE "GeoWrangle"
@@ -106,9 +107,10 @@ public:
                        "and write its attributes and groups and edit its topology. Second reads "
                        "a second geometry. The ch functions read the node's user parameters; "
                        "Create Parameters adds the ones the snippet names.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_SCRIPT,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kGeoWrangleInputs,
@@ -134,13 +136,33 @@ public:
      **/
     std::vector<std::string> createParameters();
 
-private:
-    struct Compiled {
-        std::shared_ptr<const KernelProgram> program;
-        KernelCompileError error;
-    };
+protected:
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
 
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    /** @brief The snippet a new node starts with. */
+    virtual std::string defaultSnippet() const
+    {
+        return std::string();
+    }
+
+    /** @brief True to hide Run Over and always run over points. */
+    virtual bool runsOverPointsOnly() const
+    {
+        return false;
+    }
+
+    /** @brief What a cook runs: the snippet's program and the options it runs with. */
+    using KernelSetup = GeoKernelSetup;
+
+    /**
+     * @brief Fills setup as a cook at time and view sees it, @TimeInc from the solver substep
+     * open on this thread, if any.
+     **/
+    void kernelSetup(double time,
+                     ViewIdx view,
+                     KernelSetup* setup) const;
+
+private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
@@ -158,22 +180,16 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     GeoAttribClassEnum runOver() const;
-    std::shared_ptr<const Compiled> compile(const std::string& snippet,
-                                            GeoAttribClassEnum runOver,
-                                            const GeoKernelParameters& parameters) const;
+    std::shared_ptr<const GeoKernelCook::Compiled> setupKernel(double time,
+                                                               ViewIdx view,
+                                                               KernelSetup* setup) const;
 
     KnobStringWPtr _snippet;
     KnobChoiceWPtr _runOver;
     KnobStringWPtr _group;
     KnobButtonWPtr _createParameters;
 
-    mutable std::mutex _compiledLock;
-    mutable std::string _compiledKey;
-    mutable std::shared_ptr<const Compiled> _compiled;
-
-    // Bumped by every edit, which stops a run started before it even when the render carries no
-    // abort information.
-    std::atomic<std::uint64_t> _editGeneration { 0 };
+    GeoKernelCook _cook;
 };
 
 NATRON_NAMESPACE_EXIT

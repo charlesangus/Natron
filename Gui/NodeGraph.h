@@ -55,6 +55,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 class NodeGraphPrivate;
+struct ConnectorHit;
 
 class NodeGraph
     : public QGraphicsView, public NodeGraphI, public PanelWidget
@@ -83,6 +84,11 @@ public:
     void deselectNode(const NodeGuiPtr& n);
 
     void setSelection(const NodesGuiList& nodes);
+
+    /**
+     * @brief Selects the members and template node of the template hull under scenePos, if any.
+     **/
+    bool selectTemplateAt(const QPointF& scenePos, bool addToSelection);
 
     void clearSelection();
 
@@ -150,9 +156,47 @@ public:
     // Returns false when no active node has that script name.
     Q_INVOKABLE bool setNodeRenderingIndicatorForced(const QString& scriptName, bool forced);
 
+    // Test hook for GUI scripts: whether the named node currently shows the template display ring.
+    // False when no active node has that script name.
+    Q_INVOKABLE bool isNodeTemplateRingShown(const QString& scriptName) const;
+
     // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
     // node's port attribute ends; empty when no such pipe is drawn.
     Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
+
+    // Test hook for GUI scripts: the named node's input edge inputNb (-1 for its output edge) as laid
+    // out, in scene coordinates: [isPipe, visible, bendX, bendY], then type, x and y for each element
+    // of its path from the source end (QPainterPath::ElementType values). An edge that is not a pipe
+    // is a move to its source end and a line to its node end. Empty when there is no such edge.
+    Q_INVOKABLE QVariantList edgeGeometry(const QString& scriptName, int inputNb) const;
+
+    // Test hook for GUI scripts: [x, y, tx, ty], the scene anchor and unit direction of the named
+    // node's input inputNb (-1 for its main output) from its connector layout. Empty when there is no
+    // such node.
+    Q_INVOKABLE QVariantList connectorAnchor(const QString& scriptName, int inputNb) const;
+
+    // Test hook for GUI scripts: ["#rrggbb", "#rrggbb"], the colour a Vertical node's port for
+    // input inputNb (-1 for its output) is filled with at rest and the colour its edge is drawn
+    // in. Empty for another style or a missing edge.
+    Q_INVOKABLE QVariantList connectorColors(const QString& scriptName, int inputNb) const;
+
+    // Test hook for GUI scripts: [style, x, y, selected] of the named node's item, style being
+    // "classic", "ports", "vertical", "dot" or "backdrop" and x, y its position. Empty when no
+    // active node has that script name.
+    Q_INVOKABLE QVariantList nodeItemState(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: one [name, shown, x, y, width, height] scene rect per decoration
+    // of the named node, its badges as "badge:<kind>" and icons as "icon:<kind>", shown or not,
+    // then per item it must not cover: a Vertical item's connector dots, at their hovered size, as
+    // "input:<n>" and "output", its name as "name" and the name shown for a hovered connector as
+    // "hover:name". Empty when no active node has that script name.
+    Q_INVOKABLE QVariantList nodeDecorationRects(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: [source, current, visible] of the named node's input edge
+    // inputNb: the script name of the node it is drawn from, empty when none, whether it is drawn
+    // from that node's item in this graph rather than from an item since replaced, and whether
+    // the edge is visible. Empty when the node or the edge is missing.
+    Q_INVOKABLE QVariantList inputEdgeState(const QString& scriptName, int inputNb) const;
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);
@@ -183,6 +227,37 @@ public:
      **/
     void scheduleLoopBlockRefresh(bool topology);
 
+    NodeGraphDiffOverlay* getDiffOverlay() const;
+
+    MergeConflictPreview* getMergePreview() const;
+
+    MergePopover* getMergePopover() const;
+
+    NodeGraphMergeBar* getMergeBar() const;
+
+    /**
+     * @brief Opens the popover listing the node's merge conflicts and, while a comparison shows it
+     * as changed, its changed knobs. Returns false when it has neither.
+     **/
+    bool openMergePopover(const NodeGuiPtr& node);
+    bool openGhostMergePopover(const std::string& nodeId);
+    QRectF getGhostRect(const std::string& nodeId) const;
+
+    void closeMergePopover();
+
+    bool isMergePopoverOpen() const;
+
+    // The ids of the comparison's ghosts that are selected, apart from the node selection.
+    std::set<std::string> getSelectedGhostIds() const;
+
+    void setSelectedGhostIds(const std::set<std::string>& ids);
+
+    // Gives the merge bar its room below the view, or none while it is hidden.
+    void layoutMergeBar();
+
+    // Shows the first node with a merge conflict in its graph and opens its popover.
+    static bool frameFirstMergeConflict(Gui* gui);
+
     // Emits selectionChanged once control returns to the event loop.
     void scheduleSelectionChanged();
 
@@ -211,6 +286,8 @@ public:
     NodesGuiList getNodesWithinBackdrop(const NodeGuiPtr& node) const;
 
     void selectAllNodes(bool onlyInVisiblePortion);
+
+    void selectAllUpstreamOfSelection();
 
     /**
      * @brief Calls setParentItem(NULL) on all items of the scene to avoid Qt to double delete the nodes.
@@ -276,6 +353,21 @@ public:
                                    const NodeGuiPtr& selected,
                                    bool autoConnect);
 
+    /**
+     * @brief Called before the plain Tab menu's choice runs. With exactly one node selected, a node
+     * the choice creates below that node, fed by it through moveNodesForIdealPosition(), records a
+     * cycle of its inputs the selected node can feed, starting on the one auto-connect chose. With
+     * any other selection nothing is recorded.
+     **/
+    void armTabCreationCycle();
+
+    /**
+     * @brief Called once the plain Tab menu's choice has run and its undo entry is closed: starts
+     * the cycle armTabCreationCycle() let the creation record, if any. Escape in it undoes and
+     * discards the whole creation, the reconnection of the selected node's former outputs included.
+     **/
+    void beginTabCreationCycle();
+
     void copyNodes(const NodesGuiList& nodes, NodeClipBoard& clipboard);
 
     void pasteCliboard(const NodeClipBoard& clipboard, std::list<std::pair<std::string, NodeGuiPtr> >* newNodes);
@@ -339,6 +431,9 @@ public:
     // Returns false when no batch is open, in which case the caller refreshes at once.
     bool deferNodeRefresh(NodeGui* node, int refreshes);
 
+    // Lays the free end of a pipe picked up by a click at the cursor; without one, does nothing.
+    void dragPickedUpArrowToCursor();
+
     // True while a project load restores nodes: stacking, edges and the navigator wait for
     // onProjectNodesRestored().
     bool isLoadingProjectNodes() const;
@@ -374,6 +469,11 @@ public:
     // Takes the node out of the schedulePanelBuild() queue; returns whether it was queued.
     bool cancelPanelBuild(const NodeGuiPtr& node);
 
+    // Returns keyboard focus after a node was created from this graph: to origin, the widget focused
+    // when the Tab menu opened, when it lies outside the graph, else to the graph. Does nothing if the
+    // user has moved focus somewhere else since.
+    void restoreFocusAfterCreation(const NodeGuiPtr& created, QWidget* origin);
+
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
 
@@ -393,6 +493,12 @@ public Q_SLOTS:
 
     void deleteSelection();
 
+    // Each frames the node in its graph and opens its popover.
+    void goToNextMergeConflict();
+    void goToPreviousMergeConflict();
+    void goToNextComparisonChange();
+    void goToPreviousComparisonChange();
+
     void onTimelineFrameChanged(SequenceTime time, int reason);
 
     void connectCurrentViewerToSelection(int inputNB, bool isASide);
@@ -406,6 +512,10 @@ public Q_SLOTS:
     void toggleCacheInfo();
 
     void togglePreviewsForSelectedNodes();
+
+    // Flags the single selected geometry node as the template display node, or clears it when it already is,
+    // as one undo step. Does nothing with no or several nodes selected.
+    void toggleTemplateDisplayForSelection();
 
     void showSelectedNodeSettingsPanel();
 
@@ -491,7 +601,22 @@ public Q_SLOTS:
     void onSettingsSaved();
 
 private:
+    void goToMergeConflict(int step);
+    void goToComparisonChange(int step);
+
+    // Handles a press on a merge conflict pick, badge, change marker or comparison ghost; returns
+    // whether it did.
+    bool handleMergePress(QMouseEvent* e, const QPointF& scenePos);
+
     void postPanelBuildFlush();
+
+    /**
+     * @brief Replaces the item of every node of the graph whose style preference changed with one
+     * in the new style, keeping its position, selection, connections and panel. Undo entries
+     * touching a replaced node, or a node in the undo history whose style changed, are dropped:
+     * they would act on the items they were recorded with.
+     **/
+    void restyleNodes();
 
     NodeGraph(const NodeGraph&) = delete;
 
@@ -507,7 +632,8 @@ private:
     // the graph has keyboard focus.
     bool isNodeCreationShortcutTarget() const;
 
-    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode);
+    QRect globalDefaultWidthRect(const NodeGui* node, const QPoint& globalPos) const;
+    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode, const QPoint& globalPos = QPoint());
 
     void checkForSpliceHint();
 
@@ -551,6 +677,30 @@ private:
 
     bool connectOutputArrowToNode(Edge* arrow, const NodeGuiPtr& target);
 
+    bool connectSourceToPreferredInput(const NodeGuiPtr& source, const NodeGuiPtr& target);
+
+    /**
+     * @brief Opens the Tab menu for arrow, released or clicked with Shift on empty space at
+     * dropScenePos, and wires the node chosen there, which lands at dropScenePos, in one undo step.
+     * Where the arrow has a source, that source feeds the node's preferred input and the inputs it
+     * can feed cycle; a connected input arrow is fed by the node instead. An input arrow with no
+     * source is fed by the node's output. Returns false when the menu could not open.
+     **/
+    bool launchClassicShiftDropMenu(Edge* arrow, const QPointF& dropScenePos);
+
+    /**
+     * @brief Whether input inputNb of dst takes source, as canConnectInput() judges it, counting an
+     * input that is already connected and warnings as taking it; *reason receives why not.
+     **/
+    static bool canConnectClassic(const NodeGuiPtr& dst, int inputNb, const NodeGuiPtr& source, QString* reason);
+
+    /**
+     * @brief Connects selected to input inputNb of created, as auto-connect does below a selected
+     * node, and records the cycle armTabCreationCycle() allows when created has at least two inputs
+     * selected can feed. Returns whether the connection was made.
+     **/
+    bool connectCreatedToSelection(const NodeGuiPtr& created, const NodeGuiPtr& selected, int inputNb);
+
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 
     bool hasPickedUpArrow() const;
@@ -561,9 +711,18 @@ private:
 
     void forgetPickedUpArrow();
 
-    void dragPickedUpArrowToCursor();
+    /**
+     * @brief Keeps arrow drawn while a gesture carries it, when its node draws no dangling edges,
+     * until hideCarriedEdge() or the next call. Any other node's edges are left alone.
+     **/
+    void showCarriedEdge(Edge* arrow);
+
+    void hideCarriedEdge();
 
     void setHoverEdge(Edge* edge);
+
+    // Names the vertical-node connector under viewportPos, and clears the name shown before.
+    void refreshConnectorNameHover(const QPoint& viewportPos);
 
     void dropPickedUpArrow();
 
@@ -578,6 +737,38 @@ private:
      * dist2, if given, receives the squared scene distance to the port.
      **/
     bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName, double* dist2 = NULL);
+
+    /**
+     * @brief The connector nearest viewportPos, within reach scene units, of a vertical node, which
+     * draws its connectors on its body.
+     **/
+    bool bodyConnectorAt(const QPoint& viewportPos, double reach, NodeGuiPtr* node, ConnectorHit* hit);
+
+    /**
+     * @brief Makes the pipe held by the connector under viewportPos of a vertical node the dragged
+     * arrow: an input's pipe, or the output's stub, shown for the gesture when it is hidden.
+     **/
+    bool beginConnectorDrag(const QPoint& viewportPos);
+
+    /**
+     * @brief Moves arrow's destination end, or else its source end, to viewportPos while a gesture
+     * carries it, shaped towards the connector a drop there would connect it to.
+     **/
+    void dragArrowEnd(Edge* arrow, bool movesDest, const QPoint& viewportPos);
+
+    // The scene distance from which a press takes hold of a port, which hovering names.
+    double connectorPressReach() const;
+
+    /**
+     * @brief Connects arrow through the connector it is dropped on at viewportPos. Returns false
+     * when no connector takes the drop; *connected then tells whether a connection was made.
+     **/
+    bool dropArrowOnConnector(Edge* arrow, const QPoint& viewportPos, bool* connected);
+
+    // The two steps of dropArrowOnConnector(): the connector that takes the drop, if any, and the
+    // connection to it, which returns whether it was made.
+    bool connectorTakingDrop(Edge* arrow, const QPoint& viewportPos, NodeGuiPtr* target, ConnectorHit* hit);
+    bool connectArrowToConnector(Edge* arrow, const NodeGuiPtr& target, const ConnectorHit& hit);
 
     /**
      * @brief The port a press at viewportPos picks a pipe up from, as portNearbyMouse() finds it,
@@ -609,15 +800,18 @@ private:
     /**
      * @brief A shift-drop away from any port or node opens the tab menu instead; see
      * launchShiftDropMenu(). A pipe held by its output end and dropped on another port node's body,
-     * not on a port, opens that node's attribute list; see openPortAttributeList().
+     * not on a port, opens that node's attribute list; see openPortAttributeList(). A drop on a
+     * port starts a ConnectorCycle over the far node's inputs, or its outputs when the pipe was
+     * held by its input end.
      **/
     void dropPortPipe(const QPoint& viewportPos, bool shiftDrop);
 
     /**
-     * @brief Opens the list of target's attributes that output of source can feed. The one
-     * picked is shown as a port if it is not one and connected, in one undo step that also
-     * disconnects liftedInput of lifted, the input the pipe was picked up from, if any. Closing
-     * the list without a pick changes nothing.
+     * @brief Opens the list of target's hidden attributes that output of source can feed; shown
+     * ones are reached by dropping on their port. With none, no list opens. The one picked is
+     * shown as a port and connected, in one undo step that also disconnects liftedInput of lifted,
+     * the input the pipe was picked up from, if any, and a ConnectorCycle over target's inputs
+     * starts. Closing the list without a pick changes nothing.
      **/
     void openPortAttributeList(const NodeGuiPtr& target,
                                const NodeGuiPtr& source,
@@ -629,23 +823,10 @@ private:
     /**
      * @brief Ends the pipe and opens the tab menu listing the node types with a target in common
      * with the pipe's fixed end and a port that can take it. The node chosen lands at the cursor,
-     * connected by its first such port, and starts a port cycle. False, leaving the pipe as is,
+     * connected by its first such port, and starts a connector cycle. False, leaving the pipe as is,
      * when no node type qualifies.
      **/
     bool launchShiftDropMenu();
-
-    void beginPortCycle(const NodeGuiPtr& created);
-
-    // Whether the port cycle is still the history's newest entry and its node is alive; ends it otherwise.
-    bool isPortCycleLive();
-
-    void stepPortCycle(int step);
-
-    // Keeps the node and its connection, or undoes and forgets both and disconnects the lifted pipe.
-    void endPortCycle(bool keep);
-
-    // Whether e was the port cycle's to take.
-    bool handlePortCycleKey(QKeyEvent* e);
 
     void cancelPortPipe();
 

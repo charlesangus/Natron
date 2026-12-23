@@ -490,7 +490,7 @@ snapAttributes(GeoDetailBuilder& builder,
             const std::optional<GeoAttributeDesc> desc = geoReduceDesc(src->desc(), method, &why);
             if (!desc) {
                 if (warnings) {
-                    warnings->push_back("Attributes to Snap: '" + name + "' was skipped: " + why);
+                    warnings->push_back("Attributes To Snap: '" + name + "' was skipped: " + why);
                 }
                 continue;
             }
@@ -649,7 +649,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
     }
 
     GeoElementMask snapMask;
-    if (!geoSelectElements(input, eGeoAttribClassPoint, params.group, &snapMask, error)) {
+    if (!geoSelectGroupAs(input, params.group, eGeoSelectionClassPoints, &snapMask, error)) {
         return false;
     }
     std::vector<std::array<double, 3>> positions(n);
@@ -677,7 +677,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
     if (nearMode) {
         GeoElementMask targetMask;
         if (params.useTargetGroup) {
-            if (!geoSelectElements(targetDetail, eGeoAttribClassPoint, params.targetGroup, &targetMask, error)) {
+            if (!geoSelectGroupAs(targetDetail, params.targetGroup, eGeoSelectionClassPoints, &targetMask, error)) {
                 return false;
             }
         } else if (sameGeometry) {
@@ -1164,7 +1164,7 @@ GeoFuse::attributeSnapSpec()
 {
     RepeatedBlockSpec spec;
     spec.countName = kGeoFuseParamAttributesToSnap;
-    spec.countLabel = tr("Attributes to Snap").toStdString();
+    spec.countLabel = tr("Attributes To Snap").toStdString();
     spec.countHint = tr("How many sets of point attributes are combined over the points that snap together, each with its own method.").toStdString();
     spec.countDefault = 0;
     spec.countMinimum = 0;
@@ -1172,6 +1172,7 @@ GeoFuse::attributeSnapSpec()
     spec.groupStem = kGeoFuseParamAttributeSnapGroup;
     spec.groupLabel = tr("Attribute Snap").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec values;
     values.type = RepeatedKnobSpec::Type::Choice;
@@ -1208,7 +1209,7 @@ GeoFuse::groupSnapSpec()
 {
     RepeatedBlockSpec spec;
     spec.countName = kGeoFuseParamGroupsToSnap;
-    spec.countLabel = tr("Groups to Snap").toStdString();
+    spec.countLabel = tr("Groups To Snap").toStdString();
     spec.countHint = tr("How many sets of point groups decide the membership of the points that snap together, each with its own rule.").toStdString();
     spec.countDefault = 0;
     spec.countMinimum = 0;
@@ -1216,6 +1217,7 @@ GeoFuse::groupSnapSpec()
     spec.groupStem = kGeoFuseParamGroupSnapGroup;
     spec.groupLabel = tr("Group Snap").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec propagation;
     propagation.type = RepeatedKnobSpec::Type::Choice;
@@ -1304,17 +1306,13 @@ GeoFuse::initializeKnobs()
         return k;
     };
 
-    _group = addString(tr("Group"), kGeoFuseParamGroup,
-                       tr("The points that snap, as a point group pattern: numbers and ranges (0-10, 0-20:2), group names, "
-                          "@attribute comparisons, ^ to remove from the selection and ! to invert a term. Empty for every point."),
-                       "");
+    _group.declare(this, parent, kGeoFuseParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points that snap."));
     _useTargetGroup = addBool(tr("Use Target Group"), kGeoFuseParamUseTargetGroup,
                               tr("Limits the points snapped to. Off, the points of the Group snap to each other, or to every point of the target geometry."),
                               false);
-    _targetGroup = addString(tr("Target Group"), kGeoFuseParamTargetGroup,
-                             tr("The points snapped to, as a point group pattern over the target geometry when one is connected, "
-                                "over the Source otherwise. Empty for every point."),
-                             "");
+    _targetGroup.declare(this, parent, kGeoFuseParamTargetGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                         tr("The points snapped to, over the target geometry when one is connected, over the Source otherwise."));
     _modifyTarget = addBool(tr("Modify Target"), kGeoFuseParamModifyTarget,
                             tr("Gives the target points outside the Group the combined position, snapped attributes and snapped groups too. "
                                "Ignored with a target geometry, which is never changed."),
@@ -1364,7 +1362,7 @@ GeoFuse::initializeKnobs()
                             option("powerOf2GridLines", tr("Power of 2 Grid Lines"), tr("Two to this power lines across the bounds on each axis.")) });
     _gridSpacing = addDouble(tr("Grid Spacing"), kGeoFuseParamGridSpacing, tr("The distance between grid lines on each axis."), 3, 0.1);
     _gridLines = addInt(tr("Grid Lines"), kGeoFuseParamGridLines, tr("The number of grid lines on each axis."), 3, 10);
-    _gridPower2 = addInt(tr("Grid Power 2"), kGeoFuseParamGridPower2, tr("The power of two giving the number of grid lines on each axis."), 3, 3);
+    _gridPower2 = addInt(tr("Grid Power Two"), kGeoFuseParamGridPower2, tr("The power of two giving the number of grid lines on each axis."), 3, 3);
     _gridOffset = addDouble(tr("Grid Offset"), kGeoFuseParamGridOffset, tr("Moves the grid."), 3, 0.);
     _gridRounding = addChoice(tr("Grid Rounding"), kGeoFuseParamGridRounding, tr("Which grid line a coordinate snaps to."),
                               { option("nearest", tr("Nearest")), option("down", tr("Down")), option("up", tr("Up")) });
@@ -1400,11 +1398,11 @@ GeoFuse::initializeKnobs()
                     true);
     _keepFused = addBool(tr("Keep Fused Points"), kGeoFuseParamKeepFusedPoints,
                          tr("Keeps the points that fusing leaves without vertices instead of deleting them."), false);
-    _removeDegenerate = addBool(tr("Remove Repeated Vertices and Degenerate Primitives"), kGeoFuseParamRemoveDegenerate,
+    _removeDegenerate = addBool(tr("Remove Repeated Vertices And Degenerate Primitives"), kGeoFuseParamRemoveDegenerate,
                                 tr("After fusing, removes consecutive vertices of a primitive that use one point, and deletes polygons left "
                                    "with fewer than three distinct points and polylines with fewer than two."),
                                 true);
-    _removeDegenerateUnused = addBool(tr("Remove Unused Points from Degenerate Primitives"), kGeoFuseParamRemoveDegenerateUnusedPoints,
+    _removeDegenerateUnused = addBool(tr("Remove Unused Points From Degenerate Primitives"), kGeoFuseParamRemoveDegenerateUnusedPoints,
                                       tr("Deletes the points of deleted degenerate primitives that nothing else uses."), true);
     _removeAllUnused = addBool(tr("Remove All Unused Points"), kGeoFuseParamRemoveAllUnusedPoints,
                                tr("Deletes every point no primitive uses, including ones that were unused before."), false);
@@ -1468,7 +1466,7 @@ GeoFuse::updateVisibility()
             weight->setAllDimensionsEnabled(geoReduceUsesWeights(outputMethod(output->getValue())));
         }
     }
-    enable(_useTargetGroup, _targetGroup.lock());
+    enable(_useTargetGroup, _targetGroup.groupKnob());
     if (const KnobBoolPtr modifyTarget = _modifyTarget.lock()) {
         const KnobBoolPtr useTargetGroup = _useTargetGroup.lock();
         modifyTarget->setAllDimensionsEnabled(useTargetGroup && useTargetGroup->getValue() && !getInput(1));
@@ -1534,9 +1532,9 @@ GeoFuse::readParams(double time,
                     ViewSpec view) const
 {
     GeoFuseParams p;
-    p.group = valueAt<std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.useTargetGroup = valueAt<bool>(_useTargetGroup, p.useTargetGroup, time, view);
-    p.targetGroup = valueAt<std::string>(_targetGroup, p.targetGroup, time, view);
+    p.targetGroup = _targetGroup.pattern(time, view);
     p.modifyTarget = valueAt<bool>(_modifyTarget, p.modifyTarget, time, view);
     p.positionAttribute = valueAt<std::string>(_positionAttribute, p.positionAttribute, time, view);
     p.snapTo = (GeoFuseSnapToEnum)std::clamp(valueAt<int>(_snapTo, (int)p.snapTo, time, view), 0, (int)eGeoFuseSnapToSpecifiedPoints);

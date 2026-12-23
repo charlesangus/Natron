@@ -75,6 +75,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/KnobWidgetDnD.h"
 #include "Gui/Label.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/NewLayerDialog.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/ScaleSliderQWidget.h"
@@ -353,11 +354,11 @@ KnobGuiChoice::onItemNewSelected()
 {
     NewLayerDialog dialog(ImageLayerDesc::getNoneComponents(), getGui());
 
-    if ( dialog.exec() ) {
+    if (execWhileOwnersAlive(dialog, { this, _comboBox })) {
         ImageLayerDesc comps = dialog.getComponents();
         if (comps == ImageLayerDesc::getNoneComponents()) {
-            Dialogs::errorDialog( tr("Layer").toStdString(), tr("A layer must contain at least 1 channel and channel names must be "
-                                                                "Python compliant.").toStdString() );
+            Notifications::error(tr("Layer").toStdString(),
+                                 tr("A layer must contain at least 1 channel and channel names must be Python compliant.").toStdString());
 
             return;
         }
@@ -374,7 +375,7 @@ KnobGuiChoice::onItemNewSelected()
             std::string error;
             LayerRegistry::AddResultEnum res = effect->getApp()->getProject()->addLayer(comps, LayerRegistryEntry::eOriginUser, &error);
             if (res == LayerRegistry::eAddResultRefused) {
-                Dialogs::errorDialog(tr("Layer").toStdString(), error);
+                Notifications::error(tr("Layer").toStdString(), error);
             } else {
                 knob->setValueFromID(comps.getLayerID(), 0);
             }

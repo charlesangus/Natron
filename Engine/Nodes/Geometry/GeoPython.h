@@ -68,9 +68,10 @@ public:
         .description = "Edit geometry with a Python script. The script reads and writes attributes through geo "
                        "(geo.points[\"P\"], geo.prims[...], geo.vertices[...], geo.detail[...]), adds and removes "
                        "points and primitives, and can read the current frame as frame.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_SCRIPT,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPython.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -79,6 +79,13 @@
         }
     </template>
 
+    <!--The same early return when the name cannot be a project parameter's: the check raises a ValueError-->
+    <template name="rejectInvalidNewParamName">
+        if (!%CPPSELF.checkNewParamName(%1)) {
+        return nullptr;
+        }
+    </template>
+
     <!--The same early return for a deleted node or parameter, whose check raises a RuntimeError-->
     <template name="rejectDeletedNode">
         if (!%CPPSELF.getLiveNode()) {
@@ -245,6 +252,7 @@
     <enum-type name="StatusEnum"/>
     <enum-type name="MergingFunctionEnum"/>
     <enum-type name="StandardButtonEnum" flags="StandardButtons"/>
+    <enum-type name="MessageTypeEnum"/>
     <enum-type name="KeyframeTypeEnum"/>
     <enum-type name="PixmapEnum"/>
     <enum-type name="ValueChangedReasonEnum"/>
@@ -269,6 +277,10 @@
        <modify-function signature="toCanonical_noClipping(unsigned int,double)const" remove="all"/>
        <modify-function signature="splitIntoSmallerRects(int)const" remove="all"/>
    </object-type>
+
+   <value-type name="SceneRayHit"/>
+
+   <object-type name="SceneRayCaster" copyable="false"/>
 
    <object-type name="ExprUtils">
        <modify-function signature="noise(Double2DTuple)">
@@ -836,6 +848,7 @@
     <object-type name="App" copyable="false">
         <inject-code class="native" position="beginning">
         #include &lt;limits&gt;
+        #include "Engine/PyNotify.h"
         </inject-code>
         <modify-function signature="createNode(QString,int,Group*, std::map&lt; QString, NodeCreationProperty* &gt;)const">
             <modify-argument index="return">
@@ -847,7 +860,7 @@
                 %PYARG_0 = %CONVERTTOPYTHON[%RETURN_TYPE](%0);
             </inject-code>
         </modify-function>
-        <modify-function signature="createLoopPair(QString,Group*)const">
+        <modify-function signature="createLoopPair(QString,Group*,Effect*)const">
             <inject-code class="target" position="beginning">
                 std::list&lt;Effect*&gt; effects = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
                 <insert-template name="returnOnPythonError"/>
@@ -892,11 +905,107 @@
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
+        <modify-function signature="importTemplateChecked(QString,Group*,QString*,App::ImportTemplateError*)" remove="all"/>
+        <modify-function signature="getMergeConflicts()const">
+            <modify-argument index="return">
+                <replace-type modified-type="PyObject"/>
+            </modify-argument>
+            <inject-code class="target" position="beginning">
+                %PYARG_0 = %CPPSELF.%FUNCTION_NAME();
+                if (!%PYARG_0) {
+                    if (!PyErr_Occurred()) {
+                        PyErr_SetString(PyExc_RuntimeError, "could not list the merge conflicts.");
+                    }
+                    return 0;
+                }
+                return %PYARG_0;
+            </inject-code>
+        </modify-function>
+        <modify-function signature="importTemplate(QString,Group*)">
+            <inject-code class="target" position="beginning">
+                QString importError;
+                App::ImportTemplateError importErrorKind = App::eImportTemplateErrorNone;
+                std::list&lt;Effect*&gt; effects = %CPPSELF.importTemplateChecked(%1, %2, &amp;importError, &amp;importErrorKind);
+                if (importErrorKind != App::eImportTemplateErrorNone) {
+                    PyErr_SetString(importErrorKind == App::eImportTemplateErrorBadGroup ? PyExc_ValueError : PyExc_RuntimeError, importError.toUtf8().constData());
+                    return 0;
+                }
+                PyObject* ret = PyList_New((int) effects.size());
+                if (!ret) {
+                    for (std::list&lt;Effect*&gt;::iterator it = effects.begin(); it!=effects.end(); ++it) {
+                        delete *it;
+                    }
+                    return 0;
+                }
+                int idx = 0;
+                for (std::list&lt;Effect*&gt;::iterator it = effects.begin(); it!=effects.end(); ++it,++idx) {
+                PyObject* item = %CONVERTTOPYTHON[Effect*](*it);
+                // Ownership transferences.
+                Shiboken::Object::getOwnership(item);
+                PyList_SET_ITEM(ret, idx, item);
+                }
+                return ret;
+            </inject-code>
+        </modify-function>
+        <modify-function signature="defineTemplateChecked(std::list&lt;Effect*&gt;,QString,Group*,QString*)" remove="all"/>
+        <modify-function signature="publishTemplateChecked(QString,QString*)" remove="all"/>
+        <modify-function signature="updateTemplateToLatestChecked(QString,QString*)" remove="all"/>
+        <modify-function signature="defineTemplate(std::list&lt;Effect*&gt;,QString,Group*)">
+            <inject-code class="target" position="beginning">
+                QString defineError;
+                Effect* templateNode = %CPPSELF.defineTemplateChecked(%1, %2, %3, &amp;defineError);
+                if (!templateNode) {
+                    PyErr_SetString(PyExc_RuntimeError, defineError.toUtf8().constData());
+                    return 0;
+                }
+                PyObject* item = %CONVERTTOPYTHON[Effect*](templateNode);
+                Shiboken::Object::getOwnership(item);
+                return item;
+            </inject-code>
+        </modify-function>
+        <modify-function signature="publishTemplate(QString)">
+            <inject-code class="target" position="beginning">
+                QString publishError;
+                QString publishedPath = %CPPSELF.publishTemplateChecked(%1, &amp;publishError);
+                if (publishedPath.isEmpty()) {
+                    PyErr_SetString(PyExc_RuntimeError, publishError.toUtf8().constData());
+                    return 0;
+                }
+                return %CONVERTTOPYTHON[QString](publishedPath);
+            </inject-code>
+        </modify-function>
+        <modify-function signature="updateTemplateToLatest(QString)">
+            <inject-code class="target" position="beginning">
+                QString updateError;
+                QString updateStatus = %CPPSELF.updateTemplateToLatestChecked(%1, &amp;updateError);
+                if (updateStatus.isEmpty()) {
+                    PyErr_SetString(PyExc_RuntimeError, updateError.toUtf8().constData());
+                    return 0;
+                }
+                return %CONVERTTOPYTHON[QString](updateStatus);
+            </inject-code>
+        </modify-function>
         <modify-function signature="getProjectLayer(QString)const">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
+        <modify-function signature="notify(QString,QString,QString)">
+            <inject-code class="target" position="beginning">
+                %CPPSELF.%FUNCTION_NAME(%1, %2, %3);
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+            </inject-code>
+        </modify-function>
+        <add-function signature="notify(QString,QString,QString,PyObject*)">
+            <inject-code class="target" position="beginning">
+                Natron::Python::notifyFromPython(%1, %2, %3, %PYARG_4);
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
+            </inject-code>
+        </add-function>
         <modify-function signature="addProjectLayer(QString,QStringList)">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1035,7 +1144,7 @@
         </modify-function>
     	<modify-function signature="createIntParam(QString,QString)">
     	    <inject-code class="target" position="beginning">
-    	        <insert-template name="rejectNonEditableHolder"/>
+    	        <insert-template name="rejectInvalidNewParamName"/>
     	    </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1043,7 +1152,7 @@
         </modify-function>
         <modify-function signature="createInt2DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1051,7 +1160,7 @@
         </modify-function>
         <modify-function signature="createInt3DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1059,7 +1168,7 @@
         </modify-function>
         <modify-function signature="createDoubleParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1067,7 +1176,7 @@
         </modify-function>
         <modify-function signature="createDouble2DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1075,7 +1184,7 @@
         </modify-function>
         <modify-function signature="createDouble3DParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1083,7 +1192,7 @@
         </modify-function>
         <modify-function signature="createBooleanParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1091,7 +1200,7 @@
         </modify-function>
         <modify-function signature="createChoiceParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1099,7 +1208,7 @@
         </modify-function>
         <modify-function signature="createColorParam(QString,QString,bool)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1107,7 +1216,7 @@
         </modify-function>
         <modify-function signature="createStringParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1115,7 +1224,7 @@
         </modify-function>
         <modify-function signature="createFileParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1123,7 +1232,7 @@
         </modify-function>
         <modify-function signature="createOutputFileParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1131,7 +1240,7 @@
         </modify-function>
         <modify-function signature="createPathParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1139,7 +1248,7 @@
         </modify-function>
         <modify-function signature="createChannelSetParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1147,7 +1256,7 @@
         </modify-function>
         <modify-function signature="createLayerSelectParam(QString,QString,bool)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1155,7 +1264,7 @@
         </modify-function>
         <modify-function signature="createChannelSelectParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1163,7 +1272,7 @@
         </modify-function>
         <modify-function signature="createButtonParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1171,7 +1280,7 @@
         </modify-function>
         <modify-function signature="createSeparatorParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1179,7 +1288,7 @@
         </modify-function>
         <modify-function signature="createGroupParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1187,7 +1296,7 @@
         </modify-function>
         <modify-function signature="createPageParam(QString,QString)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1195,7 +1304,7 @@
         </modify-function>
         <modify-function signature="createParametricParam(QString,QString,int)">
             <inject-code class="target" position="beginning">
-                <insert-template name="rejectNonEditableHolder"/>
+                <insert-template name="rejectInvalidNewParamName"/>
             </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
@@ -1321,11 +1430,6 @@
                 %CPPSELF.%FUNCTION_NAME(%1);
             </inject-code>
         </modify-function>
-        <modify-function signature="setLabel(QString)">
-            <inject-code class="target" position="beginning">
-                %CPPSELF.%FUNCTION_NAME(%1);
-            </inject-code>
-        </modify-function>
         <modify-function signature="metadata(QString)const">
             <modify-argument index="return">
                 <replace-type modified-type="PyObject"/>
@@ -1368,7 +1472,12 @@
         </modify-function>
         <modify-function signature="getPersistentMessage()const">
             <inject-documentation format="target">
-                Returns the error or warning message the node currently shows, or an empty string if it shows none.
+                Returns the message the node currently shows, or an empty string if it shows none. The message may be an error, a warning or an info report; getPersistentMessageType() tells which.
+            </inject-documentation>
+        </modify-function>
+        <modify-function signature="getPersistentMessageType()const">
+            <inject-documentation format="target">
+                Returns the type of the message getPersistentMessage() returns, as a NatronEngine.Natron.MessageTypeEnum: eMessageTypeError, eMessageTypeWarning or eMessageTypeInfo. Returns eMessageTypeInfo when the node shows no message.
             </inject-documentation>
         </modify-function>
         <modify-function signature="setScriptName(QString)">
@@ -2969,6 +3078,7 @@
     </object-type>
     
     <rejection class="App" field-name="_instance"/>
+    <rejection class="App" enum-name="ImportTemplateError"/>
     <rejection class="Effect" field-name="_node"/>
     <rejection class="Effect" function-name="getLiveNode"/>
     <rejection class="Group" function-name="getLiveCollection"/>

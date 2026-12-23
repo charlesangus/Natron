@@ -456,19 +456,19 @@ TEST(GeoCopyToPoints, SourceGroupTypeSelectsPointsOrPrimitives)
     const GeoDetail target = pointsAt({ { 0., 0., 0. } }, [](GeoDetailBuilder&, GeoOffset) { });
     GeoCopyToPointsParams params;
     params.sourceGroup = "0-2 6";
-    params.sourceGroupType = eGeoCopySourceGroupTypePoints;
+    params.sourceGroupType = eGeoSelectionClassPoints;
     GeoDetail out = copy(source, target, params);
     EXPECT_EQ(1, (int)out.primitiveCount());
     EXPECT_EQ(4, (int)out.pointCount());
 
     params.sourceGroup = "1";
-    params.sourceGroupType = eGeoCopySourceGroupTypePrimitives;
+    params.sourceGroupType = eGeoSelectionClassPrimitives;
     out = copy(source, target, params);
     EXPECT_EQ(1, (int)out.primitiveCount());
     EXPECT_EQ(3, (int)out.pointCount());
 
     params.sourceGroup = "0-2";
-    params.sourceGroupType = eGeoCopySourceGroupTypeGuess;
+    params.sourceGroupType = std::nullopt;
     out = copy(source, target, params);
     EXPECT_EQ(2, (int)out.primitiveCount());
     EXPECT_EQ(6, (int)out.pointCount());
@@ -804,4 +804,14 @@ TEST_F(GeoCopyToPointsNodeTest, ResetAttributesRestoresTheDefaultRule)
     table.clear();
     rules->getTable(&table);
     EXPECT_EQ(defaults, table);
+}
+
+TEST_F(GeoCopyToPointsNodeTest, InputsAreLabelledPrototypeThenPoints)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOCOPYTOPOINTS));
+    ASSERT_TRUE(node != nullptr);
+
+    EXPECT_EQ(2, node->getNInputs());
+    EXPECT_EQ(std::string("Prototype"), node->getInputLabel(0));
+    EXPECT_EQ(std::string("Points"), node->getInputLabel(1));
 }

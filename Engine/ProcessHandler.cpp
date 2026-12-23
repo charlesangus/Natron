@@ -100,8 +100,7 @@ ProcessHandler::ProcessHandler(const QString& projectPath,
     }
     _ipcServer->listen(tmpFileName);
 
-
-    _processArgs << QString::fromUtf8("-b") << QString::fromUtf8("-w") << QString::fromUtf8( writer->getScriptName_mt_safe().c_str() );
+    _processArgs << QString::fromUtf8("-b") << QString::fromUtf8("-w") << QString::fromUtf8(writer->getFullyQualifiedName().c_str());
     _processArgs << QString::fromUtf8("--IPCpipe") <<  tmpFileName;
     _processArgs << projectPath;
     // The command-line range syntax splits on '-', so a negative frame cannot be expressed; such a
@@ -277,7 +276,7 @@ void
 ProcessHandler::onProcessError(QProcess::ProcessError err)
 {
     if (err == QProcess::FailedToStart) {
-        Dialogs::errorDialog( _writer->getScriptName(), tr("The render process failed to start.").toStdString() );
+        Notifications::error(_writer->getScriptName(), tr("The render process failed to start.").toStdString());
     } else if (err == QProcess::Crashed) {
         //@TODO: find out a way to get the backtrace
     }

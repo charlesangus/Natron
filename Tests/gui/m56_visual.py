@@ -113,13 +113,13 @@ try:
 
     # ---- nodes, panes and widgets --------------------------------------------------------------
 
-    def create(plugin_id, x, y, label=None):
+    def create(plugin_id, x, y, name=None):
         props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
         node = app.createNode(plugin_id, -1, None, props)
         gt.require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
         node.setPosition(x, y)
-        if label is not None:
-            node.setLabel(label)
+        if name is not None:
+            gt.require(node.setScriptName(name), "rename the %s to %s" % (plugin_id, name))
         return node
 
     def root_graph():
@@ -833,7 +833,7 @@ try:
         """UV Offset's expanded U and V boxes sit together, and its dimension switch lines up with
         UV Scale's at the row's end."""
         switches = {}
-        for knob in ("uvOffset", "uvScale"):
+        for knob in ("UVOffset", "UVScale"):
             _l, fields = knob_widgets(panel, knob)
             spins = [f for f in fields if gt.class_name(f) == "SpinBox"]
             if not check(bool(spins), "IDistort: found the %s spin boxes" % knob):
@@ -844,11 +844,11 @@ try:
             if not check(bool(twos), "IDistort: found the %s dimension switch" % knob):
                 return
             switches[knob] = twos[0]
-            if knob == "uvOffset" and len(spins) >= 2:
+            if knob == "UVOffset" and len(spins) >= 2:
                 spins.sort(key=lambda w: left_in(panel, w))
                 gap = left_in(panel, spins[1]) - right_in(panel, spins[0])
                 check(gap <= px(24), "IDistort: the U and V boxes sit together (gap %d px)" % gap)
-        a, b = right_in(panel, switches["uvOffset"]), right_in(panel, switches["uvScale"])
+        a, b = right_in(panel, switches["UVOffset"]), right_in(panel, switches["UVScale"])
         check(abs(a - b) <= ALIGN_TOLERANCE,
               "IDistort: the UV Offset and UV Scale dimension switches share a right edge (%d vs %d)" % (a, b))
 
@@ -871,15 +871,15 @@ try:
         graph = root_graph()
         reference = create("Blur", -300, 0)
         short = create("Blur", 0, 0, "Blur_abc")
-        mid = create("Blur", 300, 0, "Blur with a thirty char label!")
+        mid = create("Blur", 300, 0, "Blur_with_a_thirty_char_label")
         long_name = "Blur_" + "".join("%d" % (i % 10) for i in range(75))
         longn = create("Blur", 700, 0, long_name)
         grade = create("Grade", 0, 300, "GradeWithUserLabel")
-        user_text = grade.getParam("userTextArea")
-        if check(user_text is not None, "Grade has a user label (userTextArea) param"):
+        user_text = grade.getParam("label")
+        if check(user_text is not None, "Grade has a label param"):
             user_text.set("first line of a user label\nsecond, somewhat longer line of the user label")
-        icon_node = create("IDistort", 300, 300, "IDistort with plugin icon label")
-        preview = create("Blur", 700, 300, "Blur with a preview, long label")
+        icon_node = create("IDistort", 300, 300, "IDistort_with_plugin_icon_lbl")
+        preview = create("Blur", 700, 300, "Blur_with_a_preview_long_label")
         prev_param = preview.getParam("enablePreview")
         if check(prev_param is not None, "Blur has the enablePreview param"):
             prev_param.set(True)
@@ -889,8 +889,8 @@ try:
         yield ("sleep", SETTLE_MS)
         backdrop_size = backdrop.getSize()
         dot_size = dot.getSize()
-        backdrop.setLabel("A backdrop whose label is far longer than its frame")
-        dot.setLabel("A dot with a long label that must not resize it")
+        backdrop.setScriptName("A_backdrop_whose_name_is_far_longer_than_its_frame")
+        dot.setScriptName("A_dot_with_a_long_name_that_must_not_resize_it")
         yield ("sleep", SETTLE_MS)
 
         _rx, _ry, rw, rh = node_rect(reference)

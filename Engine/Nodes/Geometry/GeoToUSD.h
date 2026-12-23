@@ -30,11 +30,14 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -50,7 +53,7 @@
 #define kGeoToUSDParamDeactivateRemovedPrimitives "deactivateRemovedPrimitives"
 #define kGeoToUSDParamOtherPrimitives "otherPrimitives"
 #define kGeoToUSDParamDefineOnlyLeafPrimitives "defineOnlyLeafPrimitives"
-#define kGeoToUSDParamPackedUsdPrimitives "packedUsdPrimitives"
+#define kGeoToUSDParamPackedUsdPrimitives "packedUSDPrimitives"
 #define kGeoToUSDParamPackedPrimitives "packedPrimitives"
 #define kGeoToUSDParamParentPrimitiveType "parentPrimitiveType"
 #define kGeoToUSDParamKindAuthoring "kindAuthoring"
@@ -83,8 +86,8 @@
 #define kGeoToUSDParamSubsetAttributes "subsetAttributes"
 #define kGeoToUSDParamPrefixSubsets "prefixSubsets"
 #define kGeoToUSDParamSubsetGroups "subsetGroups"
-#define kGeoToUSDParamCustomAttributes "customAttributes"
-#define kGeoToUSDParamTranslateUvToSt "translateUvToSt"
+#define kGeoToUSDParamCustomAttributes "USDCustomAttributes"
+#define kGeoToUSDParamTranslateUvToSt "translateUVToST"
 #define kGeoToUSDInputGeometry 0
 #define kGeoToUSDInputScene 1
 
@@ -163,9 +166,10 @@ public:
                        "is, without a copy, as a sublayer or as a reference or payload on the Path Prefix prim "
                        "(Load As Reference); Layer Style Copy Into Node Layer copies it into the node's layer "
                        "instead.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_USD,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoToUSD.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,
@@ -194,13 +198,13 @@ public:
      * keeps the selected primitives and the points they use. A point group keeps the primitives
      * whose points are all selected, their points, and the selected points no primitive uses.
      * Element offsets and attribute values of what is kept do not change; a blank pattern, or
-     * one that selects everything, gives @p detail itself. @p groupType is points, primitives
-     * or guess, which resolves to points or primitives. False with @p error set for a malformed
-     * pattern or one that names another class.
+     * one that selects everything, gives @p detail itself. @p groupType is points or primitives,
+     * or nullopt to guess; a group of another class is converted (geoResolveGroupSelection()).
+     * False with @p error set for a malformed pattern.
      **/
     static bool selectGeometry(const GeoDetailConstPtr& detail,
                                const std::string& group,
-                               GeoGroupTypeEnum groupType,
+                               std::optional<GeoSelectionClassEnum> groupType,
                                GeoDetailConstPtr* selected,
                                std::string* error);
 
@@ -223,8 +227,7 @@ private:
 
     void updateKnobsEnabled();
 
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobStringWPtr _pathAttributes;
     KnobStringWPtr _pathPrefix;
     KnobBoolWPtr _prefixAbsolutePaths;

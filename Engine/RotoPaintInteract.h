@@ -44,10 +44,10 @@
 NATRON_NAMESPACE_ENTER
 
 #define kRotoUIParamPaintBrushToolButton "PaintBrushToolButton"
-#define kRotoUIParamPaintBrushToolButtonLabel "Paint Brush Tool"
+#define kRotoUIParamPaintBrushToolButtonLabel "Paint Brush Tool Button"
 
 #define kRotoUIParamDrawBrushToolButtonAction "PaintSolidTool"
-#define kRotoUIParamDrawBrushToolButtonActionLabel "Solid Paint Brush Tool"
+#define kRotoUIParamDrawBrushToolButtonActionLabel "Paint Solid Tool"
 #define kRotoUIParamDrawBrushToolButtonActionHint "Draw using the pen"
 
 #define kRotoUIParamPencilToolButtonAction "PencilTool"
@@ -59,7 +59,7 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamEraserToolButtonActionHint "Use the Eraser"
 
 #define kRotoUIParamCloneBrushToolButton "CloneToolButton"
-#define kRotoUIParamCloneBrushToolButtonLabel "Clone Tool"
+#define kRotoUIParamCloneBrushToolButtonLabel "Clone Tool Button"
 
 #define kRotoUIParamCloneToolButtonAction "CloneTool"
 #define kRotoUIParamCloneToolButtonActionLabel "Clone Tool"
@@ -70,7 +70,7 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamRevealToolButtonActionHint "Draw with the pen to apply the effect from the selected source. Hold CTRL to move the offset"
 
 #define kRotoUIParamEffectBrushToolButton "EffectToolButton"
-#define kRotoUIParamEffectBrushToolButtonLabel "Effect Tool"
+#define kRotoUIParamEffectBrushToolButtonLabel "Effect Tool Button"
 
 #define kRotoUIParamBlurToolButtonAction "BlurTool"
 #define kRotoUIParamBlurToolButtonActionLabel "Blur Tool"
@@ -81,7 +81,7 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamSmearToolButtonActionHint "Draw with the pen to blur and displace a portion of the source image along the direction of the pen"
 
 #define kRotoUIParamMergeBrushToolButton "MergeToolButton"
-#define kRotoUIParamMergeBrushToolButtonLabel "Merging Tool"
+#define kRotoUIParamMergeBrushToolButtonLabel "Merge Tool Button"
 
 #define kRotoUIParamDodgeToolButtonAction "DodgeTool"
 #define kRotoUIParamDodgeToolButtonActionLabel "Dodge Tool"
@@ -92,78 +92,84 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamBurnToolButtonActionHint "Make the source image darker"
 
 // RotoPaint
-#define kRotoUIParamColorWheel "strokeColorButton"
+#define kRotoUIParamColorWheel "strokeColor"
 #define kRotoUIParamColorWheelLabel "Stroke Color"
 #define kRotoUIParamColorWheelHint "The color of the next paint brush stroke to be painted"
 
-#define kRotoUIParamBlendingOp "blendingModeButton"
+#define kRotoUIParamBlendingOp "blendingMode"
 #define kRotoUIParamBlendingOpLabel "Blending Mode"
 #define kRotoUIParamBlendingOpHint "The blending mode of the next brush stroke"
 
-#define kRotoUIParamOpacity "opacitySpinbox"
-#define kRotoUIParamOpacityLabel "Opacity"
+#define kRotoUIParamOpacity "strokeOpacity"
+#define kRotoUIParamOpacityLabel "Stroke Opacity"
+#define kRotoUIParamOpacityViewerLabel "Opacity"
 #define kRotoUIParamOpacityHint "The opacity of the next brush stroke to be painted. Use CTRL + SHIFT + drag " \
     "with the mouse to change the opacity."
 
-#define kRotoUIParamPressureOpacity "pressureOpacityButton"
+#define kRotoUIParamPressureOpacity "pressureAffectsOpacity"
 #define kRotoUIParamPressureOpacityLabel "Pressure Affects Opacity"
 #define kRotoUIParamPressureOpacityHint "If checked, the pressure of the pen will dynamically alter the opacity of the next " \
     "brush stroke."
 
-#define kRotoUIParamSize "sizeSpinbox"
-#define kRotoUIParamSizeLabel "Brush Size"
+#define kRotoUIParamSize "strokeSize"
+#define kRotoUIParamSizeLabel "Stroke Size"
+#define kRotoUIParamSizeViewerLabel "Brush Size"
 #define kRotoUIParamSizeHint "The size of the next brush stroke to be painted. Use SHIFT + drag with the mouse " \
     "to change the size."
 
-#define kRotoUIParamPressureSize "pressureSizeButton"
+#define kRotoUIParamPressureSize "pressureAffectsSize"
 #define kRotoUIParamPressureSizeLabel "Pressure Affects Size"
 #define kRotoUIParamPressureSizeHint "If checked, the pressure of the pen will dynamically alter the size of the next " \
     "brush stroke."
 
-#define kRotoUIParamHardness "hardnessSpinbox"
-#define kRotoUIParamHardnessLabel "Brush Hardness"
+#define kRotoUIParamHardness "strokeHardness"
+#define kRotoUIParamHardnessLabel "Stroke Hardness"
+#define kRotoUIParamHardnessViewerLabel "Brush Hardness"
 #define kRotoUIParamHardnessHint "The hardness of the next brush stroke to be painted"
 
-#define kRotoUIParamPressureHardness "pressureHardnessButton"
+#define kRotoUIParamPressureHardness "pressureAffectsHardness"
 #define kRotoUIParamPressureHardnessLabel "Pressure Affects Hardness"
 #define kRotoUIParamPressureHardnessHint "If checked, the pressure of the pen will dynamically alter the hardness of the next " \
     "brush stroke"
 
-#define kRotoUIParamBuildUp "buildUpButton"
-#define kRotoUIParamBuildUpLabel "Build-Up"
+#define kRotoUIParamBuildUp "strokeBuildUp"
+#define kRotoUIParamBuildUpLabel "Stroke Build Up"
+#define kRotoUIParamBuildUpViewerLabel "Build-Up"
 #define kRotoUIParamBuildUpHint "When build-up is enabled, the next brush stroke will build up " \
     "when painted over itself"
 
-#define kRotoUIParamAutoConnectViewer "autoConnectViewerButton"
-#define kRotoUIParamAutoConnectViewerLabel "Auto-connect Viewer"
+#define kRotoUIParamAutoConnectViewer "autoConnectViewer"
+#define kRotoUIParamAutoConnectViewerLabel "Auto Connect Viewer"
 #define kRotoUIParamAutoConnectViewerHint "Auto-connect the viewer(s) to the RotoPaint node when using one of the paint tools."
 
-#define kRotoUIParamEffect "effectSpinbox"
+#define kRotoUIParamEffect "effectStrength"
 #define kRotoUIParamEffectLabel "Effect Strength"
 #define kRotoUIParamEffectHint "The strength of the next paint brush effect"
 
-#define kRotoUIParamTimeOffset "timeOffsetSpinbox"
-#define kRotoUIParamTimeOffsetLabel "Time Offset"
+#define kRotoUIParamTimeOffset "strokeTimeOffset"
+#define kRotoUIParamTimeOffsetLabel "Stroke Time Offset"
+#define kRotoUIParamTimeOffsetViewerLabel "Time Offset"
 #define kRotoUIParamTimeOffsetHint "When the Clone tool is used, this determines depending on the time offset " \
     "mode the source frame to clone. When in absolute mode, this is the frame " \
     "number of the source, when in relative mode, this is an offset relative " \
     "to the current frame"
 
-#define kRotoUIParamTimeOffsetMode "timeOffsetModeChoice"
-#define kRotoUIParamTimeOffsetModeLabel "Time Offset Mode"
+#define kRotoUIParamTimeOffsetMode "strokeTimeOffsetMode"
+#define kRotoUIParamTimeOffsetModeLabel "Stroke Time Offset Mode"
 #define kRotoUIParamTimeOffsetModeHint "When in absolute mode, this is the frame number of the source, " \
-    "when in relative mode, this is an offset relative to " \
-    "the current frame" \
+                                       "when in relative mode, this is an offset relative to "           \
+                                       "the current frame"
 
-#define kRotoUIParamSourceType "sourceTypeChoice"
-#define kRotoUIParamSourceTypeLabel "Source"
+#define kRotoUIParamSourceType "strokeSource"
+#define kRotoUIParamSourceTypeLabel "Stroke Source"
 #define kRotoUIParamSourceTypeHint "Source color used for painting the stroke when the Reveal/Clone tools are used:\n" \
     "- foreground: the painted result at this point in the hierarchy,\n" \
     "- background: the original image unpainted connected to bg,\n" \
     "- backgroundN: the original image unpainted connected to bgN"
 
-#define kRotoUIParamMultiStrokeEnabled "multiStrokeEnabledButton"
-#define kRotoUIParamMultiStrokeEnabledLabel "Multi-Stroke"
+#define kRotoUIParamMultiStrokeEnabled "multiStroke"
+#define kRotoUIParamMultiStrokeEnabledLabel "Multi Stroke"
+#define kRotoUIParamMultiStrokeEnabledViewerLabel "Multi-Stroke"
 #define kRotoUIParamMultiStrokeEnabledHint "When checked, strokes will be appended to the same item " \
     "in the hierarchy as long as the same tool is selected.\n" \
     "Select another tool to make a new item."
@@ -435,7 +441,9 @@ private:
 
     virtual void onRoleSelected(RotoRoleEnum role) OVERRIDE FINAL;
     virtual void onToolSelected(const KnobButtonPtr& actionButton, RotoToolEnum tool) OVERRIDE FINAL;
-    virtual void drawPaintToolOverlay(double screenPixelRatio, const std::pair<double, double>& viewportSize) OVERRIDE FINAL;
+    virtual void drawPaintToolPreview() OVERRIDE FINAL;
+    virtual void buildPaintToolOverlay(OverlayDrawListPen& pen, const std::pair<double, double>& pixelScale) OVERRIDE FINAL;
+    virtual void appendPaintToolOverlaySignature(ContentHasher* hasher) const OVERRIDE FINAL;
     virtual void onPenDownStarted(PenType pen) OVERRIDE FINAL;
     virtual bool onPaintToolPenDown(double time, const QPointF& pos, double pressure, double timestamp) OVERRIDE FINAL;
     virtual bool setPaintToolCursor(bool* redraw) OVERRIDE FINAL;

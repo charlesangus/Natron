@@ -1204,7 +1204,7 @@ GlowOp::createKnobs(KnobHolder* holderArg,
                            EffectInstance::tr("Add the glow map itself to its bloom, which sharpens the core of the glow."), false);
     glowOnly = addBoolKnob(holder, page, kGlowParamGlowOnly, EffectInstance::tr("Glow Only"),
                            EffectInstance::tr("Output the glow alone, to add or screen it over the source later."), false);
-    expandRoD = addBoolKnob(holder, page, kGlowParamExpandRoD, EffectInstance::tr("Expand RoD"),
+    expandRoD = addBoolKnob(holder, page, kGlowParamExpandRoD, EffectInstance::tr("Expand ROD"),
                             EffectInstance::tr("Grow the region of definition by the bloom's reach, so the glow spills past the input's edges instead of being cropped. Large sizes and counts make it very large."), true);
 
     // The standard Mix knob, as StagedImageEffect::addMaskMixKnobs() makes it; the node moves it to

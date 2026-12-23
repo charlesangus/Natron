@@ -29,10 +29,12 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBNOISE "GeoAttribNoise"
@@ -57,6 +59,13 @@
 #define kGeoAttribNoiseParamPositionAttribute "positionAttribute"
 
 NATRON_NAMESPACE_ENTER
+
+// Streams of one attribute's components are spaced this far apart in the seed so that the
+// octaves of one component (which use seed + k) never meet those of another.
+constexpr std::uint32_t kGeoAttribNoiseStreamStride = 1013u;
+
+// The curl's finite-difference step, in noise space.
+constexpr double kGeoAttribNoiseCurlStep = 0.01;
 
 enum GeoAttribNoiseTypeEnum {
     eGeoAttribNoisePerlin = 0,
@@ -88,7 +97,7 @@ enum GeoAttribNoiseFractalEnum {
 };
 
 struct GeoAttribNoiseParams {
-    // Read over the elements of attributeClass (see geoSelectElements()); empty selects all.
+    // Read over the elements of attributeClass (see geoSelectGroupAs()); empty selects all.
     std::string group;
     GeoAttribClassEnum attributeClass = eGeoAttribClassPoint;
     // Space-separated attribute names. One that is missing is created as float32 with
@@ -148,9 +157,10 @@ public:
         .description = "Set or combine attributes with procedural noise sampled at each element's "
                        "position: Perlin, Simplex, Worley or Curl, optionally as a fractal sum of "
                        "octaves and animated over time.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribNoise.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -184,7 +194,7 @@ private:
                                     ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _attributeClass;
     KnobStringWPtr _attributes;
     KnobIntWPtr _size;

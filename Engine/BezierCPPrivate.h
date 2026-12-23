@@ -106,6 +106,7 @@ struct BezierCPPrivate
 
     // Null when the point follows no track. Protected by staticPositionMutex, like the offsets.
     // Renders follow trackLink; a link change made during a render reaches it on write-back.
+    // Written through setTrackLink() only, which keeps BezierCP::getTrackLinkEpoch() exact.
     BezierCPTrackLinkConstPtr trackLink, guiTrackLink;
     BezierCPTrackOffsets trackOffsets, guiTrackOffsets;
 
@@ -156,6 +157,21 @@ struct BezierCPPrivate
         guiCurveLeftBezierY= std::make_shared<Curve>();
         guiCurveRightBezierY= std::make_shared<Curve>();
     }
+
+    // Sets one side's link. Where another thread may read the point, called with
+    // staticPositionMutex held: a reader that sees the advanced epoch and then takes the lock
+    // sees the new link.
+    void setTrackLink(BezierCPTrackLinkConstPtr* side,
+                      const BezierCPTrackLinkConstPtr& link)
+    {
+        const bool changed = bool(*side) != bool(link);
+        *side = link;
+        if (changed) {
+            advanceTrackLinkEpoch();
+        }
+    }
+
+    static void advanceTrackLinkEpoch();
 };
 
 NATRON_NAMESPACE_EXIT

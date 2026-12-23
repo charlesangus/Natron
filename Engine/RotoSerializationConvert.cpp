@@ -141,8 +141,8 @@ BezierCP::fromSerialization(const Serialization::BezierCPSerialization& serializ
         link->trackName = serialization.trackLinkTrack;
         link->frozenX = serialization.trackFrozenX;
         link->frozenY = serialization.trackFrozenY;
-        _imp->trackLink = link;
-        _imp->guiTrackLink = link;
+        _imp->setTrackLink(&_imp->trackLink, link);
+        _imp->setTrackLink(&_imp->guiTrackLink, link);
         _imp->trackOffsets.x = serialization.trackOffsetX;
         _imp->trackOffsets.y = serialization.trackOffsetY;
         _imp->trackOffsets.leftX = serialization.trackOffsetLeftX;
@@ -151,8 +151,8 @@ BezierCP::fromSerialization(const Serialization::BezierCPSerialization& serializ
         _imp->trackOffsets.rightY = serialization.trackOffsetRightY;
         _imp->guiTrackOffsets = _imp->trackOffsets;
     } else {
-        _imp->trackLink.reset();
-        _imp->guiTrackLink.reset();
+        _imp->setTrackLink(&_imp->trackLink, BezierCPTrackLinkConstPtr());
+        _imp->setTrackLink(&_imp->guiTrackLink, BezierCPTrackLinkConstPtr());
     }
 }
 
@@ -284,7 +284,6 @@ RotoStrokeItem::toSerialization(Serialization::RotoStrokeItemSerialization* seri
 void
 RotoStrokeItem::fromSerialization(const Serialization::RotoStrokeItemSerialization& serialization)
 {
-    RotoDrawableItem::fromSerialization(serialization);
     {
         QMutexLocker k(&itemMutex);
         _imp->type = (RotoStrokeType)serialization.brushType;
@@ -306,7 +305,24 @@ RotoStrokeItem::fromSerialization(const Serialization::RotoStrokeItemSerializati
         }
     }
 
+    // Finishing a stroke centres its transform on the points at the current frame. The knobs are
+    // restored after it, so a loaded stroke keeps the centre it was saved with. A centre left out
+    // of the file was at its default.
     setStrokeFinished();
+    if (KnobDoublePtr center = getCenterKnob()) {
+        KnobI* knob = center.get();
+        KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
+        if (handler) {
+            handler->blockSignals(true);
+        }
+        for (int i = 0; i < knob->getDimension(); ++i) {
+            knob->resetToDefaultValue(i);
+        }
+        if (handler) {
+            handler->blockSignals(false);
+        }
+    }
+    RotoDrawableItem::fromSerialization(serialization);
 }
 
 void

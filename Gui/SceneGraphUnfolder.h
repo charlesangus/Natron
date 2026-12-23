@@ -135,7 +135,9 @@ public:
     enum ModeEnum {
         eModeUnfoldBelow = 0,
         eModeUnfoldToKind,
-        eModeFoldBelow
+        eModeFoldBelow,
+        // Opens the roots themselves and none of the rows below them.
+        eModeUnfoldSelected
     };
 
     struct Progress {
@@ -185,7 +187,7 @@ public:
 
     /**
      * @brief Stops any run under way and starts mode on the rows of roots, a root inside another's
-     * branch dropped. kind is the target of eModeUnfoldToKind, a built-in or registered kind.
+     * branch dropped except by eModeUnfoldSelected, which opens each of them. kind is the target of eModeUnfoldToKind, a built-in or registered kind.
      **/
     void start(ModeEnum mode,
                const QStringList& roots,

@@ -152,7 +152,6 @@ namespace {
             std::string id;
             std::string current;
             std::string target;
-            std::optional<std::string> label;
         };
 
         void emitRenames()
@@ -164,12 +163,8 @@ namespace {
                 }
                 const NodeSerialization& a = *_a.find(entry.first)->node;
                 const NodeSerialization& b = *entry.second.node;
-                if ((a.scriptName != b.scriptName) || (a.label != b.label)) {
-                    PendingRename rename { entry.first, a.scriptName, b.scriptName, std::nullopt };
-                    if (a.label != b.label) {
-                        rename.label = b.label;
-                    }
-                    byScope[idOf(entry.second.parent)].push_back(rename);
+                if (a.scriptName != b.scriptName) {
+                    byScope[idOf(entry.second.parent)].push_back(PendingRename { entry.first, a.scriptName, b.scriptName });
                 }
             }
             for (std::pair<const std::string, std::vector<PendingRename>>& scope : byScope) {
@@ -194,7 +189,7 @@ namespace {
                     if ((it->target == it->current) || !taken->count(it->target)) {
                         taken->erase(it->current);
                         taken->insert(it->target);
-                        _ops.push_back(RenameOp { it->id, it->target, it->label });
+                        _ops.push_back(RenameOp { it->id, it->target });
                         it = pending->erase(it);
                         progress = true;
                     } else {
@@ -209,7 +204,7 @@ namespace {
                     }
                     taken->erase(first.current);
                     taken->insert(temporary);
-                    _ops.push_back(RenameOp { first.id, temporary, std::nullopt });
+                    _ops.push_back(RenameOp { first.id, temporary });
                     first.current = temporary;
                 }
             }
@@ -346,6 +341,9 @@ namespace {
             if (trackerText(a) != trackerText(b)) {
                 _ops.push_back(SetTrackerDataOp { b.id, b.hasTrackerContext ? std::optional<TrackerContextSerialization>(b.trackerContext) : std::nullopt });
             }
+            if (a.origin != b.origin) {
+                _ops.push_back(SetOriginOp { b.id, b.origin.templateKey, b.origin.isSet() ? b.origin.nodeId : std::string() });
+            }
         }
 
         static bool sameFormats(const std::list<FormatSerialization>& a,
@@ -364,21 +362,17 @@ namespace {
             });
         }
 
-        static void splitVariables(const std::list<KnobSerialization>& all,
-                                   std::list<KnobSerialization>* knobs,
-                                   std::list<KnobSerialization>* variables)
-        {
-            for (const KnobSerialization& knob : all) {
-                (knob.isUserKnob ? variables : knobs)->push_back(knob);
-            }
-        }
-
         void emitProjectChanges()
         {
-            std::list<KnobSerialization> knobsBefore, knobsAfter, variablesBefore, variablesAfter;
-            splitVariables(_a.project.projectKnobs, &knobsBefore, &variablesBefore);
-            splitVariables(_b.project.projectKnobs, &knobsAfter, &variablesAfter);
-            emitKnobChanges(std::nullopt, knobsBefore, knobsAfter);
+            emitKnobChanges(std::nullopt, _a.project.projectKnobs, _b.project.projectKnobs);
+            // The page order is applied as given, including the Variables page's place in it.
+            const std::list<GroupKnobSerialization> pagesBefore = projectUserPagesWithoutVariablesGroup(_a.project.userPages);
+            const std::list<GroupKnobSerialization> pagesAfter = projectUserPagesWithoutVariablesGroup(_b.project.userPages);
+            if (!(pagesBefore == pagesAfter) || (_a.project.pagesOrder != _b.project.pagesOrder)) {
+                _ops.push_back(SetUserKnobsOp { std::nullopt, pagesAfter, _b.project.pagesOrder });
+            }
+            const std::list<KnobSerialization> variablesBefore = projectVariables(_a.project);
+            const std::list<KnobSerialization> variablesAfter = projectVariables(_b.project);
             SetProjectDataOp data;
             if (!(variablesBefore == variablesAfter)) {
                 data.variables = variablesAfter;

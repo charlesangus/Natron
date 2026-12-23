@@ -353,12 +353,17 @@ public:
                        const NodeCreationPropertyMap& props = NodeCreationPropertyMap()) const;
     /**
      * @brief Creates a loop's begin and end nodes together, the end fed by the begin and placed
-     * below it, both selected, as one undo step. kind is one of "GeoForEach", "GeoSolver" and
-     * "Loop". Returns [begin, end], or an empty list when kind names no loop pair or a node could
-     * not be created. group is as for createNode().
+     * below it, or to its right for a kernel graph's "ForLoop" and "WhileLoop", all selected, as
+     * one undo step. kind is one of "GeoForEach", "GeoSolver", "Loop"
+     * and "ParticleSolver", or, in a kernel graph, "ForLoop" and "WhileLoop". A "ParticleSolver" also gets a ParticleEmit between its begin and end,
+     * with source on the emitter's Source, or a ParticleEmitImage and a 2D Space when source
+     * outputs an image. Returns [begin, end, then the nodes the kind built between them], or an
+     * empty list when kind names no loop pair or a node could not be created. group is as for
+     * createNode(); source must be in that group and is otherwise ignored.
      **/
     std::list<Effect*> createLoopPair(const QString& kind,
-                                      Group* group = 0) const;
+                                      Group* group = 0,
+                                      Effect* source = 0) const;
 
     Effect* createReader(const QString& filename,
                          Group* group = 0,
@@ -387,12 +392,32 @@ public:
      **/
     bool waitForReloads(int timeoutMs = 60000);
 
+    /**
+     * @brief Runs the overlay warp bench of Engine/OverlayWarpBench.h in this app's project, which
+     * it resets, printing its OVERLAY_WARP_BENCH lines on stdout. With full, every approach is
+     * timed within a budget at 1, 100 and 500 shapes; otherwise each runs once over a single shape.
+     * The GPU approach uses the render context pool as the preferences configure it and falls back
+     * to c_emulated without one. Returns whether every accuracy and consistency check passed. Call
+     * it from the main thread.
+     **/
+    bool runOverlayWarpBench(bool full = true);
+
     void render(Effect* writeNode, int firstFrame, int lastFrame, int frameStep = 1);
     void render(const std::list<Effect*>& effects, const std::list<int>& firstFrames, const std::list<int>& lastFrames, const std::list<int>& frameSteps);
 
     Param* getProjectParam(const QString& name) const;
 
     void writeToScriptEditor(const QString& message);
+
+    /**
+     * @brief Posts a notification to the status bar's notification history without blocking,
+     * from any thread; it is also written to the error log. severity is "info", "warning" or
+     * "error"; any other value raises ValueError. In background mode it is printed to the console.
+     * From Python an optional fourth argument, a list of (label, callable) tuples, adds a button
+     * per tuple to the notification that calls the callable with no arguments on the main thread;
+     * a malformed list raises TypeError.
+     **/
+    void notify(const QString& severity, const QString& title, const QString& message);
 
     /**
      * @brief Saves the project as a .ntpz project bundle. A project already saved by the user is
@@ -422,6 +447,84 @@ public:
      * reported as warnings and the project still loads.
      **/
     App* loadProject(const QString& filename);
+
+    /**
+     * @brief Imports the nodes of the .ntpz project bundle (or unzipped bundle folder) at filename
+     * into group, or into the project's root when group is None, and returns the created top-level
+     * nodes. Unlike createNode(), a None group means the project root, never the node-creation
+     * context. They get new names and new persistent IDs, keep their connections among themselves,
+     * and remember the template they came from. Each created node is recorded in the script's
+     * undo step. Raises RuntimeError with the loader's message when the file is missing,
+     * unreadable or not a project (no node is created), when only part of the template could be
+     * imported (the nodes that were created stay in place, and the message lists the problems),
+     * and when called from a thread other than the main one. Raises ValueError when group is not
+     * a group of this application, is a node that is not a group, or is a PyPlug that is not
+     * unlocked for editing.
+     **/
+    std::list<Effect*> importTemplate(const QString& filename, Group* group = 0);
+
+    enum ImportTemplateError {
+        eImportTemplateErrorNone,
+        eImportTemplateErrorFailed,
+        eImportTemplateErrorBadGroup
+    };
+
+    /**
+     * @brief Internal variant of importTemplate() that reports a failure instead of raising it.
+     * errorKind is set to eImportTemplateErrorNone on success, eImportTemplateErrorFailed when the
+     * import failed in whole or in part (error holds the message) and eImportTemplateErrorBadGroup
+     * when group cannot take the nodes. The list is empty on any failure.
+     **/
+    std::list<Effect*> importTemplateChecked(const QString& filename, Group* group, QString* error, ImportTemplateError* errorKind);
+
+    /**
+     * @brief The project's unresolved merge conflicts, in order, as a list of dicts: "index" (what
+     * resolveMergeConflict() takes), "node" (the fully qualified name of the node, empty when it
+     * is gone or the conflict is on the project), "nodeId", "kind", "label" and "choices", the
+     * names resolveMergeConflict() takes ("mine", "theirs", "base" or an option's name), with
+     * their labels in "choiceLabels".
+     **/
+    PyObject* getMergeConflicts() const;
+
+    /**
+     * @brief Resolves the merge conflict at index with the choice getMergeConflicts() names choice.
+     * Returns false, with the reason in the script editor, when there is no such conflict or
+     * choice or it could not be applied; the graph is then left as it was.
+     **/
+    virtual bool resolveMergeConflict(int index, const QString& choice);
+
+    /**
+     * @brief Makes a template named name of nodes, which must all be in group (the project's root
+     * when group is None), or of all the group's nodes without an origin when nodes is empty, and
+     * returns its template node. It is version 0 until published, and its publish folder is the
+     * project's folder. One undo step in the GUI. Raises RuntimeError when a node already belongs
+     * to a template, is a template node or is not in group, and when called from a thread other
+     * than the main one.
+     **/
+    Effect* defineTemplate(const std::list<Effect*>& nodes, const QString& name, Group* group = 0);
+
+    /**
+     * @brief Writes the template import templateKey as its next version, <name>_v<NNN>.ntpz in
+     * its publish folder, and returns the written path. Raises RuntimeError, writing nothing,
+     * when the folder is missing or not writable, when that version or a newer one is already
+     * there, when a file of another template has the same name, and when called from a thread
+     * other than the main one. Like a save, it is not an undo step.
+     **/
+    QString publishTemplate(const QString& templateKey);
+
+    /**
+     * @brief Merges the newest version with the template's ID in its publish folder into the
+     * project, as one undo step in the GUI, and returns the status: "updated", "upToDate" or
+     * "lowMatch", the last when too few of the base's nodes are in the file and nothing was
+     * merged. Raises RuntimeError when no version is published there, when the merge failed and
+     * when called from a thread other than the main one.
+     **/
+    QString updateTemplateToLatest(const QString& templateKey);
+
+    // Internal variants of the three above that report a failure in error instead of raising it.
+    Effect* defineTemplateChecked(const std::list<Effect*>& nodes, const QString& name, Group* group, QString* error);
+    QString publishTemplateChecked(const QString& templateKey, QString* error);
+    QString updateTemplateToLatestChecked(const QString& templateKey, QString* error);
 
     ///Close the current project but keep the window
     bool resetProject();

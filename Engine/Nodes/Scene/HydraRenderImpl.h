@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -40,6 +41,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderTimeline.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
@@ -71,6 +73,8 @@ NATRON_NAMESPACE_ENTER
 struct GpuImageView;
 class RectI;
 class UtilityDeviceResource;
+class MtlxColour;
+class Project;
 #endif
 
 struct SceneStageSnapshot;
@@ -202,6 +206,23 @@ struct AovPlane {
     std::vector<float> pixels;
 };
 
+// One of the passes a Storm frame is averaged from.
+struct SubSample {
+    PXR_NS::UsdTimeCode time;
+    // The camera at time, as cameraFrustum() gives a scene camera's. A free camera renders
+    // through it; a scene camera is read at time by Storm itself, so for one only the last pass's
+    // is read, converting its depth back to distances.
+    PXR_NS::GfFrustum frustum;
+    // Where in its pixel the pass samples, in pixels of the request's width and height from the
+    // pixel's centre, x to the right and y down the image.
+    PXR_NS::GfVec2d jitter;
+
+    bool operator==(const SubSample& other) const
+    {
+        return (time == other.time) && (frustum == other.frustum) && (jitter == other.jitter);
+    }
+};
+
 struct Request {
     // Whose stage and engine render it. A request of the owner's last render with the same stack,
     // time, camera, size, headlight and purposes, and no barrier write since, reuses that render, so the
@@ -221,6 +242,11 @@ struct Request {
     PXR_NS::SdfPath camera;
     FitModeEnum fit = eFitModeExpand;
     double pixelAspect = 1.;
+    // The camera's linear exposure scale: the light read back, in rgba, the colour plane and the AOVs
+    // AovLayers::isLight() names, is multiplied by it. The deep data is not, as its samples are shared with
+    // the delegate. Storm's own compensation is on by default, so a request that sets this turns off its
+    // enableExposureCompensation setting too.
+    double exposureScale = 1.;
     // Whether a light at the camera lights the scene too. Without it, only the scene's own lights
     // do, and a scene with none renders its lit surfaces black.
     bool headlight = false;
@@ -261,12 +287,21 @@ struct Request {
     // their channel count and no pixels: converting each pass of a large frame costs time and memory
     // a render asked for a few of its layers does not need.
     std::optional<std::set<PXR_NS::TfToken>> aovPixels;
+    // Whether the result carries deepFlat, which costs a copy of the deep AOV's pixels. No node asks for it: it is how
+    // a test holds Cycles' samples to the pixels Cycles composited from them, as the engine's buffers are not
+    // reachable past HydraRender.
+    bool deepFlat = false;
     // The camera's shutter:open and shutter:close, in frames relative to time.
     double shutterOpen = 0.;
     double shutterClose = 0.;
     // The camera's frustum at times within shutterInterval(*this), relative to time and increasing.
     // Empty for a camera that does not blur: its frustum is frustum throughout.
     std::vector<std::pair<double, PXR_NS::GfFrustum>> cameraMotion;
+    // Storm only, ignored by the other delegates: the passes whose colours are averaged into the
+    // frame, rendered in order. Depth, primId and the other AOVs are the last pass's, never
+    // averaged, so the last should have no jitter. Empty renders the frame once, at time through
+    // frustum.
+    std::vector<SubSample> subSamples;
     // Pixels of width and height beyond the frustum's frame on each side. The frustum frames the
     // image within them and the delegate carries its projection on into them, as a framing whose
     // data window is larger than its display window asks.
@@ -293,6 +328,10 @@ struct Request {
     // key its last partial result was for, whose engine had to be made again, reports Result::engineLost. An
     // interactive Cycles or MoonRay request that sets it reports its sample counts in Result even without refine.
     std::uint64_t refineKey = 0;
+    // The project's OCIO config and working space, which MaterialX colour constants are converted
+    // into for a delegate that takes MaterialX through a translation; null leaves them as authored.
+    // A change of its cacheKey() retranslates the owner's materials, the engine kept.
+    std::shared_ptr<const MtlxColour> mtlxColour;
 };
 
 // How a path tracer's render ended: what its delegate reported when the render stopped waiting on
@@ -308,6 +347,9 @@ struct RenderTrace {
     std::int64_t resetsRequested = -1;
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
+    // The bytes Cycles' deep buffers hold while it renders, which only its delegate's stats report. Only tests read it,
+    // to hold those buffers to the Deep Working Samples bound, as nothing else past HydraRender reaches them.
+    std::int64_t deepBytes = -1;
     bool converged = false;
     // The delegate's own figures at the last pass: Cycles' device memory in use, which holds a
     // volume's grids, and its seconds spent loading the scene and in all.
@@ -323,13 +365,46 @@ struct RenderTrace {
 
 /**
  * @brief The shutter request's delegate samples motion over, in frames relative to request.time: the
- * camera's unless the delegate's settings override it. Closed, both equal, for a delegate other than
- * Natron Utility, the one that blurs, and for a shutter of no length.
+ * camera's, request.shutterOpen to request.shutterClose. Closed, both equal, for a delegate other
+ * than Natron Utility, the one that blurs, for a shutter of no length, and when its settings blur
+ * nothing.
  **/
 PXR_NS::GfVec2d shutterInterval(const Request& request) WARN_UNUSED_RETURN;
 
+// The Request::mtlxColour of project: its OCIO config and working space. Null without a project; a project
+// with no usable config gives an invalid colour that fails every tagged colour.
+std::shared_ptr<const MtlxColour> mtlxColourOf(const Project* project) WARN_UNUSED_RETURN;
+
 // Whether request's delegate blurs the camera's motion within shutterInterval(request).
 bool cameraMotionBlur(const Request& request) WARN_UNUSED_RETURN;
+
+// What a frame Cycles says converged is worth, and what to do about it.
+struct CyclesFrameCheck {
+    enum Verdict {
+        eAccept,
+        // A reset or a field's retry came after the one that converged: the frame is not done.
+        eWait,
+        // A new engine syncs and resets the whole scene, as no edit to the old one would be sure to.
+        eRemake,
+        eFail,
+    };
+    Verdict verdict = eAccept;
+    // What the frame left out of what was asked of it.
+    std::string mismatch;
+};
+
+/**
+ * @brief Judges a converged Cycles frame by its stats, read once it converged, against what stage and
+ * the camera at cameraPath at time ask of it.
+ * filter, if any, is the engine's draw filter. A frame that left out what was asked is made again,
+ * then fails once remade.
+ **/
+CyclesFrameCheck checkCyclesFrame(const PXR_NS::VtDictionary& stats,
+                                  const PXR_NS::UsdStageRefPtr& stage,
+                                  const PXR_NS::SdfPath& cameraPath,
+                                  const PXR_NS::UsdTimeCode& time,
+                                  const SceneDrawFilter* filter,
+                                  bool remade) WARN_UNUSED_RETURN;
 
 // The framing request's engine renders under: its width by height pixels, the frustum framing the
 // part within its overscan.
@@ -337,7 +412,7 @@ PXR_NS::CameraUtilFraming framing(const Request& request) WARN_UNUSED_RETURN;
 
 // The AOVs, width x height pixels each, the bottom row first as Natron's images.
 struct Result {
-    std::vector<float> rgba; // 4 per pixel, as Storm shades it, with no colour transform
+    std::vector<float> rgba; // 4 per pixel, as the delegate shades it times Request::exposureScale, with no colour transform
     std::vector<float> depth; // the distance along the camera's view axis, +inf where nothing was hit
     std::vector<float> primId; // hashToFloat(primPathHash(path)), 0 where nothing was hit
     std::map<std::uint32_t, std::string> primPaths; // the paths of the hashes primId holds
@@ -347,6 +422,9 @@ struct Result {
     // What the delegate cannot render of the scene, one line per kind of prim, material, light or
     // volume field, for the node's warning; empty if it renders everything it is checked for.
     std::string warning;
+    // What the delegate renders only approximately, one line per kind, for the node's information;
+    // empty if it approximates nothing it is checked for.
+    std::string info;
     // The errors the delegate logged that name no prim of the scene, one per line; empty if none.
     std::string errors;
     // Diagnostics for tests, as RenderTrace; default for Storm, which renders on the render thread.
@@ -355,6 +433,21 @@ struct Result {
     std::vector<AovPlane> aovs;
     // The request's aovs it gave no buffer for.
     std::vector<PXR_NS::TfToken> rejectedAovs;
+    // The per-sample buffer the resource of the delegate's deep AOV ("deep", Cycles' "cycles:deep")
+    // holds; invalid when the request did not ask for that AOV or the delegate gave none. That AOV is
+    // not in `aovs`. Cycles' and MoonRay's are tidied and compacted by their deep settings here;
+    // Natron Utility's arrive compacted. Utility's and Cycles' primId.id hold the hash the flat primId
+    // holds, as MoonRay's do.
+    HydraDeepBuffer deep;
+    // Why `deep` is invalid when the request asked for the deep AOV; empty otherwise.
+    std::string deepFailure;
+    // The layout version of the deep buffer the delegate handed out when it is not
+    // HydraDeepBuffer::kLayoutVersion, which leaves `deep` invalid; unset otherwise.
+    std::optional<std::uint32_t> deepLayoutVersion;
+    // 4 per pixel: Cycles' front-to-back composite of `deep`'s samples before their compaction, the
+    // pixels of its deep AOV; empty for another delegate or a request whose deepFlat is false. Only
+    // tests read it (see Request::deepFlat).
+    std::vector<float> deepFlat;
     // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.
@@ -552,8 +645,35 @@ void setMoonRayEngineNeverReadyForTests(bool neverReady);
 // whose render process never ends loading the scene sent to it.
 void setMoonRaySceneLoadingForTests(bool loading);
 
+/**
+ * @brief How long a render on a delegate's thread may go without progress before it is stopped
+ * and fails with an error naming the delegate and the stall, and the delegate's log paths are
+ * logged. Progress is anything new the delegate reports: its stats, its convergence, a pass drawn
+ * or a buffer converging, so a slow render that keeps moving is never failed for taking long.
+ * Zero turns the watch off. 120 s unless NATRON_RENDER_NO_PROGRESS_S says otherwise.
+ **/
+void setNoProgressLimit(std::chrono::milliseconds limit);
+std::chrono::milliseconds getNoProgressLimit();
+
+/**
+ * @brief For tests: runs task on the thread renderer's renders run on (not Storm's), watched as a
+ * render of renderer is; task calls progressed() for each sign of progress and returns, false for
+ * a failure, once stopped() says the render was stopped. aborted, when set, is polled as
+ * Request::aborted is. False with *error set if task failed or went without progress too long.
+ **/
+bool runWatchedForTests(const std::string& renderer,
+                        const std::function<bool(const std::function<void()>& progressed, const std::function<bool()>& stopped)>& task,
+                        const std::function<bool()>& aborted,
+                        std::string* error);
+
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);
+
+/**
+ * @brief release(owner) for an owner that is going away: also drops what its render threads remember
+ * of it, so that a later owner at the same address is not told its engine was lost. Does not wait.
+ **/
+void forget(const void* owner);
 
 /**
  * @brief Pauses the delegate of owner's Cycles or MoonRay frame left refining, as a request that holds it would,
@@ -578,9 +698,16 @@ void releaseAllCpuEngines();
 
 /**
  * @brief Drops every owner's stage and engine of a delegate other than Storm, waiting up to
- * timeoutMs for their thread to have done so. False if it had not by then.
+ * timeoutMs for their thread to have done so and for the reaper to have destroyed those it holds
+ * (waitForReapedEngines()). False if they had not by then.
  **/
 bool releaseAllCpuEnginesAndWait(int timeoutMs);
+
+/**
+ * @brief Waits up to timeoutMs for the engines released, or left by cancelled or failed renders, on the
+ * reaper to be destroyed, and for its thread to end. False if one was still alive by then. Never from a render thread.
+ **/
+bool waitForReapedEngines(int timeoutMs) WARN_UNUSED_RETURN;
 
 /**
  * @brief The GPU memory, in bytes, the engines may hold together before the least recently used
@@ -598,6 +725,22 @@ std::size_t getCpuEngineCount();
 // How many engines, of every delegate, have been made in this process.
 std::uint64_t getEngineBuildCount();
 
+// Seconds the latest render spent in each startup step, -1 for a step that did not run, and whether a
+// cancel was already requested when the step ended.
+struct StartupTiming {
+    double reaperSeconds;
+    double engineSeconds;
+    double firstPassSeconds;
+    bool cancelRequestedByReaperEnd;
+    bool cancelRequestedByEngineEnd;
+    bool cancelRequestedByFirstPassEnd;
+};
+
+StartupTiming getStartupTiming();
+
+// How many threads wait, before making an engine, for the reaper to destroy those it holds.
+int getReaperWaiterCount();
+
 /**
  * @brief Makes an engine of renderer with the CPU only, as the render threads make theirs, then
  * destroys it, both on the calling thread; a Cycles one under a session of its own, opened under
@@ -610,6 +753,13 @@ bool buildCpuEngineForTests(const std::string& renderer,
 // How many frames engines of every delegate have rendered in this process, not counting a request
 // served by the owner's last render.
 std::uint64_t getEngineRenderCount();
+
+/**
+ * @brief For tests: hook is called on the Storm render thread after each of a request's subSamples
+ * is rendered and added to the frame, with its index; an empty hook removes it. The render waits
+ * for the hook, so a test can hold it between two passes.
+ **/
+void setStormSubSampleHook(const std::function<void(std::size_t)>& hook);
 
 // How many times, in this process, the stall check of a MoonRay render, USDRender's or a
 // progressive one, read its session's progress once it had shown a frame: the session is connected,
@@ -845,6 +995,12 @@ public:
      **/
     void setSettings(const std::map<std::string, PXR_NS::VtValue>& settings);
 
+    /**
+     * @brief The colour MaterialX constants are converted into, as Request::mtlxColour. A change of
+     * its cacheKey() retranslates the materials and restarts.
+     **/
+    void setMtlxColour(const std::shared_ptr<const MtlxColour>& colour);
+
     // The sample cap in samples per pixel on every delegate; <= 0 for the delegate's default, the
     // prim's samples if it sets them. MoonRay takes it as the pixel samples whose square reaches it
     // (MoonRaySettings::pixelSamplesFor), so it may render more than the cap while counting up to it.
@@ -862,6 +1018,13 @@ public:
     void setDrawRules(const SceneDrawFilter::Rules& rules);
 
     void applyDrawDeltas(const std::vector<SceneDrawDelta>& deltas);
+
+    /**
+     * @brief The viewer's display overrides, which the engine's filter shows from the next restart
+     * and an engine made later starts from; null for none. Another pointer restarts, the same one
+     * changes nothing.
+     **/
+    void setDisplayOverrides(const std::shared_ptr<const SceneDisplayOverrides>& overrides);
 
     /**
      * @brief Draws everything regardless of the draw rules while on, keeping them for when it is

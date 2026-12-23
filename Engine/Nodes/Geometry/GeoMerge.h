@@ -64,9 +64,10 @@ public:
                        "types are widened to a type holding both (integer to float, a longer "
                        "tuple); string against number keeps the first input's and warns. Groups "
                        "of one name are combined.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoMerge.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -83,14 +84,16 @@ public:
     /**
      * @brief The inputs appended in order; null entries are skipped. The result shares the first
      * input's pages wherever its attributes need no widening. Attributes that cannot be widened
-     * to one type keep the first description met and add a line to @p warnings.
+     * to one type keep the first description met and add a line to @p warnings. Topology and
+     * plain numeric values are copied on up to AppTLS::currentThreadBudget() threads; the result
+     * is the same at every thread count.
      **/
     static GeoDetail merge(std::span<const GeoDetailConstPtr> inputs,
                            std::vector<std::string>* warnings);
 
     /**
-     * @brief merge() that asks @p cancelled before each input and returns nothing once it answers
-     * true.
+     * @brief merge() that asks @p cancelled, on the calling thread only, between inputs and
+     * between parallel chunks, and returns nothing once it answers true.
      **/
     static std::optional<GeoDetail> merge(std::span<const GeoDetailConstPtr> inputs,
                                           std::vector<std::string>* warnings,

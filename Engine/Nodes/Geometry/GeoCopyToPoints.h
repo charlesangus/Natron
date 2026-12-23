@@ -30,12 +30,15 @@
 
 #include <array>
 #include <list>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOCOPYTOPOINTS "GeoCopyToPoints"
@@ -54,12 +57,6 @@
 #define kGeoCopyToPointsParamTargetAttributes "targetAttributes"
 
 NATRON_NAMESPACE_ENTER
-
-enum GeoCopySourceGroupTypeEnum {
-    eGeoCopySourceGroupTypeGuess = 0,
-    eGeoCopySourceGroupTypePoints,
-    eGeoCopySourceGroupTypePrimitives,
-};
 
 enum GeoCopyPivotEnum {
     eGeoCopyPivotOrigin = 0,
@@ -110,7 +107,8 @@ std::vector<GeoCopyAttributeRule> geoCopyAttributeRulesFromTable(const std::list
 
 struct GeoCopyToPointsParams {
     std::string sourceGroup;
-    GeoCopySourceGroupTypeEnum sourceGroupType = eGeoCopySourceGroupTypeGuess;
+    // Points or primitives; nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> sourceGroupType;
     std::string targetGroup;
     bool usePieceAttribute = false;
     std::string pieceAttribute = "variant";
@@ -158,22 +156,23 @@ class GeoCopyToPoints
     : public NativeEffectBase {
 public:
     static constexpr InputSpec kInputs[] = {
-        InputSpec { .label = "Source", .kind = eDataKindGeometry },
-        InputSpec { .label = "Target", .kind = eDataKindGeometry },
+        InputSpec { .label = "Prototype", .kind = eDataKindGeometry },
+        InputSpec { .label = "Points", .kind = eDataKindGeometry },
     };
 
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOCOPYTOPOINTS,
         .label = "GeoCopyToPoints",
-        .description = "Copy the Source geometry onto every point of the Target. Each copy is moved to its point "
+        .description = "Copy the Prototype geometry onto every point of the Points input. Each copy is moved to its point "
                        "and, from the point's attributes, oriented (transform, orient, or N with up), rotated "
                        "(rot), scaled (pscale, scale), offset (trans) and pivoted (pivot). A piece attribute "
-                       "picks which part of the Source each point gets. The copies are either real geometry, "
-                       "or packed primitives that share the Source, which costs almost nothing per copy. Rules "
-                       "choose which attributes of each target point land on its copy, and how.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+                       "picks which part of the Prototype each point gets. The copies are either real geometry, "
+                       "or packed primitives that share the Prototype, which costs almost nothing per copy. Rules "
+                       "choose which attributes of each point land on its copy, and how.",
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCopyToPoints.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -208,9 +207,8 @@ private:
                                      ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _sourceGroup;
-    KnobChoiceWPtr _sourceGroupType;
-    KnobStringWPtr _targetGroup;
+    GeoGroupKnobs _sourceGroup;
+    GeoGroupKnobs _targetGroup;
     KnobBoolWPtr _usePieceAttribute;
     KnobStringWPtr _pieceAttribute;
     KnobBoolWPtr _packAndInstance;

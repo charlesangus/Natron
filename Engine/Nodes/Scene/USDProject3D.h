@@ -83,6 +83,12 @@
 #define kUSDProject3DAttrCameraFit "natron:projectionFit"
 #define kUSDProject3DAttrCameraFrames "natron:projectionFrames"
 #define kUSDProject3DAttrCameraFramesPerSecond "natron:projectionFramesPerSecond"
+// Custom data on the shader prim recording what the projection was read through, for the
+// overlays that map onto it: the camera's path (in the Camera input's scene, or on the stage that
+// resolves it), the fit mode (HydraRender::FitModeEnum) and, when Use Frame Hold is on, the hold.
+#define kUSDProject3DDataCamera "natronProjectorCamera"
+#define kUSDProject3DDataFitMode "natronProjectorFitMode"
+#define kUSDProject3DDataHold "natronProjectorHold"
 
 NATRON_NAMESPACE_ENTER
 
@@ -106,7 +112,7 @@ public:
     };
 
     static constexpr InputSpec kInputs[] = {
-        InputSpec { .label = "Image", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Image", .kind = eDataKindImage, .optional = true, .time = InputTime::Any },
         InputSpec { .label = "Camera", .kind = eDataKindScene },
     };
 
@@ -126,9 +132,11 @@ public:
         .grouping = PLUGIN_GROUP_USD_CAMERAS,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDProject3D.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,
+        .disabledInput = kUSDProject3DInputCamera,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

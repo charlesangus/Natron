@@ -40,6 +40,9 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
 
+#define kLiveTextureConsumerKey "natronLiveTextureConsumer"
+#define kLiveTextureInputKey "natronLiveTextureInput"
+
 NATRON_NAMESPACE_ENTER
 
 class ContentHasher;
@@ -186,6 +189,19 @@ void forgetDeletedTextureSourceIfConnected(const EffectInstance& consumer,
 // What a layer authoring source reads of it.
 void appendLiveTextureSource(const LiveTextureSource& source,
                              ContentHasher* h);
+
+/**
+ * @brief Names on the texture prim the consumer and input source comes through: one image fed to
+ * several nodes gives their textures the same URI, and layers composed into one stage are copies,
+ * so nothing else tells which node's texture a prim is.
+ **/
+bool markLiveTexture(const PXR_NS::UsdPrim& texture,
+                     const LiveTextureSource& source);
+
+// What markLiveTexture() named on texture; false when it named nothing.
+bool readLiveTextureMark(const PXR_NS::UsdPrim& texture,
+                         std::string* consumerName,
+                         int* inputNb);
 
 /**
  * @brief Records source as authored in edit's layer, over edit's frames, and returns it as
@@ -645,6 +661,38 @@ bool matchPattern(PrimPatternCache* cache,
 std::string describeNoMatch(const std::string& pattern,
                             const PatternMatches& matches,
                             const std::string& consequence);
+
+/**
+ * @brief The materials a shared-material graft (graftSharedMaterial()) moved under /<scope> that
+ * pattern names by the path they had in their own node: for each plain path of a pattern that is
+ * a union of plain paths, the material at /<scope><path>, or when there is none, the materials
+ * under /<scope> named like the path's last element. Empty when pattern is anything else, when
+ * scope is empty or names no prim, or when stage is null.
+ **/
+std::vector<PXR_NS::SdfPath> findGraftedMaterials(const PXR_NS::UsdStageRefPtr& stage,
+                                                  const std::string& pattern,
+                                                  const std::string& scope);
+
+/**
+ * @brief A sentence naming grafted (findGraftedMaterials()) as what the user may have meant,
+ * starting with a space so it can follow another warning; empty when grafted is.
+ **/
+std::string describeGraftedMaterials(const std::vector<PXR_NS::SdfPath>& grafted,
+                                     const std::string& scope);
+
+/**
+ * @brief describeNoMatch() for a node whose pattern selects materials, followed by
+ * describeGraftedMaterials() of the materials on upstream that pattern names by their path before
+ * a graft into effect's project materials scope. Borrows the stage into *lease, with context's
+ * load set, when that is needed and *lease is still empty.
+ **/
+std::string describeNoMaterialMatch(const EffectInstance* effect,
+                                    const ScenePayload& upstream,
+                                    const SceneEvaluationContext& context,
+                                    SceneQueryPool::Lease* lease,
+                                    const std::string& pattern,
+                                    const PatternMatches& matches,
+                                    const std::string& consequence);
 
 } // namespace SceneNodeAuthoring
 

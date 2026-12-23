@@ -80,6 +80,8 @@ private:
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATACOPY,
         .minorVersion = 0,
         .inputs = kMetadataCopyInputs,
+        // A is what passes through; B only lends its metadata, not the main stream it would be on a merge.
+        .mainInput = 0,
     };
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN

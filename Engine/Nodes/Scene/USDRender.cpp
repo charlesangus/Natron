@@ -52,6 +52,8 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/DeepImage.h"
+#include "Engine/DeepLayers.h"
 #include "Engine/Format.h"
 #include "Engine/Hash64.h"
 #ifdef NATRON_HAVE_GPU
@@ -66,7 +68,9 @@
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
+#include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/HydraHandoff.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -75,9 +79,13 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneOverlayMaps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
+#include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/StormSampling.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
@@ -160,6 +168,31 @@ utilityOverscan(const std::string& renderer,
     return pixels.IsHolding<int>() ? std::max(0, pixels.UncheckedGet<int>()) : 0;
 }
 
+// Natron's Storm settings are taken out of values, as Storm does not know them; a setting the prim
+// leaves out keeps its default.
+void
+readStormSettings(RenderSettingsPrim::Values* values,
+                  int* samples,
+                  bool* motionBlur)
+{
+    const RenderSettingsPrim::Values::iterator foundSamples = values->find(kStormSettingSamples);
+    if (foundSamples != values->end()) {
+        const PXR_NS::VtValue cast = PXR_NS::VtValue::Cast<int>(foundSamples->second);
+        if (cast.IsHolding<int>()) {
+            *samples = std::max(1, cast.UncheckedGet<int>());
+        }
+        values->erase(foundSamples);
+    }
+    const RenderSettingsPrim::Values::iterator foundMotionBlur = values->find(kStormSettingMotionBlur);
+    if (foundMotionBlur != values->end()) {
+        const PXR_NS::VtValue cast = PXR_NS::VtValue::Cast<bool>(foundMotionBlur->second);
+        if (cast.IsHolding<bool>()) {
+            *motionBlur = cast.UncheckedGet<bool>();
+        }
+        values->erase(foundMotionBlur);
+    }
+}
+
 // The overscan's pixels added to the canonical format; x is in pixels of the pixel aspect ratio.
 RectD
 withOverscan(const RectD& canonical,
@@ -187,6 +220,7 @@ USDRender::USDRender(NodePtr node)
     , _settingsNothingContextId(SceneEvaluationContext::makeId())
     , _settingsPrimContextId(SceneEvaluationContext::makeId())
     , _settingsSummariesHash(0)
+    , _settingsSummariesGeneration(RenderDelegates::availabilityGeneration())
     , _hasLastSettingsSummary(false)
     , _settingsSummariesPosted(false)
     , _primIdTablesMutex()
@@ -204,7 +238,7 @@ USDRender::~USDRender()
     _settingsWorker.stop();
     EffectInstance::retireSceneContextId(_settingsNothingContextId);
     EffectInstance::retireSceneContextId(_settingsPrimContextId);
-    HydraRender::release(this);
+    HydraRender::forget(this);
 }
 
 void
@@ -241,6 +275,41 @@ USDRender::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
+    KnobChoicePtr outputKind = createKnob<KnobChoice>(tr("Output Kind"));
+    outputKind->setName(kUSDRenderParamOutputKind);
+    outputKind->setHintToolTip(tr("What the node outputs. Image is the flat render. Deep is every surface a camera ray meets, "
+                                  "as the samples of a deep image: the colour and alpha of each, with the selected AOVs as "
+                                  "per-sample layers named like the flat layers. Only a renderer that renders deep data "
+                                  "supports it; the node is an error naming the renderer that does not."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("image", tr("Image").toStdString(), tr("The flat render.").toStdString()));
+        options.push_back(ChoiceOption("deep", tr("Deep").toStdString(), tr("The render's samples, as a deep image.").toStdString()));
+        outputKind->populateChoices(options);
+        outputKind->setDefaultValue(0);
+    }
+    outputKind->setAnimationEnabled(false);
+    page->addKnob(outputKind);
+    _outputKind = outputKind;
+
+    KnobChoicePtr deepContent = createKnob<KnobChoice>(tr("Deep Content"));
+    deepContent->setName(kUSDRenderParamDeepContent);
+    deepContent->setHintToolTip(tr("What a deep output holds. Full has the colour and alpha of each sample and the selected AOVs. "
+                                   "Opacity Only has the alpha and depth of each sample and nothing else, which is all a "
+                                   "holdout or a deep merge of the render's coverage needs, and costs the renderer less "
+                                   "memory."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("full", tr("Full").toStdString(), tr("Colour, alpha, depth and the selected AOVs.").toStdString()));
+        options.push_back(ChoiceOption("opacity", tr("Opacity Only").toStdString(), tr("Alpha and depth only.").toStdString()));
+        deepContent->populateChoices(options);
+        deepContent->setDefaultValue(0);
+    }
+    deepContent->setAnimationEnabled(false);
+    deepContent->setSecret(true);
+    page->addKnob(deepContent);
+    _deepContent = deepContent;
+
     KnobChoicePtr settingsPrim = createKnob<KnobChoice>(tr("Settings Prim"));
     settingsPrim->setName(kUSDRenderParamSettingsPrim);
     settingsPrim->setHintToolTip(tr("The RenderSettings prim whose camera, resolution, aspect ratio conform policy, renderer "
@@ -248,7 +317,11 @@ USDRender::initializeKnobs()
                                     "renderSettingsPrimPath metadata names (a USDRenderSettings node with Make Active on "
                                     "sets it), or one of the RenderSettings prims under /Render. Without one, the scene's "
                                     "first camera renders the project's format with the renderer's own settings. A chosen "
-                                    "prim the scene no longer has is an error naming its path."));
+                                    "prim the scene no longer has is an error naming its path. A prim that names no camera is "
+                                    "an error naming that prim: nothing renders until one is named. The first RenderProduct with "
+                                    "RenderVars replaces the prim's camera only with one it names; a product that authors no "
+                                    "camera relationship, or an empty one, renders through the prim's. A UV Unwrap bake needs "
+                                    "no camera."));
     settingsPrim->setAnimationEnabled(false);
     settingsPrim->populateChoices(std::vector<ChoiceOption>(1, ChoiceOption(kUSDRenderSettingsPrimStageDefault, tr("Stage Default").toStdString(), "")));
     page->addKnob(settingsPrim);
@@ -370,6 +443,54 @@ USDRender::onKnobsLoaded()
     NativeEffectBase::onKnobsLoaded();
     keepLoadedRenderer();
     scheduleSettingsPrimMenuRefresh();
+    refreshOutputDataKind();
+    refreshDeepContentVisibility();
+}
+
+void
+USDRender::refreshDeepContentVisibility()
+{
+    const KnobChoicePtr deepContent = _deepContent.lock();
+
+    if (deepContent) {
+        deepContent->setSecret(!isDeepOutput());
+    }
+}
+
+bool
+USDRender::isOpacityOnlyOutput() const
+{
+    const KnobChoicePtr deepContent = _deepContent.lock();
+
+    return deepContent && (deepContent->getActiveEntry().id == "opacity");
+}
+
+bool
+USDRender::isDeepOutput() const
+{
+    const KnobChoicePtr outputKind = _outputKind.lock();
+
+    return outputKind && (outputKind->getActiveEntry().id == "deep");
+}
+
+DataKindEnum
+USDRender::resolveOutputDataKind(bool* isAmbiguous) const
+{
+    if (isAmbiguous) {
+        *isAmbiguous = false;
+    }
+
+    return isDeepOutput() ? eDataKindDeep : eDataKindImage;
+}
+
+void
+USDRender::refreshOutputDataKind()
+{
+    const NodePtr node = getNode();
+
+    if (node && (node->getEffectiveOutputDataKind() != resolveOutputDataKind(nullptr))) {
+        node->invalidateEffectiveOutputDataKindCache();
+    }
 }
 
 bool
@@ -381,6 +502,14 @@ USDRender::knobChanged(KnobI* k,
 {
     KnobChoicePtr renderer = _renderer.lock();
     KnobChoicePtr settingsPrim = _settingsPrim.lock();
+    KnobChoicePtr outputKind = _outputKind.lock();
+
+    if (outputKind && (k == outputKind.get())) {
+        refreshOutputDataKind();
+        refreshDeepContentVisibility();
+
+        return true;
+    }
 
     if (renderer && (k == renderer.get())) {
         updateRefinementKnobs();
@@ -489,6 +618,12 @@ USDRender::onNodeHashChanged(U64 hash)
     // to hold, and a camera edit, which moves the hash only, must find the spec under that scope.
     NativeEffectBase::onNodeHashChanged(hash);
     scheduleSettingsPrimMenuRefresh();
+}
+
+void
+USDRender::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
 }
 
 void
@@ -603,6 +738,7 @@ std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::atomic<std::uint64_t> gSettingsSummaryCorrections { 0 };
 std::atomic<bool> gSettingsScopeStoreHookSet { false };
 std::mutex gSettingsScopeStoreHookMutex;
 std::function<void(double)> gSettingsScopeStoreHook;
@@ -760,6 +896,7 @@ USDRender::settingsScopeKey(double time,
     h.appendI64(view.value());
     h.appendString(settingsPrimOverride());
     h.appendString(rendererOverride());
+    h.appendU64(settingsAvailabilityGeneration());
     AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
     h.appendDouble(project ? project->getProjectFrameRate() : 24.);
@@ -795,6 +932,50 @@ std::uint64_t
 USDRender::settingsSummaryJoinCount()
 {
     return gSettingsSummaryJoins.load();
+}
+
+std::uint64_t
+USDRender::settingsSummaryCorrectionCount()
+{
+    return gSettingsSummaryCorrections.load();
+}
+
+U64
+USDRender::settingsAvailabilityGeneration() const
+{
+    return (rendererOverride() == kRenderDelegateSceneDefaultId) ? RenderDelegates::availabilityGeneration() : 0;
+}
+
+void
+USDRender::adoptSettingsGeneration(U64 generation) const
+{
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        // The availability counter only moves forward, so a non-zero generation behind it was read
+        // before a toggle; adopting it could replace a newer generation another thread adopted.
+        if ((generation == _settingsSummariesGeneration) || (generation && (generation < RenderDelegates::availabilityGeneration()))) {
+            return;
+        }
+        _settingsSummariesGeneration = generation;
+        _settingsSummaries.clear();
+        _settingsSummariesGiven.clear();
+    }
+    // The node's hash folds the generation in, but nothing recomputes it when only the
+    // availability moved. A move to 0 comes from a Renderer knob edit, which moved the hash itself.
+    if (!generation || !QCoreApplication::instance()) {
+        return;
+    }
+    const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
+        const std::shared_ptr<const EffectInstance> self = weakThis.lock();
+        const USDRender* render = dynamic_cast<const USDRender*>(self.get());
+        const NodePtr node = render ? render->getNode() : NodePtr();
+        if (!isSettingsNodeLive(node)) {
+            return;
+        }
+        if (!node->refreshHashNow()) {
+            const_cast<USDRender*>(render)->invalidateOutputMetadata();
+        } }, Qt::QueuedConnection);
 }
 
 void
@@ -860,6 +1041,7 @@ USDRender::settingsPrimDigest(const ActiveSettings& active) const
     h.appendString(active.settingsPrimPath.GetString());
     h.appendString(settingsPrimOverride());
     h.appendString(rendererOverride());
+    h.appendU64(settingsAvailabilityGeneration());
     AppInstancePtr app = getApp();
     h.appendDouble((app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.);
 
@@ -1007,6 +1189,8 @@ USDRender::summarizeSettings(double time,
     U64 scopeKey = 0;
     bool scoped = false;
     U64 hash = 0;
+    // Taken before anything reads the availability: a summary read across a move of it is not kept.
+    const U64 generation = settingsAvailabilityGeneration();
     if (load == eSettingsLoadSettingsPrim) {
         const NodePtr node = getNode();
         hash = node ? node->getHashValue() : 0;
@@ -1054,7 +1238,7 @@ USDRender::summarizeSettings(double time,
     }
     // A failed read is tried again: what failed it, such as a layer that does not compose, may lie
     // outside the settings prim.
-    if (digest && summary.read) {
+    if (digest && summary.read && (settingsAvailabilityGeneration() == generation)) {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         if (_settingsSummariesByContent.size() >= kMaxSettingsSummaries) {
             _settingsSummariesByContent.clear();
@@ -1089,6 +1273,8 @@ USDRender::getSettingsSummary(double time,
                               ViewIdx view) const
 {
     const std::pair<double, int> key(time, view.value());
+    const U64 generation = settingsAvailabilityGeneration();
+    adoptSettingsGeneration(generation);
     const NodePtr node = getNode();
     const U64 hash = node ? node->getHashValue() : 0;
     const bool mainThread = onMainThread();
@@ -1104,20 +1290,20 @@ USDRender::getSettingsSummary(double time,
             _settingsSummariesGiven.clear();
         }
         std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
-        if (found != _settingsSummaries.end()) {
+        if ((found != _settingsSummaries.end()) && (generation == _settingsSummariesGeneration)) {
             return found->second;
         }
     }
     // Known without evaluating the scene, so the main thread needs no provisional summary.
     SettingsSummary scopedSummary;
     if (scoped && findScopedSettingsSummary(scopeKey, &scopedSummary)) {
-        storeSettingsSummary(hash, time, view, scopedSummary);
+        storeSettingsSummary(hash, generation, time, view, scopedSummary);
 
         return scopedSummary;
     }
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
-        if (hash == _settingsSummariesHash) {
+        if ((hash == _settingsSummariesHash) && (generation == _settingsSummariesGeneration)) {
             std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
             if (found != _settingsSummaries.end()) {
                 return found->second;
@@ -1222,11 +1408,16 @@ USDRender::readGivenSettingsSummaries() const
         }
         bool found = false;
         std::pair<double, int> key;
+        std::vector<std::pair<double, int>> left;
         {
             std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
             for (std::map<std::pair<double, int>, GivenSettingsSummary>::iterator it = _settingsSummariesGiven.begin(); it != _settingsSummariesGiven.end();) {
-                // Given under a hash the node left: its readers ask again under the new one.
+                // Given under a hash the node left. A hash moved by the read's own evaluation of the
+                // input, as a reader's first walk of its file moves it, has no edit behind it that
+                // would make the readers ask again: they are corrected by a later read.
                 if (it->second.hash != hash) {
+                    holdGivenSettingsSummary(it->first, it->second.summary);
+                    left.push_back(it->first);
                     it = _settingsSummariesGiven.erase(it);
                     continue;
                 }
@@ -1236,6 +1427,9 @@ USDRender::readGivenSettingsSummaries() const
                 }
                 ++it;
             }
+        }
+        for (const std::pair<double, int>& frame : left) {
+            rereadSettingsSummary(frame.first, ViewIdx(frame.second));
         }
         if (!found && !rereads.empty()) {
             key = *rereads.begin();
@@ -1281,6 +1475,8 @@ USDRender::readSettingsSummary(U64 hash,
     const std::chrono::milliseconds kJoinLimit(5000);
     const std::tuple<U64, double, int> reading(hash, time, view.value());
     const std::pair<double, int> key(time, view.value());
+    const U64 generation = settingsAvailabilityGeneration();
+    adoptSettingsGeneration(generation);
     // The other read may wait on a layer reload, which waits for the read scope this thread holds.
     const bool mayWait = !SceneWriteBarrier::isReadingOnThisThread();
     const std::chrono::steady_clock::time_point giveUp = std::chrono::steady_clock::now() + kJoinLimit;
@@ -1292,7 +1488,7 @@ USDRender::readSettingsSummary(U64 hash,
             waited = true;
             _settingsSummaryReadDone.wait_until(locker, giveUp);
         }
-        if (waited && (hash == _settingsSummariesHash)) {
+        if (waited && (hash == _settingsSummariesHash) && (generation == _settingsSummariesGeneration)) {
             std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
             if (found != _settingsSummaries.end()) {
                 ++gSettingsSummaryJoins;
@@ -1325,49 +1521,97 @@ USDRender::readSettingsSummary(U64 hash,
     // A read the request cancelled says nothing of the settings, and stored it would give every later
     // reader of this frame the project's format.
     if (summary.read || !aborted()) {
-        storeSettingsSummary(hash, time, view, summary);
+        storeSettingsSummary(hash, generation, time, view, summary);
     }
 
     return summary;
 }
 
 void
+USDRender::holdGivenSettingsSummary(const std::pair<double, int>& key,
+                                    const SettingsSummary& summary) const
+{
+    if ((_settingsSummariesHeld.size() >= kMaxSettingsSummaries) && !_settingsSummariesHeld.count(key)) {
+        _settingsSummariesHeld.clear();
+    }
+    _settingsSummariesHeld[key] = summary;
+}
+
+void
 USDRender::storeSettingsSummary(U64 hash,
+                                U64 generation,
                                 double time,
                                 ViewIdx view,
                                 const SettingsSummary& summary) const
 {
     const std::pair<double, int> key(time, view.value());
     bool differs = false;
+    bool reread = false;
     const NodePtr node = getNode();
     const bool nodeAtHash = node && (node->getHashValue() == hash);
+    const U64 currentGeneration = settingsAvailabilityGeneration();
+    adoptSettingsGeneration(currentGeneration);
+    std::vector<std::pair<double, int>> left;
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        // A worker's read under a hash the main thread has not asked under yet, as when the hash moved
+        // during an earlier read: the summaries kept are of the hash the node left.
+        if (nodeAtHash && (hash != _settingsSummariesHash) && (generation == currentGeneration) && (generation == _settingsSummariesGeneration)) {
+            _settingsSummariesHash = hash;
+            _settingsSummaries.clear();
+            for (std::map<std::pair<double, int>, GivenSettingsSummary>::iterator it = _settingsSummariesGiven.begin(); it != _settingsSummariesGiven.end();) {
+                if (it->second.hash == hash) {
+                    ++it;
+                    continue;
+                }
+                holdGivenSettingsSummary(it->first, it->second.summary);
+                // This frame's readers are corrected by this store.
+                if (it->first != key) {
+                    left.push_back(it->first);
+                }
+                it = _settingsSummariesGiven.erase(it);
+            }
+        }
         std::map<std::pair<double, int>, GivenSettingsSummary>::iterator given = _settingsSummariesGiven.find(key);
         const bool givenForHash = (given != _settingsSummariesGiven.end()) && (given->second.hash == hash);
         // A summary of a scene that moved while it was read must not be served under the newer hash.
-        if (!nodeAtHash || (hash != _settingsSummariesHash)) {
+        if (!nodeAtHash || (hash != _settingsSummariesHash) || (generation != currentGeneration) || (generation != _settingsSummariesGeneration)) {
             if (givenForHash) {
+                holdGivenSettingsSummary(key, given->second.summary);
                 _settingsSummariesGiven.erase(given);
             }
-
-            return;
-        }
-        if (_settingsSummaries.size() >= kMaxSettingsSummaries) {
-            _settingsSummaries.clear();
-        }
-        _settingsSummaries[key] = summary;
-        // The stand-in for frames not read yet: a failed read of one frame says nothing of the others.
-        if (summary.read) {
-            _lastSettingsSummary = summary;
-            _hasLastSettingsSummary = true;
-        }
-        if (givenForHash) {
-            differs = !(given->second.summary == summary);
-            _settingsSummariesGiven.erase(given);
+            reread = _settingsSummariesHeld.count(key) > 0;
+        } else {
+            if (_settingsSummaries.size() >= kMaxSettingsSummaries) {
+                _settingsSummaries.clear();
+            }
+            _settingsSummaries[key] = summary;
+            // The stand-in for frames not read yet: a failed read of one frame says nothing of the others.
+            if (summary.read) {
+                _lastSettingsSummary = summary;
+                _hasLastSettingsSummary = true;
+            }
+            if (givenForHash) {
+                differs = !(given->second.summary == summary);
+                _settingsSummariesGiven.erase(given);
+            }
+            std::map<std::pair<double, int>, SettingsSummary>::iterator held = _settingsSummariesHeld.find(key);
+            if (held != _settingsSummariesHeld.end()) {
+                differs = differs || !(held->second == summary);
+                _settingsSummariesHeld.erase(held);
+            }
         }
     }
+    for (const std::pair<double, int>& frame : left) {
+        rereadSettingsSummary(frame.first, ViewIdx(frame.second));
+    }
+    if (reread) {
+        rereadSettingsSummary(time, view);
+
+        return;
+    }
     if (differs && QCoreApplication::instance()) {
+        ++gSettingsSummaryCorrections;
         const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
         QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
             const std::shared_ptr<const EffectInstance> self = weakThis.lock();
@@ -1554,6 +1798,7 @@ USDRender::specAovs(double time,
         return given;
     }
     ++gSpecAovsComputations;
+    const utilityProfile::Span timed("spec_aovs");
     ActiveSettings read;
     if (!active) {
         ++gSpecAovsReads;
@@ -1851,6 +2096,7 @@ USDRender::appendNodeContentHash(ContentHasher& h) const
     const HashNamespacesConstPtr table = input ? input->getHashNamespaces() : HashNamespacesConstPtr();
 
     h.appendString("renderSettings");
+    h.appendU64(settingsAvailabilityGeneration());
     if (!table) {
         h.appendBool(false);
 
@@ -2172,6 +2418,7 @@ USDRender::deriveOutputMetadata(double time,
 
         return metadata;
     }
+    const utilityProfile::Span timed("prim_id_table");
     EffectInstancePtr input = getInput(0);
     ScenePayload scene;
     std::string error;
@@ -2210,6 +2457,22 @@ struct USDRender::RenderSetup {
     PXR_NS::SdfPathVector domes;
     PXR_NS::SdfPath settingsPrimPath;
     std::shared_ptr<const SpecAovs> spec;
+    // The settings prim's disableMotionBlur, which closes the camera's shutter on purpose.
+    bool disableMotionBlur = false;
+    // The settings prim's storm:samples and storm:motionBlur.
+    int stormSamples = 1;
+    bool stormMotionBlur = false;
+    // Kept apart from warning because a camera-only change reads it again on a kept setup.
+    std::string shutterWarning;
+
+    std::string warnings() const
+    {
+        if (shutterWarning.empty()) {
+            return warning;
+        }
+
+        return warning.empty() ? shutterWarning : warning + "\n" + shutterWarning;
+    }
 };
 
 namespace {
@@ -2570,9 +2833,12 @@ USDRender::readSetupCamera(ActiveSettings* active,
     const PXR_NS::SdfPath& cameraPath = setup->cameraPath;
     setup->request.time = active->time;
     setup->request.frustum = PXR_NS::GfFrustum();
+    setup->request.exposureScale = 1.;
     setup->request.shutterOpen = 0.;
     setup->request.shutterClose = 0.;
     setup->request.cameraMotion.clear();
+    setup->request.subSamples.clear();
+    setup->shutterWarning.clear();
     if (cameraPath.IsEmpty()) {
         return true;
     }
@@ -2582,6 +2848,9 @@ USDRender::readSetupCamera(ActiveSettings* active,
         return false;
     }
     const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
+    if (setup->request.renderer != kRenderDelegateUtilityId) {
+        setup->request.exposureScale = CameraExposureOps::read(camera, active->time).scale;
+    }
     double shutterOpen = 0.;
     double shutterClose = 0.;
     (void)camera.GetShutterOpenAttr().Get(&shutterOpen, active->time);
@@ -2609,6 +2878,50 @@ USDRender::readSetupCamera(ActiveSettings* active,
         if (std::all_of(motion.begin(), motion.end(), [&motion](const std::pair<double, PXR_NS::GfFrustum>& s) { return s.second == motion.front().second; })) {
             motion.clear();
         }
+    }
+
+    return readSetupSubSamples(*active, setup, error);
+}
+
+bool
+USDRender::readSetupSubSamples(const ActiveSettings& active,
+                               RenderSetup* setup,
+                               std::string* error) const
+{
+    const int samples = setup->stormSamples;
+    if (active.time.IsDefault() || !RenderDelegates::isStorm(setup->request.renderer)) {
+        return true;
+    }
+    const double shutterOpen = setup->request.shutterOpen;
+    const double shutterClose = setup->request.shutterClose;
+    const bool motionBlur = setup->stormMotionBlur && !setup->disableMotionBlur;
+    if (motionBlur && StormSampling::closedShutter(shutterOpen, shutterClose)) {
+        setup->shutterWarning = tr("Motion Blur is on, but the shutter of the camera at %1 is closed (shutter:close %2 is not after "
+                                   "shutter:open %3): Storm's samples smooth edges and blur nothing.")
+                                    .arg(QString::fromStdString(setup->cameraPath.GetString()))
+                                    .arg(shutterClose)
+                                    .arg(shutterOpen)
+                                    .toStdString();
+    }
+    if (samples <= 1) {
+        return true;
+    }
+    const std::vector<StormSampling::SubSample> schedule = StormSampling::schedule(samples, motionBlur, shutterOpen, shutterClose);
+    std::vector<HydraRender::SubSample>& subSamples = setup->request.subSamples;
+    subSamples.reserve(schedule.size());
+    for (std::size_t i = 0; i < schedule.size(); ++i) {
+        const StormSampling::SubSample& entry = schedule[i];
+        HydraRender::SubSample sub;
+        sub.time = PXR_NS::UsdTimeCode(active.time.GetValue() + entry.timeOffset);
+        sub.jitter = PXR_NS::GfVec2d(entry.jitterX, entry.jitterY);
+        // Storm reads the scene camera at each pass's time itself: only the last pass's frustum is
+        // used, to turn its depth back into distances.
+        if ((entry.timeOffset == 0.) || (i + 1 < schedule.size())) {
+            sub.frustum = setup->request.frustum;
+        } else if (!HydraRender::cameraFrustum(active.stage, setup->cameraPath, sub.time, setup->cameraAspect, setup->fit, &sub.frustum, error)) {
+            return false;
+        }
+        subSamples.push_back(sub);
     }
 
     return true;
@@ -2686,6 +2999,9 @@ USDRender::readRenderSetup(double time,
     if (active.prim) {
         setup->request.settings = RenderSettingsPrim::settings(active.prim.GetPrim(), active.renderer, active.time);
     }
+    if (RenderDelegates::isStorm(active.renderer)) {
+        readStormSettings(&setup->request.settings, &setup->stormSamples, &setup->stormMotionBlur);
+    }
     const RectD canonical = Format(format, par).toCanonicalFormat();
     const RectI shown = canonical.toPixelEnclosing(level, par);
     setup->pixels = withOverscan(canonical, utilityOverscan(active.renderer, setup->request.settings), par).toPixelEnclosing(level, par);
@@ -2701,6 +3017,9 @@ USDRender::readRenderSetup(double time,
     // lacks is left out rather than failing an asset that has none.
     const bool bake = utilityUvUnwrap(active.renderer, setup->request.settings);
     PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
+    if (cameraPath.IsEmpty() && active.prim && !bake) {
+        return failWith(tr("The render settings prim at %1 names no camera to render through.").arg(primPath).toStdString());
+    }
     if (cameraPath.IsEmpty()) {
         const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
         if (!cameras.empty()) {
@@ -2740,6 +3059,7 @@ USDRender::readRenderSetup(double time,
     setup->cameraAspect = (format.width() * par) / format.height();
     setup->fit = fit;
     setup->settingsPrimPath = active.prim ? active.prim.GetPath() : PXR_NS::SdfPath();
+    setup->disableMotionBlur = active.prim && active.standard.disableMotionBlur;
     if (cameraPath.IsEmpty()) {
         setup->request.frustum = PXR_NS::GfFrustum();
 
@@ -2760,12 +3080,98 @@ USDRender::readRenderSetup(double time,
     }
     setup->domes = RenderSettingsPrim::domeLights(stage);
     RenderSettingsPrim::addDomeLightCameraVisibility(stage, setup->domes, active.time, &setup->request.settings);
+    if (RenderDelegates::isStorm(active.renderer)) {
+        // Storm would expose its surfaces but neither its volumes nor a visible dome. Off whatever the
+        // camera's exposure is, as a changed setting makes the engine again.
+        setup->request.settings[PXR_NS::HdRenderSettingsTokens->enableExposureCompensation.GetString()] = PXR_NS::VtValue(false);
+    }
     setup->request.camera = cameraPath;
     setup->request.fit = fit;
     setup->request.pixelAspect = par;
 
     return readSetupCamera(&active, setup, error);
 } // USDRender::readRenderSetup
+
+bool
+USDRender::getOverlayCamera(double time,
+                            ViewIdx view,
+                            SceneRenderCamera* camera,
+                            std::string* error) const
+{
+    ActiveSettings active;
+    if (!readActiveSettings(time, view, eSettingsLoadEverything, &active, error)) {
+        return false;
+    }
+    // The format, camera and fit as readRenderSetup() reads them.
+    RectI format;
+    double par = 1.;
+    if (active.prim) {
+        const PXR_NS::GfVec2i& resolution = active.standard.resolution;
+        if ((resolution[0] <= 0) || (resolution[1] <= 0) || (active.standard.pixelAspectRatio <= 0.f)) {
+            *error = tr("The render settings prim asks for an empty image.").toStdString();
+
+            return false;
+        }
+        format = RectI(0, 0, resolution[0], resolution[1]);
+        par = active.standard.pixelAspectRatio;
+    } else {
+        Format projectFormat;
+        getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
+        format = projectFormat;
+        par = projectFormat.getPixelAspectRatio();
+    }
+    if (format.isNull()) {
+        *error = tr("The format is empty.").toStdString();
+
+        return false;
+    }
+    PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
+    if (cameraPath.IsEmpty()) {
+        const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(active.stage);
+        if (cameras.empty()) {
+            *error = tr("The input scene has no camera to render through.").toStdString();
+
+            return false;
+        }
+        cameraPath = cameras.front();
+    }
+    HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
+    if (active.prim) {
+        (void)fitModeForPolicy(active.standard.aspectRatioConformPolicy, &fit);
+    }
+    const double aspect = (format.width() * par) / format.height();
+    if (!SceneProjectionCameras::computeProjector(active.stage, cameraPath, active.time, aspect, fit, &camera->worldToFrame, &camera->origin, error)) {
+        return false;
+    }
+    camera->scene = active.scene;
+    camera->loadSet = SceneLoadSet::everything();
+    camera->time = active.time;
+    camera->camera = cameraPath;
+    camera->format = Format(format, par).toCanonicalFormat();
+    // The meshes the render draws: instanced ones too, hidden ones and purposes turned off not.
+    camera->meshes.clear();
+    const unsigned purposes = primIdPurposesOf(_renderPurpose, _proxyPurpose, _guidePurpose);
+    const PXR_NS::UsdPrimRange range(active.stage->GetPseudoRoot(), PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate));
+    for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+        const PXR_NS::UsdGeomImageable imageable(*it);
+        PXR_NS::TfToken visibility;
+        if (imageable && imageable.GetVisibilityAttr().Get(&visibility, active.time) && (visibility == PXR_NS::UsdGeomTokens->invisible)) {
+            it.PruneChildren();
+            continue;
+        }
+        if (!it->IsA<PXR_NS::UsdGeomMesh>()) {
+            continue;
+        }
+        const PXR_NS::TfToken purpose = imageable.ComputePurpose();
+        if (((purpose == PXR_NS::UsdGeomTokens->render) && !(purposes & ePrimIdPurposeRender)) || ((purpose == PXR_NS::UsdGeomTokens->proxy) && !(purposes & ePrimIdPurposeProxy))
+            || ((purpose == PXR_NS::UsdGeomTokens->guide) && !(purposes & ePrimIdPurposeGuide))) {
+            continue;
+        }
+        camera->meshes.push_back(it->GetPath());
+    }
+
+    return true;
+} // USDRender::getOverlayCamera
 
 StatusEnum
 USDRender::render(const RenderActionArgs& args)
@@ -2776,6 +3182,10 @@ USDRender::render(const RenderActionArgs& args)
 
         return eStatusFailed;
     };
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
 
     RenderSetup setup;
     std::string error;
@@ -2787,6 +3197,7 @@ USDRender::render(const RenderActionArgs& args)
         return fail(error);
     }
     HydraRender::Request& request = setup.request;
+    request.mtlxColour = mtlxColour();
     request.aovPixels = std::set<PXR_NS::TfToken>();
     for (std::size_t i = 0; setup.spec && (i < setup.spec->aovs.size()); ++i) {
         for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
@@ -2809,7 +3220,7 @@ USDRender::render(const RenderActionArgs& args)
 
         return std::string();
     };
-    request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
+    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const U64 renderHash = getRenderHash();
@@ -2974,7 +3385,7 @@ USDRender::render(const RenderActionArgs& args)
             }
         });
     }
-    std::string warning = setup.warning;
+    std::string warning = setup.warnings();
     const std::string aovWarning = followRenderedAovs(getRenderHash(), args.time, args.view, setup, result);
     if (!aovWarning.empty()) {
         warning = warning.empty() ? aovWarning : warning + "\n" + aovWarning;
@@ -2983,10 +3394,222 @@ USDRender::render(const RenderActionArgs& args)
     if (!lossWarning.empty()) {
         warning = warning.empty() ? lossWarning : warning + "\n" + lossWarning;
     }
-    showRenderMessages(warning, result.warning, result.errors, result.device);
+    showRenderMessages(warning, result.warning, result.info, result.errors, result.device);
 
     return eStatusOK;
 } // USDRender::render
+
+void
+USDRender::deepChannelPlan(const SpecAovs* spec,
+                           bool opacityOnly,
+                           std::vector<DeepChannel>* plan)
+{
+    plan->clear();
+    if (opacityOnly) {
+        plan->push_back({ "A", "A", false });
+
+        return;
+    }
+    for (const char* name : { "R", "G", "B", "A" }) {
+        plan->push_back({ name, name, name[0] != 'A' });
+    }
+    const auto addLayer = [plan](const PXR_NS::TfToken& aovName, const ImageLayerDesc& layer) {
+        // The delegate names the deep channels of an AOV after the layer it gives the AOV itself.
+        const std::string ownPrefix = layer.getLayerID() + ".";
+        const std::string deepPrefix = AovLayers::layerName(aovName.GetString(), "") + ".";
+        const bool light = AovLayers::isLight(aovName.GetString());
+        for (int c = 0; c < layer.getNumComponents(); ++c) {
+            const std::string destination = DeepLayers::channelName(layer, c);
+            if (destination.empty()) {
+                continue;
+            }
+            bool present = false;
+            for (const DeepChannel& have : *plan) {
+                present = present || (have.name == destination);
+            }
+            if (present) {
+                continue;
+            }
+            const std::string source = (destination.compare(0, ownPrefix.size(), ownPrefix) == 0) ? deepPrefix + destination.substr(ownPrefix.size()) : destination;
+            plan->push_back({ destination, source, light && (c < 3) });
+        }
+    };
+    for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->aovs.size()); ++i) {
+        const SpecAovs::Entry& entry = spec->aovs[i];
+        if (entry.declared) {
+            addLayer(entry.aov.name, entry.layer);
+        }
+    }
+    // The AOVs every render has are not in aovs; colour and depth are the plan's own channels already.
+    for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->builtInAovs.size()); ++i) {
+        const PXR_NS::TfToken& aovName = spec->builtInAovs[i].name;
+        const std::map<PXR_NS::TfToken, std::string>::const_iterator layerId = spec->builtInLayers.find(aovName);
+        if (layerId == spec->builtInLayers.end()) {
+            continue;
+        }
+        if (layerId->second == primIdLayer().getLayerID()) {
+            addLayer(aovName, primIdLayer());
+        } else if (layerId->second == normalLayer().getLayerID()) {
+            addLayer(aovName, normalLayer());
+        }
+    }
+}
+
+void
+USDRender::getDeepLayers(double time,
+                         ViewIdx view,
+                         std::list<ImageLayerDesc>* layers)
+{
+    layers->clear();
+    const std::shared_ptr<const SpecAovs> spec = specAovs(time, view, nullptr);
+    std::vector<DeepChannel> plan;
+    deepChannelPlan(spec.get(), isOpacityOnlyOutput(), &plan);
+    std::vector<std::string> names;
+    for (const DeepChannel& channel : plan) {
+        names.push_back(channel.name);
+    }
+    DeepLayers::groupDeepChannels(names, layers);
+}
+
+StatusEnum
+USDRender::renderDeep(const DeepRenderActionArgs& args)
+{
+    auto fail = [this](const std::string& message) {
+        setPersistentMessage(eMessageTypeError, message);
+
+        return eStatusFailed;
+    };
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
+
+    RenderSetup setup;
+    std::string error;
+    if (!prepareRender(args.time, args.view, args.mipmapLevel, false, &setup, &error)) {
+        return fail(error);
+    }
+    HydraRender::Request& request = setup.request;
+    HydraRender::Aov deepAov;
+    deepAov.name = CyclesAovs::isCycles(request.renderer) ? CyclesAovs::deepAov() : PXR_NS::TfToken("deep");
+    const bool opacityOnly = isOpacityOnlyOutput();
+    if (opacityOnly) {
+        // No flat AOV is read for it, so none is drawn beside the deep pass.
+        request.aovs.clear();
+        deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+    }
+    // The flat AOVs only name the per-sample ones: no pixel of theirs is read, so a delegate need not draw them.
+    deepAov.settings[kHydraDeepAovSettingFlatUnread] = PXR_NS::VtValue(true);
+    request.aovs.push_back(deepAov);
+    request.aovPixels = std::set<PXR_NS::TfToken>();
+    request.planes = 1u << HydraRender::ePlaneColor;
+    const std::vector<std::string> liveTextureUris = setup.liveTextureUris;
+    const auto noRoom = [liveTextureUris]() {
+        for (const std::string& uri : liveTextureUris) {
+            const std::string message = LiveTextureStore::instance().getNoRoom(uri);
+            if (!message.empty()) {
+                return message;
+            }
+        }
+
+        return std::string();
+    };
+    request.aborted = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
+    request.interactive = rendersForViewer();
+    request.threads = appPTR->getStableNCPUsForEffect();
+
+    HydraRender::Result result;
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const std::string noRoomMessage = noRoom();
+    if (!noRoomMessage.empty()) {
+        return fail(noRoomMessage);
+    }
+    if (!rendered) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail(error);
+    }
+
+    const HydraDeepBuffer& deep = result.deep;
+    if (!deep.valid()) {
+        const std::string rendererId = setup.spec ? setup.spec->renderer : std::string();
+        std::string rendererName = rendererId;
+        for (const RenderDelegates::Delegate& delegate : RenderDelegates::list()) {
+            if (delegate.id == rendererId) {
+                rendererName = delegate.displayName;
+            }
+        }
+
+        if (result.deepLayoutVersion) {
+            return fail(tr("%1 hands out deep data in layout version %2, but Natron reads layout version %3: %1 was built against another HydraDeepBuffer.h.")
+                            .arg(QString::fromStdString(rendererName))
+                            .arg(*result.deepLayoutVersion)
+                            .arg(HydraDeepBuffer::kLayoutVersion)
+                            .toStdString());
+        }
+        QString message = tr("%1 does not render deep data; choose a renderer that does or set Output to Image.").arg(QString::fromStdString(rendererName));
+        if (!result.deepFailure.empty()) {
+            message += QString::fromUtf8(" (") + QString::fromStdString(result.deepFailure) + QString::fromUtf8(")");
+        }
+
+        return fail(message.toStdString());
+    }
+
+    std::vector<DeepChannel> plan;
+    deepChannelPlan(setup.spec.get(), opacityOnly, &plan);
+    std::vector<std::string> channelNames;
+    std::vector<int> sources;
+    std::vector<float> scales;
+    int alphaChannelIndex = 0;
+    for (std::size_t c = 0; c < plan.size(); ++c) {
+        channelNames.push_back(plan[c].name);
+        sources.push_back(deep.channelIndex(plan[c].source));
+        scales.push_back(plan[c].light ? (float)request.exposureScale : 1.f);
+        if (plan[c].name == "A") {
+            alphaChannelIndex = (int)c;
+        }
+    }
+    const int zIndex = deep.channelIndex("Z");
+    const int zBackIndex = deep.channelIndex("ZBack");
+    if ((zIndex < 0) || (sources[(std::size_t)alphaChannelIndex] < 0)) {
+        return fail(tr("The deep output of the renderer has no Z or alpha channel.").toStdString());
+    }
+
+    const RectI pixels = setup.pixels;
+    const auto inside = [&deep, &pixels](int x, int y) {
+        return (x >= pixels.x1) && (y >= pixels.y1) && ((x - pixels.x1) < (int)deep.width) && ((y - pixels.y1) < (int)deep.height);
+    };
+
+    clearPersistentMessage(false);
+
+    // The delegate gives a pixel's samples nearest first, which the output keeps; whether they
+    // overlap is the delegate's to say, so the result is not claimed tidy.
+    return renderDeepTwoPass(args, channelNames, alphaChannelIndex, [&deep, &inside, &pixels](int x, int y) -> U32 { return inside(x, y) ? (U32)deep.sampleCount((std::uint32_t)(x - pixels.x1), (std::uint32_t)(y - pixels.y1)) : 0u; }, [&](int x, int y, const MutableDeepPixelView& out) {
+        if (!inside(x, y)) {
+            return;
+        }
+        const std::uint32_t px = (std::uint32_t)(x - pixels.x1);
+        const std::uint32_t py = (std::uint32_t)(y - pixels.y1);
+        const float* z = deep.channel(zIndex, px, py);
+        const float* zback = (zBackIndex >= 0) ? deep.channel(zBackIndex, px, py) : z;
+        for (int s = 0; s < out.numSamples; ++s) {
+            out.z[s] = z[s];
+            out.zback[s] = zback[s];
+        }
+        for (int c = 0; c < out.numChannels; ++c) {
+            if (sources[(std::size_t)c] < 0) {
+                continue;
+            }
+            const float* values = deep.channel(sources[(std::size_t)c], px, py);
+            const float scale = scales[(std::size_t)c];
+            for (int s = 0; s < out.numSamples; ++s) {
+                // An id's bits may read as a denormal or a NaN, which even a multiply by 1 can change.
+                out.channels[c][s] = (scale != 1.f) ? values[s] * scale : values[s];
+            }
+        } });
+} // USDRender::renderDeep
 
 bool
 USDRender::progressive() const
@@ -3178,12 +3801,21 @@ USDRender::followRenderedAovs(U64 hash,
     }
     // The layers and metadata change under the same hash, and the readers are refreshed on the main thread.
     if (layersChanged || metadataChanged) {
-        QMetaObject::invokeMethod(this, [this, layersChanged]() {
-            invalidateOutputMetadata();
-            if (layersChanged) {
-                // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
-                refreshMetadataSideEffects();
-            } }, Qt::QueuedConnection);
+        const int changes = (layersChanged ? eAovRefreshLayers : 0) | (metadataChanged ? eAovRefreshMetadata : 0);
+        // A burst of frames (playback, prefetch) queues one refresh, not one per frame.
+        if (_aovRefreshPending.fetch_or(changes) == 0) {
+            QMetaObject::invokeMethod(this, [this]() {
+                // Taken before the invalidation: a frame stored after it queues another refresh.
+                const int pending = _aovRefreshPending.exchange(0);
+                invalidateOutputMetadata();
+                if (pending & eAovRefreshLayers) {
+                    // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
+                    refreshMetadataSideEffects();
+                } else {
+                    // The metadata revision invalidateOutputMetadata() moved refreshes a hidden panel when it is shown.
+                    Node::refreshShownSettingsPanels();
+                } }, Qt::QueuedConnection);
+        }
     }
     if (!rejected.isEmpty()) {
         formatWarnings.push_back(tr("No layer renders for the RenderVars %1.").arg(rejected.join(QString::fromUtf8(", "))));
@@ -3195,6 +3827,7 @@ USDRender::followRenderedAovs(U64 hash,
 void
 USDRender::showRenderMessages(const std::string& setupWarning,
                               const std::string& resultWarning,
+                              const std::string& info,
                               const std::string& errors,
                               const std::string& device)
 {
@@ -3204,7 +3837,10 @@ USDRender::showRenderMessages(const std::string& setupWarning,
     if (!resultWarning.empty()) {
         warning = warning.empty() ? resultWarning : warning + "\n" + resultWarning;
     }
-    const std::string rendered = device.empty() ? std::string() : "Rendered on " + device + ".";
+    std::string rendered = device.empty() ? std::string() : "Rendered on " + device + ".";
+    if (!info.empty()) {
+        rendered = rendered.empty() ? info : info + "\n" + rendered;
+    }
     if (!errors.empty()) {
         setPersistentMessage(eMessageTypeError, warning.empty() ? errors : errors + "\n" + warning);
     } else if (!warning.empty()) {
@@ -3218,6 +3854,15 @@ USDRender::showRenderMessages(const std::string& setupWarning,
     } else {
         showWarning(warning);
     }
+}
+
+std::shared_ptr<const MtlxColour>
+USDRender::mtlxColour() const
+{
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    return HydraRender::mtlxColourOf(project.get());
 }
 
 std::string
@@ -3346,12 +3991,17 @@ USDRender::renderGpu(const GpuRenderArgs& args)
 {
 #ifdef NATRON_HAVE_GPU
     const utilityProfile::Span timed("usdrender_region");
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
     // A failure here leaves no message: the frame renders again on the CPU, which reports it.
     RenderSetup setup;
     std::string error;
     if (!prepareRender(args.query.time, args.query.view, args.query.mappedScale.toMipmapLevel(), args.query.plane.getLayerID() == "primId", &setup, &error)) {
         return eStatusFailed;
     }
+    setup.request.aborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
     const ImageLayerDesc& plane = args.query.plane;
     HydraRender::PlaneWindow window;
     window.plane = plane.isColorLayer() ? HydraRender::ePlaneColor : (plane.getLayerID() == "depth") ? HydraRender::ePlaneDepth
@@ -3361,8 +4011,8 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     window.y1 = args.outputRect.y1 - setup.pixels.y1;
     window.x2 = args.outputRect.x2 - setup.pixels.x1;
     window.y2 = args.outputRect.y2 - setup.pixels.y1;
+    setup.request.mtlxColour = mtlxColour();
     if (setup.request.renderer == kRenderDelegateUtilityId) {
-        setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
         if (refines(args.refinement)) {
@@ -3378,14 +4028,14 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (info.partial && args.refinement) {
             args.refinement->markRefining(getNode().get(), info.samples, info.targetSamples);
         }
-        showRenderMessages(setup.warning, info.warning, info.errors, info.device);
+        showRenderMessages(setup.warnings(), info.warning, info.info, info.errors, info.device);
 
         return eStatusOK;
     }
     if (!HydraHandoff::instance().record(setup.request, window, args.context, args.output, args.outputRect, &error)) {
         return eStatusFailed;
     }
-    showWarning(setup.warning);
+    showWarning(setup.warnings());
 
     return eStatusOK;
 #else

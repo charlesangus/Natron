@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOPOLYREDUCE "GeoPolyReduce"
@@ -60,7 +61,7 @@
 #define kGeoPolyReduceParamRetainAttribute "retainAttribute"
 #define kGeoPolyReduceParamRetainWeight "retainWeight"
 #define kGeoPolyReduceParamUseUV "useUV"
-#define kGeoPolyReduceParamUVWeight "uvWeight"
+#define kGeoPolyReduceParamUVWeight "UVWeight"
 #define kGeoPolyReduceParamUseN "useN"
 #define kGeoPolyReduceParamNWeight "nWeight"
 #define kGeoPolyReduceParamUseCd "useCd"
@@ -185,9 +186,10 @@ public:
                        "back into quads. A Rest input measures the reduction on undeformed positions so it holds "
                        "steady across frames; a View input keeps more detail on the silhouette and front as seen "
                        "from its points.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPolyReduce.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -221,7 +223,7 @@ private:
                                    ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _target;
     KnobDoubleWPtr _percentage;
     KnobIntWPtr _finalCount;

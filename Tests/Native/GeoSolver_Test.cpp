@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <list>
 #include <map>
 #include <memory>
 #include <span>
@@ -65,6 +66,7 @@
 #include "Engine/Nodes/Loop/GeoSimCache.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -72,6 +74,7 @@
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewerInstance.h"
 
 NATRON_NAMESPACE_USING
 
@@ -280,7 +283,8 @@ protected:
                                           GeoDetailConstPtr* detail,
                                           std::string* error,
                                           bool byPassCache = true,
-                                          AbortableRenderInfoPtr abortInfo = AbortableRenderInfoPtr())
+                                          AbortableRenderInfoPtr abortInfo = AbortableRenderInfoPtr(),
+                                          const RenderContextPtr& context = RenderContextPtr())
     {
         if (!abortInfo) {
             abortInfo = AbortableRenderInfo::create(true, 0);
@@ -298,7 +302,7 @@ protected:
                                                  false /*draftMode*/,
                                                  RenderStatsPtr());
 
-        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), byPassCache), detail, error);
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), byPassCache, context), detail, error);
     }
 
     // The mean y of node's output at time, less the cube's.
@@ -331,6 +335,19 @@ protected:
         }
 
         return _cubePositions;
+    }
+
+    // The mean y of node's output at time as a viewer shows it, less the cube's; -1 for none.
+    double viewed(const NodePtr& node,
+                  double time)
+    {
+        std::vector<std::shared_ptr<const void>> held;
+        const RenderContextPtr context = LoopBlocks::stateContextOf(node, time, ViewIdx(0), &held);
+        GeoDetailConstPtr result;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &result, &error, true, AbortableRenderInfoPtr(), context)) << error;
+
+        return result ? meanY(positions(*result)) - meanY(cube()) : -1.;
     }
 
     U64 contentHash(const NodePtr& node,
@@ -635,6 +652,132 @@ TEST_F(GeoSolverTest, TheSolverPreviewsTheLastSubstepOfTheFrame)
     ASSERT_TRUE(substep != NULL);
     EXPECT_EQ((std::int64_t)7, std::get<std::int64_t>(*frame));
     EXPECT_EQ((std::int64_t)3, std::get<std::int64_t>(*substep));
+}
+
+TEST_F(GeoSolverTest, ABodyNodeViewedStartsFromTheFrameBeforeTheSolverKept)
+{
+    NodePtr move;
+    NodePtr sim = risingSolver(1., &move);
+    const RenderContextName hidden = GeoSolverEnd::hiddenVariable(solver(sim)->getLoopName());
+
+    // Nothing solved yet: the body shows its input stream, as with no solver around it.
+    std::vector<std::shared_ptr<const void>> held;
+    const RenderContextPtr unsolved = LoopBlocks::stateContextOf(move, 7., ViewIdx(0), &held);
+    EXPECT_TRUE(!unsolved || !unsolved->find(hidden));
+    EXPECT_TRUE(held.empty());
+    EXPECT_NEAR(1., viewed(move, 7.), 1e-4);
+
+    EXPECT_NEAR(9., rise(sim, 10.), 1e-3);
+    const std::uint64_t solved = solver(sim)->getSolvedFrameCount();
+    const RenderContextPtr context = LoopBlocks::stateContextOf(move, 7., ViewIdx(0), &held);
+    ASSERT_TRUE(context != NULL);
+    EXPECT_TRUE(context->find(hidden) != NULL);
+    EXPECT_EQ(1u, held.size());
+    // Frame 6 kept, one more rise: what the solve output at frame 7.
+    EXPECT_NEAR(6., viewed(move, 7.), 1e-4);
+    EXPECT_NEAR(rise(sim, 7.), viewed(move, 7.), 1e-4);
+    EXPECT_NEAR(9., viewed(move, 10.), 1e-4);
+    EXPECT_EQ(solved, solver(sim)->getSolvedFrameCount());
+
+    // The knobs' preview does not read the kept state.
+    const RenderContextPtr knobs = LoopBlocks::previewContextOf(move, 7.);
+    EXPECT_TRUE(!knobs || !knobs->find(hidden));
+
+    // Another view is another series, which kept nothing.
+    held.clear();
+    const RenderContextPtr otherView = LoopBlocks::stateContextOf(move, 7., ViewIdx(1), &held);
+    EXPECT_TRUE(!otherView || !otherView->find(hidden));
+
+    // A frame before which the solver kept nothing is not solved for the viewer.
+    EXPECT_NEAR(1., viewed(move, 15.), 1e-4);
+    EXPECT_EQ(solved, solver(sim)->getSolvedFrameCount());
+
+    solver(sim)->resetSimulation();
+    EXPECT_NEAR(1., viewed(move, 7.), 1e-4);
+
+    EXPECT_NEAR(9., rise(sim, 10.), 1e-3);
+    EXPECT_NEAR(6., viewed(move, 7.), 1e-4);
+    setDouble(move, kGeoTransformParamTranslate, 2., 1);
+    EXPECT_NEAR(2., viewed(move, 7.), 1e-4);
+}
+
+// An edit below the viewed node changes what the solver keeps, though not the viewed node: the
+// state from before it is no longer shown, and the viewer is among those the edit refreshes.
+TEST_F(GeoSolverTest, AnEditBelowAViewedBodyNodeDropsTheStateAndReachesItsViewer)
+{
+    NodePtr previous = begin(_cube);
+    NodePtr move = transform(previous);
+    setDouble(move, kGeoTransformParamTranslate, 1., 1);
+    NodePtr below = transform(move);
+    NodePtr sim = end(below);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    NodePtr elsewhere = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer && elsewhere);
+    connectNodes(move, viewer, 0, true);
+    connectNodes(_cube, elsewhere, 0, true);
+    const RenderContextName hidden = GeoSolverEnd::hiddenVariable(solver(sim)->getLoopName());
+
+    EXPECT_NEAR(9., rise(sim, 10.), 1e-3);
+    EXPECT_NEAR(6., viewed(move, 7.), 1e-4);
+
+    std::list<ViewerInstance*> refreshed;
+    below->hasViewersConnected(&refreshed);
+    EXPECT_EQ(1u, refreshed.size());
+    EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
+    refreshed.clear();
+    Node::getViewersDownstreamOf(std::list<NodePtr>(1, below), &refreshed);
+    EXPECT_EQ(1u, refreshed.size());
+    EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
+
+    setDouble(below, kGeoTransformParamTranslate, 0.5, 1);
+    std::vector<std::shared_ptr<const void>> held;
+    const RenderContextPtr context = LoopBlocks::stateContextOf(move, 7., ViewIdx(0), &held);
+    EXPECT_TRUE(!context || !context->find(hidden));
+    EXPECT_NEAR(1., viewed(move, 7.), 1e-4);
+
+    EXPECT_NEAR(1.5 * 9., rise(sim, 10.), 1e-3);
+    // Frame 6 kept five rises of 1.5; the viewed node adds its own 1.
+    EXPECT_NEAR(1.5 * 5. + 1., viewed(move, 7.), 1e-4);
+}
+
+// The state is looked up under the context the viewer shows the solver under: a solver inside a
+// GeoForEach shows its body as viewing the solver itself does, not as the iteration it last cooked.
+TEST_F(GeoSolverTest, ABodyNodeInsideAForEachShowsTheStateOfTheSolverAsViewed)
+{
+    NodePtr input = add(PLUGINID_NATRON_GEOFOREACHBEGIN);
+    ASSERT_TRUE(input != NULL);
+    connectNodes(_cube, input, 0, true);
+    setChoice(input, kGeoForEachBeginParamMethod, (int)eGeoForEachBeginFetchInput);
+    NodePtr previous = begin(input);
+    NodePtr move = transform(previous);
+    // Outside an iteration the knob reads its own value.
+    setDouble(move, kGeoTransformParamTranslate, 0.5, 1);
+    drive(move, kGeoTransformParamTranslate, 1, "loops.pieces.iteration", 1., 2.);
+    NodePtr sim = end(move);
+    NodePtr loop = add(PLUGINID_NATRON_GEOFOREACHEND);
+    ASSERT_TRUE(loop != NULL);
+    setString(loop, kGeoForEachEndParamLoopName, "pieces");
+    connectNodes(sim, loop, 0, true);
+    setChoice(loop, kGeoForEachEndParamIterationMethod, (int)eGeoForEachIterateCount);
+    setInt(loop, kGeoForEachEndParamIterations, 2);
+    const RenderContextName hidden = GeoSolverEnd::hiddenVariable(solver(sim)->getLoopName());
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(loop, 5., &result, &error)) << error;
+
+    // Each iteration kept frames under its own context, and the viewer shows neither.
+    std::vector<std::shared_ptr<const void>> held;
+    const RenderContextPtr unsolved = LoopBlocks::stateContextOf(move, 5., ViewIdx(0), &held);
+    EXPECT_TRUE(!unsolved || !unsolved->find(hidden));
+    EXPECT_NEAR(0.5, viewed(move, 5.), 1e-4);
+
+    // Solved under the context the viewer shows it under: the body shows that series.
+    EXPECT_NEAR(2., rise(sim, 5.), 1e-3);
+    const RenderContextPtr context = LoopBlocks::stateContextOf(move, 5., ViewIdx(0), &held);
+    ASSERT_TRUE(context != NULL);
+    EXPECT_TRUE(context->find(hidden) != NULL);
+    EXPECT_NEAR(2., viewed(move, 5.), 1e-4);
 }
 
 TEST_F(GeoSolverTest, TheKeptFramesAreThoseOfTheSeriesLastRendered)

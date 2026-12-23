@@ -34,6 +34,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEONORMALS "GeoNormals"
@@ -60,7 +61,7 @@ enum GeoNormalsWeightingEnum {
 
 /** @brief What GeoNormals computes; the defaults are the knobs' defaults. */
 struct GeoNormalsParams {
-    // A primitive group pattern (see geoSelectElements()); empty for every primitive.
+    // A primitive group pattern (see geoSelectGroupAs()); empty for every primitive.
     std::string group;
     GeoNormalsTargetEnum target = eGeoNormalsTargetPoints;
     GeoNormalsWeightingEnum weighting = eGeoNormalsWeightingArea;
@@ -98,9 +99,10 @@ public:
                        "the primitives. Vertex normals keep edges sharper than the cusp angle "
                        "hard. Polygons face the side from which their vertices turn "
                        "counter-clockwise.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoNormals.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -140,7 +142,7 @@ private:
 
     void updateVisibility();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _addNormalsTo;
     KnobChoiceWPtr _weighting;
     KnobDoubleWPtr _cuspAngle;

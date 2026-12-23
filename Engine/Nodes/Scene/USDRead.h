@@ -43,9 +43,9 @@
 #define kUSDReadParamFile "filename"
 #define kUSDReadParamFrameOffset "frameOffset"
 #define kUSDReadParamReload "reload"
-#define kUSDReadParamMatchUpAxis "matchUpAxis"
-#define kUSDReadParamMatchUnits "matchUnits"
-#define kUSDReadParamUseFileMetrics "useFileMetrics"
+#define kUSDReadParamMatchUpAxis "matchProjectUpAxis"
+#define kUSDReadParamMatchUnits "matchProjectUnits"
+#define kUSDReadParamUseFileMetrics "useFileMetricsForProject"
 #define kUSDReadParamInitialDraw "initialDraw"
 #define kUSDReadParamLevels "levels"
 #define kUSDReadParamToKind "toKind"
@@ -54,15 +54,15 @@
 #define kUSDReadInitialDrawLevels "levels"
 #define kUSDReadInitialDrawToKind "toKind"
 #define kUSDReadInitialDrawGeometry "geometry"
-#define kUSDReadInitialDrawLoadAndDraw "loadAndDraw"
+#define kUSDReadInitialDrawGeometryLoad "geometryLoad"
 
 NATRON_NAMESPACE_ENTER
 
 struct SceneLayerEdit;
 
 /**
- * @brief Reads a USD file (.usd, .usda, .usdc, .usdz) or, through USD's Alembic file-format
- * plug-in, an .abc file, as a scene.
+ * @brief Reads a USD file (.usd, .usda, .usdc, .usdz), a MaterialX file (.mtlx) or, through USD's
+ * Alembic file-format plug-in, an .abc file, as a scene.
  *
  * Its layer sublayers the file, so the file's prims keep their paths, and carries the file's
  * stage metadata (up axis, meters per unit, default prim, time codes per second). Time maps by
@@ -84,7 +84,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDREAD,
         .label = "USDRead",
-        .description = "Read a USD file (.usd, .usda, .usdc, .usdz) or an Alembic file (.abc) as a scene. "
+        .description = "Read a USD file (.usd, .usda, .usdc, .usdz), a MaterialX file (.mtlx) or an Alembic file (.abc) as a scene. "
                        "The file's prims keep their paths and the stage keeps the file's up axis and units, unless "
                        "Match Project Up Axis or Match Project Units converts them to the project's. "
                        "Time maps by seconds: a frame reads the file at the timecode of the same instant, "
@@ -92,6 +92,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_IO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDRead.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
     };
@@ -142,7 +143,7 @@ private:
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
 
-    // Use File's Metrics For Project is enabled while the File knob names a single file.
+    // Use File Metrics For Project is enabled while the File knob names a single file.
     void refreshUseFileMetricsEnabled();
 
     // Levels and To Kind show only for the Initial Draw that reads them.

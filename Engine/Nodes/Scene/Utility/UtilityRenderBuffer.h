@@ -55,6 +55,7 @@ class GpuDevice;
 class GpuKernel;
 class GpuKernelRegistry;
 class GpuRecordContext;
+struct GpuBinding;
 struct GpuStatus;
 }
 #endif
@@ -68,6 +69,33 @@ struct UtilityFilmKernels;
 // The kernels a device film runs, made once per device. Null with *status set when the device cannot make them.
 std::shared_ptr<const UtilityFilmKernels> makeUtilityFilmKernels(gpu::GpuDevice& device,
                                                                  gpu::GpuStatus* status);
+
+// A device film as a kernel other than the film's own accumulates into it, laid out as Kernels/FilmScatter.slang
+// reads and writes it. A dispatch binds at most bandRows rows of it, from a row bands start on.
+struct UtilityDeviceFilmTarget {
+    const gpu::GpuBuffer* pixels = nullptr;
+    const gpu::GpuBuffer* accumulation = nullptr;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t bandRows = 0;
+    // A miss's sample, as the film's clear value encodes it.
+    std::uint32_t clearValue[4] = {};
+
+    gpu::GpuBinding pixelsBand(std::uint32_t binding, std::uint32_t firstRow, std::uint32_t rows) const;
+    gpu::GpuBinding accumulationBand(std::uint32_t binding, std::uint32_t firstRow, std::uint32_t rows) const;
+};
+
+// Device picks as a kernel other than the picks' own keeps samples in them, laid out as Kernels/FilmPick.slang
+// reads and writes them; the fields after picks are its FilmPickParams' for the batch.
+struct UtilityDevicePicksTarget {
+    const gpu::GpuBuffer* picks = nullptr;
+    std::uint64_t bytes = 0;
+    std::uint32_t first = 0;
+    std::uint32_t fresh = 0;
+    std::uint32_t pixels = 0;
+    std::uint32_t misses[3] = {};
+    std::uint32_t planes[3] = {};
+};
 
 // Every pipeline of `kernels`.
 std::vector<std::shared_ptr<gpu::GpuKernel>> utilityFilmKernelList(const UtilityFilmKernels& kernels);
@@ -144,6 +172,8 @@ public:
 private:
     std::shared_ptr<UtilityDeviceFilm> _film;
 };
+
+#endif // NATRON_HAVE_GPU
 
 class UtilityRenderBuffer;
 class UtilityPickSnapshot;
@@ -265,6 +295,7 @@ private:
     unsigned int _height = 0;
 };
 #endif
+#ifdef NATRON_HAVE_GPU
 
 /**
  * @brief One frame's depth, prim id and instance id kept on the device: for each pixel of the window the frame
@@ -316,6 +347,15 @@ public:
                                const gpu::GpuBuffer& instanceId,
                                int y,
                                int rows);
+
+    /**
+     * @brief As recordBatch(), for a batch whose samples record() keeps itself: it records into context the
+     * dispatches that write the picks of target. After beginPass() only.
+     **/
+    gpu::GpuStatus recordBatchWith(gpu::GpuRecordContext& context,
+                                   int y,
+                                   int rows,
+                                   const std::function<gpu::GpuStatus(const UtilityDevicePicksTarget& target)>& record);
 
     // The pass begun last was drawn over the whole window.
     void endPass();
@@ -486,14 +526,16 @@ public:
      * @brief Adds a sample of weight to a pixel; null components is a miss, which counts as the last
      * clear() value. Filtered, the pixel is the weighted mean of its samples since that clear();
      * otherwise it is the value of the heaviest of them, as a mean of depths or ids would be a value
-     * no surface has. One outside the buffer is ignored. MT-safe for distinct pixels.
+     * no surface has. added, when not null, holds count components to add to a filtered sample, a miss
+     * included. A sample outside the buffer is ignored. MT-safe for distinct pixels.
      **/
     void addSample(unsigned int x,
                    unsigned int y,
                    const float* components,
                    std::size_t count,
                    float weight,
-                   bool filtered);
+                   bool filtered,
+                   const float* added = nullptr);
     void addSample(unsigned int x,
                    unsigned int y,
                    const std::int32_t* value,
@@ -556,7 +598,8 @@ public:
     /**
      * @brief Records into context the adding of a batch's colours, for the rays of the width x
      * height pixels from (x, y), to their pixels with the rays' filter weights, as addSample() does;
-     * a miss adds the clear value or, with background, the batch's colour. hitIds and color are laid
+     * a miss adds the clear value or, with background, the batch's colour. additive, four
+     * floats a ray, adds to every sample. hitIds and color are laid
      * out as the shading kernel reads and writes them, weights as the ray generation writes them.
      * After beginDeviceFrame() only.
      **/
@@ -575,7 +618,15 @@ public:
                                      int y,
                                      int width,
                                      int height,
-                                     bool background = false);
+                                     bool background = false,
+                                     const gpu::GpuBuffer* additive = nullptr);
+
+    /**
+     * @brief As recordDeviceBatch(), for a batch whose samples record() accumulates itself: it records into
+     * context the dispatches that write target. After beginDeviceFrame() only.
+     **/
+    gpu::GpuStatus recordDeviceBatchWith(gpu::GpuRecordContext& context,
+                                         const std::function<gpu::GpuStatus(const UtilityDeviceFilmTarget& target)>& record);
 #endif
 
 private:

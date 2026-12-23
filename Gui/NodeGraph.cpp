@@ -38,7 +38,10 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
+#include <QEvent>
 #include <QPaintEvent>
+#include <QPointer>
 #include <QPolygonF>
 #include <QScrollBar>
 #include <QTimer>
@@ -67,11 +70,18 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/LoopBlockOverlay.h"
 #include "Gui/Menu.h"
+#include "Gui/MergeConflictPreview.h"
+#include "Gui/MergePopover.h"
+#include "Gui/NodeGraphDiffOverlay.h"
 #include "Gui/NodeGraphLowDetailLayer.h"
+#include "Gui/NodeGraphMergeBar.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortNodeGui.h"
+#include "Gui/TabMenuBridge.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/VerticalNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -123,7 +133,7 @@ NodeGraph::NodeGraph(Gui* gui,
         std::string label;
         makeFullyQualifiedLabel(isGrp->getNode().get(), &label);
         setLabel(label);
-        QObject::connect( isGrp->getNode().get(), SIGNAL(labelChanged(QString)), this, SLOT(onGroupNameChanged(QString)) );
+        QObject::connect(isGrp->getNode().get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onGroupNameChanged(QString)));
         QObject::connect( isGrp->getNode().get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onGroupScriptNameChanged(QString)) );
     } else {
         setScriptName(kNodeGraphObjectName);
@@ -133,7 +143,15 @@ NodeGraph::NodeGraph(Gui* gui,
     QObject::connect( &_imp->autoScrollTimer, SIGNAL(timeout()), this, SLOT(onAutoScrollTimerTriggered()) );
     if (gui) {
         QObject::connect(this, &NodeGraph::selectionChanged, gui, &Gui::nodeSelectionChanged);
+        QObject::connect(this, &NodeGraph::selectionChanged, this, [this]() {
+            _imp->_connectorCycle.onSelectionChanged();
+        });
         QObject::connect(this, &NodeGraph::topologyChanged, gui, &Gui::nodeGraphTopologyChanged);
+        if (UndoHistory* history = gui->getUndoHistory()) {
+            _imp->_connectorCycleHistoryConnection = QObject::connect(history, &UndoHistory::changed, this, [this]() {
+                _imp->_connectorCycle.refresh();
+            });
+        }
     }
 
     _imp->overlayRefreshTimer.setSingleShot(true);
@@ -164,6 +182,18 @@ NodeGraph::NodeGraph(Gui* gui,
     scene->addItem(_imp->_root);
     _imp->_loopBlocks = new LoopBlockOverlay(this, _imp->_nodeRoot);
     _imp->_gpuRegions = new GpuRegionOverlay(this, _imp->_nodeRoot);
+    _imp->_diffOverlay = new NodeGraphDiffOverlay(this, _imp->_nodeRoot);
+    _imp->mergePreview = new MergeConflictPreview(this, _imp->_nodeRoot);
+    _imp->mergePopover = new MergePopover(this);
+    _imp->mergeBar = new NodeGraphMergeBar(this);
+    _imp->mergeBar->refresh();
+    if (gui && gui->getApp() && gui->getApp()->getProject()) {
+        MergeConflictPreview* preview = _imp->mergePreview;
+        // A hovered index from before the change may name another conflict now.
+        QObject::connect(gui->getApp()->getProject().get(), &Project::mergeConflictsChanged, preview, [preview]() {
+            preview->clearHover();
+            preview->redraw(); }, Qt::QueuedConnection);
+    }
 
     _imp->_navigator = new Navigator(&_imp->isDoingPreviewRender);
     scene->addItem(_imp->_navigator);
@@ -230,6 +260,8 @@ NodeGraph::NodeGraph(Gui* gui,
 
 NodeGraph::~NodeGraph()
 {
+    // QObject drops the connection only after _imp, which the history's handler uses, is gone.
+    QObject::disconnect(_imp->_connectorCycleHistoryConnection);
     for (NodesGuiList::iterator it = _imp->_nodes.begin();
          it != _imp->_nodes.end();
          ++it) {
@@ -270,6 +302,11 @@ NodeGraph::~NodeGraph()
     QObject::disconnect(&_imp->_refreshCacheTextTimer, SIGNAL(timeout()), this, SLOT(updateCacheSizeText()));
 }
 
+namespace {
+// Whether gui no longer has the style its node's preference asks for.
+bool needsRestyle(const NodeGuiPtr& gui);
+} // anonymous namespace
+
 void
 NodeGraph::onSettingsSaved()
 {
@@ -298,6 +335,16 @@ NodeGraph::onSettingsSaved()
     _imp->invalidateLowDetailLayers(false);
     if (scene()) {
         scene()->update();
+    }
+
+    // Deferred: a save can come from code running in one of the items a restyle replaces.
+    const auto stale = [](const IndexedNodeGuiList& nodes) {
+        return std::any_of(nodes.begin(), nodes.end(), needsRestyle);
+    };
+    if (stale(_imp->_nodes) || stale(_imp->_nodesTrash)) {
+        QTimer::singleShot(0, this, [this]() {
+            restyleNodes();
+        });
     }
 }
 
@@ -360,8 +407,17 @@ NodeGraph::scheduleLoopBlockRefresh(bool topology)
         if (_imp->_gpuRegions) {
             _imp->_gpuRegions->schedule(true);
         }
+        if (_imp->_diffOverlay) {
+            _imp->_diffOverlay->schedule();
+        }
         Q_EMIT topologyChanged();
     }
+}
+
+NodeGraphDiffOverlay*
+NodeGraph::getDiffOverlay() const
+{
+    return _imp->_diffOverlay;
 }
 
 void
@@ -426,6 +482,7 @@ NodeGraph::resizeEvent(QResizeEvent* e)
     // scene coordinates and the low-detail caches drop themselves on a size change.
     invalidateNavigatorImage();
     QGraphicsView::resizeEvent(e);
+    layoutMergeBar();
     refreshOverlays();
 }
 
@@ -486,6 +543,9 @@ NodeGraph::refreshOverlays()
 
     _imp->_navigator->refreshPosition(navTopLeftScene, navWidth, navHeight);
     updateNavigator();
+    if (_imp->mergePopover) {
+        _imp->mergePopover->reposition();
+    }
 }
 
 bool
@@ -660,28 +720,264 @@ NodeGraph::visibleWidgetRect() const
     return viewport()->rect();
 }
 
+namespace {
+// Watches input between a creation and its deferred focus restore. A press anywhere outside the graph
+// and the Tab menu is the user choosing where focus goes, which the restore must then leave alone. The
+// graph's ancestors are ignored too: a key the graph does not take, such as the one whose shortcut
+// made the node, is passed up to them.
+class CreationFocusGuard
+    : public QObject {
+public:
+    explicit CreationFocusGuard(NodeGraph* graph)
+        : QObject(graph)
+        , _graph(graph)
+    {
+        qApp->installEventFilter(this);
+    }
+
+    bool userMovedFocus() const
+    {
+        return _userMovedFocus;
+    }
+
+protected:
+    bool eventFilter(QObject* watched,
+                     QEvent* event) override
+    {
+        const QEvent::Type type = event->type();
+        if (!_userMovedFocus && ((type == QEvent::MouseButtonPress) || (type == QEvent::KeyPress))) {
+            QWidget* widget = qobject_cast<QWidget*>(watched);
+            if (widget && (widget != _graph) && !_graph->isAncestorOf(widget) && !widget->isAncestorOf(_graph) && !isInTabMenu(widget)) {
+                _userMovedFocus = true;
+            }
+        }
+
+        return false;
+    }
+
+private:
+    static bool isInTabMenu(QWidget* widget)
+    {
+        QWidget* window = widget->window();
+
+        return window && (QLatin1String(window->metaObject()->className()) == QLatin1String("TabTabTabWidget"));
+    }
+
+    NodeGraph* _graph;
+    bool _userMovedFocus = false;
+};
+
+NodeGuiPtr
+makeNodeItem(NodeGui::StyleEnum style,
+             QGraphicsItem* root)
+{
+    switch (style) {
+    case NodeGui::eStyleDot:
+        return NodeGuiPtr(new DotGui(root));
+    case NodeGui::eStyleBackdrop:
+        return NodeGuiPtr(new BackdropGui(root));
+    case NodeGui::eStylePorts:
+        return NodeGuiPtr(new PortNodeGui(root));
+    case NodeGui::eStyleVertical:
+        return NodeGuiPtr(new VerticalNodeGui(root));
+    case NodeGui::eStyleClassic:
+    default:
+        return NodeGuiPtr(new NodeGui(root));
+    }
+}
+
+// Multi-instance nodes keep their item: their children follow the parent's.
+bool
+needsRestyle(const NodeGuiPtr& gui)
+{
+    NodePtr node = gui ? gui->getNode() : NodePtr();
+    if (!node || node->isMultiInstance() || !node->getParentMultiInstanceName().empty()) {
+        return false;
+    }
+
+    return NodeGui::styleFor(node) != gui->getStyle();
+}
+
+const char*
+styleName(NodeGui::StyleEnum style)
+{
+    switch (style) {
+    case NodeGui::eStylePorts:
+        return "ports";
+    case NodeGui::eStyleVertical:
+        return "vertical";
+    case NodeGui::eStyleDot:
+        return "dot";
+    case NodeGui::eStyleBackdrop:
+        return "backdrop";
+    case NodeGui::eStyleClassic:
+    default:
+        return "classic";
+    }
+}
+} // anonymous namespace
+
+void
+NodeGraph::restyleNodes()
+{
+    std::vector<NodeGuiPtr> stale;
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        if (needsRestyle(gui)) {
+            stale.push_back(gui);
+        }
+    }
+    QStringList dropped;
+    for (const NodeGuiPtr& gui : _imp->_nodesTrash) {
+        if (needsRestyle(gui)) {
+            dropped.push_back(QString::fromUtf8(gui->getNode()->getNodeId().c_str()));
+        }
+    }
+    if (stale.empty() && dropped.empty()) {
+        return;
+    }
+
+    for (const NodeGuiPtr& old : stale) {
+        NodePtr node = old->getNode();
+        const QPointF position = old->pos();
+        const bool selected = _imp->_selection.contains(old);
+        NodeSettingsPanel* panel = old->getSettingPanel();
+        const bool hadPanel = panel != 0;
+        const bool panelClosed = panel && panel->isClosed();
+        const bool panelFloating = panel && panel->isFloating();
+        const bool panelMinimized = old->isSettingsPanelMinimized();
+        const bool holdsPickedUpArrow = hasPickedUpArrow() && (_imp->_pickedUpArrowNode.lock() == old);
+        const int pickedUpInput = _imp->_pickedUpArrowInput;
+        const PickUpEndEnum pickedUpArrowEnd = _imp->_pickedUpArrowEnd;
+        if (holdsPickedUpArrow) {
+            forgetPickedUpArrow();
+        }
+
+        old->destroyGuiForRestyle();
+
+        NodeGuiPtr fresh = makeNodeItem(NodeGui::styleFor(node), _imp->_nodeRoot);
+        fresh->initialize(this, node);
+        {
+            QMutexLocker l(&_imp->_nodesMutex);
+            _imp->_nodes.push_back(fresh);
+        }
+        noteNodeAdded(fresh.get());
+        fresh->adoptHostOverlay(old.get());
+        fresh->refreshPosition(position.x(), position.y(), true);
+        fresh->initializeInputs();
+        const NodesWList& outputs = node->getGuiOutputs();
+        for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+            NodePtr output = it->lock();
+            if (output) {
+                output->doRefreshEdgesGUI();
+            }
+        }
+        Edge* pickedUp = holdsPickedUpArrow ? fresh->getInputArrow(pickedUpInput) : 0;
+        if (pickedUp) {
+            pickUpArrow(pickedUp, pickedUpArrowEnd);
+        }
+        if (selected && _imp->_selection.push_back(fresh)) {
+            fresh->setUserSelected(true);
+        }
+        if (hadPanel) {
+            if (panelFloating) {
+                fresh->ensurePanelCreatedFloating();
+            } else {
+                fresh->ensurePanelCreated(panelMinimized);
+            }
+            NodeSettingsPanel* freshPanel = fresh->getSettingPanel();
+            if (panelClosed && freshPanel && !freshPanel->isClosed()) {
+                freshPanel->setClosed(true);
+            }
+        }
+        dropped.push_back(QString::fromUtf8(node->getNodeId().c_str()));
+    }
+
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        gui->rebuildLinkLines();
+    }
+    scheduleLoopBlockRefresh(true);
+    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : 0;
+    if (history) {
+        history->dropEntriesTouchingNodes(dropped);
+    }
+    _imp->invalidateLowDetailLayers(false);
+    if (scene()) {
+        scene()->update();
+    }
+} // NodeGraph::restyleNodes
+
+QVariantList
+NodeGraph::nodeItemState(const QString& scriptName) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        const QPointF position = gui->pos();
+
+        return QVariantList() << QString::fromUtf8(styleName(gui->getStyle())) << position.x() << position.y() << gui->getIsSelected();
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::inputEdgeState(const QString& scriptName,
+                          int inputNb) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        Edge* edge = gui->getInputArrow(inputNb);
+        if (!edge) {
+            return QVariantList();
+        }
+        const NodeGuiPtr source = edge->getSource();
+        const NodePtr sourceNode = source ? source->getNode() : NodePtr();
+        const QString sourceName = sourceNode ? QString::fromStdString(sourceNode->getScriptName()) : QString();
+
+        return QVariantList() << sourceName << (source && _imp->_nodes.contains(source)) << edge->isVisible();
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::nodeDecorationRects(const QString& scriptName) const
+{
+    QVariantList rects;
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        std::vector<NodeGui::DecorationRect> all = gui->getDecorationSceneRects();
+        std::vector<NodeGui::DecorationRect> covered;
+        if (const VerticalNodeGui* vertical = dynamic_cast<const VerticalNodeGui*>(gui.get())) {
+            covered = vertical->getConnectorSceneRects();
+        }
+        all.insert(all.end(), covered.begin(), covered.end());
+        for (const NodeGui::DecorationRect& rect : all) {
+            rects.push_back(QVariant(QVariantList() << rect.name << rect.shown << rect.sceneRect.x() << rect.sceneRect.y() << rect.sceneRect.width() << rect.sceneRect.height()));
+        }
+
+        return rects;
+    }
+
+    return rects;
+}
+
 NodeGuiPtr
 NodeGraph::createNodeGUI(const NodePtr & node,
                          const CreateNodeArgs& args)
 {
-    NodeGuiPtr node_ui;
     Dot* isDot = dynamic_cast<Dot*>( node->getEffectInstance().get() );
     Backdrop* isBd = dynamic_cast<Backdrop*>( node->getEffectInstance().get() );
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( node->getEffectInstance().get() );
-    NetworkNode* isNetwork = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
-    // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
-    const bool isMissingShader = dynamic_cast<MissingPluginNode*>(node->getEffectInstance().get()) && dynamic_cast<NetworkBuilder*>(node->getGroup().get());
-
-    if (isDot) {
-        node_ui.reset( new DotGui(_imp->_nodeRoot) );
-    } else if (isBd) {
-        node_ui.reset( new BackdropGui(_imp->_nodeRoot) );
-    } else if (isNetwork || isMissingShader) {
-        node_ui.reset(new PortNodeGui(_imp->_nodeRoot));
-    } else {
-        node_ui.reset( new NodeGui(_imp->_nodeRoot) );
-    }
-    assert(node_ui);
+    NodeGuiPtr node_ui = makeNodeItem(NodeGui::styleFor(node), _imp->_nodeRoot);
     node_ui->initialize(this, node);
 
     // A backdrop from a serialization already has the layout it was saved with.
@@ -736,6 +1032,26 @@ NodeGraph::createNodeGUI(const NodePtr & node,
         }
     }
 
+    // Creations made by code turn the panel off, so asking for it marks a creation made by the user,
+    // even for the nodes whose panel stays shut.
+    const bool userCreation = args.getProperty<bool>(kCreateNodeArgsPropSettingsOpened) && !serialization;
+    if (userCreation) {
+        // Opening the panel or closing the Tab menu can leave keyboard focus outside the graph, and the
+        // next Tab would then miss it. Qt finishes its own focus handling after this call returns, hence
+        // the deferral. The guard is the timer's context and a child of the graph, so the call is dropped
+        // if the graph is destroyed first.
+        CreationFocusGuard* guard = new CreationFocusGuard(this);
+        const NodeGuiWPtr createdWeak = node_ui;
+        const QPointer<QWidget> origin = TabMenuBridge::creationFocusOrigin();
+        QTimer::singleShot(0, guard, [this, guard, createdWeak, origin]() {
+            const bool userMovedFocus = guard->userMovedFocus();
+            guard->deleteLater();
+            if (!userMovedFocus) {
+                restoreFocusAfterCreation(createdWeak.lock(), origin.data());
+            }
+        });
+    }
+
     bool addUndoRedo = args.getProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand);
     if (addUndoRedo) {
         NodeCreationStageLog::Scope stage("undoPush");
@@ -753,6 +1069,38 @@ NodeGraph::createNodeGUI(const NodePtr & node,
 
     return node_ui;
 } // NodeGraph::createNodeGUI
+
+void
+NodeGraph::restoreFocusAfterCreation(const NodeGuiPtr& created,
+                                     QWidget* origin)
+{
+    // A Tab menu opened from another panel, such as a viewer, gives focus back there, so creating a
+    // node never moves the user to the graph or raises the graph's window.
+    const bool originOutsideGraph = origin && (origin != this) && !isAncestorOf(origin) && origin->isVisible();
+    if (!originOutsideGraph && !isVisible()) {
+        return;
+    }
+    QWidget* focused = QApplication::focusWidget();
+    if (focused && ((focused == this) || isAncestorOf(focused) || (originOutsideGraph && ((focused == origin) || origin->isAncestorOf(focused))))) {
+        return;
+    }
+    if (focused) {
+        // Only focus the creation itself moved is taken back: the Tab menu's window, or the new panel.
+        // A widget the user has clicked into since is left alone.
+        const bool inTabMenu = QLatin1String(focused->window()->metaObject()->className()) == QLatin1String("TabTabTabWidget");
+        NodeSettingsPanel* panel = created ? created->getSettingPanel() : nullptr;
+        const bool inPanel = panel && ((focused == panel) || panel->isAncestorOf(focused));
+        if (!inTabMenu && !inPanel) {
+            return;
+        }
+    }
+    QWidget* target = originOutsideGraph ? origin : this;
+    target->setFocus(Qt::OtherFocusReason);
+    QWidget* targetWindow = target->window();
+    if (targetWindow && !targetWindow->isActiveWindow()) {
+        targetWindow->activateWindow();
+    }
+}
 
 void
 NodeGraph::pushUndoCommand(QUndoCommand* command,

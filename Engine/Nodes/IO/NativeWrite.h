@@ -41,6 +41,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
+#include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define kNatronWriteParamFrameStep "frameIncrement"
@@ -58,10 +59,10 @@
 
 #define kNatronWriteParamReload "reload"
 
-#define kNatronWriteParamStartRender "startRender"
+#define kNatronWriteParamStartRender "render"
 
 #define kNatronWriteParamOverwrite "overwrite"
-#define kNatronWriteParamClipToRoD "clipToRoD"
+#define kNatronWriteParamClipToRoD "clipToROD"
 #define kNatronWriteParamBitDepth "bitDepth"
 #define kNatronWriteParamCompression "compression"
 #define kNatronWriteParamQuality "quality"
@@ -100,7 +101,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The native image writer, registered under PLUGINID_NATRON_WRITE.
  *
- * Tests, tools and host code look its knobs up by name: filename, overwrite, clipToRoD,
+ * Tests, tools and host code look its knobs up by name: filename, overwrite, clipToROD,
  * frameRange, firstFrame, lastFrame, frameIncrement, colorspace, the ocioContext group
  * contextKey1..4 and contextValue1..4, the hidden ocioConfigFile and ocioWorkingSpace, bitDepth,
  * compression, quality, dwaCompressionLevel, zipCompressionLevel, tileSize, partSplitting,
@@ -165,6 +166,10 @@ public:
 
     // Forgets what was read of the read-back files and the images cached for them.
     virtual void purgeCaches() OVERRIDE FINAL;
+
+    // A render to disk keeps no image of the frame: only the file is wanted from it, and the
+    // finished render purges this node's images anyway.
+    virtual bool shouldCacheOutput(bool isFrameVaryingOrAnimated, double time, ViewIdx view, int visitsCount) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum getRegionOfDefinition(U64 hash,
                                              double time,
@@ -335,6 +340,9 @@ private:
     // for the kind of data it holds.
     std::optional<std::string> automaticOutputSpace() const WARN_UNUSED_RETURN;
 
+    std::unique_ptr<OiioWriteSupport::WriteScratch> takeWriteScratch();
+    void returnWriteScratch(std::unique_ptr<OiioWriteSupport::WriteScratch> scratch);
+
     OcioSpaceKnobs _outputSpace;
     KnobOutputFileWPtr _filename;
     KnobBoolWPtr _overwrite;
@@ -354,6 +362,10 @@ private:
     mutable std::mutex _readBackFilesMutex;
     mutable std::map<std::string, ReadBackFile> _readBackFiles;
     mutable std::uint64_t _readBackFilesPurges = 0;
+    // The band memory of the frames written, one per frame written at once, kept until
+    // purgeCaches() so that each frame of a render does not allocate and clear it again.
+    std::mutex _writeScratchMutex;
+    std::vector<std::unique_ptr<OiioWriteSupport::WriteScratch>> _writeScratch;
     KnobChoiceWPtr _views;
     std::string _viewToKeep;
     KnobChoiceWPtr _frameRange;

@@ -252,8 +252,8 @@ USDRead::initializeKnobs()
     KnobFilePtr filename = createKnob<KnobFile>(tr("File"));
 
     filename->setName(kUSDReadParamFile);
-    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to read."));
-    filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
+    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz), MaterialX file (.mtlx) or Alembic file (.abc) to read."));
+    filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "mtlx", "abc" });
     page->addKnob(filename);
     _filename = filename;
 
@@ -301,7 +301,7 @@ USDRead::initializeKnobs()
     page->addKnob(matchUnits);
     _matchUnits = matchUnits;
 
-    KnobButtonPtr useFileMetrics = createKnob<KnobButton>(tr("Use File's Metrics For Project"));
+    KnobButtonPtr useFileMetrics = createKnob<KnobButton>(tr("Use File Metrics For Project"));
     useFileMetrics->setName(kUSDReadParamUseFileMetrics);
     useFileMetrics->setHintToolTip(tr("Sets the project's Up Axis and Meters Per Unit to the file's, USD's fallbacks (Y, 0.01) for "
                                       "those it does not author, as one undoable edit. Only sets them once: later changes to the "
@@ -332,7 +332,7 @@ USDRead::initializeKnobs()
                                            .toStdString()));
         options.push_back(ChoiceOption(kUSDReadInitialDrawGeometry, tr("Geometry").toStdString(),
                                        tr("The top-level prims draw their geometry, as far as their payloads are loaded.").toStdString()));
-        options.push_back(ChoiceOption(kUSDReadInitialDrawLoadAndDraw, tr("Load + Draw").toStdString(),
+        options.push_back(ChoiceOption(kUSDReadInitialDrawGeometryLoad, tr("Geometry (Load Payloads)").toStdString(),
                                        tr("The top-level prims draw their geometry, and viewers load every payload below them.").toStdString()));
         initialDraw->populateChoices(options);
     }
@@ -432,7 +432,7 @@ USDRead::getInitialDrawRules(const std::string& path) const
         }
     } else if (mode == kUSDReadInitialDrawGeometry) {
         rule.state = eSceneDrawStateFull;
-    } else if (mode == kUSDReadInitialDrawLoadAndDraw) {
+    } else if (mode == kUSDReadInitialDrawGeometryLoad) {
         rule.state = eSceneDrawStateLoadAll;
     } else {
         rule.state = eSceneDrawStateBBox;
@@ -495,7 +495,7 @@ USDRead::useFileMetricsForProject()
     // A button runs inside its own undo step (KnobGui), which this joins; the step records each
     // knob's state before the edit, the same way a Python edit of the project is undone. The
     // refusals were checked above, so recordPythonKnobEdit() never needs the GIL here.
-    UndoStepGuard step(app, tr("Use File's Metrics For Project").toStdString());
+    UndoStepGuard step(app, tr("Use File Metrics For Project").toStdString());
     if (!recordPythonKnobEdit(upAxis) || !recordPythonKnobEdit(metersPerUnit)) {
         return;
     }

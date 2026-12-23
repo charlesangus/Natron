@@ -47,14 +47,8 @@ NATRON_NAMESPACE_ENTER
 namespace {
 using GeoAttribOps::Vec3;
 
-// Streams of one attribute's components are spaced this far apart in the seed so that the
-// octaves of one component (which use seed + k) never meet those of another.
-constexpr std::uint32_t kStreamStride = 1013u;
 // Curl noise draws its components in groups of three streams, so a full-width attribute reaches past kMaxTupleSize.
 constexpr int kStreamsPerAttribute = (GeoAttribute::kMaxTupleSize + 2) / 3 * 3;
-
-// The curl's finite-difference step, in noise space.
-constexpr double kCurlStep = 0.01;
 
 struct Sampler {
     NoiseCore::NoiseParams base;
@@ -112,7 +106,7 @@ sampleAt(const Sampler& s,
          const Vec3& q)
 {
     NoiseCore::NoiseParams n = s.base;
-    n.seed += (std::uint32_t)stream * kStreamStride;
+    n.seed += (std::uint32_t)stream * kGeoAttribNoiseStreamStride;
 
     return NoiseCore::noise4(n, noise4d::coordFromFloats((float)q[0], (float)q[1], (float)q[2], (float)s.w));
 }
@@ -129,9 +123,9 @@ curlAt(const Sampler& s,
         for (int axis = 0; axis < 3; ++axis) {
             Vec3 hi = q;
             Vec3 lo = q;
-            hi[(std::size_t)axis] += kCurlStep;
-            lo[(std::size_t)axis] -= kCurlStep;
-            d[field][axis] = ((double)sampleAt(s, first + field, hi) - (double)sampleAt(s, first + field, lo)) / (2. * kCurlStep)
+            hi[(std::size_t)axis] += kGeoAttribNoiseCurlStep;
+            lo[(std::size_t)axis] -= kGeoAttribNoiseCurlStep;
+            d[field][axis] = ((double)sampleAt(s, first + field, hi) - (double)sampleAt(s, first + field, lo)) / (2. * kGeoAttribNoiseCurlStep)
                 * s.frequency[(std::size_t)axis];
         }
     }
@@ -203,7 +197,7 @@ geoAttribNoise(GeoDetailBuilder& builder,
         if (names.empty()) {
             return fail("GeoAttribNoise needs at least one attribute name.");
         }
-        if (names.size() * (std::size_t)kStreamsPerAttribute > (std::size_t)INT32_MAX / kStreamStride) {
+        if (names.size() * (std::size_t)kStreamsPerAttribute > (std::size_t)INT32_MAX / kGeoAttribNoiseStreamStride) {
             return fail("GeoAttribNoise was given too many attributes.");
         }
         const GeoAttribClassEnum cls = params.attributeClass;
@@ -280,10 +274,9 @@ GeoAttribNoise::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoAttribNoiseParamGroup,
-                                 tr("The elements that receive noise: a group pattern read over the Attribute Class (group names, globs, "
-                                    "element numbers, @attr comparisons, ! and ^). Empty is every element."),
-                                 std::string());
+    _group.declare(this, page, kGeoAttribNoiseParamGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
+                   tr("The elements that receive noise, read in the Attribute Class."));
+    _group.setClassKnob(kGeoAttribNoiseParamAttributeClass);
     _attributeClass = geoOpsAddChoiceKnob(this, page, tr("Attribute Class"), kGeoAttribNoiseParamAttributeClass,
                                           tr("The kind of element the attributes belong to."), attributeClassOptions(), 0);
     _attributes = geoOpsAddStringKnob(this, page, tr("Attributes"), kGeoAttribNoiseParamAttributes,
@@ -383,7 +376,7 @@ GeoAttribNoise::updateEnabled()
         }
     }
     if (const KnobChoicePtr cls = _attributeClass.lock()) {
-        if (const KnobStringPtr group = _group.lock()) {
+        if (const KnobStringPtr group = _group.groupKnob()) {
             group->setAllDimensionsEnabled(GeoAttribOps::attributeClassFromIndex(cls->getValue()) != eGeoAttribClassDetail);
         }
     }
@@ -420,7 +413,7 @@ GeoAttribNoise::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoAttribNoiseParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.attributeClass = GeoAttribOps::attributeClassFromIndex(valueAt<KnobChoice, int>(_attributeClass, 0, time, view));
     p.attributes = valueAt<KnobString, std::string>(_attributes, p.attributes, time, view);
     p.size = valueAt<KnobInt, int>(_size, p.size, time, view);

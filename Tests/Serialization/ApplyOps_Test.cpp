@@ -34,6 +34,7 @@
 
 #include "GraphOpTestHelpers.h"
 #include "Serialization/Ops/ApplyOps.h"
+#include "Serialization/Ops/OpsPrivate.h"
 #include "Serialization/Yaml/KnobYaml.h"
 
 NATRON_NAMESPACE_USING
@@ -144,7 +145,6 @@ plainNode(int id,
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->id = nid(id);
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->pluginID = pluginID;
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;
@@ -259,10 +259,10 @@ TEST(ApplyOps, RenameKeepsConnectionsByName)
 {
     ProjectSerialization project = base();
     const std::vector<OpResult> results = apply(&project, {
-                                                              RenameOp { nid(2), "Soften", std::string("Soft blur") },
-                                                              RenameOp { nid(4), "Grade1", std::nullopt },
-                                                              RenameOp { nid(99), "Anything", std::nullopt },
-                                                              RenameOp { nid(1), std::string(), std::nullopt },
+                                                              RenameOp { nid(2), "Soften" },
+                                                              RenameOp { nid(4), "Grade1" },
+                                                              RenameOp { nid(99), "Anything" },
+                                                              RenameOp { nid(1), std::string() },
                                                           });
     EXPECT_TRUE(results[0].applied());
     EXPECT_EQ(results[1].status, OpStatus::eInvalid) << "a sibling is called Grade1";
@@ -270,7 +270,7 @@ TEST(ApplyOps, RenameKeepsConnectionsByName)
     EXPECT_EQ(results[3].status, OpStatus::eInvalid);
 
     std::string expected = kBaseGraph;
-    expected.replace(expected.find("  Blur1:\n"), std::string("  Blur1:\n").size(), "  Soften:\n    label: \"Soft blur\"\n");
+    expected.replace(expected.find("  Blur1:\n"), std::string("  Blur1:\n").size(), "  Soften:\n");
     expected.replace(expected.find("{Input1: \"Blur1\"}"), std::string("{Input1: \"Blur1\"}").size(), "{Input1: \"Soften\"}");
     EXPECT_SAME_PROJECT(projectFromYaml(expected), project);
 }
@@ -443,7 +443,7 @@ TEST(ApplyOps, NodeUiUserKnobsRotoTrackerAndProjectData)
 
     const std::vector<OpResult> missing = apply(&project, {
                                                               SetNodeUiOp { nid(99) },
-                                                              SetUserKnobsOp { nid(99) },
+                                                              SetUserKnobsOp { std::optional<std::string>(nid(99)) },
                                                               SetRotoDataOp { nid(99) },
                                                               SetTrackerDataOp { nid(99) },
                                                           });
@@ -453,12 +453,105 @@ TEST(ApplyOps, NodeUiUserKnobsRotoTrackerAndProjectData)
     EXPECT_SAME_PROJECT(expected, project);
 }
 
+namespace {
+
+const char* const kDoubleKnob = "amount: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Amount\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";
+
+GroupKnobSerialization
+pageWithDouble(const std::string& pageName,
+               const std::string& knobText)
+{
+    GroupKnobSerialization page;
+    page.name = pageName;
+    page.label = pageName;
+    GroupKnobChildSerialization child;
+    child.knob = knobFromYaml(knobText);
+    page.children.push_back(child);
+
+    return page;
+}
+
+ProjectSerialization
+projectWithVariables()
+{
+    ProjectSerialization project = base();
+    GroupKnobSerialization* variables = OpsDetail::getOrCreateProjectVariablesGroup(&project);
+    GroupKnobChildSerialization child;
+    child.knob = knobFromYaml("gain: {value: 2, user: {type: \"Double\", dimension: 1, label: \"Gain\", newLine: true, evaluates: true, animates: true, persistent: true, default: 2, range: [0, 10, 0, 10]}}");
+    variables->children.push_back(child);
+
+    return project;
+}
+
+} // namespace
+
+TEST(ApplyOps, ProjectUserKnobsReplacePagesAndKeepVariables)
+{
+    ProjectSerialization project = projectWithVariables();
+    SetUserKnobsOp op;
+    op.pagesOrder = { "Extra", "variables" };
+    op.userPages.push_back(pageWithDouble("Extra", kDoubleKnob));
+    expectAllApplied(apply(&project, { op }));
+
+    ProjectSerialization expected = projectWithVariables();
+    std::list<GroupKnobSerialization> variablesPage = expected.userPages;
+    expected.userPages = op.userPages;
+    expected.userPages.insert(expected.userPages.end(), variablesPage.begin(), variablesPage.end());
+    expected.pagesOrder = op.pagesOrder;
+    EXPECT_SAME_PROJECT(expected, project);
+    EXPECT_EQ(project.pagesOrder, op.pagesOrder);
+}
+
+TEST(ApplyOps, ProjectUserKnobsAddAnOrdinaryKnobBesideTheVariables)
+{
+    ProjectSerialization project = projectWithVariables();
+    SetUserKnobsOp op;
+    op.pagesOrder = { "variables" };
+    op.userPages.push_back(pageWithDouble("variables", kDoubleKnob));
+    op.userPages.front().label = "Variables";
+    GroupKnobChildSerialization staleVariables;
+    staleVariables.isGroup = true;
+    staleVariables.group.name = "projectVariables";
+    staleVariables.group.isRFVGroup = true;
+    op.userPages.front().children.push_front(staleVariables);
+    expectAllApplied(apply(&project, { op }));
+
+    ProjectSerialization expected = projectWithVariables();
+    ASSERT_EQ(expected.userPages.size(), 1u);
+    GroupKnobChildSerialization amount;
+    amount.knob = knobFromYaml(kDoubleKnob);
+    expected.userPages.front().children.push_back(amount);
+    expected.pagesOrder = op.pagesOrder;
+    EXPECT_SAME_PROJECT(expected, project);
+
+    const std::list<KnobSerialization> variables = OpsDetail::projectVariables(project);
+    ASSERT_EQ(variables.size(), 1u);
+    EXPECT_EQ(variables.front().name, "gain");
+}
+
+TEST(ApplyOps, ProjectUserKnobsRefuseNameClashes)
+{
+    const std::string variableClash = "gain: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Gain\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";
+    const std::string builtInClash = "frameRate: {value: 0.5, user: {type: \"Double\", dimension: 1, label: \"Rate\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}";
+    for (const std::string& text : { variableClash, builtInClash }) {
+        ProjectSerialization project = projectWithVariables();
+        SetUserKnobsOp op;
+        op.pagesOrder = { "Extra" };
+        op.userPages.push_back(pageWithDouble("Extra", text));
+        const std::vector<OpResult> results = apply(&project, { op });
+        ASSERT_EQ(results.size(), 1u);
+        EXPECT_FALSE(results.front().applied());
+        EXPECT_EQ(results.front().status, OpStatus::eInvalid);
+        EXPECT_SAME_PROJECT(projectWithVariables(), project);
+    }
+}
+
 TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
 {
     ProjectSerialization project = base();
     const std::vector<OpResult> results = apply(&project, {
-                                                              RenameOp { nid(99), "Ghost", std::nullopt },
-                                                              RenameOp { nid(1), "Plate", std::nullopt },
+                                                              RenameOp { nid(99), "Ghost" },
+                                                              RenameOp { nid(1), "Plate" },
                                                               SetInputOp { nid(2), "Source", nid(98) },
                                                               DeleteNodeOp { nid(7) },
                                                           });
@@ -468,7 +561,7 @@ TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
     EXPECT_TRUE(results[3].applied());
 
     std::string expected = kBaseGraph;
-    expected.replace(expected.find("  Read1:\n"), std::string("  Read1:\n").size(), "  Plate:\n    label: \"Read1\"\n");
+    expected.replace(expected.find("  Read1:\n"), std::string("  Read1:\n").size(), "  Plate:\n");
     expected.replace(expected.find("{Source: \"Read1\"}"), std::string("{Source: \"Read1\"}").size(), "{Source: \"Plate\"}");
     expected.erase(expected.find("  Viewer1:\n"));
     EXPECT_SAME_PROJECT(projectFromYaml(expected), project);
@@ -477,9 +570,9 @@ TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
 TEST(ApplyOps, InputsNamingUnknownNodesAreKept)
 {
     ProjectSerialization project = baseWith("{\"1\": \"Group1\"}", "{\"1\": \"Group1\", \"2\": \"Elsewhere\"}");
-    expectAllApplied(apply(&project, { RenameOp { nid(3), "Comp", std::nullopt } }));
+    expectAllApplied(apply(&project, { RenameOp { nid(3), "Comp" } }));
     std::string expected = kBaseGraph;
-    expected.replace(expected.find("  Group1:\n"), std::string("  Group1:\n").size(), "  Comp:\n    label: \"Group1\"\n");
+    expected.replace(expected.find("  Group1:\n"), std::string("  Group1:\n").size(), "  Comp:\n");
     expected.replace(expected.find("{\"1\": \"Group1\"}"), std::string("{\"1\": \"Group1\"}").size(), "{\"1\": \"Comp\", \"2\": \"Elsewhere\"}");
     EXPECT_SAME_PROJECT(projectFromYaml(expected), project);
 }

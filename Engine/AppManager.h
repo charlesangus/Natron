@@ -100,6 +100,7 @@ void evictMemoryCachesUntilShortfallCovered(std::size_t totalAvailableRAM,
                                             const std::function<std::size_t()>& getAccountedMemory,
                                             const std::function<bool()>& evictOnce);
 
+struct CachePurgeStamp;
 class CacheDeviceTier;
 class CacheDeviceHost;
 class CacheDiskTier;
@@ -258,6 +259,23 @@ public:
                                 ImagePtr* returnValue) const;
 
     /**
+     * @brief Makes a node cache image for key and params that no other thread can reach until publishImage() caches it.
+     **/
+    void createUnpublishedImage(const ImageKey& key, const ImageParamsPtr& params, ImagePtr* returnValue) const;
+
+    /**
+     * @brief The node cache's purges so far, for publishImage() and Image::currentCachedImage().
+     **/
+    CachePurgeStamp nodeCachePurgeStamp() const;
+
+    /**
+     * @brief Caches an image made by createUnpublishedImage(), unless the cache already holds one with its key and
+     * params: that one is returned and image stays out of the cache. Neither happens when the node cache was cleared or
+     * the holder's images removed since stamp was taken. *published is whether image was cached.
+     **/
+    ImagePtr publishImage(const ImagePtr& image, const CachePurgeStamp& stamp, bool* published) const;
+
+    /**
      * @brief Writes a rendered image to the holder's pins on this thread. If it cannot be pinned it stays an ordinary
      * cache entry.
      **/
@@ -405,6 +423,8 @@ public:
     }
 
     void getErrorLog_mt_safe(std::list<LogEntry>* entries) const;
+
+    NotificationCenter& getNotificationCenter() const;
 
     void writeToErrorLog_mt_safe(const QString& context, const QDateTime& date, const QString & str, bool isHtml = false, const LogEntry::LogEntryColor& color = LogEntry::LogEntryColor());
 
@@ -939,6 +959,18 @@ Natron::StandardButtonEnum questionDialog(const std::string & title, const std::
                                   Natron::StandardButtonEnum defaultButton,
                                   bool* stopAsking);
 } // namespace Dialogs
+
+// Non-blocking counterparts of the informational Dialogs. With no GUI attached they also print to the console.
+namespace Notifications {
+void error(const std::string& title, const std::string& message, bool useHtml = false, bool writeToErrorLog = true);
+void warning(const std::string& title, const std::string& message, bool useHtml = false, bool writeToErrorLog = true);
+void info(const std::string& title, const std::string& message, bool useHtml = false, bool writeToErrorLog = true);
+
+// As above, with follow-up actions shown as buttons on the notification.
+void error(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml = false, bool writeToErrorLog = true);
+void warning(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml = false, bool writeToErrorLog = true);
+void info(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml = false, bool writeToErrorLog = true);
+} // namespace Notifications
 
 // put global functions in a namespace, see https://google.github.io/styleguide/cppguide.html#Nonmember,_Static_Member,_and_Global_Functions
 namespace NATRON_PYTHON_NAMESPACE {

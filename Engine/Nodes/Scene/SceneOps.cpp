@@ -469,6 +469,12 @@ namespace {
         if (entry.context) {
             h.appendString("context");
         }
+        if (entry.componentPart.part != SceneComponentPart::eComponentPartNone) {
+            h.appendString("componentPart");
+            h.appendU64(static_cast<U64>(entry.componentPart.part));
+            h.appendString(entry.componentPart.variantSet);
+            h.appendString(entry.componentPart.variantName);
+        }
         if (entry.region) {
             h.appendString("region");
             h.appendU64(entry.region->id);
@@ -700,6 +706,24 @@ markContext(const ScenePayload& payload)
     return result;
 }
 
+ScenePayload
+tagComponentPart(const ScenePayload& payload,
+                 const SceneComponentPart& part)
+{
+    const std::vector<const ScenePayloadImpl*> links = getStackLinks(payload);
+
+    if (links.empty() || !links.back()->top.layer || (links.back()->top.componentPart == part)) {
+        return payload;
+    }
+    SceneLayerEntry entry = links.back()->top;
+    entry.componentPart = part;
+    ScenePayload result = appendRaw(stackPrefix(payload, links.size() - 1), entry, links.back()->openRegions);
+    std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
+    imp->metadata = payload.getMetadata();
+
+    return ScenePayload(imp);
+}
+
 bool
 hasContext(const ScenePayload& payload)
 {
@@ -715,10 +739,19 @@ hasContext(const ScenePayload& payload)
 ScenePayload
 stripContext(const ScenePayload& payload)
 {
+    return stripEntries(payload, [](const SceneLayerEntry& entry) {
+        return entry.context;
+    });
+}
+
+ScenePayload
+stripEntries(const ScenePayload& payload,
+             const std::function<bool(const SceneLayerEntry&)>& drop)
+{
     ScenePayload result;
 
     for (const SceneLayerEntry& entry : getLayers(payload)) {
-        if (!entry.context) {
+        if (!drop(entry)) {
             result = appendRaw(result, entry, std::vector<SceneLayerRegionPtr>());
         }
     }
@@ -1659,7 +1692,30 @@ namespace {
         // modification times, sdf/layer.h). All of them in one call: ReloadLayers wraps the
         // reloads in one change block (OpenUSD v26.08 sdf/layer.cpp), so each stage recomposes
         // once.
-        const bool reloaded = PXR_NS::SdfLayer::ReloadLayers(fileLayers, false);
+        //
+        // SdfLayer::Reload opens its own change block too (sdf/layer.cpp, _Reload), and the usdMtlx
+        // format reads a file by composing it on an in-memory UsdStage: inside any change block that
+        // stage never sees the prims it defines, DefinePrim fails and the layer comes back empty. So
+        // the .mtlx layers are read into fresh anonymous layers outside every block, then their
+        // content is transferred in. That re-read is unconditional: no modification-time check.
+        std::set<PXR_NS::SdfLayerHandle> others;
+        bool reloaded = true;
+        for (const PXR_NS::SdfLayerHandle& layer : fileLayers) {
+            if (layer && layer->GetFileFormat() && (layer->GetFileFormat()->GetFormatId() == "mtlx")) {
+                layer->UpdateAssetInfo();
+                const PXR_NS::SdfLayerRefPtr fresh = PXR_NS::SdfLayer::OpenAsAnonymous(layer->GetResolvedPath().GetPathString());
+                if (fresh) {
+                    layer->TransferContent(fresh);
+                } else {
+                    reloaded = false;
+                }
+            } else {
+                others.insert(layer);
+            }
+        }
+        if (!others.empty()) {
+            reloaded = PXR_NS::SdfLayer::ReloadLayers(others, false) && reloaded;
+        }
         // Counted even when some layers failed: the others may have reloaded.
         fileLayerReloadCount.fetch_add(1);
 
@@ -5195,6 +5251,7 @@ SceneLayerMemo::produce(const Key& key,
         entry.hash = layerHash;
         // Where the layer sits in the stack is not content: appendEntry() places it afresh.
         entry.context = false;
+        entry.componentPart = SceneComponentPart();
         entry.region.reset();
         entry.sealed = false;
         entry.mergeTop = false;

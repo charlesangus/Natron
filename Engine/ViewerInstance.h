@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -49,6 +50,7 @@
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerMarkers.h"
+#include "Engine/ViewerVisualisers.h"
 #include "Serialization/SerializationFwd.h"
 
 // Script names of the Viewer node's knobs.
@@ -102,6 +104,9 @@
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
 #define kViewerParamSdfAdaptivity "sdfAdaptivity"
+#define kViewerParamVisualisers "visualisers"
+#define kViewerParamShowVisualisers "showVisualisers"
+#define kViewerParamOwner "owner"
 
 NATRON_NAMESPACE_ENTER
 
@@ -172,9 +177,23 @@ struct GpuPlacementSnapshot {
 
     // Empty when the snapshot does not come from a render that recorded which nodes computed pixels.
     std::vector<NodeRun> nodeRuns;
+
+    // Which devices the tasks of a node were planned on in the shadow plan, a node on both when its tasks differ, plus
+    // for nodes the plan left out, such as cached ones, the devices the render ran them on.
+    struct NodeDevice {
+        NodeWPtr node;
+        bool cpu = false;
+        bool gpu = false;
+    };
+
+    // In the order the graphs first name each node.
+    std::vector<NodeDevice> devices;
 };
 
 typedef std::shared_ptr<const GpuPlacementSnapshot> GpuPlacementSnapshotPtr;
+
+// Whether a and b would draw the same, which is what decides if the GUI has anything new to show.
+bool sameGpuPlacement(const GpuPlacementSnapshot& a, const GpuPlacementSnapshot& b);
 
 /**
  * @brief Gathers the graphs one viewer render builds, one per split RoI rect and one per A/B input, on its render thread,
@@ -344,6 +363,14 @@ public:
      * When none has, no walk downstream of a node other than a viewer can reach a viewer.
      **/
     static bool isAnyViewerConnected() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Appends to viewers, once each, the viewers of the process with an input connected
+     * to a node of the body of the loop block end ends, whose output those viewers show
+     * (LoopBlockEnd::viewersOfTheBodyShowItsOutput()), though it is downstream of what they show.
+     **/
+    static void appendViewersShowingBodyOf(const Node* end,
+                                           std::list<ViewerInstance*>* viewers);
 
     OpenGLViewerI* getUiContext() const WARN_UNUSED_RETURN;
 
@@ -816,6 +843,15 @@ public:
     // The category the display bar and its options popup edit.
     ViewerMarkerCategoryEnum getMarkerCategory() const;
 
+    // The visualisers the viewer's `visualisers` knob holds, in order.
+    std::vector<GeoVisualiser> getVisualisers() const;
+
+    // Whether the viewer draws its visualisers.
+    bool getShowVisualisers() const;
+
+    // The first active Colour visualiser, the only one that paints surfaces.
+    std::optional<GeoVisualiser> surfaceColourVisualiser() const;
+
     /**
      * @brief The processor for getResolvedDisplayTransform(), from the project's working space.
      * Null when the config cannot build it. MT-safe.
@@ -830,6 +866,11 @@ public:
      * @brief The script name of the node the input is locked to, empty if it is not locked.
      **/
     std::string getLockedInput(int inputNb) const;
+
+    /**
+     * @brief The display name of the live-session user this viewer belongs to, empty for nobody.
+     **/
+    std::string getOwner() const;
 
     /**
      * @brief Also keeps the viewer's label and colour in step with its locks. Main thread only.
@@ -1041,6 +1082,9 @@ Q_SIGNALS:
     // Emitted queued, so it is safe for it to originate on a render thread. The argument is
     // the state the viewer entered.
     void staleChanged(bool stale);
+
+    // Emitted queued: a newer image went to the display while newer requests keep it stale.
+    void staleProgressed();
 
     void viewerRenderingStarted();
     void viewerRenderingEnded();

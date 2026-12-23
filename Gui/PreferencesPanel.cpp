@@ -454,7 +454,7 @@ PreferencesPanelPrivate::validateMouseAction(QTreeWidgetItem* selection,
                         QString err = tr("Cannot bind %1 because the following action is already using it: %2")
                                           .arg(mouseBindingToString(bindings[i], wheel))
                                           .arg(it2->item->text(0));
-                        Dialogs::errorDialog(tr("Shortcuts Editor").toStdString(), err.toStdString());
+                        Notifications::error(tr("Shortcuts Editor").toStdString(), err.toStdString());
 
                         return;
                     }
@@ -826,9 +826,9 @@ PreferencesPanel::createGui()
         KnobPagePtr pageKnob = _imp->tabs[i].page.lock()->pageKnob.lock();
         if (pageKnob->getName() == "plugins") {
             pluginsFrameLayout = _imp->tabs[i].page.lock()->gridLayout;
-        } else if (pageKnob->getName() == "userInterfacePage") {
+        } else if (pageKnob->getName() == "userInterface") {
             uiTabTreeItem = _imp->tabs[i].treeItem;
-        } else if (pageKnob->getName() == "aiPage") {
+        } else if (pageKnob->getName() == "AI") {
             aiTabTreeItem = _imp->tabs[i].treeItem;
         }
         QString label = QString::fromUtf8( pageKnob->getLabel().c_str() );
@@ -1249,7 +1249,7 @@ PreferencesPanel::openHelp()
         QDesktopServices::openUrl( QUrl(remoteUrl) );
         break;
     case 2:
-        Dialogs::informationDialog(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
+        Notifications::info(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
         break;
     }
 #else
@@ -1762,7 +1762,7 @@ PreferencesPanel::onValidateShortcutButtonClicked()
                             QString err = QString::fromUtf8("Cannot bind this shortcut because the following action is already using it: %1")
                                           .arg( it2->item->text(0) );
                             _imp->shortcutEditor->clear();
-                            Dialogs::errorDialog( tr("Shortcuts Editor").toStdString(), tr( err.toStdString().c_str() ).toStdString() );
+                            Notifications::error(tr("Shortcuts Editor").toStdString(), tr(err.toStdString().c_str()).toStdString());
 
                             return;
                         }

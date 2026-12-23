@@ -32,7 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 
-#define kRawDevelopBackdropTitle "Develop RAW"
+#define kRawDevelopBackdropName "DevelopRAW"
 
 NATRON_NAMESPACE_ENTER
 
@@ -56,7 +56,7 @@ struct Chain {
     NodePtr temperature;
     NodePtr highlights;
     NodePtr demosaic;
-    // DenoiseProfiled, only with the developRawDenoise preference on.
+    // DenoiseProfiled, only with the developRAWDenoise preference on.
     NodePtr denoise;
     NodePtr inputColor;
     NodePtr colorCalibration;

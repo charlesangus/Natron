@@ -79,10 +79,17 @@ meshSurface(const GridT& grid,
             out.faceVertexIndices.push_back(int(polygon[(size - k) % size]));
         }
     };
+    // Reserved once from the totals: a reserve per pool would reallocate on every one, copying quadratically.
+    std::size_t faceTotal = 0, cornerTotal = 0;
     for (std::size_t n = 0; n < mesher.polygonPoolListSize(); ++n) {
         const openvdb::tools::PolygonPool& pool = mesher.polygonPoolList()[n];
-        out.faceVertexCounts.reserve(out.faceVertexCounts.size() + pool.numQuads() + pool.numTriangles());
-        out.faceVertexIndices.reserve(out.faceVertexIndices.size() + pool.numQuads() * 4 + pool.numTriangles() * 3);
+        faceTotal += pool.numQuads() + pool.numTriangles();
+        cornerTotal += pool.numQuads() * 4 + pool.numTriangles() * 3;
+    }
+    out.faceVertexCounts.reserve(faceTotal);
+    out.faceVertexIndices.reserve(cornerTotal);
+    for (std::size_t n = 0; n < mesher.polygonPoolListSize(); ++n) {
+        const openvdb::tools::PolygonPool& pool = mesher.polygonPoolList()[n];
         for (std::size_t q = 0; q < pool.numQuads(); ++q) {
             addPolygon(pool.quad(q), 4);
         }
@@ -168,15 +175,40 @@ geoVDBIsFogVolume(const openvdb::GridBase& grid)
 }
 
 double
-geoVDBDisplayAdaptivity(const openvdb::GridBase& grid,
-                        double adaptivity)
+geoVDBVoxelSize(const openvdb::GridBase& grid)
 {
-    double a = std::isfinite(adaptivity) ? std::clamp(adaptivity, 0., 1.) : kGeoVDBDisplayAdaptivity;
-    if (double(grid.activeVoxelCount()) > kGeoVDBDisplayCoarseVoxels) {
-        a = std::max(a, kGeoVDBDisplayCoarseAdaptivity);
+    return grid.voxelSize()[0];
+}
+
+long long
+geoVDBActiveVoxelCount(const openvdb::GridBase& grid)
+{
+    return static_cast<long long>(grid.activeVoxelCount());
+}
+
+bool
+geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
+                              const std::vector<std::size_t>& primitives)
+{
+    bool surface = false;
+    for (std::size_t offset : primitives) {
+        const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
+        if (!grid || !grid->grid()) {
+            continue;
+        }
+        if (geoVDBIsFogVolume(*grid->grid())) {
+            return false;
+        }
+        surface = surface || geoVDBDisplaysAsSurface(*grid->grid());
     }
 
-    return a;
+    return surface;
+}
+
+double
+geoVDBDisplayAdaptivity(double adaptivity)
+{
+    return std::isfinite(adaptivity) ? std::clamp(adaptivity, 0., 1.) : kGeoVDBDisplayAdaptivity;
 }
 
 bool
@@ -186,7 +218,7 @@ geoMeshVDBForDisplay(const openvdb::GridBase& grid,
                      const GeoVDBAbortFunc& aborted)
 {
     *mesh = GeoVDBDisplayMesh();
-    const double a = std::isfinite(adaptivity) ? std::clamp(adaptivity, 0., 1.) : kGeoVDBDisplayAdaptivity;
+    const double a = geoVDBDisplayAdaptivity(adaptivity);
     if (grid.getGridClass() != openvdb::GRID_LEVEL_SET) {
         return false;
     }
@@ -229,6 +261,15 @@ GeoVDBDisplayMeshCache::find(const GeoVDBDisplayMeshKey& key)
     _entries.splice(_entries.begin(), _entries, it->second);
 
     return it->second->second;
+}
+
+GeoVDBDisplayMeshConstPtr
+GeoVDBDisplayMeshCache::peek(const GeoVDBDisplayMeshKey& key) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const auto it = _index.find(key);
+
+    return (it == _index.end()) ? GeoVDBDisplayMeshConstPtr() : it->second->second;
 }
 
 void
@@ -298,6 +339,13 @@ GeoVDBDisplayMesher::find(const GeoVDBGrid& grid,
     return _cache.find(GeoVDBDisplayMeshKey(grid, adaptivity));
 }
 
+GeoVDBDisplayMeshConstPtr
+GeoVDBDisplayMesher::peek(const GeoVDBGrid& grid,
+                          double adaptivity) const
+{
+    return _cache.peek(GeoVDBDisplayMeshKey(grid, adaptivity));
+}
+
 void
 GeoVDBDisplayMesher::request(const std::vector<Request>& requests)
 {
@@ -321,6 +369,8 @@ GeoVDBDisplayMesher::request(const std::vector<Request>& requests)
             const auto it = std::find_if(queue.begin(), queue.end(), [this](const std::pair<GeoVDBDisplayMeshKey, Request>& q) { return q.first == _current; });
             if (it != queue.end()) {
                 queue.erase(it);
+                // An earlier request that left the key out may have set the abort the worker has not taken yet.
+                _abort = false;
             } else {
                 _abort = true;
             }
@@ -342,6 +392,13 @@ GeoVDBDisplayMesher::setStartHook(const std::function<void()>& hook)
 {
     std::lock_guard<std::mutex> lock(_listenerMutex);
     _startHook = hook;
+}
+
+void
+GeoVDBDisplayMesher::setAbortHook(const std::function<void()>& hook)
+{
+    std::lock_guard<std::mutex> lock(_listenerMutex);
+    _abortHook = hook;
 }
 
 bool
@@ -387,7 +444,30 @@ GeoVDBDisplayMesher::run()
             startHook();
         }
         std::shared_ptr<GeoVDBDisplayMesh> mesh = std::make_shared<GeoVDBDisplayMesh>();
-        const bool meshed = geoMeshVDBForDisplay(*job.second.grid->grid(), job.second.adaptivity, mesh.get(), [this]() { return _abort.load(); });
+        bool abortTaken = false;
+        const bool meshed = geoMeshVDBForDisplay(*job.second.grid->grid(), job.second.adaptivity, mesh.get(), [this, &abortTaken]() {
+            if (_abort.load()) {
+                abortTaken = true;
+            }
+
+            return abortTaken;
+        });
+        if (!meshed && abortTaken) {
+            std::function<void()> abortHook;
+            {
+                std::lock_guard<std::mutex> lock(_listenerMutex);
+                abortHook = _abortHook;
+            }
+            if (abortHook) {
+                abortHook();
+            }
+            std::lock_guard<std::mutex> lock(_mutex);
+            // A request since the abort named this mesh again and dropped it from the queue as the one in progress.
+            if (!_quit && !_abort.load()) {
+                _queue.push_front(std::move(job));
+                continue;
+            }
+        }
         // The grid can be the last reference to a large tree: it goes before the next wait.
         job.second.grid.reset();
         if (!meshed) {

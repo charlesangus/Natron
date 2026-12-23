@@ -27,6 +27,7 @@
 
 #include <algorithm> // min, max
 #include <limits>
+#include <list>
 #include <memory>
 #include <optional>
 #include <set>
@@ -40,16 +41,21 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/GraphOpApply.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/TimeLine.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewerInstance.h"
+
+#include "Serialization/Ops/SnapshotDiff.h"
+#include "Serialization/ProjectSerialization.h"
 
 #include "Gui/CurveEditor.h"
 #include "Gui/Edge.h"
@@ -61,6 +67,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeClipBoard.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
+#include "Gui/UndoHistory.h"
 
 #include "Serialization/NodeSerialization.h"
 
@@ -146,6 +153,7 @@ AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
     for (std::list<NodeGuiPtr> ::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         _nodes.push_back(*it);
     }
+    setText(tr("Add node"));
 }
 
 AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
@@ -159,6 +167,7 @@ AddMultipleNodesCommand::AddMultipleNodesCommand(NodeGraph* graph,
     , _creationAutoSaves(false)
 {
     _nodes.push_back(node);
+    setText(tr("Add node"));
 }
 
 namespace {
@@ -212,7 +221,6 @@ AddMultipleNodesCommand::~AddMultipleNodesCommand()
             }
         }
     }
-    setText( tr("Add node") );
 }
 
 void
@@ -584,6 +592,30 @@ ConnectCommand::ConnectCommand(NodeGraph* graph,
     }
 }
 
+ConnectCommand::ConnectCommand(NodeGraph* graph,
+                               const NodeGuiPtr& dst,
+                               int inputNb,
+                               const NodeGuiPtr& oldSrc,
+                               const NodeGuiPtr& newSrc,
+                               QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _oldSrc(oldSrc)
+    , _newSrc(newSrc)
+    , _dst(dst)
+    , _graph(graph)
+    , _inputNb(inputNb)
+{
+    assert(dst);
+    if (newSrc) {
+        setText(tr("Connect %1 to %2")
+                    .arg(QString::fromUtf8(dst->getNode()->getLabel().c_str()))
+                    .arg(QString::fromUtf8(newSrc->getNode()->getLabel().c_str())));
+    } else {
+        setText(tr("Disconnect %1")
+                    .arg(QString::fromUtf8(dst->getNode()->getLabel().c_str())));
+    }
+}
+
 void
 ConnectCommand::undo()
 {
@@ -701,11 +733,11 @@ PortConnectCommand::PortConnectCommand(NodeGraph* graph,
 {
     assert(dst);
     NodePtr node = dst->getNode();
-    NodePtr oldSrc = node->getInput(inputNb);
+    NodePtr oldSrc = node->getRealInput(inputNb);
     if (oldSrc) {
         _oldSrc = std::dynamic_pointer_cast<NodeGui>(oldSrc->getNodeGui());
     }
-    NetworkNode* network = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
+    const NetworkPorts* network = networkPortsOf(node);
     if (network && (inputNb >= 0) && (inputNb < node->getNInputs())) {
         _oldOutput = network->getOutputForInput(node->getInputLabel(inputNb));
     }
@@ -734,7 +766,7 @@ PortConnectCommand::apply(const NodeGuiWPtr& src,
                           const std::string& output)
 {
     NodeGuiPtr dst = _dst.lock();
-    NetworkNode* network = dst ? dynamic_cast<NetworkNode*>(dst->getNode()->getEffectInstance().get()) : NULL;
+    NetworkPorts* network = dst ? networkPortsOf(dst->getNode()) : NULL;
 
     if (!network || lostNode(_oldSrc) || lostNode(_newSrc)) {
         setObsolete(true);
@@ -836,6 +868,28 @@ PortPromoteConnectCommand::redo()
     }
 }
 
+bool
+PortPromoteConnectCommand::setInput(int inputNb)
+{
+    NodeGuiPtr dst = _dst.lock();
+    NodeGuiPtr src = _newSrc.lock();
+
+    if (!_connect || !dst || !src) {
+        return false;
+    }
+    const int previous = _connect->getInputNb();
+    _connect->undo();
+    _connect.reset(new PortConnectCommand(_graph, dst, inputNb, src, _newOutput));
+    _connect->redo();
+    if (!_connect->isObsolete()) {
+        return true;
+    }
+    _connect.reset(new PortConnectCommand(_graph, dst, previous, src, _newOutput));
+    _connect->redo();
+
+    return false;
+}
+
 PortWireCommand::PortWireCommand(NodeGraph* graph,
                                  const NodeGuiPtr& fixed,
                                  const ConnectorHit& fixedEnd,
@@ -912,19 +966,116 @@ PortWireCommand::redo()
     _done = true;
 }
 
-void
+bool
 PortWireCommand::setPort(const ConnectorHit& port)
 {
     if (!_done) {
         _port = port;
         _connect.reset();
 
-        return;
+        return true;
     }
+    const ConnectorHit previous = _port;
     undo();
     _port = port;
     _connect.reset();
     redo();
+    if (!isObsolete()) {
+        return true;
+    }
+    // A refused connection is never made, so the previous one is made again from the same state.
+    setObsolete(false);
+    _port = previous;
+    _connect.reset();
+    redo();
+
+    return false;
+}
+
+ClassicWireCommand::ClassicWireCommand(NodeGraph* graph,
+                                       const NodeGuiPtr& source,
+                                       const NodeGuiPtr& dst,
+                                       int inputNb,
+                                       QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _graph(graph)
+    , _source(source)
+    , _dst(dst)
+    , _inputNb(inputNb)
+    , _connect()
+    , _done(false)
+{
+    assert(source && dst);
+    setText(tr("Connect %1 to %2")
+                .arg(QString::fromUtf8(dst->getNode()->getLabel().c_str()))
+                .arg(QString::fromUtf8(source->getNode()->getLabel().c_str())));
+}
+
+ClassicWireCommand::~ClassicWireCommand()
+{
+}
+
+void
+ClassicWireCommand::undo()
+{
+    if (_connect) {
+        _connect->undo();
+        if (_connect->isObsolete()) {
+            setObsolete(true);
+        }
+    }
+    _done = false;
+}
+
+void
+ClassicWireCommand::redo()
+{
+    NodeGuiPtr source = _source.lock();
+    NodeGuiPtr dst = _dst.lock();
+    if (!source || !dst) {
+        setObsolete(true);
+
+        return;
+    }
+    if (!_connect) {
+        NodePtr previous = dst->getNode()->getInput(_inputNb);
+        NodeGuiPtr previousGui = previous ? std::dynamic_pointer_cast<NodeGui>(previous->getNodeGui()) : NodeGuiPtr();
+        _connect.reset(new ConnectCommand(_graph, dst, _inputNb, previousGui, source));
+    }
+    _connect->redo();
+    // ConnectCommand leaves a refused connection unmade without saying so.
+    if (_connect->isObsolete() || (dst->getNode()->getInput(_inputNb) != source->getNode())) {
+        setObsolete(true);
+
+        return;
+    }
+    _done = true;
+}
+
+bool
+ClassicWireCommand::setInput(int inputNb)
+{
+    if (!_done) {
+        _inputNb = inputNb;
+        _connect.reset();
+
+        return true;
+    }
+    const int previous = _inputNb;
+    undo();
+    _inputNb = inputNb;
+    _connect.reset();
+    redo();
+    if (_done) {
+        return true;
+    }
+    // Back on the input it held, the command is live again rather than obsolete.
+    setObsolete(false);
+    _inputNb = previous;
+    _connect.reset();
+    redo();
+
+    return false;
 }
 
 KissConnectCommand::KissConnectCommand(NodeGraph* graph,
@@ -1042,7 +1193,7 @@ InsertNodeCommand::redo()
 
     _connectedEntryInput = -1;
     if (oldSrcInternal && !alreadyConnected) {
-        int prefInput = (_entryInput != -1) ? _entryInput : entryNodeInternal->getPreferredInputForConnection();
+        int prefInput = (_entryInput != -1) ? _entryInput : entryNodeInternal->getPreferredInputForConnection(oldSrcInternal->getOutputDataKindIfKnown());
         Edge* entryEdge = (prefInput != -1) ? entryNode->getInputArrow(prefInput) : 0;
         if (entryEdge) {
             doConnect(entryEdge->getSource(), oldSrc, entryNode, prefInput);
@@ -1858,6 +2009,53 @@ RenameNodeUndoRedoCommand::redo()
     node->setName(_newName);
 }
 
+TemplateDisplayUndoRedoCommand::TemplateDisplayUndoRedoCommand(const NodeCollectionPtr& group,
+                                                               const NodePtr& newTemplate,
+                                                               const NodesList& previous)
+    : QUndoCommand()
+    , _group(group)
+    , _newTemplate(newTemplate)
+    , _previous(previous.begin(), previous.end())
+{
+    setText(tr("Template display"));
+}
+
+TemplateDisplayUndoRedoCommand::~TemplateDisplayUndoRedoCommand()
+{
+}
+
+void
+TemplateDisplayUndoRedoCommand::undo()
+{
+    NodeCollectionPtr group = _group.lock();
+
+    if (!group) {
+        setObsolete(true);
+
+        return;
+    }
+    group->setTemplateNode(NodePtr());
+    for (const NodeWPtr& weak : _previous) {
+        NodePtr node = weak.lock();
+        if (node) {
+            node->setTemplateDisplayValue(true);
+        }
+    }
+}
+
+void
+TemplateDisplayUndoRedoCommand::redo()
+{
+    NodeCollectionPtr group = _group.lock();
+
+    if (!group) {
+        setObsolete(true);
+
+        return;
+    }
+    group->setTemplateNode(_newTemplate.lock());
+}
+
 static void
 addTreeInputs(const std::list<NodeGuiPtr> & nodes,
               const NodeGuiPtr& node,
@@ -2120,6 +2318,53 @@ ExtractNodeUndoRedoCommand::redo()
     _graph->getGui()->getApp()->triggerAutoSave();
 } // ExtractNodeUndoRedoCommand::redo
 
+namespace {
+
+// A copy that group from selection or ungroup makes stands in for its original, so it takes
+// the original's identity, and the copies of a group's children take its children's.
+void
+pairIdentities(const NodePtr& original,
+               const NodePtr& copy,
+               std::list<std::pair<NodeWPtr, NodeWPtr>>* pairs)
+{
+    if (!original || !copy || (original->getPluginID() != copy->getPluginID())) {
+        return;
+    }
+    pairs->push_back(std::make_pair(NodeWPtr(original), NodeWPtr(copy)));
+    NodeGroupPtr originalGroup = std::dynamic_pointer_cast<NodeGroup>(original->getEffectInstance());
+    NodeGroupPtr copyGroup = std::dynamic_pointer_cast<NodeGroup>(copy->getEffectInstance());
+    if (!originalGroup || !copyGroup) {
+        return;
+    }
+    const NodesList children = originalGroup->getNodes();
+    for (const NodePtr& child : children) {
+        pairIdentities(child, copyGroup->getNodeByName(child->getScriptName()), pairs);
+    }
+}
+
+void
+swapIdentities(const std::list<std::pair<NodeWPtr, NodeWPtr>>& pairs)
+{
+    for (const std::pair<NodeWPtr, NodeWPtr>& pair : pairs) {
+        Node::swapIdentity(pair.first.lock(), pair.second.lock());
+    }
+}
+
+NodePtr
+nodeNamed(const NodesGuiList& nodes,
+          const std::string& scriptName)
+{
+    for (const NodeGuiPtr& node : nodes) {
+        if (node && node->getNode() && (node->getNode()->getScriptName() == scriptName)) {
+            return node->getNode();
+        }
+    }
+
+    return NodePtr();
+}
+
+} // namespace
+
 GroupFromSelectionCommand::GroupFromSelectionCommand(NodeGraph* graph,
                                                      const NodesGuiList & nodes)
     : QUndoCommand()
@@ -2158,6 +2403,7 @@ GroupFromSelectionCommand::undo()
         outputNode->replaceInput(input, it->second.inputIdx);
     }
 
+    swapIdentities(_identityPairs);
 
     for (std::list<NodeGuiWPtr>::iterator it = _originalNodes.begin(); it != _originalNodes.end(); ++it) {
         NodeGuiPtr node = it->lock();
@@ -2247,6 +2493,7 @@ GroupFromSelectionCommand::redo()
 
         for (std::list<std::pair<std::string, NodeGuiPtr> >::iterator it = newNodes.begin(); it != newNodes.end(); ++it) {
             internalNewNodes.push_back( it->second->getNode() );
+            pairIdentities(nodeNamed(originalNodes, it->first), it->second->getNode(), &_identityPairs);
         }
 
         // Extract all trees from these new nodes
@@ -2312,8 +2559,12 @@ GroupFromSelectionCommand::redo()
 
                     NodePtr input = _graph->getGui()->getApp()->createNode(args);
                     assert(input);
-                    std::string inputLabel = originalNodeInternal->getLabel() + '_' + originalNodeInternal->getInputLabel(i);
-                    input->setLabel(inputLabel);
+                    std::string inputName = originalNodeInternal->getScriptName() + '_' + originalNodeInternal->getInputLabel(i);
+                    try {
+                        input->setScriptName(inputName);
+                    } catch (const std::exception&) {
+                        // The name is taken or not a valid script name; the input keeps its default one.
+                    }
 
                     // Position the input node correctly
                     double offsetX, offsetY;
@@ -2413,6 +2664,7 @@ GroupFromSelectionCommand::redo()
                                      false,
                                      false);
     }
+    swapIdentities(_identityPairs);
 
     std::list<NodeGuiPtr> nodesToSelect;
     NodeGuiPtr nodeGroup = _group.lock();
@@ -2469,7 +2721,7 @@ InlineGroupCommand::InlineGroupCommand(NodeGraph* graph,
 
         std::list<NodeGuiPtr> nodesToCopy;
         for (NodesList::iterator it2 = nodes.begin(); it2 != nodes.end(); ++it2) {
-            GroupInput* inp = dynamic_cast<GroupInput*>( (*it2)->getEffectInstance().get() );
+            const bool inp = actsAsGroupInput((*it2)->getEffectInstance().get());
             GroupOutput* output = dynamic_cast<GroupOutput*>( (*it2)->getEffectInstance().get() );
             if ( !inp && !output && !(*it2)->getParentMultiInstance() ) {
                 NodeGuiIPtr gui_i = (*it2)->getNodeGui();
@@ -2493,6 +2745,9 @@ InlineGroupCommand::InlineGroupCommand(NodeGraph* graph,
         }
         std::list<std::pair<std::string, NodeGuiPtr> > newNodes;
         _graph->pasteCliboard(cb, &newNodes);
+        for (const std::pair<std::string, NodeGuiPtr>& pasted : newNodes) {
+            pairIdentities(nodeNamed(nodesToCopy, pasted.first), pasted.second ? pasted.second->getNode() : NodePtr(), &_identityPairs);
+        }
 
         NodeGuiIPtr groupGui_i = group->getNode()->getNodeGui();
         assert(groupGui_i);
@@ -2664,6 +2919,7 @@ InlineGroupCommand::undo()
             nodesToSelect.push_back(groupNode);
         }
     }
+    swapIdentities(_identityPairs);
     _graph->setSelection(nodesToSelect);
     for (std::set<ViewerInstance*>::iterator it = viewers.begin(); it != viewers.end(); ++it) {
         (*it)->renderCurrentFrame(true);
@@ -2714,6 +2970,7 @@ InlineGroupCommand::redo()
             }
         }
     }
+    swapIdentities(_identityPairs);
     _graph->setSelection(nodesToSelect);
 
     for (std::set<ViewerInstance*>::iterator it = viewers.begin(); it != viewers.end(); ++it) {
@@ -2802,6 +3059,154 @@ ViewerInputLockCommand::redo()
         }
         viewer->refreshEdges();
     }
+}
+
+namespace {
+bool
+allApplied(const std::vector<Serialization::GraphOp>& ops,
+           const std::vector<Serialization::OpResult>& results)
+{
+    return (results.size() == ops.size()) && std::all_of(results.begin(), results.end(), [](const Serialization::OpResult& result) {
+               return result.applied();
+           });
+}
+} // anonymous namespace
+
+ApplyGraphOpsCommand::ApplyGraphOpsCommand(NodeGraph* graph,
+                                           const ProjectPtr& project,
+                                           const std::vector<Serialization::GraphOp>& forward,
+                                           const std::vector<Serialization::GraphOp>& inverse,
+                                           const QString& text,
+                                           QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _gui(graph ? graph->getGui() : 0)
+    , _graph(graph)
+    , _project(project)
+    , _forward(forward)
+    , _inverse(inverse)
+    , _firstRedoCalled(false)
+{
+    setText(text);
+}
+
+ApplyGraphOpsCommand::~ApplyGraphOpsCommand()
+{
+}
+
+void
+ApplyGraphOpsCommand::apply(const std::vector<Serialization::GraphOp>& ops)
+{
+    ProjectPtr project = _project.lock();
+    if (!project) {
+        setObsolete(true);
+
+        return;
+    }
+    applyGraphOps(project, ops);
+    if (_graph) {
+        _graph->clearSelection();
+    }
+    GuiAppInstancePtr app = _gui ? _gui->getApp() : GuiAppInstancePtr();
+    if (app) {
+        app->triggerAutoSave();
+        app->renderAllViewers(true);
+    }
+}
+
+void
+ApplyGraphOpsCommand::undo()
+{
+    apply(_inverse);
+}
+
+void
+ApplyGraphOpsCommand::redo()
+{
+    if (_firstRedoCalled) {
+        apply(_forward);
+    }
+    _firstRedoCalled = true;
+}
+
+std::vector<Serialization::OpResult>
+ApplyGraphOpsCommand::applyAndPush(NodeGraph* graph,
+                                   const ProjectPtr& project,
+                                   const std::vector<Serialization::GraphOp>& ops,
+                                   const QString& text)
+{
+    Serialization::ProjectSerialization before;
+    project->toSerialization(&before);
+    const std::vector<Serialization::OpResult> results = ProjectMerge::applyAllOrNothing(project, ops);
+
+    Serialization::ProjectSerialization after;
+    project->toSerialization(&after);
+    if (allApplied(ops, results)) {
+        if (ApplyGraphOpsCommand* command = makeCommand(graph, project, before, after, text, 0)) {
+            graph->pushUndoCommand(command, UndoScope());
+        }
+    }
+
+    return results;
+}
+
+ApplyGraphOpsCommand*
+ApplyGraphOpsCommand::makeCommand(NodeGraph* graph,
+                                  const ProjectPtr& project,
+                                  const Serialization::ProjectSerialization& before,
+                                  const Serialization::ProjectSerialization& after,
+                                  const QString& text,
+                                  QUndoCommand* parent)
+{
+    const Serialization::ProjectSerialization beforeState = Serialization::editableState(before);
+    const Serialization::ProjectSerialization afterState = Serialization::editableState(after);
+    const std::vector<Serialization::GraphOp> forward = Serialization::diffSnapshots(beforeState, afterState);
+    if (forward.empty()) {
+        return 0;
+    }
+    const std::vector<Serialization::GraphOp> inverse = Serialization::diffSnapshots(afterState, beforeState);
+
+    return new ApplyGraphOpsCommand(graph, project, forward, inverse, text, parent);
+}
+
+std::vector<Serialization::OpResult>
+ApplyGraphOpsCommand::applyAndRecord(NodeGraph* graph,
+                                     const ProjectPtr& project,
+                                     const std::vector<Serialization::GraphOp>& ops,
+                                     const QString& text,
+                                     QUndoCommand* parent)
+{
+    Serialization::ProjectSerialization before;
+    project->toSerialization(&before);
+    const std::vector<Serialization::OpResult> results = ProjectMerge::applyAllOrNothing(project, ops);
+
+    Serialization::ProjectSerialization after;
+    project->toSerialization(&after);
+    if (allApplied(ops, results)) {
+        recordChange(graph, project, before, after, text, parent);
+    }
+
+    return results;
+}
+
+bool
+ApplyGraphOpsCommand::recordChange(NodeGraph* graph,
+                                   const ProjectPtr& project,
+                                   const Serialization::ProjectSerialization& before,
+                                   const Serialization::ProjectSerialization& after,
+                                   const QString& text,
+                                   QUndoCommand* parent)
+{
+    return makeCommand(graph, project, before, after, text, parent) != 0;
+}
+
+ProjectMerge::OpApplier
+ApplyGraphOpsCommand::makeApplier(NodeGraph* graph,
+                                  const ProjectPtr& project,
+                                  const QString& text)
+{
+    return [graph, project, text](const std::vector<Serialization::GraphOp>& ops) {
+        return applyAndPush(graph, project, ops, text);
+    };
 }
 
 NATRON_NAMESPACE_EXIT

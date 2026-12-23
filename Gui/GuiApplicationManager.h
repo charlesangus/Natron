@@ -81,6 +81,8 @@
 // What the plug-in's inputs other than masks take, as dataKindKey()s joined by commas, empty
 // without such inputs.
 #define kNodesMenuPropInputKinds "natronInputKinds"
+// What the plug-in's output gives, as a dataKindKey(); "polymorphic" when it follows its inputs.
+#define kNodesMenuPropOutputKind "natronOutputKind"
 // On the network nodes menu's plug-in actions: the targets the plug-in supports, joined by commas.
 #define kNodesMenuPropNetworkTargets "natronNetworkTargets"
 // On the network nodes menu's plug-in actions: the search aliases of the plug-in's layout, joined by commas.
@@ -97,6 +99,9 @@
 // toolbar draws for it.
 #define kNodesMenuPropGrouping "natronGrouping"
 #define kNodesMenuPropToolButtonIcon "natronToolButtonIcon"
+
+// On the node menus themselves, so the stylesheet can size their icons and tighten their text gap.
+#define kNodesMenuPropNodeMenu "natronNodeMenu"
 
 NATRON_NAMESPACE_ENTER
 
@@ -138,8 +143,8 @@ public:
     QMenu* getNodesMenu() const;
 
     /**
-     * @brief The process-wide menu of every network plug-in (see NetworkNode::registerPlugin()),
-     * one submenu per grouping, which the nodes menu leaves out: the tab menu lists it inside a
+     * @brief The process-wide menu of every network plug-in (see
+     * NetworkBuilder::networkMenuPlugins()), one submenu per grouping, which the nodes menu leaves out: the tab menu lists it inside a
      * network builder's graph. Built on the first call; null without a QApplication.
      **/
     QMenu* getNetworkNodesMenu();

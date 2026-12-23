@@ -6,7 +6,7 @@ eyeDirection and viewBasis. A bound is {"min": [x, y, z], "max": [x, y, z]} in s
 """
 import math
 
-ORTHOGRAPHIC_MODES = ("front", "back", "right", "left", "top", "bottom")
+ORTHOGRAPHIC_MODES = ("orthographic", "front", "back", "right", "left", "top", "bottom")
 
 
 def _sub(a, b):
@@ -31,7 +31,7 @@ def view_basis(view_mode, azimuth, elevation, z_up):
     front = [0.0, -1.0, 0.0] if z_up else [0.0, 0.0, 1.0]
     right_axis = [1.0, 0.0, 0.0]
     up = world_up
-    if view_mode == "perspective":
+    if view_mode in ("perspective", "orthographic"):
         az, el = math.radians(azimuth), math.radians(elevation)
         ce = math.cos(el)
         if z_up:

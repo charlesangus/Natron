@@ -166,6 +166,8 @@ viewerKnobNames()
         std::vector<std::string> all(std::begin(kViewerToolbarKnobNames), std::end(kViewerToolbarKnobNames));
         const std::vector<std::string> markers = viewerMarkerKnobNames();
         all.insert(all.end(), markers.begin(), markers.end());
+        all.push_back(kViewerParamVisualisers);
+        all.push_back(kViewerParamShowVisualisers);
 
         return all;
     }();
@@ -506,7 +508,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     NodePtr internalNode = node->getNode();
     QObject::connect( internalNode.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInternalNodeScriptNameChanged(QString)) );
-    QObject::connect( internalNode.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInternalNodeLabelChanged(QString)) );
+    QObject::connect(internalNode.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInternalNodeLabelChanged(QString)));
 
     _imp->mainLayout = new QVBoxLayout(this);
     setLayout(_imp->mainLayout);
@@ -1051,6 +1053,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
             }
             _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
             _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
+            _imp->setViewerValue<bool>(kViewerParamShowVisualisers, options.showVisualisers);
+            if (_imp->viewerNode && (_imp->viewerNode->getVisualisers() != options.visualisers)) {
+                _imp->setViewerValue<std::string>(kViewerParamVisualisers, geoVisualisersToJson(options.visualisers));
+            }
         });
         refreshSceneRenderFromKnobs();
     });
@@ -1477,6 +1483,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->staleCueTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&_imp->staleCueTimer, &QTimer::timeout, this, &ViewerTab::onStaleCueTimeout);
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleChanged, this, &ViewerTab::onViewerStaleChanged);
+    QObject::connect(_imp->viewerNode, &ViewerInstance::staleProgressed, this, &ViewerTab::onViewerStaleProgressed);
 
     _imp->mustSetUpPlaybackButtonsTimer.setSingleShot(true);
     QObject::connect( &_imp->mustSetUpPlaybackButtonsTimer, SIGNAL(timeout()), this, SLOT(onSetDownPlaybackButtonsTimeout()) );
@@ -1615,6 +1622,13 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     _imp->sceneViewport->hide();
     QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::sceneProgressed, this, &ViewerTab::onSceneProgressed);
+    _imp->sceneViewport->setOverlayPenHandler([this](const SceneOverlayPenEvent& event) { return onSceneOverlayPen(event); });
+    // Overlays change with their knobs and their nodes' own state, which say so only to the 2D
+    // viewer's redraws, so the 3D view gathers them again a few times a second while shown.
+    _imp->sceneOverlayTimer = new QTimer(this);
+    _imp->sceneOverlayTimer->setInterval(100);
+    QObject::connect(_imp->sceneOverlayTimer, &QTimer::timeout, this, &ViewerTab::refreshSceneOverlays);
     const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
     _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
     _imp->sceneBreadcrumbBar->hide();
@@ -1805,9 +1819,13 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneBreadcrumbBar->show();
         _imp->sceneViewport->show();
         showEvaluatedScene(getTimeLine()->currentFrame(), false);
+        _imp->sceneOverlayTimer->start();
+        refreshSceneOverlays();
     } else {
+        _imp->sceneOverlayTimer->stop();
         _imp->sceneBreadcrumbBar->hide();
         _imp->sceneViewport->hide();
+        refreshSceneOverlays();
         // Lets go of the scene's layers; the viewport keeps its stage and engine for the next one.
         _imp->sceneViewport->clearScene();
         _imp->viewer->show();
@@ -1935,12 +1953,15 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     if (!ok) {
         _imp->sceneViewport->setError(QString::fromStdString(error));
+        _imp->sceneCookErrorShown = true;
 
         return;
     }
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
-        if (!changed && onlyNewGeometry) {
+        // A failed cook took the scene off the view, and the good cook after it may serve the
+        // very detail shown before the failure, from the cache: it is new to the view all the same.
+        if (!changed && onlyNewGeometry && !_imp->sceneCookErrorShown) {
             return;
         }
     }
@@ -1954,6 +1975,7 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     _imp->sceneViewport->setSceneEvaluatedFor(loadSet, reach);
     _imp->sceneViewport->setScene(scene, frame, fps);
+    _imp->sceneCookErrorShown = false;
 }
 
 void
@@ -2039,7 +2061,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
     } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
-               || (name == kViewerParamSdfAdaptivity)) {
+               || (name == kViewerParamSdfAdaptivity) || (name == kViewerParamVisualisers) || (name == kViewerParamShowVisualisers)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
@@ -2173,6 +2195,8 @@ ViewerTab::refreshSceneRenderFromKnobs()
     GeoDisplayOptions geoOptions;
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
+        geoOptions.visualisers = _imp->viewerNode->getVisualisers();
+        geoOptions.showVisualisers = _imp->viewerNode->getShowVisualisers();
     }
     if (_imp->groupList) {
         geoOptions.highlightGroups = _imp->groupList->highlightGroups();

@@ -33,7 +33,8 @@ void
 TypedPassthrough::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
-    KnobStringPtr info = createKnob<KnobString>(tr("Info"));
+    KnobStringPtr info = createKnob<KnobString>(tr("Note"));
+    info->setName("note");
 
     info->setAnimationEnabled(false);
     info->setAsLabel();

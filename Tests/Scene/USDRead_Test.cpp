@@ -1066,7 +1066,7 @@ TEST_F(USDReadTest, EachInitialDrawSetsItsRuleOnTheSameStack)
         { kUSDReadInitialDrawLevels, eSceneDrawStateBBox, 3, "" },
         { kUSDReadInitialDrawToKind, eSceneDrawStateBBox, 0, "group" },
         { kUSDReadInitialDrawGeometry, eSceneDrawStateFull, 0, "" },
-        { kUSDReadInitialDrawLoadAndDraw, eSceneDrawStateLoadAll, 0, "" },
+        { kUSDReadInitialDrawGeometryLoad, eSceneDrawStateLoadAll, 0, "" },
         { kUSDReadInitialDrawBBox, eSceneDrawStateBBox, 0, "" },
     };
     levels->setValue(3);
@@ -1109,7 +1109,7 @@ TEST_F(USDReadTest, LevelsAndToKindShowOnlyForTheirInitialDraw)
     setInitialDraw(reader, kUSDReadInitialDrawToKind);
     EXPECT_TRUE(levels->getIsSecret());
     EXPECT_FALSE(toKind->getIsSecret());
-    setInitialDraw(reader, kUSDReadInitialDrawLoadAndDraw);
+    setInitialDraw(reader, kUSDReadInitialDrawGeometryLoad);
     EXPECT_TRUE(levels->getIsSecret());
     EXPECT_TRUE(toKind->getIsSecret());
 }

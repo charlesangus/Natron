@@ -104,6 +104,23 @@ struct ResolveHitsGlobals {
     const NATRON_NAMESPACE::KernelResolveParams* params;
 };
 
+struct PointPixelsGlobals {
+    KernelBuffer rays;
+    KernelBuffer hitSurface;
+    KernelBuffer hitIds;
+    KernelBuffer tableAddresses;
+    KernelBuffer candidates;
+    KernelBuffer screens;
+    KernelBuffer pixelOffsets;
+    KernelBuffer pixelCandidates;
+    KernelBuffer params;
+    KernelBuffer additiveColor;
+    KernelBuffer materials;
+    KernelBuffer textureBindings;
+    KernelBuffer images;
+    KernelBuffer projections;
+};
+
 struct ShadeLightsGlobals {
     KernelBuffer colorOut;
     KernelBuffer shadowContributions;
@@ -120,6 +137,22 @@ struct CryptomatteGlobals {
     KernelBuffer slotTable;
     KernelBuffer totals;
     const NATRON_NAMESPACE::KernelCryptomatteParams* params;
+};
+
+struct DeepBinsGlobals {
+    KernelBuffer rays;
+    KernelBuffer hitSurface;
+    KernelBuffer hitIds;
+    KernelBuffer colorOut;
+    KernelBuffer paths;
+    KernelBuffer nextRays;
+    KernelBuffer nextPaths;
+    KernelBuffer weights;
+    KernelBuffer cameraRows;
+    KernelBuffer bins;
+    KernelBuffer aovOut;
+    KernelBuffer colorTotal;
+    const NATRON_NAMESPACE::KernelDeepBinsParams* params;
 };
 
 // numthreads in every kernel.
@@ -142,8 +175,10 @@ extern "C" void utilityRayGen(KernelVarying*, void* entryPointParams, void* glob
 extern "C" void utilityRayGenUv(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityShadeSurface(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityResolveHits(KernelVarying*, void* entryPointParams, void* globalParams);
+extern "C" void utilityPointPixels(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityShadeLights(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityCryptomatte(KernelVarying*, void* entryPointParams, void* globalParams);
+extern "C" void utilityDeepBins(KernelVarying*, void* entryPointParams, void* globalParams);
 
 NATRON_NAMESPACE_ENTER
 
@@ -254,7 +289,7 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
     // The tile's own scan of the continuations tells which paths go on, so the flags are not read.
     std::vector<std::uint32_t> liveBounces(continues ? params.bounce[1] : 0);
     const std::array<KernelTableAddress, eKernelTableCount> addresses = tableAddresses(buffers);
-    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1]);
+    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1] + (params.deep[2] != 0 ? 2 : 0));
     const bool splits = buffers.shadowLobes && ((params.aovs & kKernelLightingAovs) != 0 || params.aovLayout[1] != 0);
     ShadeSurfaceGlobals globals {
         { buffers.rays, count * kKernelRayArrays },
@@ -285,6 +320,38 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
     };
 
     utilityShadeSurface(&varying, nullptr, &globals);
+}
+
+void
+runPointPixelsKernel(const KernelPointPixelsParams& params,
+                     const KernelShadeBuffers& tables,
+                     const KernelPointPixelsBuffers& buffers)
+{
+    const std::size_t count = params.counts[0];
+
+    if (count == 0 || buffers.pixelOffsetCount == 0) {
+        return;
+    }
+    KernelVarying varying = varyingFor(count);
+    const std::array<KernelTableAddress, eKernelTableCount> addresses = tableAddresses(tables);
+    PointPixelsGlobals globals {
+        { buffers.rays, count * kKernelRayArrays },
+        { buffers.hitSurface, count * 3 },
+        { buffers.hitIds, count * 3 },
+        { addresses.data(), addresses.size() },
+        { buffers.candidates, buffers.candidateCount },
+        { buffers.screens, buffers.screenCount },
+        { buffers.pixelOffsets, buffers.pixelOffsetCount },
+        { buffers.pixelCandidates, buffers.pixelCandidateCount },
+        { &params, 1 },
+        { buffers.additiveColor, buffers.additiveColor ? count : 0 },
+        { tables.materials, tables.materialCount },
+        { tables.textureBindings, tables.textureBindingCount },
+        { tables.images, tables.imageCount },
+        { tables.projections, tables.projectionCount },
+    };
+
+    utilityPointPixels(&varying, nullptr, &globals);
 }
 
 void
@@ -379,6 +446,49 @@ runCryptomatteKernel(const KernelCryptomatteParams& params,
     };
 
     utilityCryptomatte(&varying, nullptr, &globals);
+}
+
+void
+runDeepBinsKernel(const KernelDeepBinsParams& params,
+                  const float* rays,
+                  const float* hitSurface,
+                  const std::uint32_t* hitIds,
+                  const float* colorOut,
+                  const std::uint32_t* paths,
+                  const float* nextRays,
+                  std::uint32_t* nextPaths,
+                  const float* weights,
+                  const float* cameraRows,
+                  float* bins,
+                  float* aovOut,
+                  std::size_t aovOutFloats)
+{
+    const std::size_t count = params.count;
+
+    if (count == 0) {
+        return;
+    }
+
+    KernelVarying varying = varyingFor(count);
+    const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
+    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * (kKernelDeepBaseFloats + params.colorFloats + params.binAovFloats);
+    DeepBinsGlobals globals {
+        { rays, count * kKernelRayArrays },
+        { hitSurface, count * 3 },
+        { hitIds, count * 3 },
+        { colorOut, count },
+        { paths, count },
+        { nextRays, count * kKernelRayArrays },
+        { nextPaths, count },
+        { weights, count },
+        { cameraRows, kKernelCameraRows },
+        { bins, pixels * pixelFloats },
+        { aovOut, aovOut ? aovOutFloats : 0 },
+        { nullptr, 0 },
+        &params,
+    };
+
+    utilityDeepBins(&varying, nullptr, &globals);
 }
 
 NATRON_NAMESPACE_EXIT

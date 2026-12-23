@@ -34,6 +34,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoCaptureCache.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOLATTICE "GeoLattice"
@@ -69,7 +70,7 @@ enum GeoLatticeInterpolationEnum {
 };
 
 struct GeoLatticeParams {
-    // A point group pattern (see geoSelectElements()); empty selects every point.
+    // A point group pattern (see geoSelectGroupAs()); empty selects every point.
     std::string group;
     GeoLatticeModeEnum mode = eGeoLatticeModeLattice;
     // Cells of the lattice along x, y and z; it has divisions + 1 points along each.
@@ -139,9 +140,10 @@ public:
                        "to the Deformed Lattice is interpolated linearly, as a Bezier volume or as a NURBS "
                        "volume over the points inside, or, in Points mode, blended from the rest points whose "
                        "radius reaches each point. Weights are captured once from the rest lattice.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoLattice.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -175,7 +177,7 @@ private:
                                 ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobIntWPtr _divisions;
     KnobChoiceWPtr _interpolation;
     KnobIntWPtr _order;
@@ -183,7 +185,7 @@ private:
     KnobChoiceWPtr _mode;
     KnobGroupWPtr _latticeGroup;
     KnobGroupWPtr _pointsGroup;
-    KnobStringWPtr _restGroup;
+    GeoGroupKnobs _restGroup;
     KnobChoiceWPtr _kernelFunction;
     KnobDoubleWPtr _radius;
     KnobDoubleWPtr _normalizeThreshold;

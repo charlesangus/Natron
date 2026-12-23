@@ -26,6 +26,7 @@
 #include "NodeViewerContext.h"
 
 #include <map>
+#include <optional>
 
 #include <QAction>
 #include <QCoreApplication>
@@ -64,6 +65,7 @@
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/ViewerTabPrivate.h"
 #include "Gui/ViewerToolButton.h"
 
 NATRON_NAMESPACE_ENTER
@@ -178,6 +180,8 @@ public:
                               const std::string& hintToolTip) const;
 
     void onToolActionTriggeredInternal(QAction* action, bool notifyNode);
+
+    void notifyToolChanged(const QString& newRoleID, const QString& newToolID, const QString& oldRole, const QString& oldTool);
 
     void toggleToolsSelection(ViewerToolButton* selected)
     {
@@ -754,68 +758,92 @@ NodeViewerContextPrivate::onToolActionTriggeredInternal(QAction* action,
     currentTool = newToolID;
 
     if (notifyNode) {
-        // Refresh other viewers toolbars
-        NodeGuiPtr n = node.lock();
-        const std::list<ViewerTab*> viewers = publicInterface->getGui()->getViewersList();
-        for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
-            if (*it != viewerTab) {
-                (*it)->updateSelectedToolForNode(newToolID, n);
-            }
+        publicInterface->runKnobEdit([this, &newRoleID, &newToolID, &oldRole, &oldTool]() {
+            notifyToolChanged(newRoleID, newToolID, oldRole, oldTool);
+        });
+    }
+} // NodeViewerContextPrivate::onToolActionTriggeredInternal
+
+void
+NodeViewerContextPrivate::notifyToolChanged(const QString& newRoleID,
+                                            const QString& newToolID,
+                                            const QString& oldRole,
+                                            const QString& oldTool)
+{
+    // Refresh other viewers toolbars
+    NodeGuiPtr n = node.lock();
+    const std::list<ViewerTab*> viewers = publicInterface->getGui()->getViewersList();
+    for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
+        if (*it != viewerTab) {
+            (*it)->updateSelectedToolForNode(newToolID, n);
         }
+    }
 
-        KnobIPtr oldGroupKnob = n->getNode()->getKnobByName( oldRole.toStdString() );
-        KnobIPtr newGroupKnob = n->getNode()->getKnobByName( newRoleID.toStdString() );
-        KnobIPtr oldToolKnob = n->getNode()->getKnobByName( oldTool.toStdString() );
-        KnobIPtr newToolKnob = n->getNode()->getKnobByName( newToolID.toStdString() );
-        assert(newToolKnob && newGroupKnob);
-        if (newToolKnob && newGroupKnob) {
+    KnobIPtr oldGroupKnob = n->getNode()->getKnobByName(oldRole.toStdString());
+    KnobIPtr newGroupKnob = n->getNode()->getKnobByName(newRoleID.toStdString());
+    KnobIPtr oldToolKnob = n->getNode()->getKnobByName(oldTool.toStdString());
+    KnobIPtr newToolKnob = n->getNode()->getKnobByName(newToolID.toStdString());
+    assert(newToolKnob && newGroupKnob);
+    if (newToolKnob && newGroupKnob) {
 
-            KnobButton* oldIsButton = oldToolKnob ? dynamic_cast<KnobButton*>( oldToolKnob.get() ) : 0;
-            KnobButton* newIsButton = dynamic_cast<KnobButton*>( newToolKnob.get() );
-            assert(newIsButton);
+        KnobButton* oldIsButton = oldToolKnob ? dynamic_cast<KnobButton*>(oldToolKnob.get()) : 0;
+        KnobButton* newIsButton = dynamic_cast<KnobButton*>(newToolKnob.get());
+        assert(newIsButton);
 
-            KnobGroup* oldIsGroup = oldGroupKnob ? dynamic_cast<KnobGroup*>( oldGroupKnob.get() ) : 0;
-            KnobGroup* newIsGroup = dynamic_cast<KnobGroup*>( newGroupKnob.get() );
-            assert(newIsGroup);
-            if (newIsButton && newIsGroup) {
-                EffectInstancePtr effect = n->getNode()->getEffectInstance();
+        KnobGroup* oldIsGroup = oldGroupKnob ? dynamic_cast<KnobGroup*>(oldGroupKnob.get()) : 0;
+        KnobGroup* newIsGroup = dynamic_cast<KnobGroup*>(newGroupKnob.get());
+        assert(newIsGroup);
+        if (newIsButton && newIsGroup) {
+            EffectInstancePtr effect = n->getNode()->getEffectInstance();
+            const double time = effect->getCurrentTime();
 
-                if (oldIsGroup) {
-                    if (oldIsGroup->getValue() != false) {
-                        oldIsGroup->onValueChanged(false, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
-                    } else {
-                        // We must issue at least a knobChanged call
-                        effect->onKnobValueChanged_public(oldIsGroup, eValueChangedReasonUserEdited, effect->getCurrentTime(), ViewSpec(0), true);
-                    }
-                }
-                
-                if (newIsGroup->getValue() != true) {
-                    newIsGroup->onValueChanged(true, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+            if (oldIsGroup) {
+                if (oldIsGroup->getValue() != false) {
+                    oldIsGroup->onValueChanged(false, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
                 } else {
                     // We must issue at least a knobChanged call
-                    effect->onKnobValueChanged_public(newIsGroup, eValueChangedReasonUserEdited, effect->getCurrentTime(), ViewSpec(0), true);
+                    effect->onKnobValueChanged_public(oldIsGroup, eValueChangedReasonUserEdited, time, ViewSpec(0), true);
                 }
+            }
 
+            if (newIsGroup->getValue() != true) {
+                newIsGroup->onValueChanged(true, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+            } else {
+                // We must issue at least a knobChanged call
+                effect->onKnobValueChanged_public(newIsGroup, eValueChangedReasonUserEdited, time, ViewSpec(0), true);
+            }
 
-                // Only change the value of the button if we are in the same group
-                if (oldIsButton && oldIsGroup == newIsGroup) {
-                    if (oldIsButton->getValue() != false) {
-                        oldIsButton->onValueChanged(false, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
-                    } else {
-                        // We must issue at least a knobChanged call
-                        effect->onKnobValueChanged_public(oldIsButton, eValueChangedReasonUserEdited, effect->getCurrentTime(), ViewSpec(0), true);
-                    }
-                }
-                if (newIsButton->getValue() != true) {
-                    newIsButton->onValueChanged(true, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+            // Only change the value of the button if we are in the same group
+            if (oldIsButton && oldIsGroup == newIsGroup) {
+                if (oldIsButton->getValue() != false) {
+                    oldIsButton->onValueChanged(false, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
                 } else {
                     // We must issue at least a knobChanged call
-                    effect->onKnobValueChanged_public(newIsButton, eValueChangedReasonUserEdited, effect->getCurrentTime(), ViewSpec(0), true);
+                    effect->onKnobValueChanged_public(oldIsButton, eValueChangedReasonUserEdited, time, ViewSpec(0), true);
                 }
+            }
+            if (newIsButton->getValue() != true) {
+                newIsButton->onValueChanged(true, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+            } else {
+                // We must issue at least a knobChanged call
+                effect->onKnobValueChanged_public(newIsButton, eValueChangedReasonUserEdited, time, ViewSpec(0), true);
             }
         }
     }
-} // NodeViewerContextPrivate::onToolActionTriggeredInternal
+} // NodeViewerContextPrivate::notifyToolChanged
+
+void
+NodeViewerContext::runKnobEdit(const std::function<void()>& edit)
+{
+    NodeGuiPtr n = _imp->getNode();
+    NodePtr node = n ? n->getNode() : NodePtr();
+    EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    double time = 0.;
+    const bool held = effect && _imp->viewerTab && _imp->viewerTab->heldOverlayTimeOf(node, &time);
+    HeldOverlayTimeScope heldTime(effect.get(), held, time, held ? _imp->viewerTab->getCurrentView() : ViewIdx(0));
+
+    edit();
+}
 
 void
 NodeViewerContext::updateSelectionFromViewerSelectionRectangle(bool onRelease)
@@ -826,12 +854,16 @@ NodeViewerContext::updateSelectionFromViewerSelectionRectangle(bool onRelease)
         return;
     }
     NodePtr node = n->getNode();
-    if ( !node || !node->isActivated() ) {
+    if (!node || !node->isActivated() || !_imp->viewerTab) {
         return;
     }
     RectD rect;
     _imp->viewer->getSelectionRectangle(rect.x1, rect.x2, rect.y1, rect.y2);
-    node->getEffectInstance()->onInteractViewportSelectionUpdated(rect, onRelease);
+    const std::optional<ViewportSelection> selection = _imp->viewerTab->overlayViewportSelection(node, rect);
+    if (!selection) {
+        return;
+    }
+    node->getEffectInstance()->onInteractViewportSelectionUpdated(*selection, onRelease);
 }
 
 void
@@ -843,7 +875,7 @@ NodeViewerContext::onViewerSelectionCleared()
         return;
     }
     NodePtr node = n->getNode();
-    if ( !node || !node->isActivated() ) {
+    if (!node || !node->isActivated() || !_imp->viewerTab || !_imp->viewerTab->overlayTakesPenEvents(node)) {
         return;
     }
     node->getEffectInstance()->onInteractViewportSelectionCleared();

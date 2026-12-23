@@ -10,7 +10,7 @@ CMAKELISTS="$SCRIPT_DIR/../../CMakeLists.txt"
 CHECK_RELOCATABLE="$SCRIPT_DIR/check-relocatable.sh"
 CHECK_STARTUP="$SCRIPT_DIR/check-startup.sh"
 RELOCATABLE_STAMP="$SCRIPT_DIR/relocatable-stamp.sh"
-APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+FETCH="$SCRIPT_DIR/../ci/local/deps/fetch.py"
 
 if [[ $# -ne 2 ]]; then
     echo "Usage: make-appimage.sh <staging-dir> <output-dir>" >&2
@@ -32,7 +32,7 @@ if [[ ! -f "$CMAKELISTS" ]]; then
     exit 1
 fi
 
-for tool in sha256sum curl; do
+for tool in sha256sum python3; do
     if ! command -v "$tool" &>/dev/null; then
         echo "error: $tool not found in PATH" >&2
         exit 1
@@ -99,9 +99,9 @@ APPIMAGETOOL=""
 if command -v appimagetool &>/dev/null; then
     APPIMAGETOOL="$(command -v appimagetool)"
 else
-    echo "==> Downloading appimagetool"
+    echo "==> Fetching appimagetool"
     APPIMAGETOOL="$WORK_DIR/appimagetool-x86_64.AppImage"
-    curl -fL -o "$APPIMAGETOOL" "$APPIMAGETOOL_URL"
+    python3 -I "$FETCH" appimagetool "$APPIMAGETOOL"
     chmod +x "$APPIMAGETOOL"
 fi
 

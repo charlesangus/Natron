@@ -34,6 +34,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEODIVIDE "GeoDivide"
@@ -81,9 +82,10 @@ public:
         .id = PLUGINID_NATRON_GEODIVIDE,
         .label = "GeoDivide",
         .description = "Divide polygons into convex pieces, triangles or bricks cut by axis-aligned planes.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoDivide.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -119,7 +121,7 @@ private:
 
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _convexPolygons;
     KnobIntWPtr _maxEdges;
     KnobBoolWPtr _triangulate;

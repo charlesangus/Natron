@@ -49,6 +49,7 @@
 
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -346,6 +347,18 @@ namespace {
         return message.empty() ? fallback : message;
     }
 
+    // Never shrinks, so a scratch reused across writes of varying sizes is cleared at most once
+    // per growth; what the buffer held before is not kept.
+    template <typename T>
+    void growBuffer(std::vector<T>& buffer,
+                    std::size_t size)
+    {
+        if (buffer.size() < size) {
+            buffer.clear();
+            buffer.resize(size);
+        }
+    }
+
     bool writePart(OIIO::ImageOutput& output,
                    int part,
                    const OIIO::ImageSpec& requested,
@@ -354,6 +367,7 @@ namespace {
                    const CancelCheck& cancelled,
                    std::size_t bandBytes,
                    std::vector<float>& band,
+                   std::vector<unsigned char>& halfBand,
                    std::string* error)
     {
         const OIIO::ImageSpec& spec = output.spec();
@@ -375,7 +389,7 @@ namespace {
         const std::size_t rowsPerUnit = tiled ? (std::size_t)spec.tile_height : 1;
         const std::size_t bandRows = std::min(height, std::max<std::size_t>(1, bandBytes / (rowBytes * rowsPerUnit)) * rowsPerUnit);
         try {
-            band.resize(bandRows * rowFloats);
+            growBuffer(band, bandRows * rowFloats);
         } catch (const std::bad_alloc&) {
             *error = "Not enough memory for a band of " + std::to_string(bandRows * rowBytes) + " bytes";
 
@@ -384,6 +398,22 @@ namespace {
 
         const OIIO::stride_t xStride = (OIIO::stride_t)((std::size_t)spec.nchannels * sizeof(float));
         const OIIO::stride_t yStride = (OIIO::stride_t)rowBytes;
+
+        // OIIO converts a float band to half on the calling thread inside the write, which is most
+        // of a half file's encode. Converted here on OIIO's thread pool with the same conversion,
+        // the band reaches the writer already native and the file's bytes are unchanged.
+        const bool toHalf = order == RowOrder::Bands && spec.format == OIIO::TypeDesc::HALF && spec.channelformats.empty();
+        const OIIO::stride_t halfXStride = (OIIO::stride_t)((std::size_t)spec.nchannels * spec.format.size());
+        const OIIO::stride_t halfYStride = halfXStride * (OIIO::stride_t)spec.width;
+        if (toHalf) {
+            try {
+                growBuffer(halfBand, bandRows * (std::size_t)halfYStride);
+            } catch (const std::bad_alloc&) {
+                *error = "Not enough memory for a band of " + std::to_string(bandRows * (std::size_t)halfYStride) + " bytes";
+
+                return false;
+            }
+        }
         const std::size_t bandCount = (height + bandRows - 1) / bandRows;
         for (std::size_t b = 0; b < bandCount; ++b) {
             if (isCancelled(cancelled)) {
@@ -404,11 +434,29 @@ namespace {
 
             const int yBegin = spec.y + rowBegin;
             const int yEnd = spec.y + rowEnd;
+            OIIO::TypeDesc bandType = OIIO::TypeDesc::FLOAT;
+            const void* bandData = band.data();
+            OIIO::stride_t bandXStride = xStride;
+            OIIO::stride_t bandYStride = yStride;
+            if (toHalf) {
+                const utilityProfile::Span halfTimed("write_to_half");
+                if (!OIIO::parallel_convert_image(spec.nchannels, spec.width, rowEnd - rowBegin, 1, band.data(), OIIO::TypeDesc::FLOAT, xStride, yStride, OIIO::AutoStride, halfBand.data(), spec.format, halfXStride, halfYStride, OIIO::AutoStride, 0)) {
+                    *error = "Could not convert the pixels to half";
+
+                    return false;
+                }
+                bandType = spec.format;
+                bandData = halfBand.data();
+                bandXStride = halfXStride;
+                bandYStride = halfYStride;
+            }
+            // The format's encode and its writes to the file, which OIIO does not separate.
+            const utilityProfile::Span encodeTimed("write_encode");
             bool ok = true;
             if (tiled) {
-                ok = output.write_tiles(spec.x, spec.x + spec.width, yBegin, yEnd, spec.z, spec.z + 1, OIIO::TypeDesc::FLOAT, band.data(), xStride, yStride, OIIO::AutoStride);
+                ok = output.write_tiles(spec.x, spec.x + spec.width, yBegin, yEnd, spec.z, spec.z + 1, bandType, bandData, bandXStride, bandYStride, OIIO::AutoStride);
             } else if (order == RowOrder::Bands) {
-                ok = output.write_scanlines(yBegin, yEnd, spec.z, OIIO::TypeDesc::FLOAT, band.data(), xStride, yStride);
+                ok = output.write_scanlines(yBegin, yEnd, spec.z, bandType, bandData, bandXStride, bandYStride);
             } else {
                 const std::size_t rows = last - first;
                 for (std::size_t i = 0; ok && i < rows; ++i) {
@@ -664,7 +712,8 @@ writeFile(const std::string& path,
           const RowSource& rowSource,
           const CancelCheck& cancelled,
           std::string* error,
-          std::size_t bandBytes)
+          std::size_t bandBytes,
+          WriteScratch* scratch)
 {
     std::string localError;
     if (!error) {
@@ -712,10 +761,13 @@ writeFile(const std::string& path,
     }
 
     const RowOrder order = rowOrderFor(*output, target);
-    std::vector<float> band;
+    WriteScratch ownScratch;
+    std::vector<float>& band = scratch ? scratch->band : ownScratch.band;
+    std::vector<unsigned char>& halfBand = scratch ? scratch->halfBand : ownScratch.halfBand;
     for (int i = 0; i < partCount; ++i) {
         bool opened = false;
         {
+            const utilityProfile::Span timed("write_open");
             const OiioReadSupport::FpTrapGuard guard;
             if (i > 0) {
                 opened = output->open(temporaryName, specs[(std::size_t)i], OIIO::ImageOutput::AppendSubimage);
@@ -731,12 +783,18 @@ writeFile(const std::string& path,
 
             return false;
         }
-        if (!writePart(*output, i, specs[(std::size_t)i], order, rowSource, cancelled, bandBytes, band, error)) {
+        if (!writePart(*output, i, specs[(std::size_t)i], order, rowSource, cancelled, bandBytes, band, halfBand, error)) {
             return false;
         }
     }
 
-    if (!output->close()) {
+    bool closed = false;
+    {
+        const utilityProfile::Span timed("write_close");
+
+        closed = output->close();
+    }
+    if (!closed) {
         *error = outputError(output.get(), "Cannot finish writing " + temporaryName);
 
         return false;
@@ -750,7 +808,11 @@ writeFile(const std::string& path,
     }
 
     std::error_code ec;
-    std::filesystem::rename(temporary.path(), target, ec);
+    {
+        const utilityProfile::Span timed("write_rename");
+
+        std::filesystem::rename(temporary.path(), target, ec);
+    }
     if (ec) {
         *error = "Cannot rename " + temporaryName + " to " + path + ": " + ec.message();
 

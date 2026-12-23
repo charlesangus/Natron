@@ -28,22 +28,24 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <memory>
+#include <shared_mutex>
 #include <string>
 
 #include <QtCore/QMutex>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/RenderContext.h"
 
 #define PLUGINID_NATRON_GEOFOREACHBEGIN "GeoForEachBegin"
 
 #define kGeoForEachBeginParamMethod "method"
 
 NATRON_NAMESPACE_ENTER
-
-class GeoForEachEnd;
 
 enum GeoForEachBeginMethodEnum {
     eGeoForEachBeginExtractPiece = 0,
@@ -78,6 +80,7 @@ public:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoForEachBegin.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -94,6 +97,9 @@ public:
     static bool isGeoForEachBegin(const NodePtr& node) WARN_UNUSED_RETURN;
 
     GeoForEachBeginMethodEnum getMethod() const WARN_UNUSED_RETURN;
+
+    /** @brief The GeoForEachEnd this node opens a loop of, or null for none or several. */
+    std::shared_ptr<GeoForEachEnd> pairedEnd() const WARN_UNUSED_RETURN;
 
     /** @brief The detail-only geometry Fetch Metadata outputs. */
     static GeoDetail metadataDetail(std::int64_t iteration,
@@ -122,10 +128,16 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    std::shared_ptr<GeoForEachEnd> pairedEnd() const WARN_UNUSED_RETURN;
     // Whether this node outputs something other than its input under context.
-    bool computes(const std::shared_ptr<GeoForEachEnd>& end,
-                  const RenderContextPtr& context) const WARN_UNUSED_RETURN;
+    bool computes(const RenderContextPtr& context) const WARN_UNUSED_RETURN;
+    // The piece of input current names, or the one shown outside a cook of the loop when it is null;
+    // cook is the loop's when it is cooking.
+    StatusEnum extractPiece(const GeoDetailConstPtr& input,
+                            const GeoForEachEnd::Settings& s,
+                            const RenderContextValue* current,
+                            GeoForEachCook* cook,
+                            GeoDetailConstPtr* outputDetail,
+                            std::string* errorMessage) WARN_UNUSED_RETURN;
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
     // Warns when end is null (no GeoForEachEnd closes this loop, or several do), else clears.
@@ -133,13 +145,16 @@ private:
 
     KnobChoiceWPtr _method;
 
-    mutable QMutex _pairingMutex;
+    // Many threads may ask for the pairing at once; only a graph change rewrites it.
+    mutable std::shared_mutex _pairingMutex;
     mutable U64 _pairingGeneration = 0;
     mutable bool _pairingValid = false;
     mutable std::weak_ptr<GeoForEachEnd> _pairedEnd;
 
     QMutex _messageMutex;
     std::string _posted;
+    // Mirrors !_posted.empty(), so clearing a message that was never posted takes no lock.
+    std::atomic<bool> _hasPosted { false };
 };
 
 NATRON_NAMESPACE_EXIT

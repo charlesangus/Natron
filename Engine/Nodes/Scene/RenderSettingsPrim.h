@@ -177,7 +177,7 @@ bool aovRequests(const PXR_NS::UsdRenderSettings& prim,
 PXR_NS::VtDictionary outputSettings(const AovRequest& request);
 
 /**
- * @brief Whether the AOV name is in the namespace of a Hydra delegate other than rendererId's.
+ * @brief Whether the AOV or primvar name is in the namespace of a Hydra delegate other than rendererId's.
  * "primvars:" and "lpe:" names, and names in no namespace, go to every delegate.
  **/
 bool isForAnotherDelegate(const std::string& aovName,
@@ -210,6 +210,13 @@ PXR_NS::SdfPathVector domeLights(const PXR_NS::UsdStageRefPtr& stage);
 bool domeLightCameraVisibility(const PXR_NS::UsdStageRefPtr& stage,
                                const PXR_NS::SdfPathVector& domes,
                                PXR_NS::UsdTimeCode time);
+
+/**
+ * @brief The renderer's settings, by delegate key, that hide the domes and the world background from
+ * the camera, so that the background renders with zero alpha while the domes still light the scene.
+ * Empty for a renderer with no such setting.
+ **/
+Values transparentBackground(const std::string& rendererId);
 
 /**
  * @brief Sets domeLightCameraVisibility in *settings to domeLightCameraVisibility(). Always set,

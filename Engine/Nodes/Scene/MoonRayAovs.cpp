@@ -27,6 +27,7 @@
 
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 
 #include <algorithm>
 #include <cctype>
@@ -112,6 +113,14 @@ cameraDepth(float value)
     }
 
     return value;
+}
+
+DeepCompaction::Settings
+deepCompaction(const std::map<std::string, VtValue>& settings)
+{
+    const double tolerance = HydraDeepHost::numberSetting(settings, kMoonRayDeepZToleranceKey, 0.1);
+
+    return HydraDeepHost::compaction(settings, (float)std::max(0., tolerance * 0.5));
 }
 
 int
@@ -443,14 +452,22 @@ namespace {
         return !path->IsEmpty();
     }
 
-    // hdMoonray cannot translate Natron's own frame-hold primvars and does not need them, so its notice about them is noise.
+    // hdMoonray's notice about a primvar it cannot translate but does not need is noise: Natron's own frame-hold
+    // primvars, and a primvar in another delegate's namespace ("cycles:object:use_holdout"), which a node writes
+    // for that delegate alongside MoonRay's own.
     // The frame token mirrors the "%.17g" encoding of the primvar name: '-' is 'm', '.' is '_', '+' is 'p'.
     bool
     isBenignNotice(const std::string& rest)
     {
-        static const std::regex benign("\\.primvars:natronProjectionFrameHoldm?[0-9]+(_[0-9]+)?(e[pm][0-9]+)?(Column[0-2])?:[ \t]*[^ \t]+ not translated[ \t\r\n]*");
+        static const std::regex untranslated("\\.primvars:([^ \t]+):[ \t]*[^ \t]+ not translated[ \t\r\n]*");
+        static const std::regex frameHold("natronProjectionFrameHoldm?[0-9]+(_[0-9]+)?(e[pm][0-9]+)?(Column[0-2])?");
+        std::smatch match;
+        if (!std::regex_match(rest, match, untranslated)) {
+            return false;
+        }
+        const std::string primvar = match[1].str();
 
-        return std::regex_match(rest, benign);
+        return std::regex_match(primvar, frameHold) || RenderSettingsPrim::isForAnotherDelegate(primvar, kMoonRayRendererId);
     }
 
     // MoonRay's own words from the rest of a notice: "/World/Cube.material: no shader" gives "no shader".

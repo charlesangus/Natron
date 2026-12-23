@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOMOUNTAIN "GeoMountain"
@@ -60,7 +61,7 @@ enum GeoMountainDirectionEnum {
 };
 
 struct GeoMountainParams {
-    // A point group pattern (see geoSelectElements()); empty selects every point.
+    // A point group pattern (see geoSelectGroupAs()); empty selects every point.
     std::string group;
     // A NoiseCore::kNoiseType* value.
     int noiseType = 0;
@@ -111,9 +112,10 @@ public:
         .label = "GeoMountain",
         .description = "Displace points along their normals or a fixed direction with fractal "
                        "noise, for terrain and rough surfaces.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoMountain.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -147,7 +149,7 @@ private:
                                  ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _noiseType;
     KnobChoiceWPtr _fractal;
     KnobDoubleWPtr _height;

@@ -67,6 +67,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/GenericSchedulerThread.h"
 #include "Engine/GpuContext.h"
 #include "Engine/GpuPlacement.h"
+#include "Engine/Hash64.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
@@ -80,8 +81,10 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/MemoryFile.h"
 #include "Engine/MemoryInfo.h" // printAsRAM
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -368,6 +371,9 @@ ViewerInstance::ViewerInstance(NodePtr node)
     _imp->staleNotifier = [this](bool stale) {
         QMetaObject::invokeMethod(this, [this, stale]() { Q_EMIT staleChanged(stale); }, Qt::QueuedConnection);
     };
+    _imp->progressNotifier = [this]() {
+        QMetaObject::invokeMethod(this, [this]() { Q_EMIT staleProgressed(); }, Qt::QueuedConnection);
+    };
     _imp->gpuPlacementPlanner = std::make_shared<GpuPlacementPlanner>(this);
 
     QObject::connect( this, SIGNAL(disconnectTextureRequest(int,bool)), this, SLOT(executeDisconnectTextureRequestOnMainThread(int,bool)) );
@@ -442,6 +448,47 @@ ViewerInstance::isAnyViewerConnected()
     }
 
     return false;
+}
+
+void
+ViewerInstance::appendViewersShowingBodyOf(const Node* end,
+                                           std::list<ViewerInstance*>* viewers)
+{
+    if (!end || !viewers) {
+        return;
+    }
+    std::vector<NodePtr> nodes;
+    {
+        QMutexLocker l(&liveViewersMutex);
+        nodes.reserve(liveViewers.size());
+        for (ViewerInstance* viewer : liveViewers) {
+            NodePtr node = viewer->getNode();
+            if (node) {
+                nodes.push_back(std::move(node));
+            }
+        }
+    }
+    for (const NodePtr& node : nodes) {
+        ViewerInstance* viewer = node->isEffectViewer();
+        if (!viewer || (std::find(viewers->begin(), viewers->end(), viewer) != viewers->end())) {
+            continue;
+        }
+        const int inputs = node->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            const NodePtr input = node->getInput(i);
+            if (!input) {
+                continue;
+            }
+            const std::vector<NodePtr> ends = LoopBlocks::enclosingEnds(input);
+            const bool inBody = std::any_of(ends.begin(), ends.end(), [end](const NodePtr& e) {
+                return e.get() == end;
+            });
+            if (inBody) {
+                viewers->push_back(viewer);
+                break;
+            }
+        }
+    }
 }
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
@@ -1417,6 +1464,12 @@ ViewerInstance::initializeKnobs()
                                                                    "it in its own space."));
     mapSiblingOverlays->setDefaultValue(true);
     createMarkerKnobs(this, page);
+    KnobBoolPtr showVisualisers = createViewerKnob<KnobBool>(this, page, tr("Show Visualisers"), kViewerParamShowVisualisers,
+                                                             tr("Draws the viewer's visualisers over the geometry in the 3D view."));
+    showVisualisers->setDefaultValue(true);
+    KnobStringPtr visualisers = createViewerKnob<KnobString>(this, page, tr("Visualisers"), kViewerParamVisualisers,
+                                                             tr("The viewer's visualisers, as JSON."));
+    visualisers->setSecretByDefault(true);
     KnobDoublePtr sdfAdaptivity = createViewerKnob<KnobDouble>(this, page, tr("SDF Adaptivity"), kViewerParamSdfAdaptivity,
                                                                tr("How far the isosurface an SDF is shown as in the 3D view merges "
                                                                   "polygons where the surface is flat, from 0, every voxel's polygons, "
@@ -1428,6 +1481,11 @@ ViewerInstance::initializeKnobs()
     sdfAdaptivity->setMaximum(1.);
     sdfAdaptivity->setDisplayMinimum(0.);
     sdfAdaptivity->setDisplayMaximum(1.);
+
+    KnobStringPtr owner = createViewerKnob<KnobString>(this, page, tr("Owner"), kViewerParamOwner,
+                                                       tr("The display name of the live-session user this viewer belongs to. Joining a "
+                                                          "session shows you the viewer you own, or makes one. Empty: nobody's."));
+    k.owner = owner;
 
     if (NodePtr node = getNode()) {
         node->declareLayerKnob(layer, 0, LayerKnobSpec::eRoleInputBound);
@@ -1457,6 +1515,14 @@ ViewerInstance::getLockedInput(int inputNb) const
         return std::string();
     }
     KnobStringPtr knob = _imp->knobs.lockedInputs[inputNb].lock();
+
+    return knob ? knob->getValue() : std::string();
+}
+
+std::string
+ViewerInstance::getOwner() const
+{
+    KnobStringPtr knob = _imp->knobs.owner.lock();
 
     return knob ? knob->getValue() : std::string();
 }
@@ -1949,7 +2015,7 @@ public:
             U64 nodeHash = viewerInput->getHashValue();
 
             const EffectInstancePtr effect = viewerInput->getEffectInstance();
-            pushArgs(effect.get(), effect->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), _openGLContext.lock(), textureIndex, timeline, isAnalysis, false, NodesList(), viewerInput->getCurrentRenderThreadSafety(), viewerInput->getCurrentOpenGLRenderSupport(), draftMode, stats));
+            pushArgs(effect.get(), effect->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, false, NodesList(), viewerInput->getCurrentRenderThreadSafety(), viewerInput->getCurrentOpenGLRenderSupport(), draftMode, stats));
         }
     }
 
@@ -2159,34 +2225,6 @@ noteRootOffDevice(const std::string& reason)
     qInfo().noquote() << QString::fromLatin1("Viewer frame root not on the device: %1").arg(QString::fromStdString(reason));
 }
 
-const char*
-placementReasonText(FrameGraph::PlacementReason reason)
-{
-    switch (reason) {
-    case FrameGraph::PlacementReason::None:
-        // Also what a task keeps when placement did not run, GPU placement being unavailable.
-        return "not placed";
-    case FrameGraph::PlacementReason::InvalidGraph:
-        return "graph has a cycle";
-    case FrameGraph::PlacementReason::NoGpuPath:
-        return "no GPU path";
-    case FrameGraph::PlacementReason::DownscaleUnsupported:
-        return "no downscale";
-    case FrameGraph::PlacementReason::Cached:
-        return "cached";
-    case FrameGraph::PlacementReason::Identity:
-        return "identity";
-    case FrameGraph::PlacementReason::RawRunAllOrNothing:
-        return "raw run on the CPU";
-    case FrameGraph::PlacementReason::WouldFormCycle:
-        return "would form a cycle";
-    case FrameGraph::PlacementReason::CostModel:
-        return "cost model";
-    }
-
-    return "unknown";
-}
-
 // Counts a frame the hand-off refused, logging each reason the first time it is given in the session.
 void
 noteHandoffRefusal(const RenderStatsPtr& stats,
@@ -2260,10 +2298,11 @@ buildViewerFrameGraph(const FrameRenderContextPtr& context,
 bool
 addPlacedGraphToSnapshot(FrameGraph* graph,
                          const FrameRenderContextPtr& context,
-                         GpuPlacementSnapshotBuilder* builder)
+                         GpuPlacementSnapshotBuilder* builder,
+                         bool recordsForcedFallbacks)
 {
     ShadowPlacement shadow;
-    if (placeRenderGraph(*graph, context, &shadow)) {
+    if (placeRenderGraph(*graph, context, &shadow, recordsForcedFallbacks)) {
         builder->addGraph(*graph, shadow);
 
         return true;
@@ -2371,7 +2410,7 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
         } else {
             if (placementBuilder) {
                 context->setRecordsRenderedNodes(true);
-                if (addPlacedGraphToSnapshot(&graph, context, placementBuilder)) {
+                if (addPlacedGraphToSnapshot(&graph, context, placementBuilder, true)) {
                     gGpuShadowPlacementCount.fetch_add(1, std::memory_order_relaxed);
                 }
             } else {
@@ -2730,6 +2769,20 @@ GpuPlacementSnapshotBuilder::build() const
         }
     }
 
+    std::set<NodeWPtr, NodeOwnerLess> listedDevices;
+    for (const GraphPlan& graph : _graphs) {
+        for (const TaskPlan& task : graph.tasks) {
+            if (listedDevices.insert(task.node).second) {
+                const NodeTally& tally = nodeTallies[task.node];
+                GpuPlacementSnapshot::NodeDevice device;
+                device.node = task.node;
+                device.cpu = tally.cpuTasks > 0;
+                device.gpu = tally.gpuTasks > 0;
+                snapshot->devices.push_back(std::move(device));
+            }
+        }
+    }
+
     return snapshot;
 } // GpuPlacementSnapshotBuilder::build
 
@@ -2816,13 +2869,20 @@ sameNodeRun(const GpuPlacementSnapshot::NodeRun& a,
 }
 
 bool
-sameGpuPlacement(const GpuPlacementSnapshot& a,
-                 const GpuPlacementSnapshot& b)
+sameNodeDevice(const GpuPlacementSnapshot::NodeDevice& a,
+               const GpuPlacementSnapshot::NodeDevice& b)
 {
-    return std::equal(a.regions.begin(), a.regions.end(), b.regions.begin(), b.regions.end(), sameRegion) && std::equal(a.nodeRuns.begin(), a.nodeRuns.end(), b.nodeRuns.begin(), b.nodeRuns.end(), sameNodeRun);
+    return sameNode(a.node, b.node) && (a.cpu == b.cpu) && (a.gpu == b.gpu);
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+bool
+sameGpuPlacement(const GpuPlacementSnapshot& a,
+                 const GpuPlacementSnapshot& b)
+{
+    return std::equal(a.regions.begin(), a.regions.end(), b.regions.begin(), b.regions.end(), sameRegion) && std::equal(a.nodeRuns.begin(), a.nodeRuns.end(), b.nodeRuns.begin(), b.nodeRuns.end(), sameNodeRun) && std::equal(a.devices.begin(), a.devices.end(), b.devices.begin(), b.devices.end(), sameNodeDevice);
+}
 
 ViewerInstance::ViewerInstancePrivate::GpuPlacementStamp
 ViewerInstance::ViewerInstancePrivate::currentGpuPlacementStamp() const
@@ -2884,6 +2944,20 @@ withEarlierRuns(const GpuPlacementSnapshotPtr& run,
             now.ran = now.ran || before.ran;
         }
     }
+    std::map<NodeWPtr, std::size_t, NodeOwnerLess> deviceOfNode;
+    for (std::size_t i = 0; i < merged->devices.size(); ++i) {
+        deviceOfNode.insert(std::make_pair(merged->devices[i].node, i));
+    }
+    for (const GpuPlacementSnapshot::NodeDevice& before : earlier->devices) {
+        const std::pair<std::map<NodeWPtr, std::size_t, NodeOwnerLess>::iterator, bool> added = deviceOfNode.insert(std::make_pair(before.node, merged->devices.size()));
+        if (added.second) {
+            merged->devices.push_back(before);
+        } else {
+            GpuPlacementSnapshot::NodeDevice& now = merged->devices[added.first->second];
+            now.cpu = now.cpu || before.cpu;
+            now.gpu = now.gpu || before.gpu;
+        }
+    }
 
     return merged;
 }
@@ -2908,9 +2982,21 @@ composeGpuPlacement(const GpuPlacementSnapshot& placement,
 {
     std::shared_ptr<GpuPlacementSnapshot> out = std::make_shared<GpuPlacementSnapshot>();
     out->regions = placement.regions;
+    out->devices = placement.devices;
     std::map<NodeWPtr, std::vector<std::size_t>, NodeOwnerLess> runRegionsOfNode;
     if (run) {
         out->nodeRuns = run->nodeRuns;
+        // A plan made while the cache held a node's image leaves that node out, yet a later render of the same state
+        // may run it, and its tag then says where.
+        std::set<NodeWPtr, NodeOwnerLess> planned;
+        for (const GpuPlacementSnapshot::NodeDevice& device : out->devices) {
+            planned.insert(device.node);
+        }
+        for (const GpuPlacementSnapshot::NodeDevice& device : run->devices) {
+            if (planned.insert(device.node).second) {
+                out->devices.push_back(device);
+            }
+        }
         for (std::size_t r = 0; r < run->regions.size(); ++r) {
             for (const GpuPlacementSnapshot::Member& member : run->regions[r].members) {
                 std::vector<std::size_t>& regions = runRegionsOfNode[member.node];
@@ -3327,7 +3413,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
         return;
     }
-    addPlacedGraphToSnapshot(&graph, context, builder);
+    addPlacedGraphToSnapshot(&graph, context, builder, false);
 } // ViewerInstance::planGpuPlacementOfInput
 
 void
@@ -3343,13 +3429,10 @@ ViewerInstance::runGpuPlacementDryRun(const AbortableRenderInfoPtr& abortInfo)
     }
     const ViewerInstancePrivate::GpuPlacementStamp stamp = _imp->currentGpuPlacementStamp();
     GpuPlacementSnapshotBuilder builder;
-    if (!isGpuPlacementAvailable()) {
-        builder.addUnplacedGraph();
-    } else {
-        const SequenceTime time = (SequenceTime)getTimeline()->currentFrame();
-        for (int i = 0; i < ui.inputCount; ++i) {
-            planGpuPlacementOfInput(i, time, ui, abortInfo, &builder);
-        }
+    // Planned even when no GPU is usable, so that the overlay still tags each node of the unplaced graph CPU.
+    const SequenceTime time = (SequenceTime)getTimeline()->currentFrame();
+    for (int i = 0; i < ui.inputCount; ++i) {
+        planGpuPlacementOfInput(i, time, ui, abortInfo, &builder);
     }
     if (!abortInfo->isAborted() && _imp->publishGpuPlacement(builder, stamp, true)) {
         Q_EMIT gpuPlacementSnapshotChanged();
@@ -3935,7 +4018,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     outArgs->params->displayProcessor = getDisplayProcessor();
 
     // Flag that we are going to render
-    outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>( getNode() );
+    outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>(getNode(), abortInfo);
 
     return true;
 } // ViewerInstance::setupMinimalUpdateViewerParams
@@ -4685,7 +4768,11 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
     GeoDetailConstPtr detail;
     EffectInstance::RenderRoIRetCode code;
     try {
-        code = inArgs.activeInputToRender->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view), &detail, error);
+        // A node inside a loop block is shown as the block's preview iteration cooks it, from the
+        // state the block kept, rather than as a stream with no loop around it.
+        std::vector<std::shared_ptr<const void>> held;
+        const RenderContextPtr preview = sourceNode ? LoopBlocks::stateContextOf(sourceNode, inArgs.params->time, inArgs.params->view, &held) : RenderContextPtr();
+        code = inArgs.activeInputToRender->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view, false, preview), &detail, error);
     } catch (const std::exception& e) {
         code = EffectInstance::eRenderRoIRetCodeFailed;
         *error = e.what();
@@ -4695,6 +4782,50 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
     *aborted = (code == EffectInstance::eRenderRoIRetCodeAborted);
     if ((code != EffectInstance::eRenderRoIRetCodeOk) || ((textureIndex != 0) && (textureIndex != 1))) {
         return false;
+    }
+
+    // A failing template is skipped: its error stays on its own node.
+    std::optional<GeoViewerLayer::Template> templateEntry;
+    const NodeCollectionPtr group = sourceNode ? sourceNode->getGroup() : NodeCollectionPtr();
+    if (group) {
+        for (const NodePtr& flagged : group->getTemplateNodes()) {
+            if (flagged == sourceNode) {
+                break;
+            }
+            const EffectInstancePtr templateEffect = flagged->getEffectInstance();
+            if (!templateEffect || !templateEffect->producesGeometryData()) {
+                break;
+            }
+            // Keyed like the displayed detail's cache entry: the content hash alone is the same at
+            // every frame, so an animated template would never be redrawn.
+            Hash64 templateKey;
+            templateKey.append(flagged->getHashValue());
+            templateKey.append(inArgs.params->time);
+            templateKey.append(inArgs.params->view);
+            templateKey.computeHash();
+            const U64 templateHash = templateKey.value();
+            GeoDetailConstPtr templateDetail;
+            std::string templateError;
+            EffectInstance::RenderRoIRetCode templateCode;
+            try {
+                templateCode = templateEffect->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view, false, RenderContextPtr()), &templateDetail, &templateError);
+            } catch (...) {
+                templateCode = EffectInstance::eRenderRoIRetCodeFailed;
+            }
+            if (templateCode == EffectInstance::eRenderRoIRetCodeAborted) {
+                *aborted = true;
+
+                return false;
+            }
+            if ((templateCode == EffectInstance::eRenderRoIRetCodeOk) && templateDetail) {
+                GeoViewerLayer::Template entry;
+                entry.node = flagged;
+                entry.detail = templateDetail;
+                entry.hash = templateHash;
+                templateEntry = entry;
+            }
+            break;
+        }
     }
 
     std::shared_ptr<GeoViewerLayer> layer;
@@ -4711,7 +4842,10 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
+    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash, templateEntry);
+    *scene = ScenePayload().withGeometry(layer);
+
+    return true;
 } // ViewerInstance::evaluateGeometryInput
 
 bool
@@ -4933,10 +5067,20 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     }
 
     ///Check that we were not aborted already
-    if (!isSequentialRender && ((activeInputNode->getHashValue() != inArgs.activeInputHash) || (inArgs.params->time != getTimeline()->currentFrame()))) {
-        renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+    if (!isSequentialRender) {
+        const bool timeMoved = inArgs.params->time != getTimeline()->currentFrame();
+        const bool hashMoved = !timeMoved && (activeInputNode->getHashValue() != inArgs.activeInputHash);
+        if (timeMoved || hashMoved) {
+            const U64 age = inArgs.params->abortInfo->getRenderAge();
+            renderEndedWithoutImage(inArgs.params->textureIndex, age);
+            // The timeline asks for the new time itself, but a hash a render moved without
+            // evaluate() asks for nothing.
+            if (hashMoved) {
+                _imp->requestAfterStaleHash(inArgs.params->textureIndex, age, inArgs.activeInputHash, inArgs.activeInputToRender);
+            }
 
-        return eViewerRenderRetCodeRedraw;
+            return eViewerRenderRetCodeRedraw;
+        }
     }
 
     ///Notify the gui we're rendering.
@@ -5535,7 +5679,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                     if (!it->cachedData) {
                         std::size_t size = cachedFrameParams->getStorageInfo().numComponents * cachedFrameParams->getStorageInfo().dataTypeSize * cachedFrameParams->getStorageInfo().bounds.area();
                         QString s = tr("Failed to allocate a texture of %1.").arg( printAsRAM(size) );
-                        Dialogs::errorDialog( tr("Out of memory").toStdString(), s.toStdString() );
+                        Notifications::error(tr("Out of memory").toStdString(), s.toStdString());
 
                         return eViewerRenderRetCodeFail;
                     }
@@ -7110,6 +7254,73 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
     });
 }
 
+void
+ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
+                                                             U64 droppedAge,
+                                                             U64 droppedHash,
+                                                             const EffectInstancePtr& input)
+{
+    const EffectInstanceWPtr weakInput = input;
+    auto askAgain = [this, textureIndex, droppedAge, droppedHash, weakInput]() {
+        ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
+        if (viewer->isDoingSequentialRender()) {
+            return;
+        }
+        const U64 nextAge = (droppedAge == std::numeric_limits<U64>::max()) ? 0 : droppedAge + 1;
+        {
+            QMutexLocker k(&renderAgeMutex);
+            if (renderAge[textureIndex] != nextAge) {
+                return;
+            }
+        }
+        const EffectInstancePtr dropped = weakInput.lock();
+        if (!dropped) {
+            return;
+        }
+        const NodePtr node = dropped->getNode();
+        if (!node) {
+            return;
+        }
+        const U64 hash = node->getHashValue();
+        if (hash == droppedHash) {
+            return;
+        }
+        // A follow-up already on its way renders both textures.
+        StaleHashFollowUp& followUp = staleHashFollowUp;
+        if (followUp.asking) {
+            return;
+        }
+        // A request the last follow-up made dropping too means an input moves its hash on every
+        // render, on either texture: asking again would never end.
+        if (followUp.made && (droppedAge >= followUp.firstAge[textureIndex]) && (droppedAge < followUp.endAge[textureIndex])) {
+            return;
+        }
+        // renderCurrentFrame() only queues the request, which may coalesce with others queued
+        // before it is made: every request either texture makes until the queue has been drained
+        // counts as the follow-up's.
+        {
+            QMutexLocker k(&renderAgeMutex);
+            for (int i = 0; i < 2; ++i) {
+                followUp.firstAge[i] = renderAge[i];
+            }
+        }
+        followUp.asking = true;
+        followUp.made = true;
+        viewer->renderCurrentFrame(true);
+        // Posted after the queued drain renderCurrentFrame() posted, so it runs once the request
+        // has been made.
+        auto closeFollowUp = [this]() {
+            QMutexLocker k(&renderAgeMutex);
+            for (int i = 0; i < 2; ++i) {
+                staleHashFollowUp.endAge[i] = renderAge[i];
+            }
+            staleHashFollowUp.asking = false;
+        };
+        QMetaObject::invokeMethod(this, closeFollowUp, Qt::QueuedConnection);
+    };
+    QMetaObject::invokeMethod(this, askAgain, Qt::QueuedConnection);
+}
+
 EffectInstancePtr
 ViewerInstance::ViewerInstancePrivate::currentRefinementInput(int textureIndex) const
 {
@@ -7678,6 +7889,30 @@ ViewerInstance::getMarkerCategory() const
     return ViewerMarkerCategoryEnum(std::clamp(category, int(eViewerMarkerCategoryDisplayed), int(eViewerMarkerCategoryCount) - 1));
 }
 
+std::vector<GeoVisualiser>
+ViewerInstance::getVisualisers() const
+{
+    std::string json;
+    readMarkerKnob(*this, kViewerParamVisualisers, &json);
+
+    return geoVisualisersFromJson(json);
+}
+
+bool
+ViewerInstance::getShowVisualisers() const
+{
+    bool show = true;
+    readMarkerKnob(*this, kViewerParamShowVisualisers, &show);
+
+    return show;
+}
+
+std::optional<GeoVisualiser>
+ViewerInstance::surfaceColourVisualiser() const
+{
+    return firstActiveColourVisualiser(getVisualisers());
+}
+
 void
 ViewerInstance::selectDisplayTransformEntry(const KnobChoicePtr& knob,
                                             const std::string& name)
@@ -7976,7 +8211,7 @@ ViewerInstance::getShownGeometry(int textureIndex,
     std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
     const std::shared_ptr<GeoViewerLayer>& layer = _imp->geometryLayers[textureIndex];
     int served = 0;
-    if (!layer || !GeoViewerLayer::getServedFrame(layer->getIdentifier(), &served)) {
+    if (!layer || !layer->getServedFrame(&served)) {
         return false;
     }
     NodeWPtr source;

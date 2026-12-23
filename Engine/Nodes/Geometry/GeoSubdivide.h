@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOSUBDIVIDE "GeoSubdivide"
@@ -68,7 +69,7 @@ enum GeoSubdivideVertexInterpolationEnum {
 };
 
 struct GeoSubdivideParams {
-    // A primitive group pattern (see geoSelectElements()); empty for every polygon.
+    // A primitive group pattern (see geoSelectGroupAs()); empty for every polygon.
     std::string group;
     GeoSubdivideAlgorithmEnum algorithm = eGeoSubdivideCatmullClark;
     int depth = 1;
@@ -113,9 +114,10 @@ public:
                        "triangles, or Bilinear to split faces without smoothing. Point and vertex attributes, uv "
                        "included, are interpolated across the new faces, which keep their parent's primitive "
                        "attributes and groups.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSubdivide.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -139,7 +141,7 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _algorithm;
     KnobIntWPtr _depth;
     KnobChoiceWPtr _boundary;

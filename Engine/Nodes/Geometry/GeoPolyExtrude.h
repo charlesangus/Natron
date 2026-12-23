@@ -35,8 +35,10 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoExtrudeFronts.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOPOLYEXTRUDE "GeoPolyExtrude"
@@ -276,7 +278,7 @@ struct GeoPolyExtrudeParams {
  * original faces, reversed, can stay behind as the back. Points of the front that nothing uses
  * afterwards are deleted.
  *
- * When Group names edges, the edges gather into fronts instead (see geoExtrudeEdgeFronts()),
+ * When Group resolves to edges, the edges gather into fronts instead (see geoExtrudeEdgeFronts()),
  * each point moving along the directions of its edges, and only side quads are made. Point
  * Normal mode moves every point along its own N instead, and Transform Extruded Front adds a
  * transform of the moved front on top of Distance and Twist.
@@ -300,9 +302,10 @@ public:
         .label = "GeoPolyExtrude",
         .description = "Extrude polygons or edges along their normals, insetting, twisting and transforming the moved "
                        "fronts and joining them to the rest of the geometry with side faces.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPolyExtrude.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -320,15 +323,17 @@ public:
 
     /**
      * @brief Extrudes the polygons or edges of @p builder's detail. @p spine is the second input's
-     * detail or null. False with @p error set for a malformed pattern, a Group naming a primitive
-     * or edge group that does not exist, a Group mixing polygons and edges, or an invalid output
-     * group name.
+     * detail or null. False with @p error set for a malformed pattern, a Group mixing polygons
+     * and edges, or an invalid output group name. A name nothing has selects nothing.
      **/
     static bool extrude(GeoDetailBuilder& builder,
                         const GeoDetail* spine,
                         const GeoPolyExtrudeParams& params,
                         std::string* error,
                         std::vector<std::string>* warnings);
+
+    /** @brief Primitives or edges, guessed from the group with no menu; a guess falls back to primitives. */
+    static const GeoGroupSelectionRules& groupRules();
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -346,7 +351,7 @@ private:
     void updateVisibility();
     GeoPolyExtrudeParams readParams(double time, ViewSpec view) const;
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _divideInto;
     KnobBoolWPtr _useSplitGroup;
     KnobStringWPtr _splitGroup;

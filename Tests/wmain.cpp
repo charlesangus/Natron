@@ -31,6 +31,7 @@
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 #include "Engine/Nodes/Test/PortTestNode.h"
 #include "GeoRenderTestEffect.h"
+#include "GroupConnectorTestEffect.h"
 #include "IdentityHopTestEffect.h"
 #include "InputChangedFetchTestEffect.h"
 #include "MultiplanarTestEffect.h"
@@ -42,14 +43,15 @@
 #include "PerProcessUserDirs.h"
 #include "SceneTestEffect.h"
 #include "SplineWarpHostTestEffect.h"
+#include "SubPixelRoITestEffect.h"
 #include "TestBuiltInPlugins.h"
 #include "TestOfxPluginPath.h"
 #include "TestPlaneChoiceTakeOvers.h"
-#include "TestRetiredOfxIds.h"
 // Registers the fatal-signal stack dump and the stall dump for every suite, not only the ones
 // that start a TestWatchdog.
 #include "TestWatchdog.h"
 #include "TwoPlaneTestEffect.h"
+#include "WarpChainTestEffects.h"
 
 using namespace NATRON_NAMESPACE;
 
@@ -110,6 +112,7 @@ registerDataKindTestPlugins()
     registerTestBuiltInPlugin<DataKindTestGeometrySource>();
     registerTestBuiltInPlugin<DataKindTestGeometrySink>();
     registerTestBuiltInPlugin<DataKindTestSceneSink>();
+    registerTestBuiltInPlugin<DataKindTestAdapterChoice>();
 }
 
 void
@@ -156,6 +159,14 @@ registerGraphScalingTestPlugins()
     // Registered so GraphScaling_Test.cpp can pull an input from inside onInputChanged, which no
     // shipped native node does.
     registerTestBuiltInPlugin<InputChangedFetchTestEffect>();
+}
+
+void
+registerGroupConnectorTestPlugins()
+{
+    // A group input connector other than the stock Input, so Engine/NodeGroupConnector_Test.cpp
+    // can check that groups treat any connector the way they treat the stock one.
+    registerTestBuiltInPlugin<GroupConnectorTestEffect>();
 }
 
 void
@@ -210,6 +221,25 @@ registerIdentityHopTestPlugins()
     registerTestBuiltInPlugin<DeepFrameValueTestEffect>();
     registerTestBuiltInPlugin<DeepViewSelfIdentityTestEffect>();
     registerTestBuiltInPlugin<DeepTimeShiftIdentityTestEffect>();
+}
+
+void
+registerWarpChainTestPlugins()
+{
+    // Registered so WarpChainConcat_Test.cpp can concatenate through map providers before any
+    // shipped node offers its inverse warp.
+    registerTestBuiltInPlugin<WarpChainTestProvider>();
+    registerTestBuiltInPlugin<WarpChainTestConsumer>();
+}
+
+void
+registerSubPixelRoITestPlugins()
+{
+    // Registered so RequestPassPixelRoI_Test.cpp can hand one input windows that differ only below a
+    // pixel, which no shipped node asks for exactly.
+    registerTestBuiltInPlugin<RoIShiftThreeTenthsTestEffect>();
+    registerTestBuiltInPlugin<RoIShiftSixTenthsTestEffect>();
+    registerTestBuiltInPlugin<RoIPadOneAndAHalfTestEffect>();
 }
 
 void
@@ -324,7 +354,6 @@ GTEST_API_ int main(int argc, char **argv)
     // Custom kinds for the kind walk tests; USD reads kinds when it first asks for one.
     RenderDelegates::registerPluginDirectory(NATRON_TESTS_FIXTURES_DIR "/sceneKinds");
     appendTestOfxPluginDir();
-    applyTestRetiredOfxIds();
     applyTestPlaneChoiceTakeOvers();
     AppManager manager;
 
@@ -339,7 +368,7 @@ GTEST_API_ int main(int argc, char **argv)
         args << QString::fromUtf8("--clear-cache");
         args << QString::fromUtf8("--clear-openfx-cache");
         args << QString::fromUtf8("--no-settings");
-        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStdOFXPluginsLocation=False");
+        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStandardOFXPluginsLocation=False");
         CLArgs cl(args, true);
         if (!manager.load(argc, 0, cl)) {
             printf("Failed to load AppManager\n");
@@ -353,8 +382,11 @@ GTEST_API_ int main(int argc, char **argv)
     registerSceneTestPlugins();
     registerMultiplanarTestPlugins();
     registerGraphScalingTestPlugins();
+    registerGroupConnectorTestPlugins();
     registerRenderSchedulerTestPlugins();
     registerIdentityHopTestPlugins();
+    registerWarpChainTestPlugins();
+    registerSubPixelRoITestPlugins();
     registerFrameGraphBuildTestPlugins();
     registerNativeParityTestPlugins();
     registerOverlayTestPlugins();

@@ -49,6 +49,7 @@
 #include "Serialization/RotoSerialization.h"
 #include "Serialization/TrackerSerialization.h"
 #include "Serialization/Yaml/BlobSink.h"
+#include "Serialization/Yaml/GraphOpYaml.h"
 #include "Serialization/Yaml/YamlScalars.h"
 
 NATRON_NAMESPACE_ENTER
@@ -275,9 +276,10 @@ namespace YamlDetail {
      * @brief Writes nodes as a map keyed by script name, sorted, each with its children nested.
      * parentFullName is the fully qualified name of the group holding them, empty at the top level.
      * Only a project writes node and cache IDs (withIdentity): a clipboard or a preset makes new
-     * nodes. A node's id is the first key of its map.
+     * nodes. A node's id is the first key of its map. A pasted node keeps its template origin
+     * (withOrigin) so a copy within the shot still merges with its template; a preset never does.
      **/
-    void emitNodeMap(YAML::Emitter& em, const std::list<NodeSerializationPtr>& nodes, const std::string& parentFullName, BlobSink& sink, std::set<std::string>* usedPaths, bool withIdentity);
+    void emitNodeMap(YAML::Emitter& em, const std::list<NodeSerializationPtr>& nodes, const std::string& parentFullName, BlobSink& sink, std::set<std::string>* usedPaths, bool withIdentity, bool withOrigin);
     std::list<NodeSerializationPtr> readNodeMap(const YAML::Node& node, const BlobSource& source, const std::string& context, YamlWarnings* warnings);
 
     void emitFormats(YAML::Emitter& em, const std::list<FormatSerialization>& formats);
@@ -285,6 +287,13 @@ namespace YamlDetail {
 
     void emitLayers(YAML::Emitter& em, const std::list<LayerRegistryEntrySerialization>& layers);
     std::list<LayerRegistryEntrySerialization> readLayers(const YAML::Node& node, YamlWarnings* warnings);
+
+    /**
+     * @brief Writes ops as encodeGraphOpsYaml does, as the value at the emitter's position, and
+     * reads such a list back as decodeGraphOpsYaml does. A null or absent node is an empty list.
+     **/
+    void emitGraphOpList(YAML::Emitter& em, const std::vector<GraphOp>& ops);
+    std::vector<DecodedGraphOp> readGraphOpList(const YAML::Node& node, const std::string& context, YamlWarnings* warnings);
 
 } // namespace YamlDetail
 } // namespace Serialization

@@ -30,18 +30,24 @@
 
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QDialog>
+#include <QIcon>
 #include <QMessageBox>
 #include <QMutex>
 #include <QPointer>
 #include <QSize>
 #include <QToolBar>
+#include <QUndoCommand>
 #include <QWaitCondition>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -49,14 +55,19 @@ CLANG_DIAG_ON(uninitialized)
 #include "Global/Enums.h"
 
 #include "Gui/GuiDefines.h"
-#include "Gui/RegisteredTabs.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/LogWindow.h"
 
+#include "Engine/ProjectMerge.h"
+#include "Gui/RegisteredTabs.h"
 
 #define kPropertiesBinName "properties"
 
 NATRON_NAMESPACE_ENTER
+
+class LiveSessionStatus;
+class LiveSessionPresenceTracker;
+class LiveSessionUsersPanel;
 
 #define NATRON_CONNECT_INPUT_NB (2 * 10)
 
@@ -100,6 +111,11 @@ public:
     ActionWithShortcut *actionSaveAs_project;
     ActionWithShortcut *actionExportAsGroup;
     ActionWithShortcut *actionSaveAndIncrementVersion;
+    QAction* actionHostLiveSession;
+    QAction* actionJoinLiveSession;
+    QAction* actionLeaveLiveSession;
+    LiveSessionStatus* liveSessionStatus; //< created with the first session
+    bool leavingLiveSession; //< the user asked to leave: no need to say the session ended
     ActionWithShortcut *actionPreferences;
     ActionWithShortcut *actionExit;
     ActionWithShortcut *actionProject_settings;
@@ -187,8 +203,46 @@ public:
     CurveEditor *_curveEditor;
     ProgressPanel* _progressPanel;
     SceneGraphPanel* _sceneGraphPanel;
+    // The nodes last given a merge conflict badge.
+    std::set<std::string> mergeConflictBadged;
+    Menu* menuUpdateFromTemplate;
+    std::shared_ptr<ProjectMerge::ChangeSummary> graphComparison;
+    QString graphComparisonDescription;
+
+    // An update shown as the graph comparison, made by Apply Update while that comparison, by its
+    // source, is the one shown.
+    struct PendingTemplateUpdate {
+        std::string templateKey;
+        QString path;
+        bool allowMismatch = false;
+        std::shared_ptr<const Serialization::ProjectSerialization> source;
+        std::shared_ptr<const Serialization::ProjectSerialization> baseline;
+        // The knobs the user chose to keep as they are, whatever the update gives them.
+        ProjectMerge::KnobPins keepOurs;
+        // The node changes the user turned down.
+        ProjectMerge::NodePins keepNodes;
+    };
+    std::optional<PendingTemplateUpdate> pendingTemplateUpdate;
+    QPointer<QDialog> templateUpdateReportDialog;
+    QString templateUpdateReport;
+    QString templateUpdateReportPath;
+    // The undo entry of the last update applied, until another entry becomes the newest done one.
+    // Never compared again once cleared, so a later command at the same address is not taken for it.
+    const QUndoCommand* templateUpdateCommand = nullptr;
+
+    // What the last update appended to its report file, which Undo Update takes back out.
+    struct TemplateReportAppend {
+        QString path;
+        qint64 offset = 0;
+        QByteArray text;
+    };
+    std::optional<TemplateReportAppend> templateUpdateReportAppend;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
+    AssetGalleryPanel* _assetGalleryPanel;
+    MessagesPanel* _messagesPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
+    LiveSessionPresenceTracker* _liveSessionPresence;
+    LiveSessionUsersPanel* _liveSessionUsersPanel;
 
     // The dope sheet
     DopeSheetEditor *_dopeSheetEditor;
@@ -201,6 +255,20 @@ public:
 
     // What the toolbox's buttons were built for; see nodesToolBoxContext().
     std::string _nodesToolBoxContext;
+
+    ToolbarModeEnum _toolbarMode;
+    // Stays at the top of the toolbox across rebuilds; its menu has one action per mode.
+    QToolButton* _toolbarModeButton;
+    std::vector<QAction*> _toolbarModeActions;
+    std::set<ToolbarModeEnum> _toolbarModeFallbackWarned;
+    // The saved mode shows the Universal buttons because its category has no submenus.
+    bool _toolbarModeFallback;
+    // Checked in the mode menu while the toolbox lists a network's node types, which have a mode
+    // of their own the user does not pick; hidden elsewhere.
+    QAction* _networkModeAction;
+    // The network mode's name and icon, empty outside a network.
+    QString _networkModeLabel;
+    QIcon _networkModeIcon;
 
     ///holds the properties dock
     PropertiesBinWrapper *_propertiesBin;
@@ -272,6 +340,8 @@ public:
     std::map<ActionWithShortcut*, std::string> pythonCommands;
     RenderStatsDialog* statsDialog;
     PanelWidget* currentPanelFocus;
+    // The panel each held key's press went to, so the release reaches the same panel after the pointer moved. The widget guard tells a panel closed meanwhile.
+    std::map<int, std::pair<PanelWidget*, QPointer<QWidget>>> keyPressTargets;
 
     //To prevent recursion when we forward an uncaught event to the click focus widget
     int currentPanelFocusEventRecursion;
@@ -290,8 +360,9 @@ public:
 
     QToolButton* addToolButton(const QIcon& icon, const QString& label);
 
-    // Adds a button per target listing its network node types by category, only those of
-    // pluginIds when set, and one for Backdrop.
+    // Adds a button per target listing its network node types by category, or, for a network of
+    // one target, a button per category; only those of pluginIds when set, and one for Backdrop.
+    // Sets the network mode the mode button shows.
     void addNetworkToolButtons(const std::vector<std::string>& targets,
                                const std::optional<std::vector<std::string>>& pluginIds);
 
@@ -302,6 +373,15 @@ public:
                                     std::optional<std::vector<std::string>>* pluginIds) const;
 
     void rebuildNodesToolBox();
+
+    // One button per submenu of the mode's grouping, then one for the nodes directly in it.
+    // False, with nothing added, when the grouping is missing or has no submenu.
+    bool addToolbarModeToolButtons(QMenu* nodesMenu);
+
+    // Reads the saved mode and adds the mode button at the top of the toolbox.
+    void createToolbarModeButton();
+
+    void refreshToolbarModeButton();
 
     void refreshNodesToolBoxContext();
 
@@ -323,7 +403,12 @@ public:
 
     void createSceneGraphPanelGui();
 
+    void createLiveSessionUsersPanelGui();
     void createGeoSpreadsheetPanelGui();
+
+    void createAssetGalleryPanelGui();
+
+    void createMessagesPanelGui();
 
     ///If there's only 1 non-floating pane in the main window, return it, otherwise returns NULL
     TabWidget* getOnly1NonFloatingPane(int & count) const;

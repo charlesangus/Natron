@@ -82,6 +82,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/KnobWidgetDnD.h"
 #include "Gui/Label.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/NewLayerDialog.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/ScaleSliderQWidget.h"
@@ -1028,12 +1029,6 @@ KnobGuiString::restoreTextInfoFromString()
         _fontFamily = _fontCombo->currentFont().family();
         _boldActivated = false;
         _italicActivated = false;
-        QString fontTag = makeFontTag(_fontFamily, _fontSize, _fontColor);
-        text.prepend(fontTag);
-        text.append( QString::fromUtf8(kFontEndTag) );
-
-
-        knob->setValue( text.toStdString() );
     } else {
         QString toFind = QString::fromUtf8(kItalicStartTag);
         int i = text.indexOf(toFind);
@@ -1091,6 +1086,22 @@ KnobGuiString::restoreTextInfoFromString()
         updateFontColorIcon(_fontColor);
     }
 } // restoreTextInfoFromString
+
+// An empty label is stored without markup so that building the panel leaves the knob untouched;
+// the formatting controls add the font tag when they first edit it.
+QString
+KnobGuiString::valueWithFontTag() const
+{
+    KnobStringPtr knob = _knob.lock();
+    QString text = QString::fromUtf8(knob->getValue(0).c_str());
+
+    if (text.indexOf(QString::fromUtf8(kFontSizeTag)) == -1) {
+        text.prepend(makeFontTag(_fontFamily, _fontSize, _fontColor));
+        text.append(QString::fromUtf8(kFontEndTag));
+    }
+
+    return text;
+}
 
 void
 KnobGuiString::parseFont(const QString & label,
@@ -1209,7 +1220,7 @@ KnobGuiString::onFontSizeChanged(double size)
 {
     assert(_textEdit);
     KnobStringPtr knob = _knob.lock();;
-    QString text = QString::fromUtf8( knob->getValue(0).c_str() );
+    QString text = valueWithFontTag();
     //find the first font tag
     QString toFind = QString::fromUtf8(kFontSizeTag);
     int i = text.indexOf(toFind);
@@ -1236,7 +1247,7 @@ KnobGuiString::boldChanged(bool toggled)
 {
     assert(_textEdit);
     KnobStringPtr knob = _knob.lock();
-    QString text = QString::fromUtf8( knob->getValue(0).c_str() );
+    QString text = valueWithFontTag();
     QString toFind = QString::fromUtf8(kBoldStartTag);
     int i = text.indexOf(toFind);
 
@@ -1280,15 +1291,19 @@ void
 KnobGuiString::colorFontButtonClicked()
 {
     assert(_textEdit);
-    KnobStringPtr knob = _knob.lock();
-    QColorDialog dialog(_textEdit);
+    QColorDialog dialog(getGui());
     dialog.setOption(QColorDialog::DontUseNativeDialog);
     QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(updateFontColorIcon(QColor)) );
     dialog.setCurrentColor(_fontColor.isValid() ? _fontColor : QColor(Qt::black));
-    if ( dialog.exec() ) {
+    const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this, _textEdit });
+    if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+        return;
+    }
+    KnobStringPtr knob = _knob.lock();
+    if ((outcome == eModalDialogOutcomeAccepted) && knob) {
         _fontColor = dialog.currentColor();
 
-        QString text = QString::fromUtf8( knob->getValue(0).c_str() );
+        QString text = valueWithFontTag();
         findReplaceColorName(text, _fontColor);
         pushUndoCommand( new KnobUndoCommand<std::string>( shared_from_this(), knob->getValue(0), text.toStdString() ) );
     }
@@ -1392,7 +1407,7 @@ void
 KnobGuiString::italicChanged(bool toggled)
 {
     KnobStringPtr knob = _knob.lock();
-    QString text = QString::fromUtf8( knob->getValue(0).c_str() );
+    QString text = valueWithFontTag();
     //find the first font tag
     QString toFind = QString::fromUtf8(kFontSizeTag);
     int i = text.indexOf(toFind);

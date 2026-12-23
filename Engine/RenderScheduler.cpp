@@ -68,6 +68,7 @@
 #include "Engine/OSGLContext.h"
 #include "Engine/OpenMPThreads.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/PoolQueueWait.h"
 #include "Engine/RectD.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RenderScale.h"
@@ -278,11 +279,13 @@ public:
     explicit NodeTask(RenderScheduler* scheduler)
         : QRunnable()
         , _scheduler(scheduler)
+        , _enqueueStamp(PoolQueueWait::stamp())
     {
     }
 
     virtual void run() OVERRIDE FINAL
     {
+        PoolQueueWait::noteStarted(PoolQueueWait::eClassRenderTask, _enqueueStamp);
 #ifdef DEBUG
         // A pool thread inherits the floating-point environment of whichever thread spawned it,
         // so every task sets the one render threads use instead of depending on that.
@@ -293,6 +296,7 @@ public:
 
 private:
     RenderScheduler* _scheduler;
+    quint64 _enqueueStamp;
 };
 
 namespace {
@@ -770,8 +774,8 @@ RenderScheduler::buildGraph(const FrameRenderContextPtr& context,
         task.bitdepth = metadata->getBitDepth(-1);
 
         const double par = metadata->getPixelAspectRatio(-1);
-        if (!fvRequest->finalData.finalRoi.isNull()) {
-            task.roi = fvRequest->finalData.finalRoi.toPixelEnclosing(task.key.mipmapLevel, par);
+        if (!fvRequest->finalData.finalPixelRoI.isNull()) {
+            task.roi = downscalePlannedPixelRoI(fvRequest->finalData.finalPixelRoI, task.key.mipmapLevel);
         }
 
         task.components = fvRequest->componentsRequested;
@@ -1960,28 +1964,16 @@ RenderScheduler::executeTask(const FramePtr& frame,
             sink.append(formatTaskRecord(task, effect, frame->sequence, taskIndex, wallNs, retCode == EffectInstance::eRenderRoIRetCodeOk, false, cacheState));
         }
 
-        bool glPlanes = false;
+#ifndef NDEBUG
         for (std::map<ImageLayerDesc, ImagePtr>::const_iterator it = planes.begin(); it != planes.end(); ++it) {
-            if (it->second && (it->second->getStorageMode() == eStorageModeGLTex)) {
-                glPlanes = true;
-                break;
-            }
+            assert(!it->second || (it->second->getStorageMode() != eStorageModeGLTex));
         }
-        if (glPlanes && (retCode == EffectInstance::eRenderRoIRetCodeOk)) {
-            // A texture lives on the context of the thread that made it, so no other task could read it.
-            failTaskWithReason(effect, "returned an OpenGL texture instead of a RAM image");
-            retCode = EffectInstance::eRenderRoIRetCodeFailed;
-        }
+#endif
         const OSGLContextPtr threadContext = appPTR ? appPTR->getGPUContextPool()->getContextForCurrentThread() : OSGLContextPtr();
         if (threadContext) {
             if (threadContext->getRenderBindCount() != 0) {
                 failTaskWithReason(effect, "left its thread's OpenGL context bound");
                 retCode = EffectInstance::eRenderRoIRetCodeFailed;
-            }
-            if (glPlanes) {
-                // A texture is deleted on whatever context is current, which must be the one that made it.
-                threadContext->setContextCurrentNoRender();
-                planes.clear();
             }
             // The next task on this thread may belong to another frame and must find no context current.
             OSGLContext::unsetCurrentContextNoRender();
@@ -2064,6 +2056,9 @@ RenderScheduler::probeRenderContinuation(const FramePtr& frame,
     const FrameGraph::Task& task = frame->graph.tasks[taskIndex];
     const FrameGraph::Task& probedTask = frame->graph.tasks[probedIndex];
     const EffectInstancePtr effect = probedTask.key.node->getEffectInstance();
+    if (!effect) {
+        return ProbeOutcome::Failed;
+    }
     AppTLS::FrameContextScope scope(frame->context.get(), budget, runnablePriorityOf(frame->priority), true);
     EffectInstance::RenderContinuation probed;
     bool hasContinuation = false;
@@ -2544,6 +2539,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
             times.transferHiddenMs = report.transferHiddenMs;
             times.transferExposedMs = report.transferExposedMs;
             times.planMs = report.planMs;
+            times.prepareMs = report.prepareMs;
             times.recordMs = report.recordMs;
             times.acquireMs = report.acquireMs;
             times.submitWaitMs = report.submitWaitMs;
@@ -2595,6 +2591,9 @@ RenderScheduler::executeRegion(const FramePtr& frame,
                 }
                 if (ran) {
                     member.key.node->noteExecution(Node::eExecutionDeviceGpu);
+                    if (member.userPlacement == FrameGraph::UserPlacement::Gpu) {
+                        member.key.node->setForcedGpuRuntimeFallback(std::string());
+                    }
                 }
                 if (ran || (member.isIdentity && freshInput)) {
                     frame->context->noteFreshOutput(member.key.node.get(), member.key.time, member.key.view);
@@ -2607,6 +2606,16 @@ RenderScheduler::executeRegion(const FramePtr& frame,
             fallback.reason = report.cpuFallback;
             fallback.deviceLost = deviceLost;
             fallback.retries = report.retries;
+            const std::string forcedText = deviceLost ? std::string("device lost") : report.cpuFallback;
+            const std::vector<int>& members = frame->graph.regions[region].members;
+            for (std::size_t i = 0; i < members.size(); ++i) {
+                const FrameGraph::Task& member = frame->graph.tasks[members[i]];
+                // A partial fallback keeps the members that finished on the device; a lost device discards them all.
+                const bool ranOnDevice = !deviceLost && (i < report.memberRanOnDevice.size()) && (report.memberRanOnDevice[i] != 0);
+                if (member.key.node && !member.isIdentity && !ranOnDevice && (member.userPlacement == FrameGraph::UserPlacement::Gpu)) {
+                    member.key.node->setForcedGpuRuntimeFallback(forcedText);
+                }
+            }
             QMutexLocker k(&_mutex);
             frame->fallbacks.push_back(std::move(fallback));
         }

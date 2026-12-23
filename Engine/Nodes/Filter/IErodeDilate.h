@@ -51,7 +51,7 @@
 #define kIErodeDilateParamShape "shape"
 #define kIErodeDilateParamShapeSquare "square"
 #define kIErodeDilateParamShapeDisc "disc"
-#define kIErodeDilateParamExpandRoD "expandRoD"
+#define kIErodeDilateParamExpandRoD "expandROD"
 
 // Input indices.
 #define kIErodeDilateInputSource 0
@@ -490,7 +490,7 @@ struct IErodeDilateParams {
  * the next slot, the pixels of the scratch outside the stage's window copied there. A stage's
  * window is the render window grown by the halos of the stages after it. The region of interest
  * grows by the stages' halos, since a tile's Map is not known when it is asked, and the region of
- * definition by the dilating stages' unless Expand RoD is off; a stage whose Map range gives a
+ * definition by the dilating stages' unless Expand ROD is off; a stage whose Map range gives a
  * radius of 0 throughout is skipped. With one stage the Map is read over the render window only,
  * since only the output pixels' radii matter; with more, over the region of interest.
  *
@@ -569,7 +569,7 @@ public:
 
 protected:
     /**
-     * @brief Without Expand RoD, the source's region, unexpanded, as ErodeDilate's.
+     * @brief Without Expand ROD, the source's region, unexpanded, as ErodeDilate's.
      **/
     virtual bool clipRegionOfDefinition(double time,
                                         const RenderScale& scale,

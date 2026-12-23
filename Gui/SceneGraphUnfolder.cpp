@@ -439,7 +439,7 @@ struct SceneGraphUnfolder::Implementation {
             if (model->hasChildren(index)) {
                 if (state == SceneGraphModel::ePayloadStateLoading) {
                     ++progress.loading;
-                    if ((progress.mode == eModeUnfoldBelow) && open(index)) {
+                    if (((progress.mode == eModeUnfoldBelow) || (progress.mode == eModeUnfoldSelected)) && open(index)) {
                         ++progress.changed;
                     }
                 } else {
@@ -455,15 +455,19 @@ struct SceneGraphUnfolder::Implementation {
         if (!model->hasChildren(index)) {
             return;
         }
-        if ((progress.mode == eModeUnfoldBelow) && open(index)) {
+        if (((progress.mode == eModeUnfoldBelow) || (progress.mode == eModeUnfoldSelected)) && open(index)) {
             ++progress.changed;
         }
+        // The children are still read, so that their own arrows and counts show, and the run waits
+        // for them so that the rows they bring in are its own.
         if (!childrenReady(index, path)) {
             waiting.push_back(path);
 
             return;
         }
-        queue.push_back(Pending { path, 0 });
+        if (progress.mode != eModeUnfoldSelected) {
+            queue.push_back(Pending { path, 0 });
+        }
     }
 
     void takeReadyWaiting(const QElapsedTimer& clock,
@@ -475,7 +479,7 @@ struct SceneGraphUnfolder::Implementation {
             const QModelIndex index = model->indexOfPath(waiting[i], false);
             const bool gone = !index.isValid();
             if (gone || childrenReady(index, waiting[i])) {
-                if (!gone) {
+                if (!gone && (progress.mode != eModeUnfoldSelected)) {
                     queue.push_back(Pending { waiting[i], 0 });
                 }
                 waiting[i] = waiting.back();
@@ -757,7 +761,14 @@ SceneGraphUnfolder::start(ModeEnum mode,
 {
     _imp->clearWalk();
     _imp->pacer.reset();
-    const QStringList kept = outermost(roots);
+    QStringList kept = roots;
+    if (mode == eModeUnfoldSelected) {
+        kept.removeAll(QString());
+        kept.removeDuplicates();
+        std::sort(kept.begin(), kept.end());
+    } else {
+        kept = outermost(roots);
+    }
     _imp->progress = Progress();
     _imp->progress.mode = mode;
     _imp->progress.kind = kind;
@@ -875,6 +886,11 @@ SceneGraphUnfolder::progressText(const Progress& progress)
             return trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Folding: %1 so far; Esc stops")).arg(rows);
         }
         text = trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Folded %1")).arg(rows);
+    } else if (progress.mode == eModeUnfoldSelected) {
+        if (progress.running) {
+            return trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Unfolding one level: %1 so far; Esc stops")).arg(rows);
+        }
+        text = trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Unfolded %1 one level")).arg(rows);
     } else if (progress.mode == eModeUnfoldToKind) {
         const QString found = SceneGraphModel::kindCountText(progress.kind, progress.matches);
         if (progress.running) {
@@ -892,7 +908,9 @@ SceneGraphUnfolder::progressText(const Progress& progress)
                     .arg(groupedCountText(progress.unloaded, QT_TRANSLATE_NOOP("SceneGraphUnfolder", "1 unloaded payload"), QT_TRANSLATE_NOOP("SceneGraphUnfolder", "%1 unloaded payloads")));
     }
     if ((progress.mode != eModeFoldBelow) && (progress.loading > 0)) {
-        text += trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "; %1 still loading, not walked below"))
+        const char* suffix = (progress.mode == eModeUnfoldSelected) ? QT_TRANSLATE_NOOP("SceneGraphUnfolder", "; %1 still loading")
+                                                                    : QT_TRANSLATE_NOOP("SceneGraphUnfolder", "; %1 still loading, not walked below");
+        text += trUnfolder(suffix)
                     .arg(groupedCountText(progress.loading, QT_TRANSLATE_NOOP("SceneGraphUnfolder", "1 payload"), QT_TRANSLATE_NOOP("SceneGraphUnfolder", "%1 payloads")));
     }
     if (progress.cancelled) {

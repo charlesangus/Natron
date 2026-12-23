@@ -217,3 +217,31 @@ def test_pending_query_already_in_the_input_is_not_refiltered():
     widget._refresh_before_show()
 
     assert events == []
+
+
+def test_prefill_replaces_the_query_the_last_choice_left():
+    module = _load_core()
+    widget, events = _widget(module)
+    widget.create()
+    widget._refresh_before_show()
+    del events[:]
+
+    widget.prefill("")
+    widget._refresh_before_show()
+
+    assert events == [("setText", "", True), ("set_filter", "")]
+    assert widget.input.text() == ""
+    assert widget._pending_text is None
+
+
+def test_prefill_of_the_text_already_shown_leaves_the_input_alone():
+    module = _load_core()
+    widget, events = _widget(module)
+    widget.input.setText("")
+    del events[:]
+
+    widget.prefill("")
+    widget._refresh_before_show()
+
+    assert events == []
+    assert widget._pending_text is None

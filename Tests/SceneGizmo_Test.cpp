@@ -901,8 +901,11 @@ TEST_F(SceneGizmoDragTest, ADragPressedWhileTheStageIsHeldIsStillOneEdit)
 
     EXPECT_TRUE(_viewport->hasDeferredInput());
 
+    // The hold lets go without a word, so the stage-free wake is what replays the drag.
+    const U64 wakesBefore = _viewport->getRenderer().getStageFreeWakeCount();
     _viewport->getRenderer().holdStageForTests(false);
     waitForDeferredInput();
+    EXPECT_GT(_viewport->getRenderer().getStageFreeWakeCount(), wakesBefore);
     const double moved = 20. * kPixel;
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
     EXPECT_DOUBLE_EQ(0., _translate->getValue(1));

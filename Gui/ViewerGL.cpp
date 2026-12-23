@@ -23,7 +23,6 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "Gui/FloatPaneTrace.h"
 #include "ViewerGL.h"
 #include "ViewerGLPrivate.h"
 
@@ -81,6 +80,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/ActionShortcuts.h" // kShortcutGroupViewer ...
 #include "Gui/ColorSpaceView.h"
 #include "Gui/CurveWidget.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // isMouseShortcut

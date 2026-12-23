@@ -326,8 +326,8 @@ public:
 
     /**
      * @brief For tests: true takes the viewer lock exclusively on a thread of its own, as an edit
-     * does, and returns once it is held; false lets it go and calls the read-ended callback. Main
-     * thread.
+     * does, and returns once it is held; false lets it go without calling the read-ended callback,
+     * as a holder that announces no end does. Main thread.
      **/
     void holdStageForTests(bool hold);
 
@@ -337,6 +337,19 @@ public:
      * whatever holds the lock and whether or not that holder announces its end.
      **/
     void wakeWhenStageFree();
+
+    /**
+     * @brief Before what the read-ended callback reaches is destroyed: waits out a wake under way,
+     * and wakeWhenStageFree() does nothing after it. Lets a test's hold go first. Any thread, once
+     * the main thread no longer calls wakeWhenStageFree().
+     **/
+    void stopWakingWhenStageFree();
+
+    /**
+     * @brief For tests: how many times wakeWhenStageFree()'s thread has taken the free lock and
+     * gone on to call the read-ended callback.
+     **/
+    U64 getStageFreeWakeCount() const;
 
     /**
      * @brief Called, on any thread, when stage loads held back for a scene being torn down can
@@ -2346,6 +2359,7 @@ protected:
     void wheelEvent(QWheelEvent* e) override;
     void leaveEvent(QEvent* e) override;
     bool event(QEvent* e) override;
+    bool eventFilter(QObject* watched, QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
     void focusOutEvent(QFocusEvent* e) override;

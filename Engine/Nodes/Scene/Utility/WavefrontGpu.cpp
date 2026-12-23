@@ -199,10 +199,11 @@ const std::size_t kMaxBatchesPerSubmission = 16;
 const std::size_t kMaxUnsharedBatchesPerSubmission = 3;
 // How long a wait for a pass left running sleeps between looks at the stop flag.
 const std::uint64_t kPassWaitSliceNs = 2'000'000ull;
-// How long a wait that looks at the stop flag lets a pass run before taking the device as hung. A software
-// device shared with other work runs a pass many times slower than it was timed at, and that render is still
-// healthy; the stop flag, not this, bounds how long a stop waits.
-const std::uint64_t kStoppablePassWaitNs = 300'000'000'000ull;
+// How long a wait that looks at the stop flag lets a pass run on a CPU-type device before taking it as hung. A
+// software device shared with other work runs a pass many times slower than it was timed at, and compiles a
+// kernel inside its first submission, and that render is still healthy; the stop flag, not this, bounds how long
+// a stop waits. A hardware device gets kSubmitTimeoutNs, as a wait without a stop flag does.
+const std::uint64_t kStoppableSoftwarePassWaitNs = 300'000'000'000ull;
 // The timestamp pairs an executor cycles through, far more than it has submissions in flight.
 const std::uint32_t kTimestampPairs = 512;
 const std::uint32_t kNoTimestamp = ~0u;
@@ -2748,6 +2749,7 @@ WavefrontGpu::Implementation::waitPass(DeferredPass& pass,
     }
 
     const auto start = std::chrono::steady_clock::now();
+    const std::uint64_t hungNs = device.info().type == VK_PHYSICAL_DEVICE_TYPE_CPU ? kStoppableSoftwarePassWaitNs : kSubmitTimeoutNs;
     gpu::GpuStatus waited;
 
     {
@@ -2761,7 +2763,7 @@ WavefrontGpu::Implementation::waitPass(DeferredPass& pass,
             if (waited || (waited.result != VK_TIMEOUT) || !stop) {
                 break;
             }
-            if (std::chrono::steady_clock::now() - start >= std::chrono::nanoseconds(kStoppablePassWaitNs)) {
+            if (std::chrono::steady_clock::now() - start >= std::chrono::nanoseconds(hungNs)) {
                 break;
             }
         }

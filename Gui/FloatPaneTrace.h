@@ -20,6 +20,7 @@
 #ifndef FLOATPANETRACE_H
 #define FLOATPANETRACE_H
 
+#include <atomic>
 #include <cstdio>
 
 #include <QByteArray>
@@ -29,12 +30,21 @@
 // Opt-in timing trace of floating a pane, on with NATRON_FLOAT_PANE_TRACE=1.
 namespace FloatPaneTrace {
 
+// Looked up until it is seen set: a GUI test's script sets it after the first paints have asked.
 inline bool
 enabled()
 {
-    static const bool on = qgetenv("NATRON_FLOAT_PANE_TRACE") == "1";
+    static std::atomic<bool> on { false };
 
-    return on;
+    if (on.load(std::memory_order_relaxed)) {
+        return true;
+    }
+    if (qgetenv("NATRON_FLOAT_PANE_TRACE") != "1") {
+        return false;
+    }
+    on.store(true, std::memory_order_relaxed);
+
+    return true;
 }
 
 // lap() reports the time since the previous lap; the lines also accumulate in summary().

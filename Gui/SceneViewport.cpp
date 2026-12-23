@@ -23,7 +23,6 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "Gui/FloatPaneTrace.h"
 #include "SceneViewport.h"
 
 #include <algorithm>
@@ -196,6 +195,7 @@
 
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Gui/ActionShortcuts.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoDisplay.h"
 #include "Gui/Gui.h"
@@ -1086,6 +1086,10 @@ struct SceneViewportRenderer::Implementation {
         }
     };
     std::unique_ptr<StageFreeWake> stageFreeWake;
+    // Set once the owner's members that readEnded reaches are about to go: no wake starts again.
+    std::atomic<bool> stageFreeWakeStopped { false };
+    // The wakes that took the lock and went on to call readEnded, for tests.
+    std::atomic<U64> stageFreeWakes { 0 };
 
     mutable std::mutex stageEditorMutex;
     std::shared_ptr<SceneStageEditor> stageEditor;
@@ -7008,13 +7012,7 @@ void
 SceneViewportRenderer::holdStageForTests(bool hold)
 {
     if (!hold) {
-        if (!_imp->stageHold) {
-            return;
-        }
         _imp->stageHold.reset();
-        if (_imp->readEnded) {
-            _imp->readEnded();
-        }
 
         return;
     }
@@ -7023,9 +7021,9 @@ SceneViewportRenderer::holdStageForTests(bool hold)
     }
     _imp->stageHold.reset(new Implementation::StageHold);
     Implementation::StageHold* state = _imp->stageHold.get();
-    std::shared_mutex* stageMutex = &_imp->stageMutex;
-    state->thread = std::thread([state, stageMutex]() {
-        std::unique_lock<std::shared_mutex> stage(*stageMutex);
+    Implementation* imp = _imp.get();
+    state->thread = std::thread([state, imp]() {
+        const std::unique_lock<std::shared_mutex> stage = imp->lockExclusive();
         std::unique_lock<std::mutex> lock(state->mutex);
         state->held = true;
         state->changed.notify_all();
@@ -7038,6 +7036,9 @@ SceneViewportRenderer::holdStageForTests(bool hold)
 void
 SceneViewportRenderer::wakeWhenStageFree()
 {
+    if (_imp->stageFreeWakeStopped) {
+        return;
+    }
     if (!_imp->stageFreeWake) {
         _imp->stageFreeWake.reset(new Implementation::StageFreeWake);
         Implementation::StageFreeWake* wake = _imp->stageFreeWake.get();
@@ -7055,6 +7056,15 @@ SceneViewportRenderer::wakeWhenStageFree()
                 {
                     const std::unique_lock<std::shared_mutex> stage = imp->lockExclusive();
                 }
+                // A stop that came while the lock was being taken wants no call: the owner's
+                // members that readEnded reaches go once this thread has ended.
+                {
+                    std::lock_guard<std::mutex> lock(wake->mutex);
+                    if (wake->quit) {
+                        return;
+                    }
+                }
+                ++imp->stageFreeWakes;
                 if (imp->readEnded) {
                     imp->readEnded();
                 }
@@ -7066,6 +7076,21 @@ SceneViewportRenderer::wakeWhenStageFree()
         _imp->stageFreeWake->armed = true;
     }
     _imp->stageFreeWake->changed.notify_one();
+}
+
+void
+SceneViewportRenderer::stopWakingWhenStageFree()
+{
+    _imp->stageFreeWakeStopped = true;
+    // A test's hold first: the wake may be waiting for it to let go.
+    _imp->stageHold.reset();
+    _imp->stageFreeWake.reset();
+}
+
+U64
+SceneViewportRenderer::getStageFreeWakeCount() const
+{
+    return _imp->stageFreeWakes;
 }
 
 void
@@ -13668,6 +13693,11 @@ struct SceneViewport::Implementation {
     bool composeAreaOwed = false;
     // A paint asked for a frame, which starts once the window has composed that paint.
     bool frameStartOwed = false;
+    // A paint was skipped while the window was not exposed, and is made once it is. The window is
+    // watched for that expose, not asked again from the skipped paint, which would repeat for as
+    // long as the window stays unexposed.
+    bool paintOwedOnExpose = false;
+    QPointer<QWindow> exposeWatched;
     QTimer* frameStartFallback = nullptr;
     // The overlays' GL objects go at the next paint, in the widget's context.
     bool overlayGLReleaseOwed = false;
@@ -14272,6 +14302,10 @@ SceneViewport::Implementation::ClosedView::~ClosedView()
         if (loadThread.joinable()) {
             loadThread.join();
         }
+        // Its readEnded posts to the view through members destroyed before the renderer.
+        if (imp) {
+            imp->renderer.stopWakingWhenStageFree();
+        }
     }
     if (imp) {
         imp->renderer.setLoadsWakeCallback(std::function<void()>());
@@ -14708,6 +14742,9 @@ SceneViewport::SceneViewport(QWidget* parent)
 SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
+    if (_imp->exposeWatched) {
+        _imp->exposeWatched->removeEventFilter(this);
+    }
     delete _imp->staleCueCorner.data();
     for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
         delete edge.data();
@@ -19548,12 +19585,19 @@ SceneViewport::paintEvent(QPaintEvent* e)
 
         return;
     }
-    const QWindow* shownIn = window()->windowHandle();
+    QWindow* shownIn = window()->windowHandle();
     if (!shownIn || !shownIn->isExposed()) {
         // A window being made, as a pane floated, paints its widgets from show() before it is on
         // screen: the scene and overlays would be drawn on the main thread for a framebuffer
         // nobody sees. Framebuffer grabs do not come through here and still draw.
-        update();
+        _imp->paintOwedOnExpose = true;
+        if (shownIn && (_imp->exposeWatched != shownIn)) {
+            if (_imp->exposeWatched) {
+                _imp->exposeWatched->removeEventFilter(this);
+            }
+            _imp->exposeWatched = shownIn;
+            shownIn->installEventFilter(this);
+        }
         if (FloatPaneTrace::enabled()) {
             std::fprintf(stderr, "[float-trace] SceneViewport-paint skipped-not-exposed 0\n");
         }
@@ -20248,8 +20292,9 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     }
 
     if (_imp->handle != SceneGizmo::kNoHandle) {
-        _imp->dragModifiers = e->modifiers();
+        // Once released, the owed end measures its last move with the release's modifiers.
         if (!_imp->handleEndOwed) {
+            _imp->dragModifiers = e->modifiers();
             dragHandle(pos);
         }
         e->accept();
@@ -21092,6 +21137,18 @@ SceneViewport::wheelEvent(QWheelEvent* e)
 }
 
 bool
+SceneViewport::eventFilter(QObject* watched,
+                           QEvent* e)
+{
+    if (_imp && (e->type() == QEvent::Expose) && _imp->paintOwedOnExpose && (watched == _imp->exposeWatched.data()) && _imp->exposeWatched->isExposed()) {
+        _imp->paintOwedOnExpose = false;
+        update();
+    }
+
+    return QOpenGLWidget::eventFilter(watched, e);
+}
+
+bool
 SceneViewport::event(QEvent* e)
 {
     if ((e->type() == QEvent::Move) && _imp->paintsHeld) {
@@ -21157,11 +21214,9 @@ SceneViewport::event(QEvent* e)
 void
 SceneViewport::keyPressEvent(QKeyEvent* e)
 {
-    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle)) {
+    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle) && !_imp->handleEndOwed) {
         _imp->dragModifiers = e->modifiers() | Qt::ControlModifier;
-        if (!_imp->handleEndOwed) {
-            dragHandle(_imp->handleLastPos);
-        }
+        dragHandle(_imp->handleLastPos);
     }
     if (_imp->reselecting && isReselectKey(e->modifiers(), e->key())) {
         const bool commit = (e->key() != Qt::Key_Escape);
@@ -21400,11 +21455,9 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 void
 SceneViewport::keyReleaseEvent(QKeyEvent* e)
 {
-    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle)) {
+    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle) && !_imp->handleEndOwed) {
         _imp->dragModifiers = e->modifiers() & ~Qt::ControlModifier;
-        if (!_imp->handleEndOwed) {
-            dragHandle(_imp->handleLastPos);
-        }
+        dragHandle(_imp->handleLastPos);
     }
     if ((e->key() == Qt::Key_Space) && _imp->spaceHeld) {
         if (!e->isAutoRepeat()) {

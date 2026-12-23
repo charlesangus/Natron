@@ -1292,6 +1292,7 @@ namesAPhase(const std::string& error)
 } // anon namespace
 
 // The first render compiles the kernels under the usual limit; the frames after it are held in their phases.
+// The holds add up to more than the limit, and each leaves most of it for the phase's own work on a loaded device.
 TEST_F(NatronUtilityGpuPhase, AFrameWhosePhasesEachEndWithinTheLimitIsNeverStopped)
 {
     if (!ready()) {
@@ -1301,7 +1302,7 @@ TEST_F(NatronUtilityGpuPhase, AFrameWhosePhasesEachEndWithinTheLimitIsNeverStopp
 
     ASSERT_TRUE(renderFrom(0., &error)) << error;
     HydraRender::setNoProgressLimit(kPhaseLimit);
-    WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(700), 3);
+    WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(400), 3);
     error.clear();
     EXPECT_TRUE(renderFrom(1., &error)) << error;
     EXPECT_EQ(std::string::npos, error.find("made no progress")) << error;

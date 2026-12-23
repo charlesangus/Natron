@@ -358,8 +358,17 @@ case "${SUBCOMMAND}" in
         # so a pattern that pipes to a host handler loses the core: say so.
         ulimit -c 2097152 2>/dev/null || true
         core_pattern_file=/proc/sys/kernel/core_pattern
-        if [[ -w "${core_pattern_file}" ]]; then
-            echo "${NATRON_TEST_STALL_LOG_DIR}/core.%e.%p" > "${core_pattern_file}" 2>/dev/null || true
+        # The pattern applies to every process on the machine, so it is set only on a GitHub
+        # runner, which the job throws away, and put back when this run ends even there.
+        if [[ "${GITHUB_ACTIONS:-}" == "true" && -w "${core_pattern_file}" ]]; then
+            core_pattern_before=$(cat "${core_pattern_file}" 2>/dev/null || true)
+            if [[ -n "${core_pattern_before}" ]] \
+                && echo "${NATRON_TEST_STALL_LOG_DIR}/core.%e.%p" > "${core_pattern_file}" 2>/dev/null; then
+                restore_core_pattern() {
+                    printf '%s\n' "${core_pattern_before}" > "${core_pattern_file}" 2>/dev/null || true
+                }
+                trap restore_core_pattern EXIT
+            fi
         fi
         echo "test.sh: core size limit $(ulimit -c) KiB, core_pattern: $(cat "${core_pattern_file}" 2>/dev/null || echo unknown)"
         list_cores() {

@@ -45,7 +45,7 @@ BUDGET_MS = 100.0
 FLOAT_PANE_BUDGET_MS = 175.0
 TICK_MS = 10
 
-# Read by Natron when the first pane floats, so setting it here is early enough. The main-thread
+# Natron looks for it until it is set, so setting it here is early enough. The main-thread
 # heartbeat is read at startup and has to come from the launcher.
 os.environ.setdefault("NATRON_FLOAT_PANE_TRACE", "1")
 

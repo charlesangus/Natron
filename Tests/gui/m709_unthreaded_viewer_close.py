@@ -8,7 +8,7 @@ cube is drawn (natronSceneRenderThread false), the script has another thread hol
 lifecycle section (natronSceneHoldEngineLifecycleMs), as a render delegate ending its session
 would, and triggers Cache > Free GPU Memory so that the view's engine build waits on it. Then:
   - context loss: Viewer1's tab goes to a pane of its own, which is floated, so the view's GL
-    context goes. floatPane returns within BUDGET_MS, the engines it could not destroy are set
+    context goes. floatPane returns within FLOAT_PANE_BUDGET_MS, the engines it could not destroy are set
     aside (natronSceneEnginesBuried > 0), a timer started before the float keeps firing within
     BUDGET_MS through the release and while the section stays held, and once it is let go they
     are destroyed (natronSceneEnginesBuried back to 0) and the floated view draws the cube again;
@@ -40,6 +40,9 @@ STARTUP_TIMEOUT_S = 60.0
 HOLD_MS = 120000
 HELD_S = 2.0
 BUDGET_MS = 100.0
+# CI runners (software GL under Xvfb) pay Qt's reparent plus a new native window and GL context
+# to float a pane, measured at 83-145 ms there; this is a CI-runner budget.
+FLOAT_PANE_BUDGET_MS = 175.0
 TICK_MS = 10
 
 # Read by Natron when the first pane floats, so setting it here is early enough. The main-thread
@@ -204,8 +207,11 @@ try:
         started = time.perf_counter()
         app.getTabWidget(split_name).floatPane()
         float_ms = (time.perf_counter() - started) * 1000.0
-        check(float_ms < BUDGET_MS, "context loss: floatPane returns within %d ms (%.1f ms)" % (BUDGET_MS, float_ms))
-        if float_ms >= BUDGET_MS:
+        check(
+            float_ms < FLOAT_PANE_BUDGET_MS,
+            "context loss: floatPane returns within %d ms (%.1f ms)" % (FLOAT_PANE_BUDGET_MS, float_ms),
+        )
+        if float_ms >= FLOAT_PANE_BUDGET_MS:
             report("NOTE floatPane timings: %s" % (QApplication.instance().property("natronFloatPaneTrace") or "none"))
         ok = yield ("until", view_floating, POLL_TIMEOUT_S)
         require(ok, "context loss: the scene view is in a floating window")

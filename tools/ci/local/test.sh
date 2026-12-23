@@ -364,6 +364,7 @@ case "${SUBCOMMAND}" in
             core_pattern_before=$(cat "${core_pattern_file}" 2>/dev/null || true)
             if [[ -n "${core_pattern_before}" ]] \
                 && echo "${NATRON_TEST_STALL_LOG_DIR}/core.%e.%p" > "${core_pattern_file}" 2>/dev/null; then
+                # shellcheck disable=SC2317,SC2329
                 restore_core_pattern() {
                     printf '%s\n' "${core_pattern_before}" > "${core_pattern_file}" 2>/dev/null || true
                 }

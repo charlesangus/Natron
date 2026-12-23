@@ -273,8 +273,10 @@ VDBActivate::apply(GeoDetailBuilder& builder,
         const openvdb::GridBase::Ptr copy = s.grid->deepCopyGrid();
         const openvdb::BoolGrid::Ptr mask = (params.region == eVDBActivateRegionNone) ? openvdb::BoolGrid::Ptr() : regionMask(*copy, params, target.get());
         bool culled = !params.cull;
-        const bool edited = copy->apply<ActivateGridTypes>([&](auto& g) {
-            using GridT = std::decay_t<decltype(g)>;
+        const bool edited = copy->apply<ActivateGridTypes>([&](const auto& constGrid) {
+            using GridT = std::decay_t<decltype(constGrid)>;
+            // GridBase::apply hands out a const grid; the deep copy above is private to this call.
+            GridT& g = const_cast<GridT&>(constGrid);
             using ValueT = typename GridT::ValueType;
             if (mask) {
                 if (params.regionOperation == eVDBActivateRegionOperationActivate) {

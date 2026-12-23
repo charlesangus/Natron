@@ -163,7 +163,7 @@ VDBConvert::apply(GeoDetailBuilder& builder,
                 return false;
             }
             if (((params.vdbPrecision == eGeoVDBPrecision32) || (params.vdbPrecision == eGeoVDBPrecision64)) && grid->saveFloatAsHalf()) {
-                openvdb::GridBase::Ptr full = grid->copyGrid();
+                openvdb::GridBase::Ptr full = grid->deepCopyGrid();
                 full->setSaveFloatAsHalf(false);
                 grid = full;
             }

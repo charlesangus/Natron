@@ -109,8 +109,19 @@ FloatingWidget::~FloatingWidget()
 void
 FloatingWidget::setWidget(QWidget* w, const QSize& minSize)
 {
-    QSize widgetSize = w->size().expandedTo(minSize);
+    assert(w);
+    if (_embeddedWidget) {
+        return;
+    }
+    // Read before the reparent: the resizable scroll area may resize w to its viewport.
+    const QSize widgetSize = w->size().expandedTo(minSize);
+    embedWidget(w);
+    showEmbeddedWidget(widgetSize);
+}
 
+void
+FloatingWidget::embedWidget(QWidget* w)
+{
     assert(w);
     if (_embeddedWidget) {
         return;
@@ -119,6 +130,18 @@ FloatingWidget::setWidget(QWidget* w, const QSize& minSize)
     FloatPaneTrace::Laps trace;
     _scrollArea->setWidget(w);
     trace.lap("FloatingWidget-reparent");
+}
+
+void
+FloatingWidget::showEmbeddedWidget(const QSize& requestedSize)
+{
+    QWidget* w = _embeddedWidget;
+    assert(w);
+    if (!w) {
+        return;
+    }
+    QSize widgetSize = requestedSize;
+    FloatPaneTrace::Laps trace;
     w->setVisible(true);
     w->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 

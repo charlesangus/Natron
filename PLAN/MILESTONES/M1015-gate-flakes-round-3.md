@@ -1,0 +1,15 @@
+# M1015 - Gate Flakes Round 3
+
+**Goal:** Stop the ctest cases that keep passing only on retry in other lanes' gates and PR CI, so a green gate means the first try passed.
+
+Stub: elaborate at claim. Follow-up from M906 - Gate Flakes Round 2, which closed the round-2 set; these were reported while it shipped.
+
+## Sightings (2026-12-23)
+- `GeoWrangleGpuTest` — SEGFAULT on first try, passed on retry: M916 gate 4 (run 51421381317, release); F38 main-sync rerun (run 51399425633); M893 gate 5 (run 51420134262). A real crash, not a timeout: start with a core or stack from the stall log dir.
+- `USDRenderNodeTest.AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover` (64 s) and `WarpChainAbortLatencyTest.STMapReturnsPromptlyAfterAnAbort` (3.8 s): M890 gate 4 (run 51419018776).
+- `USDRenderNodeTest` (case not named): F38 main-sync rerun (run 51399425633).
+- `NatronUtilityGoldenTest`, `ParticleSolverGpuGraphTest`, `SceneGizmoDragTest`: M892 PR CI rerun (run 51355176100, d709e5ebd7 — before M906's SceneGizmo fix landed).
+- `NatronUtilityRasterPart4` (timeout) and `NatronUtilityGoldenTest`: M488 gates 17/18 (runs 51413589473, 51434324294).
+- MoonRay retries (`USDRenderMoonRayTest`) belong to M908 - MoonRay First Pass Blocks Cancel, not here.
+
+## Decisions

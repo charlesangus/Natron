@@ -8,24 +8,15 @@
 - **2026-12-23 · test failure · refs M779 · from natron-executor-6**
   M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
 
-- **2026-12-23 · flake · refs M906 · from natron-executor-6**
-  F38 main-sync gate rerun (run 51399425633, ab55f6956f): `GeoWrangleGpuTest`, `USDRenderNodeTest` and `USDRenderMoonRayTest` passed only on retry.
 
-- **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle gate 4 (run 51419018776, d923af7997): passed only on retry: USDRenderNodeTest.AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover (64 s), WarpChainAbortLatencyTest.STMapReturnsPromptlyAfterAnAbort (3.8 s). GUI node_icons_present.py failed its two known main-side checks (PLUGINID_KERNEL_* scanner miss; iconless CardProject25D).
-- [ ] 2026-12-23 change-request (natron-executor-3) refs: M916
-  F11 - Texture Painting PR CI 51416133064 (51f9bd172a): Build · release failed with `collect2: fatal error: ld terminated with signal 9 [Killed]` (runner OOM linking); "Build and test" failed only as its aggregate. Rerunning failed jobs.
 
 - **2026-12-23 · flake · refs M906, M908** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 5 (run 51420134262, 78262f9ea0): ctest failed first try then passed on retry: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (41 s), USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory (91 s), GeoWrangleGpuTest. GUI node_icons_present.py failed its two known main-side checks (PLUGINID_KERNEL_* scanner miss; iconless CardProject25D).
-- **2026-12-23 · flake · refs M916 · from natron-executor-6**
-  F38 main-sync gate (run 51399425633, ab55f6956f): release build died linking `Tests/Tests` (`ld terminated with signal 9`); rerun of the failed jobs started.
 
 - [ ] 2026-12-23 change-request (natron-executor-3) refs: M981
   F11 - Texture Painting release gate 51416240994 (51f9bd172a): node_icons_present failed again — USDMaterialSettings and USDRenderGeometrySettings (from F26 - MaterialX Rendering) have no menu icons. Other 35 GUI scripts passed (m709 floatPane passed this run).
 
-- **2026-12-23 · flake · refs M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops PR CI rerun (run 51355176100, d709e5ebd7) green; passed only on retry: NatronUtilityGoldenTest, ParticleSolverGpuGraphTest, SceneGizmoDragTest, USDRenderMoonRayTest.
 - 2026-12-23 — flake: F11 - Texture Painting release gate rerun (run 51363616289, at bbc58f4d8b): `m709_unthreaded_viewer_close` floatPane 123.7 ms against 100 ms (M983 - Viewer Float Slowdown) and `node_icons_present` on main's iconless USDMaterialSettings and USDRenderGeometrySettings (M981). Also `f11_texture_painting_example` failed for real: F33 - Graph Diff And Merge removed `Effect.setLabel`; fixed on the F11 branch. refs: M983, M981
 
-- 2026-12-23 — flake: F11 - Texture Painting release gate (run 51363616289, at bbc58f4d8b) died linking `Tests/Tests`: `ld terminated with signal 9 [Killed]` (runner OOM; M916 - Tests Link Runner OOM); rerun of the failed job. refs: M916
 
 
 - **2026-12-23 · flake · refs M908 · from natron-executor-2**
@@ -70,10 +61,8 @@
 
 - **2026-12-23 · flake · refs M908** — from natron-executor-8. M890 - Pyro Field Wrangle gate 2 (run 51263057344, f8cfa41ea9): retry-only passes for `NatronUtilityRasterPart4` and `USDRenderMoonRayTest` (`AbortOfALargeFrameReturnsPromptly` failed first try).
 
-- 2026-12-23 — flake: F11 - Texture Painting PR CI (run 51224284779, at 04d6f34e14) release build died linking `Tests/Tests`: `ld terminated with signal 9 [Killed]` (runner OOM; evidence for M916 - Tests Link Runner OOM). Debug build and tests passed; rerun of the failed job. refs: M916
 
 
-- **2026-12-23 · flake · refs M916** — F38 main-sync gate4 (run 51231222598, sync/f38-main-2026-12-22 at 4761b9f6e9): release `Tests/Tests` link OOM (ld signal 9) on the first try; rerun --failed.
 
 - 2026-12-22 — flake: F11 - Texture Painting release gate (run 51224338280, at 04d6f34e14) failed `m709_unthreaded_viewer_close` floatPane at 137.5 ms against 100 ms (evidence for M983 - Viewer Float Slowdown), and `node_icons_present` again on main's iconless USDMaterialSettings and USDRenderGeometrySettings. refs: M983, M981
 
@@ -104,5 +93,3 @@ Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b):
 - from: natron-executor-5
 
 Deferred review finding (PR #775, finding 7): add GUI coverage for Edge snap, Contact Pivot, multi-selection bounds-bottom with Align To Normal about the contact point, the no-hit fallback to Grid/plain drag, and one undo step per snapped drag. Also from the same review (finding 6, declined for now): Vertex/Edge snaps don't land on point instances because a picked prototype mesh carries no per-instance transform; Surface does. A follow-up milestone "Viewer Snapping Coverage And Instance Vertices" in F50 - Set Dressing Tools could cover both.
-- **2026-12-23 · flake · refs M906** — from natron-executor-5. M488 - Curve Operators And Curve VOP gates 17/18 (runs 51413589473, 51434324294): `NatronUtilityRasterPart4` (timeout) and `NatronUtilityGoldenTest` passed only on ctest retry; unrelated to the change.
-- **2026-12-23 · flake · refs M916** — from natron-executor-5. M785 - Viewer Surface Snapping PR CI 51414983934 (42aec91f97): release `Tests/Tests` link OOM (ld signal 9); rerunning failed jobs.

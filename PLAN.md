@@ -1033,18 +1033,18 @@ future core work has solid ground to build on.
 | M955 | Kernel Autocompletion | todo | M954 |  | E32 | F54 |  | [M955-kernel-autocompletion.md](PLAN/MILESTONES/M955-kernel-autocompletion.md) |
 | M956 | Kernel Signature Help And Hover Docs | todo | M955 |  | E32 | F54 |  | [M956-kernel-signature-help-and-hover-docs.md](PLAN/MILESTONES/M956-kernel-signature-help-and-hover-docs.md) |
 | M957 | Sub-Graphs Open Framed | todo | - |  | E32 |  |  | [M957-sub-graphs-open-framed.md](PLAN/MILESTONES/M957-sub-graphs-open-framed.md) |
-| M974 | Wrangle Shared Group Selection | todo |  |  |  |  |  | [M974-wrangle-shared-group-selection.md](PLAN/MILESTONES/M974-wrangle-shared-group-selection.md) |
-| M975 | Render Settings Camera Re-Render | todo |  |  |  |  |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
-| M976 | Keyer Infinite And NaN Pixels | todo |  |  |  |  |  | [M976-keyer-infinite-and-nan-pixels.md](PLAN/MILESTONES/M976-keyer-infinite-and-nan-pixels.md) |
-| M977 | Stage Variable Paths In USDReference | todo |  |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
-| M978 | Prim Patterns Drop Text After A Newline | todo |  |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |
-| M980 | Cancel Loads In Inspector Compare Mode | todo |  |  |  |  |  | [M980-cancel-loads-in-inspector-compare-mode.md](PLAN/MILESTONES/M980-cancel-loads-in-inspector-compare-mode.md) |
-| M981 | Icons For CardProject25D And Cryptomatte | todo |  |  |  |  |  | [M981-icons-for-cardproject25d-and-cryptomatte.md](PLAN/MILESTONES/M981-icons-for-cardproject25d-and-cryptomatte.md) |
-| M979 | GeoSolverEnd Reports A Cache-Served Frame As Kept | todo |  |  |  |  |  | [M979-geosolverend-cache-served-frame-kept.md](PLAN/MILESTONES/M979-geosolverend-cache-served-frame-kept.md) |
-| M982 | Three-Way Merge Of Project User Pages | todo |  |  |  |  |  | [M982-three-way-merge-project-user-pages.md](PLAN/MILESTONES/M982-three-way-merge-project-user-pages.md) |
-| M983 | Viewer Float Slowdown | todo |  |  |  |  |  | [M983-viewer-float-slowdown.md](PLAN/MILESTONES/M983-viewer-float-slowdown.md) |
-| M984 | Paint Sources In Every Material Node | todo |  |  |  |  |  | [M984-paint-sources-in-every-material-node.md](PLAN/MILESTONES/M984-paint-sources-in-every-material-node.md) |
-| M985 | Shared Pyro Control Remap Helpers | todo |  |  |  |  |  | [M985-shared-pyro-control-remap-helpers.md](PLAN/MILESTONES/M985-shared-pyro-control-remap-helpers.md) |
+| M974 | Wrangle Shared Group Selection | todo | M483, M633 |  |  |  |  | [M974-wrangle-shared-group-selection.md](PLAN/MILESTONES/M974-wrangle-shared-group-selection.md) |
+| M975 | Render Settings Camera Re-Render | todo | - |  |  |  |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
+| M976 | Keyer Infinite And NaN Pixels | todo | - |  |  |  |  | [M976-keyer-infinite-and-nan-pixels.md](PLAN/MILESTONES/M976-keyer-infinite-and-nan-pixels.md) |
+| M977 | Stage Variable Paths In USDReference | todo | M565 |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
+| M978 | Prim Patterns Drop Text After A Newline | todo | - |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |
+| M980 | Cancel Loads In Inspector Compare Mode | todo | M578 |  |  |  |  | [M980-cancel-loads-in-inspector-compare-mode.md](PLAN/MILESTONES/M980-cancel-loads-in-inspector-compare-mode.md) |
+| M981 | Icons For CardProject25D And Cryptomatte | todo | M879 |  |  |  |  | [M981-icons-for-cardproject25d-and-cryptomatte.md](PLAN/MILESTONES/M981-icons-for-cardproject25d-and-cryptomatte.md) |
+| M979 | GeoSolverEnd Reports A Cache-Served Frame As Kept | todo | - |  |  |  |  | [M979-geosolverend-cache-served-frame-kept.md](PLAN/MILESTONES/M979-geosolverend-cache-served-frame-kept.md) |
+| M982 | Three-Way Merge Of Project User Pages | todo | M103 |  |  |  |  | [M982-three-way-merge-project-user-pages.md](PLAN/MILESTONES/M982-three-way-merge-project-user-pages.md) |
+| M983 | Viewer Float Slowdown | todo | M879 |  |  |  |  | [M983-viewer-float-slowdown.md](PLAN/MILESTONES/M983-viewer-float-slowdown.md) |
+| M984 | Paint Sources In Every Material Node | todo | M53, M311 |  |  |  |  | [M984-paint-sources-in-every-material-node.md](PLAN/MILESTONES/M984-paint-sources-in-every-material-node.md) |
+| M985 | Shared Pyro Control Remap Helpers | todo | M885, M886, M887, M889 |  |  |  |  | [M985-shared-pyro-control-remap-helpers.md](PLAN/MILESTONES/M985-shared-pyro-control-remap-helpers.md) |
 | M986 | Natron Utility Camera Exposure | todo | M367 |  | E19 |  |  | [M986-natron-utility-camera-exposure.md](PLAN/MILESTONES/M986-natron-utility-camera-exposure.md) |
 | M987 | Knob Dependency Fixes | todo | - |  | E14 |  |  | [M987-knob-dependency-fixes.md](PLAN/MILESTONES/M987-knob-dependency-fixes.md) |
 | M988 | Deep Merge Keeps Largest Object ID | todo | - |  | E8 |  |  | [M988-deep-merge-keeps-largest-object-id.md](PLAN/MILESTONES/M988-deep-merge-keeps-largest-object-id.md) |

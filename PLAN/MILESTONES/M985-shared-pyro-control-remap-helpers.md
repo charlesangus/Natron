@@ -9,3 +9,5 @@ Origin: deferred review finding on PR #768 (M889 - Pyro Sharpen And Speed Limit 
 Approach hints: a Slang module (or include) with the remap function, imported by each pyro kernel; a C++ helper in `Engine/Geo/Pyro/PyroControlField.{h,cpp}` used by every microsolver node. Every pyro test that covers control fields must stay green, and GPU must still match CPU.
 
 Best done after the F35 - Pyro members that add microsolvers have merged, so no open branch conflicts with it.
+
+Blocked on: the F35 - Pyro microsolver members merging (Deps M885, M886, M887, M889).

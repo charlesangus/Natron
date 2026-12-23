@@ -7,3 +7,5 @@ Floating the viewer pane got about 50 ms slower between 2026-12-14 and 2026-12-2
 The user chose to ship F11 with this check failing and fix it afterwards (2026-12-22). The merge of main into F11 (M635, M590, M720, M958) changed no float code. Candidates are F11's own commits and the main merges between those dates (M879, F25 - Overlay Flow, M734, M363, M868, M367). The F11 path presents on the main thread (`Gui/ScenePresentWindow.cpp`), so no present thread is joined.
 
 Approach: bisect by running m709 alone (`--from-run <gate run> --gui`) against gate AppImages from that window, or profile `floatPane` (top-level window creation, the reparent of the native present container) locally from a gate AppImage. Fix the cause and keep the 100 ms limit.
+
+Blocked on: F11 - Texture Painting landing (Deps M879), and the bisect or profile above naming the cause.

@@ -4,7 +4,7 @@
 
 Move `GeoWrangle` and `GeoKernelGraph` onto `GeoGroupKnobs` from M633 - Shared Geometry Group Selection (`Engine/Nodes/Geometry/GeoGroupKnobs.{h,cpp}`, `Engine/Geo/GeoGroupSelection.{h,cpp}`). User decision (2026-12-21, recorded in M633's Decisions): their Group becomes a pattern, and an unknown name selects nothing, like every other geometry node.
 
-Blocked on: M483 - Particle Kernel Graph Node merging, because it changes the same node files. M633 is already merged.
+Blocked on: elaboration at claim time. M483 - Particle Kernel Graph Node, which changed the same node files, and M633 are both merged.
 
 Acceptance sketch:
 - The Group knob on both nodes takes a pattern; an unknown name selects nothing. Their tests are updated for that.

@@ -703,7 +703,7 @@ pyroSourceCommonAttributes()
         { "burn", "Burn", "burn", false },
         { "fuel", "Fuel", "fuel", false },
         { "color", "Color (Cd)", "Cd", true },
-        { "alpha", "Color Density (Alpha)", "Alpha", false },
+        { "alpha", "Color Density (Alpha)", "alpha", false },
         { "velocity", "Velocity (v)", "v", true },
     };
 

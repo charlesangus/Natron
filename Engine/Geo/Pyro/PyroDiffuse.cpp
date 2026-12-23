@@ -366,6 +366,24 @@ void
 PyroDiffuseCache::releaseGpu()
 {
     std::lock_guard<std::mutex> lock(mutex);
+    releaseGpuLocked();
+}
+
+bool
+PyroDiffuseCache::releaseGpuIfIdle()
+{
+    std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    releaseGpuLocked();
+
+    return true;
+}
+
+void
+PyroDiffuseCache::releaseGpuLocked()
+{
     solver.release();
     prepared = false;
     preparedRuntime = nullptr;

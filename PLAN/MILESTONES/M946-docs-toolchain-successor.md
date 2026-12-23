@@ -15,9 +15,9 @@ Acceptance sketch:
 ## Scope
 
 **In:**
-- Comparing pin-and-freeze, the successor and another generator, with trade-offs for the user.
-- Migrating `tools/docs/build.sh` and the docs config to the chosen option.
+- Migrating `tools/docs/build.sh` and the docs config to Zensical.
 
 ## Decisions
 
 - End of life: 2027-05-05 for Material for MkDocs. The decision must land before then.
+- 2026-12-22 — Toolchain chosen (user): keep Material for MkDocs for 1.0, then move to Zensical once its versioning (native, or the mike fork published) and plugin support (awesome-pages) settle, before 2027-05-05. Starlight and Sphinx+MyST were weighed and declined. Zensical builds the existing `mkdocs.yml`, so the pages are untouched.

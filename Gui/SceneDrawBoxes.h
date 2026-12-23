@@ -249,6 +249,8 @@ public:
         bool isInstance = false;
         PXR_NS::SdfPath instancer;
         std::size_t instance = 0;
+        // Of a cluster's box, which stands for every instance merged into it, not instance alone.
+        bool clustered = false;
         PXR_NS::GfVec3d point;
     };
 

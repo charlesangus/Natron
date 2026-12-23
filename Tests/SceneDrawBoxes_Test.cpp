@@ -1223,6 +1223,7 @@ TEST(SceneDrawBoxes, DemotedInstancesTooSmallToSeeApartShareABudgetBox)
     EXPECT_TRUE(hit.isInstance);
     EXPECT_EQ(hit.instancer, unit.path);
     EXPECT_EQ(hit.instance, 0u);
+    EXPECT_FALSE(hit.clustered);
 }
 
 TEST(SceneDrawBoxes, TheOrderPutsWhatCoversMoreOfTheViewFirstAndTheNearerOfTwoThatCoverNothing)

@@ -6349,7 +6349,18 @@ struct SceneViewportRenderer::Implementation {
                                            budgetBoxes == SceneViewportRenderer::eBudgetBoxesMarker, &hit)) {
             return false;
         }
-        *path = hit.path.GetString();
+        if (!hit.isInstance) {
+            *path = hit.path.GetString();
+        } else if (instancePicking && !hit.clustered) {
+            InstanceSelector::Entry entry;
+            entry.path = hit.instancer.GetString();
+            entry.ranges.push_back({ std::int64_t(hit.instance), std::int64_t(hit.instance) });
+            *path = InstanceSelector::format(entry);
+        } else {
+            // The prototype is not drawn where the box sits, and a cluster's box has no one
+            // instance to name; an instancer unit is never under another instancer.
+            *path = hit.instancer.GetString();
+        }
         *point = hit.point;
 
         return true;

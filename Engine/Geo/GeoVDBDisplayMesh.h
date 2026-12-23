@@ -75,6 +75,12 @@ bool geoVDBDisplaysAsSurface(const openvdb::GridBase& grid);
 
 bool geoVDBIsFogVolume(const openvdb::GridBase& grid);
 
+/** @brief The size of @p grid's voxels along the first axis. */
+double geoVDBVoxelSize(const openvdb::GridBase& grid);
+
+/** @brief The number of active voxels of @p grid. */
+long long geoVDBActiveVoxelCount(const openvdb::GridBase& grid);
+
 /**
  * @brief Whether a 3D view draws the volume made of the VDB @p primitives of @p detail as an
  * isosurface rather than as a volume: some grid displays as a surface and none is a fog volume,

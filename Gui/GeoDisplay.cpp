@@ -5226,8 +5226,8 @@ GeoDisplay::probeSdfSurfaces(bool withReference) const
         GeoSdfSurfaceProbe::Arrays reference;
         for (const GeoVDBDisplayMesher::Request& levelSet : entry.levelSets) {
             const openvdb::GridBase& grid = *levelSet.grid->grid();
-            probe.voxelSize = grid.voxelSize()[0];
-            probe.activeVoxels += (long long)grid.activeVoxelCount();
+            probe.voxelSize = geoVDBVoxelSize(grid);
+            probe.activeVoxels += geoVDBActiveVoxelCount(grid);
             probe.adaptivity = levelSet.adaptivity;
             if (GeoVDBDisplayMeshConstPtr mesh = _imp->mesher.find(*levelSet.grid, levelSet.adaptivity)) {
                 cached.push_back(std::move(mesh));

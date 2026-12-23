@@ -167,6 +167,18 @@ geoVDBIsFogVolume(const openvdb::GridBase& grid)
     return grid.getGridClass() == openvdb::GRID_FOG_VOLUME;
 }
 
+double
+geoVDBVoxelSize(const openvdb::GridBase& grid)
+{
+    return grid.voxelSize()[0];
+}
+
+long long
+geoVDBActiveVoxelCount(const openvdb::GridBase& grid)
+{
+    return static_cast<long long>(grid.activeVoxelCount());
+}
+
 bool
 geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
                               const std::vector<std::size_t>& primitives)

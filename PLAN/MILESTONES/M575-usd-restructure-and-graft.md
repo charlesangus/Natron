@@ -72,7 +72,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
 - Relocates in any layer of Natron's stack apply to the whole composed stack. A later graft (`createStackLayer` sublayers the stack) keeps them. P1.T4 tests both.
 - USDWrite writes the relocates layer metadata and the internal references unchanged. When it flattens, the composed result is what ends up in the file.
 - `NativeKnobRepeat` (`Engine/Nodes/NativeKnobRepeat.{h,cpp}`: count, typed blocks, save/load and undo) has per-row Add After and Remove from M567 - USD Light Linking (M567.P3.T1), a dependency; USDGraft uses it unchanged. Blocks past the count are deleted, not hidden.
-- M520 - USD Toolbar Category And Submenus provides `PLUGIN_GROUP_USD_EDIT` (it is in progress). If it hasn't merged, the nodes register under `PLUGIN_GROUP_3D_USD`, and M520's sweep moves them.
+- M520 - USD Toolbar Category And Submenus has merged: both nodes register under `PLUGIN_GROUP_USD_EDIT`, and `Tests/gui/usd_toolbar_menu.py`'s Edit list gains them.
 
 ## Phase 575.1: Shared move and graft core
 

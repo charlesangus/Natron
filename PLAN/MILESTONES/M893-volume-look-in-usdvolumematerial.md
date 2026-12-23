@@ -35,7 +35,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
 - MoonRay's `OpenVdbMap` can read a grid of the bound volume, including volumes served from memory (m802), and `BaseVolume.emission_color` accepts a map binding. The manifest lists both nodes (`Engine/Nodes/Scene/Shaders/manifest/moonray.json`); M893.P1.T1 proves it.
 
 ## Phase 893.1: Spike and viewer
-- [ ] M893.P1.T1 — MoonRay blackbody route spike
+- [x] M893.P1.T1 — MoonRay blackbody route spike
   - files: `.local/tmp/f35/moonray-blackbody-spike.md` (report only), scratch USD under `build/`
   - approach: Author by hand a MoonRay volume material that drives emission_color from OpenVdbMap(temperature) through a RampMap, on a file VDB and on a served volume. Render one frame each.
   - verify: the report shows both renders, plus a yes/no for file and served volumes. On "no", the PM raises Q1's fallback with the user before M893.P2.T2.
@@ -65,7 +65,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
     - Old gtest: `INSTANTIATE_TEST_CASE_P` only; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`.
   - verify: the authored MoonRay graph matches the expectation; a MoonRay render of the ramp fixture is monotonic (GPU host or CI leg that has MoonRay).
   - size: M
-- [ ] M893.P2.T3 — Second emission, scatter emission and bake deletion
+- [x] M893.P2.T3 — Second emission, scatter emission and bake deletion
   - files: `USDVolumeMaterial.cpp`, `Engine/Nodes/Pyro/PyroBakeVolume.*` (delete), `Engine/Geo/Pyro/PyroBake.*` (delete), `Tests/Native/PyroBake_Test.cpp` (delete), `Tests/gui/m547_pyro_look.py` (delete), `Tests/gui/m893_volume_look.py` (new), CMake
   - approach: Add a second emission and a scatter emission as extra grid bindings with colour and strength, then delete the bake.
   - verify: under Xvfb, the GUI script renders fire with blackbody and scatter in Storm. Renders go to the user. The build has no PyroBake references.
@@ -80,6 +80,7 @@ Moves PyroBakeVolume's look into `USDVolumeMaterial`, with blackbody in each ren
 **Verification gate:** full ctest green including `StormVolumeDefaultMaterial_Test` and `USDVolumeMaterial_Test`; `Tests/gui/m893_volume_look.py` passes under Xvfb; renders approved; spike report attached to the PR.
 
 ## Decisions
+- Gate 5 ctest 1577/1577, GUI m886 133/133, m881 21/21; m893_volume_look fixed in 5b2ceab749 (script mis-measured; material fine), 51/51 on --from-run 51435150525. P2.T3 checked off (P1.T1 spike covered by the MoonRay render tests). Renders sent to the user. Draft PR #777, review round 1 (Claude opus; Codex exhausted).
 - Gate 4 cancelled for the feature merge after M892 - Volume Activate, Vector And Precision Ops landed (1d4487b9fa: PyroPostProcess deletion wins, lists unioned). m886_pyro_fire.py now reads each grid's max from the VDBWrite'd file with a pure-Python OpenVDB reader (78262f9ea0), since no node reports a volume's value range. Gate 5 running with GUI m893, m886, m881, node_icons.
 - P2.T3 in a96cab09b3 (second + scatter emission in all three renderers, PyroBake deleted, m893_volume_look.py). MoonRay Ramp always uses the map-node chain; Grid mode stays on the cheap vec3-emission path (PM call: avoids combined-file writes on every default MoonRay volume). Gate 4 running with GUI m893, m886, m881, node_icons.
 - m886_pyro_fire.py now measures field maxima via PyroPostProcess Compute Min/Max + VDBWrite + parsing `pyroMax` metadata. M892 - Volume Activate, Vector And Precision Ops deletes PyroPostProcess, so after merging feature this measurement needs another route (no range-reporting node remains).

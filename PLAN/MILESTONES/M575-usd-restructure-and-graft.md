@@ -76,7 +76,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
 
 ## Phase 575.1: Shared move and graft core
 
-- [ ] M575.P1.T1 — Retarget and author a list of moves in SceneOps
+- [x] M575.P1.T1 — Retarget and author a list of moves in SceneOps (d5be061035, milestone/m575-usd-restructure-and-graft; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/SceneOps.{h,cpp}`, `Engine/Nodes/Scene/SceneReparentNode.cpp`, `Tests/Scene/SceneMove_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: Move `WrapRetarget` and `gatherWrapRetargets()` out of the anonymous namespace into SceneOps, as `SceneMoveRetarget` and `gatherMoveRetargets(stage, const std::vector<std::pair<SdfPath,SdfPath>>& moves, retargets)`. A target under any move's source maps to that move's target (the longest prefix wins). A property inside a moved prim is authored at its moved path. Add `authorMoves(layer, moves, retargets, reactivateTargets, error)` for the reference method (the spec authoring in `renderWrap`). `renderWrap` calls both with one move. Nested moves are given outermost first, with each nested source already rewritten.
   - verify: the existing `SceneReparent_Test` and `USDXformPrim_Test` pass unchanged. A new gtest on an in-memory stage checks two sibling moves with a relationship between them, a nested move (`/a` → `/x/a`, then `/x/a/b` → `/y/b`), a connection from outside into a moved prim, and a binding from a moved prim to an unmoved material.

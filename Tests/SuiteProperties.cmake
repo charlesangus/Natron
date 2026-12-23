@@ -88,9 +88,6 @@ set(_natron_long_suite_timeouts
     ProgressiveRenderTest 1500
     # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
     Backends/NatronUtilityReflect 900
-    # Twenty-five cases, twenty on llvmpipe at about 12 s each: about 250 s on a quiet runner, past
-    # 300 s under load. The stop bound each case checks is its own and stays as tight.
-    Backends/NatronUtilityCancelLatency 900
 )
 
 set(_natron_long_suites "")

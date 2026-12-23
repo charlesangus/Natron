@@ -817,9 +817,15 @@ millionPointsStage()
 
     return stage;
 }
+
+// One ctest entry runs a whole suite, and each GPU case renders its scene to the end twice on
+// lavapipe, so the cases are spread over these suites to keep every entry well inside its timeout.
+class NatronUtilityCancelLatencyMeshes : public NatronUtilityCancelLatency { };
+class NatronUtilityCancelLatencyPoints : public NatronUtilityCancelLatency { };
+class NatronUtilityCancelLatencyPixelPoints : public NatronUtilityCancelLatency { };
 } // anon namespace
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsAHugeMeshsFrameShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyMeshes, AStopCutsAHugeMeshsFrameShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -831,7 +837,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsAHugeMeshsFrameShortWithinTheBound)
     checkCancelLatency(stage, "one huge mesh", GetParam());
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfManyMeshesShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyMeshes, AStopCutsTheFrameOfManyMeshesShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -841,7 +847,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfManyMeshesShortWithinTheBo
     checkCancelLatency(stage, "many meshes", GetParam());
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfAMillionPointsShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyPoints, AStopCutsTheFrameOfAMillionPointsShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -849,7 +855,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfAMillionPointsShortWithinT
     checkCancelLatency(millionPointsStage(), "a million points", GetParam());
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheSummingOfAMillionPointsShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyPoints, AStopCutsTheSummingOfAMillionPointsShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -860,7 +866,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheSummingOfAMillionPointsShortWithi
     checkCancelLatency(millionPointsStage(), "a million additive points", GetParam(), look);
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheProjectionOfAMillionPixelPointsShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyPixelPoints, AStopCutsTheProjectionOfAMillionPixelPointsShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -871,7 +877,9 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheProjectionOfAMillionPixelPointsSh
     checkCancelLatency(millionPointsStage(), "a million pixel points", GetParam(), look);
 }
 
-INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatency, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatencyMeshes, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatencyPoints, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatencyPixelPoints, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
 
 namespace {
 class CountingFilm : public WavefrontFilm {

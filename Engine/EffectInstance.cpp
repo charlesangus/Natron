@@ -9789,6 +9789,8 @@ EffectInstance::refreshCurrentFrameMetadata(double time,
     const U64 revision = getNode()->getMetadataRevision();
     NodeMetadataConstPtr metadata = getMetadata(time, ViewIdx(0));
     if (!metadata) {
+        refreshStateMessage(time);
+
         return;
     }
     _imp->refreshStreamWarnings(time, ViewIdx(0), *metadata);
@@ -9801,6 +9803,7 @@ EffectInstance::refreshCurrentFrameMetadata(double time,
     if (changed) {
         onCurrentFrameMetadataChanged(*metadata);
     }
+    refreshStateMessage(time);
 }
 
 void

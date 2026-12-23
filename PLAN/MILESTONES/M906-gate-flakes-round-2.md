@@ -9,7 +9,20 @@ Successor to M835 - Gate Flakes And Weak Checks (done, squash-merged 2026-12-18 
 - `USDComponentThumbnailTest` (4);
 - the tests with two or three reports.
 
-Each phase works from the recorded evidence (run ids, failure lines, the numbers in the failure messages) to a root cause, then fixes the product or, where the test measures the wrong thing, the check. A tolerance or timeout moves only when the diagnosis shows the bound itself is wrong, and the reason is recorded in `## Decisions`. A last, low-priority phase runs the negative-control gates M835's review asked for. `## Evidence` lists every report by run id so none is lost.
+Each phase works from the recorded evidence (run ids, failure lines, the numbers in the failure messages) to a root cause, then fixes the product or, where the test measures the wrong thing, the check. A tolerance or timeout moves only when the diagnosis shows the bound itself is wrong, and the reason is recorded in `## Phase 906.11: SceneGizmoDragTest
+
+- [ ] M906.P11.T1 — SceneGizmoDragTest's handle hit test misses under load
+  - files: `Tests/SceneGizmo_Test.cpp` (`DraggingAnArrowSetsTranslateAsOneUndoableEdit`, ~786), the transform-handle hit test in the scene viewport renderer (`hitTestTransformHandles`)
+  - approach:
+    - Three retry-only reports: M484 PR CI 51096335477 (debug, 711 ms), M887 PR CI 51221048147, and main debug run 51289847183 (shard 1, 728 ms): `hitTestTransformHandles(press + 0.5)` returned -1 where the translate arrow was expected, under "QOpenGLWidget is not supported on this platform" (no GL; the renderer is driven directly). Passes on retry in about 1.4 s.
+    - Find what the hit test depends on that can be stale when the test asks: the handle layout computed from a camera/viewport size, a pending stage sync, or a draw that had not run. A product race (the hit test answering from a layout older than the last edit) is fixed in the product with a regression test; a test that asks before its setup is applied waits on that event.
+    - Record the cause in Decisions.
+  - verify: `--repeat-test SceneGizmoDragTest:50` on debug at parallel 8, zero FAILED lines.
+  - size: M
+
+**Phase 906.11 gate:** P11.T1's repeat with zero FAILED lines.
+
+## Decisions`. A last, low-priority phase runs the negative-control gates M835's review asked for. `## Evidence` lists every report by run id so none is lost.
 
 Two families were already fixed on main by M835, after most of their reports were filed:
 - **WarpChain:** the "Roto never reached RotoFeatherRows" retry is in `measure()`.
@@ -192,7 +205,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
 
 ## Phase 906.7: Tests with two or three reports
 
-- [ ] M906.P7.T1 — RenderIsolation under load
+- [x] M906.P7.T1 — RenderIsolation under load
   - files: `Tests/RenderIsolation_Test.cpp` (`LoweringParallelRendersMidRenderFinishes` ~946, the condition waits ~359-394, the 60 s render deadline ~434, the 40-round loop with its 5-minute budget ~1052-1060)
   - approach:
     - Pull the failing case and message from runs 49316535667 (M776 gate B, shard 2) and the M548 g5 and M570 gate 4 runs (see Evidence).
@@ -627,3 +640,5 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - 2026-12-23 — P10.T1 cause (consultant, opus; `.local/tmp/m906-p10t1-diagnosis.md`): product work, not noise. `floatPane` reparents the pane into a new top-level, which destroys the scene view's and the hidden 2D viewer's GL contexts (the scene view's release takes the stage lock, blocking if the sync worker holds it), and `show()` then builds a new context and paints synchronously, running the unthreaded scene render and overlays on the main thread before the window is on screen. No event pump inside the call. Fix in progress: skip the scene paint until the window is exposed, and never block on the stage lock in the release (engines to the graveyard). `AA_ShareOpenGLContexts` (no context loss on reparent) is an architecture call left out.
 - 2026-12-23 — P10.T1 fix (code 200f27dc2d): `SceneViewport::paintEvent` skips a paint while its window is not exposed (calls `update()`, no `paintGL`, so no presented/shown/synced flag flips; `grabFramebuffer` still draws), and `releaseGLRetiringEngines` try-locks the stage mutex, leaving held engines to the graveyard while `releaseHeldGL` still runs under the dying context. Budget unchanged. Fast GUI gate running: m709 and m224 ×10 each, plus m172, m336 and scene_viewer_budget.
 - 2026-12-23 — P9.T1 release repeat on the fix (9129464010): `--repeat-test NatronUtilityGoldenTest:20 --repeat-parallel 8`, run 51289600973: passed 20 of 20; `TexturedSubdivisionGpu` 30-53 s, no "made no progress". Full ctest: only retry `USDRenderMoonRayTest` (M908's). Debug repeat on the branch next.
+- 2026-12-23 — P7.T1 debug: `--repeat-test RenderIsolation:30 --repeat-parallel 8` on main, run 51289847183: passed 30 of 30. With release 30/30, **P7.T1 done**: the recorded failures predate main 93424c738d and do not reproduce on it. That run's ctest (main, debug) had retry-only passes for `NatronUtilityGoldenTest` (P9.T1's fix not on main), `NatronUtilityLights` (Timeout 302.6 s on main; 80 s on the branch with P3.T1, where 3 × 80 < 300 holds), `SceneGizmoDragTest` (third report: new P11.T1) and `USDRenderMoonRayTest` (M908's).
+- 2026-12-23 — Inbox entries folded: M887 PR CI 51221048147 `SceneGizmoDragTest` retry (P11.T1's evidence); F33 PR CI 51198126321 release link signal 9 (M916's evidence) and its debug MoonRay abort (M908's).

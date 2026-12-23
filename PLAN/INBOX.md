@@ -39,9 +39,7 @@
 - refs: M906
 - From the /cat-plan inbox drain of 2026-12-23 (nightly investigation flake, refs none): scheduled Nightly run 51029321573 (main a7513106c6, before M958 landed) failed both jobs on MoonRay tests that also failed their serial retry. Release: `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (USDRenderMoonRay_Test.cpp:3658/3659, worstDeep 0.0667 vs bound 0.0231 on retry); `USDShaderTweakMoonRayTest` passed on retry. GPU-off: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` (:3764) and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly`; `USDRenderMoonRayDeepTest` passed on retry. PR CI on main run 51204130608 (debug ctest, after M958): `USDRenderMoonRayTest` failed on retry too, USDRenderMoonRay_Test.cpp:680, abort took 1.66 s against a 1 s bound (AbortOfALargeFrameReturnsPromptly). M857 covered the deep variant of this timing flake; this is the flat one. Add these to M906 - Gate Flakes Round 2.
 
-- **2026-12-22 · flake · refs M916, M906** — F33 - Graph Diff And Merge PR CI 51198126321 (822d93bcfb): release `Tests/Tests` link OOM again (signal 9); debug `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed including ctest retry (same as M563 - USDSetAttribute Tweak Modes run 50890285510); F33 touches no MoonRay code. Re-ran failed jobs.
 
-- **2026-12-23 · flake · refs M906** — from natron-executor-8. M887 - Pyro Shaping Microsolvers PR CI (run 51221048147, 1d4bd3ac2c): retry-only passes for `SceneGizmoDragTest` and `USDRenderMoonRayTest`.
 
 ### flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (M784 - Viewer Instance Picking gate 3)
 - kind: change-request

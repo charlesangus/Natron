@@ -222,6 +222,20 @@ honoursShadowLinks(const std::string& id)
     return (delegate == kRenderDelegateUtilityId) || (delegate == kRenderDelegateCyclesId) || (delegate == kMoonRayRendererId);
 }
 
+// Storm, Cycles and Natron Utility make no lightFilter prims; MoonRay makes the rdl2 filter its
+// `moonray:class` names and links it by lightFilterLink.
+bool
+honoursLightFilters(const std::string& id)
+{
+    return resolveSceneDefault(id) == kMoonRayRendererId;
+}
+
+bool
+honoursFilterLinks(const std::string& id)
+{
+    return resolveSceneDefault(id) == kMoonRayRendererId;
+}
+
 std::string
 unavailableMessage(const std::string& id)
 {

@@ -112,6 +112,15 @@ std::string sceneDefaultFallback();
 bool honoursLightLinks(const std::string& id);
 bool honoursShadowLinks(const std::string& id);
 
+/**
+ * @brief Whether the delegate of id renders UsdLux light filters on the lights' `light:filters`, and
+ * limits each to its `filterLink` collection. A plain UsdLuxLightFilter has no parameters, so a delegate
+ * that honours filters reads a renderer-specific filter type from it. False for an unknown id; Scene
+ * Default answers as for honoursLightLinks.
+ **/
+bool honoursLightFilters(const std::string& id);
+bool honoursFilterLinks(const std::string& id);
+
 // The error a consumer shows when id cannot render: not installed, or unavailable and why.
 std::string unavailableMessage(const std::string& id);
 

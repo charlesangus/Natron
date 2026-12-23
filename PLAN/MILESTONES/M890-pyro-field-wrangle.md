@@ -55,7 +55,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - size: M
 
 ## Phase 890.2: GPU
-- [ ] M890.P2.T1 — Sparse-field GPU target
+- [x] M890.P2.T1 — Sparse-field GPU target
   - files: `Engine/Geo/Pyro/PyroFieldKernelGpu.{h,cpp}` (new), `Engine/Gpu/Kernels/pyro_field_columns.{slang,cmake}` (new; gather/scatter), `Tests/Native/PyroFieldKernel_Test.cpp`
   - approach:
     - Implement a `KernelGpuTarget` with pointwise bindings as columns, `@Time`/ch() as uniforms, and `volumesample(0,…)` unsupported (CPU reason).
@@ -79,3 +79,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-23: The Dissipate equivalence test keeps the literal `@density *= 0.99` and derives the matching rate `1 - 0.99^(1/dt)` from the frame rate and Time Scale.
 - Until phase 2 lands the step reports a GPU-unavailable reason, so a GPU solve runs frames holding this node on the CPU; phase 2 updates the doc sentence saying so.
 - 2026-12-23: Phase 1 gate green: run 51245942904 ctest 1576 (retry-only flakes filed), GUI regate 51258884598 at a111f99644 54/54 (the slice check needed Guides Only on); plume screenshot sent.
+- 2026-12-23: Phase 2 (f8cfa41ea9). Side Input (input 1) reads also stay CPU-only on the GPU target, alongside `volumesample(0,…)`, chs/chramp and array/string values. The GPU compile never blocks a frame: until ready, frames solve on the CPU with "its GPU kernel is still compiling". The loop budget is per batch (≥4096, ≤`kKernelGpuJumpBudget`), as in the geometry wrangle; only looping snippets read the status word back (one sync per substep). `@P` is float on the GPU.

@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906 · from natron-executor-6**
+  F39 - Edge Extend Family gate3 (run 51373117688, 77323906f1): `USDRenderMoonRayTest` and `NatronUtilityGoldenTest` passed only on retry.
+
 - **2026-12-23 · flake · refs M906, M908 · from natron-executor-2**
   M755 - MoonRay Image-Driven Refinement gate g6 (run 51379832119, b0be7ad8d9): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each passed only on retry.
 

@@ -178,7 +178,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
 
 ## Phase 575.4: GUI check and audit
 
-- [ ] M575.P4.T1 — Xvfb GUI script and screenshots (script d9e0e8e393; awaiting gate and screenshot OK)
+- [x] M575.P4.T1 — Xvfb GUI script and screenshots (script d9e0e8e393; gate4 51327328911 green at 273364d1ee; screenshots approved by user 2026-12-23)
   - files: `Tests/gui/usd_restructure_graft.py`
   - approach: Under Xvfb at 1920x1080, build USDCamera + Card → USDXformPrim → USDRestructure renaming the camera, and check the viewer can look through the renamed camera (`findCameraNode` through the interface). Reparent the card and check the transform handle edits USDXformPrim's knobs. Build USDGraft from a second USDRead-free scene, add three rows with Add After, remove the middle one, and check the remaining rows' knobs. Take screenshots of both node panels with every operation section shown.
   - verify: the script passes under Xvfb, and the screenshots go to the user, one file each.
@@ -215,3 +215,5 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - Parent Kind Automatic keeps an existing kind; otherwise it picks assembly when every source is a model, else group.
   - Copies are not mapped back to their sources in ScenePathMapping.
 - 2026-12-23 — **Review round 1 (Claude, Codex exhausted):** 15 findings; 14 fixed in 10a4a6ee02, including the Pivot relabel from the audit. The high finding (no check for local opinions below a relocate source) was declined: Sdf keeps every spec's parent, so a local spec below the source implies one at the source, which `canRelocate` already refuses. A test now covers it. Relocated moves no longer re-point links from outside the prim, because USD remaps targets across a relocate.
+- 2026-12-23 (user): the five panel screenshots (Reparent, Rename, Duplicate, Remove Arcs, USDGraft rows) are approved.
+- 2026-12-23: gate3 found USDGraft layers fell back to 24 timeCodesPerSecond and doubled frame offsets on 48 fps mains; graft layers now take Main's TCPS (273364d1ee).

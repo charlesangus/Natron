@@ -214,3 +214,4 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - Links are not retargeted, because the arcs remap them.
   - Parent Kind Automatic keeps an existing kind; otherwise it picks assembly when every source is a model, else group.
   - Copies are not mapped back to their sources in ScenePathMapping.
+- 2026-12-23 — **Review round 1 (Claude, Codex exhausted):** 15 findings; 14 fixed in 10a4a6ee02, including the Pivot relabel from the audit. The high finding (no check for local opinions below a relocate source) was declined: Sdf keeps every spec's parent, so a local spec below the source implies one at the source, which `canRelocate` already refuses. A test now covers it. Relocated moves no longer re-point links from outside the prim, because USD remaps targets across a relocate.

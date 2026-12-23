@@ -48,6 +48,7 @@ class GpuBuffer;
 class GpuBufferPool;
 class GpuKernel;
 class GpuKernelRegistry;
+class GpuPipelineCache;
 class GpuRecordContext;
 }
 
@@ -75,8 +76,11 @@ NATRON_NAMESPACE_ENTER
  **/
 class GpuTracer : public Tracer {
 public:
+    // pipelines, when given, shares the tracer's kernels with every other user of it, and must be for the registry's
+    // device and outlive the tracer.
     GpuTracer(gpu::GpuKernelRegistry& registry,
-              gpu::GpuBufferPool& pool);
+              gpu::GpuBufferPool& pool,
+              gpu::GpuPipelineCache* pipelines = nullptr);
     virtual ~GpuTracer();
 
     // Empty when the device can trace, else the Vulkan extensions and features it lacks.

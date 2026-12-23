@@ -56,6 +56,7 @@
 #include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuKernel.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuPipelineCache.h"
 #include "Engine/Gpu/GpuRaster.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Nodes/Scene/Utility/UtilityGpuLimits.h"
@@ -1811,7 +1812,8 @@ GpuTracer::Implementation::trace(Entry entry,
 }
 
 GpuTracer::GpuTracer(gpu::GpuKernelRegistry& registry,
-                     gpu::GpuBufferPool& pool)
+                     gpu::GpuBufferPool& pool,
+                     gpu::GpuPipelineCache* pipelines)
     : _imp(new Implementation(registry, pool))
 {
     Implementation& imp = *_imp;
@@ -1829,15 +1831,15 @@ GpuTracer::GpuTracer(gpu::GpuKernelRegistry& registry,
     const gpu::GpuKernelDesc occludedDesc {
         utility_occluded_spirv, utility_occluded_spirv_words, utility_occluded_entry, utility_occluded_storage_buffers, utility_occluded_push_bytes, { utility_occluded_group_size[0], utility_occluded_group_size[1], utility_occluded_group_size[2] }
     };
-    std::unique_ptr<gpu::GpuKernel> kernel;
+    std::shared_ptr<gpu::GpuKernel> kernel;
 
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, intersectDesc, kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(pipelines, imp.device, intersectDesc, kernel); !s) {
         imp.outcome = Outcome { Status::Unsupported, "GpuTracer could not create its intersection kernel: " + s.message };
 
         return;
     }
     imp.intersectKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, occludedDesc, kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(pipelines, imp.device, occludedDesc, kernel); !s) {
         imp.outcome = Outcome { Status::Unsupported, "GpuTracer could not create its occlusion kernel: " + s.message };
 
         return;
@@ -1848,7 +1850,7 @@ GpuTracer::GpuTracer(gpu::GpuKernelRegistry& registry,
         utility_accumulate_points_spirv, utility_accumulate_points_spirv_words, utility_accumulate_points_entry, utility_accumulate_points_storage_buffers, utility_accumulate_points_push_bytes, { utility_accumulate_points_group_size[0], utility_accumulate_points_group_size[1], utility_accumulate_points_group_size[2] }
     };
 
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, accumulateDesc, kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(pipelines, imp.device, accumulateDesc, kernel); !s) {
         imp.outcome = Outcome { Status::Unsupported, "GpuTracer could not create its kernel of additive points: " + s.message };
 
         return;
@@ -1859,7 +1861,7 @@ GpuTracer::GpuTracer(gpu::GpuKernelRegistry& registry,
         utility_intersect_points_spirv, utility_intersect_points_spirv_words, utility_intersect_points_entry, utility_intersect_points_storage_buffers, utility_intersect_points_push_bytes, { utility_intersect_points_group_size[0], utility_intersect_points_group_size[1], utility_intersect_points_group_size[2] }
     };
 
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, intersectPointsDesc, kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(pipelines, imp.device, intersectPointsDesc, kernel); !s) {
         imp.outcome = Outcome { Status::Unsupported, "GpuTracer could not create its kernel of points in front of a drawn surface: " + s.message };
 
         return;

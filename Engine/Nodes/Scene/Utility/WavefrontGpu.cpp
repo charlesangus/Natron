@@ -717,7 +717,7 @@ struct WavefrontGpu::Implementation {
         , pool(pool)
         , device(registry.device())
         , pipelines(pipelines)
-        , tracer(registry, pool)
+        , tracer(registry, pool, pipelines)
         , runtimeHold(runtimeHold)
     {
     }
@@ -2131,7 +2131,7 @@ WavefrontGpu::Implementation::haveFilmKernels()
 
         gpu::GpuStatus status;
 
-        filmKernels = makeUtilityFilmKernels(device, &status);
+        filmKernels = makeUtilityFilmKernels(device, &status, pipelines);
     }
 
     return filmKernels != nullptr;
@@ -4367,51 +4367,51 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
         return;
     }
 
-    std::unique_ptr<gpu::GpuKernel> kernel;
+    std::shared_ptr<gpu::GpuKernel> kernel;
 
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, rayGenDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rayGenDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its ray generation kernel: " + s.message };
 
         return;
     }
     imp.rayGenKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, rayGenUvDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rayGenUvDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its UV ray generation kernel: " + s.message };
 
         return;
     }
     imp.rayGenUvKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, shadeSurfaceDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, shadeSurfaceDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its shading kernel: " + s.message };
 
         return;
     }
     imp.shadeKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, shadeLightsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, shadeLightsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its lighting kernel: " + s.message };
 
         return;
     }
     imp.shadeLightsKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, resolveHitsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, resolveHitsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its hole resolving kernel: " + s.message };
 
         return;
     }
     imp.resolveKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, pointPixelsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, pointPixelsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its points kernel: " + s.message };
 
         return;
     }
     imp.pointPixelsKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, deepBinsDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, deepBinsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its deep bins kernel: " + s.message };
 
         return;
     }
     imp.deepBinsKernel = std::move(kernel);
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, textureMipDesc(), kernel); !s) {
+    if (gpu::GpuStatus s = gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, textureMipDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its texture mip kernel: " + s.message };
 
         return;
@@ -4419,9 +4419,9 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     imp.textureMipKernel = std::move(kernel);
     imp.shadeTables.setTexelsOnDevice(true);
     // Without it the executor still renders in Ray mode, and a frame in Raster mode fails.
-    if (missingRasterSupport(imp.device.info()).empty() && gpu::GpuKernel::create(imp.device, rasterHitsDesc(), kernel)) {
+    if (missingRasterSupport(imp.device.info()).empty() && gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rasterHitsDesc(), kernel)) {
         imp.rasterHitsKernel = std::move(kernel);
-        if (gpu::GpuKernel::create(imp.device, rasterShadeAccumulateDesc(), kernel)) {
+        if (gpu::GpuPipelineCache::kernel(imp.pipelines, imp.device, rasterShadeAccumulateDesc(), kernel)) {
             imp.rasterShadeKernel = std::move(kernel);
         }
     }
@@ -4430,7 +4430,7 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
 
     gpu::GpuStatus filmStatus;
 
-    imp.filmKernels = makeUtilityFilmKernels(imp.device, &filmStatus);
+    imp.filmKernels = makeUtilityFilmKernels(imp.device, &filmStatus, imp.pipelines);
     imp.usable = true;
 }
 

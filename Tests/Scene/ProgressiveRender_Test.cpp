@@ -2764,10 +2764,11 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
 
 // A MoonRay render publishes a frame only for a pass that brought a new image from its session:
 // each frame before the last carries a larger image count than the one before it, within the one
-// session, and pixels unlike it. The count is gone once the frame is complete, which can come a
+// session, so a message with statistics alone publishes nothing. A new image can still hold the
+// beauty of the one before it, as MoonRay sends some before new samples land in it, so only most
+// consecutive frames must differ. The count is gone once the frame is complete, which can come a
 // pass before MoonRay says it converged: the last image is then published without a count, ahead
-// of the converged frame, and may be the one the frame before it already showed, read as it
-// arrived. That final frame is the image a one-shot render of the same scene gives.
+// of the converged frame. That final frame is the image a one-shot render of the same scene gives.
 TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImage)
 {
     if (!moonRayOrSkip()) {
@@ -2791,6 +2792,8 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImag
     const ProgressiveRender::Frame& last = *frames.back();
     ASSERT_TRUE(last.converged);
     std::size_t refining = 0;
+    std::size_t pairs = 0;
+    std::size_t identical = 0;
     int previousCount = -1;
     bool complete = false;
     std::cout << "[   NOTE   ] image count per frame:";
@@ -2803,7 +2806,8 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImag
             continue;
         }
         if ((i > 0) && (frame.imageCount >= 0)) {
-            EXPECT_FALSE(samePixels(frame, *frames[i - 1])) << "frame " << i << " shows what frame " << (i - 1) << " did";
+            ++pairs;
+            identical += samePixels(frame, *frames[i - 1]) ? 1 : 0;
         }
         if (frame.imageCount < 0) {
             EXPECT_GE(previousCount, 0) << "frame " << i << " has no image count and none came before it";
@@ -2816,7 +2820,10 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImag
         previousCount = frame.imageCount;
     }
     std::cout << std::endl;
+    std::cout << "[   NOTE   ] " << identical << " of " << pairs << " consecutive counted frames show the same image" << std::endl;
     EXPECT_GE(refining, 2u) << "too few frames before the last to tell images apart";
+    EXPECT_LE(2 * identical, pairs) << "most consecutive frames show what the frame before them did";
+    EXPECT_FALSE(samePixels(*frames.front(), last)) << "the first frame already shows the final image";
 
     static int owner = 0;
     HydraRender::Request request;

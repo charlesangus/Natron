@@ -2733,6 +2733,7 @@ GPU_TEST_F(NatronUtilityRasterPart3, AFrameThatShadowsOrReflectsIsTraced)
 
 namespace {
 class NatronUtilityRasterPart5 : public NatronUtilityRaster { };
+class NatronUtilityRasterPart6 : public NatronUtilityRaster { };
 
 // Turns profiling on for its lifetime, whether or not NATRON_UTILITY_PROFILE is set.
 class ProfilingOn {
@@ -3257,7 +3258,7 @@ fusedMismatches(DeviceFilm& drawn,
 // camera, over moving and deforming geometry, and through a textured projection's holes, in one tile and in several,
 // with the passes waited for and left running, with and without depth and ids, and with the visibility drawn in the
 // compute submissions or in submissions of its own.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedShadingDrawsWhatTheUnfusedStagesDraw)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedShadingDrawsWhatTheUnfusedStagesDraw)
 {
     QTemporaryDir dir;
 
@@ -3399,7 +3400,7 @@ fusedFilm(bool picks,
 // The passes of a Raster frame shaded straight into the film draw, bit for bit, the same several to a batch as one
 // to a batch, as each pass is shaded and added to a pixel's sums and picks in pass order either way, and a batch of
 // several shades fewer batches: over the scenes, tiles, films and queues the fused shading is checked on.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesShadedSeveralToABatchDrawWhatOneToABatchDraws)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedPassesShadedSeveralToABatchDrawWhatOneToABatchDraws)
 {
     QTemporaryDir dir;
 
@@ -3481,7 +3482,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesShadedSeveralToABatchDrawWhatOne
 
 // Passes whose visibility buffers would not fit the memory left are drawn as many to a batch as do fit, down to one
 // at a time, and draw what they draw several to a batch.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesThatDoNotFitTogetherAreShadedFewerToABatch)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedPassesThatDoNotFitTogetherAreShadedFewerToABatch)
 {
     UtilityScene scene;
 
@@ -3527,7 +3528,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesThatDoNotFitTogetherAreShadedFew
 
 // Passes drawn together reserve their work in one go, so as many go to a batch as one submission's work holds over
 // the whole window, down to one at a time, and draw what they draw one at a time.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesAreShadedNoMoreToABatchThanOneSubmissionHolds)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedPassesAreShadedNoMoreToABatchThanOneSubmissionHolds)
 {
     UtilityScene scene;
 

@@ -88,6 +88,14 @@ set(_natron_long_suite_timeouts
     ProgressiveRenderTest 1500
     # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
     Backends/NatronUtilityReflect 900
+    # Debug in the loaded four-way run: about 165 s, from the llvmpipe pipelines each case compiles.
+    NatronUtilityRasterPart2 900
+    # Debug in the loaded four-way run: about 175 s over the matrix rows, release about 145 s.
+    Rows/EdgePolicyMatrixTest 900
+    # About 145 to 160 s in the loaded four-way run in every configuration.
+    Backends/NatronUtilityDeep 900
+    # About 115 to 125 s in the loaded four-way run in every configuration.
+    Backends/NatronUtilityProjection 900
 )
 
 set(_natron_long_suites "")

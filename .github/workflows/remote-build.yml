@@ -113,12 +113,12 @@ on:
         type: boolean
         default: false
       measure_link_memory:
-        description: 'Debug preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-debug-<sha>); builds a plain -g baseline tree first, which adds a full build'
+        description: 'Debug or release preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-<preset>-<sha>); debug builds a plain -g baseline tree first, which adds a full build'
         required: false
         type: boolean
         default: false
       measure_split_dwarf:
-        description: 'With measure_link_memory: also build a -gsplit-dwarf debug tree and measure its Tests link (adds another full build)'
+        description: 'With measure_link_memory: also build a -gsplit-dwarf tree of the preset and measure its Tests link (adds another full build)'
         required: false
         type: boolean
         default: false
@@ -288,21 +288,21 @@ jobs:
       # measured. Measurement only, so its failure leaves the job's result alone.
       - name: Measure Tests link memory
         if: >-
-          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+          !cancelled() && inputs.measure_link_memory && inputs.preset != 'fast'
         continue-on-error: true
         env:
           BUILD_DIR: ${{ steps.build.outputs.build_dir }}
           SPLIT_DWARF: ${{ inputs.measure_split_dwarf && '1' || '' }}
         run: >-
-          tools/ci/local/measure-link-memory.sh --build-dir "${BUILD_DIR:-build/$PRESET}"
+          tools/ci/local/measure-link-memory.sh --build-type "$PRESET" --build-dir "${BUILD_DIR:-build/$PRESET}"
           --out build/link-memory ${SPLIT_DWARF:+--split-dwarf}
 
       - name: Upload Tests link memory table
         if: >-
-          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+          !cancelled() && inputs.measure_link_memory && inputs.preset != 'fast'
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: link-memory-debug-${{ github.sha }}
+          name: link-memory-${{ inputs.preset }}-${{ github.sha }}
           path: |
             build/link-memory/link-memory.md
             build/link-memory/logs

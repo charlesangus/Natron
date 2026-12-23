@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 #
-# Measure the peak memory and wall time of the debug Tests link under each
-# candidate linker setting, by re-running only that link step of an existing
-# debug build tree. Run it where the tree was built (inside natron-dev, or the
+# Measure the peak memory and wall time of the debug or release Tests link under
+# each candidate linker setting, by re-running only that link step of an existing
+# build tree. Run it where the tree was built (inside natron-dev, or the
 # remote-build job's container); the tree's own Tests/Tests is left untouched.
 #
 # Usage:
-#   tools/ci/local/measure-link-memory.sh [--build-dir <dir>] [--out <dir>] [--split-dwarf]
+#   tools/ci/local/measure-link-memory.sh [--build-dir <dir>] [--build-type debug|release]
+#                                         [--out <dir>] [--split-dwarf]
 #
-#   --build-dir <dir> -> a configured debug tree (default build/debug). Any Tests
+#   --build-type <t>  -> debug or release. Default: the type of --build-dir's
+#                        CMAKE_BUILD_TYPE (an empty one is release, the preset passes
+#                        none), or debug when --build-dir is not given too.
+#   --build-dir <dir> -> a configured tree (default build/debug, or build/release
+#                        for --build-type release). Any Tests
 #                        input that is out of date is built first, without the
 #                        Tests link itself, so a tree whose build died in that
 #                        link can still be measured.
 #   --out <dir>       -> where link-memory.md, the per-link logs in logs/ and the
 #                        downloaded linkers in tools/ go (default build/link-memory).
-#   --split-dwarf     -> also build a full debug tree with -gsplit-dwarf and the
-#                        low-memory option OFF (through build.sh, ccache off) and
+#   --split-dwarf     -> also build a full tree of the same type with -gsplit-dwarf
+#                        (debug: low-memory option OFF; through build.sh, ccache off) and
 #                        measure its Tests link the same way, with --gdb-index for
 #                        lld and mold. This adds a full build and the disk its
 #                        tree uses.
@@ -26,6 +31,8 @@
 # scratch tree (build.sh debug with the option OFF, ccache off), and --build-dir itself
 # is measured as a single "as configured" row, labelled with the linker CMake chose.
 # A --build-dir configured with the option OFF is used as the baseline directly.
+# The option only applies to debug trees, so a release tree is always the baseline
+# itself: it is plain -O2 -g and links with GNU ld.
 #
 # Options measured on the baseline tree: GNU ld; -Wl,--no-keep-memory; that plus
 # -Wl,--reduce-memory-overheads; -fuse-ld=lld; -fuse-ld=mold. lld and mold come
@@ -41,7 +48,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." >/dev/null 2>&1 && pwd)"
 
-BUILD_DIR="${REPO_ROOT}/build/debug"
+BUILD_DIR=""
+BUILD_TYPE=""
 OUT_DIR="${REPO_ROOT}/build/link-memory"
 SPLIT_DWARF=0
 
@@ -54,6 +62,17 @@ while [[ $# -gt 0 ]]; do
         --build-dir)
             [[ $# -ge 2 ]] || { usage >&2; exit 1; }
             BUILD_DIR="$(cd "$2" && pwd)"
+            shift 2
+            ;;
+        --build-type)
+            [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+            case "$2" in
+                debug|release) BUILD_TYPE="$2" ;;
+                *)
+                    echo "measure-link-memory.sh: --build-type must be debug or release" >&2
+                    exit 1
+                    ;;
+            esac
             shift 2
             ;;
         --out)
@@ -78,13 +97,22 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ -z "${BUILD_DIR}" ]]; then
+    BUILD_DIR="${REPO_ROOT}/build/${BUILD_TYPE:-debug}"
+fi
 if [[ "${OUT_DIR}" =~ [[:space:]] ]]; then
     echo "measure-link-memory.sh: --out must not contain whitespace (it is spliced into the link command)" >&2
     exit 1
 fi
 if [[ ! -f "${BUILD_DIR}/build.ninja" ]]; then
-    echo "measure-link-memory.sh: ${BUILD_DIR} has no build.ninja; build the debug preset first" >&2
+    echo "measure-link-memory.sh: ${BUILD_DIR} has no build.ninja; build the preset first" >&2
     exit 1
+fi
+if [[ -z "${BUILD_TYPE}" ]]; then
+    case "$(sed -n 's/^CMAKE_BUILD_TYPE:[A-Z]*=//p' "${BUILD_DIR}/CMakeCache.txt" 2>/dev/null | head -1 | tr 'A-Z' 'a-z')" in
+        debug) BUILD_TYPE=debug ;;
+        *)     BUILD_TYPE=release ;;
+    esac
 fi
 
 JOBS="${NATRON_BUILD_JOBS:-$(nproc)}"
@@ -241,7 +269,7 @@ measure_tree() {
     measure "${dir}" "${tree}" "mold${gdb_index:+ --gdb-index}" mold "-fuse-ld=mold -Wl,--no-fork ${gdb_index}"
 }
 
-# Build a full debug tree through build.sh with the given cmake args and print its directory.
+# Build a full tree of ${BUILD_TYPE} through build.sh with the given cmake args and print its directory.
 # ccache off: these objects would evict the normal debug entries from a size-capped cache.
 # A failed build here is usually its own Tests link running out of memory, which is
 # what gets measured next, so it does not stop the script.
@@ -253,14 +281,17 @@ build_scratch_tree() {
     done
     # build.sh names an extra-argument tree after this hash of its arguments.
     hash="$(printf '%s\n' "${args[@]}" | sha256sum | cut -c1-8)"
-    CCACHE_DISABLE=1 GITHUB_OUTPUT=/dev/null "${REPO_ROOT}/tools/ci/local/build.sh" debug --no-ccache-stats "${bs_args[@]}" >&2 \
+    CCACHE_DISABLE=1 GITHUB_OUTPUT=/dev/null "${REPO_ROOT}/tools/ci/local/build.sh" "${BUILD_TYPE}" --no-ccache-stats "${bs_args[@]}" >&2 \
         || echo "measure-link-memory.sh: the build of the ${args[*]} tree failed; measuring its Tests link anyway" >&2
-    echo "${REPO_ROOT}/build/debug-${hash}"
+    echo "${REPO_ROOT}/build/${BUILD_TYPE}-${hash}"
 }
 
 OVERLAP="$(link_overlap "${BUILD_DIR}")"
 POOL="$(link_pool_depth "${BUILD_DIR}")"
-LOW_MEMORY="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINK_LOW_MEMORY)"
+LOW_MEMORY=""
+if [[ "${BUILD_TYPE}" == "debug" ]]; then
+    LOW_MEMORY="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINK_LOW_MEMORY)"
+fi
 
 BASELINE_DIR="${BUILD_DIR}"
 if [[ "${LOW_MEMORY}" == "ON" ]]; then
@@ -281,7 +312,11 @@ fi
 
 DWO_LINE=""
 if [[ "${SPLIT_DWARF}" -eq 1 ]]; then
-    SPLIT_DIR="$(build_scratch_tree -DNATRON_DEBUG_LINK_LOW_MEMORY=OFF -DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)"
+    SPLIT_ARGS=(-DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)
+    if [[ "${BUILD_TYPE}" == "debug" ]]; then
+        SPLIT_ARGS=(-DNATRON_DEBUG_LINK_LOW_MEMORY=OFF "${SPLIT_ARGS[@]}")
+    fi
+    SPLIT_DIR="$(build_scratch_tree "${SPLIT_ARGS[@]}")"
     measure_tree "${SPLIT_DIR}" "-gsplit-dwarf" "-Wl,--gdb-index" || true
     DWO_MIB="$(find "${SPLIT_DIR}" -name '*.dwo' -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s / 1048576 }')"
     DWO_LINE="- .dwo files in the -gsplit-dwarf tree: ${DWO_MIB} MiB"
@@ -289,11 +324,12 @@ fi
 
 CGROUP_MAX="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unknown)"
 {
-    echo "## Debug Tests link memory"
+    echo "## ${BUILD_TYPE^} Tests link memory"
     echo
     echo "- Commit: $(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown); $(date -u '+%Y-%m-%d %H:%M UTC')"
     echo "- Host: $(nproc) CPUs, MemTotal $(meminfo_mib MemTotal) MiB, SwapTotal $(meminfo_mib SwapTotal) MiB, cgroup memory.max ${CGROUP_MAX}"
     echo "- Build concurrency: ninja -j${JOBS}, link pool depth ${POOL:-unlimited}; ${OVERLAP}"
+    echo "- Tree: ${BUILD_DIR} (CMAKE_BUILD_TYPE '$(cache_value "${BUILD_DIR}" CMAKE_BUILD_TYPE)')"
     echo "- Each link below ran alone; the build's other edges were finished."
     [[ -n "${DWO_LINE}" ]] && echo "${DWO_LINE}"
     echo

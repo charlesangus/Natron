@@ -572,6 +572,14 @@ CurveNetNode::applyDemand(CurveNetCookSettings* settings,
 
         return false;
     }
+    if (demand.isStrided()) {
+        // Every stride-th sample of the curve's own grid, so that each one is exact at its frame.
+        const double stride = std::floor(demand.step * ret.sampleRate / ret.fps + 1e-9);
+        if (std::isfinite(stride) && (stride >= 2.) && (stride < kMaxSampleIndex)) {
+            ret.sampleRate /= stride;
+            ret.sampleStride = stride;
+        }
+    }
     // The probe places the grid exactly as the curves cooked over it will.
     CurveNetCookSettings grid = ret;
     grid.startFrame = ret.projectStartFrame;

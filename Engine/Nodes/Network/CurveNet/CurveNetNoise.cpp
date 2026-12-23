@@ -304,6 +304,8 @@ generate(const NoiseSettings& s,
     const std::uint64_t hash = splitmix64(fnv1a64(name) ^ splitmix64((std::uint64_t)s.seed));
     const double offset = hashOffset(hash);
     const double dt = 1. / context.sampleRate();
+    // Random draws per sample of the node's own rate, so that a strided cook keeps the values.
+    const double nativeRate = context.sampleRate() * context.settings().sampleStride;
     const std::size_t interval = (s.type == CurveNetNoiseType::HarmonicSummation) ? std::max<std::size_t>(1, kCurveNetCookCancelInterval / std::max<std::size_t>(1, s.harmonics)) : (std::size_t)kCurveNetCookCancelInterval;
     double walk = 0.;
 
@@ -325,11 +327,11 @@ generate(const NoiseSettings& s,
             value = harmonicSum(hash, u, s.harmonics, s.harmonicSpread[i], s.roughness[i]);
             break;
         case CurveNetNoiseType::Random:
-            value = unitValue(hash, std::llround(frame * context.sampleRate() / context.fps()));
+            value = unitValue(hash, std::llround(frame * nativeRate / context.fps()));
             break;
         case CurveNetNoiseType::Brownian:
             if (i > 0) {
-                const std::int64_t k = std::llround(frame * context.sampleRate() / context.fps());
+                const std::int64_t k = std::llround(frame * nativeRate / context.fps());
                 walk += std::sqrt(3.) * unitValue(hash, k) * std::sqrt(dt / s.period[i]);
             }
             value = walk;

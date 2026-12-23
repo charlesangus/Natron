@@ -128,7 +128,9 @@ public:
      * @brief Moves the range of the settings of an unbounded cook onto demand: the samples run
      * from the last sample position at or before demand's start to the first at or after its end,
      * on the grid of positions the nominal range starts, so that a frame lands on the same sample
-     * whatever is asked. An empty demand keeps the nominal range. Settings that are not unbounded
+     * whatever is asked. A strided demand keeps every so many positions of that grid, as many as
+     * fit in its step, and lowers the sample rate to match (CurveNetCookSettings::sampleStride).
+     * An empty demand keeps the nominal range. Settings that are not unbounded
      * are left as they are. False, with *error (may be null) set, as for checkCookSettings().
      * Any thread.
      **/

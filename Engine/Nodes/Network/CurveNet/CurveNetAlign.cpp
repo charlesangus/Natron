@@ -105,6 +105,7 @@ CurveNetAlignment::describeCurve(std::size_t curve) const
     description.unbounded = unbounded;
     description.startFrame = startFrame;
     description.sampleRate = sampleRate;
+    description.sampleStride = sampleStride;
     description.fps = fps;
 
     return description;
@@ -251,6 +252,12 @@ alignInputs(const std::vector<const CurveNetSampleSet::SampledCurve*>& inputs,
     ret.startFrame = start;
     ret.endFrame = end;
     ret.sampleRate = rate;
+    for (const CurveNetSampleSet::SampledCurve* input : inputs) {
+        if (input->sampleRate() == rate) {
+            ret.sampleStride = input->sampleStride();
+            break;
+        }
+    }
     ret.fps = first.fps();
     ret.unbounded = unboundedResult;
 

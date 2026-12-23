@@ -129,6 +129,7 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     , _missingOutputTimer()
     , _viewDemandTimer()
     , _viewFrames()
+    , _viewColumns(0)
     , _viewDemand()
     , _selectedWhileDetached()
     , _groupSelectedWhileDetached(false)
@@ -159,6 +160,7 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     double left = 0., right = 0.;
     if (_curveWidget->visibleFrames(&left, &right)) {
         _viewFrames = CurveNetDemand::frames(left, right);
+        _viewColumns = _curveWidget->width();
     }
     const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
     if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(effect.get())) {
@@ -368,25 +370,43 @@ CurveNetEditorContext::refreshSubscription()
         if (project) {
             project->getFrameRange(&projectStart, &projectEnd);
         }
-        _viewDemand = curveNetViewDemand(_viewFrames, CurveNetDemand::frames(projectStart, projectEnd), CurveNetDemand());
+        _viewDemand = curveNetViewDemand(_viewFrames, CurveNetDemand::frames(projectStart, projectEnd), CurveNetDemand(), _viewColumns);
         _subscription = scheduler->subscribe(followed, [this]() { onPublished(); }, _viewDemand);
         onPublished();
     }
 }
 
+double
+curveNetViewStep(double span,
+                 int columns)
+{
+    if ((columns <= 0) || !std::isfinite(span) || !(span > columns)) {
+        return 1.;
+    }
+    const double step = std::exp2(std::ceil(std::log2(span / columns)));
+
+    return std::isfinite(step) ? step : 1.;
+}
+
 CurveNetDemand
 curveNetViewDemand(const CurveNetDemand& view,
                    const CurveNetDemand& project,
-                   const CurveNetDemand& current)
+                   const CurveNetDemand& current,
+                   int columns)
 {
     if (view.isEmpty() || !std::isfinite(view.startFrame) || !std::isfinite(view.endFrame)) {
         return current;
     }
-    const CurveNetDemand covered = project.united(current);
-    if (!covered.isEmpty() && (view.startFrame >= covered.startFrame) && (view.endFrame <= covered.endFrame)) {
+    if (!project.isEmpty() && (view.startFrame >= project.startFrame) && (view.endFrame <= project.endFrame)) {
         return current;
     }
     const double span = view.endFrame - view.startFrame;
+    const double step = curveNetViewStep(span, columns);
+    // Frames cooked apart from the project range leave those between the two uncooked.
+    const CurveNetDemand covered = CurveNetCookScheduler::isCookedApart(current, project) ? current : project.united(current);
+    if (!current.isEmpty() && (current.step <= step) && (view.startFrame >= covered.startFrame) && (view.endFrame <= covered.endFrame)) {
+        return current;
+    }
     double block = kCurveNetViewMinBlockFrames;
     if (span > block) {
         block = std::exp2(std::ceil(std::log2(span)));
@@ -395,14 +415,16 @@ curveNetViewDemand(const CurveNetDemand& view,
         }
     }
 
-    return view.roundedToBlocks(block);
+    return view.strided(step).roundedToBlocks(block);
 }
 
 void
 CurveNetEditorContext::setViewFrames(double left,
-                                     double right)
+                                     double right,
+                                     int columns)
 {
     _viewFrames = CurveNetDemand::frames(left, right);
+    _viewColumns = (columns > 0) ? columns : _curveWidget->width();
     const NodePtr followed = _followed.lock();
     const AppInstancePtr app = followed ? followed->getApp() : AppInstancePtr();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
@@ -411,7 +433,7 @@ CurveNetEditorContext::setViewFrames(double left,
     }
     double projectStart = 1., projectEnd = 1.;
     project->getFrameRange(&projectStart, &projectEnd);
-    _viewDemand = curveNetViewDemand(_viewFrames, CurveNetDemand::frames(projectStart, projectEnd), _viewDemand);
+    _viewDemand = curveNetViewDemand(_viewFrames, CurveNetDemand::frames(projectStart, projectEnd), _viewDemand, _viewColumns);
     _subscription->setExtraDemand(_viewDemand);
 }
 
@@ -463,7 +485,7 @@ CurveNetEditorContext::onPublished()
     const AppInstancePtr app = followed ? followed->getApp() : AppInstancePtr();
     CurveNetCookScheduler* const scheduler = app ? app->getCurveNetCookScheduler() : nullptr;
     if (scheduler) {
-        show(scheduler->published(followed));
+        show(_subscription ? _subscription->published() : scheduler->published(followed));
     }
 }
 
@@ -471,11 +493,22 @@ void
 CurveNetEditorContext::show(const CurveNetCookScheduler::Published& published)
 {
     const CurveNetSampleSetConstPtr shown = _published.set;
+    const CurveNetSampleSetConstPtr shownView = _published.viewSet;
     _published = published;
+    if (!_published.viewSet && published.cooking) {
+        // Until the frames of a new view come, those of the last one are still exact where they are.
+        _published.viewSet = shownView;
+    }
     if (!_published.set) {
         _published.set = shown;
     } else if (_published.set != shown) {
         showCurves(_published.set);
+    }
+    if (_published.viewSet != shownView) {
+        for (CurveNetTreeItem* row : _rows) {
+            row->curve()->setViewSet(_published.viewSet);
+        }
+        _curveWidget->update();
     }
     if (!published.cooking) {
         _slowCookTimer.stop();
@@ -566,6 +599,7 @@ CurveNetEditorContext::rebuildRows(const CurveNetSampleSetConstPtr& set)
         const int position = static_cast<int>(i);
         if (!row) {
             row = new CurveNetTreeItem(_curveWidget, set, i);
+            row->curve()->setViewSet(_published.viewSet);
             rows[i] = row;
             _curveWidget->addCurveWithNamedColor(row->curve(), row->name());
             _curvesItem->insertChild(position, row);

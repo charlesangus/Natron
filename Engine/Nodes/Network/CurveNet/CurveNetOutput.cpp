@@ -105,6 +105,7 @@ CurveNetOutput::cook(const CurveNetCookContext& context,
         curve.name = from.name();
         curve.startFrame = from.startFrame();
         curve.sampleRate = from.sampleRate();
+        curve.sampleStride = from.sampleStride();
         curve.fps = from.fps();
         curve.interpolation = from.interpolation();
         curve.extendLeft = from.extendLeft();

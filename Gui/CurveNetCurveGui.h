@@ -155,6 +155,25 @@ void buildCurveNetPlot(const CurveNetSampleSet::SampledCurve& sampled,
                        CurveNetPlotGeometry* geometry);
 
 /**
+ * @brief The same for an unbounded curve with the strided samples of a wide view, strided, which
+ * hold every so many frames where sampled has none. sampled is drawn over its own samples and
+ * strided on either side of them, from the last of its samples before sampled's first and from
+ * the first after sampled's last, each joined to sampled's end, held or by a straight line, so that the
+ * plot reads as one curve through samples exact at their frames. A side strided holds no samples
+ * of is drawn from sampled's extend mode, as is all of it when strided is null or sampled is not
+ * unbounded.
+ **/
+void buildCurveNetPlot(const CurveNetSampleSet::SampledCurve& sampled,
+                       const CurveNetSampleSet::SampledCurve* strided,
+                       const CurveNetPlotView& view,
+                       CurveNetPlotGeometry* geometry);
+
+/// The value that plot draws at frame.
+double curveNetPlotValue(const CurveNetSampleSet::SampledCurve& sampled,
+                         const CurveNetSampleSet::SampledCurve* strided,
+                         double frame) WARN_UNUSED_RETURN;
+
+/**
  * @brief The read-only plot of one curve. It shares the set the curve is in, so showing a newer
  * one copies no samples.
  **/
@@ -183,6 +202,21 @@ public:
     {
         return _set;
     }
+
+    /**
+     * @brief Takes the curve of the same name in viewSet, the strided set of a wide view
+     * (CurveNetCookScheduler::Published::viewSet), for the frames outside the sampled curve's
+     * own; null for none. The caller repaints.
+     **/
+    void setViewSet(const CurveNetSampleSetConstPtr& viewSet);
+
+    const CurveNetSampleSetConstPtr& viewSet() const
+    {
+        return _viewSet;
+    }
+
+    /// The curve of the view set that is drawn past the sampled curve's samples, or null.
+    const CurveNetSampleSet::SampledCurve* stridedCurve() const;
 
     std::size_t sampledCurveIndex() const
     {
@@ -247,6 +281,7 @@ public:
 private:
     CurveNetSampleSetConstPtr _set;
     std::size_t _sampledCurveIndex;
+    CurveNetSampleSetConstPtr _viewSet;
     bool _outdated;
     CurveNetPlotGeometry _geometry;
     CurveNetPlotView _geometryView;

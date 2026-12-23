@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <string>
 
 #include "Global/GLIncludes.h" // before the Qt headers that include OpenGL
 
@@ -82,7 +84,17 @@ public:
         , _last(_samples.empty() ? 0. : static_cast<double>(_samples.size() - 1))
         , _indicesPerColumn(0.)
         , _columnMode(false)
+        , _fromFrame(-std::numeric_limits<double>::infinity())
+        , _toFrame(std::numeric_limits<double>::infinity())
     {
+    }
+
+    /// Builds only the frames from fromFrame to toFrame of the view.
+    void clip(double fromFrame,
+              double toFrame)
+    {
+        _fromFrame = fromFrame;
+        _toFrame = toFrame;
     }
 
     void build()
@@ -90,8 +102,8 @@ public:
         if ((_view.columns <= 0) || (_view.rows <= 0) || !(_view.right > _view.left) || !(_view.top > _view.bottom)) {
             return;
         }
-        const double first = indexAtColumn(-kPlotMargin);
-        const double end = indexAtColumn(_view.columns + kPlotMargin);
+        double first = indexAtColumn(-kPlotMargin);
+        double end = indexAtColumn(_view.columns + kPlotMargin);
         if (!std::isfinite(first) || !std::isfinite(end) || !(end > first)) {
             return;
         }
@@ -101,8 +113,18 @@ public:
 
             return;
         }
+        // Of the whole view, so that a clipped part draws as it would unclipped.
         _indicesPerColumn = (end - first) / (_view.columns + 2. * kPlotMargin);
         _columnMode = (_indicesPerColumn > 1.) || (std::max(std::fabs(first), std::fabs(end)) > kMaxExactIndex);
+        if (std::isfinite(_fromFrame)) {
+            first = std::max(first, _sampled.indexAtFrame(_fromFrame));
+        }
+        if (std::isfinite(_toFrame)) {
+            end = std::min(end, _sampled.indexAtFrame(_toFrame));
+        }
+        if (!(end >= first)) {
+            return;
+        }
 
         if (first < 0.) {
             addExtension(first, std::min(0., end), _sampled.extendLeft(), true);
@@ -115,6 +137,24 @@ public:
         }
         if (end > _last) {
             addExtension(std::max(first, _last), end, _sampled.extendRight(), false);
+        }
+    }
+
+    /// The curve from one value at a frame to another with no samples between: held, or straight.
+    void addJoin(double fromFrame,
+                 double fromValue,
+                 double toFrame,
+                 double toValue) const
+    {
+        const double x0 = columnAtFrame(fromFrame);
+        const double x1 = columnAtFrame(toFrame);
+        if (_sampled.interpolation() == CurveNetInterpolation::Hold) {
+            addSegment(_geometry->lines, x0, row(fromValue), x1, row(fromValue));
+            if (fromValue != toValue) {
+                addSegment(_geometry->lines, x1, row(fromValue), x1, row(toValue));
+            }
+        } else {
+            addSegment(_geometry->lines, x0, row(fromValue), x1, row(toValue));
         }
     }
 
@@ -140,7 +180,12 @@ private:
 
     double column(double index) const
     {
-        const double x = (_sampled.frameAtIndex(index) - _view.left) * _view.columns / (_view.right - _view.left);
+        return columnAtFrame(_sampled.frameAtIndex(index));
+    }
+
+    double columnAtFrame(double frame) const
+    {
+        const double x = (frame - _view.left) * _view.columns / (_view.right - _view.left);
 
         return std::min(std::max(x, -kMaxPixel), kMaxPixel);
     }
@@ -462,7 +507,42 @@ private:
     double _last; //< index of the last sample
     double _indicesPerColumn;
     bool _columnMode;
+    double _fromFrame;
+    double _toFrame;
 };
+
+// The strided samples of a curve next to the frames of its exact one: the last before them, the
+// first after them, or neither.
+struct StridedSides {
+    bool hasLeft = false;
+    double leftFrame = 0.;
+    bool hasRight = false;
+    double rightFrame = 0.;
+};
+
+StridedSides
+stridedSides(const SampledCurve& exact,
+             const SampledCurve& strided)
+{
+    StridedSides sides;
+    const std::size_t count = strided.sampleCount();
+    if (exact.sampleCount() == 0 || count == 0) {
+        return sides;
+    }
+    const double last = static_cast<double>(count - 1);
+    const double before = std::min(std::ceil(strided.indexAtFrame(exact.startFrame()) - 1e-9) - 1., last);
+    if (std::isfinite(before) && (before >= 0.)) {
+        sides.hasLeft = true;
+        sides.leftFrame = strided.frameAtIndex(before);
+    }
+    const double after = std::max(std::floor(strided.indexAtFrame(exact.endFrame()) + 1e-9) + 1., 0.);
+    if (std::isfinite(after) && (after <= last)) {
+        sides.hasRight = true;
+        sides.rightFrame = strided.frameAtIndex(after);
+    }
+
+    return sides;
+}
 
 void
 drawVertices(GLenum mode,
@@ -549,12 +629,76 @@ buildCurveNetPlot(const CurveNetSampleSet::SampledCurve& sampled,
     PlotBuilder(sampled, view, geometry).build();
 }
 
+void
+buildCurveNetPlot(const CurveNetSampleSet::SampledCurve& sampled,
+                  const CurveNetSampleSet::SampledCurve* strided,
+                  const CurveNetPlotView& view,
+                  CurveNetPlotGeometry* geometry)
+{
+    const StridedSides sides = (strided && sampled.isUnbounded()) ? stridedSides(sampled, *strided) : StridedSides();
+    if (!sides.hasLeft && !sides.hasRight) {
+        buildCurveNetPlot(sampled, view, geometry);
+
+        return;
+    }
+    const double infinity = std::numeric_limits<double>::infinity();
+    geometry->clear();
+    PlotBuilder exact(sampled, view, geometry);
+    exact.clip(sides.hasLeft ? sampled.startFrame() : -infinity, sides.hasRight ? sampled.endFrame() : infinity);
+    exact.build();
+    if (sides.hasLeft) {
+        PlotBuilder left(*strided, view, geometry);
+        left.clip(-infinity, sides.leftFrame);
+        left.build();
+        left.addJoin(sides.leftFrame, strided->sample(sides.leftFrame), sampled.startFrame(), sampled.samples().front());
+    }
+    if (sides.hasRight) {
+        PlotBuilder right(*strided, view, geometry);
+        right.clip(sides.rightFrame, infinity);
+        right.build();
+        right.addJoin(sampled.endFrame(), sampled.samples().back(), sides.rightFrame, strided->sample(sides.rightFrame));
+    }
+}
+
+double
+curveNetPlotValue(const CurveNetSampleSet::SampledCurve& sampled,
+                  const CurveNetSampleSet::SampledCurve* strided,
+                  double frame)
+{
+    const StridedSides sides = (strided && sampled.isUnbounded()) ? stridedSides(sampled, *strided) : StridedSides();
+    if (sides.hasLeft && (frame < sampled.startFrame())) {
+        if (frame <= sides.leftFrame) {
+            return strided->sample(frame);
+        }
+        if (strided->interpolation() == CurveNetInterpolation::Hold) {
+            return strided->sample(sides.leftFrame);
+        }
+        const double t = (frame - sides.leftFrame) / (sampled.startFrame() - sides.leftFrame);
+
+        return strided->sample(sides.leftFrame) + t * (sampled.samples().front() - strided->sample(sides.leftFrame));
+    }
+    if (sides.hasRight && (frame > sampled.endFrame())) {
+        if (frame >= sides.rightFrame) {
+            return strided->sample(frame);
+        }
+        if (sampled.interpolation() == CurveNetInterpolation::Hold) {
+            return sampled.samples().back();
+        }
+        const double t = (frame - sampled.endFrame()) / (sides.rightFrame - sampled.endFrame());
+
+        return sampled.samples().back() + t * (strided->sample(sides.rightFrame) - sampled.samples().back());
+    }
+
+    return sampled.sample(frame);
+}
+
 CurveNetCurveGui::CurveNetCurveGui(CurveWidget* curveWidget,
                                    const CurveNetSampleSetConstPtr& set,
                                    std::size_t sampledCurveIndex)
     : CurveGui(curveWidget, CurvePtr(), QString::fromStdString(set->curve(sampledCurveIndex).name()), QColor())
     , _set(set)
     , _sampledCurveIndex(sampledCurveIndex)
+    , _viewSet()
     , _outdated(false)
     , _geometryValid(false)
     , _plotBuilds(0)
@@ -576,11 +720,36 @@ CurveNetCurveGui::setSampledCurve(const CurveNetSampleSetConstPtr& set,
     _sampledCurveIndex = sampledCurveIndex;
 }
 
+void
+CurveNetCurveGui::setViewSet(const CurveNetSampleSetConstPtr& viewSet)
+{
+    if (viewSet != _viewSet) {
+        _geometryValid = false;
+    }
+    _viewSet = viewSet;
+}
+
+const CurveNetSampleSet::SampledCurve*
+CurveNetCurveGui::stridedCurve() const
+{
+    if (!_viewSet) {
+        return nullptr;
+    }
+    const std::string& name = getSampledCurve().name();
+    for (std::size_t i = 0; i < _viewSet->curveCount(); ++i) {
+        if (_viewSet->curve(i).name() == name) {
+            return &_viewSet->curve(i);
+        }
+    }
+
+    return nullptr;
+}
+
 double
 CurveNetCurveGui::evaluate(bool /*useExpr*/,
                            double x) const
 {
-    return getSampledCurve().sample(x);
+    return curveNetPlotValue(getSampledCurve(), stridedCurve(), x);
 }
 
 bool
@@ -620,7 +789,7 @@ const CurveNetPlotGeometry&
 CurveNetCurveGui::plotGeometry(const CurveNetPlotView& view)
 {
     if (!_geometryValid || (view != _geometryView)) {
-        buildCurveNetPlot(getSampledCurve(), view, &_geometry);
+        buildCurveNetPlot(getSampledCurve(), stridedCurve(), view, &_geometry);
         _geometryView = view;
         _geometryValid = true;
         ++_plotBuilds;

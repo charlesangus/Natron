@@ -273,6 +273,7 @@ describeOnFrame(const CurveNetSampleSet::SampledCurve& base,
     description.name = base.name();
     description.startFrame = frameCurve.startFrame();
     description.sampleRate = frameCurve.sampleRate();
+    description.sampleStride = frameCurve.sampleStride();
     description.fps = frameCurve.fps();
     description.interpolation = base.interpolation();
     description.extendLeft = base.extendLeft();

@@ -120,6 +120,20 @@ class CurveNetCookable;
  *    range is not its own, is cached under its content hash and the frames asked of it, so that
  *    asking for other frames cooks again and asking for the same ones does not.
  *  - Their newest set is also cached under the content hash alone, which is what lookup() finds.
+ *
+ * Views cooked apart
+ *  - A subscription whose extra demand has a step above 1 (CurveNetDemand::step), or asks for
+ *    every frame far from the project range, asks for the project range at every frame, as any
+ *    other does, and for its extra frames in a cook of their own: one per step, and one for the
+ *    far views of every frame, each shared by the subscriptions asking for it, with its own
+ *    records and tasks. Cooking those with the project range would cook every frame between.
+ *    The subscriber sees that cook's set as Published::viewSet.
+ *  - The step passes up to the inputs unchanged, but a node reading more than a few times the
+ *    samples its view shows reads its inputs at a coarser step, so that the cost of a strided
+ *    cook stays near the width of the view whatever frames it shows.
+ *  - The nodes whose cook does not depend on the frames asked share their sets with the exact
+ *    cooks. The other strided sets are cached under a key holding the step, never under the content
+ *    hash alone, and post no message on the nodes.
  **/
 class CurveNetCookScheduler {
 public:
@@ -130,7 +144,12 @@ public:
         /// The last good set, null before the first. Outdated while cooking or failed.
         CurveNetSampleSetConstPtr set;
 
-        /// A newer set is on its way.
+        /// For a subscription whose extra demand is cooked apart, the last good set of that demand,
+        /// null before the first: it holds the frames asked, every so many for a strided demand,
+        /// while set holds every frame of the project range. Null otherwise.
+        CurveNetSampleSetConstPtr viewSet;
+
+        /// A newer set, or view set, is on its way.
         bool cooking = false;
 
         /// Of the node's own cook, from 0 to 1; 0 while its inputs cook.
@@ -162,11 +181,18 @@ public:
          * The node and everything upstream of it cook again when that changes the frames they are
          * asked for; an empty range asks for the project range alone. Round a view's frames with
          * CurveNetDemand::roundedToBlocks() so that scrolling does not cook at every step. Main
-         * thread.
+         * thread. A demand with a step above 1, or far from the project range, is cooked
+         * apart from it, at that step, into Published::viewSet.
          **/
         void setExtraDemand(const CurveNetDemand& demand);
 
         CurveNetDemand extraDemand() const WARN_UNUSED_RETURN;
+
+        /**
+         * @brief What the subscriber is shown now: CurveNetCookScheduler::published() of the node,
+         * with the view set of a strided extra demand. Main thread.
+         **/
+        Published published() const WARN_UNUSED_RETURN;
 
     private:
         friend class CurveNetCookScheduler;
@@ -234,6 +260,14 @@ public:
      **/
     static void quitCooksOf(const CurveNetCookable* node,
                             bool wait);
+
+    /**
+     * @brief Whether a subscription's extra demand is cooked apart from the project range, into
+     * Published::viewSet: when it is strided, or when cooking it with the project range would
+     * cook more than twice its frames in between.
+     **/
+    static bool isCookedApart(const CurveNetDemand& extraDemand,
+                              const CurveNetDemand& projectRange) WARN_UNUSED_RETURN;
 
 private:
     const std::unique_ptr<CurveNetCache> _cache;

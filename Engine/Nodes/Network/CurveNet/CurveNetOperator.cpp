@@ -271,7 +271,7 @@ toFrames(double value,
          CurveNetUnits units,
          const CurveNetSampleSet::SampledCurve& curve)
 {
-    return toFrames(value, units, curve.sampleRate(), curve.fps());
+    return toFrames(value, units, curve.nativeSampleRate(), curve.fps());
 }
 
 double
@@ -289,6 +289,7 @@ curveContext(const CurveNetCookContext& context,
 
     settings.startFrame = curve.startFrame();
     settings.sampleRate = curve.sampleRate();
+    settings.sampleStride = curve.sampleStride();
     settings.fps = curve.fps();
     settings.sampleCount = std::max<std::size_t>(1, curve.sampleCount());
     settings.endFrame = curve.frameAtIndex((double)(settings.sampleCount - 1));
@@ -382,6 +383,7 @@ namespace {
         description.extendRight = curve.extendRight();
         description.defaultValue = curve.defaultValue();
         description.unbounded = curve.isUnbounded();
+        description.sampleStride = curve.sampleStride();
 
         return description;
     }

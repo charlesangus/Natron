@@ -520,38 +520,127 @@ TEST(CurveNetPlot, UnboundedCurvesDrawNoExtension)
 TEST(CurveNetViewDemand, ViewsPastTheProjectRangeAskForWholeBlocks)
 {
     const CurveNetDemand project = CurveNetDemand::frames(1., 100.);
+    const int columns = 1000;
 
-    EXPECT_TRUE(curveNetViewDemand(CurveNetDemand::frames(5., 90.), project, CurveNetDemand()).isEmpty());
-    EXPECT_TRUE(curveNetViewDemand(CurveNetDemand(), project, CurveNetDemand()).isEmpty());
+    EXPECT_TRUE(curveNetViewDemand(CurveNetDemand::frames(5., 90.), project, CurveNetDemand(), columns).isEmpty());
+    EXPECT_TRUE(curveNetViewDemand(CurveNetDemand(), project, CurveNetDemand(), columns).isEmpty());
 
-    const CurveNetDemand past = curveNetViewDemand(CurveNetDemand::frames(400., 500.), project, CurveNetDemand());
+    const CurveNetDemand past = curveNetViewDemand(CurveNetDemand::frames(400., 500.), project, CurveNetDemand(), columns);
     EXPECT_EQ(CurveNetDemand::frames(256., 512.), past);
-    EXPECT_EQ(CurveNetDemand::frames(-256., 0.), curveNetViewDemand(CurveNetDemand::frames(-200., -100.), project, CurveNetDemand()));
+    EXPECT_EQ(CurveNetDemand::frames(-256., 0.), curveNetViewDemand(CurveNetDemand::frames(-200., -100.), project, CurveNetDemand(), columns));
 
     // Showing only frames already asked for, or in the project range, asks for nothing new.
-    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(410., 505.), project, past));
-    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(50., 480.), project, past));
-    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(450., 460.), project, past));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(410., 505.), project, past, columns));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(50., 480.), project, past, columns));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(450., 460.), project, past, columns));
 
-    EXPECT_EQ(CurveNetDemand::frames(768., 1280.), curveNetViewDemand(CurveNetDemand::frames(1000., 1100.), project, past));
-    EXPECT_EQ(CurveNetDemand::frames(0., 4096.), curveNetViewDemand(CurveNetDemand::frames(500., 3500.), project, past));
+    EXPECT_EQ(CurveNetDemand::frames(768., 1280.), curveNetViewDemand(CurveNetDemand::frames(1000., 1100.), project, past, columns));
+    EXPECT_EQ(CurveNetDemand::frames(0., 4096.).strided(4.), curveNetViewDemand(CurveNetDemand::frames(500., 3500.), project, past, columns));
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
-    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(nan, 600.), project, past));
-    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(-inf, inf), project, past));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(nan, 600.), project, past, columns));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(-inf, inf), project, past, columns));
 
     // Two blocks hold any view, so at any zoom the frames asked for stay within four times those shown.
     for (double span = 1.; span < 1e12; span *= 3.7) {
         for (double start : { 150., 1e6 + 0.5, -3. * span }) {
             const CurveNetDemand view = CurveNetDemand::frames(start, start + span);
-            const CurveNetDemand demand = curveNetViewDemand(view, project, CurveNetDemand());
+            const CurveNetDemand demand = curveNetViewDemand(view, project, CurveNetDemand(), columns);
             ASSERT_FALSE(demand.isEmpty()) << span << " from " << start;
             EXPECT_LE(demand.startFrame, view.startFrame) << span << " from " << start;
             EXPECT_GE(demand.endFrame, view.endFrame) << span << " from " << start;
             EXPECT_LE(demand.endFrame - demand.startFrame, std::max(4. * span, 2. * kCurveNetViewMinBlockFrames)) << span << " from " << start;
+            EXPECT_LE((demand.endFrame - demand.startFrame) / demand.step, std::max(4. * columns, 2. * kCurveNetViewMinBlockFrames)) << span << " from " << start;
+            EXPECT_EQ(span <= columns, demand.step == 1.) << span << " from " << start;
         }
     }
+}
+
+TEST(CurveNetViewDemand, WideViewsAskForAboutOneSamplePerPixel)
+{
+    const CurveNetDemand project = CurveNetDemand::frames(1., 100.);
+    const int columns = 1000;
+
+    EXPECT_EQ(1., curveNetViewStep(1000., columns));
+    EXPECT_EQ(2., curveNetViewStep(1001., columns));
+    EXPECT_EQ(16384., curveNetViewStep(1e7, columns));
+    EXPECT_EQ(1., curveNetViewStep(1e7, 0));
+    EXPECT_EQ(1., curveNetViewStep(std::numeric_limits<double>::infinity(), columns));
+
+    const CurveNetDemand wide = curveNetViewDemand(CurveNetDemand::frames(1e6, 1.1e7), project, CurveNetDemand(), columns);
+    EXPECT_EQ(16384., wide.step);
+    EXPECT_LE(wide.startFrame, 1e6);
+    EXPECT_GE(wide.endFrame, 1.1e7);
+    EXPECT_LE((wide.endFrame - wide.startFrame) / wide.step, 4. * columns);
+    EXPECT_TRUE(CurveNetCookScheduler::isCookedApart(wide, project));
+
+    // Zooming by less than a factor of two keeps the step and what was cooked at it.
+    EXPECT_EQ(wide, curveNetViewDemand(CurveNetDemand::frames(2e6, 1.4e7), project, wide, columns));
+    EXPECT_EQ(wide, curveNetViewDemand(CurveNetDemand::frames(3e6, 1.2e7), project, wide, columns));
+
+    // Where single frames show, every frame is asked for again, and cooked apart from the project
+    // range rather than with every frame between.
+    const CurveNetDemand close = curveNetViewDemand(CurveNetDemand::frames(5e6, 5e6 + 500.), project, wide, columns);
+    EXPECT_EQ(1., close.step);
+    EXPECT_LE(close.startFrame, 5e6);
+    EXPECT_GE(close.endFrame, 5e6 + 500.);
+    EXPECT_LE(close.endFrame - close.startFrame, 4. * 500.);
+    EXPECT_TRUE(CurveNetCookScheduler::isCookedApart(close, project));
+    EXPECT_FALSE(CurveNetCookScheduler::isCookedApart(CurveNetDemand::frames(256., 512.), project));
+}
+
+TEST(CurveNetCurveGuiPlot, StridedSamplesJoinTheExactOnes)
+{
+    // Frames 0 to 10 every frame, and every 100 frames from -1000 to 1000.
+    CurveNetDescription exactCurve;
+    exactCurve.name = "c";
+    exactCurve.startFrame = 0.;
+    exactCurve.sampleRate = 24.;
+    exactCurve.fps = 24.;
+    exactCurve.unbounded = true;
+    exactCurve.interpolation = CurveNetInterpolation::Linear;
+    for (int i = 0; i <= 10; ++i) {
+        exactCurve.samples.push_back(i);
+    }
+    CurveNetDescription coarseCurve = exactCurve;
+    coarseCurve.startFrame = -1000.;
+    coarseCurve.sampleRate = 24. / 100.;
+    coarseCurve.sampleStride = 100.;
+    coarseCurve.samples.clear();
+    for (int i = 0; i <= 20; ++i) {
+        coarseCurve.samples.push_back(-1000. + 100. * i);
+    }
+    CurveNetSampleSet exactSet, coarseSet;
+    std::string error;
+    ASSERT_TRUE(exactSet.addCurve(std::move(exactCurve), &error)) << error;
+    ASSERT_TRUE(coarseSet.addCurve(std::move(coarseCurve), &error)) << error;
+    const CurveNetSampleSet::SampledCurve& exact = exactSet.curve(0);
+    const CurveNetSampleSet::SampledCurve& coarse = coarseSet.curve(0);
+
+    EXPECT_EQ(5., curveNetPlotValue(exact, &coarse, 5.));
+    EXPECT_EQ(-700., curveNetPlotValue(exact, &coarse, -700.));
+    EXPECT_EQ(300., curveNetPlotValue(exact, &coarse, 300.));
+    // Between the last exact sample and the next strided one, a straight line.
+    EXPECT_NEAR(-50., curveNetPlotValue(exact, &coarse, -50.), 1e-12);
+    EXPECT_NEAR(10. + 0.5 * (100. - 10.), curveNetPlotValue(exact, &coarse, 55.), 1e-12);
+    EXPECT_EQ(10., curveNetPlotValue(exact, nullptr, 55.));
+
+    CurveNetPlotGeometry alone, joined;
+    const CurveNetPlotView view = makeView(-1000., 1000., -1000., 1000., 400, 200);
+    buildCurveNetPlot(exact, view, &alone);
+    buildCurveNetPlot(exact, &coarse, view, &joined);
+    EXPECT_FALSE(joined.lines.empty());
+    EXPECT_TRUE(joined.extendLines.empty());
+    // Every point drawn between the first and the last sample lies on the line through them, y = x.
+    for (std::size_t i = 0; i + 1 < joined.lines.size(); i += 2) {
+        const double x = view.left + joined.lines[i] * (view.right - view.left) / view.columns;
+        const double y = view.bottom + joined.lines[i + 1] * (view.top - view.bottom) / view.rows;
+        if (std::fabs(x) <= 995.) {
+            EXPECT_NEAR(x, y, 15.) << i;
+        }
+    }
+    EXPECT_NE(alone.lines, joined.lines);
 }
 
 namespace {
@@ -995,4 +1084,67 @@ TEST_F(CurveNetEditorContextTest, TheViewAsksForRealValuesPastTheProjectRange)
     EXPECT_EQ(CurveNetDemand::frames(768., 1280.), _curves->viewDemand());
     ASSERT_TRUE(pumpUntil([&]() { return curve->getSampledCurve().endFrame() >= 1100. && !scheduler->published(wave).cooking; }));
     EXPECT_NEAR(waveAt(1050.), curve->evaluate(false, 1050.), 1e-9);
+}
+
+TEST_F(CurveNetEditorContextTest, AWideViewCooksAboutOneSamplePerPixel)
+{
+    const double fps = 24.;
+    const int columns = 1000;
+    KnobInt* const range = dynamic_cast<KnobInt*>(_app->getProject()->getKnobByName("frameRange").get());
+    KnobDouble* const frameRate = dynamic_cast<KnobDouble*>(_app->getProject()->getKnobByName("frameRate").get());
+    ASSERT_TRUE(range != nullptr);
+    ASSERT_TRUE(frameRate != nullptr);
+    range->setValue(1, ViewSpec::all(), 0);
+    range->setValue(100, ViewSpec::all(), 1);
+    frameRate->setValue(fps);
+    const NodePtr container = create(PLUGINID_NATRON_CURVENETWORK, _app->getProject());
+    ASSERT_TRUE(bool(container));
+    const NodePtr wave = create(PLUGINID_CURVE_WAVE, std::dynamic_pointer_cast<NodeCollection>(container->getEffectInstance()));
+    ASSERT_TRUE(bool(wave));
+    CurveNetCookScheduler* const scheduler = _app->getCurveNetCookScheduler();
+    ASSERT_TRUE(scheduler != nullptr);
+    const auto waveAt = [&](double frame) { return std::sin(2. * std::acos(-1.) * frame / fps); };
+
+    makeContext(wave);
+    ASSERT_TRUE(pumpUntil([&]() { return curvesItem()->childCount() == 1; }));
+    const CurveNetCurveGuiPtr curve = select(curvesItem()->child(0));
+    ASSERT_TRUE(bool(curve));
+
+    _curves->setViewFrames(1e6, 1.1e7, columns);
+    EXPECT_EQ(16384., _curves->viewDemand().step);
+    ASSERT_TRUE(pumpUntil([&]() {
+        const CurveNetSampleSet::SampledCurve* strided = curve->stridedCurve();
+
+        return strided && (strided->sampleStride() > 1.) && (strided->endFrame() >= 1.1e7);
+    }));
+    const CurveNetSampleSet::SampledCurve* const wide = curve->stridedCurve();
+    EXPECT_LE(wide->startFrame(), 1e6);
+    EXPECT_LE(wide->sampleCount(), std::size_t(4 * columns));
+    EXPECT_EQ(16384., wide->sampleStride());
+    for (std::size_t i = 0; i < wide->sampleCount(); ++i) {
+        const double frame = wide->frameAtIndex(static_cast<double>(i));
+        EXPECT_EQ(frame, std::round(frame)) << i;
+        EXPECT_NEAR(waveAt(frame), wide->samples()[i], 1e-6) << frame;
+        if (frame > 1000.) {
+            EXPECT_NEAR(waveAt(frame), curve->evaluate(false, frame), 1e-6) << frame;
+        }
+    }
+    // The project range is still cooked at every frame, and the view's frames apart from it.
+    EXPECT_LT(curve->getSampledCurve().endFrame(), 1000.);
+    EXPECT_NEAR(waveAt(13.), curve->evaluate(false, 13.), 1e-9);
+
+    // Zoomed in to where single frames show, every frame is cooked again.
+    _curves->setViewFrames(5e6, 5e6 + 500., columns);
+    EXPECT_EQ(1., _curves->viewDemand().step);
+    ASSERT_TRUE(pumpUntil([&]() {
+        const CurveNetSampleSet::SampledCurve* strided = curve->stridedCurve();
+
+        return strided && (strided->sampleStride() == 1.) && (strided->startFrame() <= 5e6) && (strided->endFrame() >= 5e6 + 500.) && !scheduler->published(wave).cooking;
+    }));
+    const CurveNetSampleSet::SampledCurve* const close = curve->stridedCurve();
+    EXPECT_LE(close->sampleCount(), std::size_t(4 * 500 + 1));
+    for (double frame = 5e6; frame <= 5e6 + 500.; frame += 1.) {
+        EXPECT_NEAR(waveAt(frame), curve->evaluate(false, frame), 1e-6) << frame;
+    }
+    EXPECT_LT(curve->getSampledCurve().endFrame(), 1000.);
 }

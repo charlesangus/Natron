@@ -411,3 +411,107 @@ TEST_F(CurveNetDemandTest, AlignedInputsReadTheSameFrames)
     expectProjectFramesMatch(wide, expected, 0., 0);
     expectProjectFramesMatch(wide, expected, 0., 1);
 }
+
+namespace {
+// The view set of subscription once one holding frames ending at or past end, at step, has come.
+CurveNetSampleSetConstPtr
+viewSetOf(CurveNetCookScheduler::Subscription* subscription,
+          double step,
+          double end,
+          const std::function<bool(const std::function<bool()>&)>& pump)
+{
+    const auto ready = [&]() {
+        const CurveNetCookScheduler::Published published = subscription->published();
+        if (!published.viewSet || published.cooking || (published.viewSet->curveCount() == 0)) {
+            return false;
+        }
+        const CurveNetSampleSet::SampledCurve& curve = published.viewSet->curve(0);
+        return (curve.fps() / curve.sampleRate() == step) && (curve.endFrame() >= end);
+    };
+    EXPECT_TRUE(pump(ready));
+
+    return ready() ? subscription->published().viewSet : CurveNetSampleSetConstPtr();
+}
+} // namespace
+
+TEST_F(CurveNetDemandTest, StridedViewsCookEverySoManyFramesApart)
+{
+    const NodePtr wave = unboundedWave();
+    CurveNetCookScheduler::Subscription* const coarse = subscribe(wave);
+    CurveNetCookScheduler::Subscription* const fine = subscribe(wave);
+    const CurveNetSampleSetConstPtr exact = cooked(wave);
+    ASSERT_TRUE(exact != nullptr);
+
+    const double step = 16384.;
+    coarse->setExtraDemand(CurveNetDemand::frames(0., 16777216.).strided(step));
+    const CurveNetSampleSetConstPtr strided = viewSetOf(coarse, step, 16777216., &pumpUntil);
+    ASSERT_TRUE(strided != nullptr);
+    const CurveNetSampleSet::SampledCurve& curve = strided->curve(0);
+    EXPECT_TRUE(curve.isUnbounded());
+    EXPECT_LE(curve.startFrame(), 0.);
+    EXPECT_LE(curve.sampleCount(), 2048u);
+    // Samples on the project range's own grid, so that they fall on whole frames.
+    EXPECT_EQ(0., std::fmod(curve.startFrame() - kFirstFrame, step));
+    // The project range alone is still cooked at every frame.
+    ASSERT_TRUE(scheduler().published(wave).set != nullptr);
+    EXPECT_EQ(kLastFrame, scheduler().published(wave).set->curve(0).endFrame());
+    expectProjectFramesMatch(scheduler().published(wave).set, exact);
+
+    // Every frame around a few of the strided samples, cooked on their own, reads the same there.
+    for (std::size_t i : { std::size_t(3), curve.sampleCount() / 2, curve.sampleCount() - 2 }) {
+        const double frame = curve.frameAtIndex((double)i);
+        fine->setExtraDemand(CurveNetDemand::frames(frame - 4., frame + 4.));
+        const CurveNetSampleSetConstPtr around = viewSetOf(fine, 1., frame + 4., &pumpUntil);
+        ASSERT_TRUE(around != nullptr) << frame;
+        EXPECT_LE(around->curve(0).sampleCount(), 2048u);
+        EXPECT_NEAR(around->curve(0).sample(frame), curve.samples()[i], 1e-9) << frame;
+    }
+}
+
+TEST_F(CurveNetDemandTest, ShiftedStridedSamplesAreExactWhereTheyLand)
+{
+    const NodePtr source = unboundedWave();
+    const NodePtr shift = operatorOn(PLUGINID_CURVE_SHIFT, source, [](const NodePtr& node) {
+        set(node, kCurveNetShiftParamUnitValues, (double)CurveNetUnitValues::RelativeToStartEnd);
+        set(node, kCurveNetOperatorParamUnits, (double)CurveNetUnits::Frames);
+        set(node, kCurveNetShiftParamStart, 50.);
+    });
+    CurveNetCookScheduler::Subscription* const coarse = subscribe(shift);
+    CurveNetCookScheduler::Subscription* const fine = subscribe(source);
+    ASSERT_TRUE(cooked(shift) != nullptr);
+
+    const double step = 4096.;
+    coarse->setExtraDemand(CurveNetDemand::frames(-4194304., 0.).strided(step));
+    const CurveNetSampleSetConstPtr strided = viewSetOf(coarse, step, 0., &pumpUntil);
+    ASSERT_TRUE(strided != nullptr);
+    const CurveNetSampleSet::SampledCurve& curve = strided->curve(0);
+    EXPECT_LE(curve.startFrame(), -4194304.);
+    EXPECT_LE(curve.sampleCount(), 2048u);
+
+    const std::size_t i = curve.sampleCount() / 3;
+    const double frame = curve.frameAtIndex((double)i);
+    fine->setExtraDemand(CurveNetDemand::frames(frame - 54., frame - 46.));
+    const CurveNetSampleSetConstPtr around = viewSetOf(fine, 1., frame - 46., &pumpUntil);
+    ASSERT_TRUE(around != nullptr);
+    EXPECT_NEAR(around->curve(0).sample(frame - 50.), curve.samples()[i], 1e-9) << frame;
+}
+
+TEST_F(CurveNetDemandTest, HistoryUnderAFarViewStaysWithinTheViewsSamples)
+{
+    const NodePtr area = operatorOn(PLUGINID_CURVE_AREA, unboundedWave(), nullptr);
+    CurveNetCookScheduler::Subscription* const subscription = subscribe(area);
+    const CurveNetSampleSetConstPtr exact = cooked(area);
+    ASSERT_TRUE(exact != nullptr);
+
+    // Every frame of a short view far past the project range, which Area reads from the project start.
+    subscription->setExtraDemand(CurveNetDemand::frames(1e8, 1e8 + 512.));
+    ASSERT_TRUE(pumpUntil([&]() {
+        const CurveNetCookScheduler::Published published = subscription->published();
+
+        return published.viewSet && !published.cooking && (published.viewSet->curveCount() == 1);
+    }));
+    const CurveNetSampleSet::SampledCurve& curve = subscription->published().viewSet->curve(0);
+    EXPECT_LE(curve.sampleCount(), 4096u);
+    EXPECT_GE(curve.endFrame(), 1e8);
+    expectProjectFramesMatch(scheduler().published(area).set, exact);
+}

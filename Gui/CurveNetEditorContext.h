@@ -54,17 +54,30 @@ class CurveNetTreeItem;
 const double kCurveNetViewMinBlockFrames = 256.;
 
 /**
- * @brief The extra demand a view of the frames in view asks of the node it shows, given the
- * project range and the extra demand asked so far, current. That stays while it and the project
- * range hold the view, so that a view showing only frames already asked for cooks nothing.
- * Otherwise the view is rounded out to blocks of the least power of two frames, and at least
- * kCurveNetViewMinBlockFrames, that is no shorter than the view: two blocks at most hold it,
- * so the frames cooked stay within four times those shown at any zoom, and panning asks for new
- * ones once per block. An empty or non-finite view keeps current.
+ * @brief The frames per sample a view of span frames over columns pixels asks for: 1 while a
+ * pixel shows no more than a frame, else the least power of two frames that is no less than those
+ * of a pixel, so that zooming by less than a factor of two keeps the step and the cooks made at it.
+ * Columns of 0 or less, or a span that is not finite, ask for every frame.
+ **/
+double curveNetViewStep(double span,
+                        int columns) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The extra demand a view of the frames in view, columns pixels wide, asks of the node it
+ * shows, given the project range and the extra demand asked so far, current. That stays while the
+ * project range holds the view, or it holds the view at the same step, so that a view showing only
+ * frames already asked for cooks nothing. Otherwise the view is rounded out to blocks of the least power of two
+ * frames, and at least kCurveNetViewMinBlockFrames, that is no shorter than the view: two blocks
+ * at most hold it, so the frames cooked stay within four times those shown at any zoom, and
+ * panning asks for new ones once per block. The demand has the step of curveNetViewStep(): past a
+ * frame per pixel the scheduler cooks it at that step apart from the project range, which stays
+ * exact at every frame, so that the samples cooked stay within four per pixel at any zoom. An
+ * empty or non-finite view keeps current.
  **/
 CurveNetDemand curveNetViewDemand(const CurveNetDemand& view,
                                   const CurveNetDemand& project,
-                                  const CurveNetDemand& current) WARN_UNUSED_RETURN;
+                                  const CurveNetDemand& current,
+                                  int columns) WARN_UNUSED_RETURN;
 
 /**
  * @brief The "Curves" row the curve editor shows under a curve node, or under a
@@ -147,11 +160,13 @@ public:
 
     /**
      * @brief Asks the followed node for the frames from left to right too, per
-     * curveNetViewDemand(), so that its unbounded curves hold real values wherever the editor
-     * looks. The curve widget's view does this by itself.
+     * curveNetViewDemand() over columns pixels, the curve widget's width for 0 or less, so that
+     * its unbounded curves hold real values wherever the editor looks. The curve widget's view
+     * does this by itself.
      **/
     void setViewFrames(double left,
-                       double right);
+                       double right,
+                       int columns = 0);
 
     /**
      * @brief The extra demand the view asks of the followed node now; empty for the project
@@ -199,6 +214,7 @@ private:
     QTimer _missingOutputTimer;
     QTimer _viewDemandTimer; //< runs while a change of the view's demand would come too soon
     CurveNetDemand _viewFrames; //< the frames the editor shows, empty before it is known
+    int _viewColumns; //< the pixels they are shown over
     CurveNetDemand _viewDemand;
     std::vector<CurveNetTreeItem*> _selectedWhileDetached;
     bool _groupSelectedWhileDetached;

@@ -117,6 +117,8 @@ struct CurveNetAlignment {
     double startFrame = 1.;
     double endFrame = 1.;
     double sampleRate = 24.;
+    /// As CurveNetDescription::sampleStride, from the input whose rate the frame takes.
+    double sampleStride = 1.;
     double fps = 24.;
     std::size_t sampleCount = 1;
     /// The curves made are unbounded, as CurveNetDescription::unbounded.

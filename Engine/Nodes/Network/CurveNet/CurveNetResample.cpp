@@ -200,7 +200,15 @@ CurveNetResample::cook(const CurveNetCookContext& context,
 
     const CurveNetOperator::CurveFunction fn = [&](const CurveNetSampleSet::SampledCurve& in, CurveNetDescription* outCurve, std::string* curveError) {
         const double inRate = in.sampleRate();
-        const double outRate = newRate ? rate : inRate;
+        double outRate = newRate ? rate : inRate;
+        if (newRate && (in.sampleStride() > 1.)) {
+            // A wide view's samples stay as far apart as the input's, on the new rate's grid.
+            const double stride = std::floor(rate / inRate + 1e-9);
+            if (stride >= 2.) {
+                outRate = rate / stride;
+                outCurve->sampleStride = stride;
+            }
+        }
         outCurve->sampleRate = outRate;
         const std::size_t n = in.sampleCount();
         if (n == 0) {

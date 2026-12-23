@@ -607,6 +607,7 @@ CurveNetMath::cook(const CurveNetCookContext& context,
         CurveNetCookSettings frame = context.settings();
         frame.startFrame = aligned.startFrame;
         frame.sampleRate = aligned.sampleRate;
+        frame.sampleStride = aligned.sampleStride;
         frame.fps = aligned.fps;
         frame.sampleCount = aligned.sampleCount;
         frame.endFrame = aligned.frame(aligned.sampleCount - 1);

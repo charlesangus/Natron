@@ -42,10 +42,17 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief A closed range of frames a cook is asked for: a curve must hold the values of every frame
  * from startFrame to endFrame. Empty when endFrame is less than startFrame, which asks for nothing.
+ *
+ * A step above 1 asks for samples at most step frames apart rather than for every frame, as a view
+ * too wide to show single frames does: an unbounded curve then holds every so many of its samples,
+ * exact at their own frames (CurveNetNode::applyDemand()).
  **/
 struct CurveNetDemand {
     double startFrame = 0.;
     double endFrame = -1.;
+
+    /// Frames per sample asked for; 1 asks for every frame.
+    double step = 1.;
 
     static CurveNetDemand frames(double start,
                                  double end)
@@ -59,7 +66,18 @@ struct CurveNetDemand {
 
     bool isEmpty() const { return !(endFrame >= startFrame); }
 
-    /// The smallest range holding both; an empty range adds nothing.
+    bool isStrided() const { return step > 1.; }
+
+    /// The same frames at another step; a step below 1, or not a number, is taken as 1.
+    CurveNetDemand strided(double newStep) const
+    {
+        CurveNetDemand ret = *this;
+        ret.step = (newStep > 1.) ? newStep : 1.;
+
+        return ret;
+    }
+
+    /// The smallest range holding both, at the finer of their steps; an empty range adds nothing.
     CurveNetDemand united(const CurveNetDemand& other) const
     {
         if (other.isEmpty()) {
@@ -69,19 +87,19 @@ struct CurveNetDemand {
             return other;
         }
 
-        return frames(std::min(startFrame, other.startFrame), std::max(endFrame, other.endFrame));
+        return frames(std::min(startFrame, other.startFrame), std::max(endFrame, other.endFrame)).strided(std::min(step, other.step));
     }
 
     CurveNetDemand shifted(double offset) const
     {
-        return isEmpty() ? *this : frames(startFrame + offset, endFrame + offset);
+        return isEmpty() ? *this : frames(startFrame + offset, endFrame + offset).strided(step);
     }
 
     /// before frames more at the start and after more at the end; negative amounts are taken as 0.
     CurveNetDemand widened(double before,
                            double after) const
     {
-        return isEmpty() ? *this : frames(startFrame - std::max(0., before), endFrame + std::max(0., after));
+        return isEmpty() ? *this : frames(startFrame - std::max(0., before), endFrame + std::max(0., after)).strided(step);
     }
 
     /**
@@ -95,12 +113,12 @@ struct CurveNetDemand {
             return *this;
         }
 
-        return frames(std::floor(startFrame / blockFrames) * blockFrames, std::ceil(endFrame / blockFrames) * blockFrames);
+        return frames(std::floor(startFrame / blockFrames) * blockFrames, std::ceil(endFrame / blockFrames) * blockFrames).strided(step);
     }
 
     bool operator==(const CurveNetDemand& other) const
     {
-        return (isEmpty() && other.isEmpty()) || (startFrame == other.startFrame && endFrame == other.endFrame);
+        return (isEmpty() && other.isEmpty()) || (startFrame == other.startFrame && endFrame == other.endFrame && step == other.step);
     }
 
     bool operator!=(const CurveNetDemand& other) const { return !(*this == other); }
@@ -122,6 +140,11 @@ struct CurveNetCookSettings {
 
     /// Samples per second.
     double sampleRate = 24.;
+
+    /// How many samples of the node's own rate each sample stands for, 1 but for a strided
+    /// demand (CurveNetDemand::step): the samples are those of sampleRate * sampleStride, every
+    /// sampleStride-th of them kept.
+    double sampleStride = 1.;
 
     /// Project frames per second.
     double fps = 24.;
@@ -232,6 +255,7 @@ public:
         description.extendRight = _settings.extendRight;
         description.defaultValue = _settings.defaultValue;
         description.unbounded = _settings.unbounded;
+        description.sampleStride = _settings.sampleStride;
 
         return description;
     }

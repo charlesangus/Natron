@@ -150,7 +150,9 @@ double toSamples(double value,
                  CurveNetUnits units,
                  const CurveNetSampleSet::SampledCurve& curve);
 
-/// The same time in frames.
+/// The same time in frames. Of a curve, a count of samples is of its native rate
+/// (SampledCurve::nativeSampleRate()), so that a time keeps its length on a strided curve;
+/// toSamples() of a curve counts the samples it holds.
 double toFrames(double value,
                 CurveNetUnits units,
                 double sampleRate,

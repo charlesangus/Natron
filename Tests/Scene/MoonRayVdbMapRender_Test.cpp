@@ -32,8 +32,8 @@
 #include <cstddef>
 #include <fstream>
 #include <iostream>
-#include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -48,8 +48,6 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
-
-#include <sys/stat.h>
 
 #include "Engine/Geo/GeoOpenVDB.h"
 
@@ -616,18 +614,14 @@ TEST_F(MoonRayVdbMapRenderTest, GoldenAGraphVdbThroughABuilderInputGlows)
 }
 
 namespace {
-// The .vdb files of the VDB cache directory by name, with their inode. A file reused is only
-// touched, its mtime set, whereas writing one goes through a temporary file and a new inode.
-std::map<std::string, ino_t>
+// The names of the .vdb files of the VDB cache directory.
+std::set<std::string>
 vdbCacheFiles()
 {
-    std::map<std::string, ino_t> files;
+    std::set<std::string> files;
     const QDir dir(QString::fromStdString(geoVDBCacheDirectory()));
     for (const QFileInfo& info : dir.entryInfoList(QStringList() << QString::fromUtf8("*.vdb"), QDir::Files)) {
-        struct stat st;
-        if (::stat(info.absoluteFilePath().toStdString().c_str(), &st) == 0) {
-            files[info.fileName().toStdString()] = st.st_ino;
-        }
+        files.insert(info.fileName().toStdString());
     }
 
     return files;
@@ -770,18 +764,24 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyGlowsOnAVolumeReadFromAFile)
     if (HasFatalFailure()) {
         return;
     }
+    // render() empties the VDB cache directory on both sides of a render, so a second render that
+    // syncs the fields again writes the combined file anew, under the same name as it is named by
+    // its content.
+    std::set<std::string> written;
     MoonRayRender rendered;
-    ASSERT_TRUE(render(&rendered));
+    ASSERT_TRUE(render(&rendered, nullptr, 1., [&]() { written = vdbCacheFiles(); }));
     saveForReview(rendered.rgba, "blackbody-file");
     expectOnlyTheTemperatureSkip(rendered.warning, kFileVolume);
     expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
-    const std::map<std::string, ino_t> written = vdbCacheFiles();
     ASSERT_FALSE(written.empty()) << "the render wrote no combined file to " << geoVDBCacheDirectory();
 
+    std::set<std::string> rewritten;
     MoonRayRender again;
-    ASSERT_TRUE(render(&again));
+    ASSERT_TRUE(render(&again, nullptr, 1., [&]() { rewritten = vdbCacheFiles(); }));
     expectOnlyTheTemperatureSkip(again.warning, kFileVolume);
-    EXPECT_EQ(written, vdbCacheFiles()) << "the second render wrote a file again";
+    for (const std::string& name : rewritten) {
+        EXPECT_EQ(1u, written.count(name)) << "the second render wrote another file: " << name;
+    }
     const Glow first = glowIn(rendered.rgba, 0, kFrame - 1);
     const Glow second = glowIn(again.rgba, 0, kFrame - 1);
     ASSERT_GT(first.luminance(), 0.);

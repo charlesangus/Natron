@@ -29,14 +29,14 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 
 ## Phase 1011.1: Repro
 
-- [ ] M1011.P1.T1 — Compare viewer SDF meshes with VDB Convert's for CSG results
+- [x] M1011.P1.T1 — Compare viewer SDF meshes with VDB Convert's for CSG results
   - files: Tests/GeoVDBDisplayMesh_Test.cpp
   - approach: Build two overlapping sphere level sets with the same code VDB From Polygons uses (grep `GeoVDBConvert.h`). Combine them with the VDBCombine union, intersection and difference operations (grep `Engine/Nodes/Geometry/VDBCombine.cpp` for the shared helper; call it, don't re-implement the CSG). For the single sphere and each result, mesh with `geoMeshVDBForDisplay` at adaptivity 0 and with `geoSdfToPolygons`, and compare point count, polygon count and bounds within a voxel. These cases should pass, which shows the mesher itself is sound. Record the outcome as a milestone decision. If any case fails, the mesher or the CSG is at fault: record that and ask the PM to re-plan before P2. Bundled gtest is old: no GTEST_SKIP, no ASSERT_TRUE(ptr).
   - verify: the new tests build and their results are recorded in `## Decisions`.
   - size: M
   - notes: tests ViewerMatchesConvertFor{APolygonSphere,SdfUnion,SdfIntersection,SdfDifference} in b2bebcc9b8 (CSG through public VDBCombine::apply). Point-count equality may differ for a non-bug reason (geoSdfToPolygons appends its own points); check before reading a failure as a mesher bug.
 
-- [ ] M1011.P1.T2 — Reproduce the junk and find which stage corrupts it
+- [x] M1011.P1.T2 — Reproduce the junk and find which stage corrupts it
   - files: Tests/gui/m1011_sdf_junk_repro.py (model on Tests/gui/f22_sdf_display.py), a test-only accessor in Gui/GeoDisplay.cpp if Python can't read the overlay prim
   - approach: Build sphere → VDBFromPolygons, then VDBCombine union, intersection and difference with a second, offset sphere. View each node, then edit it while meshing runs: move sphere B, change the voxel size, switch operations, and toggle between nodes. After each idle, read the isosurface prim the viewer serves (points, faceVertexCounts, faceVertexIndices) and check that every index is below the point count and that the counts sum to the index count. Check the arrays match the mesher's cached mesh, and that the point count and bounds match `geoSdfToPolygons` of the same grid. Take a screenshot at each step. Record which stage diverges in `## Decisions`: grid, mesher, `surfaceArrays`, the overlay hand-off, or only what Storm draws while the served arrays are consistent. This is a checkpoint: if the cause is none of the tasks below, the PM re-plans Phase 1011.2 before going on. Follow the PySide wrapper-lifetime rules and pre-seed checkForUpdates=false.
   - verify: the script reproduces the junk on main (screenshot shared with the user) and the finding is recorded.
@@ -93,6 +93,15 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 **Verification gate:** all GeoVDBDisplayMesh, GeoDisplayMarkers and GeoSceneIndex gtests pass in full ctest; a remote gate with `--gui Tests/gui/m1011_sdf_combine_display.py Tests/gui/f22_sdf_display.py` passes; Xvfb screenshots of union, intersection and difference next to their VDB Convert polygon output, taken after the edit-while-meshing steps, show no junk and are shared with the user and approved; PR CI green.
 
 ## Decisions
+
+- 2026-12-23 — P1 results (gate g3, run 51252181923, b2bebcc9b8+1256c925ae):
+  - **P1.T1:** the viewer mesher matches `geoSdfToPolygons` for a sphere and for union, intersection and difference, so the mesher and the CSG are sound.
+  - **P1.T2:** the junk reproduces after edits made while meshing (difference after a voxel-size change, intersection after an operation switch, difference after toggling with an edit). In every failing step:
+    - grid, mesher, `surfaceArrays` and the served prim arrays are all consistent and byte-identical to the reference;
+    - the last points and topology reads Storm made were of the same `set()` version;
+    - yet 10-23% of the drawn pixels are wrong: a fan of long triangles.
+  - So the corruption is downstream of the served data source. Storm is drawing a mix it cached from earlier syncs: the in-place `set()` and its separate dirty notice leave one of its primvars or its topology stale.
+  - Next: P2.T4 (fresh data source per mesh, re-added prim) is the fix. P2.T1 and P2.T3 run alongside it, and P2.T2 is folded into P2.T4's agent because both edit `GeoDisplay.cpp`.
 
 - 2026-12-22 — Claimed by natron-executor-2 at the user's request, an exception to that PM's no-new-work stop. No other doing row's unchecked tasks touch its files.
 

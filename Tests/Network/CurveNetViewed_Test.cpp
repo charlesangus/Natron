@@ -273,3 +273,40 @@ TEST_F(CurveNetViewed, WatchersHearOnlyChanges)
     pumpPosted();
     EXPECT_EQ(settled + 1, heard);
 }
+
+TEST_F(CurveNetViewed, WatchersHearTheCurveViewerGoAndComeBack)
+{
+    networkOf()->setViewedNode(wave);
+    const NodePtr viewerNode = create(PLUGINID_CURVE_VIEWER, inside(), "CurveViewer");
+    CurveNetViewer* const viewer = viewerOf(viewerNode);
+    ASSERT_TRUE(viewer != nullptr);
+    const int first = viewer->revealInput(1);
+    ASSERT_GE(first, 0);
+    EXPECT_TRUE(viewerNode->connectInput(noise, first));
+    pumpPosted();
+
+    int heard = 0;
+    NodePtr heardEditor;
+    const int watch = networkOf()->watchEditorNode([this, &heard, &heardEditor]() {
+        ++heard;
+        heardEditor = networkOf()->getEditorNode();
+    });
+
+    deactivate(viewerNode);
+    pumpPosted();
+    EXPECT_EQ(1, heard);
+    EXPECT_TRUE(heardEditor == wave);
+
+    activate(viewerNode);
+    pumpPosted();
+    EXPECT_EQ(2, heard);
+    EXPECT_TRUE(heardEditor == noise);
+
+    // Destroying a node skips notifyNodeDeactivated(); the editor still has to leave the viewer.
+    viewerNode->destroyNode(true, false);
+    pumpPosted();
+    EXPECT_EQ(3, heard);
+    EXPECT_TRUE(heardEditor == wave);
+
+    networkOf()->unwatchEditorNode(watch);
+}

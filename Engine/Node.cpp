@@ -6539,6 +6539,8 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
 
     if (parentCol && !beingDestroyed) {
         parentCol->notifyNodeDeactivated( shared_from_this() );
+    } else if (parentCol) {
+        parentCol->notifyNodeDestroying(shared_from_this());
     }
 
     if (hideGui && !beingDestroyed) {

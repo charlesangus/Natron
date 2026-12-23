@@ -319,6 +319,13 @@ public:
     virtual void notifyNodeActivated(const NodePtr& /*node*/) {}
 
     /**
+     * @brief Callback called when an active node of the collection is deactivated to be
+     * destroyed, which does not call notifyNodeDeactivated(). The node already says it is being
+     * destroyed and still says it is active.
+     **/
+    virtual void notifyNodeDestroying(const NodePtr& /*node*/) { }
+
+    /**
      * @brief Callback called when an input of the group changed
      **/
     virtual void notifyInputOptionalStateChanged(const NodePtr& /*node*/) {}

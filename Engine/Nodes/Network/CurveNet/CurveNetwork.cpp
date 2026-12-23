@@ -157,6 +157,13 @@ CurveNetwork::notifyNodeDeactivated(const NodePtr& node)
 }
 
 void
+CurveNetwork::notifyNodeDestroying(const NodePtr& node)
+{
+    NetworkBuilder::notifyNodeDestroying(node);
+    requestFollowOutput();
+}
+
+void
 CurveNetwork::requestFollowOutput()
 {
     if (_followRequested) {

@@ -118,6 +118,7 @@ public:
 
     virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE FINAL;
     virtual void notifyNodeDeactivated(const NodePtr& node) OVERRIDE FINAL;
+    virtual void notifyNodeDestroying(const NodePtr& node) OVERRIDE FINAL;
 
     /**
      * @brief Whether node can be the viewed node: an active curve node of this network.

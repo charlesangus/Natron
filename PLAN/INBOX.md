@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g3 (run 51298137846, ae97f4b4ce): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed in shard 2 and on its rerun, and in 1 of 10 repeat iterations (78 s). `NatronUtilityRasterPart4` timed out (300 s) and passed on retry.
+
 - **2026-12-23 · flake · refs M906 · from natron-executor-2**
   M1011 - SDF Viewer Display Fixes gate g7 (run 51292457279, fe6ac891ea): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed twice, including the rerun (49 s abort). `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (2000 ms) and passed on retry. Neither test touches M1011's files.
 - **2026-12-23 · test failure · refs M1011 · from natron-executor-2**

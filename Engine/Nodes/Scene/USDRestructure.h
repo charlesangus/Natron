@@ -36,6 +36,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/ScenePathMapping.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -62,6 +63,8 @@
 #define kUSDRestructureParamParentKind "parentKind"
 #define kUSDRestructureParamReferenceType "referenceType"
 #define kUSDRestructureParamInstanceable "instanceable"
+#define kUSDRestructureParamPivot "pivot"
+#define kUSDRestructureParamCumulative "cumulative"
 
 NATRON_NAMESPACE_ENTER
 
@@ -122,6 +125,12 @@ std::string computeDuplicateName(const std::string& pattern,
  * get. Links inside a match follow each copy through the arc; links from inside a match to
  * outside it keep their targets. A copy name that is not a valid prim name, that holds a prim
  * already or that another copy takes, and a Destination at or under a match are node errors.
+ *
+ * The transform knobs give each copy an xformOp:transform:duplicate op, first in its op order
+ * and so applied after the match's own ops, which follow it. With Cumulative the n-th copy made
+ * (counting from 1, so the match under Source Mode First Duplicate is not one) is transformed n
+ * times over, else once. A match that cannot hold a transform is copied untransformed, with a
+ * warning unless the transform is the identity.
  **/
 class USDRestructure
     : public NativeEffectBase,
@@ -295,6 +304,9 @@ private:
     KnobChoiceWPtr _parentKind;
     KnobChoiceWPtr _referenceType;
     KnobBoolWPtr _instanceable;
+    SceneTransformKnobs _transform;
+    KnobDoubleWPtr _pivot;
+    KnobBoolWPtr _cumulative;
     PrimPatternCache _matches;
     std::unique_ptr<MoveMemo> _moveMemo;
 };

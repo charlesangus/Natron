@@ -65,6 +65,15 @@ const char* const kLocalScene = "#usda 1.0\n"
                                 "def Scope \"existing\"\n{\n}\n"
                                 "def Xform \"other\"\n{\n    def Xform \"a\"\n    {\n    }\n}\n";
 
+const char* const kTransformScene = "#usda 1.0\n"
+                                    "def Xform \"World\"\n{\n"
+                                    "    def Xform \"s\"\n    {\n"
+                                    "        double3 xformOp:scale = (2, 2, 2)\n"
+                                    "        uniform token[] xformOpOrder = [\"xformOp:scale\"]\n"
+                                    "    }\n"
+                                    "    def Scope \"scope\"\n    {\n    }\n"
+                                    "}\n";
+
 const char* const kRenameScene = "#usda 1.0\n"
                                  "def Xform \"World\"\n{\n"
                                  "    def Camera \"cam\"\n    {\n    }\n"
@@ -130,6 +139,15 @@ primAt(const PXR_NS::UsdStageRefPtr& stage,
        const char* path)
 {
     return stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+}
+
+PXR_NS::GfVec3d
+worldTranslationAt(const PXR_NS::UsdStageRefPtr& stage,
+                   const char* path)
+{
+    PXR_NS::UsdGeomXformCache cache;
+
+    return cache.GetLocalToWorldTransform(primAt(stage, path)).ExtractTranslation();
 }
 
 PXR_NS::TfToken
@@ -269,6 +287,24 @@ protected:
         }
 
         return result;
+    }
+
+    // A USDRead of kTransformScene, written into _tmp.
+    NodePtr transformScene()
+    {
+        EXPECT_TRUE(_tmp.isValid());
+        const QString path = _tmp.path() + QString::fromUtf8("/transform.usda");
+        EXPECT_TRUE(writeFile(path, kTransformScene));
+        NodePtr reader = node(PLUGINID_NATRON_USDREAD, "Read1");
+        if (reader) {
+            KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+            EXPECT_TRUE(file != NULL);
+            if (file) {
+                file->setValue(path.toStdString());
+            }
+        }
+
+        return reader;
     }
 
     // A USDRead of kDuplicateScene, written into _tmp.
@@ -923,4 +959,104 @@ TEST_F(USDRestructureTest, ADestinationInsideASourceIsAnError)
     getKnob<KnobBool>(duplicated, kUSDRestructureParamSeparateDestination)->setValue(true);
     getKnob<KnobString>(duplicated, kUSDRestructureParamDestination)->setValue(std::string("/World/a/inner"));
     expectError(duplicated, "/World/a/inner");
+}
+
+TEST_F(USDRestructureTest, CumulativeCopiesStepAlongTheTransform)
+{
+    NodePtr reader = transformScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/s", (int)USDRestructure::eSourceModeDeactivate, 3);
+    ASSERT_TRUE(bool(duplicated));
+    getKnob<KnobDouble>(duplicated, kSceneParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    for (int k = 0; k < 3; ++k) {
+        const std::string path = "/World/s_" + std::to_string(k);
+        EXPECT_EQ(PXR_NS::GfVec3d(k + 1., 0., 0.), worldTranslationAt(stage, path.c_str())) << path;
+    }
+
+    getKnob<KnobBool>(duplicated, kUSDRestructureParamCumulative)->setValue(false);
+    stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    for (int k = 0; k < 3; ++k) {
+        const std::string path = "/World/s_" + std::to_string(k);
+        EXPECT_EQ(PXR_NS::GfVec3d(1., 0., 0.), worldTranslationAt(stage, path.c_str())) << path;
+    }
+}
+
+TEST_F(USDRestructureTest, FirstDuplicateLeavesTheSourceUntransformed)
+{
+    NodePtr reader = transformScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/s", (int)USDRestructure::eSourceModeFirstDuplicate, 3);
+    ASSERT_TRUE(bool(duplicated));
+    getKnob<KnobDouble>(duplicated, kSceneParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::GfVec3d(0., 0., 0.), worldTranslationAt(stage, "/World/s"));
+    EXPECT_EQ(PXR_NS::GfVec3d(1., 0., 0.), worldTranslationAt(stage, "/World/s_1"));
+    EXPECT_EQ(PXR_NS::GfVec3d(2., 0., 0.), worldTranslationAt(stage, "/World/s_2"));
+}
+
+TEST_F(USDRestructureTest, TheSourcesOwnOpsApplyBeforeTheDuplicateOp)
+{
+    NodePtr reader = transformScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/s", (int)USDRestructure::eSourceModeDeactivate, 1);
+    ASSERT_TRUE(bool(duplicated));
+    getKnob<KnobDouble>(duplicated, kSceneParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim copy = primAt(stage, "/World/s_0");
+    ASSERT_TRUE(copy.IsValid());
+    PXR_NS::VtTokenArray order;
+    copy.GetAttribute(PXR_NS::UsdGeomTokens->xformOpOrder).Get(&order);
+    ASSERT_EQ(2u, order.size());
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:transform:duplicate"), order[0]);
+    EXPECT_EQ(PXR_NS::TfToken("xformOp:scale"), order[1]);
+
+    // The source's scale is still applied to the copy's points, and the translation is not scaled.
+    PXR_NS::UsdGeomXformCache cache;
+    const PXR_NS::GfMatrix4d world = cache.GetLocalToWorldTransform(copy);
+    EXPECT_EQ(PXR_NS::GfVec3d(2., 0., 0.), world.TransformDir(PXR_NS::GfVec3d(1., 0., 0.)));
+    EXPECT_EQ(PXR_NS::GfVec3d(1., 0., 0.), world.ExtractTranslation());
+}
+
+TEST_F(USDRestructureTest, AnAnimatedRotateAuthorsTimeSamples)
+{
+    NodePtr reader = transformScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/s", (int)USDRestructure::eSourceModeDeactivate, 2);
+    ASSERT_TRUE(bool(duplicated));
+    KnobDouble* rotate = getKnob<KnobDouble>(duplicated, kSceneParamRotate);
+    rotate->setValueAtTime(1., 0., ViewSpec::all(), 2);
+    rotate->setValueAtTime(10., 90., ViewSpec::all(), 2);
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    for (const char* path : { "/World/s_0", "/World/s_1" }) {
+        const PXR_NS::UsdAttribute op = primAt(stage, path).GetAttribute(PXR_NS::TfToken("xformOp:transform:duplicate"));
+        ASSERT_TRUE(op.IsValid()) << path;
+        std::vector<double> times;
+        op.GetTimeSamples(&times);
+        EXPECT_GT(times.size(), 1u) << path;
+    }
+}
+
+TEST_F(USDRestructureTest, ACopyOfAPrimThatCannotHoldATransformIsLeftAlone)
+{
+    NodePtr reader = transformScene();
+    ASSERT_TRUE(bool(reader));
+    NodePtr duplicated = duplicator(reader, "/World/scope", (int)USDRestructure::eSourceModeDeactivate, 1);
+    ASSERT_TRUE(bool(duplicated));
+    getKnob<KnobDouble>(duplicated, kSceneParamTranslate)->setValue(1., ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(duplicated);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim copy = primAt(stage, "/World/scope_0");
+    ASSERT_TRUE(copy.IsValid());
+    EXPECT_FALSE(copy.GetAttribute(PXR_NS::TfToken("xformOp:transform:duplicate")).IsValid());
 }

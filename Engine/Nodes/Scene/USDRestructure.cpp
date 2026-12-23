@@ -361,7 +361,72 @@ struct DuplicateCopy {
     PXR_NS::SdfPath source;
     PXR_NS::SdfPath path;
     int copy = 0;
+    // How many times the duplicate transform is composed for the copy; 0 leaves it untransformed.
+    int power = 0;
+    // The source's composed xformOpOrder, which the copy's own order continues after its duplicate op.
+    PXR_NS::VtTokenArray sourceOps;
 };
+
+const PXR_NS::TfToken&
+duplicateOpName()
+{
+    static const PXR_NS::TfToken name("xformOp:transform:duplicate");
+
+    return name;
+}
+
+PXR_NS::GfMatrix4d
+matrixPower(const PXR_NS::GfMatrix4d& matrix,
+            int power)
+{
+    PXR_NS::GfMatrix4d result(1.);
+    for (int i = 0; i < power; ++i) {
+        result = result * matrix;
+    }
+
+    return result;
+}
+
+// Authors copy's xformOp:transform:duplicate as matrixAt(frame), a default or, when animated, a
+// time sample at every sample frame, and an op order with it first so the source's ops, which the
+// copy composes through its arc, apply before it. A reset of the xform stack stays first, since
+// it only counts there.
+template <typename MATRIX_AT>
+bool
+authorDuplicateTransform(const PXR_NS::SdfPrimSpecHandle& spec,
+                         const DuplicateCopy& copy,
+                         const SceneLayerEdit& edit,
+                         bool animated,
+                         const MATRIX_AT& matrixAt)
+{
+    const PXR_NS::SdfAttributeSpecHandle op = PXR_NS::SdfAttributeSpec::New(spec, duplicateOpName().GetString(), PXR_NS::SdfValueTypeNames->Matrix4d, PXR_NS::SdfVariabilityVarying, false);
+    if (!op) {
+        return false;
+    }
+    if (animated) {
+        for (double frame : SceneNodeAuthoring::getSampleFrames(edit)) {
+            edit.layer->SetTimeSample(op->GetPath(), SceneNodeAuthoring::frameToTimeCode(edit, frame).GetValue(), matrixAt(frame));
+        }
+    } else if (!op->SetDefaultValue(PXR_NS::VtValue(matrixAt(edit.firstFrame)))) {
+        return false;
+    }
+
+    PXR_NS::VtTokenArray order;
+    std::size_t next = 0;
+    if (!copy.sourceOps.empty() && (copy.sourceOps[0] == PXR_NS::UsdGeomXformOpTypes->resetXformStack)) {
+        next = 1;
+    }
+    for (std::size_t i = 0; i < next; ++i) {
+        order.push_back(copy.sourceOps[i]);
+    }
+    order.push_back(duplicateOpName());
+    for (std::size_t i = next; i < copy.sourceOps.size(); ++i) {
+        order.push_back(copy.sourceOps[i]);
+    }
+    const PXR_NS::SdfAttributeSpecHandle orderSpec = PXR_NS::SdfAttributeSpec::New(spec, PXR_NS::UsdGeomTokens->xformOpOrder.GetString(), PXR_NS::SdfValueTypeNames->TokenArray, PXR_NS::SdfVariabilityUniform, false);
+
+    return orderSpec && orderSpec->SetDefaultValue(PXR_NS::VtValue(order));
+}
 
 bool
 authorVisibility(const PXR_NS::SdfPrimSpecHandle& spec,
@@ -736,6 +801,22 @@ USDRestructure::initializeKnobs()
     _instanceable = addBool(tr("Instanceable"), kUSDRestructureParamInstanceable, false,
                             tr("Makes each copy instanceable, so that the copies of a match share one prototype. A copy's "
                                "own properties can still change, but not the prims under it."));
+    _transform.create(this, page);
+    {
+        KnobDoublePtr pivot = createKnob<KnobDouble>(tr("Pivot Translate"), 3);
+        pivot->setName(kUSDRestructureParamPivot);
+        pivot->setHintToolTip(tr("The point the rotation and scale are about, in the space the transform applies in: the "
+                                 "parent's space, after the match's own ops."));
+        for (int d = 0; d < 3; ++d) {
+            pivot->setDefaultValue(0., d);
+        }
+        page->addKnob(pivot);
+        _pivot = pivot;
+    }
+    _cumulative = addBool(tr("Cumulative"), kUSDRestructureParamCumulative, true,
+                          tr("Applies the transform once more to each copy than to the one before it, so the copies "
+                             "step along. Off, every copy gets the transform once. With Source Mode First Duplicate "
+                             "the match is not transformed, and the first copy made gets it once."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("auto", tr("Auto").toStdString(),
@@ -798,6 +879,8 @@ USDRestructure::refreshKnobVisibility()
         { _parentKind.lock(), duplicate },
         { _referenceType.lock(), duplicate },
         { _instanceable.lock(), duplicate },
+        { _pivot.lock(), duplicate },
+        { _cumulative.lock(), duplicate },
         { createParentsKnob, reparent || duplicate },
         { _parentType.lock(), reparent || duplicate },
         { _parentSpecifier.lock(), reparent || duplicate },
@@ -810,6 +893,7 @@ USDRestructure::refreshKnobVisibility()
             entry.first->setSecret(!entry.second);
         }
     }
+    _transform.setSecret(!duplicate);
     const std::pair<KnobIPtr, bool> enabled[] = {
         { _destination.lock(), separate },
         { createParentsKnob, makesParents },
@@ -1343,6 +1427,33 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
         }
     }
 
+    QStringList warnings = inputs.warnings;
+    KnobDoublePtr pivotKnob = _pivot.lock();
+    KnobBoolPtr cumulativeKnob = _cumulative.lock();
+    const bool cumulative = !cumulativeKnob || cumulativeKnob->getValue();
+    const bool animatedTransform = SceneNodeAuthoring::isTransformAnimated(_transform, pivotKnob);
+    const bool transforms = animatedTransform || (SceneNodeAuthoring::getTransformMatrixAt(_transform, pivotKnob, getCurrentTime()) != PXR_NS::GfMatrix4d(1.));
+    if (transforms) {
+        const int first = (sourceMode == (int)eSourceModeFirstDuplicate) ? 1 : 0;
+        std::set<PXR_NS::SdfPath> unsupported;
+        for (DuplicateCopy& copy : copies) {
+            const PXR_NS::UsdGeomXformable xformable(stage->GetPrimAtPath(copy.source));
+            if (!xformable) {
+                unsupported.insert(copy.source);
+                continue;
+            }
+            copy.power = cumulative ? (copy.copy - first + 1) : 1;
+            xformable.GetXformOpOrderAttr().Get(&copy.sourceOps);
+        }
+        if (!unsupported.empty()) {
+            QStringList names;
+            for (const PXR_NS::SdfPath& path : unsupported) {
+                names += QString::fromStdString(path.GetString());
+            }
+            warnings += tr("These matches cannot hold a transform, so their copies are not transformed: %1.").arg(names.join(QStringLiteral(", ")));
+        }
+    }
+
     std::vector<ParentSpec> parents;
     if (separate && !copies.empty() && !gatherParents(stage, inputs.destination, inputs.parents, tr("Destination"), &parents, errorMessage)) {
         return fail();
@@ -1406,13 +1517,24 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
             facts.appendString(copy.source.GetString());
             facts.appendString(copy.path.GetString());
             facts.appendI64(copy.copy);
+            facts.appendI64(copy.power);
+            facts.appendU64(copy.sourceOps.size());
+            for (const PXR_NS::TfToken& op : copy.sourceOps) {
+                facts.appendString(op.GetString());
+            }
         }
         appendParents(parents, &facts);
 
         const std::vector<PXR_NS::SdfPath> sources = editsSources ? inputs.sources : std::vector<PXR_NS::SdfPath>();
-        SceneLayerMemo::AuthorFunc author = [sources, copies, parents, sourceMode, referenceType, instanceable](const SceneLayerEdit& edit,
-                                                                                                                std::string* error) {
+        SceneLayerMemo::AuthorFunc author = [this, sources, copies, parents, sourceMode, referenceType, instanceable, animatedTransform](const SceneLayerEdit& edit,
+                                                                                                                                         std::string* error) {
             SceneNodeAuthoring::authorLayerMetadata(edit);
+            KnobDoublePtr pivot = _pivot.lock();
+            if (!pivot) {
+                *error = tr("The node is being destroyed").toStdString();
+
+                return false;
+            }
             const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
             if (!authorParents(layer, parents, error)) {
                 return false;
@@ -1460,6 +1582,11 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
                     if (reveal) {
                         authored = authorVisibility(spec, PXR_NS::UsdGeomTokens->inherited);
                     }
+                    if (authored && (copy.power > 0)) {
+                        authored = authorDuplicateTransform(spec, copy, edit, animatedTransform, [this, &pivot, &copy](double frame) {
+                            return matrixPower(SceneNodeAuthoring::getTransformMatrixAt(_transform, pivot, frame), copy.power);
+                        });
+                    }
                 }
                 if (!authored) {
                     *error = EffectInstance::tr("USD could not author the copy %1.").arg(QString::fromStdString(copy.path.GetString())).toStdString();
@@ -1473,14 +1600,14 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
         SceneLayerReads reads;
         reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
         reads.factsDigest = facts.finalize();
-        reads.frameRange = false;
+        reads.frameRange = animatedTransform;
         if (!emitSceneLayer(inputs.upstream, reads, author, outputScene, errorMessage)) {
             return fail();
         }
     }
 
-    if (!inputs.warnings.isEmpty()) {
-        setPersistentMessage(eMessageTypeWarning, inputs.warnings.join(QLatin1Char('\n')).toStdString());
+    if (!warnings.isEmpty()) {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
     } else {
         clearPersistentMessage(false);
     }

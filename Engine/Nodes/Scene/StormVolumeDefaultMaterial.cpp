@@ -173,7 +173,7 @@ namespace {
             parameter(VtValue(GfVec3f(1.f))),
         };
         if (emission) {
-            shaderParams.push_back(TfToken(kUSDVolumeMaterialParamUseEmissionRamp));
+            shaderParams.push_back(TfToken(kUSDVolumeMaterialStormUseEmissionRamp));
             shaderValues.push_back(parameter(VtValue(1.f)));
             shaderParams.push_back(TfToken(kUSDVolumeMaterialStormEmissionRangeMin));
             shaderValues.push_back(parameter(VtValue(0.f)));

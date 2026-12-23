@@ -647,7 +647,7 @@ TEST(StormVolumeDefaultMaterial, TheEmissionMaterialGlowsThroughTheFireRamp)
     const HdSampledDataSourceHandle strength = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamEmissionStrength)).GetValue();
     ASSERT_TRUE(bool(strength));
     EXPECT_GT(strength->GetValue(0.f).Get<float>(), 0.f);
-    const HdSampledDataSourceHandle useRamp = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialParamUseEmissionRamp)).GetValue();
+    const HdSampledDataSourceHandle useRamp = shader.GetParameters().Get(TfToken(kUSDVolumeMaterialStormUseEmissionRamp)).GetValue();
     ASSERT_TRUE(bool(useRamp));
     EXPECT_EQ(VtValue(1.f), useRamp->GetValue(0.f));
     for (int i = 0; i < USDVolumeMaterial::kStormRampStops; ++i) {

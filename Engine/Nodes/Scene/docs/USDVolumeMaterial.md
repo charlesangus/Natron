@@ -15,17 +15,27 @@ Under the material the node authors one shader network per renderer, each
 connected to the material's volume output for that renderer's render context:
 
 - Cycles (`outputs:cycles:volume`): a `cycles_principled_volume` shader named
-  `CyclesVolume`, its `Volume` output the material's volume. A
-  `cycles_attribute`, `CyclesEmissionGrid`, reads the emission grid. With Use
-  Emission Ramp off, the emission strength comes from a `cycles_math`
-  multiply, `CyclesEmission`, of Emission Strength and that attribute. With it
-  on, the attribute goes through a `cycles_map_range`, `CyclesEmissionRange`,
+  `CyclesVolume`, its `Volume` output the material's volume. In the Grid and
+  Ramp emission modes a `cycles_attribute`, `CyclesEmissionGrid`, reads the
+  emission grid. In the Grid mode the emission strength comes from a
+  `cycles_math` multiply, `CyclesEmission`, of Emission Strength and that
+  attribute. In the Ramp mode the attribute goes through a `cycles_map_range`, `CyclesEmissionRange`,
   into a `cycles_rgb_ramp`, `CyclesEmissionRamp`, whose `Color` is the
   emission colour, and the emission strength is Emission Strength itself.
   With an Emission Color Field named, a `cycles_attribute`,
   `CyclesEmissionColorField`, reads that field instead, its `Color` output is
   the emission colour and the emission strength is Emission Strength itself;
   neither `CyclesEmissionGrid` nor the ramp nodes are written.
+  In the Blackbody mode a `cycles_attribute`, `CyclesTemperature`, reads the
+  Temperature Field; with Normalize on a `cycles_map_range`, `CyclesKelvin`,
+  maps it from 0 to 1 onto Kelvin Min to Kelvin Max. The kelvin goes into a
+  `cycles_blackbody`, `CyclesBlackbody`, whose `Color` is the emission colour,
+  and through a chain of `cycles_math` nodes (`CyclesKelvinFloor`,
+  `CyclesInverseKelvin`, `CyclesLuminanceSlope`,
+  `CyclesLuminanceInverseTerms`, `CyclesLogKelvin`,
+  `CyclesLuminanceExponent`, `CyclesLuminance`) giving the blackbody's
+  luminance, which `CyclesEmission` multiplies by Intensity for the emission
+  strength.
 - MoonRay (`outputs:moonray:volume`): a `BaseVolume` shader named
   `MoonRayVolume`.
 - Storm (`outputs:glslfx:volume`): a shader named `StormVolume` sourced from
@@ -34,7 +44,11 @@ connected to the material's volume output for that renderer's render context:
   `StormDensityField` and `StormEmissionField`. With an Emission Color Field
   named, the shader's `emissionField` input reads that field through an
   `HwFieldReader_float3`, `StormEmissionColorField`, instead, and its
-  `useEmissionColorField` input is 1.
+  `useEmissionColorField` input is 1. In the Ramp mode its `useEmissionRamp`
+  input is 1. In the Blackbody mode `StormEmissionField` reads the Temperature
+  Field, `useBlackbody` is 1, `blackbodyNormalize` is 1 or 0 as Normalize,
+  `kelvinMin` and `kelvinMax` are Kelvin Min and Kelvin Max, and
+  `emissionStrength` is Intensity.
 
 Colours are in the project working space and are written unchanged. Animated
 knobs are written as time samples.
@@ -51,14 +65,19 @@ says what it is.
 | Color | 0.5 grey | `color` | `diffuse_color`, Color divided by the extinction colour | luminance only, plus a fill glow of the colour |
 | Absorption Color | black | `absorption_color` | `attenuation_color`, the extinction colour | luminance only |
 | Anisotropy | 0 | `anisotropy` | `anisotropy` | Henyey-Greenstein phase |
-| Emission Strength | 0 | `emission_strength`, times the emission grid with the ramp off | `emission_intensity` | scales the emission |
+| Emission Mode | Grid | Grid: grid x Emission Color; Ramp: colour from the ramp; Blackbody: `blackbody` | Grid and Ramp: Emission Color; Blackbody: Emission Strength x Emission Color | as Cycles, Blackbody by the Planck function |
+| Emission Strength | 0 | `emission_strength`, times the emission grid in the Grid mode | `emission_intensity` | scales the emission |
 | Emission Color | white | `emission_color` | `emission_color` | emission colour |
-| Use Emission Ramp | off | colour from the ramp | ignored: Emission Color | colour from the ramp |
 | Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | ignored | 16 evenly spaced stops |
 | Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | ignored | maps the grid onto the stops |
 | Density Grid | `density` | `density_attribute` | always the field bound as `field:density` | the field read |
 | Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read |
 | Emission Color Field | empty | the attribute whose colour is `emission_color` | ignored: the field bound as `field:emission` | the colour field read |
+| Temperature Field | `temperature` | the attribute read in the Blackbody mode | ignored | the field read in the Blackbody mode |
+| Kelvin Min | 0 | `map_range` `to_min` | ignored | the kelvin of 0 |
+| Kelvin Max | 3000 | `map_range` `to_max` | ignored | the kelvin of 1 |
+| Intensity | 1 | times the blackbody's luminance | ignored | scales the blackbody's light |
+| Normalize | on | writes or leaves out `CyclesKelvin` | ignored | `blackbodyNormalize` |
 
 **Density** multiplies the density grid's values: 0 leaves only the emission.
 
@@ -79,11 +98,14 @@ divided by the extinction colour there, giving the same scattering as Cycles.
 came) through 0 (alike in every direction) to 1 (onwards along the light's
 path). Every renderer uses a Henyey-Greenstein phase.
 
-**Emission Strength** and **Emission Color** set the light the volume gives off,
-scaled per point by the emission grid's values, so a point gives off Emission
-Strength x grid x Emission Color.
+**Emission Mode** picks what the light the volume gives off is made of: Grid,
+the default, Ramp or Blackbody.
 
-**Use Emission Ramp** colours the emission by the emission grid's value
+**Emission Strength** and **Emission Color** set the light the volume gives off
+in the Grid mode, scaled per point by the emission grid's values, so a point
+gives off Emission Strength x grid x Emission Color.
+
+The **Ramp** mode colours the emission by the emission grid's value
 instead of with the flat Emission Color, as a fire's colour follows its
 temperature. Emission Range maps the grid's values onto the ramp: its first
 value takes the colour at the ramp's left end, its second the colour at the
@@ -108,13 +130,30 @@ field. The grid names on this node do not change what it reads.
 
 **Emission Color Field** names an RGB (vec3) field holding the emission's
 colour and brightness together, such as the emission volume PyroBakeVolume
-writes (`emission`). Named, it replaces Emission Grid, Emission Color and the
-emission ramp in Cycles and Storm: a point gives off Emission Strength x the
+writes (`emission`). Named, in the Grid and Ramp modes it replaces Emission
+Grid, Emission Color and the emission ramp in Cycles and Storm: a point gives off Emission Strength x the
 field's colour, so Emission Strength must be above 0 for the volume to glow.
 Empty, the default, leaves the emission as the other controls set it. MoonRay
 already reads a colour emission field bound as `field:emission`, times
 Emission Color and Emission Strength, and is written the same whether this is
 set or not.
+
+The **Blackbody** mode gives off the light of a blackbody at the temperature
+the **Temperature Field** holds, as a flame glows dull red when cool and
+white when hot. With **Normalize** on, the default, the field runs from 0 to
+1, as the pyro solver writes its temperature: 0 is **Kelvin Min** and 1 is
+**Kelvin Max**, and values between map linearly. With it off, the field is
+read in kelvin as it is. The light's luminance is relative to a 2000 K
+blackbody's, so **Intensity** 1 makes 2000 K give off a luminance of 1; a
+blackbody at 3000 K is about 65 times as bright, at 6500 K about 6600 times.
+Storm integrates the Planck spectrum against the CIE 1931 colour matching
+functions from 380 nm to 780 nm in 10 nm steps. Cycles colours the light with
+its own blackbody node and gives it the same luminance through a fit within 3%
+of the spectrum's from 500 K to 12000 K. Below 800 K and above 12000 K Cycles'
+colour stops changing while Storm's keeps following the spectrum. A Blackbody
+with an empty Temperature Field gives off no light in any renderer, and the
+node warns. MoonRay is not given the blackbody: it keeps Emission Strength
+and Emission Color. Emission Color Field is ignored in this mode.
 
 ## Storm
 

@@ -272,6 +272,140 @@ USDVolumeMaterial::getStormRampStopName(int index)
     return "emissionRamp" + std::to_string(index);
 }
 
+namespace {
+// The second radiation constant in micrometre kelvins.
+constexpr double kPlanckC2 = 14387.769;
+
+double
+blackbodyWavelengthMicrons(int index)
+{
+    return (USDVolumeMaterial::kBlackbodyFirstNm + USDVolumeMaterial::kBlackbodyStepNm * index) * 1e-3;
+}
+
+// A multi-lobe Gaussian fit of the CIE 1931 2-degree colour matching functions, accurate to a
+// few percent, far below what a volume's glow can show.
+double
+cmfLobe(double nm,
+        double mean,
+        double sigmaLow,
+        double sigmaHigh)
+{
+    const double t = (nm - mean) / ((nm < mean) ? sigmaLow : sigmaHigh);
+
+    return std::exp(-0.5 * t * t);
+}
+
+std::array<double, 3>
+colorMatching(double nm)
+{
+    return { 1.056 * cmfLobe(nm, 599.8, 37.9, 31.0) + 0.362 * cmfLobe(nm, 442.0, 16.0, 26.7) - 0.065 * cmfLobe(nm, 501.1, 20.4, 26.2),
+             0.821 * cmfLobe(nm, 568.8, 46.9, 40.5) + 0.286 * cmfLobe(nm, 530.9, 16.3, 31.1),
+             1.217 * cmfLobe(nm, 437.0, 11.8, 36.0) + 0.681 * cmfLobe(nm, 459.0, 26.0, 13.8) };
+}
+
+// The Planck term with the wavelength's fifth power left to the weights; written with exp(-x) so
+// that it falls to 0 instead of overflowing at low temperatures.
+double
+planckTerm(int index,
+           double kelvin)
+{
+    const double e = std::exp(-kPlanckC2 / (blackbodyWavelengthMicrons(index) * kelvin));
+
+    return e / (1. - e);
+}
+
+typedef std::array<std::array<double, 3>, USDVolumeMaterial::kBlackbodyWavelengths> BlackbodyWeights;
+
+const BlackbodyWeights&
+blackbodyWeights()
+{
+    static const BlackbodyWeights weights = [] {
+        BlackbodyWeights out;
+        double referenceY = 0.;
+        for (int i = 0; i < USDVolumeMaterial::kBlackbodyWavelengths; ++i) {
+            const double nm = USDVolumeMaterial::kBlackbodyFirstNm + USDVolumeMaterial::kBlackbodyStepNm * i;
+            const double fifth = std::pow(blackbodyWavelengthMicrons(i), 5.);
+            const std::array<double, 3> cmf = colorMatching(nm);
+            for (int c = 0; c < 3; ++c) {
+                out[i][c] = cmf[c] / fifth;
+            }
+            referenceY += out[i][1] * planckTerm(i, USDVolumeMaterial::kBlackbodyReferenceKelvin);
+        }
+        for (std::array<double, 3>& weight : out) {
+            for (double& w : weight) {
+                w /= referenceY;
+            }
+        }
+
+        return out;
+    }();
+
+    return weights;
+}
+
+std::array<double, 3>
+blackbodyXYZ(double kelvin)
+{
+    std::array<double, 3> xyz { 0., 0., 0. };
+    if (!(kelvin > 0.)) {
+        return xyz;
+    }
+    const BlackbodyWeights& weights = blackbodyWeights();
+    for (int i = 0; i < USDVolumeMaterial::kBlackbodyWavelengths; ++i) {
+        const double planck = planckTerm(i, kelvin);
+        for (int c = 0; c < 3; ++c) {
+            xyz[c] += weights[i][c] * planck;
+        }
+    }
+
+    return xyz;
+}
+} // anonymous namespace
+
+std::array<double, 3>
+USDVolumeMaterial::getBlackbodyWeights(int index)
+{
+    if ((index < 0) || (index >= kBlackbodyWavelengths)) {
+        return { 0., 0., 0. };
+    }
+
+    return blackbodyWeights()[index];
+}
+
+USDVolumeMaterial::RampColor
+USDVolumeMaterial::getBlackbodyEmission(double kelvin)
+{
+    const std::array<double, 3> xyz = blackbodyXYZ(kelvin);
+    const double r = 3.2404542 * xyz[0] - 1.5371385 * xyz[1] - 0.4985314 * xyz[2];
+    const double g = -0.9692660 * xyz[0] + 1.8760108 * xyz[1] + 0.0415560 * xyz[2];
+    const double b = 0.0556434 * xyz[0] - 0.2040259 * xyz[1] + 1.0572252 * xyz[2];
+
+    return { (float)(std::max)(r, 0.), (float)(std::max)(g, 0.), (float)(std::max)(b, 0.) };
+}
+
+double
+USDVolumeMaterial::getBlackbodyLuminance(double kelvin)
+{
+    return blackbodyXYZ(kelvin)[1];
+}
+
+double
+USDVolumeMaterial::getBlackbodyFitOffset()
+{
+    const double tr = kBlackbodyReferenceKelvin;
+
+    return -(kBlackbodyFitInverse / tr + kBlackbodyFitInverseSquare / (tr * tr) + kBlackbodyFitLog * std::log(tr));
+}
+
+double
+USDVolumeMaterial::getBlackbodyLuminanceFit(double kelvin)
+{
+    const double t = (std::max)(kelvin, kBlackbodyKelvinFloor);
+    const double u = 1. / t;
+
+    return std::exp(u * (kBlackbodyFitInverse + kBlackbodyFitInverseSquare * u) + getBlackbodyFitOffset() + kBlackbodyFitLog * std::log(t));
+}
+
 void
 USDVolumeMaterial::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
 {
@@ -312,29 +446,43 @@ USDVolumeMaterial::initializeKnobs()
                                  0., -1., 1., 1.);
     _emissionStrength = makeDoubleKnob(this, page, tr("Emission Strength"), kUSDVolumeMaterialParamEmissionStrength,
                                        tr("How much light the volume gives off, scaling the emission grid's values, or "
-                                          "with Use Emission Ramp on the ramp's colour. 0, the default, gives off none. "
-                                          "Cycles: emission_strength, multiplied by the emission grid where the ramp is "
-                                          "off. MoonRay: emission_intensity. Storm: scales its emission."),
+                                          "in the Ramp emission mode the ramp's colour; the Blackbody mode uses Intensity instead. 0, the default, gives off none. "
+                                          "Cycles: emission_strength, multiplied by the emission grid in the Grid "
+                                          "mode. MoonRay: emission_intensity. Storm: scales its emission."),
                                        0., 0., DBL_MAX, 10.);
     _emissionColor = makeColorKnob(this, page, tr("Emission Color"), kUSDVolumeMaterialParamEmissionColor,
                                    tr("The colour of the light the volume gives off, in the project working space, "
-                                      "where Use Emission Ramp is off; MoonRay always uses it. Cycles and MoonRay: "
+                                      "in the Grid emission mode; MoonRay always uses it. Cycles and MoonRay: "
                                       "emission_color."),
                                    1.);
     {
-        KnobBoolPtr useRamp = AppManager::createKnob<KnobBool>(this, tr("Use Emission Ramp"));
-        useRamp->setName(kUSDVolumeMaterialParamUseEmissionRamp);
-        useRamp->setHintToolTip(tr("Colour the emission by the emission grid's value through Emission Color Ramp "
-                                   "instead of the flat Emission Color, so that, for example, the hottest parts of a "
-                                   "fire glow yellow-white and the coolest dark red. The ramp's colour carries the "
-                                   "brightness too, so its black start gives off nothing, and Emission Strength scales "
-                                   "the colour rather than the grid. Cycles: the grid's attribute through a map_range "
-                                   "and an rgb_ramp into emission_color, with emission_strength Emission Strength. Storm: the ramp sampled at %1 evenly spaced stops. MoonRay cannot "
-                                   "drive a colour by a volume's own grid and keeps Emission Color.")
-                                    .arg(kStormRampStops));
-        useRamp->setDefaultValue(false);
-        page->addKnob(useRamp);
-        _useEmissionRamp = useRamp;
+        KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(this, tr("Emission Mode"));
+        mode->setName(kUSDVolumeMaterialParamEmissionMode);
+        mode->setHintToolTip(tr("How the volume's emission is coloured.\n"
+                                "Grid: Emission Strength x the emission grid x the flat Emission Color. Cycles: "
+                                "emission_strength the grid's attribute times Emission Strength through a math node.\n"
+                                "Ramp: Emission Strength x Emission Color Ramp's colour at the emission grid's value, so "
+                                "that, for example, the hottest parts of a fire glow yellow-white and the coolest dark red. "
+                                "The ramp's colour carries the brightness too, so its black start gives off nothing. "
+                                "Cycles: the grid's attribute through a map_range and an rgb_ramp into emission_color. "
+                                "Storm: the ramp sampled at %1 evenly spaced stops. MoonRay cannot drive a colour by a "
+                                "volume's own grid and keeps Emission Color.\n"
+                                "Blackbody: the light a blackbody gives off at the temperature Temperature Field holds, "
+                                "times Intensity, its colour and brightness both following the temperature (see Kelvin "
+                                "Min and Normalize). Cycles: a blackbody node into emission_color and math nodes for the "
+                                "brightness. Storm: the Planck spectrum summed in the shader. Emission Grid and Emission "
+                                "Color Field do not apply, nor do Emission Strength and Emission Color but in MoonRay, "
+                                "which is not given the blackbody and keeps them.")
+                                 .arg(kStormRampStops));
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("grid", tr("Grid").toStdString(), ""));
+        options.push_back(ChoiceOption("ramp", tr("Ramp").toStdString(), ""));
+        options.push_back(ChoiceOption("blackbody", tr("Blackbody").toStdString(), ""));
+        mode->populateChoices(options);
+        mode->setDefaultValue((int)eUSDVolumeMaterialEmissionModeGrid);
+        mode->setAnimationEnabled(false);
+        page->addKnob(mode);
+        _emissionMode = mode;
     }
     {
         KnobParametricPtr ramp = AppManager::createKnob<KnobParametric>(this, tr("Emission Color Ramp"), 3);
@@ -342,7 +490,7 @@ USDVolumeMaterial::initializeKnobs()
         ramp->setHintToolTip(tr("The emission colour, in the project working space, for each emission grid value "
                                 "Emission Range maps onto 0 to 1, one curve per channel; values past the range take "
                                 "the colour at its nearer end. The default runs from black through red and orange to "
-                                "a yellowish white. Applies only with Use Emission Ramp on; Cycles and Storm only."));
+                                "a yellowish white. Applies only in the Ramp emission mode; Cycles and Storm only."));
         ramp->setDimensionName(0, "red");
         ramp->setDimensionName(1, "green");
         ramp->setDimensionName(2, "blue");
@@ -379,6 +527,38 @@ USDVolumeMaterial::initializeKnobs()
         page->addKnob(range);
         _emissionRange = range;
     }
+    _temperatureField = makeGridKnob(this, page, tr("Temperature Field"), kUSDVolumeMaterialParamTemperatureField,
+                                     tr("The field the Blackbody emission mode reads the temperature from, by the name the "
+                                        "volume binds it under. Empty, the volume gives off no light and the node warns. "
+                                        "Cycles: the attribute read. Storm: the field read."),
+                                     "temperature");
+    _kelvinMin = makeDoubleKnob(this, page, tr("Kelvin Min"), kUSDVolumeMaterialParamKelvinMin,
+                                tr("With Normalize on, the temperature in kelvin a Temperature Field value of 0 stands "
+                                   "for; values between 0 and 1 run linearly to Kelvin Max, and values past them carry "
+                                   "on along the same line. Cycles: map_range's to_min."),
+                                0., 0., DBL_MAX, 10000.);
+    _kelvinMax = makeDoubleKnob(this, page, tr("Kelvin Max"), kUSDVolumeMaterialParamKelvinMax,
+                                tr("With Normalize on, the temperature in kelvin a Temperature Field value of 1 stands "
+                                   "for. Cycles: map_range's to_max."),
+                                3000., 0., DBL_MAX, 10000.);
+    _intensity = makeDoubleKnob(this, page, tr("Intensity"), kUSDVolumeMaterialParamIntensity,
+                                tr("Scales the Blackbody emission. At 1 a point at %1 K gives off light of luminance 1 "
+                                   "per unit of length; a hotter one is much brighter, as a blackbody is, and a colder "
+                                   "one dimmer, down to nothing well below 1000 K. Cycles: the emission_strength the "
+                                   "brightness nodes give, times Intensity. Storm: emissionStrength.")
+                                    .arg(kBlackbodyReferenceKelvin),
+                                1., 0., DBL_MAX, 10.);
+    {
+        KnobBoolPtr normalize = AppManager::createKnob<KnobBool>(this, tr("Normalize"));
+        normalize->setName(kUSDVolumeMaterialParamNormalize);
+        normalize->setHintToolTip(tr("On, the default, Temperature Field holds values from 0 to 1, as the pyro solver "
+                                     "writes them, mapped onto Kelvin Min to Kelvin Max. Off, it holds kelvin, read as "
+                                     "they are, and Kelvin Min and Kelvin Max do not apply."));
+        normalize->setDefaultValue(true);
+        normalize->setAnimationEnabled(false);
+        page->addKnob(normalize);
+        _normalize = normalize;
+    }
     _densityGrid = makeGridKnob(this, page, tr("Density Grid"), kUSDVolumeMaterialParamDensityGrid,
                                 tr("The field the density is read from: the name the volume binds it under (its field:<name> "
                                    "relationship), as USDVolume's Field Name. Cycles: density_attribute. Storm: the field "
@@ -394,7 +574,7 @@ USDVolumeMaterial::initializeKnobs()
                                  std::string());
     _emissionColorField = makeGridKnob(this, page, tr("Emission Color Field"), kUSDVolumeMaterialParamEmissionColorField,
                                        tr("An RGB (vec3) field holding the emission's colour and brightness, by the name the "
-                                          "volume binds it under, such as the emission grid a pyro bake writes. Named, it "
+                                          "volume binds it under. Named, in the Grid and Ramp emission modes it "
                                           "replaces Emission Grid, Emission Color and the emission ramp: the volume gives off "
                                           "the field's colour times Emission Strength, so set Emission Strength above 0. Empty, "
                                           "the default, keeps the emission those controls give. Cycles: the field's attribute "
@@ -427,10 +607,16 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     KnobStringPtr densityGridKnob = _densityGrid.lock();
     KnobStringPtr emissionGridKnob = _emissionGrid.lock();
     KnobStringPtr emissionColorFieldKnob = _emissionColorField.lock();
-    KnobBoolPtr useEmissionRamp = _useEmissionRamp.lock();
+    KnobChoicePtr emissionModeKnob = _emissionMode.lock();
     KnobParametricPtr emissionColorRamp = _emissionColorRamp.lock();
     KnobDoublePtr emissionRange = _emissionRange.lock();
-    if (!density || !color || !absorption || !anisotropy || !emissionStrength || !emissionColor || !densityGridKnob || !emissionGridKnob || !emissionColorFieldKnob || !useEmissionRamp || !emissionColorRamp || !emissionRange) {
+    KnobStringPtr temperatureFieldKnob = _temperatureField.lock();
+    KnobDoublePtr kelvinMin = _kelvinMin.lock();
+    KnobDoublePtr kelvinMax = _kelvinMax.lock();
+    KnobDoublePtr intensity = _intensity.lock();
+    KnobBoolPtr normalizeKnob = _normalize.lock();
+    if (!density || !color || !absorption || !anisotropy || !emissionStrength || !emissionColor || !densityGridKnob || !emissionGridKnob || !emissionColorFieldKnob || !emissionModeKnob || !emissionColorRamp || !emissionRange
+        || !temperatureFieldKnob || !kelvinMin || !kelvinMax || !intensity || !normalizeKnob) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return false;
@@ -441,7 +627,31 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
         emissionGrid = densityGrid;
     }
     const std::string emissionColorField = emissionColorFieldKnob->getValue();
-    const bool useColorField = !emissionColorField.empty();
+    const std::string temperatureField = temperatureFieldKnob->getValue();
+    const bool normalize = normalizeKnob->getValue();
+
+    // What each renderer's emission is made of: the mode, with a colour field taking over the grid
+    // modes, and a blackbody without its temperature field giving off nothing.
+    enum EmissionKindEnum {
+        eEmissionKindGrid,
+        eEmissionKindRamp,
+        eEmissionKindColorField,
+        eEmissionKindBlackbody,
+        eEmissionKindNone,
+    };
+    EmissionKindEnum kind = eEmissionKindGrid;
+    switch ((USDVolumeMaterialEmissionModeEnum)emissionModeKnob->getValue()) {
+    case eUSDVolumeMaterialEmissionModeRamp:
+        kind = emissionColorField.empty() ? eEmissionKindRamp : eEmissionKindColorField;
+        break;
+    case eUSDVolumeMaterialEmissionModeBlackbody:
+        kind = temperatureField.empty() ? eEmissionKindNone : eEmissionKindBlackbody;
+        break;
+    case eUSDVolumeMaterialEmissionModeGrid:
+    default:
+        kind = emissionColorField.empty() ? eEmissionKindGrid : eEmissionKindColorField;
+        break;
+    }
 
     using SceneNodeAuthoring::authorValue;
     using SceneNodeAuthoring::isAnimated;
@@ -455,7 +665,6 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     };
     const auto extinctionAt = [&colorAt, &color, &absorption](double frame) { return extinctionColor(colorAt(color)(frame), colorAt(absorption)(frame)); };
     const bool scatterAnimated = isAnimated(color) || isAnimated(absorption);
-    const bool useRamp = useEmissionRamp->getValue();
     const std::function<RampColor(double)> rampAt = [&emissionColorRamp](double position) { return rampColorAt(emissionColorRamp, position); };
 
     const QString pathString = QString::fromStdString(path.GetString());
@@ -495,6 +704,13 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
         return input && authorValue(input.GetAttr(), edit, isAnimated(knob), floatAt(knob));
     };
+    const auto setConstant = [](PXR_NS::UsdShadeShader shader,
+                                const char* name,
+                                double value) {
+        const PXR_NS::UsdShadeInput input = shader.CreateInput(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->Float);
+
+        return input && input.Set((float)value);
+    };
     const auto setColor = [&edit](PXR_NS::UsdShadeShader shader,
                                   const char* name,
                                   bool animated,
@@ -525,15 +741,26 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
         return output && material.CreateVolumeOutput(PXR_NS::TfToken(context)).ConnectToSource(output);
     };
+    const auto floatOutput = [](PXR_NS::UsdShadeShader shader,
+                                const char* name) {
+        return shader.CreateOutput(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->Float);
+    };
 
     // Cycles. Its own emission is uniform wherever the volume is, so the emission grid, read as an
-    // attribute, has to drive it to follow the grid as in the other renderers: with the ramp off it
-    // scales Emission Strength, with it on it picks the ramp's colour, black at the ramp's start. A
-    // colour field already carries its brightness, so it is the emission colour as it is.
+    // attribute, has to drive it to follow the grid as in the other renderers: in the Grid mode it
+    // scales Emission Strength, in the Ramp mode it picks the ramp's colour, black at the ramp's
+    // start. A colour field already carries its brightness, so it is the emission colour as it is.
     // hdCycles finds the volume terminal by the shader output named Volume.
     {
         PXR_NS::UsdShadeShader volume = defineShader(kUSDVolumeMaterialCyclesShader, "cycles_principled_volume", std::string());
-        PXR_NS::UsdShadeShader grid = useColorField ? PXR_NS::UsdShadeShader() : defineShader(kUSDVolumeMaterialCyclesEmissionGrid, "cycles_attribute", std::string());
+        const bool readsGrid = (kind == eEmissionKindGrid) || (kind == eEmissionKindRamp);
+        PXR_NS::UsdShadeShader grid = readsGrid ? defineShader(kUSDVolumeMaterialCyclesEmissionGrid, "cycles_attribute", std::string()) : PXR_NS::UsdShadeShader();
+        const auto math = [&defineShader, &setToken](const char* name,
+                                                     const char* type) {
+            PXR_NS::UsdShadeShader shader = defineShader(name, "cycles_math", std::string());
+
+            return (shader && setToken(shader, "math_type", type)) ? shader : PXR_NS::UsdShadeShader();
+        };
         const auto colorFieldOk = [&]() {
             PXR_NS::UsdShadeShader field = defineShader(kUSDVolumeMaterialCyclesEmissionColorField, "cycles_attribute", std::string());
 
@@ -542,17 +769,16 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
                 && connect(volume, "emission_color", PXR_NS::SdfValueTypeNames->Color3f, field.CreateOutput(PXR_NS::TfToken("Color"), PXR_NS::SdfValueTypeNames->Color3f))
                 && setFloat(volume, "emission_strength", emissionStrength);
         };
-        const auto emissionOk = [&]() {
-            if (!useRamp) {
-                PXR_NS::UsdShadeShader emission = defineShader(kUSDVolumeMaterialCyclesEmission, "cycles_math", std::string());
+        const auto gridOk = [&]() {
+            PXR_NS::UsdShadeShader emission = math(kUSDVolumeMaterialCyclesEmission, "multiply");
 
-                return emission
-                    && setToken(emission, "math_type", "multiply")
-                    && connect(emission, "value1", PXR_NS::SdfValueTypeNames->Float, grid.CreateOutput(PXR_NS::TfToken("Fac"), PXR_NS::SdfValueTypeNames->Float))
-                    && setFloat(emission, "value2", emissionStrength)
-                    && connect(volume, "emission_strength", PXR_NS::SdfValueTypeNames->Float, emission.CreateOutput(PXR_NS::TfToken("Value"), PXR_NS::SdfValueTypeNames->Float))
-                    && setColor(volume, "emission_color", isAnimated(emissionColor), colorAt(emissionColor));
-            }
+            return emission
+                && connect(emission, "value1", PXR_NS::SdfValueTypeNames->Float, floatOutput(grid, "Fac"))
+                && setFloat(emission, "value2", emissionStrength)
+                && connect(volume, "emission_strength", PXR_NS::SdfValueTypeNames->Float, floatOutput(emission, "Value"))
+                && setColor(volume, "emission_color", isAnimated(emissionColor), colorAt(emissionColor));
+        };
+        const auto rampOk = [&]() {
             PXR_NS::UsdShadeShader range = defineShader(kUSDVolumeMaterialCyclesEmissionRange, "cycles_map_range", std::string());
             PXR_NS::UsdShadeShader ramp = defineShader(kUSDVolumeMaterialCyclesEmissionRamp, "cycles_rgb_ramp", std::string());
             if (!range || !ramp) {
@@ -567,22 +793,91 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
             const PXR_NS::UsdShadeInput rampColors = ramp.CreateInput(PXR_NS::TfToken("ramp"), PXR_NS::SdfValueTypeNames->Color3fArray);
             const PXR_NS::UsdShadeInput rampAlphas = ramp.CreateInput(PXR_NS::TfToken("ramp_alpha"), PXR_NS::SdfValueTypeNames->FloatArray);
 
-            return connect(range, "value", PXR_NS::SdfValueTypeNames->Float, grid.CreateOutput(PXR_NS::TfToken("Fac"), PXR_NS::SdfValueTypeNames->Float))
+            return connect(range, "value", PXR_NS::SdfValueTypeNames->Float, floatOutput(grid, "Fac"))
                 && setRangeBound(range, "from_min", 0)
                 && setRangeBound(range, "from_max", 1)
-                && connect(ramp, "fac", PXR_NS::SdfValueTypeNames->Float, range.CreateOutput(PXR_NS::TfToken("Result"), PXR_NS::SdfValueTypeNames->Float))
+                && connect(ramp, "fac", PXR_NS::SdfValueTypeNames->Float, floatOutput(range, "Result"))
                 && rampColors && rampColors.Set(colors)
                 && rampAlphas && rampAlphas.Set(PXR_NS::VtFloatArray(stops.size(), 1.f))
                 && connect(volume, "emission_color", PXR_NS::SdfValueTypeNames->Color3f, ramp.CreateOutput(PXR_NS::TfToken("Color"), PXR_NS::SdfValueTypeNames->Color3f))
                 && setFloat(volume, "emission_strength", emissionStrength);
         };
+        // The blackbody node gives the colour at luminance 1, so the brightness is the luminance
+        // fit getBlackbodyLuminanceFit() computes, built from math nodes, times Intensity.
+        const auto blackbodyOk = [&]() {
+            PXR_NS::UsdShadeShader temperature = defineShader(kUSDVolumeMaterialCyclesTemperature, "cycles_attribute", std::string());
+            PXR_NS::UsdShadeShader blackbody = defineShader(kUSDVolumeMaterialCyclesBlackbody, "cycles_blackbody", std::string());
+            PXR_NS::UsdShadeShader floor = math(kUSDVolumeMaterialCyclesKelvinFloor, "maximum");
+            PXR_NS::UsdShadeShader inverse = math(kUSDVolumeMaterialCyclesInverseKelvin, "divide");
+            PXR_NS::UsdShadeShader slope = math(kUSDVolumeMaterialCyclesLuminanceSlope, "multiply_add");
+            PXR_NS::UsdShadeShader inverseTerms = math(kUSDVolumeMaterialCyclesLuminanceInverseTerms, "multiply_add");
+            PXR_NS::UsdShadeShader logKelvin = math(kUSDVolumeMaterialCyclesLogKelvin, "logarithm");
+            PXR_NS::UsdShadeShader exponent = math(kUSDVolumeMaterialCyclesLuminanceExponent, "multiply_add");
+            PXR_NS::UsdShadeShader luminance = math(kUSDVolumeMaterialCyclesLuminance, "exponent");
+            PXR_NS::UsdShadeShader emission = math(kUSDVolumeMaterialCyclesEmission, "multiply");
+            if (!temperature || !blackbody || !floor || !inverse || !slope || !inverseTerms || !logKelvin || !exponent || !luminance || !emission
+                || !setString(temperature, "attribute", temperatureField)) {
+                return false;
+            }
+            PXR_NS::UsdShadeOutput kelvin = floatOutput(temperature, "Fac");
+            if (normalize) {
+                PXR_NS::UsdShadeShader range = defineShader(kUSDVolumeMaterialCyclesKelvin, "cycles_map_range", std::string());
+                if (!range
+                    || !connect(range, "value", PXR_NS::SdfValueTypeNames->Float, kelvin)
+                    || !setConstant(range, "from_min", 0.)
+                    || !setConstant(range, "from_max", 1.)
+                    || !setFloat(range, "to_min", kelvinMin)
+                    || !setFloat(range, "to_max", kelvinMax)) {
+                    return false;
+                }
+                kelvin = floatOutput(range, "Result");
+            }
+
+            return connect(blackbody, "temperature", PXR_NS::SdfValueTypeNames->Float, kelvin)
+                && connect(volume, "emission_color", PXR_NS::SdfValueTypeNames->Color3f, blackbody.CreateOutput(PXR_NS::TfToken("Color"), PXR_NS::SdfValueTypeNames->Color3f))
+                && connect(floor, "value1", PXR_NS::SdfValueTypeNames->Float, kelvin)
+                && setConstant(floor, "value2", kBlackbodyKelvinFloor)
+                && setConstant(inverse, "value1", 1.)
+                && connect(inverse, "value2", PXR_NS::SdfValueTypeNames->Float, floatOutput(floor, "Value"))
+                && connect(slope, "value1", PXR_NS::SdfValueTypeNames->Float, floatOutput(inverse, "Value"))
+                && setConstant(slope, "value2", kBlackbodyFitInverseSquare)
+                && setConstant(slope, "value3", kBlackbodyFitInverse)
+                && connect(inverseTerms, "value1", PXR_NS::SdfValueTypeNames->Float, floatOutput(slope, "Value"))
+                && connect(inverseTerms, "value2", PXR_NS::SdfValueTypeNames->Float, floatOutput(inverse, "Value"))
+                && setConstant(inverseTerms, "value3", getBlackbodyFitOffset())
+                && connect(logKelvin, "value1", PXR_NS::SdfValueTypeNames->Float, floatOutput(floor, "Value"))
+                && setConstant(logKelvin, "value2", std::exp(1.))
+                && connect(exponent, "value1", PXR_NS::SdfValueTypeNames->Float, floatOutput(logKelvin, "Value"))
+                && setConstant(exponent, "value2", kBlackbodyFitLog)
+                && connect(exponent, "value3", PXR_NS::SdfValueTypeNames->Float, floatOutput(inverseTerms, "Value"))
+                && connect(luminance, "value1", PXR_NS::SdfValueTypeNames->Float, floatOutput(exponent, "Value"))
+                && connect(emission, "value1", PXR_NS::SdfValueTypeNames->Float, floatOutput(luminance, "Value"))
+                && setFloat(emission, "value2", intensity)
+                && connect(volume, "emission_strength", PXR_NS::SdfValueTypeNames->Float, floatOutput(emission, "Value"));
+        };
+        const auto emissionOk = [&]() {
+            switch (kind) {
+            case eEmissionKindGrid:
+                return gridOk();
+            case eEmissionKindRamp:
+                return rampOk();
+            case eEmissionKindColorField:
+                return colorFieldOk();
+            case eEmissionKindBlackbody:
+                return blackbodyOk();
+            case eEmissionKindNone:
+                break;
+            }
+
+            return setConstant(volume, "emission_strength", 0.);
+        };
         const bool ok = volume
-            && (useColorField || (grid && setString(grid, "attribute", emissionGrid)))
+            && (!readsGrid || (grid && setString(grid, "attribute", emissionGrid)))
             && setFloat(volume, "density", density)
             && setColor(volume, "color", isAnimated(color), colorAt(color))
             && setColor(volume, "absorption_color", isAnimated(absorption), colorAt(absorption))
             && setFloat(volume, "anisotropy", anisotropy)
-            && (useColorField ? colorFieldOk() : emissionOk())
+            && emissionOk()
             && setString(volume, "density_attribute", densityGrid)
             && connectVolume("cycles", volume, "Volume");
         if (!ok) {
@@ -597,13 +892,20 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     // a .vdb file by its path.
     {
         PXR_NS::UsdShadeShader volume = defineShader(kUSDVolumeMaterialMoonRayShader, "BaseVolume", std::string());
+        const auto emissionOk = [&]() {
+            if (kind == eEmissionKindNone) {
+                return setConstant(volume, "emission_intensity", 0.);
+            }
+
+            return setFloat(volume, "emission_intensity", emissionStrength)
+                && setColor(volume, "emission_color", isAnimated(emissionColor), colorAt(emissionColor));
+        };
         const bool ok = volume
             && setFloat(volume, "attenuation_intensity", density)
             && setColor(volume, "attenuation_color", scatterAnimated, extinctionAt)
             && setColor(volume, "diffuse_color", scatterAnimated, [&colorAt, &color, &extinctionAt](double frame) { return moonRayDiffuseColor(colorAt(color)(frame), extinctionAt(frame)); })
             && setFloat(volume, "anisotropy", anisotropy)
-            && setFloat(volume, "emission_intensity", emissionStrength)
-            && setColor(volume, "emission_color", isAnimated(emissionColor), colorAt(emissionColor))
+            && emissionOk()
             && connectVolume("moonray", volume, "volume");
         if (!ok) {
             *errorMessage = tr("USD could not author the MoonRay volume shader of the material at %1.").arg(pathString).toStdString();
@@ -624,24 +926,34 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
             return ok ? reader.CreateOutput(PXR_NS::TfToken("result"), type) : PXR_NS::UsdShadeOutput();
         };
-        // Storm types a field input's accessor by the reader connected to it, and an unconnected
-        // input has no accessor taking a position, so the colour field takes over emissionField
-        // instead of a glslfx input of its own that would go unconnected by default.
-        const auto emissionFieldOk = [&]() {
-            if (!useColorField) {
-                return connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormEmissionField, emissionGrid));
-            }
-            const PXR_NS::UsdShadeInput on = volume.CreateInput(PXR_NS::TfToken(kUSDVolumeMaterialStormUseEmissionColorField), PXR_NS::SdfValueTypeNames->Float);
+        const auto setOn = [](PXR_NS::UsdShadeShader shader,
+                              const char* name) {
+            const PXR_NS::UsdShadeInput on = shader.CreateInput(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->Float);
 
-            return on && on.Set(1.f)
-                && connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float3, fieldReader(kUSDVolumeMaterialStormEmissionColorField, emissionColorField, "HwFieldReader_float3", PXR_NS::SdfValueTypeNames->Float3));
+            return on && on.Set(1.f);
+        };
+        // Storm types a field input's accessor by the reader connected to it, and an unconnected
+        // input has no accessor taking a position, so the colour field and the temperature take
+        // over emissionField instead of glslfx inputs of their own that would go unconnected by
+        // default. With no emission it still reads the density grid, at a strength of 0.
+        const auto emissionFieldOk = [&]() {
+            switch (kind) {
+            case eEmissionKindColorField:
+                return setOn(volume, kUSDVolumeMaterialStormUseEmissionColorField)
+                    && connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float3, fieldReader(kUSDVolumeMaterialStormEmissionColorField, emissionColorField, "HwFieldReader_float3", PXR_NS::SdfValueTypeNames->Float3));
+            case eEmissionKindBlackbody:
+                return connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormEmissionField, temperatureField));
+            case eEmissionKindNone:
+                return connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormEmissionField, densityGrid));
+            case eEmissionKindGrid:
+            case eEmissionKindRamp:
+                break;
+            }
+
+            return connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormEmissionField, emissionGrid));
         };
         const auto rampOk = [&]() {
-            if (!useRamp || useColorField) {
-                return true;
-            }
-            const PXR_NS::UsdShadeInput on = volume.CreateInput(PXR_NS::TfToken(kUSDVolumeMaterialParamUseEmissionRamp), PXR_NS::SdfValueTypeNames->Float);
-            if (!on || !on.Set(1.f) || !setRangeBound(volume, kUSDVolumeMaterialStormEmissionRangeMin, 0) || !setRangeBound(volume, kUSDVolumeMaterialStormEmissionRangeMax, 1)) {
+            if (!setOn(volume, kUSDVolumeMaterialStormUseEmissionRamp) || !setRangeBound(volume, kUSDVolumeMaterialStormEmissionRangeMin, 0) || !setRangeBound(volume, kUSDVolumeMaterialStormEmissionRangeMax, 1)) {
                 return false;
             }
             const std::vector<RampColor> stops = sampleRamp(rampAt, kStormRampStops);
@@ -654,6 +966,26 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
             return true;
         };
+        const auto blackbodyOk = [&]() {
+            return setOn(volume, kUSDVolumeMaterialStormUseBlackbody)
+                && setConstant(volume, kUSDVolumeMaterialStormBlackbodyNormalize, normalize ? 1. : 0.)
+                && setFloat(volume, kUSDVolumeMaterialParamKelvinMin, kelvinMin)
+                && setFloat(volume, kUSDVolumeMaterialParamKelvinMax, kelvinMax);
+        };
+        const auto strengthOk = [&]() {
+            switch (kind) {
+            case eEmissionKindBlackbody:
+                return setFloat(volume, "emissionStrength", intensity);
+            case eEmissionKindNone:
+                return setConstant(volume, "emissionStrength", 0.);
+            case eEmissionKindGrid:
+            case eEmissionKindRamp:
+            case eEmissionKindColorField:
+                break;
+            }
+
+            return setFloat(volume, "emissionStrength", emissionStrength);
+        };
         const bool ok = volume
             && connect(volume, "densityField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormDensityField, densityGrid))
             && emissionFieldOk()
@@ -661,9 +993,10 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
             && setColor(volume, "color", isAnimated(color), colorAt(color))
             && setColor(volume, "absorptionColor", isAnimated(absorption), colorAt(absorption))
             && setFloat(volume, "anisotropy", anisotropy)
-            && setFloat(volume, "emissionStrength", emissionStrength)
+            && strengthOk()
             && setColor(volume, "emissionColor", isAnimated(emissionColor), colorAt(emissionColor))
-            && rampOk()
+            && ((kind != eEmissionKindRamp) || rampOk())
+            && ((kind != eEmissionKindBlackbody) || blackbodyOk())
             && connectVolume("glslfx", volume, "volume");
         if (!ok) {
             *errorMessage = tr("USD could not author the Storm volume shader of the material at %1.").arg(pathString).toStdString();
@@ -699,7 +1032,14 @@ USDVolumeMaterial::renderScene(const SceneRenderActionArgs& /*args*/,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    const KnobChoicePtr mode = _emissionMode.lock();
+    const KnobStringPtr temperatureField = _temperatureField.lock();
+    if (mode && temperatureField && (mode->getValue() == (int)eUSDVolumeMaterialEmissionModeBlackbody) && temperatureField->getValue().empty()) {
+        setPersistentMessage(eMessageTypeWarning,
+                             tr("Emission Mode is Blackbody but Temperature Field is empty, so the volume gives off no light.").toStdString());
+    } else {
+        clearPersistentMessage(false);
+    }
 
     return eStatusOK;
 } // USDVolumeMaterial::renderScene

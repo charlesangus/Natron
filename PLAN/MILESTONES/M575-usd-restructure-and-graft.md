@@ -82,7 +82,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: the existing `SceneReparent_Test` and `USDXformPrim_Test` pass unchanged. A new gtest on an in-memory stage checks two sibling moves with a relationship between them, a nested move (`/a` → `/x/a`, then `/x/a/b` → `/y/b`), a connection from outside into a moved prim, and a binding from a moved prim to an unmoved material.
   - size: L
 
-- [ ] M575.P1.T2 — Load sets and reach for a list of moves
+- [x] M575.P1.T2 — Load sets and reach for a list of moves (657c1e148e; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/SceneOps.{h,cpp}`, `Engine/Nodes/Scene/SceneReparentNode.cpp`, `Tests/Scene/SceneMove_Test.cpp`
   - approach: Generalize `mapWrapLoadSet` and `mapWrapReach` to `mapMovesLoadSet` and `mapMovesReach`, which take the move list. Rules at or under a target map back under its source, and an ancestor of a source stays and adds the target. Keep one-move wrappers for Wrap mode, or switch Wrap over. Add `mapMovedPathToInput(moves, outputPath)`, which returns empty for a source path a move vacated.
   - verify: gtest cases cover two moves, nested moves, a null load set staying null, and a vacated source mapping to empty. `SceneReparent_Test` still passes.

@@ -1,5 +1,6 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle gate 4 (run 51419018776, d923af7997): passed only on retry: USDRenderNodeTest.AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover (64 s), WarpChainAbortLatencyTest.STMapReturnsPromptlyAfterAnAbort (3.8 s). GUI node_icons_present.py failed its two known main-side checks (PLUGINID_KERNEL_* scanner miss; iconless CardProject25D).
 - [ ] 2026-12-23 change-request (natron-executor-3) refs: M916
   F11 - Texture Painting PR CI 51416133064 (51f9bd172a): Build · release failed with `collect2: fatal error: ld terminated with signal 9 [Killed]` (runner OOM linking); "Build and test" failed only as its aggregate. Rerunning failed jobs.
 

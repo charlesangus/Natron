@@ -113,6 +113,11 @@ try:
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
 
+    def free_camera():
+        v = view()
+        value = v.property("natronSceneFreeCamera") if v is not None else None
+        return [float(x) for x in value] if value else None
+
     def tool_bar():
         for w in QApplication.allWidgets():
             try:
@@ -321,6 +326,10 @@ try:
         key(v, Qt.Key_G, CTRL)
         key(v, Qt.Key_6, CTRL)
         key(v, Qt.Key_A)
+        # Frame All is computed off the main thread and moves the camera whenever it lands; the
+        # instance grid below is only valid under the camera every later probe sees.
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "Frame All is applied (%r)" % (v.property("natronSceneFreeCamera"),))
         yield ("sleep", SETTLE_MS)
         require(v.property("natronSceneDrawMode") == "unshaded",
                 "Ctrl+6 draws unshaded (%r)" % v.property("natronSceneDrawMode"))
@@ -352,6 +361,7 @@ try:
 
         # Where each instance is drawn, by clicking a grid of points; no settings panel is open, so
         # nothing is written.
+        framed = free_camera()
         sx = max(1, v.width() // GRID_COLUMNS)
         sy = max(1, v.height() // GRID_ROWS)
         hits = {}
@@ -362,6 +372,9 @@ try:
                 hits.setdefault(picked[0] if len(picked) == 1 else "", []).append(p)
             yield ("sleep", 0)
         report("NOTE grid hits: %r" % dict((k, len(p)) for k, p in hits.items()))
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok and free_camera() == framed, "the grid's clicks leave the camera where it was (%r, then %r)"
+              % (framed, free_camera()))
         expected = ["%s<%d>" % (INSTANCER, i) for i in range(9)]
         check(sorted(k for k in hits if k) == sorted(expected), "the grid finds the nine instances and nothing else (%r)"
               % sorted(k for k in hits if k))

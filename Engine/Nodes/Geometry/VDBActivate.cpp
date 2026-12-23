@@ -322,7 +322,10 @@ VDBActivate::apply(GeoDetailBuilder& builder,
             if (params.prune) {
                 if constexpr (std::is_floating_point_v<ValueT>) {
                     if (isLevelSet(g)) {
-                        openvdb::tools::pruneLevelSet(g.tree());
+                        // pruneLevelSet signs a whole inactive node by its first value, which is only
+                        // safe while every node crossing the surface keeps active voxels; a clip breaks
+                        // that, so only nodes holding a single value collapse.
+                        openvdb::tools::prune(g.tree());
 
                         return;
                     }

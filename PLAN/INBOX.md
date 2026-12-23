@@ -1,5 +1,7 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906, M908** — from natron-executor-8. M890 - Pyro Field Wrangle gate 2 (run 51263057344, f8cfa41ea9): retry-only passes for `NatronUtilityRasterPart4` and `USDRenderMoonRayTest` (`AbortOfALargeFrameReturnsPromptly` failed first try).
+
 - 2026-12-23 — flake: F11 - Texture Painting PR CI (run 51224284779, at 04d6f34e14) release build died linking `Tests/Tests`: `ld terminated with signal 9 [Killed]` (runner OOM; evidence for M916 - Tests Link Runner OOM). Debug build and tests passed; rerun of the failed job. refs: M916
 
 

@@ -47,7 +47,8 @@ Covers what remains of PyroPostProcess (`Engine/Geo/Pyro/PyroPost.h:52-90`) with
 
 ## Decisions
 - 2026-12-23: Implemented in b4efec0cbd on milestone/m892-volume-activate-vector-and-precision-ops.
-- Region activation uses a mask grid and `topologyUnion`, not `tools::activate` (which only activates voxels holding a given value); cull uses `tools::deactivate`, prune `pruneInactive` (`pruneLevelSet` on SDFs). SDFs and bool grids skip the cull with a note.
+- Region activation uses a mask grid and `topologyUnion`, not `tools::activate` (which only activates voxels holding a given value); cull runs per leaf (`LeafManager`) and Deactivate Background uses `tools::deactivate`, prune `pruneInactive` (`pruneLevelSet` on SDFs). SDFs and bool grids skip the cull with a note.
 - VDBVectorMerge has a Vector Type knob (default Invariant); output is double if any component is double, int if all are int32, else float. Mismatched transforms resample into the `.x` grid.
 - VDBConvert precision "16" sits between Same and 32 (enum values shift; no backward compatibility).
 - `Tests/gui/m547_pyro_look.py` now uses 16-bit VDBConvert where it used PyroPostProcess; `Tests/gui/f22_vdb_menu.py` VDB_IDS gained the three new nodes.
+- 2026-12-23: Review round 1 (Claude opus; Codex exhausted): 1 medium, 9 low, all fixed in b4b4003fd5. The cull's clipToRegion stays serial and the node has no abort check (`apply()` has no abort hook).

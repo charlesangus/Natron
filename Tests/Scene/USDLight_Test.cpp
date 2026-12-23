@@ -28,6 +28,7 @@
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
 #include <pxr/usd/usdLux/domeLight_1.h>
+#include <pxr/usd/usdLux/lightAPI.h>
 #include <pxr/usd/usdLux/portalLight.h>
 #include <pxr/usd/usdLux/shadowAPI.h>
 #include <pxr/usd/usdLux/shapingAPI.h>
@@ -532,7 +533,7 @@ TEST_F(USDLightTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
             { kUSDLightGroupContribution, "Contribution", false, { kUSDLightParamDiffuse, kUSDLightParamSpecular, kUSDLightParamVisibleInRender, kUSDLightParamCaustics } },
             { kUSDLightGroupTransform, "Transform", true, { kSceneParamTranslate, kSceneParamRotate, kSceneParamScale, kSceneParamUniformScale, kSceneParamRotateOrder } } } },
         { kUSDLightPageShapingAndShadow,
-          { kUSDLightParamShapingGroup, kUSDLightParamShadowGroup },
+          { kUSDLightParamFilters, kUSDLightParamShapingGroup, kUSDLightParamShadowGroup },
           { { kUSDLightParamShapingGroup, "Shaping", true, { kUSDLightParamEnableShaping, kUSDLightParamShapingConeAngle, kUSDLightParamShapingConeSoftness, kUSDLightParamShapingFocus, kUSDLightParamShapingFocusTint, kUSDLightParamShapingIESFile, kUSDLightParamShapingIESAngleScale, kUSDLightParamShapingIESNormalize } },
             { kUSDLightParamShadowGroup, "Shadow", true, { kUSDLightParamShadowEnable "Authored", kUSDLightParamShadowEnable, kUSDLightParamShadowColor "Authored", kUSDLightParamShadowColor, kUSDLightParamShadowDistance "Authored", kUSDLightParamShadowDistance, kUSDLightParamShadowFalloff "Authored", kUSDLightParamShadowFalloff, kUSDLightParamShadowFalloffGamma "Authored", kUSDLightParamShadowFalloffGamma } } } },
     };
@@ -719,6 +720,52 @@ TEST_F(USDLightTest, DomePortalsBecomeRelationshipTargets)
         EXPECT_NE(std::string::npos, warning.find(lightPath)) << warning;
 
         portals->setValue(std::string());
+        (void)composeLight(light, &stage);
+        EXPECT_FALSE(light->hasPersistentMessage());
+    }
+}
+
+TEST_F(USDLightTest, FiltersBecomeLightFiltersRelationshipTargets)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bool(light));
+    KnobStringPtr filters = knobOf<KnobString>(light, kUSDLightParamFilters);
+    ASSERT_TRUE(filters != nullptr);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+
+    for (const char* type : { "sphere", "dome" }) {
+        SCOPED_TRACE(type);
+        setType(light, type);
+        filters->setValue(std::string());
+        PXR_NS::UsdStageRefPtr stage;
+        PXR_NS::UsdPrim prim = composeLight(light, &stage);
+        ASSERT_TRUE(prim.IsValid());
+        PXR_NS::SdfPathVector targets;
+        EXPECT_FALSE(PXR_NS::UsdLuxLightAPI(prim).GetFiltersRel().GetTargets(&targets) && !targets.empty());
+        EXPECT_FALSE(light->hasPersistentMessage());
+
+        filters->setValue(std::string("/World/FilterA /World/FilterB"));
+        prim = composeLight(light, &stage);
+        ASSERT_TRUE(prim.IsValid());
+        targets.clear();
+        ASSERT_TRUE(prim.GetRelationship(PXR_NS::TfToken("light:filters")).GetTargets(&targets));
+        ASSERT_EQ((std::size_t)2, targets.size());
+        EXPECT_EQ(PXR_NS::SdfPath("/World/FilterA"), targets[0]);
+        EXPECT_EQ(PXR_NS::SdfPath("/World/FilterB"), targets[1]);
+        EXPECT_FALSE(light->hasPersistentMessage());
+
+        // The light itself is no filter: left out, with a warning naming it.
+        filters->setValue("/World/FilterA " + lightPath);
+        prim = composeLight(light, &stage);
+        ASSERT_TRUE(prim.IsValid());
+        targets.clear();
+        ASSERT_TRUE(prim.GetRelationship(PXR_NS::TfToken("light:filters")).GetTargets(&targets));
+        ASSERT_EQ((std::size_t)1, targets.size());
+        EXPECT_EQ(PXR_NS::SdfPath("/World/FilterA"), targets[0]);
+        const std::string warning = warningOf(light);
+        EXPECT_NE(std::string::npos, warning.find(lightPath)) << warning;
+
+        filters->setValue(std::string());
         (void)composeLight(light, &stage);
         EXPECT_FALSE(light->hasPersistentMessage());
     }

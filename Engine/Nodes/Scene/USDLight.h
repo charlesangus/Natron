@@ -66,6 +66,7 @@
 #define kUSDLightParamGuideRadius "guideRadius"
 #define kUSDLightParamPoleAxis "poleAxis"
 #define kUSDLightParamPortals "portals"
+#define kUSDLightParamFilters "filters"
 
 // The Cycles light input the delegate reads into Light::use_caustics.
 #define kUSDLightCyclesUseCausticsAttribute "inputs:cycles:light:use_caustics"
@@ -213,6 +214,7 @@ private:
     KnobDoubleWPtr _guideRadius;
     KnobChoiceWPtr _poleAxis;
     PrimSelector _portals;
+    PrimSelector _filters;
     SceneTransformKnobs _transform;
 
     KnobGroupWPtr _shapingGroup;
@@ -236,6 +238,8 @@ private:
     // until a knob changes, so the warning holds as long as that layer does.
     mutable std::mutex _portalWarningLock;
     mutable std::string _portalWarning;
+    mutable std::mutex _filterWarningLock;
+    mutable std::string _filterWarning;
 };
 
 NATRON_NAMESPACE_EXIT

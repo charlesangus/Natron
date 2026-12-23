@@ -1,11 +1,13 @@
 # M1011 - SDF Viewer Display Fixes
 
-The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB From Polygons, and badly after VDB Combine union, intersection and difference, while VDB Convert → polygons on the same grid looks right (user report, 2026-12-22, native primitive sources). A read-only diagnosis on `origin/main` 93424c738d found that the viewer meshes the grid the same way VDB Convert does: `VolumeToMesh` at isovalue 0 with the same winding (`Engine/Geo/GeoVDBDisplayMesh.cpp` ~57/76, `Engine/Geo/GeoVDBConvert.cpp` ~729/761), and the cache key covers every leaf value (`Engine/Geo/GeoVDB.cpp` ~101-227). The likely cause is that the viewer shows the wrong mesh. This milestone pins the bug with a viewer-vs-VDB-Convert comparison and then fixes each confirmed cause. Line numbers are from 93424c738d; re-grep before editing.
+The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB From Polygons, and badly after VDB Combine union, intersection and difference, while VDB Convert → polygons on the same grid looks right (user report, 2026-12-22, native primitive sources). A read-only diagnosis on `origin/main` 93424c738d found that the viewer meshes the grid the same way VDB Convert does: `VolumeToMesh` at isovalue 0 with the same winding (`Engine/Geo/GeoVDBDisplayMesh.cpp` ~57/76, `Engine/Geo/GeoVDBConvert.cpp` ~729/761), and the cache key covers every leaf value (`Engine/Geo/GeoVDB.cpp` ~101-227). The user clarified (2026-12-22) that the viewer draws junk, a dense pile of overlapping nonsense polygons, not another node's result. VDB Combine deep-copies its inputs and resamples mismatched transforms (`VDBCombine.cpp` ~119, ~284), so the grids look sound. The lead suspect is the hand-off to Storm: `SurfacePrimSource` (`Gui/GeoDisplay.cpp` ~2382) is edited in place. `set()` swaps the points and topology under a mutex while Storm reads primvars and topology in separate `Get` calls, and the dirty notice is queued separately (`authorSurface` ~2639). A sync that runs across a swap can pair one mesh's topology with another's points. If the notice is consumed by that same sync, the junk stays. This milestone first reproduces the junk and finds the stage that corrupts it, then fixes it, plus the smaller display bugs the diagnosis found. Line numbers are from 93424c738d; re-grep before editing.
 
 ## Scope
 
 **In:**
-- A failing-first repro: viewer display mesh vs `geoSdfToPolygons` for a VDB From Polygons sphere and for union, intersection and difference of two overlapping spheres.
+- A repro of the junk under Xvfb that finds the stage where the drawn mesh diverges.
+- Consistent hand-off of isosurface points and topology to Storm.
+- A mesher-level comparison: viewer display mesh vs `geoSdfToPolygons` for a VDB From Polygons sphere and for union, intersection and difference of two overlapping spheres.
 - The lost-request race in `GeoVDBDisplayMesher::request`.
 - A different node's mesh shown at the same prim path while a new one is pending.
 - Viewer adaptivity set to 0 to match VDB Convert, with the 10M-voxel auto-raise removed.
@@ -33,7 +35,19 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
   - verify: the new tests build and their results are recorded in `## Decisions`.
   - size: M
 
+- [ ] M1011.P1.T2 — Reproduce the junk and find which stage corrupts it
+  - files: Tests/gui/m1011_sdf_junk_repro.py (model on Tests/gui/f22_sdf_display.py), a test-only accessor in Gui/GeoDisplay.cpp if Python can't read the overlay prim
+  - approach: Build sphere → VDBFromPolygons, then VDBCombine union, intersection and difference with a second, offset sphere. View each node, then edit it while meshing runs: move sphere B, change the voxel size, switch operations, and toggle between nodes. After each idle, read the isosurface prim the viewer serves (points, faceVertexCounts, faceVertexIndices) and check that every index is below the point count and that the counts sum to the index count. Check the arrays match the mesher's cached mesh, and that the point count and bounds match `geoSdfToPolygons` of the same grid. Take a screenshot at each step. Record which stage diverges in `## Decisions`: grid, mesher, `surfaceArrays`, the overlay hand-off, or only what Storm draws while the served arrays are consistent. This is a checkpoint: if the cause is none of the tasks below, the PM re-plans Phase 1011.2 before going on. Follow the PySide wrapper-lifetime rules and pre-seed checkForUpdates=false.
+  - verify: the script reproduces the junk on main (screenshot shared with the user) and the finding is recorded.
+  - size: L
+
 ## Phase 1011.2: Show the right mesh
+
+- [ ] M1011.P2.T4 — Hand Storm each isosurface as one consistent snapshot
+  - files: Gui/GeoDisplay.cpp (`SurfacePrimSource` ~2382, `authorSurface` ~2639), Tests/GeoDisplayMarkers_Test.cpp
+  - approach: Do this if 1011.1.T2 places the divergence at the overlay hand-off or in Storm. Stop mutating a served data source's arrays in place. Hold the arrays in an immutable `shared_ptr<const SurfaceArrays>`, and on a mesh change build a new `SurfacePrimSource` and re-add the prim (`PrimsAdded` on an existing path replaces its source), so every `Get` reads one snapshot. The transform-only change can stay a dirty notice on the xform locator. Check the guide prims edited in place the same way (`GuidePrimSource`) and apply the same fix if they carry topology. If 1011.1.T2 places the fault elsewhere, record that and cancel this task.
+  - verify: gtest: swap the meshes of a served isosurface many times while another thread reads its primvars and topology through the scene index; every read pair is consistent (indices below the point count, counts summing to the index count). 1011.1.T2's script shows no junk.
+  - size: L
 
 - [ ] M1011.P2.T1 — Fix the lost-request race in the display mesher
   - files: Engine/Geo/GeoVDBDisplayMesh.cpp, Engine/Geo/GeoVDBDisplayMesh.h, Tests/GeoVDBDisplayMesh_Test.cpp
@@ -70,15 +84,16 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 ## Phase 1011.4: GUI regression
 
 - [ ] M1011.P4.T1 — GUI script for SDF combine display
-  - files: Tests/gui/m1011_sdf_combine_display.py (model on Tests/gui/f22_sdf_display.py)
-  - approach: Sphere → VDBFromPolygons, then VDBCombine union, intersection and difference with a second, offset sphere. For each node, view it, wait for the mesher to go idle, and compare the drawn point count and bounds with VDBConvert → polygons of the same node. Then toggle the viewer quickly between the nodes several times, wait for idle, and repeat the comparison. Follow the PySide wrapper-lifetime rules (no parentItem()) and pre-seed checkForUpdates=false.
+  - files: Tests/gui/m1011_sdf_combine_display.py (extend 1011.1.T2's repro script into the regression, or fold it in)
+  - approach: Keep 1011.1.T2's edit-while-meshing steps and its consistency checks. Sphere → VDBFromPolygons, then VDBCombine union, intersection and difference with a second, offset sphere. For each node, view it, wait for the mesher to go idle, and compare the drawn point count and bounds with VDBConvert → polygons of the same node. Then toggle the viewer quickly between the nodes several times, wait for idle, and repeat the comparison. Follow the PySide wrapper-lifetime rules (no parentItem()) and pre-seed checkForUpdates=false.
   - verify: the script passes in a remote `--gui` gate.
   - size: M
 
-**Verification gate:** all GeoVDBDisplayMesh, GeoDisplayMarkers and GeoSceneIndex gtests pass in full ctest; a remote gate with `--gui Tests/gui/m1011_sdf_combine_display.py Tests/gui/f22_sdf_display.py` passes; Xvfb screenshots of union, intersection and difference next to their VDB Convert polygon output are shared with the user and approved; PR CI green.
+**Verification gate:** all GeoVDBDisplayMesh, GeoDisplayMarkers and GeoSceneIndex gtests pass in full ctest; a remote gate with `--gui Tests/gui/m1011_sdf_combine_display.py Tests/gui/f22_sdf_display.py` passes; Xvfb screenshots of union, intersection and difference next to their VDB Convert polygon output, taken after the edit-while-meshing steps, show no junk and are shared with the user and approved; PR CI green.
 
 ## Decisions
 
 - 2026-12-22 — (user) The viewer meshes SDFs at adaptivity 0, matching VDB Convert; the 10M-voxel auto-raise goes.
 - 2026-12-22 — (user) While a mesh is pending, the old mesh stays only for edits to the same node; a different node's mesh is never shown.
+- 2026-12-22 — (user) The broken display is junk, a dense pile of overlapping nonsense polygons, not another node's result. 1011.1.T2 and 1011.2.T4 were added for it. The stale-mesh and lost-request fixes stay as bugs the diagnosis found, but they are not the cause of this report.
 - 2026-12-22 — The user's sources were native primitives, so 1011.3.T2 (USD transform) is a lower-priority check, not a suspected cause of this report.

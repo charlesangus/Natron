@@ -112,6 +112,24 @@ try:
         if not choose(settings.getParam("defaultRenderer"), MOONRAY_ID):
             check(True, "SKIP MoonRay is not available in this build (%r)" % (options(settings.getParam("defaultRenderer")),))
             return
+        # The project format matches the render's: the viewer first fits the project format, and a
+        # later refit to another size changes the mipmap level, so the same MoonRay engine would be
+        # asked for a new size while its buffers still hold images of the old one.
+        app.addFormat("moonrayRefine %dx%d" % SIZE)
+        def pick_format(fmt):
+            if fmt is None:
+                return False
+            ids = options(fmt)
+            index = next((i for i, o in enumerate(ids) if "moonrayRefine" in o), None)
+            if index is None:
+                index = next((i for i, o in enumerate(ids) if ("%dx%d" % SIZE) in o), None)
+            if index is None:
+                return False
+            fmt.setValue(index)
+            return True
+
+        require(pick_format(app.getProjectParam("outputFormat")), "set the project format to %dx%d" % SIZE)
+        pick_format(settings.getParam("NatronParamFormatChoice"))
         settings.getParam("NatronParamFormatSize").set(SIZE[0], SIZE[1])
         for name, value in (("moonrayPixelSamples", PIXEL_SAMPLES),
                             ("moonrayLightSamples", LIGHT_SAMPLES),

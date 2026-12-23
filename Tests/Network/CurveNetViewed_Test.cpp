@@ -119,7 +119,7 @@ protected:
 
     std::string viewedName() const
     {
-        const KnobString* knob = dynamic_cast<KnobString*>(container->getKnobByName(kCurveNetworkParamViewedNode).get());
+        KnobString* knob = dynamic_cast<KnobString*>(container->getKnobByName(kCurveNetworkParamViewedNode).get());
 
         return knob ? knob->getValue() : std::string("<no knob>");
     }

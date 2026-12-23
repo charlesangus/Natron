@@ -4516,7 +4516,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     cancelled = true;
                     break;
                 }
-                if (tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples) && colourSized()) {
+                // MoonRay's count can rise with the image the last partial already held.
+                if (tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples) && (!moonRay || (imageCount != publishedImageCount)) && colourSized()) {
                     partial = true;
                     break;
                 }
@@ -7805,6 +7806,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     // MoonRay's image refines between whole samples per pixel: a move of its progress, or a new
     // image from its session, is a new one.
     double lastProgress = -1.;
+    // The image count read just after the pixels of the frame last published: no image after it
+    // is in that frame.
     int lastImageCount = -1;
     std::size_t lastUtilitySamples = 0;
     RestartWatch restartWatch;
@@ -8398,9 +8401,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         lastSamples = samples;
         lastProgress = progress;
         const bool arrived = (imageCount >= 0) && (imageCount != lastImageCount);
-        if (imageCount >= 0) {
-            lastImageCount = imageCount;
-        }
         lastConverged = converged;
         status.samples = samples;
         status.maxSamples = cap;
@@ -8458,25 +8458,33 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             done = false;
             continue;
         }
-        int readImageCount = imageCount;
+        // hdMoonray counts an image once it is in its buffers, and a read takes whichever image is
+        // there as it reads: the image read is no older than the count read just before, nor newer
+        // than the count read just after. Images arriving during a read leave it unknown which one
+        // it took, but a frame whose count before passes the last frame's count after cannot show
+        // the last frame's image.
+        int imageBefore = -1;
+        int imageAfter = -1;
         if (publish) {
             lock.unlock();
             {
                 std::lock_guard<std::mutex> l(engineMutex);
                 read.reset(new Frame);
+                const auto imageCountNow = [&]() {
+                    VtDictionary current = engine->GetRenderStats();
+                    bool currentConverged = false;
+                    readAsStuckForTests(engineRenderer, &current, &currentConverged);
+
+                    return moonRayImageCountOf(current);
+                };
                 if (engine && moonRay && !moonRayColourIsOfSize(engine.get(), v.width, v.height)) {
                     publish = false;
+                } else if (engine && moonRay) {
+                    imageBefore = imageCountNow();
+                    publish = readFrame(v, read.get(), &error);
+                    imageAfter = imageCountNow();
                 } else {
                     publish = engine && readFrame(v, read.get(), &error);
-                }
-                if (publish && moonRay) {
-                    // An image may have arrived since the pass's stats were read, and the frame is
-                    // then that newer one: a count read now is never short of the pixels it labels,
-                    // so the next pass does not publish them again as a new image.
-                    VtDictionary after = engine->GetRenderStats();
-                    bool afterConverged = false;
-                    readAsStuckForTests(engineRenderer, &after, &afterConverged);
-                    readImageCount = moonRayImageCountOf(after);
                 }
             }
             lock.lock();
@@ -8491,13 +8499,20 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 continue;
             }
         }
+        // A pass shown for a move of its progress alone may hold the image the last frame showed.
+        // The converged frame is published all the same, as it ends the refinement.
+        if (publish && moonRay && !finished && (imageBefore >= 0) && (imageBefore == lastImageCount)) {
+            publish = false;
+        }
         if (publish) {
             read->samples = samples;
             read->generation = passGeneration;
             read->maxSamples = cap;
-            read->imageCount = readImageCount;
-            if (readImageCount >= 0) {
-                lastImageCount = readImageCount;
+            read->imageCount = imageBefore;
+            if (imageAfter >= 0) {
+                lastImageCount = imageAfter;
+            } else if (imageBefore >= 0) {
+                lastImageCount = imageBefore;
             }
             read->converged = finished;
             read->restart = restartIndex;

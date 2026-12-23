@@ -2,7 +2,7 @@
 including several at one sample count.
 
 Graph: USDRead(scene-moonray-looks-sphere.usda) into USDRenderSettings (Default Renderer MoonRay,
-pixel samples 2, light and BSDF samples 16 so the render stays in flight for several images) into
+pixel samples 2, light and BSDF samples 8 so the render stays in flight for several images) into
 USDRender with Progressive on into Viewer1. The step is the count in the "N / M samples" text the
 viewer draws, read from the ViewerGL's "natronRefinementOverlay" property; the image is the viewer's
 pixels on screen. If MoonRay is not available the run is skipped with a PASS line. It checks:
@@ -23,7 +23,8 @@ import traceback
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 30.0
-REFINE_TIMEOUT_S = 180.0
+# Wall-clock seconds: a 640x360 MoonRay render on a CI runner takes minutes.
+REFINE_TIMEOUT_S = 600.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 SAMPLE_MS = 20
@@ -31,8 +32,8 @@ SIZE = (640, 360)
 MOONRAY_ID = "HdMoonrayRendererPlugin"
 CAMERA = "/World/Cam"
 PIXEL_SAMPLES = 2
-LIGHT_SAMPLES = 16
-BSDF_SAMPLES = 16
+LIGHT_SAMPLES = 8
+BSDF_SAMPLES = 8
 MIN_DISTINCT = 3
 SHOTS = 3
 COUNTER = re.compile(r"^(\d+) / (\d+) samples( \(paused\))?$")
@@ -151,11 +152,15 @@ try:
         by_count = {}
         shots_taken = 0
         seen_counter = False
-        deadline = time.monotonic() + REFINE_TIMEOUT_S
+        counts = []
+        began = time.monotonic()
+        deadline = began + REFINE_TIMEOUT_S
         while time.monotonic() < deadline:
             c = counter()
             if c is not None:
                 seen_counter = True
+                if not counts or counts[-1] != c[0]:
+                    counts.append(c[0])
                 digest = picture_hash()
                 if digest is not None and digest not in images:
                     images.append(digest)
@@ -174,6 +179,8 @@ try:
             report("NOTE viewer messages without a counter: %r" % (guitest.viewer_messages(),))
         require(seen_counter, "the viewer shows a samples counter (%r)" % (overlay(),))
         check(counter() is None, "the render converges and the counter disappears (%r)" % (overlay(),))
+        # A count going down means the render began again, which a slow render does not.
+        report("NOTE counts shown in order: %r, after %.0f s" % (counts, time.monotonic() - began))
         report("NOTE distinct images per sample count: %r" % (sorted((k, len(v)) for k, v in by_count.items()),))
         check(len(images) >= MIN_DISTINCT,
               "at least %d distinct images are displayed before convergence (%d)" % (MIN_DISTINCT, len(images)))

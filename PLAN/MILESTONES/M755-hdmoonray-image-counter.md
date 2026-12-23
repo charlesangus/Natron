@@ -38,11 +38,12 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
 
 ## Phase 755.1: The counter in the fork
 
-- [ ] M755.P1.T1 — Expose the image counter through hdMoonray's render stats
+- [x] M755.P1.T1 — Expose the image counter through hdMoonray's render stats
   - files: `build/forks/hdMoonray/plugin/hd_moonray/ArrasRenderer.h` (~88) and `.cc` (~184, messageHandler), `lib/hydramoonray/Renderer.h` (~49), `lib/hydramoonray/NullRenderer.h` (~24), `plugin/hd_moonray_debug/RndrRenderer.h/.cc` (~31 / ~259), `lib/hydramoonray/RenderDelegate.cc` (~219)
   - approach: in the fork's checkout on branch `natron/v2026.29.1` (create it from `origin/natron/v2026.29.1`; the local clone's current branch `natron/m345-volumes` is not the pin branch, check what the pin commit is first with `git -C build/forks/hdMoonray log origin/natron/v2026.29.1 -1`). Add `unsigned mImageCount{0}` to `ArrasRenderer` beside `mProgress`; set it under the existing `mMutex` in `messageHandler` right after `mProgress = mFbReceiver->getProgress();`, and reset to 0 wherever `mProgress = -1` is reset (~112, ~147). Add `virtual unsigned getImageCount() const = 0;` to `Renderer`, implemented in `ArrasRenderer` (returns the stored value; `getProgress` reads the same way without a lock, follow that), `NullRenderer` (0) and the debug `RndrRenderer` (0). In `GetRenderStats` add `static const pxr::TfToken imageCount("imageCount"); stats[imageCount] = int(mRenderer->getImageCount());` inside the existing incomplete-frame branch. Never mention other applications by name in comments. Commit on the fork branch and push it (new commit on top; never rebase or force-push).
   - verify: the fork builds with the container's MoonRay recipe (`tools/ci/local/build-moonray.sh` against the new commit, run by the gate in P2) ; locally, `grep -n "imageCount" build/forks/hdMoonray/lib/hydramoonray/RenderDelegate.cc` shows the stat and `git -C build/forks/hdMoonray log -1 --format=%H origin/natron/v2026.29.1` equals the commit recorded in the task notes.
   - size: M
+  - notes: fork commit 3590f984b4ef463534dd75a814ecf46fc34714a7 on natron/v2026.29.1 (on 15dd872). The counter's image-only semantics were not confirmed from source (mcrt_dataio not on this host); P1.T2 checks it through the super-repo.
 
 - [ ] M755.P1.T2 — Pin the new hdMoonray commit
   - files: `tools/ci/local/Dockerfile` (`NATRON_MOONRAY_COMMIT`, ~70), `tools/ci/local/README.md` (MoonRay layer, ~100-135, only if the process text changes)

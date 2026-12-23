@@ -31,7 +31,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - Gather/scatter costs about two pointwise passes per substep, which is acceptable next to the pressure solve.
 
 ## Phase 890.1: CPU
-- [ ] M890.P1.T1 — Sparse-field kernel binding (CPU)
+- [x] M890.P1.T1 — Sparse-field kernel binding (CPU)
   - files: `Engine/Geo/Pyro/PyroFieldKernel.{h,cpp}` (new; mirrors `Engine/Geo/GeoVolumeKernelBinding.{h,cpp}`), `Tests/Native/PyroFieldKernel_Test.cpp` (new)
   - approach:
     - Lay out bindings from the resident field names. Run `kernelRun` per active voxel, with the tile-parallel path in a `KernelRunWorker` per thread.
@@ -43,7 +43,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
     - A neighbour read across a tile seam equals a dense reference.
     - A write to a non-writable field is a compile error.
   - size: L
-- [ ] M890.P1.T2 — PyroFieldWrangle node
+- [x] M890.P1.T2 — PyroFieldWrangle node
   - files: `Engine/Nodes/Pyro/PyroFieldWrangle.{h,cpp,reg.inc}` (new), docs, `Tests/Native/PyroFieldWrangle_Test.cpp` (new)
   - approach:
     - A microsolver with a snippet knob (the same editor as VolumeWrangle), Group, Writable, user parameters and side input 1. `makeStep` compiles (cached per layout key) and snapshots ch() values at substep time.
@@ -67,4 +67,14 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
     - A runaway loop fails with the budget message.
   - size: L
 
+- [x] M890.P1.T3 — GUI script `Tests/gui/m890_pyro_wrangle.py` (sphere source, Buoyancy then a z-axis swirl wrangle on Forces; slice screenshot; isosurface bounds move vs a no-op snippet)
+  - size: M
+
 **Verification gate:** full ctest green including `PyroFieldKernel_Test` and `PyroFieldWrangle_Test` on CPU and lavapipe; `Tests/gui/m890_pyro_wrangle.py` passes under Xvfb (a wrangle adding swirl to vel visibly bends a rising plume; screenshot to the user).
+
+## Decisions
+- 2026-12-23: Phase 1 (46ad5228ca on milestone/m890-pyro-field-wrangle). `@vel` is not one of the kernel language's built-in vector names, so `KernelBinding` gained an `attributeType()` hook the parser asks first (default: no opinion; existing bindings unchanged).
+- 2026-12-23: `PyroMicrosolverInputs` gained `const SparseTileField* field` (set by PyroSolver; null gives an empty layout), so makeStep can compile against the resident fields.
+- 2026-12-23: Unlike VolumeWrangle, a knob edit does not abort a running step: a half-written field could be cached, and a step spans one substep.
+- 2026-12-23: The Dissipate equivalence test keeps the literal `@density *= 0.99` and derives the matching rate `1 - 0.99^(1/dt)` from the frame rate and Time Scale.
+- Until phase 2 lands the step reports a GPU-unavailable reason, so a GPU solve runs frames holding this node on the CPU; phase 2 updates the doc sentence saying so.

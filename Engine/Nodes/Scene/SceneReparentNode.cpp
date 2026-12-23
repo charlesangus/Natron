@@ -228,8 +228,12 @@ SceneReparentNode::getDefinedPrimPath() const
 }
 
 std::string
-SceneReparentNode::mapToInputPath(const std::string& outputPath) const
+SceneReparentNode::mapToInputPath(int inputNb,
+                                  const std::string& outputPath) const
 {
+    if ((inputNb < 0) || (isWrapping() && (inputNb > 0))) {
+        return std::string();
+    }
     const std::string defined = getDefinedPrimPath();
 
     if (defined.empty() || !PXR_NS::SdfPath::IsValidPathString(outputPath)) {

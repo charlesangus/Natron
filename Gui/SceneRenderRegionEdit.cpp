@@ -34,7 +34,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
-#include "Engine/Nodes/Scene/SceneReparentNode.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Gui/SceneTransformTarget.h"
 
@@ -71,25 +71,24 @@ namespace {
         if (!node || !visited->insert(node.get()).second) {
             return NodePtr();
         }
-        std::string inputPath = primPath;
-        int inputs = node->getNInputs();
+        const ScenePathMapping* mapping = nullptr;
+        const int inputs = node->getNInputs();
         if (!node->isNodeDisabled()) {
             if (isSettingsNode(node) && (primPath.empty() || (primPathOf(node) == primPath))) {
                 return node;
             }
-            if (const SceneReparentNode* reparent = dynamic_cast<const SceneReparentNode*>(node->getEffectInstance().get())) {
-                if (!primPath.empty()) {
-                    inputPath = reparent->mapToInputPath(primPath);
-                    if (inputPath.empty()) {
-                        return NodePtr();
-                    }
-                }
-                if (reparent->isWrapping()) {
-                    inputs = std::min(inputs, 1);
-                }
+            if (!primPath.empty()) {
+                mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
             }
         }
         for (int i = 0; i < inputs; ++i) {
+            std::string inputPath = primPath;
+            if (mapping) {
+                inputPath = mapping->mapToInputPath(i, primPath);
+                if (inputPath.empty()) {
+                    continue;
+                }
+            }
             NodePtr found = findUpstream(node->getInput(i), inputPath, visited);
             if (found) {
                 return found;

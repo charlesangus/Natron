@@ -44,6 +44,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Settings.h"
@@ -606,31 +607,29 @@ findOwner(const NodePtr& node,
     if (!node || primPath.empty() || !visited->insert(node.get()).second) {
         return NodePtr();
     }
-    std::string inputPath = primPath;
-    int inputs = node->getNInputs();
+    const ScenePathMapping* mapping = nullptr;
+    const int inputs = node->getNInputs();
     if (!node->isNodeDisabled()) {
         if (replacesTransformOf(node, primPath, context)) {
             return node;
         }
         TransformKnobs knobs;
         const bool hasTransform = getTransformKnobs(node, &knobs) && !toEditTransform(node);
-        const SceneReparentNode* reparent = dynamic_cast<const SceneReparentNode*>(node->getEffectInstance().get());
-        const std::string own = reparent ? reparent->getDefinedPrimPath() : primPathOf(node);
+        mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
+        const std::string own = mapping ? mapping->getDefinedPrimPath() : primPathOf(node);
         if (hasTransform && (own == primPath)) {
             return node;
-        }
-        if (reparent) {
-            inputPath = reparent->mapToInputPath(primPath);
-            if (inputPath.empty()) {
-                return NodePtr();
-            }
-            if (reparent->isWrapping()) {
-                inputs = std::min(inputs, 1);
-            }
         }
     }
     const EffectInstancePtr effect = node->getEffectInstance();
     for (int i = 0; i < inputs; ++i) {
+        std::string inputPath = primPath;
+        if (mapping) {
+            inputPath = mapping->mapToInputPath(i, primPath);
+            if (inputPath.empty()) {
+                continue;
+            }
+        }
         // Each input is asked in the context its evaluation stored its result under.
         SceneEvaluationContext inputContext = context;
         if (effect) {

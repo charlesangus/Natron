@@ -159,7 +159,7 @@ All processors created by the scope hold plain absolute prim paths, never wildca
 
 ### Find-or-create rules
 
-**Which path.** The viewer and the inspector work on the viewed node's stage. Between the viewed node and the scope, a re-parenting node can change a prim's path. The edit's path is mapped back to the scope's output with `SceneReparentNode::mapToInputPath`, the walk `findOwner` already does. A prim that has no path at the scope (made downstream of it) cannot be edited there; the edit is refused with a message saying so.
+**Which path.** The viewer and the inspector work on the viewed node's stage. Between the viewed node and the scope, a re-parenting node can change a prim's path. The edit's path is mapped back to the scope's output with `ScenePathMapping::mapToInputPath`, the walk `findOwner` already does. A prim that has no path at the scope (made downstream of it) cannot be edited there; the edit is refused with a message saying so.
 
 **Matching.** Find walks the scope's chain from the Output upward, following each node's input back to the scope's Input, and reads knob text (not matched prims), so it never evaluates or loads anything. It counts only nodes on that chain; a node inside the scope that is not connected into it is not found, because it contributes nothing to the scope's output and is not an edit that is in effect:
 

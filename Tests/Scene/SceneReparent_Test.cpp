@@ -37,9 +37,17 @@
 #include <pxr/base/tf/weakBase.h>
 #include <pxr/base/tf/weakPtr.h>
 
+#include "BaseTest.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
+#include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
+#include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
@@ -765,4 +773,42 @@ TEST(SceneReparentTest, PassedThroughRootMayBeTheDestination)
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/materials/M")).IsValid());
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/materials/Other")).IsValid());
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/materials/materials")).IsValid());
+}
+
+class ScenePathMappingTest
+    : public BaseTest {
+};
+
+TEST_F(ScenePathMappingTest, EveryInputMapsInGraftModeAndInputZeroAloneInWrapMode)
+{
+    NodePtr xform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDXFORMPRIM));
+    ASSERT_TRUE(bool(xform));
+    KnobString* primPath = dynamic_cast<KnobString*>(xform->getKnobByName(kSceneParamPrimPath).get());
+    KnobString* wrapName = dynamic_cast<KnobString*>(xform->getKnobByName(kSceneReparentParamWrapName).get());
+    KnobChoice* mode = dynamic_cast<KnobChoice*>(xform->getKnobByName(kSceneReparentParamMode).get());
+    ASSERT_TRUE(primPath != nullptr);
+    ASSERT_TRUE(wrapName != nullptr);
+    ASSERT_TRUE(mode != nullptr);
+    const ScenePathMapping* mapping = dynamic_cast<const ScenePathMapping*>(xform->getEffectInstance().get());
+    ASSERT_TRUE(mapping != nullptr);
+
+    mode->setValue((int)eSceneReparentModeGraft);
+    primPath->setValue(std::string("/Grp"));
+    EXPECT_EQ(std::string("/Grp"), mapping->getDefinedPrimPath());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(std::string("/Box/Geo"), mapping->mapToInputPath(i, "/Grp/Box/Geo")) << i;
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/Grp")) << i;
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/Other/Box")) << i;
+    }
+
+    mode->setValue((int)eSceneReparentModeWrap);
+    primPath->setValue(std::string("/World/Box"));
+    wrapName->setValue(std::string("Wrap1"));
+    EXPECT_EQ(std::string("/World/Wrap1"), mapping->getDefinedPrimPath());
+    EXPECT_EQ(std::string("/World/Box/Geo"), mapping->mapToInputPath(0, "/World/Wrap1/Box/Geo"));
+    EXPECT_EQ(std::string("/World/Ball"), mapping->mapToInputPath(0, "/World/Ball"));
+    for (int i = 1; i < 3; ++i) {
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/World/Wrap1/Box/Geo")) << i;
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/World/Ball")) << i;
+    }
 }

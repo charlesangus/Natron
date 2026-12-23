@@ -520,10 +520,10 @@ TEST_F(USDXformPrimWrapTest, WrapMovesThePrimAndItsDescendantsUnderTheXform)
     const SceneReparentNode* reparent = dynamic_cast<const SceneReparentNode*>(xform->getEffectInstance().get());
     ASSERT_TRUE(reparent != NULL);
     EXPECT_EQ(std::string("/World/Wrap1"), reparent->getDefinedPrimPath());
-    EXPECT_EQ(std::string("/World/Box/Geo"), reparent->mapToInputPath("/World/Wrap1/Box/Geo"));
-    EXPECT_EQ(std::string("/World/Ball"), reparent->mapToInputPath("/World/Ball"));
-    EXPECT_EQ(std::string(), reparent->mapToInputPath("/World/Wrap1"));
-    EXPECT_EQ(std::string(), reparent->mapToInputPath("/World/Box/Geo"));
+    EXPECT_EQ(std::string("/World/Box/Geo"), reparent->mapToInputPath(0, "/World/Wrap1/Box/Geo"));
+    EXPECT_EQ(std::string("/World/Ball"), reparent->mapToInputPath(0, "/World/Ball"));
+    EXPECT_EQ(std::string(), reparent->mapToInputPath(0, "/World/Wrap1"));
+    EXPECT_EQ(std::string(), reparent->mapToInputPath(0, "/World/Box/Geo"));
 }
 
 // Downstream nodes see the wrapped hierarchy, and writing the Mode knob to Graft and back to Wrap

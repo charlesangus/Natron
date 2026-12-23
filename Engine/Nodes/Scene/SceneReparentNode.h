@@ -36,6 +36,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
 // Py_LIMITED_API, which USD's headers cannot be compiled under.
@@ -71,7 +72,8 @@ enum SceneReparentModeEnum {
  * input root at the node's own path is a node error.
  **/
 class SceneReparentNode
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public ScenePathMapping {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "", .kind = eDataKindScene, .role = InputRole::Variadic, .optional = true, .count = kSceneReparentInputCount, .firstNumber = 0 },
@@ -86,15 +88,16 @@ public:
      * @brief The path of the prim the node defines: Prim Path, or in wrap mode Prim Path's parent
      * with Wrap Name appended. Empty when the knobs name no valid path.
      **/
-    std::string getDefinedPrimPath() const;
+    virtual std::string getDefinedPrimPath() const OVERRIDE FINAL;
 
     /**
-     * @brief Where the prim at outputPath in the node's scene comes from in the scenes of the inputs
-     * the node reads: every input, or input 0 alone in wrap mode. Empty for the defined prim
-     * itself, for a path under none of the grafts, and for a path in wrap mode left without a prim
-     * by the move. Grafts renamed by Auto Rename are not followed.
+     * @brief Where the prim at outputPath in the node's scene comes from in the scene of input
+     * inputNb: every input contributes, or input 0 alone in wrap mode. Empty for the defined prim
+     * itself, for a path under none of the grafts, for a path in wrap mode left without a prim by
+     * the move, and for an input that does not contribute. Grafts renamed by Auto Rename are not
+     * followed.
      **/
-    std::string mapToInputPath(const std::string& outputPath) const;
+    virtual std::string mapToInputPath(int inputNb, const std::string& outputPath) const OVERRIDE FINAL;
 
 protected:
     explicit SceneReparentNode(NodePtr node);

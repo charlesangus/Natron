@@ -1044,6 +1044,7 @@ future core work has solid ground to build on.
 | M982 | Three-Way Merge Of Project User Pages | todo |  |  |  |  |  | [M982-three-way-merge-project-user-pages.md](PLAN/MILESTONES/M982-three-way-merge-project-user-pages.md) |
 | M983 | Viewer Float Slowdown | todo |  |  |  |  |  | [M983-viewer-float-slowdown.md](PLAN/MILESTONES/M983-viewer-float-slowdown.md) |
 | M984 | Paint Sources In Every Material Node | todo |  |  |  |  |  | [M984-paint-sources-in-every-material-node.md](PLAN/MILESTONES/M984-paint-sources-in-every-material-node.md) |
+| M985 | Shared Pyro Control Remap Helpers | todo |  |  |  |  |  | [M985-shared-pyro-control-remap-helpers.md](PLAN/MILESTONES/M985-shared-pyro-control-remap-helpers.md) |
 
 # Epics
 

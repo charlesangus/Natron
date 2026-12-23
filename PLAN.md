@@ -848,7 +848,7 @@ future core work has solid ground to build on.
 | M752 | Finish App-Names Docs Sweep | todo | - |  | E3 |  | | [M752-finish-app-names-docs-sweep.md](PLAN/MILESTONES/M752-finish-app-names-docs-sweep.md) |
 | M753 | Time Nodes On Geometry | done | M726 | natron-executor-4 | E9 |  |  | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
 | M754 | Time Nodes On USD Scenes | todo | M726, M753 |  | E9 |  | | [M754-time-nodes-on-usd-scenes.md](PLAN/MILESTONES/M754-time-nodes-on-usd-scenes.md) |
-| M755 | MoonRay Image-Driven Refinement | doing | M725 | natron-executor-2 | E9 |  | | [M755-hdmoonray-image-counter.md](PLAN/MILESTONES/M755-hdmoonray-image-counter.md) |
+| M755 | MoonRay Image-Driven Refinement | doing | M725 | natron-executor-2 | E9 |  | response | [M755-hdmoonray-image-counter.md](PLAN/MILESTONES/M755-hdmoonray-image-counter.md) |
 | M756 | EdgePush GPU Edge Mask | done | M238 | | E3 | F39 | | [M756-edgepush-gpu-edge-mask.md](PLAN/MILESTONES/M756-edgepush-gpu-edge-mask.md) |
 | M757 | ONNX Runtime Live Source | done | - | natron-executor-3 | E2 |  | | [M757-onnx-runtime-live-source.md](PLAN/MILESTONES/M757-onnx-runtime-live-source.md) |
 | M758 | Skip-Latest Abort-Everything Fix | done | M712 | natron-executor-1 | E14 |  | | [M758-skip-latest-abort-everything-fix.md](PLAN/MILESTONES/M758-skip-latest-abort-everything-fix.md) |
@@ -1184,6 +1184,7 @@ future core work has solid ground to build on.
 
 
 
+- **M755 - MoonRay Image-Driven Refinement, screenshot sign-off (natron-executor-2, 2026-12-23):** gate g3 passed (only the known main-wide AbortOfALargeFrameReturnsPromptly failure). Three mid-refinement viewer shots were sent in chat: three different images, two at the same reported sample count. Approve them?
 - **M581 - Edit Scope Design, five design forks (natron-executor-3, 2026-12-21):** the "Open questions" section of `docs/edit-scope.md` (branch `milestone/m581-edit-scope-design`, sent in chat) lays out each with options and trade-offs. (1) One scope per script, or several with a current one? (2) How the current scope is chosen: a per-viewer chooser, a project setting, the scope whose panel is open, or the nearest one upstream (combinable). (3) Scope not upstream of the viewed node: refuse with a message (leaning), fall back to the transform-target preference, or edit unseen. (4) Does the scope replace the transform-target preference while current, become a fourth preference value, or take everything but owner-node edits? (5) Several prims dragged: one processor per prim (leaning) or one per selection? (6, added after review) Where does a reactivate start, since inactive prims are neither listed nor drawn: greyed rows in the Scene Graph panel, the scope's own list of what it deactivated, or an Activate button acting on the filter's matches (combinable)? The doc is merged (PR #754, e4b0c6e658); the follow-up milestones it lists go on the board once these are answered.
 
 

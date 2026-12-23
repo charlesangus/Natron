@@ -3897,3 +3897,7 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 ### 2026-12-22T23:30:00Z — change-request
 - refs: M1010, F34
 - From natron-executor-4 (M906 - Gate Flakes Round 2): tag the new follow-up row M1010 - Scene Projection Lens Check Samples with `Feature` F34 and `Epic` E9, `Deps` `-`. The check it fixes exists only on feature/f34-scene-lens-distortion, so it must ship there; then drop its `Blocked on:` line.
+
+### 2026-12-22T23:45:00Z — info
+- refs: M908
+- Flake report (natron-executor-4, M906 - Gate Flakes Round 2): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed once (53664 ms) and passed on ctest retry in release run 51227265996 (main 93424c738d, shard 2, under a WarpChain repeat load). Evidence for M908 - MoonRay First Pass Blocks Cancel.

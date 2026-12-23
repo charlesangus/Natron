@@ -99,3 +99,4 @@ Remedies proposed in the inbox (D3 L3, L397, L470, L478, L515): a Ninja link job
 ## Decisions
 
 - 2026-12-18 — Extend M768's method and winner to RelWithDebInfo before considering a binary split: the split was ruled out for debug by the user (2026-12-05) in favour of measure-then-pick, and the same order applies here (planner default, ask the user before any split).
+- 2026-12-22 — (PM, natron-executor-4) T4 runs before T1: this host has no Docker, so natron-dev is unavailable, and the OOM is on the hosted runner whose memory and `-j` differ from natron-dev anyway. T4's runner table chooses the winner; T1's natron-dev table is recorded only if Docker returns before T2 lands, otherwise T1 is marked superseded by T4.

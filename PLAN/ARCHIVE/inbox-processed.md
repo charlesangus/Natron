@@ -3893,3 +3893,7 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - PR CI on main, run 51204130608 (debug ctest, after M958): `USDRenderMoonRayTest` failed on retry too — USDRenderMoonRay_Test.cpp:680, abort took 1.66 s against a 1 s bound (AbortOfALargeFrameReturnsPromptly). M857 covered the deep variant of this timing flake; this is the flat one.
 
 - 2026-12-22 — change-request: `Tests/gui/node_icons_present.py` fails on main: F26 - MaterialX Rendering (#635) added USDMaterialSettings and USDRenderGeometrySettings with no menu icon (`iconless ['USDMaterialSettings', 'USDRenderGeometrySettings']`). Seen in the F11 - Texture Painting release gate (run 51192006584) after merging main; F11 adds neither node. Fold into M981 - Icons For CardProject25D And Cryptomatte or a new icon row. refs: M981
+
+### 2026-12-22T23:30:00Z — change-request
+- refs: M1010, F34
+- From natron-executor-4 (M906 - Gate Flakes Round 2): tag the new follow-up row M1010 - Scene Projection Lens Check Samples with `Feature` F34 and `Epic` E9, `Deps` `-`. The check it fixes exists only on feature/f34-scene-lens-distortion, so it must ship there; then drop its `Blocked on:` line.

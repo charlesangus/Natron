@@ -238,7 +238,7 @@ TEST_F(NativePluginListTest, ShippedOfxIdsAreAbsentAndNativeIdsRegisteredOnce)
         const char* nativeId;
     };
     const Replaced retired[] = {
-        { "eu.cimg.EdgeExtend", "EdgeExtend" },
+        { "eu.cimg.EdgeExtend", "EdgePush" },
         { "fr.inria.openfx.OCIOCDLTransform", "OCIOCDLTransform" },
         { "fr.inria.openfx.OCIOColorSpace", "OCIOColorSpace" },
         { "fr.inria.openfx.OCIODisplay", "OCIODisplay" },

@@ -693,7 +693,9 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyBrightensAndWhitensWithTemperature)
 }
 
 // Across the fixture's temperature ramp, 0 on the -x half rising to 1 at the +x edge, normalized
-// to 1000 K to 6500 K, the glow brightens and whitens from the cold left third to the hot right one.
+// to 2000 K to 6500 K, the glow brightens and whitens from the cold left third to the hot right one.
+// Kelvin Min is not lower as a 1000 K blackbody has about 1e-8 of the light of a 4000 K one, which
+// the render gives as no light at all.
 TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyFollowsTheTemperatureRamp)
 {
     if (!moonRayOrSkip()) {
@@ -701,7 +703,7 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyFollowsTheTemperatureRamp)
     }
     buildScene(false);
     useTheBlackbody();
-    setBlackbody(kUSDVolumeMaterialParamKelvinMin, 1000.);
+    setBlackbody(kUSDVolumeMaterialParamKelvinMin, 2000.);
     setBlackbody(kUSDVolumeMaterialParamKelvinMax, 6500.);
     setBlackbody(kUSDVolumeMaterialParamIntensity, 1. / USDVolumeMaterial::getBlackbodyLuminance(4000.));
     if (HasFatalFailure()) {
@@ -719,7 +721,7 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyFollowsTheTemperatureRamp)
     const Glow cold = glowIn(rendered.rgba, density.x0, density.x0 + third - 1);
     const Glow warm = glowIn(rendered.rgba, density.x0 + third, density.x1 - third);
     const Glow hot = glowIn(rendered.rgba, density.x1 - third + 1, density.x1);
-    ASSERT_GT(cold.r, 0.) << "the cold third gives off nothing at 1000 K";
+    ASSERT_GT(cold.r, 0.) << "the cold third gives off nothing at 2000 K";
     EXPECT_GT(warm.luminance(), cold.luminance());
     EXPECT_GT(hot.luminance(), warm.luminance());
     EXPECT_GT(hot.b / hot.r, cold.b / cold.r + 0.1) << "the hot third is no whiter than the cold one";

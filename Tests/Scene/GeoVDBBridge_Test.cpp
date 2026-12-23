@@ -289,7 +289,8 @@ TEST(GeoVDBBridge, AVolumesGridsShareOneFile)
     std::vector<std::string> names;
     std::string err;
     ASSERT_TRUE(geoVDBFileGridNames(file, &names, &err)) << err;
-    EXPECT_EQ(names, (std::vector<std::string> { "density", "temperature", kGeoVDBOnesGridName }));
+    // OpenVDB lists a file's grids by name, not in the order they are stored.
+    EXPECT_EQ(names, (std::vector<std::string> { kGeoVDBOnesGridName, "density", "temperature" }));
     std::size_t files = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir.path().toStdString())) {
         (void)entry;
@@ -566,7 +567,7 @@ TEST(GeoVDBBridge, AnUnnamedGridIsStoredAndNamedAsItsField)
     std::vector<std::string> names;
     std::string err;
     ASSERT_TRUE(geoVDBFileGridNames(fieldFile(stage, fields.begin()->second), &names, &err)) << err;
-    EXPECT_EQ(names, (std::vector<std::string> { "field", kGeoVDBOnesGridName }));
+    EXPECT_EQ(names, (std::vector<std::string> { kGeoVDBOnesGridName, "field" }));
 }
 
 // The served file ends with a grid of ones no field binds: vec3 (1, 1, 1) wherever a grid of the

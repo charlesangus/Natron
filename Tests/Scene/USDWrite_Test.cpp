@@ -3957,5 +3957,6 @@ TEST_F(USDWriteTest, AServedVolumeIsExportedWithoutTheOnesGrid)
         << cached;
     names.clear();
     ASSERT_TRUE(geoVDBFileGridNames(cached, &names, &error)) << error;
-    EXPECT_EQ((std::vector<std::string> { "density", kGeoVDBOnesGridName }), names);
+    // OpenVDB lists a file's grids by name, not in the order they are stored.
+    EXPECT_EQ((std::vector<std::string> { kGeoVDBOnesGridName, "density" }), names);
 }

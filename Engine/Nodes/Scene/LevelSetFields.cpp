@@ -175,9 +175,11 @@ readGrid(const Field& field,
     grid->reset();
     bool read = false;
     if (field.gridName.empty()) {
-        // Only the first grid is read, not the whole file.
+        // Only the first grid is read, not the whole file; the helper grid is never that one.
         std::vector<std::string> names;
-        read = geoVDBFileGridNames(field.file, &names, error) && !names.empty();
+        read = geoVDBFileGridNames(field.file, &names, error);
+        names.erase(std::remove(names.begin(), names.end(), std::string(kGeoVDBOnesGridName)), names.end());
+        read = read && !names.empty();
         if (read) {
             read = geoReadVDBGrid(field.file, names.front(), grid, error, 0, aborted);
         } else if (error->empty()) {

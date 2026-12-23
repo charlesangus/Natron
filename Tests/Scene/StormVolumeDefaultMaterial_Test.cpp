@@ -524,13 +524,12 @@ TEST(StormVolumeDefaultMaterial, TheEmissionFieldIsChosenByNameNeverTheDensityFi
     };
     EXPECT_EQ(TfToken("FIRE"), StormVolumeDefaultMaterial::chooseEmissionField(cased, TfToken("density")));
 
-    // An emission name is never the density, so the lone flames field is left unread.
+    // An emission name is never the density, so the lone flames field gets no default material
+    // to glow through.
     const std::vector<StormVolumeDefaultMaterial::Field> flamesOnly = {
         { TfToken("flames"), TfToken("float") },
     };
-    const TfToken density = StormVolumeDefaultMaterial::chooseField(flamesOnly);
-    EXPECT_TRUE(density.IsEmpty());
-    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(flamesOnly, density).IsEmpty());
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseField(flamesOnly).IsEmpty());
 }
 
 TEST(StormVolumeDefaultMaterial, TemperatureAndHeatNeverGlowByDefault)

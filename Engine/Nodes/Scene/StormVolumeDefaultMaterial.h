@@ -70,11 +70,13 @@ struct Field {
  * Returns the name of the field the default material reads, never a level set, whose values are
  * signed distances rather than densities: the field named density when there is one, else the
  * first scalar floating-point field (half, float or double), else the first field with no data
- * type authored, empty if none of these; a field named like an emission field is never taken. First is in the order USD lists a
- * prim's properties, dictionary order of the names, which is the order a volume's field
- * relationships come in; the order the grids have in their files is not known to Hydra.
+ * type authored, empty if none of these. A field named like one chooseEmissionField() takes is
+ * passed over unless takeEmissionNames. First is in the order USD lists a prim's properties,
+ * dictionary order of the names, which is the order a volume's field relationships come in; the
+ * order the grids have in their files is not known to Hydra.
  **/
-PXR_NS::TfToken chooseField(const std::vector<Field>& fields);
+PXR_NS::TfToken chooseField(const std::vector<Field>& fields,
+                            bool takeEmissionNames = false);
 
 /**
  * Returns the name of the field the emission material glows by, empty for none: the first field,

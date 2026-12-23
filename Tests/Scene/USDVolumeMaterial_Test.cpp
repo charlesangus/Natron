@@ -1032,9 +1032,11 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
                                     double high,
                                     double firstPosition,
                                     double lastPosition) {
-        const PXR_NS::VtFloatArray positions = inputOf<PXR_NS::VtFloatArray>(ramp, "positions");
-        const PXR_NS::VtVec3fArray colors = inputOf<PXR_NS::VtVec3fArray>(ramp, "colors");
-        const PXR_NS::VtIntArray interpolations = inputOf<PXR_NS::VtIntArray>(ramp, "interpolations");
+        // Each materialOf() composes a new stage, so the shader is looked up again on it.
+        const PXR_NS::UsdShadeShader table = childShader(stage, shadeMaterial, kUSDVolumeMaterialMoonRayBlackbody);
+        const PXR_NS::VtFloatArray positions = inputOf<PXR_NS::VtFloatArray>(table, "positions");
+        const PXR_NS::VtVec3fArray colors = inputOf<PXR_NS::VtVec3fArray>(table, "colors");
+        const PXR_NS::VtIntArray interpolations = inputOf<PXR_NS::VtIntArray>(table, "interpolations");
         ASSERT_EQ((std::size_t)stops, positions.size());
         ASSERT_EQ((std::size_t)stops, colors.size());
         ASSERT_EQ((std::size_t)stops, interpolations.size());
@@ -1285,10 +1287,12 @@ TEST_F(USDVolumeMaterialStorm, TheBlackbodyBrightensAndWhitensWithTemperature)
     Render baseline;
     setDouble(material, kUSDVolumeMaterialParamIntensity, 0.);
     ASSERT_TRUE(render(assign, kRenderDelegateStormId, &baseline));
-    const double intensity = 1. / USDVolumeMaterial::getBlackbodyLuminance(3000.);
+    const double temperatures[] = { 2500., 3000., 3500., 4500. };
+    // Scaled to the hottest temperature so that no render's glow saturates, which would break the
+    // proportion to the Planck luminance measured below.
+    const double intensity = 1. / USDVolumeMaterial::getBlackbodyLuminance(temperatures[3]);
     setDouble(material, kUSDVolumeMaterialParamIntensity, intensity);
 
-    const double temperatures[] = { 2500., 3000., 3500., 4500. };
     double firstLuminance = 0.;
     double previousLuminance = 0.;
     double previousBlue = -1.;

@@ -540,7 +540,8 @@ namespace {
 } // anonymous namespace
 
 TfToken
-chooseField(const std::vector<Field>& fields)
+chooseField(const std::vector<Field>& fields,
+            bool takeEmissionNames)
 {
     static const TfToken kDensity("density");
     std::vector<Field> ordered;
@@ -551,7 +552,7 @@ chooseField(const std::vector<Field>& fields)
         if (field.name == kDensity) {
             return field.name;
         }
-        if (!isEmissionName(field.name)) {
+        if (takeEmissionNames || !isEmissionName(field.name)) {
             ordered.push_back(field);
         }
     }

@@ -1232,6 +1232,18 @@ public:
         return _primPathHint;
     }
 
+    // The pattern also takes InstanceSelector entries, so that picks of single point instances
+    // are written into it.
+    void setInstanceSelectorHint(bool instances)
+    {
+        _instanceSelectorHint = instances;
+    }
+
+    bool hasInstanceSelectorHint() const
+    {
+        return _instanceSelectorHint;
+    }
+
     // The field holds a geometry group pattern read against the detail on input geoGroupInput;
     // geoGroupTypeKnob, when set, names the choice knob whose option id picks the element class.
     void setGeoGroupHint(const std::string& geoGroupTypeKnob,
@@ -1320,6 +1332,7 @@ private:
     bool _isLabel;
     bool _isCustom;
     PrimPathHintEnum _primPathHint = ePrimPathHintNone;
+    bool _instanceSelectorHint = false;
     bool _geoGroupHint = false;
     std::string _geoGroupTypeKnob;
     int _geoGroupInput = 0;

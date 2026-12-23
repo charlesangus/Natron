@@ -44,6 +44,7 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QMimeData>
 #include <QtCore/QSet>
+#include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtGui/QFont>
 #include <QtGui/QIcon>
@@ -60,7 +61,9 @@
 #define NATRON_SCENEGRAPHMODEL_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/vt/array.h>
 #include <pxr/usd/usdGeom/modelAPI.h>
+#include <pxr/usd/usdGeom/pointInstancer.h>
 
 #include "Engine/Nodes/Scene/ScenePredicates.h"
 #ifdef NATRON_SCENEGRAPHMODEL_RESTORE_EMIT
@@ -241,7 +244,7 @@ public:
             }
             if (path.IsAbsoluteRootOrPrimPath()) {
                 resynced.push_back(path);
-            } else if (isPurposePath(path)) {
+            } else if (isRowPropertyPath(path)) {
                 infoOnly.push_back(path.GetPrimPath());
             }
         }
@@ -251,7 +254,7 @@ public:
             }
             if (path.IsPrimPath()) {
                 infoOnly.push_back(path);
-            } else if (isPurposePath(path)) {
+            } else if (isRowPropertyPath(path)) {
                 infoOnly.push_back(path.GetPrimPath());
             }
         }
@@ -262,10 +265,17 @@ public:
         }
     }
 
-    // Purpose is an attribute, whose edits name its property path rather than the prim's.
-    static bool isPurposePath(const SdfPath& path)
+    // The properties rows are read from: purpose, and a point instancer's protoIndices and
+    // prototypes, which its Instances rows follow. Their edits name the property path rather than
+    // the prim's.
+    static bool isRowPropertyPath(const SdfPath& path)
     {
-        return path.IsPrimPropertyPath() && (path.GetNameToken() == UsdGeomTokens->purpose);
+        if (!path.IsPrimPropertyPath()) {
+            return false;
+        }
+        const TfToken& name = path.GetNameToken();
+
+        return (name == UsdGeomTokens->purpose) || (name == UsdGeomTokens->protoIndices) || (name == UsdGeomTokens->prototypes);
     }
 
     bool hasPending()
@@ -309,6 +319,25 @@ struct SceneGraphModelItem {
     std::vector<std::unique_ptr<SceneGraphModelItem>> children;
     // Shown after the children while the payload loads. It has no prim, so it is kept out of them.
     std::unique_ptr<SceneGraphModelItem> loadingRow;
+
+    enum KindEnum {
+        eKindPrim = 0,
+        // The Instances row of a point instancer, shown after its children and before loadingRow.
+        eKindInstances,
+        // The parent item of the rows of an Instances row. Those rows are no items, so that a
+        // million instances cost no memory until shown: their index points here, and their row is
+        // the instance's index.
+        eKindInstance,
+    };
+    KindEnum kind = eKindPrim;
+    std::unique_ptr<SceneGraphModelItem> instancesRow;
+    // For an Instances row: whether the instancer is read, its protoIndices and the leaf names of
+    // its prototypes, how many instance rows show, and the item they point to.
+    bool instancesRead = false;
+    VtIntArray protoIndices;
+    std::vector<QString> prototypeNames;
+    std::size_t instanceRows = 0;
+    std::unique_ptr<SceneGraphModelItem> instanceRow;
     std::unordered_map<TfToken, int, TfToken::HashFunctor> rowOf;
     bool rowOfValid = false;
 
@@ -346,9 +375,39 @@ struct SceneGraphModelItem {
 
     void placeLoadingRow()
     {
-        if (loadingRow) {
-            loadingRow->row = (int)children.size();
+        int row = (int)children.size();
+        if (instancesRow) {
+            instancesRow->row = row++;
         }
+        if (loadingRow) {
+            loadingRow->row = row;
+        }
+    }
+
+    // The row after the children, the Instances row and the loading row.
+    int rowAfter() const
+    {
+        return (int)children.size() + (instancesRow ? 1 : 0) + (loadingRow ? 1 : 0);
+    }
+
+    SceneGraphModelItem* itemAt(int row) const
+    {
+        if (kind == eKindInstances) {
+            return instanceRow.get();
+        }
+        if (row < (int)children.size()) {
+            return children[row].get();
+        }
+        if (instancesRow && (row == instancesRow->row)) {
+            return instancesRow.get();
+        }
+
+        return loadingRow.get();
+    }
+
+    bool isPointInstancer() const
+    {
+        return (kind == eKindPrim) && (data.type == QLatin1String("PointInstancer"));
     }
 };
 
@@ -860,6 +919,12 @@ struct SceneGraphModel::Implementation {
     QHash<QString, QString> loadFailures;
     // Reads that found the stage busy: children by parent, up to how many, and the load's outcome.
     std::map<SdfPath, std::size_t> owedFetches;
+    // Reads of the instances of point instancers that found the stage busy: by instancer, up to how many.
+    std::map<SdfPath, std::size_t> owedInstanceFetches;
+    // The project frame and rate instance rows count indices at; no rate counts them at the
+    // instancer's first sample.
+    double instanceIndexFrame = 0.;
+    double instanceIndexRate = 0.;
     bool settleOwed = false;
     // Set while deferred: what refresh(), settleLoads() and refreshDrawStates() were asked for.
     bool deferred = false;
@@ -1177,7 +1242,7 @@ struct SceneGraphModel::Implementation {
             return;
         }
         ChangeScope scope(this);
-        const int row = (int)item->children.size();
+        const int row = (int)item->children.size() + (item->instancesRow ? 1 : 0);
         model->beginInsertRows(indexOf(item), row, row);
         item->loadingRow.reset(new Item);
         item->loadingRow->parent = item;
@@ -1196,6 +1261,175 @@ struct SceneGraphModel::Implementation {
         model->beginRemoveRows(indexOf(item), row, row);
         item->loadingRow.reset();
         model->endRemoveRows();
+    }
+
+    // Gives a point instancer its Instances row, whose instances are read when it is expanded.
+    void addInstancesRow(Item* item)
+    {
+        if (item->instancesRow || !item->isPointInstancer()) {
+            return;
+        }
+        ChangeScope scope(this);
+        const int row = (int)item->children.size();
+        model->beginInsertRows(indexOf(item), row, row);
+        item->instancesRow.reset(new Item);
+        Item* group = item->instancesRow.get();
+        group->parent = item;
+        group->kind = Item::eKindInstances;
+        group->data.name = SceneGraphModel::tr("Instances");
+        group->instanceRow.reset(new Item);
+        group->instanceRow->parent = group;
+        group->instanceRow->kind = Item::eKindInstance;
+        item->placeLoadingRow();
+        model->endInsertRows();
+    }
+
+    void removeInstancesRow(Item* item)
+    {
+        if (!item->instancesRow) {
+            return;
+        }
+        ChangeScope scope(this);
+        const int row = item->instancesRow->row;
+        model->beginRemoveRows(indexOf(item), row, row);
+        item->instancesRow.reset();
+        item->placeLoadingRow();
+        model->endRemoveRows();
+    }
+
+    // Reads the protoIndices of the point instancer at path at the instance index frame, and the
+    // leaf names of its prototypes. False when an edit holds the stage.
+    bool readInstancer(const SdfPath& path,
+                       VtIntArray* protoIndices,
+                       std::vector<QString>* prototypeNames)
+    {
+        return source->tryReadStage([&](const SceneStage* sceneStage) {
+            if (!sceneStage || !isListened(sceneStage->getStage())) {
+                return;
+            }
+            const UsdGeomPointInstancer pointInstancer(sceneStage->getStage()->GetPrimAtPath(path));
+            if (!pointInstancer) {
+                return;
+            }
+            const UsdTimeCode time = (instanceIndexRate > 0.)
+                ? UsdTimeCode(SceneOps::frameToTimeCode(sceneStage->getPayload(), instanceIndexFrame, instanceIndexRate))
+                : UsdTimeCode::EarliestTime();
+            pointInstancer.GetProtoIndicesAttr().Get(protoIndices, time);
+            SdfPathVector prototypes;
+            pointInstancer.GetPrototypesRel().GetForwardedTargets(&prototypes);
+            prototypeNames->reserve(prototypes.size());
+            for (const SdfPath& prototype : prototypes) {
+                prototypeNames->push_back(QString::fromStdString(prototype.GetName()));
+            }
+        });
+    }
+
+    // Shows the rows of the instances of group up to upTo, a batch at least, reading the
+    // instancer first. False, with the read owed, when an edit holds the stage.
+    bool fetchInstances(Item* group,
+                        std::size_t upTo,
+                        bool* busy = nullptr)
+    {
+        if (!source || (group->kind != Item::eKindInstances)) {
+            return false;
+        }
+        const Item* instancer = group->parent;
+        if (!group->instancesRead) {
+            VtIntArray protoIndices;
+            std::vector<QString> prototypeNames;
+            if (!readInstancer(instancer->path, &protoIndices, &prototypeNames)) {
+                std::size_t& owed = owedInstanceFetches[instancer->path];
+                owed = std::max(owed, upTo);
+                if (busy) {
+                    *busy = true;
+                }
+
+                return false;
+            }
+            group->instancesRead = true;
+            group->protoIndices = std::move(protoIndices);
+            group->prototypeNames = std::move(prototypeNames);
+        }
+        const std::size_t total = group->protoIndices.size();
+        const std::size_t end = std::min(total, std::max(upTo, group->instanceRows + (std::size_t)kFetchBatchSize));
+        if (end <= group->instanceRows) {
+            return false;
+        }
+        ChangeScope scope(this);
+        model->beginInsertRows(indexOf(group), (int)group->instanceRows, (int)end - 1);
+        group->instanceRows = end;
+        model->endInsertRows();
+
+        return true;
+    }
+
+    // Reads the instances of item's Instances row again after an edit of item; drops the
+    // Instances row of a prim that is no longer a point instancer. Rows that still have an
+    // instance stay, selection and all, so an edit that leaves the instances as they were costs
+    // a read and a compare.
+    void refreshInstances(Item* item)
+    {
+        if (!item->instancesRow) {
+            return;
+        }
+        if (!item->isPointInstancer()) {
+            removeInstancesRow(item);
+
+            return;
+        }
+        Item* group = item->instancesRow.get();
+        if (!group->instancesRead || !source) {
+            return;
+        }
+        const std::size_t shown = group->instanceRows;
+        VtIntArray protoIndices;
+        std::vector<QString> prototypeNames;
+        if (!readInstancer(item->path, &protoIndices, &prototypeNames)) {
+            if (shown > 0) {
+                ChangeScope scope(this);
+                model->beginRemoveRows(indexOf(group), 0, (int)shown - 1);
+                group->instanceRows = 0;
+                model->endRemoveRows();
+            }
+            group->instancesRead = false;
+            group->protoIndices = VtIntArray();
+            group->prototypeNames.clear();
+            if (shown > 0) {
+                std::size_t& owed = owedInstanceFetches[item->path];
+                owed = std::max(owed, shown);
+            }
+
+            return;
+        }
+        if ((protoIndices == group->protoIndices) && (prototypeNames == group->prototypeNames)) {
+            return;
+        }
+        const std::size_t kept = std::min(shown, protoIndices.size());
+        if (kept < shown) {
+            ChangeScope scope(this);
+            model->beginRemoveRows(indexOf(group), (int)kept, (int)shown - 1);
+            group->instanceRows = kept;
+            model->endRemoveRows();
+        }
+        group->protoIndices = std::move(protoIndices);
+        group->prototypeNames = std::move(prototypeNames);
+        const QModelIndex groupIndex = indexOf(group);
+        Q_EMIT model->dataChanged(groupIndex, groupIndex.sibling(groupIndex.row(), eColumnCount - 1));
+        if (kept > 0) {
+            Q_EMIT model->dataChanged(model->createIndex(0, 0, group->instanceRow.get()),
+                                      model->createIndex((int)kept - 1, eColumnCount - 1, group->instanceRow.get()));
+        }
+    }
+
+    // refreshInstances() of every point instancer whose instances have been read, under item.
+    void refreshAllInstances(Item* item)
+    {
+        if (item->instancesRow) {
+            refreshInstances(item);
+        }
+        for (const std::unique_ptr<Item>& child : item->children) {
+            refreshAllInstances(child.get());
+        }
     }
 
     void setNamed(Item* item,
@@ -1286,6 +1520,7 @@ struct SceneGraphModel::Implementation {
                 item->data.hasChildren = update.data.hasChildren;
             }
         }
+        refreshInstances(item);
         if (!update.readChildren) {
             return childrenFlagChanged && item->children.empty();
         }
@@ -1813,6 +2048,63 @@ struct SceneGraphModel::Implementation {
         return true;
     }
 
+    bool canFetchChildren(const Item* item) const
+    {
+        // Asking again would only find the stage busy again; the owed read adds the rows.
+        if (!item->data.hasChildren || owedFetches.count(item->path) || fetchingUnder.count(item->path)) {
+            return false;
+        }
+
+        return !item->namesRead || (item->children.size() < item->childNames->size());
+    }
+
+    // What data() shows of an Instances row and of its instance rows.
+    QVariant instanceData(const Item* item,
+                          const QModelIndex& index,
+                          int role) const
+    {
+        if (item->kind == Item::eKindInstances) {
+            if ((role == Qt::DisplayRole) && (index.column() == eColumnName)) {
+                return item->data.name;
+            }
+            if ((role == Qt::ToolTipRole) && item->instancesRead) {
+                return SceneGraphModel::tr("%n instance(s) of %1", nullptr, (int)item->protoIndices.size()).arg(item->parent->pathString);
+            }
+
+            return QVariant();
+        }
+        const Item* group = item->parent;
+        const std::size_t instance = (std::size_t)index.row();
+        switch (role) {
+        case Qt::DisplayRole:
+            if (index.column() == eColumnName) {
+                QString prototype;
+                if (instance < group->protoIndices.size()) {
+                    const int protoIndex = group->protoIndices[instance];
+                    if ((protoIndex >= 0) && ((std::size_t)protoIndex < group->prototypeNames.size())) {
+                        prototype = group->prototypeNames[(std::size_t)protoIndex];
+                    }
+                }
+
+                return QString::fromUtf8("[%1] %2").arg(instance).arg(prototype);
+            }
+
+            return QVariant();
+        case ePrimPathRole:
+        case Qt::ToolTipRole:
+            return instancePath(group, instance);
+        default:
+            return QVariant();
+        }
+    }
+
+    // The instance selector entry of one instance of group's instancer, such as /World/inst<3>.
+    static QString instancePath(const Item* group,
+                                std::size_t instance)
+    {
+        return group->parent->pathString + QLatin1Char('<') + QString::number(instance) + QLatin1Char('>');
+    }
+
     Item* findItem(const SdfPath& path)
     {
         if (path == SdfPath::AbsoluteRootPath()) {
@@ -2038,7 +2330,7 @@ SceneGraphModel::getSettleSliceCount() const
 bool
 SceneGraphModel::hasOwedReads() const
 {
-    return _imp->settleOwed || !_imp->owedFetches.empty() || (_imp->fetchesInFlight > 0) || _imp->hasPendingSettle();
+    return _imp->settleOwed || !_imp->owedFetches.empty() || !_imp->owedInstanceFetches.empty() || (_imp->fetchesInFlight > 0) || _imp->hasPendingSettle();
 }
 
 bool
@@ -2052,6 +2344,19 @@ SceneGraphModel::retryOwedReads()
 {
     if (_imp->settleOwed) {
         settle();
+    }
+    if (!_imp->owedInstanceFetches.empty()) {
+        std::map<SdfPath, std::size_t> owedInstances;
+        owedInstances.swap(_imp->owedInstanceFetches);
+        for (const std::pair<const SdfPath, std::size_t>& entry : owedInstances) {
+            Item* item = _imp->findItem(entry.first);
+            if (item && item->instancesRow) {
+                _imp->fetchInstances(item->instancesRow.get(), entry.second);
+            }
+        }
+        if (_imp->owedInstanceFetches.empty() && _imp->owedFetches.empty()) {
+            Q_EMIT deferredReadsDone();
+        }
     }
     if (_imp->owedFetches.empty()) {
         return;
@@ -2068,7 +2373,7 @@ SceneGraphModel::retryOwedReads()
             _imp->removeLoadingRow(item);
         }
     }
-    if (_imp->owedFetches.empty()) {
+    if (_imp->owedFetches.empty() && _imp->owedInstanceFetches.empty()) {
         Q_EMIT deferredReadsDone();
     }
 }
@@ -2173,6 +2478,9 @@ SceneGraphModel::indexOfPath(const QString& path,
 {
     const std::string pathString = path.toStdString();
 
+    if (path.endsWith(QLatin1Char('>'))) {
+        return indexOfInstance(path, populate, busy);
+    }
     if (!SdfPath::IsValidPathString(pathString)) {
         return QModelIndex();
     }
@@ -2213,6 +2521,56 @@ SceneGraphModel::indexOfPath(const QString& path,
     }
 
     return _imp->indexOf(item);
+}
+
+void
+SceneGraphModel::setInstanceIndexFrame(double frame,
+                                       double framesPerSecond)
+{
+    if ((frame == _imp->instanceIndexFrame) && (framesPerSecond == _imp->instanceIndexRate)) {
+        return;
+    }
+    _imp->instanceIndexFrame = frame;
+    _imp->instanceIndexRate = framesPerSecond;
+    if (!_imp->changing) {
+        _imp->refreshAllInstances(&_imp->root);
+    }
+}
+
+QModelIndex
+SceneGraphModel::indexOfInstance(const QString& path,
+                                 bool populate,
+                                 bool* busy)
+{
+    const qsizetype open = path.lastIndexOf(QLatin1Char('<'));
+    if (open <= 0) {
+        return QModelIndex();
+    }
+    bool isIndex = false;
+    const qlonglong instance = QStringView(path).mid(open + 1, path.size() - open - 2).toLongLong(&isIndex);
+    if (!isIndex || (instance < 0)) {
+        return QModelIndex();
+    }
+    const QModelIndex instancer = indexOfPath(path.left(open), populate, busy);
+    if (!instancer.isValid()) {
+        return QModelIndex();
+    }
+    Item* item = _imp->itemOf(instancer);
+    if (populate) {
+        _imp->addInstancesRow(item);
+    }
+    Item* group = item->instancesRow.get();
+    if (!group) {
+        return QModelIndex();
+    }
+    if (populate && ((std::size_t)instance >= group->instanceRows) && ((std::size_t)instance < group->instanceRows + (std::size_t)kInstanceRowReach)) {
+        _imp->fetchInstances(group, (std::size_t)instance + 1, busy);
+    }
+    if ((std::size_t)instance >= group->instanceRows) {
+        return QModelIndex();
+    }
+
+    return createIndex((int)instance, 0, group->instanceRow.get());
 }
 
 void
@@ -2328,7 +2686,12 @@ SceneGraphPathRowsBuilder::take()
 QString
 SceneGraphModel::pathOf(const QModelIndex& index) const
 {
-    return index.isValid() ? _imp->itemOf(index)->pathString : QString();
+    if (!index.isValid()) {
+        return QString();
+    }
+    const Item* item = _imp->itemOf(index);
+
+    return (item->kind == Item::eKindInstance) ? Implementation::instancePath(item->parent, (std::size_t)index.row()) : item->pathString;
 }
 
 SceneGraphModel::PayloadStateEnum
@@ -2625,7 +2988,7 @@ SceneGraphModel::index(int row,
         return QModelIndex();
     }
 
-    return createIndex(row, column, (row < (int)item->children.size()) ? item->children[row].get() : item->loadingRow.get());
+    return createIndex(row, column, item->itemAt(row));
 }
 
 QModelIndex
@@ -2646,8 +3009,16 @@ SceneGraphModel::rowCount(const QModelIndex& parent) const
     }
 
     const Item* item = _imp->itemOf(parent);
+    switch (item->kind) {
+    case Item::eKindInstances:
+        return (int)item->instanceRows;
+    case Item::eKindInstance:
+        return 0;
+    case Item::eKindPrim:
+        break;
+    }
 
-    return (int)item->children.size() + (item->loadingRow ? 1 : 0);
+    return item->rowAfter();
 }
 
 int
@@ -2663,8 +3034,16 @@ SceneGraphModel::hasChildren(const QModelIndex& parent) const
         return false;
     }
     const Item* item = _imp->itemOf(parent);
+    switch (item->kind) {
+    case Item::eKindInstances:
+        return !item->instancesRead || !item->protoIndices.empty();
+    case Item::eKindInstance:
+        return false;
+    case Item::eKindPrim:
+        break;
+    }
 
-    return !item->children.empty() || item->loadingRow || item->data.hasChildren;
+    return !item->children.empty() || item->instancesRow || item->loadingRow || item->data.hasChildren || item->isPointInstancer();
 }
 
 QVariant
@@ -2675,6 +3054,9 @@ SceneGraphModel::data(const QModelIndex& index,
         return QVariant();
     }
     const Item* item = _imp->itemOf(index);
+    if (item->kind != Item::eKindPrim) {
+        return _imp->instanceData(item, index, role);
+    }
     switch (role) {
     case Qt::DisplayRole:
         switch (index.column()) {
@@ -2814,7 +3196,18 @@ SceneGraphModel::headerData(int section,
 Qt::ItemFlags
 SceneGraphModel::flags(const QModelIndex& index) const
 {
-    if (!index.isValid() || _imp->itemOf(index)->path.IsEmpty()) {
+    if (!index.isValid()) {
+        return Qt::NoItemFlags;
+    }
+    switch (_imp->itemOf(index)->kind) {
+    case Item::eKindInstances:
+        return Qt::ItemIsEnabled;
+    case Item::eKindInstance:
+        return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+    case Item::eKindPrim:
+        break;
+    }
+    if (_imp->itemOf(index)->path.IsEmpty()) {
         return Qt::NoItemFlags;
     }
     const Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled;
@@ -2848,12 +3241,23 @@ SceneGraphModel::canFetchMore(const QModelIndex& parent) const
         return false;
     }
     const Item* item = _imp->itemOf(parent);
-    // Asking again would only find the stage busy again; the owed read adds the rows.
-    if (!item->data.hasChildren || _imp->owedFetches.count(item->path) || _imp->fetchingUnder.count(item->path)) {
+    switch (item->kind) {
+    case Item::eKindInstances:
+        if (_imp->owedInstanceFetches.count(item->parent->path)) {
+            return false;
+        }
+
+        return !item->instancesRead || (item->instanceRows < item->protoIndices.size());
+    case Item::eKindInstance:
         return false;
+    case Item::eKindPrim:
+        break;
+    }
+    if (item->isPointInstancer() && !item->instancesRow) {
+        return true;
     }
 
-    return !item->namesRead || (item->children.size() < item->childNames->size());
+    return _imp->canFetchChildren(item);
 }
 
 bool
@@ -2863,6 +3267,17 @@ SceneGraphModel::hasFetchedAll(const QModelIndex& parent) const
         return true;
     }
     const Item* item = _imp->itemOf(parent);
+    switch (item->kind) {
+    case Item::eKindInstances:
+        return item->instancesRead && !_imp->owedInstanceFetches.count(item->parent->path) && (item->instanceRows >= item->protoIndices.size());
+    case Item::eKindInstance:
+        return true;
+    case Item::eKindPrim:
+        break;
+    }
+    if (item->isPointInstancer() && !item->instancesRow) {
+        return false;
+    }
     if (!item->data.hasChildren) {
         return true;
     }
@@ -2877,6 +3292,16 @@ void
 SceneGraphModel::fetchMore(const QModelIndex& parent)
 {
     if (!canFetchMore(parent)) {
+        return;
+    }
+    Item* item = _imp->itemOf(parent);
+    if (item->kind == Item::eKindInstances) {
+        _imp->fetchInstances(item, 0);
+
+        return;
+    }
+    _imp->addInstancesRow(item);
+    if (!_imp->canFetchChildren(item)) {
         return;
     }
     if (_imp->readsOnWorker) {

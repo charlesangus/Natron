@@ -29,7 +29,9 @@
 #include "Global/Macros.h"
 
 #include <memory>
+#include <vector>
 
+#include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Gui/SceneSelectionTasks.h"
 
 // See Engine/Nodes/Scene/UsdIncludes.h: oneTBB, which these include, declares members named emit().
@@ -106,11 +108,35 @@ public:
     // Highlighted by the engine's own highlight, which the render params' highlight turns on.
     void setComponentSelection(const PXR_NS::HdSelectionSharedPtr& selection);
 
+    /**
+     * @brief The prims and point instances drawn in a window, one result per prim and instance,
+     * as TestIntersection() gives them but picked at resolution, so that a large window finds
+     * small instances. Under Storm only: false without the selection pass.
+     **/
+    bool testInstanceIntersection(const PXR_NS::TfToken& resolveMode,
+                                  const PXR_NS::GfVec2i& resolution,
+                                  const PXR_NS::GfMatrix4d& viewMatrix,
+                                  const PXR_NS::GfMatrix4d& projectionMatrix,
+                                  const PXR_NS::UsdPrim& root,
+                                  const PXR_NS::UsdImagingGLRenderParams& params,
+                                  IntersectionResultVector* results);
+
+    /**
+     * @brief Adds to selection the highlight of the instances entries select, for each rprim that
+     * draws them. An instancer inside the prototype of another is drawn once per outer instance:
+     * the instances are highlighted in every one. False when nothing drawn is selected.
+     **/
+    bool addInstanceHighlight(const std::vector<InstanceSelector::Entry>& entries,
+                              PXR_NS::HdSelection* selection) const;
+
 private:
     SelectionEngine(SceneSelectionTasks::Arming&& arming,
                     const Parameters& parameters);
 
     PXR_NS::HgiTextureHandle bufferTexture(const PXR_NS::SdfPath& path) const;
+
+    // The scene the renderer draws, in render index paths; null without the selection pass.
+    PXR_NS::HdSceneIndexBaseRefPtr sceneInput() const;
 
     std::shared_ptr<SceneSelectionTasks> _tasks;
     // The task controller the tasks were merged beside.

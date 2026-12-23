@@ -1800,7 +1800,7 @@ SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,
     const GfVec3d unit = direction / length;
     double bestDepth = std::numeric_limits<double>::infinity();
     bool found = false;
-    const auto offer = [&](double depth, const GfVec3d& point, const SdfPath& path, const SdfPath& instancer, bool isInstance, std::size_t instance) {
+    const auto offer = [&](double depth, const GfVec3d& point, const SdfPath& path, const SdfPath& instancer, bool isInstance, std::size_t instance, bool clustered) {
         if (depth >= bestDepth) {
             return;
         }
@@ -1810,6 +1810,7 @@ SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,
         hit->instancer = instancer;
         hit->isInstance = isInstance;
         hit->instance = instance;
+        hit->clustered = clustered;
         hit->point = point;
     };
 
@@ -1818,14 +1819,14 @@ SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,
         if (markers || (box.kind == eKindMarker)) {
             const GfVec3d centre = (GfVec3d(box.min) + GfVec3d(box.max)) * 0.5;
             if (hitMarker(centre, viewProjection, width, height, pixel, markerPixels, &depth)) {
-                offer(depth, centre, box.path, SdfPath(), false, 0);
+                offer(depth, centre, box.path, SdfPath(), false, 0, false);
             }
             continue;
         }
         double t = 0.;
         if (enterBox(origin, direction, box.min, box.max, &t)) {
             const GfVec3d point = origin + direction * t;
-            offer(viewProjection.Transform(point)[2], point, box.path, SdfPath(), false, 0);
+            offer(viewProjection.Transform(point)[2], point, box.path, SdfPath(), false, 0, false);
         }
     }
     for (const BudgetBoxCluster& cluster : budgetBoxSet.clusters) {
@@ -1836,14 +1837,14 @@ SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,
         if (markers || (high == low)) {
             const GfVec3d centre = (GfVec3d(low) + GfVec3d(high)) * 0.5;
             if (hitMarker(centre, viewProjection, width, height, pixel, markerPixels, &depth)) {
-                offer(depth, centre, cluster.prototype, cluster.instancer, true, cluster.instance);
+                offer(depth, centre, cluster.prototype, cluster.instancer, true, cluster.instance, true);
             }
             continue;
         }
         double t = 0.;
         if (enterBox(origin, direction, low, high, &t)) {
             const GfVec3d point = origin + direction * t;
-            offer(viewProjection.Transform(point)[2], point, cluster.prototype, cluster.instancer, true, cluster.instance);
+            offer(viewProjection.Transform(point)[2], point, cluster.prototype, cluster.instancer, true, cluster.instance, true);
         }
     }
     for (const BudgetBoxRange& range : budgetBoxSet.ranges) {
@@ -1864,7 +1865,7 @@ SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,
             double depth = 0.;
             if (asMarker) {
                 if (hitMarker(centre, viewProjection, width, height, pixel, markerPixels, &depth)) {
-                    offer(depth, centre, group.prototype, group.instancer, true, group.indices[at]);
+                    offer(depth, centre, group.prototype, group.instancer, true, group.indices[at], false);
                 }
                 continue;
             }
@@ -1886,7 +1887,7 @@ SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,
             double t = 0.;
             if (enterBox(localOrigin, localDirection, range.min, range.max, &t)) {
                 const GfVec3d point = origin + direction * t;
-                offer(viewProjection.Transform(point)[2], point, group.prototype, group.instancer, true, group.indices[at]);
+                offer(viewProjection.Transform(point)[2], point, group.prototype, group.instancer, true, group.indices[at], false);
             }
         }
     }

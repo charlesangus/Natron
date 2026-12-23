@@ -92,14 +92,22 @@
 
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/rect2i.h>
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/base/vt/array.h>
+#include <pxr/base/vt/types.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/driver.h>
 #include <pxr/imaging/hdSt/renderDelegate.h>
 #include <pxr/imaging/hgi/tokens.h>
+#include <pxr/usd/usd/references.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/cube.h>
+#include <pxr/usd/usdGeom/pointInstancer.h>
+#include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -1213,6 +1221,288 @@ TEST_F(SceneViewportStorm, PicksThePrimsInARectangleAndHighlightsThemAll)
         EXPECT_GT(std::abs(after.r - before.r) + std::abs(after.g - before.g) + std::abs(after.b - before.b), 30)
             << "highlight left (" << p.x() << ", " << p.y() << ") unchanged: " << before << " -> " << after;
     }
+}
+
+namespace {
+// The point instancer /inst of nine unit cubes 2.5 units apart in the z = 0 plane, instance
+// row * 3 + column, row 0 at the top: from the free camera their centres land on pixels 51, 128
+// and 205 of either axis. hidden lists the instances its invisibleIds hide, inactive those its
+// inactiveIds deactivate.
+ScenePayload
+instanceGridScene(const std::vector<std::int64_t>& hidden,
+                  const std::vector<std::int64_t>& inactive = {})
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneViewportInstanceTest");
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    PXR_NS::UsdGeomPointInstancer instancer = PXR_NS::UsdGeomPointInstancer::Define(stage, PXR_NS::SdfPath("/inst"));
+    PXR_NS::UsdGeomCube cube = PXR_NS::UsdGeomCube::Define(stage, PXR_NS::SdfPath("/inst/Protos/cube"));
+    cube.CreateSizeAttr().Set(1.);
+    instancer.CreatePrototypesRel().AddTarget(cube.GetPath());
+    PXR_NS::VtVec3fArray positions;
+    PXR_NS::VtIntArray protoIndices;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            positions.push_back(PXR_NS::GfVec3f(2.5f * float(column - 1), 2.5f * float(1 - row), 0.f));
+            protoIndices.push_back(0);
+        }
+    }
+    instancer.CreatePositionsAttr().Set(positions);
+    instancer.CreateProtoIndicesAttr().Set(protoIndices);
+    if (!hidden.empty()) {
+        instancer.CreateInvisibleIdsAttr().Set(PXR_NS::VtInt64Array(hidden.begin(), hidden.end()));
+    }
+    if (!inactive.empty()) {
+        instancer.DeactivateIds(PXR_NS::VtInt64Array(inactive.begin(), inactive.end()));
+    }
+
+    return SceneOps::appendLayer(ScenePayload(), layer, 0x1257a4ceULL + hidden.size() + 0x100 * inactive.size());
+}
+
+// The grid of instanceGridScene() at frame 1, which at frame 10 lists its instances the other way
+// round: position i then holds the instance of id 8 - i, still in the place it had at frame 1.
+ScenePayload
+reorderedInstanceGridScene()
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneViewportInstanceTest");
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    PXR_NS::UsdGeomPointInstancer instancer = PXR_NS::UsdGeomPointInstancer::Define(stage, PXR_NS::SdfPath("/inst"));
+    PXR_NS::UsdGeomCube cube = PXR_NS::UsdGeomCube::Define(stage, PXR_NS::SdfPath("/inst/Protos/cube"));
+    cube.CreateSizeAttr().Set(1.);
+    instancer.CreatePrototypesRel().AddTarget(cube.GetPath());
+    PXR_NS::VtVec3fArray positions;
+    PXR_NS::VtInt64Array ids;
+    for (int slot = 0; slot < 9; ++slot) {
+        positions.push_back(PXR_NS::GfVec3f(2.5f * float(slot % 3 - 1), 2.5f * float(1 - slot / 3), 0.f));
+        ids.push_back(slot);
+    }
+    const PXR_NS::VtVec3fArray reversedPositions(positions.rbegin(), positions.rend());
+    const PXR_NS::VtInt64Array reversedIds(ids.rbegin(), ids.rend());
+    instancer.CreatePositionsAttr().Set(positions, PXR_NS::UsdTimeCode(1.));
+    instancer.GetPositionsAttr().Set(reversedPositions, PXR_NS::UsdTimeCode(10.));
+    instancer.CreateIdsAttr().Set(ids, PXR_NS::UsdTimeCode(1.));
+    instancer.GetIdsAttr().Set(reversedIds, PXR_NS::UsdTimeCode(10.));
+    instancer.CreateProtoIndicesAttr().Set(PXR_NS::VtIntArray(9, 0));
+
+    return SceneOps::appendLayer(ScenePayload(), layer, 0x1257a4cfULL);
+}
+
+// The point instancer /outer of three rows, each a point instancer /outer/Protos/row/inner of
+// three unit cubes: the grid of instanceGridScene(), outer instance row, inner instance column.
+ScenePayload
+nestedInstancerScene()
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneViewportInstanceTest");
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    PXR_NS::UsdGeomPointInstancer outer = PXR_NS::UsdGeomPointInstancer::Define(stage, PXR_NS::SdfPath("/outer"));
+    const PXR_NS::UsdPrim row = stage->DefinePrim(PXR_NS::SdfPath("/outer/Protos/row"), PXR_NS::TfToken("Xform"));
+    outer.CreatePrototypesRel().AddTarget(row.GetPath());
+    PXR_NS::UsdGeomPointInstancer inner = PXR_NS::UsdGeomPointInstancer::Define(stage, PXR_NS::SdfPath("/outer/Protos/row/inner"));
+    PXR_NS::UsdGeomCube cube = PXR_NS::UsdGeomCube::Define(stage, PXR_NS::SdfPath("/outer/Protos/row/inner/Protos/cube"));
+    cube.CreateSizeAttr().Set(1.);
+    inner.CreatePrototypesRel().AddTarget(cube.GetPath());
+    PXR_NS::VtVec3fArray rows;
+    PXR_NS::VtVec3fArray columns;
+    for (int i = 0; i < 3; ++i) {
+        rows.push_back(PXR_NS::GfVec3f(0.f, 2.5f * float(1 - i), 0.f));
+        columns.push_back(PXR_NS::GfVec3f(2.5f * float(i - 1), 0.f, 0.f));
+    }
+    outer.CreatePositionsAttr().Set(rows);
+    outer.CreateProtoIndicesAttr().Set(PXR_NS::VtIntArray(3, 0));
+    inner.CreatePositionsAttr().Set(columns);
+    inner.CreateProtoIndicesAttr().Set(PXR_NS::VtIntArray(3, 0));
+
+    return SceneOps::appendLayer(ScenePayload(), layer, 0x1257a4d0ULL);
+}
+
+// Two instanceable prims /World/A and /World/B, left and right of the centre, each referencing the
+// class /Proto that holds the unit cube /Proto/cube.
+ScenePayload
+nativeInstanceScene()
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneViewportInstanceTest");
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    stage->CreateClassPrim(PXR_NS::SdfPath("/Proto"));
+    PXR_NS::UsdGeomCube cube = PXR_NS::UsdGeomCube::Define(stage, PXR_NS::SdfPath("/Proto/cube"));
+    cube.CreateSizeAttr().Set(1.);
+    stage->DefinePrim(PXR_NS::SdfPath("/World"), PXR_NS::TfToken("Xform"));
+    for (const std::pair<const char*, double>& copy : { std::make_pair("/World/A", -2.5), std::make_pair("/World/B", 2.5) }) {
+        const PXR_NS::UsdPrim prim = stage->DefinePrim(PXR_NS::SdfPath(copy.first), PXR_NS::TfToken("Xform"));
+        prim.GetReferences().AddInternalReference(PXR_NS::SdfPath("/Proto"));
+        prim.SetInstanceable(true);
+        PXR_NS::UsdGeomXformable(prim).AddTranslateOp().Set(PXR_NS::GfVec3d(copy.second, 0., 0.));
+    }
+
+    return SceneOps::appendLayer(ScenePayload(), layer, 0x1257a4d1ULL);
+}
+} // namespace
+
+TEST_F(SceneViewportStorm, PicksAndHighlightsOneInstanceOfAPointInstancer)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(_renderer.setScene(instanceGridScene({}), 1., 24., &error)) << error;
+    const QImage unselected = render();
+    EXPECT_FALSE(isBackground(pixel(unselected, 128, 128))) << "the centre instance is drawn";
+    EXPECT_FALSE(isBackground(pixel(unselected, 51, 51))) << "the top left instance is drawn";
+
+    // At the prim level a hit is the instancer.
+    EXPECT_FALSE(_renderer.getInstancePicking());
+    EXPECT_EQ(std::string("/inst"), _renderer.pick(128, 128, kSize, kSize));
+    EXPECT_EQ(std::vector<std::string>({ "/inst" }), _renderer.pickRect(0, 20, kSize - 1, 80, kSize, kSize));
+
+    _renderer.setInstancePicking(true);
+    EXPECT_EQ(std::string("/inst<4>"), _renderer.pick(128, 128, kSize, kSize));
+    EXPECT_EQ(std::string("/inst<0>"), _renderer.pick(51, 51, kSize, kSize));
+    EXPECT_EQ(std::string("/inst<8>"), _renderer.pick(205, 205, kSize, kSize));
+    EXPECT_EQ(std::string(), _renderer.pick(90, 90, kSize, kSize)) << "between the instances";
+    EXPECT_EQ(std::vector<std::string>({ "/inst<0>", "/inst<1>", "/inst<2>" }), _renderer.pickRect(0, 20, kSize - 1, 80, kSize, kSize));
+    EXPECT_EQ(std::vector<std::string>({ "/inst<1>", "/inst<4>", "/inst<7>" }), _renderer.pickRect(100, 0, 156, kSize - 1, kSize, kSize));
+    EXPECT_TRUE(_renderer.pickRect(85, 85, 95, 95, kSize, kSize).empty());
+
+    // Only the selected instance is highlighted.
+    _renderer.setSelectedPrims({ "/inst<4>" });
+    const QImage selected = render();
+    EXPECT_GT(difference(pixel(selected, 128, 128), pixel(unselected, 128, 128)), 30)
+        << "the selected instance: " << pixel(unselected, 128, 128) << " -> " << pixel(selected, 128, 128);
+    for (const QPoint& p : { QPoint(51, 51), QPoint(128, 51), QPoint(205, 205) }) {
+        EXPECT_LE(difference(pixel(selected, p.x(), p.y()), pixel(unselected, p.x(), p.y())), 6)
+            << "an unselected instance at (" << p.x() << ", " << p.y() << "): " << pixel(unselected, p.x(), p.y()) << " -> " << pixel(selected, p.x(), p.y());
+    }
+
+    // The compact form highlights every instance it names.
+    _renderer.setSelectedPrims({ "/inst<0-2>" });
+    const QImage row = render();
+    for (const QPoint& p : { QPoint(51, 51), QPoint(128, 51), QPoint(205, 51) }) {
+        EXPECT_GT(difference(pixel(row, p.x(), p.y()), pixel(unselected, p.x(), p.y())), 30)
+            << "a selected instance at (" << p.x() << ", " << p.y() << ")";
+    }
+    EXPECT_LE(difference(pixel(row, 128, 128), pixel(unselected, 128, 128)), 6) << "the centre instance is not selected";
+
+    _renderer.setSelectedPrims({});
+    const QImage cleared = render();
+    EXPECT_LE(difference(pixel(cleared, 128, 128), pixel(unselected, 128, 128)), 6) << "clearing the selection left the highlight";
+    _renderer.setInstancePicking(false);
+}
+
+TEST_F(SceneViewportStorm, AHiddenInstanceIsNotPicked)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(_renderer.setScene(instanceGridScene({ 4 }), 1., 24., &error)) << error;
+    const QImage frame = render();
+    EXPECT_TRUE(isBackground(pixel(frame, 128, 128))) << "the hidden instance is not drawn: " << pixel(frame, 128, 128);
+    _renderer.setInstancePicking(true);
+    EXPECT_EQ(std::string(), _renderer.pick(128, 128, kSize, kSize));
+    EXPECT_EQ(std::string("/inst<3>"), _renderer.pick(51, 128, kSize, kSize));
+    EXPECT_EQ(std::vector<std::string>({ "/inst<3>", "/inst<5>" }), _renderer.pickRect(0, 100, kSize - 1, 156, kSize, kSize));
+    _renderer.setInstancePicking(false);
+}
+
+TEST_F(SceneViewportStorm, AnInactiveInstanceIsNotPicked)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(_renderer.setScene(instanceGridScene({}, { 4 }), 1., 24., &error)) << error;
+    const QImage frame = render();
+    EXPECT_TRUE(isBackground(pixel(frame, 128, 128))) << "the inactive instance is not drawn: " << pixel(frame, 128, 128);
+    _renderer.setInstancePicking(true);
+    EXPECT_EQ(std::string(), _renderer.pick(128, 128, kSize, kSize));
+    EXPECT_EQ(std::string("/inst<5>"), _renderer.pick(205, 128, kSize, kSize));
+    EXPECT_EQ(std::vector<std::string>({ "/inst<3>", "/inst<5>" }), _renderer.pickRect(0, 100, kSize - 1, 156, kSize, kSize));
+    _renderer.setInstancePicking(false);
+}
+
+TEST_F(SceneViewportStorm, InstanceIndicesCountAtTheIndexFrameWhicheverFrameIsShown)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(_renderer.setScene(reorderedInstanceGridScene(), 10., 24., &error)) << error;
+    _renderer.setInstanceIndexFrame(1.);
+    const QImage unselected = render();
+    EXPECT_FALSE(isBackground(pixel(unselected, 51, 51))) << "the top left instance is drawn";
+
+    // Hydra numbers the top left instance 8 at frame 10; the selection names it as at frame 1.
+    _renderer.setInstancePicking(true);
+    EXPECT_EQ(std::string("/inst<0>"), _renderer.pick(51, 51, kSize, kSize));
+    EXPECT_EQ(std::string("/inst<5>"), _renderer.pick(205, 128, kSize, kSize));
+    EXPECT_EQ(std::vector<std::string>({ "/inst<0>", "/inst<1>", "/inst<2>" }), _renderer.pickRect(0, 20, kSize - 1, 80, kSize, kSize));
+
+    _renderer.setSelectedPrims({ "/inst<0>" });
+    const QImage selected = render();
+    EXPECT_GT(difference(pixel(selected, 51, 51), pixel(unselected, 51, 51)), 30) << "the selected instance";
+    EXPECT_LE(difference(pixel(selected, 205, 205), pixel(unselected, 205, 205)), 6) << "instance 8 at frame 1, 0 at frame 10";
+
+    // At frame 1 the two numberings agree.
+    ASSERT_TRUE(_renderer.setScene(reorderedInstanceGridScene(), 1., 24., &error)) << error;
+    _renderer.setSelectedPrims({});
+    EXPECT_EQ(std::string("/inst<0>"), _renderer.pick(51, 51, kSize, kSize));
+    EXPECT_EQ(std::string("/inst<8>"), _renderer.pick(205, 205, kSize, kSize));
+    _renderer.setInstancePicking(false);
+    _renderer.setInstanceIndexFrame(0.);
+}
+
+TEST_F(SceneViewportStorm, ANestedInstanceIsPickedAsTheInnermostInstanceAndHighlightedInEveryCopy)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(_renderer.setScene(nestedInstancerScene(), 1., 24., &error)) << error;
+    const QImage unselected = render();
+    EXPECT_FALSE(isBackground(pixel(unselected, 51, 51))) << "the top left instance is drawn";
+    EXPECT_FALSE(isBackground(pixel(unselected, 205, 205))) << "the bottom right instance is drawn";
+
+    // At the prim level a hit is the outermost instancer.
+    EXPECT_EQ(std::string("/outer"), _renderer.pick(128, 128, kSize, kSize));
+
+    _renderer.setInstancePicking(true);
+    EXPECT_EQ(std::string("/outer/Protos/row/inner<0>"), _renderer.pick(51, 51, kSize, kSize));
+    EXPECT_EQ(std::string("/outer/Protos/row/inner<2>"), _renderer.pick(205, 128, kSize, kSize));
+    EXPECT_EQ(std::vector<std::string>({ "/outer/Protos/row/inner<0>", "/outer/Protos/row/inner<1>", "/outer/Protos/row/inner<2>" }),
+              _renderer.pickRect(0, 0, kSize - 1, kSize - 1, kSize, kSize));
+
+    _renderer.setSelectedPrims({ "/outer/Protos/row/inner<1>" });
+    const QImage selected = render();
+    for (const int y : { 51, 128, 205 }) {
+        EXPECT_GT(difference(pixel(selected, 128, y), pixel(unselected, 128, y)), 30)
+            << "inner instance 1 in the outer copy at row " << y << ": " << pixel(unselected, 128, y) << " -> " << pixel(selected, 128, y);
+        for (const int x : { 51, 205 }) {
+            EXPECT_LE(difference(pixel(selected, x, y), pixel(unselected, x, y)), 6)
+                << "an unselected instance at (" << x << ", " << y << ")";
+        }
+    }
+    _renderer.setSelectedPrims({});
+    _renderer.setInstancePicking(false);
+}
+
+TEST_F(SceneViewportStorm, ANativeInstanceIsPickedAsThePrimHitAtEitherLevel)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(_renderer.setScene(nativeInstanceScene(), 1., 24., &error)) << error;
+    const QImage frame = render();
+    EXPECT_FALSE(isBackground(pixel(frame, 51, 128))) << "/World/A is drawn";
+    EXPECT_FALSE(isBackground(pixel(frame, 205, 128))) << "/World/B is drawn";
+
+    const std::string left = _renderer.pick(51, 128, kSize, kSize);
+    const std::string right = _renderer.pick(205, 128, kSize, kSize);
+    EXPECT_EQ(0u, left.rfind("/World/A", 0)) << left;
+    EXPECT_EQ(0u, right.rfind("/World/B", 0)) << right;
+    _renderer.setInstancePicking(true);
+    EXPECT_EQ(left, _renderer.pick(51, 128, kSize, kSize));
+    EXPECT_EQ(right, _renderer.pick(205, 128, kSize, kSize));
+    EXPECT_EQ(std::string::npos, left.find('<')) << left;
+    _renderer.setInstancePicking(false);
 }
 
 TEST_F(SceneViewportStorm, FramesTheSelection)

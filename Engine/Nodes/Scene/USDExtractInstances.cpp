@@ -176,9 +176,11 @@ USDExtractInstances::initializeKnobs()
     _instances.create(this, page, kUSDExtractInstancesParamInstances, tr("Instances"),
                       tr("The instances to extract. For point instances, write the path of the instancer, then their indices in "
                          "angle brackets: /World/inst<3> is one instance, /World/inst<0 2-5> several, and /World/inst<*> every one. The "
-                         "first instance is 0. An instancer without angle brackets gives all of its instances. For native instances, "
+                         "first instance is 0, counted at the first frame of the project's frame range, or at Frame when Freeze "
+                         "Extraction is on, and followed by its id at other frames. An instancer without angle brackets gives all of its instances. For native instances, "
                          "write the paths of the instanceable prims, or a pattern such as /World/tree*; other prims are "
                          "skipped with a warning."));
+    _instances.getKnob()->setInstanceSelectorHint(true);
     _primPath = addString(tr("Prim Path"), kUSDExtractInstancesParamPrimPath, "/extracted", KnobString::ePrimPathHintPath,
                           tr("The prim the extracted prims go under. It is created when the scene does not have it. Point "
                              "instances go under it in a prim named after their instancer, such as "

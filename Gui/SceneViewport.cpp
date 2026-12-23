@@ -111,6 +111,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
@@ -984,6 +985,153 @@ rulesTakeAway(const SceneDrawFilter::Rules& rules,
 
     return false;
 }
+
+bool
+mightVaryOverTime(const UsdStageRefPtr& stage,
+                  const std::string& instancerPath)
+{
+    if (!stage || !SdfPath::IsValidPathString(instancerPath)) {
+        return false;
+    }
+    const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath(instancerPath)));
+
+    return instancer && (instancer.GetProtoIndicesAttr().ValueMightBeTimeVarying() || instancer.GetIdsAttr().ValueMightBeTimeVarying());
+}
+
+// entries, whose indices are positions at time from, as positions at time to. An instance to
+// does not have is left out.
+std::vector<InstanceSelector::Entry>
+instancesAtTime(const UsdStageRefPtr& stage,
+                UsdTimeCode from,
+                UsdTimeCode to,
+                const std::vector<InstanceSelector::Entry>& entries)
+{
+    if (from == to) {
+        return entries;
+    }
+    std::vector<InstanceSelector::Entry> result;
+    result.reserve(entries.size());
+    for (const InstanceSelector::Entry& entry : entries) {
+        if (entry.all || !mightVaryOverTime(stage, entry.path)) {
+            result.push_back(entry);
+            continue;
+        }
+        VtIntArray protoIndices;
+        UsdGeomPointInstancer(stage->GetPrimAtPath(SdfPath(entry.path))).GetProtoIndicesAttr().Get(&protoIndices, from);
+        const std::int64_t count = (std::int64_t)protoIndices.size();
+        std::vector<std::int64_t> positions;
+        for (const InstanceSelector::IndexRange& range : entry.ranges) {
+            for (std::int64_t index = std::max<std::int64_t>(range.first, 0); index <= std::min(range.last, count - 1); ++index) {
+                positions.push_back(index);
+            }
+        }
+        std::string error;
+        if (!InstanceSelector::mapPositions(stage, SdfPath(entry.path), from, to, &positions, &error)) {
+            continue;
+        }
+        std::sort(positions.begin(), positions.end());
+        InstanceSelector::Entry mapped;
+        mapped.path = entry.path;
+        for (std::int64_t position : positions) {
+            if (position < 0) {
+                continue;
+            }
+            if (!mapped.ranges.empty() && (position <= mapped.ranges.back().last + 1)) {
+                mapped.ranges.back().last = std::max(mapped.ranges.back().last, position);
+            } else {
+                mapped.ranges.push_back({ position, position });
+            }
+        }
+        if (!mapped.ranges.empty()) {
+            result.push_back(std::move(mapped));
+        }
+    }
+
+    return result;
+}
+
+// The instancer and index of a single instance entry such as /World/inst<3>; false for any other
+// path.
+bool
+parseInstancePath(const std::string& path,
+                  std::string* instancer,
+                  std::int64_t* index)
+{
+    const std::size_t open = path.rfind('<');
+    if ((open == std::string::npos) || (open == 0) || (path.size() < open + 3) || (path.back() != '>')) {
+        return false;
+    }
+    std::int64_t value = 0;
+    for (std::size_t i = open + 1; i + 1 < path.size(); ++i) {
+        const char c = path[i];
+        if ((c < '0') || (c > '9') || (value > (std::numeric_limits<std::int64_t>::max() - 9) / 10)) {
+            return false;
+        }
+        value = value * 10 + (c - '0');
+    }
+    instancer->assign(path, 0, open);
+    *index = value;
+
+    return true;
+}
+
+// Renumbers the single instance entries among paths, picked at time from, as positions at time
+// to, and drops those of instances to does not have. Other paths are left as they are.
+void
+renumberInstancePaths(const UsdStageRefPtr& stage,
+                      UsdTimeCode from,
+                      UsdTimeCode to,
+                      std::vector<std::string>* paths)
+{
+    if (from == to) {
+        return;
+    }
+    std::unordered_map<std::string, std::vector<std::size_t>> slotsOf;
+    std::vector<std::int64_t> indices(paths->size(), -1);
+    for (std::size_t i = 0; i < paths->size(); ++i) {
+        std::string instancer;
+        if (parseInstancePath((*paths)[i], &instancer, &indices[i])) {
+            slotsOf[instancer].push_back(i);
+        }
+    }
+    std::vector<bool> dropped(paths->size(), false);
+    bool anyDropped = false;
+    for (const std::pair<const std::string, std::vector<std::size_t>>& slots : slotsOf) {
+        if (!mightVaryOverTime(stage, slots.first)) {
+            continue;
+        }
+        std::vector<std::int64_t> positions;
+        positions.reserve(slots.second.size());
+        for (std::size_t slot : slots.second) {
+            positions.push_back(indices[slot]);
+        }
+        std::string error;
+        if (!InstanceSelector::mapPositions(stage, SdfPath(slots.first), from, to, &positions, &error)) {
+            continue;
+        }
+        for (std::size_t i = 0; i < positions.size(); ++i) {
+            const std::size_t slot = slots.second[i];
+            if (positions[i] < 0) {
+                dropped[slot] = true;
+                anyDropped = true;
+                continue;
+            }
+            InstanceSelector::Entry entry;
+            entry.path = slots.first;
+            entry.ranges.push_back({ positions[i], positions[i] });
+            (*paths)[slot] = InstanceSelector::format(entry);
+        }
+    }
+    if (anyDropped) {
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < paths->size(); ++i) {
+            if (!dropped[i]) {
+                (*paths)[kept++] = std::move((*paths)[i]);
+            }
+        }
+        paths->resize(kept);
+    }
+}
 } // anon namespace
 
 std::atomic<U64> engineConstructionCount(0);
@@ -1575,6 +1723,23 @@ struct SceneViewportRenderer::Implementation {
     // The componentHighlight applySelection() last gave the engine. Touched only by whichever
     // thread holds the engine.
     bool componentHighlightApplied = false;
+    std::atomic<bool> instancePicking { false };
+    // The project frame instance indices are counted at, as an instance selector counts them.
+    std::atomic<double> instanceIndexFrame { 0. };
+    // The point instances of engineSelection as of the last applySelection(), which Storm
+    // highlights over appliedComponents. Touched only by whichever thread holds the engine.
+    std::vector<InstanceSelector::Entry> appliedInstances;
+    HdSelectionSharedPtr appliedComponents;
+    // The engine and stage state the instance highlight was last worked out for: the instancers'
+    // Hydra prims only exist once the engine has taken the stage in. Touched only by whichever
+    // thread holds the engine.
+    bool instanceHighlightValid = false;
+    U64 instanceHighlightEngine = 0;
+    const SceneStage* instanceHighlightStage = nullptr;
+    U64 instanceHighlightEdits = 0;
+    U64 instanceHighlightPreview = 0;
+    double instanceHighlightTime = 0.;
+    double instanceHighlightIndexTime = 0.;
     // highlightPosted as of the last applySelection(). Storm draws a component or display
     // highlight into its colour AOV, so unlike a prim selection a change of one leaves neither the
     // AOVs to grade again nor a kept image. Touched only by whichever thread holds the engine.
@@ -1601,6 +1766,8 @@ struct SceneViewportRenderer::Implementation {
     // whichever thread holds the engine.
     std::mutex engineSelectionMutex;
     std::vector<std::string> engineSelection;
+    // The point instances among engineSelection, merged by instancer.
+    std::vector<InstanceSelector::Entry> engineInstances;
     // While componentHighlight is set, the engine highlights these edges and faces, by prim path,
     // instead of the selected prims.
     bool componentHighlight = false;
@@ -2471,6 +2638,14 @@ struct SceneViewportRenderer::Implementation {
         return (fps > 0.) ? (frame.load() * timeCodesPerSecond.load() / fps) : frame.load();
     }
 
+    // The time code instance indices are counted at, as timeCode() is the shown one.
+    double instanceIndexTimeCode() const
+    {
+        const double fps = framesPerSecond.load();
+
+        return (fps > 0.) ? (instanceIndexFrame.load() * timeCodesPerSecond.load() / fps) : instanceIndexFrame.load();
+    }
+
     GfVec3d worldUp() const
     {
         return stageUpAxis(zUp);
@@ -2717,6 +2892,7 @@ struct SceneViewportRenderer::Implementation {
             highlightChanged = (highlightApplied != highlightPosted);
             highlightApplied = highlightPosted;
             componentHighlightApplied = componentHighlight;
+            appliedInstances = componentHighlight ? std::vector<InstanceSelector::Entry>() : engineInstances;
             if (componentHighlight) {
                 const auto add = [&components](const std::vector<std::pair<std::string, std::vector<int>>>& indices,
                                                bool edges) {
@@ -2757,11 +2933,47 @@ struct SceneViewportRenderer::Implementation {
                 }
             }
         }
+        componentHighlightApplied = componentHighlightApplied || !appliedInstances.empty();
+        appliedComponents = components;
+        instanceHighlightValid = false;
         engine->setComponentSelection(components);
         if (highlightChanged) {
             aovFrame.valid = false;
             backgroundFrame.imageKept = false;
         }
+    }
+
+    /**
+     * @brief Adds the highlight of the selected point instances to the engine's selection, once
+     * the engine has taken in the stage as it is now. Before each render, with stageMutex.
+     **/
+    void refreshInstanceHighlight(const UsdPrim& root,
+                                  const UsdImagingGLRenderParams& params)
+    {
+        if (appliedInstances.empty() || !engine || !sceneStage) {
+            return;
+        }
+        const U64 edits = sceneStage->getEditCount() + sceneStage->getLoadEditCount();
+        // Hydra numbers the instances as the shown time has them, which protoIndices or ids that
+        // vary over time renumber.
+        const double time = params.frame.GetValue();
+        const double indexTime = instanceIndexTimeCode();
+        if (instanceHighlightValid && (instanceHighlightEngine == engineCount) && (instanceHighlightStage == sceneStage.get())
+            && (instanceHighlightEdits == edits) && (instanceHighlightPreview == sceneStage->getPreviewGeneration())
+            && (instanceHighlightTime == time) && (instanceHighlightIndexTime == indexTime)) {
+            return;
+        }
+        engine->PrepareBatch(root, params);
+        HdSelectionSharedPtr selection = std::make_shared<HdSelection>(appliedComponents ? *appliedComponents : HdSelection());
+        engine->addInstanceHighlight(instancesAtTime(root.GetStage(), UsdTimeCode(indexTime), params.frame, appliedInstances), selection.get());
+        engine->setComponentSelection(selection);
+        instanceHighlightValid = true;
+        instanceHighlightEngine = engineCount;
+        instanceHighlightStage = sceneStage.get();
+        instanceHighlightEdits = edits;
+        instanceHighlightPreview = sceneStage->getPreviewGeneration();
+        instanceHighlightTime = time;
+        instanceHighlightIndexTime = indexTime;
     }
 
     // Needs the GL context current, stageMutex and a StormGLSection, as the render that threw has
@@ -6303,7 +6515,18 @@ struct SceneViewportRenderer::Implementation {
                                            budgetBoxes == SceneViewportRenderer::eBudgetBoxesMarker, &hit)) {
             return false;
         }
-        *path = hit.path.GetString();
+        if (!hit.isInstance) {
+            *path = hit.path.GetString();
+        } else if (instancePicking && !hit.clustered) {
+            InstanceSelector::Entry entry;
+            entry.path = hit.instancer.GetString();
+            entry.ranges.push_back({ std::int64_t(hit.instance), std::int64_t(hit.instance) });
+            *path = InstanceSelector::format(entry);
+        } else {
+            // The prototype is not drawn where the box sits, and a cluster's box has no one
+            // instance to name; an instancer unit is never under another instancer.
+            *path = hit.instancer.GetString();
+        }
         *point = hit.point;
 
         return true;
@@ -7578,6 +7801,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
             } else {
                 StormTextureBudget::sampleFreeVideoMemory();
             }
+            _imp->refreshInstanceHighlight(stage->GetPseudoRoot(), frame.params);
             _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
             converged = _imp->engine->IsConverged();
             // The first render is what puts the stage's lights into Hydra, and so into the filter.
@@ -8809,8 +9033,25 @@ SceneViewportRenderer::setSelectedPrims(const std::vector<std::string>& paths)
     _imp->boxColoursValid = false;
     _imp->standInColoursValid = false;
     _imp->fillColoursValid = false;
+    std::string instanceText;
+    for (const std::string& path : paths) {
+        if (path.find('<') != std::string::npos) {
+            instanceText += path;
+            instanceText += ' ';
+        }
+    }
+    std::string plain, error;
+    std::vector<InstanceSelector::Entry> instances;
+    if (!instanceText.empty() && !InstanceSelector::split(instanceText, &plain, &instances, &error)) {
+        instances.clear();
+    }
     std::lock_guard<std::mutex> lock(_imp->engineSelectionMutex);
+    // Storm draws the instance highlight into its colour AOV, as it does a component highlight.
+    if (!instances.empty() || !_imp->engineInstances.empty()) {
+        ++_imp->highlightPosted;
+    }
     _imp->engineSelection = paths;
+    _imp->engineInstances = std::move(instances);
     ++_imp->selectionPosted;
     _imp->engineSelectionDirty = true;
 }
@@ -9698,6 +9939,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                 } else {
                     StormTextureBudget::sampleFreeVideoMemory();
                 }
+                _imp->refreshInstanceHighlight(stage->GetPseudoRoot(), params);
                 _imp->engine->Render(stage->GetPseudoRoot(), params);
             } catch (const std::exception& e) {
                 failed = true;
@@ -10049,6 +10291,87 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     return finished ? eRenderStatusDone : eRenderStatusWaiting;
 } // renderProgressive
 
+namespace {
+// What a hit's instancer context means at either selection level. Only the context's point
+// instancers count: native instancing may list instancers of its own there, which are no point
+// instancers on the stage and whose instances stay ordinary prims.
+class InstanceHits {
+public:
+    explicit InstanceHits(const UsdStageRefPtr& stage)
+        : _stage(stage)
+    {
+    }
+
+    // The innermost point instance of a hit as an instance selection entry; empty for a hit on no
+    // point instance.
+    std::string entryText(const HdInstancerContext& context)
+    {
+        for (HdInstancerContext::const_reverse_iterator it = context.rbegin(); it != context.rend(); ++it) {
+            if ((it->second >= 0) && isPointInstancer(it->first)) {
+                InstanceSelector::Entry entry;
+                entry.path = it->first.GetString();
+                entry.ranges.push_back({ it->second, it->second });
+
+                return InstanceSelector::format(entry);
+            }
+        }
+
+        return std::string();
+    }
+
+    // What a pick selects at the Prims level: the outermost point instancer of a hit on a point
+    // instance, since a prototype is not drawn where it sits, and otherwise the prim hit.
+    std::string primText(const UsdImagingGLEngine::IntersectionResult& result)
+    {
+        for (const std::pair<SdfPath, int>& level : result.instancerContext) {
+            if ((level.second >= 0) && isPointInstancer(level.first)) {
+                return level.first.GetString();
+            }
+        }
+
+        return result.hitPrimPath.GetString();
+    }
+
+private:
+    bool isPointInstancer(const SdfPath& path)
+    {
+        if (path.IsEmpty() || !_stage) {
+            return false;
+        }
+        const std::unordered_map<SdfPath, bool, SdfPath::Hash>::const_iterator found = _known.find(path);
+        if (found != _known.end()) {
+            return found->second;
+        }
+        const UsdPrim prim = _stage->GetPrimAtPath(path);
+        const bool is = prim && prim.IsA<UsdGeomPointInstancer>();
+        _known.emplace(path, is);
+
+        return is;
+    }
+
+    UsdStageRefPtr _stage;
+    std::unordered_map<SdfPath, bool, SdfPath::Hash> _known;
+};
+} // anonymous namespace
+
+void
+SceneViewportRenderer::setInstancePicking(bool instances)
+{
+    _imp->instancePicking = instances;
+}
+
+bool
+SceneViewportRenderer::getInstancePicking() const
+{
+    return _imp->instancePicking;
+}
+
+void
+SceneViewportRenderer::setInstanceIndexFrame(double frame)
+{
+    _imp->instanceIndexFrame = frame;
+}
+
 std::string
 SceneViewportRenderer::pick(int x,
                             int y,
@@ -10160,8 +10483,15 @@ SceneViewportRenderer::pick(int x,
     std::string path;
     double nearest = 0.;
     GfVec3d nearestPoint;
+    InstanceHits instanceHits(stage);
     if (hitPrim) {
-        path = results.front().hitPrimPath.GetString();
+        path = instanceHits.primText(results.front());
+        if (_imp->instancePicking) {
+            const std::string instance = instanceHits.entryText(results.front().instancerContext);
+            if (!instance.empty()) {
+                path = instance;
+            }
+        }
         nearestPoint = results.front().hitPoint;
         nearest = viewMatrix.Transform(nearestPoint)[2];
     }
@@ -10201,6 +10531,11 @@ SceneViewportRenderer::pick(int x,
         if (guide >= 0) {
             path = _imp->guides[guide].path;
         }
+    }
+    if (_imp->instancePicking && (path.find('<') != std::string::npos)) {
+        std::vector<std::string> picked(1, path);
+        renumberInstancePaths(stage, UsdTimeCode(_imp->timeCode()), UsdTimeCode(_imp->instanceIndexTimeCode()), &picked);
+        path = picked.empty() ? std::string() : picked.front();
     }
 
     return path;
@@ -10257,17 +10592,47 @@ SceneViewportRenderer::pickRect(int x0,
     const GfVec2d size(double(right - left + 1) / width, double(bottom - top + 1) / height);
     const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(centre, size);
 
-    UsdImagingGLEngine::PickParams pickParams;
-    pickParams.resolveMode = HdxPickTokens->resolveUnique;
     UsdImagingGLEngine::IntersectionResultVector results;
-    if (!_imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
-                                        stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
-        results.clear();
+    const bool instances = _imp->instancePicking.load();
+    if (instances) {
+        // One pick pixel per view pixel at least, so that small instances in a large marquee are
+        // each hit.
+        const GfVec2i defaultResolution = HdxPickTaskContextParams().resolution;
+        const GfVec2i resolution(std::max(defaultResolution[0], right - left + 1), std::max(defaultResolution[1], bottom - top + 1));
+        if (!_imp->engine->testInstanceIntersection(HdxPickTokens->resolveUnique, resolution, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
+                                                    stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
+            results.clear();
+        }
+    } else {
+        UsdImagingGLEngine::PickParams pickParams;
+        pickParams.resolveMode = HdxPickTokens->resolveUnique;
+        if (!_imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
+                                            stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
+            results.clear();
+        }
     }
-    for (const UsdImagingGLEngine::IntersectionResult& result : results) {
-        const std::string path = result.hitPrimPath.GetString();
-        if (!path.empty() && (std::find(paths.begin(), paths.end(), path) == paths.end())) {
+    // A marquee's instances are one entry each, as clicks would give them, so that a toggle of
+    // one leaves the others.
+    InstanceHits instanceHits(stage);
+    std::unordered_set<std::string> seen;
+    seen.reserve(results.size());
+    const auto add = [&paths, &seen](const std::string& path) {
+        if (!path.empty() && seen.insert(path).second) {
             paths.push_back(path);
+        }
+    };
+    for (const UsdImagingGLEngine::IntersectionResult& result : results) {
+        const std::string instance = instances ? instanceHits.entryText(result.instancerContext) : std::string();
+        add(instance.empty() ? instanceHits.primText(result) : instance);
+    }
+    if (instances) {
+        // Instances sharing an id renumber alike.
+        renumberInstancePaths(stage, UsdTimeCode(_imp->timeCode()), UsdTimeCode(_imp->instanceIndexTimeCode()), &paths);
+        std::vector<std::string> renumbered;
+        renumbered.swap(paths);
+        seen.clear();
+        for (std::string& path : renumbered) {
+            add(path);
         }
     }
     {
@@ -10278,16 +10643,11 @@ SceneViewportRenderer::pickRect(int x0,
             if (!_imp->showGuides && (guides[index].kind != SceneGuides::eGuideKindVolume)) {
                 continue;
             }
-            if (std::find(paths.begin(), paths.end(), guides[index].path) == paths.end()) {
-                paths.push_back(guides[index].path);
-            }
+            add(guides[index].path);
         }
         if (const std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> served = _imp->guidesServedVolumes) {
             for (int index : SceneGuides::servedVolumesInRect(view, *served, _imp->servedShown, GfVec2d(left, top), GfVec2d(right + 1., bottom + 1.))) {
-                const std::string& path = (*served)[std::size_t(index)].path;
-                if (std::find(paths.begin(), paths.end(), path) == paths.end()) {
-                    paths.push_back(path);
-                }
+                add((*served)[std::size_t(index)].path);
             }
         }
     }
@@ -15305,7 +15665,7 @@ SceneViewport::serviceDeferredInput()
             _imp->deferredSelections.pop_front();
             publishDeferred(paths.isEmpty() ? "missed" : "picked");
             if (!paths.isEmpty() || deferred.emptySelects) {
-                select(paths, deferred.mode);
+                selectPicked(paths, deferred.mode);
             }
             continue;
         }
@@ -17102,6 +17462,26 @@ SceneViewport::pickMustWait()
     return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
 }
 
+namespace {
+// The frame the current node's instance selection counts indices at, as actions tell it; the first
+// of node's project's range without them.
+double
+instanceIndexFrameOf(const SceneViewport::SelectionActions& actions,
+                     const NodePtr& node)
+{
+    if (actions.instanceIndexFrame) {
+        return actions.instanceIndexFrame();
+    }
+    const AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
+    double first = 0., last = 0.;
+    if (app && app->getProject()) {
+        app->getProject()->getFrameRange(&first, &last);
+    }
+
+    return first;
+}
+} // anonymous namespace
+
 QString
 SceneViewport::pickPrimAt(const QPoint& pos,
                           bool* busy)
@@ -17121,6 +17501,8 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int y = int(pos.y() * dpr);
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
+        _imp->renderer.setInstancePicking(getSelectionLevel() == (int)Settings::eViewer3DSelectionLevelInstances);
+        _imp->renderer.setInstanceIndexFrame(instanceIndexFrameOf(_imp->selectionActions, _imp->sceneNode.lock()));
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
     }
     if (GeoDisplay::isTemplatePath(path)) {
@@ -17152,6 +17534,8 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         const int bottom = int((r.bottom() + 1) * dpr) - 1;
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
+        _imp->renderer.setInstancePicking(getSelectionLevel() == (int)Settings::eViewer3DSelectionLevelInstances);
+        _imp->renderer.setInstanceIndexFrame(instanceIndexFrameOf(_imp->selectionActions, _imp->sceneNode.lock()));
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
     paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return GeoDisplay::isTemplatePath(path); }), paths.end());
@@ -17169,24 +17553,63 @@ SceneViewport::select(const QStringList& paths,
     case eSelectionModeReplace:
         selection = paths;
         break;
-    case eSelectionModeAdd:
-        // An added prim already selected becomes the current one.
-        for (const QString& path : paths) {
-            selection.removeAll(path);
-            selection.push_back(path);
-        }
-        break;
-    case eSelectionModeToggle:
-        for (const QString& path : paths) {
-            if (selection.contains(path)) {
-                selection.removeAll(path);
-            } else {
-                selection.push_back(path);
+    case eSelectionModeAdd: {
+        // An added prim already selected becomes the current one. Sets keep a marquee over many
+        // instances linear in their number.
+        const QSet<QString> added(paths.cbegin(), paths.cend());
+        QStringList kept;
+        kept.reserve(selection.size() + paths.size());
+        for (const QString& path : std::as_const(selection)) {
+            if (!added.contains(path)) {
+                kept.push_back(path);
             }
         }
+        QSet<QString> appended;
+        for (const QString& path : paths) {
+            if (!appended.contains(path)) {
+                appended.insert(path);
+                kept.push_back(path);
+            }
+        }
+        selection = std::move(kept);
         break;
     }
+    case eSelectionModeToggle: {
+        const QSet<QString> selected(selection.cbegin(), selection.cend());
+        QSet<QString> toggled;
+        QStringList appended;
+        for (const QString& path : paths) {
+            if (toggled.contains(path)) {
+                continue;
+            }
+            toggled.insert(path);
+            if (!selected.contains(path)) {
+                appended.push_back(path);
+            }
+        }
+        QStringList kept;
+        kept.reserve(selection.size() + appended.size());
+        for (const QString& path : std::as_const(selection)) {
+            if (!toggled.contains(path)) {
+                kept.push_back(path);
+            }
+        }
+        kept.append(appended);
+        selection = std::move(kept);
+        break;
+    }
+    }
     setSelection(selection);
+}
+
+void
+SceneViewport::selectPicked(const QStringList& paths,
+                            SelectionModeEnum mode)
+{
+    select(paths, mode);
+    if ((getSelectionLevel() == (int)Settings::eViewer3DSelectionLevelInstances) && _imp->selectionActions.pickedInstances) {
+        _imp->selectionActions.pickedInstances(paths, mode);
+    }
 }
 
 QStringList
@@ -19543,6 +19966,7 @@ SceneViewport::paintGL()
         const NodePtr viewed = _imp->sceneNode.lock();
         const AppInstancePtr app = viewed ? viewed->getApp() : AppInstancePtr();
         _imp->renderer.setMtlxColour(HydraRender::mtlxColourOf(app ? app->getProject().get() : nullptr));
+        _imp->renderer.setInstanceIndexFrame(instanceIndexFrameOf(_imp->selectionActions, viewed));
     }
     SceneViewportRenderer::RenderStatusEnum status = SceneViewportRenderer::eRenderStatusBusy;
     // Whether this paint shows a Storm frame no paint showed before.
@@ -20202,17 +20626,17 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
             _imp->deferredSelections.push_back(deferred);
             serviceDeferredInput();
         } else {
-            select(paths, mode);
+            selectPicked(paths, mode);
         }
     } else if ((!dragged || (role == Implementation::eDragRoleNone)) && clickSelects && owed) {
         deferred.emptySelects = !dragged;
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
     } else if (!dragged && clickSelects) {
-        select(pressPrim.isEmpty() ? QStringList() : QStringList(pressPrim), mode);
+        selectPicked(pressPrim.isEmpty() ? QStringList() : QStringList(pressPrim), mode);
     } else if (dragged && clickSelects && (role == Implementation::eDragRoleNone) && !pressPrim.isEmpty()) {
         // A drag that no binding gives a role is a click on the prim it started from.
-        select(QStringList(pressPrim), mode);
+        selectPicked(QStringList(pressPrim), mode);
     } else if (!dragged && menu) {
         showContextMenu(e->globalPosition().toPoint());
     }
@@ -21589,6 +22013,7 @@ SceneViewport::syncDisplayActions()
         QString::number(quintptr(handleNode.get())),
         QString::number(snapOn),
         QString::number(snapMode),
+        QString::number(getSelectionLevel()),
     }
                                  .join(QLatin1Char('\n'));
     if (snapshot == _imp->displaySnapshot) {
@@ -21651,6 +22076,26 @@ SceneViewport::setSnapMode(int mode)
     }
     publishSnapState();
     syncDisplayActions();
+}
+
+void
+SceneViewport::setSelectionLevel(int level)
+{
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        const Settings::Viewer3DSelectionLevelEnum selectionLevel = (level == (int)Settings::eViewer3DSelectionLevelInstances) ? Settings::eViewer3DSelectionLevelInstances : Settings::eViewer3DSelectionLevelPrims;
+        if (settings->getViewer3DSelectionLevel() != selectionLevel) {
+            settings->setViewer3DSelectionLevel(selectionLevel);
+        }
+    }
+    syncDisplayActions();
+}
+
+int
+SceneViewport::getSelectionLevel() const
+{
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
+    return settings ? (int)settings->getViewer3DSelectionLevel() : (int)Settings::eViewer3DSelectionLevelPrims;
 }
 
 bool

@@ -175,6 +175,23 @@ public:
                                 Selection* selection,
                                 TimedIds* ids,
                                 std::string* errorMessage);
+
+    /**
+     * @brief Renumbers positions, those of instances of the point instancer at path at time from,
+     * as their positions at time to. Each instance is followed by its id, as resolveOverTime()
+     * follows an index, and becomes -1 when from has no instance at its position or to has none
+     * with its id. Of instances sharing an id, the first at to is the one found. Costs nothing per
+     * instance when neither protoIndices nor ids vary over time.
+     *
+     * Returns false with *errorMessage set when no point instancer is at path, or as resolve()
+     * does for a number of ids other than the number of instances.
+     **/
+    static bool mapPositions(const PXR_NS::UsdStageRefPtr& stage,
+                             const PXR_NS::SdfPath& path,
+                             PXR_NS::UsdTimeCode from,
+                             PXR_NS::UsdTimeCode to,
+                             std::vector<std::int64_t>* positions,
+                             std::string* errorMessage);
 };
 
 NATRON_NAMESPACE_EXIT

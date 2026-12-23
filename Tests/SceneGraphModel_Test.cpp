@@ -29,14 +29,17 @@
 #include <chrono>
 #include <climits>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <unistd.h>
 
@@ -272,6 +275,31 @@ groupLayer(const std::string& root,
     for (const std::string& child : children) {
         PXR_NS::SdfPrimSpec::New(group, child, PXR_NS::SdfSpecifierDef, "Xform");
     }
+
+    return layer;
+}
+
+// A node layer with the point instancer /inst of count instances, alternating between its
+// prototypes /inst/Protos/cube and /inst/Protos/ball.
+PXR_NS::SdfLayerRefPtr
+instancerLayer(int count)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("SceneGraphModelTest");
+    PXR_NS::SdfChangeBlock block;
+    PXR_NS::SdfPrimSpecHandle instancer = PXR_NS::SdfPrimSpec::New(layer->GetPseudoRoot(), "inst", PXR_NS::SdfSpecifierDef, "PointInstancer");
+    PXR_NS::SdfPrimSpecHandle protos = PXR_NS::SdfPrimSpec::New(instancer, "Protos", PXR_NS::SdfSpecifierDef, "Scope");
+    PXR_NS::SdfPrimSpec::New(protos, "cube", PXR_NS::SdfSpecifierDef, "Cube");
+    PXR_NS::SdfPrimSpec::New(protos, "ball", PXR_NS::SdfSpecifierDef, "Sphere");
+    PXR_NS::VtIntArray protoIndices((std::size_t)count);
+    for (int i = 0; i < count; ++i) {
+        protoIndices[(std::size_t)i] = i % 2;
+    }
+    PXR_NS::SdfAttributeSpecHandle indices = PXR_NS::SdfAttributeSpec::New(instancer, "protoIndices", PXR_NS::SdfValueTypeNames->IntArray);
+    indices->SetDefaultValue(PXR_NS::VtValue(protoIndices));
+    PXR_NS::SdfRelationshipSpecHandle prototypes = PXR_NS::SdfRelationshipSpec::New(instancer, "prototypes");
+    prototypes->GetTargetPathList().ClearEditsAndMakeExplicit();
+    prototypes->GetTargetPathList().GetExplicitItems().push_back(PXR_NS::SdfPath("/inst/Protos/cube"));
+    prototypes->GetTargetPathList().GetExplicitItems().push_back(PXR_NS::SdfPath("/inst/Protos/ball"));
 
     return layer;
 }
@@ -979,6 +1007,185 @@ TEST(SceneGraphModel, ALargeRootPopulatesQuickly)
     const QModelIndex last = model.indexOfPath(QString::fromUtf8("/P099999"), true);
     ASSERT_TRUE(last.isValid());
     EXPECT_EQ(kPrims - 1, last.row());
+}
+
+TEST(SceneGraphModel, AMillionInstancesShowAPageAtATime)
+{
+    const int kInstances = 1000000;
+    std::shared_ptr<TestStageSource> source = std::make_shared<TestStageSource>();
+    source->sync(SceneOps::appendLayer(ScenePayload(), instancerLayer(kInstances), 11));
+    SceneGraphModel model;
+    model.setSource(source);
+    model.fetchMore(QModelIndex());
+    const QModelIndex instancer = model.indexOfPath(QString::fromUtf8("/inst"), true);
+    ASSERT_TRUE(instancer.isValid());
+    EXPECT_TRUE(model.hasChildren(instancer));
+
+    QElapsedTimer timer;
+    timer.start();
+    model.fetchMore(instancer);
+    const QModelIndex group = childNamed(model, instancer, QString::fromUtf8("Instances"));
+    ASSERT_TRUE(group.isValid());
+    EXPECT_TRUE(model.canFetchMore(group));
+    model.fetchMore(group);
+    const qint64 elapsed = timer.elapsed();
+
+    EXPECT_EQ(SceneGraphModel::kFetchBatchSize, model.rowCount(group));
+    EXPECT_LT(elapsed, 50) << "expanding " << kInstances << " instances took " << elapsed << " ms";
+    EXPECT_TRUE(model.canFetchMore(group));
+    model.fetchMore(group);
+    EXPECT_EQ(2 * SceneGraphModel::kFetchBatchSize, model.rowCount(group));
+
+    const QModelIndex fifth = model.index(5, SceneGraphModel::eColumnName, group);
+    EXPECT_EQ(QString::fromUtf8("[5] ball"), fifth.data().toString());
+    EXPECT_EQ(QString::fromUtf8("[4] cube"), model.index(4, SceneGraphModel::eColumnName, group).data().toString());
+    EXPECT_EQ(QString::fromUtf8("/inst<5>"), fifth.data(SceneGraphModel::ePrimPathRole).toString());
+    EXPECT_EQ(QString::fromUtf8("/inst<5>"), model.pathOf(fifth));
+    EXPECT_TRUE(model.flags(fifth).testFlag(Qt::ItemIsSelectable));
+    EXPECT_FALSE(model.flags(group).testFlag(Qt::ItemIsSelectable));
+    EXPECT_EQ(group, model.parent(fifth));
+    EXPECT_EQ(instancer, model.parent(group));
+    EXPECT_FALSE(model.hasChildren(fifth));
+
+    // The viewer's selection of one instance finds its row, reading the rows up to it when they are
+    // near; a far one leaves the rows paged.
+    EXPECT_EQ(fifth, model.indexOfPath(QString::fromUtf8("/inst<5>"), false));
+    timer.restart();
+    EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<999999>"), true).isValid());
+    EXPECT_LT(timer.elapsed(), 50) << "looking up a far instance took " << timer.elapsed() << " ms";
+    EXPECT_EQ(2 * SceneGraphModel::kFetchBatchSize, model.rowCount(group));
+    const int nearRow = 2 * SceneGraphModel::kFetchBatchSize + SceneGraphModel::kInstanceRowReach - 1;
+    const QModelIndex near = model.indexOfPath(QString::fromUtf8("/inst<%1>").arg(nearRow), true);
+    ASSERT_TRUE(near.isValid());
+    EXPECT_EQ(nearRow, near.row());
+    EXPECT_EQ(QString::fromUtf8("[%1] ball").arg(nearRow), near.data().toString());
+    EXPECT_EQ(nearRow + 1, model.rowCount(group));
+    EXPECT_TRUE(model.canFetchMore(group));
+    EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<1000000>"), true).isValid());
+    EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<1 2>"), true).isValid());
+}
+
+TEST(SceneGraphModel, InstanceRowsAreOwedOnABusyStageAndFollowEdits)
+{
+    ModelTestMessageScope messages;
+    std::shared_ptr<TestStageSource> source = std::make_shared<TestStageSource>();
+    PXR_NS::SdfLayerRefPtr layer = instancerLayer(6);
+    source->sync(SceneOps::appendLayer(ScenePayload(), layer, 13));
+    SceneGraphModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::Warning);
+    model.setSource(source);
+    model.fetchMore(QModelIndex());
+    const QModelIndex instancer = model.indexOfPath(QString::fromUtf8("/inst"), true);
+    ASSERT_TRUE(instancer.isValid());
+    model.fetchMore(instancer);
+    const QPersistentModelIndex group = childNamed(model, instancer, QString::fromUtf8("Instances"));
+    ASSERT_TRUE(group.isValid());
+
+    // A busy stage owes the read; the next refresh makes it.
+    source->busy = true;
+    model.fetchMore(group);
+    EXPECT_EQ(0, model.rowCount(group));
+    EXPECT_TRUE(model.hasOwedReads());
+    source->busy = false;
+    model.refresh();
+    EXPECT_EQ(6, model.rowCount(group));
+    EXPECT_FALSE(model.canFetchMore(group));
+
+    // Fewer instances upstream: the rows are read again, whether the edit resyncs the instancer or
+    // only changes its data.
+    source->sync(SceneOps::appendLayer(ScenePayload(), instancerLayer(4), 14));
+    model.refresh();
+    const QModelIndex instancerAfter = model.indexOfPath(QString::fromUtf8("/inst"), true);
+    ASSERT_TRUE(instancerAfter.isValid());
+    if (model.canFetchMore(instancerAfter)) {
+        model.fetchMore(instancerAfter);
+    }
+    const QModelIndex groupAfter = childNamed(model, instancerAfter, QString::fromUtf8("Instances"));
+    ASSERT_TRUE(groupAfter.isValid());
+    if (model.canFetchMore(groupAfter)) {
+        model.fetchMore(groupAfter);
+    }
+    EXPECT_EQ(4, model.rowCount(groupAfter));
+    EXPECT_EQ(QString::fromUtf8("[3] ball"), model.index(3, SceneGraphModel::eColumnName, groupAfter).data().toString());
+    EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<5>"), true).isValid());
+    EXPECT_TRUE(model.indexOfPath(QString::fromUtf8("/inst<3>"), true).isValid());
+
+    EXPECT_TRUE(modelTestMessages.isEmpty()) << modelTestMessages.join(QLatin1Char('\n')).toStdString();
+}
+
+TEST(SceneGraphModel, InstanceRowsStayThroughEditsThatKeepThemAndCountAtTheIndexFrame)
+{
+    ModelTestMessageScope messages;
+    std::shared_ptr<TestStageSource> source = std::make_shared<TestStageSource>();
+    source->sync(SceneOps::appendLayer(ScenePayload(), instancerLayer(6), 15));
+    SceneGraphModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::Warning);
+    model.setSource(source);
+    model.fetchMore(QModelIndex());
+    const QModelIndex instancer = model.indexOfPath(QString::fromUtf8("/inst"), true);
+    ASSERT_TRUE(instancer.isValid());
+    model.fetchMore(instancer);
+    const QPersistentModelIndex group = childNamed(model, instancer, QString::fromUtf8("Instances"));
+    ASSERT_TRUE(group.isValid());
+    model.fetchMore(group);
+    ASSERT_EQ(6, model.rowCount(group));
+    const QPersistentModelIndex third(model.index(3, SceneGraphModel::eColumnName, group));
+    int removed = 0;
+    int inserted = 0;
+    QObject::connect(&model, &QAbstractItemModel::rowsRemoved, [&]() { ++removed; });
+    QObject::connect(&model, &QAbstractItemModel::rowsInserted, [&]() { ++inserted; });
+    const auto edit = [&](const std::function<void(const PXR_NS::UsdPrim& prim)>& change) {
+        source->readStage([&](const SceneStage* stage) {
+            change(stage->getStage()->GetPrimAtPath(PXR_NS::SdfPath("/inst")));
+        });
+        model.refresh();
+    };
+    const PXR_NS::TfToken protoIndices("protoIndices");
+
+    // An edit of the instancer that leaves its instances as they were keeps every row.
+    edit([](const PXR_NS::UsdPrim& prim) {
+        prim.CreateAttribute(PXR_NS::TfToken("userProperties:tag"), PXR_NS::SdfValueTypeNames->Int).Set(1);
+    });
+    EXPECT_EQ(0, removed);
+    EXPECT_EQ(0, inserted);
+    EXPECT_EQ(6, model.rowCount(group));
+    EXPECT_TRUE(third.isValid());
+
+    // Fewer instances remove the rows past the last only; the others read their new prototypes.
+    edit([&](const PXR_NS::UsdPrim& prim) {
+        prim.GetAttribute(protoIndices).Set(PXR_NS::VtIntArray { 1, 1, 1, 1 });
+    });
+    EXPECT_EQ(1, removed);
+    EXPECT_EQ(0, inserted);
+    EXPECT_EQ(4, model.rowCount(group));
+    ASSERT_TRUE(third.isValid());
+    EXPECT_EQ(3, third.row());
+    EXPECT_EQ(QString::fromUtf8("[2] ball"), model.index(2, SceneGraphModel::eColumnName, group).data().toString());
+
+    // The rows count at the frame instance selectors count at, the first sample until it is set.
+    double timeCodesPerSecond = 24.;
+    edit([&](const PXR_NS::UsdPrim& prim) {
+        timeCodesPerSecond = prim.GetStage()->GetTimeCodesPerSecond();
+        prim.GetAttribute(protoIndices).Set(PXR_NS::VtIntArray { 0, 0 }, PXR_NS::UsdTimeCode(1.));
+        prim.GetAttribute(protoIndices).Set(PXR_NS::VtIntArray { 1, 1, 1 }, PXR_NS::UsdTimeCode(10.));
+    });
+    EXPECT_EQ(2, model.rowCount(group));
+    EXPECT_EQ(QString::fromUtf8("[1] cube"), model.index(1, SceneGraphModel::eColumnName, group).data().toString());
+    model.setInstanceIndexFrame(10., timeCodesPerSecond);
+    // The tester fetches like a view does on the frame change's dataChanged, and all three
+    // instances fit in one page, so the third row may already be there.
+    if (model.canFetchMore(group)) {
+        model.fetchMore(group);
+    }
+    EXPECT_EQ(3, model.rowCount(group));
+    EXPECT_FALSE(model.canFetchMore(group));
+    EXPECT_EQ(QString::fromUtf8("[1] ball"), model.index(1, SceneGraphModel::eColumnName, group).data().toString());
+    EXPECT_EQ(QString::fromUtf8("[2] ball"), model.index(2, SceneGraphModel::eColumnName, group).data().toString());
+    model.setInstanceIndexFrame(1., timeCodesPerSecond);
+    EXPECT_EQ(2, model.rowCount(group));
+    EXPECT_EQ(QString::fromUtf8("[0] cube"), model.index(0, SceneGraphModel::eColumnName, group).data().toString());
+
+    EXPECT_TRUE(modelTestMessages.isEmpty()) << modelTestMessages.join(QLatin1Char('\n')).toStdString();
 }
 
 TEST(SceneGraphPrimWalk, ASliceEndsInsideALongChildList)

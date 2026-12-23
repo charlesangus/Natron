@@ -88,6 +88,8 @@ private:
     // What _nodeHandle's tooltip says, to set it only when it changes.
     QString _nodeHandleTip;
     QButtonGroup* _pickModes;
+    // Prims, then Instances, with the Settings::Viewer3DSelectionLevelEnum values as ids.
+    QButtonGroup* _selectionLevels;
     std::function<void(int)> _pickModeCallback;
     bool _shown = false;
 };

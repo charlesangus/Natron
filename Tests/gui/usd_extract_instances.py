@@ -194,7 +194,8 @@ try:
         index = find(path)
         if not index.isValid():
             return None
-        return sorted(path_of(i).rsplit("/", 1)[1] for i in rows(index))
+        # An instancer's Instances group row carries no prim path.
+        return sorted(path_of(i).rsplit("/", 1)[1] for i in rows(index) if i.data(PATH_ROLE))
 
     def extracted_under(root):
         return children_of(root + "/inst") == ["instance_0", "instance_2"]

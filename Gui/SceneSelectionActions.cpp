@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <memory>
@@ -59,6 +60,7 @@
 #include <QtCore/QCoreApplication>
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoGroupSelection.h"
@@ -69,6 +71,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -77,6 +80,7 @@
 #include "Engine/Nodes/Scene/USDExpandHierarchy.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Plugin.h"
+#include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewerInstance.h"
@@ -132,7 +136,9 @@ private:
     void set(const std::string& value)
     {
         if (KnobStringPtr knob = _knob.lock()) {
-            knob->setValue(value, ViewSpec::all(), 0, eValueChangedReasonUserEdited, nullptr);
+            // A user-edited reason makes KnobGui skip refreshing its widget, which only fits writes
+            // typed into that widget; these come from the viewer and the Scene Graph.
+            knob->setValue(value, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
         }
     }
 
@@ -1765,6 +1771,178 @@ setOnCurrentNode(Gui* gui,
     pushSet(gui, node, primKnob(node), paths);
 
     return true;
+}
+
+KnobStringPtr
+instanceKnob(const NodePtr& node)
+{
+    if (!node) {
+        return KnobStringPtr();
+    }
+    for (const KnobIPtr& knob : node->getKnobs()) {
+        KnobStringPtr string = std::dynamic_pointer_cast<KnobString>(knob);
+        if (string && string->hasInstanceSelectorHint()) {
+            return string;
+        }
+    }
+
+    return KnobStringPtr();
+}
+
+namespace {
+    typedef std::vector<InstanceSelector::IndexRange> IndexRanges;
+
+    // The single indices of ranges, which picks give one at a time.
+    std::vector<std::int64_t>
+    indicesOf(const IndexRanges& ranges)
+    {
+        std::vector<std::int64_t> indices;
+        for (const InstanceSelector::IndexRange& range : ranges) {
+            for (std::int64_t index = range.first; index <= range.last; ++index) {
+                indices.push_back(index);
+            }
+        }
+
+        return indices;
+    }
+
+    // ranges, sorted and disjoint, with the membership of each of the sorted indices flipped.
+    IndexRanges
+    toggled(const IndexRanges& ranges,
+            const std::vector<std::int64_t>& indices)
+    {
+        IndexRanges result;
+        std::size_t next = 0;
+        for (const InstanceSelector::IndexRange& range : ranges) {
+            for (; (next < indices.size()) && (indices[next] < range.first); ++next) {
+                result.push_back({ indices[next], indices[next] });
+            }
+            std::int64_t first = range.first;
+            for (; (next < indices.size()) && (indices[next] <= range.last); ++next) {
+                if (indices[next] > first) {
+                    result.push_back({ first, indices[next] - 1 });
+                }
+                first = indices[next] + 1;
+            }
+            if (first <= range.last) {
+                result.push_back({ first, range.last });
+            }
+        }
+        for (; next < indices.size(); ++next) {
+            result.push_back({ indices[next], indices[next] });
+        }
+
+        return result;
+    }
+} // anonymous namespace
+
+bool
+instanceSelectionText(const std::string& current,
+                      const QStringList& picked,
+                      InstancePickEnum pick,
+                      std::string* text,
+                      std::string* errorMessage)
+{
+    std::string plain;
+    std::vector<InstanceSelector::Entry> entries;
+    if (!InstanceSelector::split(current, &plain, &entries, errorMessage)) {
+        return false;
+    }
+    std::string pickedText;
+    for (const QString& path : picked) {
+        if (path.contains(QLatin1Char('<'))) {
+            pickedText += path.toStdString();
+            pickedText += ' ';
+        }
+    }
+    std::string rest, pickError;
+    std::vector<InstanceSelector::Entry> pickedEntries;
+    if (!InstanceSelector::split(pickedText, &rest, &pickedEntries, &pickError)) {
+        pickedEntries.clear();
+    }
+    for (InstanceSelector::Entry& pickedEntry : pickedEntries) {
+        std::vector<InstanceSelector::Entry>::iterator found = std::find_if(entries.begin(), entries.end(), [&pickedEntry](const InstanceSelector::Entry& entry) { return entry.path == pickedEntry.path; });
+        if (found == entries.end()) {
+            entries.push_back(std::move(pickedEntry));
+            continue;
+        }
+        switch (pick) {
+        case eInstancePickReplace:
+            *found = std::move(pickedEntry);
+            break;
+        case eInstancePickAdd:
+            found->ranges.insert(found->ranges.end(), pickedEntry.ranges.begin(), pickedEntry.ranges.end());
+            break;
+        case eInstancePickToggle:
+            // Every instance less one can't be written without the instancer's count.
+            if (!found->all) {
+                found->ranges = toggled(found->ranges, indicesOf(pickedEntry.ranges));
+            }
+            break;
+        }
+    }
+    *text = QString::fromStdString(plain).simplified().toStdString();
+    for (const InstanceSelector::Entry& entry : entries) {
+        const std::string formatted = InstanceSelector::format(entry);
+        if (formatted.empty()) {
+            continue;
+        }
+        if (!text->empty()) {
+            *text += ' ';
+        }
+        *text += formatted;
+    }
+
+    return true;
+}
+
+double
+instanceIndexFrame(Gui* gui)
+{
+    const GuiAppInstancePtr app = gui ? gui->getApp() : GuiAppInstancePtr();
+    double first = 0., last = 0.;
+    if (app && app->getProject()) {
+        app->getProject()->getFrameRange(&first, &last);
+    }
+    const NodePtr node = currentNode(gui);
+    if (!instanceKnob(node)) {
+        return first;
+    }
+    // A frozen extraction looks its indices up at its Frame, read at the first frame.
+    const KnobBoolPtr frozen = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName("freezeExtraction"));
+    const KnobDoublePtr frame = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName("frame"));
+    if (frozen && frame && frozen->getValue()) {
+        return frame->getValueAtTime(first);
+    }
+
+    return first;
+}
+
+bool
+setInstancesOnCurrentNode(Gui* gui,
+                          const QStringList& picked,
+                          InstancePickEnum pick)
+{
+    const NodePtr node = currentNode(gui);
+    const KnobStringPtr knob = instanceKnob(node);
+
+    if (!knob || !knob->isEnabled(0) || knob->isSlave(0)) {
+        return false;
+    }
+    std::string text, error;
+    if (!instanceSelectionText(knob->getValue(0), picked, pick, &text, &error)) {
+        // Writing over text that does not parse would lose what was typed there.
+        Notifications::warning(tr("Instance Selection").toStdString(),
+                               tr("The pick was not written into %1 of %2, whose text has to be fixed first: %3")
+                                   .arg(QString::fromStdString(knob->getLabel()), QString::fromStdString(node->getLabel()), QString::fromStdString(error))
+                                   .toStdString(),
+                               false,
+                               false);
+
+        return false;
+    }
+
+    return pushText(gui, node, knob, text);
 }
 
 QString

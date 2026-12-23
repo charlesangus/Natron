@@ -25,6 +25,7 @@
 
 #include "SceneToolBar.h"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QButtonGroup>
 #include <QCoreApplication>
@@ -67,6 +68,7 @@ noNodeHandleTip()
 SceneToolBar::SceneToolBar(QWidget* parent)
     : QWidget(parent)
     , _pickModes(new QButtonGroup(this))
+    , _selectionLevels(new QButtonGroup(this))
 {
     setObjectName(QString::fromUtf8("sceneToolBar"));
     setFixedWidth(TO_DPIX(SceneBar::kBarSize));
@@ -184,6 +186,34 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     QObject::connect(_pickModes, &QButtonGroup::idClicked, this, [this](int mode) {
         if (_pickModeCallback) {
             _pickModeCallback(mode);
+        }
+    });
+
+    layout->addWidget(SceneBar::makeSeparator(this, true));
+    const QString levelTip = tr("What a click or marquee on a point instancer selects in the 3D view.");
+    _selectionLevels->setExclusive(true);
+    const struct
+    {
+        Settings::Viewer3DSelectionLevelEnum level;
+        const char* name;
+        const char* icon;
+        QString tip;
+    } levels[] = {
+        { Settings::eViewer3DSelectionLevelPrims, "sceneSelectPrims", "natron/select-prims.svg", tr("Prims: selects the whole instancer.") },
+        { Settings::eViewer3DSelectionLevelInstances, "sceneSelectInstances", "natron/select-instances.svg",
+          tr("Instances: selects the single instances drawn, such as /World/inst<3>, and writes them into the "
+             "instance parameter of the node whose settings are open, such as the Prim Pattern of a USDPrune.") },
+    };
+    for (const auto& level : levels) {
+        QToolButton* button = SceneBar::makeIconButton(this, level.name, level.icon, true);
+        button->setChecked(level.level == Settings::eViewer3DSelectionLevelPrims);
+        button->setToolTip(level.tip + QString::fromUtf8(" ") + levelTip);
+        _selectionLevels->addButton(button, int(level.level));
+        layout->addWidget(button, 0, Qt::AlignHCenter);
+    }
+    QObject::connect(_selectionLevels, &QButtonGroup::idClicked, this, [this](int level) {
+        if (_viewport) {
+            _viewport->setSelectionLevel(level);
         }
     });
 
@@ -310,6 +340,9 @@ SceneToolBar::setActive(bool shown,
         button->setEnabled(shown && _viewport);
     }
     _snap->setEnabled(shown && _viewport);
+    for (QAbstractButton* button : _selectionLevels->buttons()) {
+        button->setEnabled(shown && _viewport);
+    }
     for (QAbstractButton* button : _pickModes->buttons()) {
         button->setEnabled(shown && geometry && _viewport);
     }
@@ -348,6 +381,12 @@ SceneToolBar::refreshTools()
     SceneBar::showActionChecked(_nodeHandle, nodeHandleAction);
     const QList<QAction*> snapActions = _viewport ? _viewport->getSnapActions() : QList<QAction*>();
     SceneBar::showActionChecked(_snap, snapActions.isEmpty() ? nullptr : snapActions[0]);
+    if (_viewport) {
+        const QSignalBlocker blocker(_selectionLevels);
+        if (QAbstractButton* button = _selectionLevels->button(_viewport->getSelectionLevel())) {
+            button->setChecked(true);
+        }
+    }
     refreshNodeHandle();
 }
 

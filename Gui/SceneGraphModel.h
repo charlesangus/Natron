@@ -233,6 +233,8 @@ public:
 
     // How many children one fetchMore() adds.
     static constexpr int kFetchBatchSize = 1000;
+    // How many instance rows past those shown indexOfPath() reads to find an instance's row.
+    static constexpr int kInstanceRowReach = 10 * kFetchBatchSize;
 
     // Reads the linked viewer's draw states; false, without calling read, while an edit holds them.
     typedef std::function<bool(const std::function<void(const SceneDrawStates&)>&)> DrawStatesReader;
@@ -332,9 +334,24 @@ public:
     /**
      * @brief The index of the prim at path, column 0, reading the children on the way when populate.
      * Invalid with *busy set when an edit held the stage, or, with reads on the worker, while the
-     * rows on the way are read there; deferredReadsDone() says when to ask again.
+     * rows on the way are read there; deferredReadsDone() says when to ask again. A path that names
+     * one instance of a point instancer, such as /World/inst<3>, gives that instance's row under
+     * the instancer's Instances row, read only when it is at most kInstanceRowReach rows past the
+     * last one shown: a viewer selection deep in a million instances leaves the rows paged, and
+     * its row is found once the rows before it have been shown.
+     *
+     * A point instancer's rows end with an Instances row, whose rows, "[3] tree" for instance 3
+     * of prototype tree, are fetched as children are, kFetchBatchSize at a time. Their
+     * ePrimPathRole and pathOf() are the instance's path in that form.
      **/
     QModelIndex indexOfPath(const QString& path, bool populate, bool* busy = nullptr);
+
+    /**
+     * @brief Counts instance rows at frame of a project running at framesPerSecond, the frame an
+     * instance selector counts its indices at, reading shown instances again when it changes.
+     * Until it is set they count at the instancer's first sample.
+     **/
+    void setInstanceIndexFrame(double frame, double framesPerSecond);
 
     // Whether a read that found the stage busy, or one of rows on the worker, has yet to happen.
     bool hasOwedReads() const;
@@ -431,6 +448,9 @@ Q_SIGNALS:
     void deferredReadsDone();
 
 private:
+    // indexOfPath() for one instance of a point instancer, such as /World/inst<3>.
+    QModelIndex indexOfInstance(const QString& path, bool populate, bool* busy);
+
     // Takes in the stage's edits. False if an edit held the stage, leaving them to read later.
     bool readEdits();
 

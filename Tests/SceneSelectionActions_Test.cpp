@@ -106,3 +106,46 @@ TEST(SceneSelectionActions, AddToAnExpressionWithOperatorsParenthesizesIt)
     EXPECT_EQ(addTo("/a /b", "/b"), "/a /b");
     EXPECT_EQ(addTo("", "/c"), "/c");
 }
+
+namespace {
+// What an instance pick of picked makes of current, or "error" when current does not parse.
+std::string
+pickInto(const std::string& current,
+         const QStringList& picked,
+         SceneSelectionActions::InstancePickEnum pick = SceneSelectionActions::eInstancePickReplace)
+{
+    std::string text, error;
+    if (!SceneSelectionActions::instanceSelectionText(current, picked, pick, &text, &error)) {
+        EXPECT_FALSE(error.empty());
+
+        return "error";
+    }
+
+    return text;
+}
+} // namespace
+
+TEST(SceneSelectionActions, AnInstancePickChangesOnlyTheEntriesOfTheInstancersPicked)
+{
+    const QStringList pickedA = { QString::fromUtf8("/World/a<3>"), QString::fromUtf8("/World/a<4>") };
+    EXPECT_EQ(pickInto("", pickedA), "/World/a<3-4>");
+    EXPECT_EQ(pickInto("/World/Box /World/a<1 5> /World/b<2>", pickedA), "/World/Box /World/a<3-4> /World/b<2>");
+    EXPECT_EQ(pickInto("/World/b<2>", pickedA), "/World/b<2> /World/a<3-4>");
+    EXPECT_EQ(pickInto("/World/a<1 5>", pickedA, SceneSelectionActions::eInstancePickAdd), "/World/a<1 3-5>");
+    EXPECT_EQ(pickInto("/World/a<1-5>", pickedA, SceneSelectionActions::eInstancePickToggle), "/World/a<1-2 5>");
+    EXPECT_EQ(pickInto("/World/a<3-4> /World/b<2>", pickedA, SceneSelectionActions::eInstancePickToggle), "/World/b<2>");
+    EXPECT_EQ(pickInto("/World/a<1>", pickedA, SceneSelectionActions::eInstancePickToggle), "/World/a<1 3-4>");
+    EXPECT_EQ(pickInto("/World/a<*>", pickedA, SceneSelectionActions::eInstancePickToggle), "/World/a<*>");
+}
+
+TEST(SceneSelectionActions, AnInstancePickOfNothingChangesNothing)
+{
+    EXPECT_EQ(pickInto("/World/Box /World/a<1 5>", QStringList()), "/World/Box /World/a<1 5>");
+    EXPECT_EQ(pickInto("/World/a<1 5>", QStringList(QString::fromUtf8("/World/Box"))), "/World/a<1 5>");
+    EXPECT_EQ(pickInto("/World/a<1 5>", QStringList(), SceneSelectionActions::eInstancePickToggle), "/World/a<1 5>");
+}
+
+TEST(SceneSelectionActions, AnInstancePickLeavesTextThatDoesNotParse)
+{
+    EXPECT_EQ(pickInto("/World/Box /World/a<1", QStringList(QString::fromUtf8("/World/a<3>"))), "error");
+}

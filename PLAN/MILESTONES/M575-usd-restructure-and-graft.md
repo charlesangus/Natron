@@ -217,3 +217,4 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
 - 2026-12-23 — **Review round 1 (Claude, Codex exhausted):** 15 findings; 14 fixed in 10a4a6ee02, including the Pivot relabel from the audit. The high finding (no check for local opinions below a relocate source) was declined: Sdf keeps every spec's parent, so a local spec below the source implies one at the source, which `canRelocate` already refuses. A test now covers it. Relocated moves no longer re-point links from outside the prim, because USD remaps targets across a relocate.
 - 2026-12-23 (user): the five panel screenshots (Reparent, Rename, Duplicate, Remove Arcs, USDGraft rows) are approved.
 - 2026-12-23: gate3 found USDGraft layers fell back to 24 timeCodesPerSecond and doubled frame offsets on 48 fps mains; graft layers now take Main's TCPS (273364d1ee).
+- 2026-12-23: PR CI 51358601655 green; squash-merged #773 into F38 as 6ea49aab21.

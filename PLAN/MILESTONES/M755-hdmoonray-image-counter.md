@@ -1,12 +1,15 @@
-# M755 - hdMoonray Image Counter
+# M755 - MoonRay Image-Driven Refinement
 
 Natron publishes a MoonRay pass whenever hdMoonray's `totalClockTime` render stat moves, then compares the pass's colour with the frame already shown to drop messages that carried statistics only (`HydraRenderImpl.cpp`, `moonRayArrivalOf` ~253, the `unlessSameAs` / `sameColour` path ~6257-6270 and ~5436). That is a workaround for a missing signal: the colour read and compare costs a full-frame map and `memcmp` per message. hdMoonray's own frame-buffer receiver already counts image-carrying messages (`getFbActivityCounter()`, bumped only when an image arrives), and this milestone exposes it as a render stat so Natron triggers on a real image counter and the colour compare goes away. Origin: inbox change-request 2026-12-03T10:00 from the M725 - MoonRay Progressive Frame Count review (round 1).
+
+The USDRender node's refinement path gets the same trigger (user, 2026-12-23). The node shows far fewer intermediate MoonRay passes than the viewer: its partial-pass test (`HydraRenderImpl.cpp` on main ~4423-4483, `tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples)`) returns a partial only when `moonRaySamplesOf()`'s whole-sample count rises. That count is derived from `percentDone` and clamped to `cap - 1`, and `percentDone` runs ahead of the shading (M725's Decisions), so the count stalls, often at `cap - 1`, while images keep arriving. M725's arrival trigger went only into the viewer's `ProgressiveRender` worker (~8366-8420). Cycles is unaffected: its "Sample N" annotation steps with each rendered sample in both paths.
 
 ## Scope
 
 **In:**
 - The hdMoonray fork (`charlesangus/hdMoonray`, branch `natron/v2026.29.1`, local clone `build/forks/hdMoonray`) stores `mFbReceiver->getFbActivityCounter()` in `ArrasRenderer::messageHandler` next to `mProgress` (`plugin/hd_moonray/ArrasRenderer.cc` ~184), adds `Renderer::getImageCount()` (`lib/hydramoonray/Renderer.h` ~49, pure virtual; `ArrasRenderer` returns the stored count; `NullRenderer.h` ~24 returns 0; `plugin/hd_moonray_debug/RndrRenderer` returns 0) and reports `stats["imageCount"]` in `RenderDelegate::GetRenderStats` (`lib/hydramoonray/RenderDelegate.cc` ~219).
 - `Engine/Nodes/Scene/HydraRenderImpl.cpp` triggers a MoonRay publish on a changed `imageCount` instead of a changed `totalClockTime`, and the colour compare (`sameColour`, `unlessSameAs`, `moonRayArrivalOf`, `lastArrival`/`arrived`) is removed.
+- The USDRender refinement path (`HydraRender::render` with `Request::refine` and `interactive`, the loop ~4290-4600 on main) also returns a MoonRay partial pass when `imageCount` changed since the pass it last returned for that refine key, not only when the sample count rises.
 - The fork commit, pushed to the fork's `natron/v2026.29.1` branch, and the pin bump (super-repo gitlink, then `NATRON_MOONRAY_COMMIT` in `tools/ci/local/Dockerfile`).
 
 **Out:**
@@ -19,6 +22,8 @@ Natron publishes a MoonRay pass whenever hdMoonray's `totalClockTime` render sta
 - Before any image, `mProgress` is -1 and the counter is 0: the first image moves it from 0.
 - A session remade mid-render restarts the counter at 0: compare for inequality with the last seen value, never for greater-than, and reset the last seen value with the engine.
 - A message of statistics alone must not publish (no colour read happens now, so the counter alone must be what filters it).
+- Node path: a request repeating the sequence of the pass it got (`request.sequence == entry.partialSequence`) or holding (`request.hold`, Pause Refinement) still gets that same pass back, unchanged: the new trigger only decides when a *new* request may stop at a partial. The sample count the node reports (`Result` samples, the Refinement Progress readout) keeps coming from `moonRaySamplesOf` and may repeat across partials.
+- Node path: the image count of the last returned partial is kept per cache entry beside `partialSamples` and reset whenever that entry's engine is made again (`remakeEngine`, a lost engine), so a fresh session counting from 0 still returns its first image.
 
 **Assumptions:**
 - `getFbActivityCounter()` is bumped only by image-carrying messages (`ClientReceiverFb.cc` ~641 in the fork's arras dependency), as the inbox entry states; P1.T1 confirms it from the source in the fork's pinned `mcrt_dataio`.
@@ -26,6 +31,7 @@ Natron publishes a MoonRay pass whenever hdMoonray's `totalClockTime` render sta
 
 ## Decisions
 
+- 2026-12-23 — Fold the USDRender node's MoonRay partial-pass fix into this milestone rather than a separate row (user): one trigger for the viewer and the node, and no colour compare is added to the node path only to be deleted here.
 - 2026-12-04 — The pin bump of this milestone and M763's are separate commits on the same fork branch: whichever lands second bases its super-repo bump on the first's. The fork branches are append-only (never force-push or rebase), per `tools/ci/local/README.md`.
 
 ## Phase 755.1: The counter in the fork
@@ -52,4 +58,16 @@ Natron publishes a MoonRay pass whenever hdMoonray's `totalClockTime` render sta
   - verify: a gtest in `Tests/Scene/USDRenderMoonRay_Test.cpp` (returns early when MoonRay is unavailable, as the neighbouring tests do; bundled gtest is old, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`) that renders a small MoonRay scene progressively and checks (a) the engine's render stats carry `imageCount` while incomplete and it increases across passes, (b) every published pass's colour differs from the previous one while not converged (so no statistics-only message published), (c) the final converged frame is published, equal to the one a one-shot render gives (`RerunIsIdentical`-style comparison, ~749). Also `git grep -n "sameColour\|moonRayArrivalOf" -- Engine Tests` returns nothing. Run the existing `ProgressiveRenderTest` MoonRay tests and `USDRenderMoonRayTest.*` to show no regression, repeated `--gtest_repeat=10`, grepping for FAILED.
   - size: L
 
-**Verification gate:** build; ctest `USDRenderMoonRayTest.*`, `ProgressiveRenderTest.*` (MoonRay cases), `MoonRayDelegate.*`, `RenderDelegates.*`, with the new image in the build; a remote PR CI run green (release and debug-assert legs). No GUI check: the viewer shows the same frames, only the trigger changed; the ctest above compares what is published.
+- [ ] M755.P2.T2 — Return a USDRender MoonRay partial pass on each new image
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (refine loop on main ~4290-4330 setup, ~4423 `counted`, ~4481 the `tracerRefines` partial test, ~4609-4640 the entry's `partial*` bookkeeping; the cache entry struct's `partialSamples`/`partialSequence` fields), `Tests/Scene/USDRenderMoonRay_Test.cpp`
+  - approach: depends on P2.T1's `moonRayImageCountOf`. Add `int partialImageCount = -1` to the cache entry beside `partialSamples`; set it when a partial is returned, reset it to -1 wherever the entry's engine is made again or dropped. In the MoonRay branch of the loop, read the count after each pass; besides the existing `counted > publishedSamples` test, stop at a partial when `moonRay && tracerRefines && restartSeen && !converged && (imageCount >= 0) && (imageCount != publishedImageCount)` where `publishedImageCount` is `continuing ? entry.partialImageCount : -1`. Keep `samples` as it is computed today (it may repeat between partials). Leave the `sameRender` / `request.sequence` / `request.hold` reuse at ~4033 untouched, so one request sequence still gets one pass. Cycles and Natron Utility keep their tests unchanged. No new waits: cancels stay as fast as today.
+  - verify: a gtest in `Tests/Scene/USDRenderMoonRay_Test.cpp` (returns early when MoonRay is unavailable; old bundled gtest, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`) that drives `HydraRender::render` like `USDRenderCyclesTest.AbortOfALargeFrameReturnsPromptly` does (`request.refine = true`, `interactive`, a `refineKey`, an increasing `sequence` per request) on the small scene of `ProgressiveRenderTest.AMoonRayRenderShowsItsImagesBetweenSampleCounts`, and checks that it returns at least three partial results before the converged one, including at least two in a row at the same reported sample count, and that a request repeating a sequence returns the same pixels. Run it with `--gtest_repeat=20`, grepping for FAILED.
+  - size: L
+
+- [ ] M755.P2.T3 — GUI check of USDRender MoonRay refinement in the viewer
+  - files: `Tests/gui/usdrender_moonray_refine.py` (new), its fixture under `Tests/gui/` as the neighbouring USDRender GUI scripts keep theirs
+  - approach: mirror an existing USDRender progressive GUI script (grep `Tests/gui` for `refinementProgress` / `pauseRefinement`, from M748 - USDRender Progressive Viewer). Build a small MoonRay scene through a USDRender node with Progressive on, view it in the 2D viewer, and record each refinement step the node reports (its Python-exposed refinement progress) and a hash of the displayed image at each step until converged. The script fails unless at least three distinct displayed images come before convergence and at least two of them share a sample count. 2D values use `.set(x, y)`. Return early with a PASS-skip line when MoonRay is unavailable.
+  - verify: a remote GUI check via `build.sh --gui Tests/gui/usdrender_moonray_refine.py` passes, and the same script fails against current main (record both run ids in the task notes).
+  - size: M
+
+**Verification gate:** build; ctest `USDRenderMoonRayTest.*`, `ProgressiveRenderTest.*` (MoonRay cases), `MoonRayDelegate.*`, `RenderDelegates.*`, with the new image in the build; a remote PR CI run green (release and debug-assert legs). The remote GUI gate runs `Tests/gui/usdrender_moonray_refine.py`; Xvfb screenshots of the USDRender viewer mid-refinement go to the user before sign-off.

@@ -45,6 +45,13 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>
+wrapMoves(const std::string& wrapped,
+          const std::string& moved)
+{
+    return std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>(1, std::make_pair(PXR_NS::SdfPath(wrapped), PXR_NS::SdfPath(moved)));
+}
+
 enum KindEnum {
     eKindNone = 0,
     eKindGroup,
@@ -346,7 +353,7 @@ SceneReparentNode::getSceneInputContext(int inputNb,
         return ctx;
     }
     if (wrapping) {
-        return (inputNb == 0) ? SceneEvaluationContext(ctx.id, SceneOps::mapWrapLoadSet(ctx.loadSet, destination, moved)) : ctx;
+        return (inputNb == 0) ? SceneEvaluationContext(ctx.id, SceneOps::mapMovesLoadSet(ctx.loadSet, wrapMoves(destination, moved))) : ctx;
     }
 
     AppInstancePtr app = getApp();
@@ -372,7 +379,7 @@ SceneReparentNode::mapSceneInputReach(int inputNb,
     }
     if (wrapping) {
         if (inputNb == 0) {
-            SceneOps::mapWrapReach(destination, moved, in, out);
+            SceneOps::mapMovesReach(wrapMoves(destination, moved), in, out);
         } else {
             *out = in;
         }

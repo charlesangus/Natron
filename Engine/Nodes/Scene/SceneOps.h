@@ -319,23 +319,21 @@ void mapGraftReach(SceneGraftMemo* memo,
                    std::vector<std::string>* out);
 
 /**
- * @brief The load set the input of a wrap moving wrappedPath to movedPath is read with, for an
- * output evaluated on loadSet: what loadSet includes under movedPath, under wrappedPath instead,
- * and the rest as it is. Null stays null.
+ * @brief The load set the input of a scene applying moves, each a (source, target) pair as
+ * mapMovedPath() takes them, is read with, for an output evaluated on loadSet: what loadSet
+ * includes under a move's target, under its source instead, and the rest as it is. Null stays null.
  **/
-SceneLoadSetPtr mapWrapLoadSet(const SceneLoadSetPtr& loadSet,
-                               const std::string& wrappedPath,
-                               const std::string& movedPath);
+SceneLoadSetPtr mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
+                                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves);
 
 /**
- * @brief Sets *out to the reach in, on the paths of the input of a wrap moving wrappedPath to
- * movedPath, as paths of its output: a path at or under wrappedPath moves under movedPath, an
- * ancestor of wrappedPath stays and adds movedPath, the rest stays.
+ * @brief Sets *out to the reach in, on the paths of the input of a scene applying moves, ordered
+ * as mapMovedPath() takes them, as paths of its output: a path at or under a move's source moves
+ * under its target, an ancestor of a source stays and adds the target, the rest stays.
  **/
-void mapWrapReach(const std::string& wrappedPath,
-                  const std::string& movedPath,
-                  const std::vector<std::string>& in,
-                  std::vector<std::string>* out);
+void mapMovesReach(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                   const std::vector<std::string>& in,
+                   std::vector<std::string>* out);
 
 /**
  * @brief Where path, a prim or property path of a scene, lands after moves, each a (source,
@@ -346,6 +344,14 @@ void mapWrapReach(const std::string& wrappedPath,
  **/
 PXR_NS::SdfPath mapMovedPath(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
                              const PXR_NS::SdfPath& path);
+
+/**
+ * @brief Where outputPath, a path of a scene after moves, was in the scene before them: the
+ * inverse of mapMovedPath(), undoing the moves in reverse order. Empty for a path a move vacated,
+ * at or under the source of a move no later move puts back.
+ **/
+PXR_NS::SdfPath mapMovedPathToInput(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                                    const PXR_NS::SdfPath& outputPath);
 
 /**
  * @brief Sets *retargets to the links of stage that moves, ordered as mapMovedPath() takes them,

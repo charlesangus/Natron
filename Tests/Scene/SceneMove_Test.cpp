@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -301,4 +302,143 @@ TEST(SceneMoveTest, UnmovedLinksNeedNoRetarget)
     EXPECT_TRUE(scene.retargets.empty());
     EXPECT_TRUE(isActivePrim(scene.stage, "/b"));
     EXPECT_EQ(std::vector<PXR_NS::SdfPath> { PXR_NS::SdfPath("/q") }, relationshipTargets(scene.stage, "/p.link"));
+}
+
+namespace {
+SceneLoadSetPtr
+loadSetOf(const std::vector<SceneLoadSet::Entry>& entries)
+{
+    return SceneLoadSet::minimal(entries);
+}
+
+std::vector<std::string>
+sortedReach(const std::vector<std::string>& in)
+{
+    std::vector<std::string> sorted = in;
+    std::sort(sorted.begin(), sorted.end());
+
+    return sorted;
+}
+} // anonymous namespace
+
+TEST(SceneMoveTest, LoadSetOfTwoMovesReadsEachSourceInPlaceOfItsTarget)
+{
+    const MoveList moves = {
+        { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") },
+        { PXR_NS::SdfPath("/b"), PXR_NS::SdfPath("/y/b") },
+    };
+    const SceneLoadSetPtr output = loadSetOf({ { "/", SceneLoadSet::eRuleNone }, { "/x/a", SceneLoadSet::eRuleAll }, { "/y/b/k", SceneLoadSet::eRuleAll } });
+
+    const SceneLoadSetPtr input = SceneOps::mapMovesLoadSet(output, moves);
+
+    ASSERT_TRUE(input.get() != NULL);
+    EXPECT_EQ(SceneLoadSet::eRuleAll, input->getRuleAt("/a"));
+    EXPECT_EQ(SceneLoadSet::eRuleAll, input->getRuleAt("/a/z"));
+    EXPECT_EQ(SceneLoadSet::eRuleAll, input->getRuleAt("/b/k"));
+    EXPECT_EQ(SceneLoadSet::eRuleNone, input->getRuleAt("/x/a"));
+    EXPECT_EQ(SceneLoadSet::eRuleNone, input->getRuleAt("/y/b/k"));
+    EXPECT_EQ(SceneLoadSet::eRuleNone, input->getRuleAt("/c"));
+}
+
+TEST(SceneMoveTest, LoadSetOfNestedMovesFollowsTheChain)
+{
+    const MoveList moves = {
+        { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") },
+        { PXR_NS::SdfPath("/x/a/b"), PXR_NS::SdfPath("/y/b") },
+    };
+    const SceneLoadSetPtr output = loadSetOf({ { "/", SceneLoadSet::eRuleNone }, { "/y/b", SceneLoadSet::eRuleAll } });
+
+    const SceneLoadSetPtr input = SceneOps::mapMovesLoadSet(output, moves);
+
+    ASSERT_TRUE(input.get() != NULL);
+    EXPECT_EQ(SceneLoadSet::eRuleAll, input->getRuleAt("/a/b"));
+    EXPECT_EQ(SceneLoadSet::eRuleAll, input->getRuleAt("/a/b/c"));
+    EXPECT_EQ(SceneLoadSet::eRuleNone, input->getRuleAt("/a/d"));
+    EXPECT_EQ(SceneLoadSet::eRuleNone, input->getRuleAt("/y/b"));
+}
+
+TEST(SceneMoveTest, NullLoadSetStaysNull)
+{
+    const MoveList moves = { { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") } };
+
+    EXPECT_TRUE(SceneOps::mapMovesLoadSet(SceneLoadSetPtr(), moves).get() == NULL);
+}
+
+TEST(SceneMoveTest, VacatedSourceLoadsNothingOfItsOwn)
+{
+    const MoveList moves = { { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") } };
+    const SceneLoadSetPtr output = loadSetOf({ { "/", SceneLoadSet::eRuleNone }, { "/a", SceneLoadSet::eRuleAll }, { "/c", SceneLoadSet::eRuleAll } });
+
+    const SceneLoadSetPtr input = SceneOps::mapMovesLoadSet(output, moves);
+
+    ASSERT_TRUE(input.get() != NULL);
+    EXPECT_EQ(SceneLoadSet::eRuleNone, input->getRuleAt("/a"));
+    EXPECT_EQ(SceneLoadSet::eRuleAll, input->getRuleAt("/c"));
+}
+
+TEST(SceneMoveTest, ReachOfTwoMovesMovesSourcesAndKeepsAncestors)
+{
+    const MoveList moves = {
+        { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") },
+        { PXR_NS::SdfPath("/p/b"), PXR_NS::SdfPath("/y/b") },
+    };
+    std::vector<std::string> out;
+
+    SceneOps::mapMovesReach(moves, { "/a/k", "/p", "/q" }, &out);
+
+    const std::vector<std::string> expected = { "/p", "/q", "/x/a/k", "/y/b" };
+    EXPECT_EQ(expected, sortedReach(out));
+}
+
+TEST(SceneMoveTest, ReachOfNestedMovesFollowsTheChain)
+{
+    const MoveList moves = {
+        { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") },
+        { PXR_NS::SdfPath("/x/a/b"), PXR_NS::SdfPath("/y/b") },
+    };
+    std::vector<std::string> out;
+
+    SceneOps::mapMovesReach(moves, { "/a/b/c" }, &out);
+
+    EXPECT_EQ(std::vector<std::string> { "/y/b/c" }, out);
+}
+
+TEST(SceneMoveTest, MovedPathToInputUndoesTheMovesInReverse)
+{
+    const MoveList moves = {
+        { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") },
+        { PXR_NS::SdfPath("/x/a/b"), PXR_NS::SdfPath("/y/b") },
+    };
+
+    EXPECT_EQ(PXR_NS::SdfPath("/a/b/c"), SceneOps::mapMovedPathToInput(moves, PXR_NS::SdfPath("/y/b/c")));
+    EXPECT_EQ(PXR_NS::SdfPath("/a/d"), SceneOps::mapMovedPathToInput(moves, PXR_NS::SdfPath("/x/a/d")));
+    EXPECT_EQ(PXR_NS::SdfPath("/a/b.size"), SceneOps::mapMovedPathToInput(moves, PXR_NS::SdfPath("/y/b.size")));
+    EXPECT_EQ(PXR_NS::SdfPath("/z"), SceneOps::mapMovedPathToInput(moves, PXR_NS::SdfPath("/z")));
+}
+
+TEST(SceneMoveTest, MovedPathToInputIsEmptyForAVacatedSource)
+{
+    const MoveList moves = {
+        { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") },
+        { PXR_NS::SdfPath("/x/a/b"), PXR_NS::SdfPath("/y/b") },
+    };
+
+    EXPECT_TRUE(SceneOps::mapMovedPathToInput(moves, PXR_NS::SdfPath("/a")).IsEmpty());
+    EXPECT_TRUE(SceneOps::mapMovedPathToInput(moves, PXR_NS::SdfPath("/a/k")).IsEmpty());
+    EXPECT_TRUE(SceneOps::mapMovedPathToInput(moves, PXR_NS::SdfPath("/x/a/b")).IsEmpty());
+}
+
+TEST(SceneMoveTest, MovedPathToInputRoundTripsMappedPath)
+{
+    const MoveList moves = {
+        { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/x/a") },
+        { PXR_NS::SdfPath("/x/a/b"), PXR_NS::SdfPath("/y/b") },
+        { PXR_NS::SdfPath("/m"), PXR_NS::SdfPath("/n") },
+    };
+    const char* const paths[] = { "/a", "/a/b", "/a/b/c", "/a/b.size", "/a/d/e", "/m/k", "/ab", "/z" };
+
+    for (const char* path : paths) {
+        const PXR_NS::SdfPath input(path);
+        EXPECT_EQ(input, SceneOps::mapMovedPathToInput(moves, SceneOps::mapMovedPath(moves, input))) << path;
+    }
 }

@@ -6856,55 +6856,81 @@ mapGraftReach(SceneGraftMemo* memo,
     }
 } // mapGraftReach
 
-SceneLoadSetPtr
-mapWrapLoadSet(const SceneLoadSetPtr& loadSet,
-               const std::string& wrappedPath,
-               const std::string& movedPath)
-{
-    if (!loadSet || loadSet->getEntries().empty()) {
-        return SceneLoadSetPtr();
-    }
-    const PXR_NS::SdfPath wrapped = loadSetPath(wrappedPath);
-    const PXR_NS::SdfPath moved = loadSetPath(movedPath);
-    if (wrapped.IsEmpty() || wrapped.IsAbsoluteRootPath() || moved.IsEmpty() || moved.IsAbsoluteRootPath() || !hasValidPaths(*loadSet)) {
-        return SceneLoadSetPtr();
+namespace {
+    // loadSet, which an output with source moved to target is evaluated on, as the input is read
+    // with; null for a set that includes everything or paths that are not prim paths.
+    SceneLoadSetPtr
+    mapMoveLoadSet(const SceneLoadSetPtr& loadSet,
+                   const PXR_NS::SdfPath& source,
+                   const PXR_NS::SdfPath& target)
+    {
+        if (source.IsEmpty() || source.IsAbsoluteRootPath() || target.IsEmpty() || target.IsAbsoluteRootPath()) {
+            return SceneLoadSetPtr();
+        }
+
+        // The source is deactivated where it was: only its moved copy loads.
+        std::vector<SceneLoadSet::Entry> entries;
+        for (const SceneLoadSet::Entry& entry : loadSet->getEntries()) {
+            const PXR_NS::SdfPath path(entry.path);
+            if (!path.HasPrefix(source) && !path.HasPrefix(target)) {
+                entries.push_back(entry);
+            }
+        }
+        appendMovedSubtree(*loadSet, target, source, &entries);
+
+        return makeMappedLoadSet(entries);
     }
 
-    // The wrapped prim is deactivated where it was: only its moved copy loads.
-    std::vector<SceneLoadSet::Entry> entries;
-    for (const SceneLoadSet::Entry& entry : loadSet->getEntries()) {
-        const PXR_NS::SdfPath path(entry.path);
-        if (!path.HasPrefix(wrapped) && !path.HasPrefix(moved)) {
-            entries.push_back(entry);
+    void
+    mapMoveReach(const PXR_NS::SdfPath& source,
+                 const PXR_NS::SdfPath& target,
+                 const std::vector<std::string>& in,
+                 std::vector<std::string>* out)
+    {
+        for (const std::string& prefix : in) {
+            const PXR_NS::SdfPath path = loadSetPath(prefix);
+            if (path.IsEmpty() || source.IsEmpty() || target.IsEmpty()) {
+                addOnce("/", out);
+            } else if (path.HasPrefix(source)) {
+                addOnce(path.ReplacePrefix(source, target).GetString(), out);
+            } else if (source.HasPrefix(path)) {
+                addOnce(prefix, out);
+                addOnce(target.GetString(), out);
+            } else {
+                addOnce(prefix, out);
+            }
         }
     }
-    appendMovedSubtree(*loadSet, moved, wrapped, &entries);
+} // anonymous namespace
 
-    return makeMappedLoadSet(entries);
+SceneLoadSetPtr
+mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
+                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
+{
+    if (!loadSet || loadSet->getEntries().empty() || !hasValidPaths(*loadSet)) {
+        return SceneLoadSetPtr();
+    }
+
+    SceneLoadSetPtr mapped = loadSet;
+    for (std::size_t i = moves.size(); (i > 0) && mapped; --i) {
+        mapped = mapMoveLoadSet(mapped, moves[i - 1].first, moves[i - 1].second);
+    }
+
+    return mapped;
 }
 
 void
-mapWrapReach(const std::string& wrappedPath,
-             const std::string& movedPath,
-             const std::vector<std::string>& in,
-             std::vector<std::string>* out)
+mapMovesReach(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+              const std::vector<std::string>& in,
+              std::vector<std::string>* out)
 {
-    out->clear();
-    const PXR_NS::SdfPath wrapped = loadSetPath(wrappedPath);
-    const PXR_NS::SdfPath moved = loadSetPath(movedPath);
-    for (const std::string& prefix : in) {
-        const PXR_NS::SdfPath path = loadSetPath(prefix);
-        if (path.IsEmpty() || wrapped.IsEmpty() || moved.IsEmpty()) {
-            addOnce("/", out);
-        } else if (path.HasPrefix(wrapped)) {
-            addOnce(path.ReplacePrefix(wrapped, moved).GetString(), out);
-        } else if (wrapped.HasPrefix(path)) {
-            addOnce(prefix, out);
-            addOnce(movedPath, out);
-        } else {
-            addOnce(prefix, out);
-        }
+    std::vector<std::string> current = in;
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+        std::vector<std::string> next;
+        mapMoveReach(move.first, move.second, current, &next);
+        current.swap(next);
     }
+    *out = current;
 }
 
 PXR_NS::SdfPath
@@ -6919,6 +6945,23 @@ mapMovedPath(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& mov
     }
 
     return moved;
+}
+
+PXR_NS::SdfPath
+mapMovedPathToInput(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                    const PXR_NS::SdfPath& outputPath)
+{
+    PXR_NS::SdfPath path = outputPath;
+    for (std::size_t i = moves.size(); i > 0; --i) {
+        const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move = moves[i - 1];
+        if (path.HasPrefix(move.second)) {
+            path = path.ReplacePrefix(move.second, move.first);
+        } else if (path.HasPrefix(move.first)) {
+            return PXR_NS::SdfPath();
+        }
+    }
+
+    return path;
 }
 
 void

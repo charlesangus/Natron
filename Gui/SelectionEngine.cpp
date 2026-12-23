@@ -26,7 +26,13 @@
 #include "SelectionEngine.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
 
 #ifdef emit
 #define NATRON_SELECTIONENGINE_CPP_RESTORE_EMIT
@@ -34,11 +40,16 @@
 #endif
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
+#include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/legacyRenderControlInterface.h>
 #include <pxr/imaging/hd/legacyTaskSchema.h>
+#include <pxr/imaging/hd/primOriginSchema.h>
 #include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hd/renderBufferSchema.h>
 #include <pxr/imaging/hd/renderer.h>
+#include <pxr/imaging/hd/sceneIndexPrimView.h>
+#include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdSt/tokens.h>
 #include <pxr/imaging/hdx/selectionTracker.h>
 #include <pxr/imaging/hdx/taskControllerSceneIndex.h>
@@ -115,6 +126,56 @@ bufferDescription(const HdSceneIndexBaseRefPtr& controller,
     }
 
     return (description->format != HdFormatInvalid) && (description->dimensions[0] > 0) && (description->dimensions[1] > 0);
+}
+// The instancer the prim is drawn by, empty when it is not instanced. Storm takes the first of
+// instancedBy only.
+SdfPath
+instancerOf(const HdContainerDataSourceHandle& dataSource)
+{
+    if (const HdPathArrayDataSourceHandle paths = HdInstancedBySchema::GetFromParent(dataSource).GetPaths()) {
+        const VtArray<SdfPath> instancers = paths->GetTypedValue(0.f);
+        if (!instancers.empty()) {
+            return instancers.cfront();
+        }
+    }
+
+    return SdfPath();
+}
+
+bool
+entrySelects(const InstanceSelector::Entry& entry,
+             int index)
+{
+    if (entry.all) {
+        return true;
+    }
+    // split() leaves the ranges sorted and disjoint.
+    const std::vector<InstanceSelector::IndexRange>::const_iterator after = std::upper_bound(entry.ranges.begin(), entry.ranges.end(), std::int64_t(index), [](std::int64_t value, const InstanceSelector::IndexRange& range) { return value < range.first; });
+
+    return (after != entry.ranges.begin()) && (index <= std::prev(after)->last);
+}
+
+// The Hydra instancers drawing the point instancer at stagePath under the prototypes of the
+// instancer at path, which hold the copies of it that instancer draws.
+void
+instancerCopies(const HdSceneIndexBaseRefPtr& scene,
+                const SdfPath& path,
+                const SdfPath& stagePath,
+                std::set<SdfPath>* copies)
+{
+    const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(scene->GetPrim(path).dataSource);
+    const HdPathArrayDataSourceHandle prototypes = topology.GetPrototypes();
+    if (!prototypes) {
+        return;
+    }
+    for (const SdfPath& prototype : prototypes->GetTypedValue(0.f)) {
+        for (const SdfPath& descendant : HdSceneIndexPrimView(scene, prototype)) {
+            const HdSceneIndexPrim prim = scene->GetPrim(descendant);
+            if ((prim.primType == HdPrimTypeTokens->instancer) && (HdPrimOriginSchema::GetFromParent(prim.dataSource).GetOriginPath(HdPrimOriginSchemaTokens->scenePath) == stagePath)) {
+                copies->insert(descendant);
+            }
+        }
+    }
 }
 } // anonymous namespace
 
@@ -265,6 +326,148 @@ SelectionEngine::setComponentSelection(const HdSelectionSharedPtr& selection)
     if (_selTracker) {
         _selTracker->SetSelection(selection);
     }
+}
+
+HdSceneIndexBaseRefPtr
+SelectionEngine::sceneInput() const
+{
+    return _tasks ? _tasks->getSceneInput() : HdSceneIndexBaseRefPtr();
+}
+
+bool
+SelectionEngine::testInstanceIntersection(const TfToken& resolveMode,
+                                          const GfVec2i& resolution,
+                                          const GfMatrix4d& viewMatrix,
+                                          const GfMatrix4d& projectionMatrix,
+                                          const UsdPrim& root,
+                                          const UsdImagingGLRenderParams& params,
+                                          IntersectionResultVector* results)
+{
+    const HdSceneIndexBaseRefPtr scene = sceneInput();
+    HdxPickHitVector hits;
+    if (!scene || !testComponentIntersection(HdxPickTokens->pickPrimsAndInstances, resolveMode, resolution, viewMatrix, projectionMatrix, root, params, &hits)) {
+        return false;
+    }
+    const std::vector<HdxPrimOriginInfo> origins = HdxPrimOriginInfo::FromPickHits(scene, hits);
+    for (std::size_t i = 0; i < hits.size(); ++i) {
+        IntersectionResult result;
+        result.hitPrimPath = origins[i].GetFullPath();
+        result.instancerContext = origins[i].ComputeInstancerContext();
+        if (!result.instancerContext.empty()) {
+            result.hitInstancerPath = result.instancerContext.back().first;
+        }
+        result.hitPoint = hits[i].worldSpaceHitPoint;
+        result.hitNormal = hits[i].worldSpaceHitNormal;
+        result.hitInstanceIndex = hits[i].instanceIndex;
+        results->push_back(result);
+    }
+
+    return !results->empty();
+}
+
+bool
+SelectionEngine::addInstanceHighlight(const std::vector<InstanceSelector::Entry>& entries,
+                                      HdSelection* selection) const
+{
+    const HdSceneIndexBaseRefPtr scene = sceneInput();
+    if (!scene) {
+        return false;
+    }
+    // The Hydra instancers drawing a selected point instancer, with what is selected of it.
+    std::map<SdfPath, const InstanceSelector::Entry*> selected;
+    for (const InstanceSelector::Entry& entry : entries) {
+        if (!SdfPath::IsValidPathString(entry.path)) {
+            continue;
+        }
+        const SdfPath stagePath(entry.path);
+        if (!stagePath.IsAbsolutePath() || !stagePath.IsPrimPath()) {
+            continue;
+        }
+        const SdfPath path = stagePath.ReplacePrefix(SdfPath::AbsoluteRootPath(), _sceneDelegateId);
+        std::set<SdfPath> copies;
+        if (scene->GetPrim(path).primType == HdPrimTypeTokens->instancer) {
+            copies.insert(path);
+        }
+        // A point instancer inside a prototype is drawn by copies under the prototypes of an
+        // instancer above it.
+        for (SdfPath outer = path.GetParentPath(); !outer.IsEmpty() && !outer.IsAbsoluteRootPath(); outer = outer.GetParentPath()) {
+            if (scene->GetPrim(outer).primType == HdPrimTypeTokens->instancer) {
+                instancerCopies(scene, outer, stagePath, &copies);
+            }
+        }
+        for (const SdfPath& copy : copies) {
+            selected[copy] = &entry;
+        }
+    }
+
+    bool added = false;
+    std::set<SdfPath> visited;
+    for (const std::pair<const SdfPath, const InstanceSelector::Entry*>& instancer : selected) {
+        const HdPathArrayDataSourceHandle prototypes = HdInstancerTopologySchema::GetFromParent(scene->GetPrim(instancer.first).dataSource).GetPrototypes();
+        if (!prototypes) {
+            continue;
+        }
+        for (const SdfPath& prototype : prototypes->GetTypedValue(0.f)) {
+            for (const SdfPath& rprimPath : HdSceneIndexPrimView(scene, prototype)) {
+                const HdSceneIndexPrim rprim = scene->GetPrim(rprimPath);
+                if (rprim.primType.IsEmpty() || (rprim.primType == HdPrimTypeTokens->instancer) || !visited.insert(rprimPath).second) {
+                    continue;
+                }
+                // The instancers drawing the rprim, innermost first, and the positions in each
+                // instancer's arrays of what it instances. Storm numbers an rprim's instances with
+                // the innermost position varying fastest.
+                std::vector<const InstanceSelector::Entry*> levelEntries;
+                std::vector<VtIntArray> levels;
+                SdfPath child = rprimPath;
+                HdContainerDataSourceHandle childSource = rprim.dataSource;
+                for (SdfPath parent = instancerOf(childSource); !parent.IsEmpty(); parent = instancerOf(childSource)) {
+                    const HdContainerDataSourceHandle parentSource = scene->GetPrim(parent).dataSource;
+                    levels.push_back(HdInstancerTopologySchema::GetFromParent(parentSource).ComputeInstanceIndicesForProto(child));
+                    const std::map<SdfPath, const InstanceSelector::Entry*>::const_iterator found = selected.find(parent);
+                    levelEntries.push_back((found == selected.end()) ? nullptr : found->second);
+                    child = parent;
+                    childSource = parentSource;
+                }
+                std::size_t total = 1;
+                for (const VtIntArray& level : levels) {
+                    total *= level.size();
+                }
+                if (levels.empty() || (total == 0)) {
+                    continue;
+                }
+                std::vector<bool> chosen(total, false);
+                std::size_t stride = 1;
+                for (std::size_t l = 0; l < levels.size(); ++l) {
+                    const std::size_t count = levels[l].size();
+                    if (levelEntries[l]) {
+                        for (std::size_t p = 0; p < count; ++p) {
+                            if (!entrySelects(*levelEntries[l], levels[l].cdata()[p])) {
+                                continue;
+                            }
+                            for (std::size_t block = 0; block < total; block += stride * count) {
+                                for (std::size_t r = 0; r < stride; ++r) {
+                                    chosen[block + p * stride + r] = true;
+                                }
+                            }
+                        }
+                    }
+                    stride *= count;
+                }
+                VtIntArray indices;
+                for (std::size_t i = 0; i < total; ++i) {
+                    if (chosen[i]) {
+                        indices.push_back(int(i));
+                    }
+                }
+                if (!indices.empty()) {
+                    selection->AddInstance(HdSelection::HighlightModeSelect, rprimPath, indices);
+                    added = true;
+                }
+            }
+        }
+    }
+
+    return added;
 }
 
 NATRON_NAMESPACE_EXIT

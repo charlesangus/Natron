@@ -132,6 +132,27 @@ QString setOnNodeBlocker(Gui* gui, const QStringList& paths);
 bool setOnCurrentNode(Gui* gui, const QStringList& paths);
 
 /**
+ * @brief The knob of node that takes single point instances (KnobString::hasInstanceSelectorHint()),
+ * null when it has none.
+ **/
+KnobStringPtr instanceKnob(const NodePtr& node);
+
+/**
+ * @brief The text of an instance knob holding current once it selects the point instances in
+ * selection: current's prims and patterns are kept, and its instance entries are replaced by those
+ * of selection, one per instancer with its indices merged, such as /World/inst<3 7>. Paths of
+ * selection without indices are left out.
+ **/
+std::string instanceSelectionText(const std::string& current, const QStringList& selection);
+
+/**
+ * @brief Writes the point instances in selection into instanceKnob(currentNode(gui)), as
+ * instanceSelectionText() gives them, as one undo step. False when there is no such knob, it
+ * can't be edited, or its text would not change.
+ **/
+bool setInstancesOnCurrentNode(Gui* gui, const QStringList& selection);
+
+/**
  * @brief Why an expression can't be applied to the current node now, or empty when it can: the
  * node needs a prim pattern knob that can be edited.
  **/

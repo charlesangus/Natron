@@ -526,6 +526,7 @@ USDPrune::initializeKnobs()
                            "/World/Trees<1 3 5-7>, or /World/Trees<*> for every instance. The path has to be written in "
                            "full, without wildcards. An index counts from 0 at the first frame of the project's frame "
                            "range, and names the same instance at every other frame."));
+    _primPattern.getKnob()->setInstanceSelectorHint(true);
 
     KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode"));
     mode->setName(kUSDPruneParamMode);

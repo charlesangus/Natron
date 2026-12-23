@@ -69,6 +69,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -1765,6 +1766,74 @@ setOnCurrentNode(Gui* gui,
     pushSet(gui, node, primKnob(node), paths);
 
     return true;
+}
+
+KnobStringPtr
+instanceKnob(const NodePtr& node)
+{
+    if (!node) {
+        return KnobStringPtr();
+    }
+    for (const KnobIPtr& knob : node->getKnobs()) {
+        KnobStringPtr string = std::dynamic_pointer_cast<KnobString>(knob);
+        if (string && string->hasInstanceSelectorHint()) {
+            return string;
+        }
+    }
+
+    return KnobStringPtr();
+}
+
+std::string
+instanceSelectionText(const std::string& current,
+                      const QStringList& selection)
+{
+    std::string plain = current;
+    std::vector<InstanceSelector::Entry> kept;
+    std::string error;
+    if (!InstanceSelector::split(current, &plain, &kept, &error)) {
+        // The entries can't be told from the rest: the text is the selection's alone.
+        plain.clear();
+    }
+    std::string selected;
+    for (const QString& path : selection) {
+        if (path.contains(QLatin1Char('<'))) {
+            selected += path.toStdString();
+            selected += ' ';
+        }
+    }
+    std::string rest;
+    std::vector<InstanceSelector::Entry> entries;
+    if (!InstanceSelector::split(selected, &rest, &entries, &error)) {
+        entries.clear();
+    }
+    std::string text = QString::fromStdString(plain).simplified().toStdString();
+    for (const InstanceSelector::Entry& entry : entries) {
+        const std::string formatted = InstanceSelector::format(entry);
+        if (formatted.empty()) {
+            continue;
+        }
+        if (!text.empty()) {
+            text += ' ';
+        }
+        text += formatted;
+    }
+
+    return text;
+}
+
+bool
+setInstancesOnCurrentNode(Gui* gui,
+                          const QStringList& selection)
+{
+    const NodePtr node = currentNode(gui);
+    const KnobStringPtr knob = instanceKnob(node);
+
+    if (!knob || !knob->isEnabled(0) || knob->isSlave(0)) {
+        return false;
+    }
+
+    return pushText(gui, node, knob, instanceSelectionText(knob->getValue(0), selection));
 }
 
 QString

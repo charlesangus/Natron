@@ -111,6 +111,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
@@ -1575,6 +1576,19 @@ struct SceneViewportRenderer::Implementation {
     // The componentHighlight applySelection() last gave the engine. Touched only by whichever
     // thread holds the engine.
     bool componentHighlightApplied = false;
+    std::atomic<bool> instancePicking { false };
+    // The point instances of engineSelection as of the last applySelection(), which Storm
+    // highlights over appliedComponents. Touched only by whichever thread holds the engine.
+    std::vector<InstanceSelector::Entry> appliedInstances;
+    HdSelectionSharedPtr appliedComponents;
+    // The engine and stage state the instance highlight was last worked out for: the instancers'
+    // Hydra prims only exist once the engine has taken the stage in. Touched only by whichever
+    // thread holds the engine.
+    bool instanceHighlightValid = false;
+    U64 instanceHighlightEngine = 0;
+    const SceneStage* instanceHighlightStage = nullptr;
+    U64 instanceHighlightEdits = 0;
+    U64 instanceHighlightPreview = 0;
     // highlightPosted as of the last applySelection(). Storm draws a component or display
     // highlight into its colour AOV, so unlike a prim selection a change of one leaves neither the
     // AOVs to grade again nor a kept image. Touched only by whichever thread holds the engine.
@@ -1601,6 +1615,8 @@ struct SceneViewportRenderer::Implementation {
     // whichever thread holds the engine.
     std::mutex engineSelectionMutex;
     std::vector<std::string> engineSelection;
+    // The point instances among engineSelection, merged by instancer.
+    std::vector<InstanceSelector::Entry> engineInstances;
     // While componentHighlight is set, the engine highlights these edges and faces, by prim path,
     // instead of the selected prims.
     bool componentHighlight = false;
@@ -2717,6 +2733,7 @@ struct SceneViewportRenderer::Implementation {
             highlightChanged = (highlightApplied != highlightPosted);
             highlightApplied = highlightPosted;
             componentHighlightApplied = componentHighlight;
+            appliedInstances = componentHighlight ? std::vector<InstanceSelector::Entry>() : engineInstances;
             if (componentHighlight) {
                 const auto add = [&components](const std::vector<std::pair<std::string, std::vector<int>>>& indices,
                                                bool edges) {
@@ -2757,11 +2774,40 @@ struct SceneViewportRenderer::Implementation {
                 }
             }
         }
+        componentHighlightApplied = componentHighlightApplied || !appliedInstances.empty();
+        appliedComponents = components;
+        instanceHighlightValid = false;
         engine->setComponentSelection(components);
         if (highlightChanged) {
             aovFrame.valid = false;
             backgroundFrame.imageKept = false;
         }
+    }
+
+    /**
+     * @brief Adds the highlight of the selected point instances to the engine's selection, once
+     * the engine has taken in the stage as it is now. Before each render, with stageMutex.
+     **/
+    void refreshInstanceHighlight(const UsdPrim& root,
+                                  const UsdImagingGLRenderParams& params)
+    {
+        if (appliedInstances.empty() || !engine || !sceneStage) {
+            return;
+        }
+        const U64 edits = sceneStage->getEditCount() + sceneStage->getLoadEditCount();
+        if (instanceHighlightValid && (instanceHighlightEngine == engineCount) && (instanceHighlightStage == sceneStage.get())
+            && (instanceHighlightEdits == edits) && (instanceHighlightPreview == sceneStage->getPreviewGeneration())) {
+            return;
+        }
+        engine->PrepareBatch(root, params);
+        HdSelectionSharedPtr selection = std::make_shared<HdSelection>(appliedComponents ? *appliedComponents : HdSelection());
+        engine->addInstanceHighlight(appliedInstances, selection.get());
+        engine->setComponentSelection(selection);
+        instanceHighlightValid = true;
+        instanceHighlightEngine = engineCount;
+        instanceHighlightStage = sceneStage.get();
+        instanceHighlightEdits = edits;
+        instanceHighlightPreview = sceneStage->getPreviewGeneration();
     }
 
     // Needs the GL context current, stageMutex and a StormGLSection, as the render that threw has
@@ -7578,6 +7624,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
             } else {
                 StormTextureBudget::sampleFreeVideoMemory();
             }
+            _imp->refreshInstanceHighlight(stage->GetPseudoRoot(), frame.params);
             _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
             converged = _imp->engine->IsConverged();
             // The first render is what puts the stage's lights into Hydra, and so into the filter.
@@ -8809,8 +8856,25 @@ SceneViewportRenderer::setSelectedPrims(const std::vector<std::string>& paths)
     _imp->boxColoursValid = false;
     _imp->standInColoursValid = false;
     _imp->fillColoursValid = false;
+    std::string instanceText;
+    for (const std::string& path : paths) {
+        if (path.find('<') != std::string::npos) {
+            instanceText += path;
+            instanceText += ' ';
+        }
+    }
+    std::string plain, error;
+    std::vector<InstanceSelector::Entry> instances;
+    if (!instanceText.empty() && !InstanceSelector::split(instanceText, &plain, &instances, &error)) {
+        instances.clear();
+    }
     std::lock_guard<std::mutex> lock(_imp->engineSelectionMutex);
+    // Storm draws the instance highlight into its colour AOV, as it does a component highlight.
+    if (!instances.empty() || !_imp->engineInstances.empty()) {
+        ++_imp->highlightPosted;
+    }
     _imp->engineSelection = paths;
+    _imp->engineInstances = std::move(instances);
     ++_imp->selectionPosted;
     _imp->engineSelectionDirty = true;
 }
@@ -9698,6 +9762,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                 } else {
                     StormTextureBudget::sampleFreeVideoMemory();
                 }
+                _imp->refreshInstanceHighlight(stage->GetPseudoRoot(), params);
                 _imp->engine->Render(stage->GetPseudoRoot(), params);
             } catch (const std::exception& e) {
                 failed = true;
@@ -10049,6 +10114,36 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     return finished ? eRenderStatusDone : eRenderStatusWaiting;
 } // renderProgressive
 
+namespace {
+// The innermost point instance of a hit as an instance selection entry; empty for a hit on no
+// instance. Instancers of native instancing carry no prim origin, so the context holds point
+// instancers only.
+std::string
+instanceEntryText(const HdInstancerContext& context)
+{
+    if (context.empty() || (context.back().second < 0)) {
+        return std::string();
+    }
+    InstanceSelector::Entry entry;
+    entry.path = context.back().first.GetString();
+    entry.ranges.push_back({ context.back().second, context.back().second });
+
+    return InstanceSelector::format(entry);
+}
+} // anonymous namespace
+
+void
+SceneViewportRenderer::setInstancePicking(bool instances)
+{
+    _imp->instancePicking = instances;
+}
+
+bool
+SceneViewportRenderer::getInstancePicking() const
+{
+    return _imp->instancePicking;
+}
+
 std::string
 SceneViewportRenderer::pick(int x,
                             int y,
@@ -10162,6 +10257,12 @@ SceneViewportRenderer::pick(int x,
     GfVec3d nearestPoint;
     if (hitPrim) {
         path = results.front().hitPrimPath.GetString();
+        if (_imp->instancePicking) {
+            const std::string instance = instanceEntryText(results.front().instancerContext);
+            if (!instance.empty()) {
+                path = instance;
+            }
+        }
         nearestPoint = results.front().hitPoint;
         nearest = viewMatrix.Transform(nearestPoint)[2];
     }
@@ -10257,15 +10358,30 @@ SceneViewportRenderer::pickRect(int x0,
     const GfVec2d size(double(right - left + 1) / width, double(bottom - top + 1) / height);
     const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(centre, size);
 
-    UsdImagingGLEngine::PickParams pickParams;
-    pickParams.resolveMode = HdxPickTokens->resolveUnique;
     UsdImagingGLEngine::IntersectionResultVector results;
-    if (!_imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
-                                        stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
-        results.clear();
+    const bool instances = _imp->instancePicking.load();
+    if (instances) {
+        // One pick pixel per view pixel at least, so that small instances in a large marquee are
+        // each hit.
+        const GfVec2i defaultResolution = HdxPickTaskContextParams().resolution;
+        const GfVec2i resolution(std::max(defaultResolution[0], right - left + 1), std::max(defaultResolution[1], bottom - top + 1));
+        if (!_imp->engine->testInstanceIntersection(HdxPickTokens->resolveUnique, resolution, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
+                                                    stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
+            results.clear();
+        }
+    } else {
+        UsdImagingGLEngine::PickParams pickParams;
+        pickParams.resolveMode = HdxPickTokens->resolveUnique;
+        if (!_imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
+                                            stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
+            results.clear();
+        }
     }
+    // A marquee's instances are one entry each, as clicks would give them, so that a toggle of
+    // one leaves the others.
     for (const UsdImagingGLEngine::IntersectionResult& result : results) {
-        const std::string path = result.hitPrimPath.GetString();
+        const std::string instance = instances ? instanceEntryText(result.instancerContext) : std::string();
+        const std::string path = instance.empty() ? result.hitPrimPath.GetString() : instance;
         if (!path.empty() && (std::find(paths.begin(), paths.end(), path) == paths.end())) {
             paths.push_back(path);
         }
@@ -15305,7 +15421,7 @@ SceneViewport::serviceDeferredInput()
             _imp->deferredSelections.pop_front();
             publishDeferred(paths.isEmpty() ? "missed" : "picked");
             if (!paths.isEmpty() || deferred.emptySelects) {
-                select(paths, deferred.mode);
+                selectPicked(paths, deferred.mode);
             }
             continue;
         }
@@ -17121,6 +17237,7 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int y = int(pos.y() * dpr);
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
+        _imp->renderer.setInstancePicking(getSelectionLevel() == (int)Settings::eViewer3DSelectionLevelInstances);
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
     }
     if (GeoDisplay::isTemplatePath(path)) {
@@ -17152,6 +17269,7 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         const int bottom = int((r.bottom() + 1) * dpr) - 1;
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
+        _imp->renderer.setInstancePicking(getSelectionLevel() == (int)Settings::eViewer3DSelectionLevelInstances);
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
     paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return GeoDisplay::isTemplatePath(path); }), paths.end());
@@ -17187,6 +17305,16 @@ SceneViewport::select(const QStringList& paths,
         break;
     }
     setSelection(selection);
+}
+
+void
+SceneViewport::selectPicked(const QStringList& paths,
+                            SelectionModeEnum mode)
+{
+    select(paths, mode);
+    if ((getSelectionLevel() == (int)Settings::eViewer3DSelectionLevelInstances) && _imp->selectionActions.pickedInstances) {
+        _imp->selectionActions.pickedInstances(getSelection());
+    }
 }
 
 QStringList
@@ -20202,17 +20330,17 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
             _imp->deferredSelections.push_back(deferred);
             serviceDeferredInput();
         } else {
-            select(paths, mode);
+            selectPicked(paths, mode);
         }
     } else if ((!dragged || (role == Implementation::eDragRoleNone)) && clickSelects && owed) {
         deferred.emptySelects = !dragged;
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
     } else if (!dragged && clickSelects) {
-        select(pressPrim.isEmpty() ? QStringList() : QStringList(pressPrim), mode);
+        selectPicked(pressPrim.isEmpty() ? QStringList() : QStringList(pressPrim), mode);
     } else if (dragged && clickSelects && (role == Implementation::eDragRoleNone) && !pressPrim.isEmpty()) {
         // A drag that no binding gives a role is a click on the prim it started from.
-        select(QStringList(pressPrim), mode);
+        selectPicked(QStringList(pressPrim), mode);
     } else if (!dragged && menu) {
         showContextMenu(e->globalPosition().toPoint());
     }
@@ -21589,6 +21717,7 @@ SceneViewport::syncDisplayActions()
         QString::number(quintptr(handleNode.get())),
         QString::number(snapOn),
         QString::number(snapMode),
+        QString::number(getSelectionLevel()),
     }
                                  .join(QLatin1Char('\n'));
     if (snapshot == _imp->displaySnapshot) {
@@ -21651,6 +21780,26 @@ SceneViewport::setSnapMode(int mode)
     }
     publishSnapState();
     syncDisplayActions();
+}
+
+void
+SceneViewport::setSelectionLevel(int level)
+{
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        const Settings::Viewer3DSelectionLevelEnum selectionLevel = (level == (int)Settings::eViewer3DSelectionLevelInstances) ? Settings::eViewer3DSelectionLevelInstances : Settings::eViewer3DSelectionLevelPrims;
+        if (settings->getViewer3DSelectionLevel() != selectionLevel) {
+            settings->setViewer3DSelectionLevel(selectionLevel);
+        }
+    }
+    syncDisplayActions();
+}
+
+int
+SceneViewport::getSelectionLevel() const
+{
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
+    return settings ? (int)settings->getViewer3DSelectionLevel() : (int)Settings::eViewer3DSelectionLevelPrims;
 }
 
 bool

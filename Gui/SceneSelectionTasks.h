@@ -107,6 +107,12 @@ public:
     // The retained scene index holding the prims, to merge into the engine's scene.
     PXR_NS::HdSceneIndexBaseRefPtr getSceneIndex() const;
 
+    /**
+     * @brief The scene the plugin was given, in render index paths: the engine's scene without the
+     * tasks. Null once the engine that holds it is gone.
+     **/
+    PXR_NS::HdSceneIndexBaseRefPtr getSceneInput() const;
+
     // The tasks in the order they run.
     const PXR_NS::SdfPathVector& getTaskPaths() const;
 

@@ -111,6 +111,14 @@ public:
         eViewer3DSnapModeIncrements
     };
 
+    // What a click or marquee in the 3D viewer selects when it hits an instance of a point instancer.
+    enum Viewer3DSelectionLevelEnum {
+        // The prim hit, as for any other prim.
+        eViewer3DSelectionLevelPrims = 0,
+        // The single instance hit, written /instancer<index>.
+        eViewer3DSelectionLevelInstances
+    };
+
     // What lights the 3D viewer's shaded mode, in the order of SceneViewportRenderer's lighting modes.
     enum Viewer3DLightingEnum {
         // The stage's lights when it has any, else a light at the camera.
@@ -488,6 +496,9 @@ public:
     void setViewer3DSnapRotateStep(double step);
     double getViewer3DSnapScaleStep() const;
     void setViewer3DSnapScaleStep(double step);
+    // The setter saves.
+    Viewer3DSelectionLevelEnum getViewer3DSelectionLevel() const;
+    void setViewer3DSelectionLevel(Viewer3DSelectionLevelEnum level);
     // A new Viewer node's polygon budget knobs start from these.
     bool getViewer3DPolygonBudget() const;
     double getViewer3DPolygonLimit() const;
@@ -842,6 +853,7 @@ private:
     KnobDoublePtr _viewer3DSnapTranslateStep;
     KnobDoublePtr _viewer3DSnapRotateStep;
     KnobDoublePtr _viewer3DSnapScaleStep;
+    KnobChoicePtr _viewer3DSelectionLevel;
     KnobBoolPtr _viewer3DPolygonBudget;
     KnobDoublePtr _viewer3DPolygonLimit;
     KnobBoolPtr _viewer3DLoadBudget;

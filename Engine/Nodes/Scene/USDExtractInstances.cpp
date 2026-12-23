@@ -179,6 +179,7 @@ USDExtractInstances::initializeKnobs()
                          "first instance is 0. An instancer without angle brackets gives all of its instances. For native instances, "
                          "write the paths of the instanceable prims, or a pattern such as /World/tree*; other prims are "
                          "skipped with a warning."));
+    _instances.getKnob()->setInstanceSelectorHint(true);
     _primPath = addString(tr("Prim Path"), kUSDExtractInstancesParamPrimPath, "/extracted", KnobString::ePrimPathHintPath,
                           tr("The prim the extracted prims go under. It is created when the scene does not have it. Point "
                              "instances go under it in a prim named after their instancer, such as "

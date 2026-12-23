@@ -1487,6 +1487,20 @@ Settings::initializeKnobsViewers()
     _viewer3DSnapScaleStep->setDisplayMinimum(0.01);
     _viewer3DSnapScaleStep->setDisplayMaximum(1.);
     _viewersTab->addKnob(_viewer3DSnapScaleStep);
+    _viewer3DSelectionLevel = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Selection Level"));
+    _viewer3DSelectionLevel->setName("viewer3DSelectionLevel");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("prims", "Prims", tr("A click on an instance of a point instancer selects the prim hit.").toStdString()));
+        entries.push_back(ChoiceOption("instances", "Instances", tr("A click on an instance of a point instancer selects that instance alone, "
+                                                                    "written as the instancer's path with the instance's index in angle "
+                                                                    "brackets, such as /World/inst<3>. Picks are also written into the "
+                                                                    "instance selection of the current node.")
+                                                                     .toStdString()));
+        _viewer3DSelectionLevel->populateChoices(entries);
+    }
+    _viewer3DSelectionLevel->setHintToolTip(tr("What a click or marquee in the 3D viewer selects of point instancers."));
+    _viewersTab->addKnob(_viewer3DSelectionLevel);
 
     _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
     _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
@@ -2230,6 +2244,7 @@ Settings::setDefaultValues()
     _viewer3DSnapTranslateStep->setDefaultValue(0.1);
     _viewer3DSnapRotateStep->setDefaultValue(15.);
     _viewer3DSnapScaleStep->setDefaultValue(0.1);
+    _viewer3DSelectionLevel->setDefaultValue((int)eViewer3DSelectionLevelPrims);
     _viewer3DPolygonBudget->setDefaultValue(true);
     _viewer3DPolygonLimit->setDefaultValue(20000000);
     _viewer3DLoadBudget->setDefaultValue(false);
@@ -3253,6 +3268,19 @@ Settings::setViewer3DSnapScaleStep(double step)
 {
     _viewer3DSnapScaleStep->setValue(step);
     saveSetting(_viewer3DSnapScaleStep.get());
+}
+
+Settings::Viewer3DSelectionLevelEnum
+Settings::getViewer3DSelectionLevel() const
+{
+    return (_viewer3DSelectionLevel->getValue() == (int)eViewer3DSelectionLevelInstances) ? eViewer3DSelectionLevelInstances : eViewer3DSelectionLevelPrims;
+}
+
+void
+Settings::setViewer3DSelectionLevel(Viewer3DSelectionLevelEnum level)
+{
+    _viewer3DSelectionLevel->setValue((int)level);
+    saveSetting(_viewer3DSelectionLevel.get());
 }
 
 bool

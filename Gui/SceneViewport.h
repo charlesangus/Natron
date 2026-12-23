@@ -1230,6 +1230,14 @@ public:
     std::string pick(int x, int y, int width, int height, bool* busy = nullptr);
 
     /**
+     * @brief Whether pick() and pickRect() give a hit on an instance of a point instancer as that
+     * instance alone, the innermost instancer's path with the instance's index in angle brackets
+     * (/World/inst<3>), rather than as the prim hit. Under Storm only. Any thread.
+     **/
+    void setInstancePicking(bool instances);
+    bool getInstancePicking() const;
+
+    /**
      * @brief The paths of the prims and guides drawn in the rectangle with corners (x0, y0) and
      * (x1, y1), pixels of a width x height view counted from the top left, sorted. Needs the context of
      * render() current.
@@ -1752,6 +1760,10 @@ public:
 
     void select(const QStringList& paths, SelectionModeEnum mode);
 
+    // select() for prims a click or marquee picked, then tells pickedInstances at the Instances
+    // level.
+    void selectPicked(const QStringList& paths, SelectionModeEnum mode);
+
     // The selected prims, the current one last.
     void setSelection(const QStringList& paths);
 
@@ -1992,6 +2004,14 @@ public:
     bool isSnapping() const;
     void setSnapHeld(bool held);
 
+    /**
+     * @brief What a click or marquee on a point instancer selects, as the Viewer 3D Selection
+     * Level preference shared by every scene viewer: the instancer prim, or the single instance
+     * drawn there, as an InstanceSelector entry such as /World/inst<3>.
+     **/
+    void setSelectionLevel(int level);
+    int getSelectionLevel() const;
+
     // Gives the shared actions the keys bound to them now, for a menu about to show them.
     void refreshActionShortcuts();
 
@@ -2047,6 +2067,8 @@ public:
         std::function<void()> reselect;
         std::function<void(const GeoComponentSelection& selection)> commitReselect;
         std::function<void()> cancelReselect;
+        // A click or marquee picked at the Instances selection level; selection is the one it left.
+        std::function<void(const QStringList& selection)> pickedInstances;
     };
 
     void setSelectionActions(const SelectionActions& actions);

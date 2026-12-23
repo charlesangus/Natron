@@ -332,7 +332,13 @@ public:
     /**
      * @brief The index of the prim at path, column 0, reading the children on the way when populate.
      * Invalid with *busy set when an edit held the stage, or, with reads on the worker, while the
-     * rows on the way are read there; deferredReadsDone() says when to ask again.
+     * rows on the way are read there; deferredReadsDone() says when to ask again. A path that names
+     * one instance of a point instancer, such as /World/inst<3>, gives that instance's row under
+     * the instancer's Instances row.
+     *
+     * A point instancer's rows end with an Instances row, whose rows, "[3] tree" for instance 3
+     * of prototype tree, are fetched as children are, kFetchBatchSize at a time. Their
+     * ePrimPathRole and pathOf() are the instance's path in that form.
      **/
     QModelIndex indexOfPath(const QString& path, bool populate, bool* busy = nullptr);
 
@@ -431,6 +437,9 @@ Q_SIGNALS:
     void deferredReadsDone();
 
 private:
+    // indexOfPath() for one instance of a point instancer, such as /World/inst<3>.
+    QModelIndex indexOfInstance(const QString& path, bool populate, bool* busy);
+
     // Takes in the stage's edits. False if an edit held the stage, leaving them to read later.
     bool readEdits();
 

@@ -268,6 +268,8 @@ nextPrefix()
 
 struct SceneSelectionTasks::Implementation {
     HdRetainedSceneIndexRefPtr sceneIndex;
+    // Weak: the engine's scene index chain holds the tasks' scene index, not the reverse.
+    HdSceneIndexBasePtr input;
     SdfPathVector taskPaths;
     std::vector<TaskSourceHandle> tasks;
     SdfPath colorPath;
@@ -343,6 +345,7 @@ SceneSelectionTasks::append(const HdSceneIndexBaseRefPtr& input)
     const SdfPath prefix = nextPrefix();
     // Replaces what an earlier call made: only the scene index chain built last feeds the engine.
     armed->_tasks = std::make_shared<SceneSelectionTasks>(prefix);
+    armed->_tasks->_imp->input = HdSceneIndexBasePtr(get_pointer(input));
     HdMergingSceneIndexRefPtr merged = HdMergingSceneIndex::New();
     merged->AddInputScene(input, SdfPath::AbsoluteRootPath());
     merged->AddInputScene(armed->_tasks->getSceneIndex(), prefix);
@@ -380,6 +383,12 @@ HdSceneIndexBaseRefPtr
 SceneSelectionTasks::getSceneIndex() const
 {
     return _imp->sceneIndex;
+}
+
+HdSceneIndexBaseRefPtr
+SceneSelectionTasks::getSceneInput() const
+{
+    return HdSceneIndexBaseRefPtr(get_pointer(_imp->input));
 }
 
 const SdfPathVector&

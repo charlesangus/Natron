@@ -1681,6 +1681,9 @@ ViewerTab::createSceneViewport()
         actions.createFromSelection = [this](const QStringList& paths) {
             SceneSelectionActions::createFromSelection(getGui(), getSceneViewedNode(), paths);
         };
+        actions.pickedInstances = [this](const QStringList& selection) {
+            SceneSelectionActions::setInstancesOnCurrentNode(getGui(), selection);
+        };
         actions.createFromComponents = [this](const GeoDetailConstPtr& detail, const GeoComponentSelection& selection) {
             SceneSelectionActions::createFromComponents(getGui(), getSceneViewedNode(), detail, selection);
         };

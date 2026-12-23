@@ -93,6 +93,8 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 
 ## Decisions
 
+- 2026-12-22 — Claimed by natron-executor-2 at the user's request, an exception to that PM's no-new-work stop. No other doing row's unchecked tasks touch its files.
+
 - 2026-12-22 — (user) The viewer meshes SDFs at adaptivity 0, matching VDB Convert; the 10M-voxel auto-raise goes.
 - 2026-12-22 — (user) While a mesh is pending, the old mesh stays only for edits to the same node; a different node's mesh is never shown.
 - 2026-12-22 — (user) The broken display is junk, a dense pile of overlapping nonsense polygons, not another node's result. 1011.1.T2 and 1011.2.T4 were added for it. The stale-mesh and lost-request fixes stay as bugs the diagnosis found, but they are not the cause of this report.

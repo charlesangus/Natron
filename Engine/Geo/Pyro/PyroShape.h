@@ -201,6 +201,9 @@ public:
 
     bool writesVelocity() const override;
 
+    /** @brief False for shredding, which only stretches or squashes the motion already there. */
+    bool startsMotion() const override;
+
     bool gpuRuns(std::string* why) const override;
 
     void applyCpu(SparseTileField& field,

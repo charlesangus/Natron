@@ -211,6 +211,19 @@ createRepeatedKnob(KnobHolder* holder,
         knob = k;
         break;
     }
+    case RepeatedKnobSpec::Type::Button: {
+        KnobButtonPtr k = AppManager::createKnob<KnobButton>(holder, label);
+        k->setName(name);
+        k->setHashExempt(true);
+        knob = k;
+        break;
+    }
+    case RepeatedKnobSpec::Type::Parametric: {
+        KnobParametricPtr k = AppManager::createKnob<KnobParametric>(holder, label, dimension);
+        k->setName(name);
+        knob = k;
+        break;
+    }
     }
 
     if (!spec.hint.empty()) {

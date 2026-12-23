@@ -37,17 +37,15 @@
 #define PLUGINID_NATRON_PYROVORTEXCONFINE "PyroVortexConfine"
 
 #define kPyroVortexConfineParamAmount "amount"
-#define kPyroVortexConfineParamUseControlField "useControlField"
-#define kPyroVortexConfineParamControlField "controlField"
-#define kPyroVortexConfineParamControlRange "controlRange"
-#define kPyroVortexConfineParamComputeControlRange "computeControlRange"
-#define kPyroVortexConfineParamRemapControlField "remapControlField"
-#define kPyroVortexConfineParamControlRamp "controlRamp"
-#define kPyroVortexConfineParamExportGuideField "exportGuideField"
+#define kPyroVortexConfineParamUseControlField kPyroMicrosolverParamUseControlField
+#define kPyroVortexConfineParamControlField kPyroMicrosolverParamControlField
+#define kPyroVortexConfineParamControlRange kPyroMicrosolverParamControlRange
+#define kPyroVortexConfineParamComputeControlRange kPyroMicrosolverParamComputeControlRange
+#define kPyroVortexConfineParamRemapControlField kPyroMicrosolverParamRemapControlField
+#define kPyroVortexConfineParamControlRamp kPyroMicrosolverParamControlRamp
+#define kPyroVortexConfineParamExportGuideField kPyroMicrosolverParamExportGuideField
 
 NATRON_NAMESPACE_ENTER
-
-class ContentHasher;
 
 /** @brief Strengthens the swirls already in the smoke's velocity. */
 class PyroVortexConfine
@@ -76,15 +74,8 @@ public:
     PyroVortexSettings readSettings(double time,
                                     ViewIdx view) const WARN_UNUSED_RETURN;
 
-    /** @brief The field Export Guide Field writes: the script name followed by "_guide". */
-    std::string guideFieldName() const WARN_UNUSED_RETURN;
-
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
-
-    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
-
-    virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
 
     virtual void initializeKnobs() OVERRIDE FINAL;
 
@@ -99,18 +90,7 @@ private:
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
 
-    void refreshEnabledKnobs();
-
-    void computeControlRange();
-
     KnobDoubleWPtr _amount;
-    KnobBoolWPtr _useControlField;
-    KnobStringWPtr _controlField;
-    KnobDoubleWPtr _controlRange;
-    KnobButtonWPtr _computeControlRange;
-    KnobBoolWPtr _remapControlField;
-    KnobParametricWPtr _controlRamp;
-    KnobBoolWPtr _exportGuideField;
 };
 
 NATRON_NAMESPACE_EXIT

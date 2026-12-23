@@ -59,11 +59,13 @@ struct PyroDissipateField {
     // A scalar field scaling the rate, none when empty; a missing one leaves the rate at full strength.
     std::string control;
     PyroRemapSettings controlRemap;
+    // Whether clampBelow applies; off for a signed field, whose values below the threshold are real.
+    bool clamp = true;
 };
 
 struct PyroDissipateSettings {
     std::vector<PyroDissipateField> fields;
-    // After its dissipation, each listed scalar field is zeroed where it is below the threshold.
+    // After its dissipation, each listed scalar field whose clamp is on is zeroed where it is below the threshold.
     bool clampBelow = false;
     double clampThreshold = 0.001;
 };

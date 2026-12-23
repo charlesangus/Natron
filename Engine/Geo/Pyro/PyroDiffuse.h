@@ -100,6 +100,12 @@ struct PyroDiffuseCache {
     bool prepared = false;
 
     void releaseGpu();
+
+    /** @brief releaseGpu() unless another thread holds mutex; returns whether it released. */
+    bool releaseGpuIfIdle();
+
+private:
+    void releaseGpuLocked();
 #endif
 };
 

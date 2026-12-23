@@ -34,9 +34,9 @@ PROP_GROUPING = "natronGrouping"
 KNOWN_MISSING = frozenset({
     "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
     "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
-    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroBuoyancy", "PyroFieldForce",
-    "PyroMerge", "PyroPostProcess", "PyroSharpen", "PyroSolver", "PyroSource", "PyroSpeedLimit", "PyroVortexConfine", "PyroWind",
-    "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
+    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroBuoyancy", "PyroDiffuse", "PyroDissipate",
+    "PyroDisturb", "PyroFieldForce", "PyroMerge", "PyroPostProcess", "PyroSharpen", "PyroShred", "PyroSolver", "PyroSource",
+    "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
     "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
     "VDBReshapeSDF", "VDBSmoothSDF", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen",
     "VolumeVisualize", "VolumeWrangle",

@@ -50,7 +50,9 @@ NATRON_NAMESPACE_ENTER
  * defaults holds one value per dimension; a missing dimension takes the last value given, or 0.
  * A Choice takes its default option index from defaults, a Bool its default from whether the
  * value is non-zero, a String its default from defaultString. dimension applies to Int, Double
- * and Color (3 or 4) knobs. configure, when set, runs on each created knob before it is placed,
+ * and Color (3 or 4) knobs, and to Parametric knobs as their number of curves. A Button holds no
+ * value and leaves the node's hash alone; a Parametric knob starts with no control points, which
+ * configure adds. configure, when set, runs on each created knob before it is placed,
  * for settings the declaration does not cover.
  **/
 struct RepeatedKnobSpec {
@@ -61,6 +63,8 @@ struct RepeatedKnobSpec {
         Choice,
         String,
         Color,
+        Button,
+        Parametric,
     };
 
     Type type = Type::Double;

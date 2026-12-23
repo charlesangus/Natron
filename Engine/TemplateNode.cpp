@@ -459,7 +459,8 @@ TemplateNode::setPublishedVersions(const std::vector<ProjectMerge::TemplateVersi
         options.push_back(ChoiceOption(std::to_string(version.version), versionLabel(version).toStdString(), version.path.toStdString()));
     }
     if (options.empty()) {
-        ChoiceOption none(std::string(), tr("No published version").toStdString(), std::string());
+        // A choice needs a non-empty id; version ids are numbers, so "none" never matches one.
+        ChoiceOption none("none", tr("No published version").toStdString(), std::string());
         none.disabled = true;
         options.push_back(none);
     }

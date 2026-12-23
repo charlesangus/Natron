@@ -479,24 +479,24 @@ TEST_F(KernelGroupTest, RelabellingAnUnnamedConnectorKeepsItsReadersWired)
 
     setPortName(inputs.front(), "");
     setPortName(outputs.front(), "");
-    inputs.front()->setLabel("speed");
-    outputs.front()->setLabel("result");
+    inputs.front()->setScriptName("speed");
+    outputs.front()->setScriptName("result");
     ASSERT_TRUE(groupOf(upstream)->connectPort(0, feeder, "b"));
     ASSERT_TRUE(groupOf(downstream)->connectPort(0, upstream, "result"));
 
-    inputs.front()->setLabel("velocity");
+    inputs.front()->setScriptName("velocity");
     EXPECT_EQ((std::vector<std::string> { "velocity" }), groupOf(upstream)->getPorts());
     EXPECT_EQ(feeder, upstream->getRealInput(0));
     EXPECT_EQ(std::string("b"), groupOf(upstream)->getOutputForInput("velocity"));
 
-    outputs.front()->setLabel("total");
+    outputs.front()->setScriptName("total");
     EXPECT_EQ((std::vector<std::string> { "total" }), outputNames(*groupOf(upstream)));
     EXPECT_EQ(upstream, downstream->getRealInput(0));
     EXPECT_EQ(std::string("total"), groupOf(downstream)->getOutputForInput("in"));
 
-    // Undoing a rename sets the old label back.
-    inputs.front()->setLabel("speed");
-    outputs.front()->setLabel("result");
+    // Undoing a rename sets the old name back.
+    inputs.front()->setScriptName("speed");
+    outputs.front()->setScriptName("result");
     EXPECT_EQ(std::string("b"), groupOf(upstream)->getOutputForInput("speed"));
     EXPECT_EQ(std::string("result"), groupOf(downstream)->getOutputForInput("in"));
 }

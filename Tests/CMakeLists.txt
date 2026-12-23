@@ -57,6 +57,7 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    ExecutionKnob_Test.cpp
     DeepBlur_Test.cpp
     DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
@@ -205,8 +206,10 @@ set(Tests_SOURCES
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
+    NodeLabel_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
+    ProjectMerge_Test.cpp
     LiveSessionConvergence_Test.cpp
     LiveSessionProject_Test.cpp
     LiveSessionPresence_Test.cpp
@@ -499,7 +502,9 @@ target_compile_definitions(Tests
         # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
         NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
         NATRON_TEST_OFX_PLUGIN_DIR="${NATRON_TEST_OFX_PLUGIN_DIR}"
+        NATRON_TESTS_NATRON_MERGE="$<TARGET_FILE:natron-merge>"
 )
+add_dependencies(Tests natron-merge)
 # The Engine binary directory holds the aggregates Engine/CMakeLists.txt generates, such as
 # NativeRegistryAll.inc, which NativePluginList_Test expands itself.
 target_include_directories(Tests
@@ -566,6 +571,7 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGuiForcedBadge_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
@@ -714,3 +720,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ShaderDocsPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/shaders/audit_shader_nodes.py --check-docs)
 endif()
+
+add_executable(merge_scenario_writer merge/write_scenarios.cpp)
+target_link_libraries(merge_scenario_writer PRIVATE NatronSerialization)
+target_include_directories(merge_scenario_writer PRIVATE .. Serialization)
+set_target_properties(merge_scenario_writer PROPERTIES AUTOMOC OFF)
+add_test(NAME NatronMergeGitDriver
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/merge/git_driver_test.sh $<TARGET_FILE:natron-merge> $<TARGET_FILE:merge_scenario_writer>)
+add_test(NAME NatronMergeLinkCheck
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/merge/link_check.sh $<TARGET_FILE:natron-merge>)

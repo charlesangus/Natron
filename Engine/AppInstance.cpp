@@ -97,6 +97,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectTemplate.h"
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
@@ -270,6 +271,7 @@ public:
 
     std::shared_ptr<UndoRecorderI> undoRecorder;
     int replayingUndo;
+    int applyingGraphOps;
 
     // The project knobs declared as attributes of the app object, by name.
     std::map<std::string, KnobIWPtr> pythonProjectParams;
@@ -301,6 +303,7 @@ public:
         , creationContext()
         , undoRecorder()
         , replayingUndo(0)
+        , applyingGraphOps(0)
         , pythonProjectParams()
     {
     }
@@ -595,6 +598,23 @@ bool
 AppInstance::isReplayingUndo() const
 {
     return _imp->replayingUndo > 0;
+}
+
+void
+AppInstance::setApplyingGraphOps(bool applying)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (applying) {
+        ++_imp->applyingGraphOps;
+    } else if (_imp->applyingGraphOps > 0) {
+        --_imp->applyingGraphOps;
+    }
+}
+
+bool
+AppInstance::isApplyingGraphOps() const
+{
+    return _imp->applyingGraphOps > 0;
 }
 
 void
@@ -1240,7 +1260,6 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
                         group->initNodeName(plugin->getLabelWithoutSuffix().toStdString(), &containerName);
                     }
                     containerNode->setScriptName(containerName);
-                    containerNode->setLabel(containerName);
                 } catch (...) {
                 }
             }
@@ -1874,10 +1893,6 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                     abortGroupInitialNodes(node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
 
                     return NodePtr();
-                }
-                try {
-                    output->setLabel("Output");
-                } catch (...) {
                 }
             }
             {
@@ -3585,6 +3600,15 @@ AppInstance::getInvalidExpressionRechecksCount() const
     QMutexLocker k(&_imp->invalidExprKnobsMutex);
 
     return _imp->invalidExprRechecks;
+}
+
+bool
+AppInstance::runTemplateEdit(const QString& /*text*/,
+                             const std::function<bool(TemplateEdit*)>& edit)
+{
+    TemplateEdit templateEdit;
+
+    return edit(&templateEdit);
 }
 
 NATRON_NAMESPACE_EXIT

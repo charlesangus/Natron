@@ -426,9 +426,9 @@ try:
         inputs = children(builder, "kernel_GraphInput")
         require(len(inputs) == 2, "the graph holds two Input nodes (got %d)" % len(inputs))
         labels = [n.getLabel() for n in inputs]
-        require(sorted(labels) == ["Input 0", "Input 1"], "the graph's Inputs are Input 0 and Input 1 (got %r)" % labels)
-        context = inputs[labels.index("Input 0")]
-        second = inputs[labels.index("Input 1")]
+        require(sorted(labels) == ["Input0", "Input1"], "the graph's Inputs are Input0 and Input1 (got %r)" % labels)
+        context = inputs[labels.index("Input0")]
+        second = inputs[labels.index("Input1")]
         check(not children(builder, "kernel_Context"), "the graph holds no Context")
         check(not children(builder, "Input"), "the graph holds no stock Input")
         defaults = [context, second, output]

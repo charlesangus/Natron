@@ -1,5 +1,7 @@
 ## Pending
 
+- 2026-12-23 — flake: F11 - Texture Painting PR CI (run 51224284779, at 04d6f34e14) release build died linking `Tests/Tests`: `ld terminated with signal 9 [Killed]` (runner OOM; evidence for M916 - Tests Link Runner OOM). Debug build and tests passed; rerun of the failed job. refs: M916
+
 
 - **2026-12-23 · flake · refs M916** — F38 main-sync gate4 (run 51231222598, sync/f38-main-2026-12-22 at 4761b9f6e9): release `Tests/Tests` link OOM (ld signal 9) on the first try; rerun --failed.
 

@@ -1,5 +1,7 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers PR CI rerun (run 51251690194): retry-only passes for `NatronUtilityGoldenTest`, `SceneGizmoDragTest` and `USDRenderMoonRayTest`.
+
 ### 2026-12-23T11:00 — flakes: four tests passed only on retry in PR #766 CI (debug)
 - kind: change-request
 - refs: M906

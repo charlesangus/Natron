@@ -66,6 +66,7 @@
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/GpuContext.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -81,6 +82,27 @@ std::vector<UtilityRenderDelegate*> gLiveList;
 
 // How often a frame waiting for the GPU executor to compile its kernels looks at its cancel flag.
 const std::chrono::milliseconds kGpuExecutorPoll(20);
+
+#ifdef NATRON_HAVE_GPU
+// How long a GPU context going away waits for the executors still being made on its runtime.
+const std::chrono::seconds kGpuExecutorTeardownWait(2);
+
+// The threads making an executor, by runtime. Never destroyed, as a detached one may end during static destruction.
+struct MakingThreads {
+    std::mutex mutex;
+    std::condition_variable ended;
+    std::map<const gpu::GpuRuntime*, int> running;
+    std::function<void()> hookForTests;
+};
+
+MakingThreads&
+makingThreads()
+{
+    static MakingThreads* threads = new MakingThreads;
+
+    return *threads;
+}
+#endif
 
 std::string
 settingText(const VtValue& value)
@@ -157,6 +179,7 @@ UtilityRenderParam::UtilityRenderParam(UtilityScene* scene,
                                        WavefrontExecutor* executor)
     : _scene(scene)
     , _executor(executor)
+    , _gpuPhase(std::make_shared<WavefrontPhase>())
 {
 }
 
@@ -263,17 +286,36 @@ UtilityRenderParam::gpuExecutor(std::string* unavailable)
 
         std::shared_ptr<PendingGpu> pending = std::make_shared<PendingGpu>();
         auto* const runtime = gpu.runtime;
+        MakingThreads& threads = makingThreads();
 
-        WavefrontPhase* const phase = &_gpuPhase;
+        static std::once_flag registered;
 
+        std::call_once(registered, []() {
+            GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& made) { return UtilityRenderParam::waitForGpuExecutorsMade(made, kGpuExecutorTeardownWait); });
+        });
         pending->hold = gpu.hold;
+        {
+            const std::lock_guard<std::mutex> l(threads.mutex);
+
+            ++threads.running[runtime];
+        }
         try {
-            pending->thread = std::thread([pending, runtime, phase]() {
+            pending->thread = std::thread([pending, runtime, phase = _gpuPhase]() mutable {
                 std::unique_ptr<WavefrontGpu> executor;
                 std::string failure;
+                std::function<void()> hook;
 
+                {
+                    MakingThreads& making = makingThreads();
+                    const std::lock_guard<std::mutex> l(making.mutex);
+
+                    hook = making.hookForTests;
+                }
                 try {
-                    executor.reset(new WavefrontGpu(runtime->registry(), runtime->pool(), pending->hold, &runtime->pipelines(), phase));
+                    if (hook) {
+                        hook();
+                    }
+                    executor.reset(new WavefrontGpu(runtime->registry(), runtime->pool(), pending->hold, &runtime->pipelines(), phase.get()));
                 } catch (const std::exception& e) {
                     failure = e.what();
                 }
@@ -285,15 +327,34 @@ UtilityRenderParam::gpuExecutor(std::string* unavailable)
                     pending->finished = true;
                 }
                 pending->cond.notify_all();
+                // A dropped param left the executor and the runtime hold to this thread, which lets go of them, and
+                // of the phase the executor reports to, before the runtime may go.
+                pending.reset();
+                phase.reset();
+
+                MakingThreads& making = makingThreads();
+
+                {
+                    const std::lock_guard<std::mutex> l(making.mutex);
+
+                    --making.running[runtime];
+                }
+                making.ended.notify_all();
             });
         } catch (const std::system_error& e) {
+            {
+                const std::lock_guard<std::mutex> l(threads.mutex);
+
+                --threads.running[runtime];
+            }
+            threads.ended.notify_all();
             *unavailable = std::string("the GPU executor could not start: ") + e.what();
 
             return nullptr;
         }
         _gpuPending = std::move(pending);
     }
-    _gpuPhase.enter(kWavefrontPhaseCompile);
+    _gpuPhase->enter(kWavefrontPhaseCompile);
     {
         std::unique_lock<std::mutex> l(_gpuPending->mutex);
 
@@ -337,12 +398,58 @@ UtilityRenderParam::dropGpuExecutor()
 {
 #ifdef NATRON_HAVE_GPU
     if (_gpuPending) {
-        _gpuPending->thread.join();
+        bool finished = false;
+        {
+            const std::lock_guard<std::mutex> l(_gpuPending->mutex);
+
+            finished = _gpuPending->finished;
+        }
+        // The driver compiles a kernel in one call that nothing stops, which on a software device takes seconds
+        // each: a param going, or giving its memory back, must not wait for that.
+        if (finished) {
+            _gpuPending->thread.join();
+        } else {
+            _gpuPending->thread.detach();
+        }
         _gpuPending.reset();
     }
     _gpu.reset();
 #endif
     _gpuHold.reset();
+}
+
+bool
+UtilityRenderParam::waitForGpuExecutorsMade(const gpu::GpuRuntime& runtime,
+                                            std::chrono::milliseconds timeout)
+{
+#ifdef NATRON_HAVE_GPU
+    MakingThreads& threads = makingThreads();
+    std::unique_lock<std::mutex> l(threads.mutex);
+
+    return threads.ended.wait_for(l, timeout, [&threads, &runtime]() {
+        const auto found = threads.running.find(&runtime);
+
+        return found == threads.running.end() || found->second == 0;
+    });
+#else
+    Q_UNUSED(runtime);
+    Q_UNUSED(timeout);
+
+    return true;
+#endif
+}
+
+void
+UtilityRenderParam::setGpuExecutorHookForTests(const std::function<void()>& hook)
+{
+#ifdef NATRON_HAVE_GPU
+    MakingThreads& threads = makingThreads();
+    const std::lock_guard<std::mutex> l(threads.mutex);
+
+    threads.hookForTests = hook;
+#else
+    Q_UNUSED(hook);
+#endif
 }
 
 void
@@ -523,19 +630,19 @@ UtilityRenderParam::beginFrameProgress(std::size_t wanted,
     _samplesWanted = wanted;
     ++_framesBegun;
     _frameProgressive = progressive;
-    _gpuPhase.clear();
+    _gpuPhase->clear();
 }
 
 WavefrontPhase&
 UtilityRenderParam::gpuPhase()
 {
-    return _gpuPhase;
+    return *_gpuPhase;
 }
 
 const WavefrontPhase&
 UtilityRenderParam::gpuPhase() const
 {
-    return _gpuPhase;
+    return *_gpuPhase;
 }
 
 void

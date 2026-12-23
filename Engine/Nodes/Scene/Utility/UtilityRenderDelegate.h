@@ -194,6 +194,10 @@
 // The renderer command that has the delegate drop what it keeps on a lost GPU, so that the device can recover.
 #define kUtilityCommandReleaseLostGpu "releaseLostGpu"
 
+namespace gpu {
+class GpuRuntime;
+}
+
 NATRON_NAMESPACE_ENTER
 
 class UtilityMesh;
@@ -221,8 +225,23 @@ public:
      * and the executor lives until dropGpuExecutor() or the param goes.
      **/
     WavefrontGpu* gpuExecutor(std::string* unavailable);
-    // Gives the device's memory back, or lets the application recreate a lost device.
+    /**
+     * @brief Gives the device's memory back, or lets the application recreate a lost device. An executor still
+     * compiling its kernels is not waited for: its thread finishes making it, keeping the runtime held meanwhile,
+     * and destroys it, while the kernels it compiled stay in the device's pipeline cache for the next one.
+     **/
     void dropGpuExecutor();
+
+    /**
+     * @brief Waits up to timeout for the executors still being made on runtime, on the threads dropped params
+     * left them on, to end; false if some still run. A GPU context going away waits for them, for a while, and
+     * leaves its runtime alive if one still runs.
+     **/
+    static bool waitForGpuExecutorsMade(const gpu::GpuRuntime& runtime,
+                                        std::chrono::milliseconds timeout);
+    // For tests: hook, when set, runs on the thread making a GPU executor before it makes it; what it throws
+    // fails the making.
+    static void setGpuExecutorHookForTests(const std::function<void()>& hook);
 
     /**
      * @brief Remembers that scene version could not render on the GPU under budget on the runtime of GPU
@@ -347,8 +366,8 @@ private:
 
     UtilityScene* _scene;
     WavefrontExecutor* _executor;
-    // Before _gpu and _gpuPending, as they report to it until they go.
-    WavefrontPhase _gpuPhase;
+    // Before _gpu, as it reports to it until it goes; shared with an executor's making, which may outlive the param.
+    const std::shared_ptr<WavefrontPhase> _gpuPhase;
     // Before _gpu, so that the executor goes before the runtime it was made on may.
     std::shared_ptr<void> _gpuHold;
 #ifdef NATRON_HAVE_GPU

@@ -104,6 +104,10 @@ set(_natron_long_suite_timeouts
     # In the loaded four-way run: 123 s debug, 173 s release and 260 s fast, with one golden alone
     # taking 228 s; past 300 s once in debug.
     USDRenderMoonRayLooksTest 900
+    # In the loaded eight-way release run: about 75 s for the Free GPU Memory case alone, and each progressive
+    # Natron Utility case compiles every kernel on a fresh device at the viewer worker's low priority, the lost-GPU
+    # case twice.
+    USDRenderNodeTest 900
 )
 
 set(_natron_long_suites "")

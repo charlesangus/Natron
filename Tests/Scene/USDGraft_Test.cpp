@@ -50,6 +50,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDGraft.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
@@ -144,6 +145,29 @@ targetsOf(const PXR_NS::UsdStageRefPtr& stage,
     return targets;
 }
 } // anonymous namespace
+
+std::string
+sampledScene(double timeCodesPerSecond,
+             double start,
+             double end,
+             bool authorRange)
+{
+    std::string text = "#usda 1.0\n(\n    timeCodesPerSecond = " + std::to_string(timeCodesPerSecond) + "\n";
+    if (authorRange) {
+        text += "    startTimeCode = " + std::to_string(start) + "\n    endTimeCode = " + std::to_string(end) + "\n";
+    }
+    text += ")\ndef Xform \"geo\"\n{\n    def Sphere \"sphere\"\n    {\n"
+            "        double radius.timeSamples = {\n"
+            "            "
+        + std::to_string(start) + ": 1,\n"
+                                  "            "
+        + std::to_string((start + end) / 2.) + ": 2,\n"
+                                               "            "
+        + std::to_string(end) + ": 3,\n"
+                                "        }\n    }\n}\n";
+
+    return text;
+}
 
 class USDGraftTest
     : public BaseTest {
@@ -266,7 +290,49 @@ protected:
         button->trigger();
     }
 
+    // The time code of the first radius sample of /new/sphere after grafting /geo/sphere of
+    // source into main under /new, with the given Frame Offset Mode and Frame Offset.
+    double firstSample(const std::string& source,
+                       const std::string& main,
+                       USDGraft::FrameOffsetModeEnum mode,
+                       double frameOffset)
+    {
+        const std::string number = std::to_string(_runs++);
+        NodePtr mainNode = reader(("FMain" + number).c_str(), ("main" + number + ".usda").c_str(), main.c_str());
+        NodePtr sourceNode = reader(("FSource" + number).c_str(), ("source" + number + ".usda").c_str(), source.c_str());
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDGRAFT));
+        EXPECT_TRUE(bool(node));
+        if (!node || !mainNode || !sourceNode) {
+            return -1.;
+        }
+        node->setScriptName("FGraft" + number);
+        EXPECT_TRUE(node->connectInput(mainNode, 0));
+        EXPECT_TRUE(node->connectInput(sourceNode, 1));
+        setRow(node, 1, "/geo/sphere", "new");
+        KnobChoice* modeKnob = getKnob<KnobChoice>(node, kUSDGraftParamFrameOffsetMode);
+        KnobDouble* offsetKnob = getKnob<KnobDouble>(node, kUSDGraftParamFrameOffset);
+        EXPECT_TRUE(modeKnob != NULL);
+        EXPECT_TRUE(offsetKnob != NULL);
+        if (!modeKnob || !offsetKnob) {
+            return -1.;
+        }
+        modeKnob->setValue((int)mode);
+        offsetKnob->setValue(frameOffset);
+
+        const PXR_NS::UsdStageRefPtr stage = composeNode(node);
+        EXPECT_TRUE(bool(stage));
+        if (!stage) {
+            return -1.;
+        }
+        std::vector<double> times;
+        primAt(stage, "/new/sphere").GetAttribute(PXR_NS::TfToken("radius")).GetTimeSamples(&times);
+        EXPECT_EQ(3u, times.size());
+
+        return times.empty() ? -1. : times.front();
+    }
+
     QTemporaryDir _tmp;
+    int _runs = 0;
 };
 
 TEST_F(USDGraftTest, DestinationAsParentKeepsTheSourceName)
@@ -535,4 +601,48 @@ TEST_F(USDGraftTest, AddAfterAndRemoveShiftRows)
     EXPECT_TRUE(primAt(stage, "/a/sphere").IsValid());
     EXPECT_TRUE(primAt(stage, "/c/sphere/altChild").IsValid());
     EXPECT_FALSE(primAt(stage, "/b").IsValid());
+}
+
+// The project runs at 24 fps and every scene at 24 time codes per second, so a frame is a time code.
+TEST_F(USDGraftTest, FrameOffsetModesMoveTheFirstSample)
+{
+    ASSERT_EQ(24., getApp()->getProject()->getProjectFrameRate());
+    const std::string source = sampledScene(24., 100., 200., true);
+    const std::string main = sampledScene(24., 200., 300., true);
+
+    // Source starts at 100 and Main at 200.
+    EXPECT_EQ(100., firstSample(source, main, USDGraft::eFrameOffsetModeOffset, 0.));
+    EXPECT_EQ(200., firstSample(source, main, USDGraft::eFrameOffsetModeMatchStartTimes, 0.));
+    // Match Start Times ignores Frame Offset.
+    EXPECT_EQ(200., firstSample(source, main, USDGraft::eFrameOffsetModeMatchStartTimes, 7.));
+    EXPECT_EQ(90., firstSample(source, main, USDGraft::eFrameOffsetModeOffset, -10.));
+    EXPECT_EQ(205., firstSample(source, main, USDGraft::eFrameOffsetModeMatchAndOffset, 5.));
+}
+
+TEST_F(USDGraftTest, MatchStartTimesFallsBackToTheFirstSample)
+{
+    ASSERT_EQ(24., getApp()->getProject()->getProjectFrameRate());
+    // Source authors no start time code, so its first sample, 100, is its start.
+    const std::string source = sampledScene(24., 100., 200., false);
+    const std::string main = sampledScene(24., 200., 300., true);
+
+    EXPECT_EQ(200., firstSample(source, main, USDGraft::eFrameOffsetModeMatchStartTimes, 0.));
+}
+
+// Source runs at 24 time codes per second and Main at 48, with the project at 24 fps. Source's
+// samples at 100 to 200 are at 200 to 400 in Main's time codes, a reference scaling them by
+// 48 / 24 by itself, so the offset adds no scale. A frame is 48 / 24 = 2 Main time codes.
+TEST_F(USDGraftTest, FrameOffsetsConvertBetweenTimeCodesPerSecond)
+{
+    ASSERT_EQ(24., getApp()->getProject()->getProjectFrameRate());
+    const std::string source = sampledScene(24., 100., 200., true);
+    const std::string main = sampledScene(48., 300., 400., true);
+
+    EXPECT_EQ(200., firstSample(source, main, USDGraft::eFrameOffsetModeOffset, 0.));
+    // Main starts at 300 and Source at 100 * 2 = 200, so the shift is 100.
+    EXPECT_EQ(300., firstSample(source, main, USDGraft::eFrameOffsetModeMatchStartTimes, 0.));
+    // 10 frames are 20 Main time codes: 200 + 20.
+    EXPECT_EQ(220., firstSample(source, main, USDGraft::eFrameOffsetModeOffset, 10.));
+    // 300 + 5 * 2.
+    EXPECT_EQ(310., firstSample(source, main, USDGraft::eFrameOffsetModeMatchAndOffset, 5.));
 }

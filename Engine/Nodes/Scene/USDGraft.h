@@ -48,6 +48,8 @@
 #define kUSDGraftParamParentSpecifier "parentSpecifier"
 #define kUSDGraftParamMakeUnique "makeUnique"
 #define kUSDGraftParamDestinationAsParent "destinationAsParent"
+#define kUSDGraftParamFrameOffsetMode "frameOffsetMode"
+#define kUSDGraftParamFrameOffset "frameOffset"
 #define kUSDGraftParamSourceCount "sourceCount"
 // The stems of a row's knobs, which the row's number follows (enable1, sourcePath1...).
 #define kUSDGraftRowEnable "enable"
@@ -75,6 +77,10 @@ NATRON_NAMESPACE_ENTER
  * whose Source Path Source does not define, which grafts nothing. A blank or disabled row and an
  * unconnected Source contribute nothing. An invalid Prim Path, Source Path or Destination Path, and
  * a row that would graft at /, are node errors.
+ *
+ * One time offset applies to every row's samples, in frames at the project's frame rate. Frame
+ * Offset Mode picks it: Match Start Times moves Source's start time onto Main's, Offset moves the
+ * samples by Frame Offset, and Match And Offset does both.
  **/
 class USDGraft
     : public NativeEffectBase,
@@ -97,6 +103,12 @@ public:
     enum ParentSpecifierEnum {
         eParentSpecifierDefine = 0,
         eParentSpecifierOver
+    };
+
+    enum FrameOffsetModeEnum {
+        eFrameOffsetModeMatchStartTimes = 0,
+        eFrameOffsetModeOffset,
+        eFrameOffsetModeMatchAndOffset
     };
 
     static constexpr InputSpec kInputs[] = {

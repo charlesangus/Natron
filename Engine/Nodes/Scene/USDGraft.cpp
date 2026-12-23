@@ -320,6 +320,97 @@ sourceRows()
 
     return spec;
 } // sourceRows
+// The start time code the strongest layer of stage's stack authors, in the stage's time codes.
+bool
+getAuthoredStartTimeCode(const PXR_NS::UsdStageRefPtr& stage,
+                         double* start)
+{
+    const double stageRate = stage->GetTimeCodesPerSecond();
+
+    for (const PXR_NS::SdfLayerHandle& layer : stage->GetLayerStack(false)) {
+        if (layer && layer->HasStartTimeCode()) {
+            const double layerRate = layer->GetTimeCodesPerSecond();
+
+            *start = layer->GetStartTimeCode() * ((layerRate > 0.) ? stageRate / layerRate : 1.);
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The earliest time sample of the properties of the prims at paths and everything under them, in
+// the stage's time codes.
+bool
+getEarliestSample(const PXR_NS::UsdStageRefPtr& stage,
+                  const std::vector<PXR_NS::SdfPath>& paths,
+                  double* earliest)
+{
+    bool found = false;
+    std::vector<double> times;
+
+    for (const PXR_NS::SdfPath& path : paths) {
+        const PXR_NS::UsdPrim root = stage->GetPrimAtPath(path);
+
+        if (!root) {
+            continue;
+        }
+        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root, PXR_NS::UsdTraverseInstanceProxies())) {
+            for (const PXR_NS::UsdAttribute& attribute : prim.GetAuthoredAttributes()) {
+                times.clear();
+                if (attribute.GetTimeSamples(&times) && !times.empty() && (!found || (times.front() < *earliest))) {
+                    *earliest = times.front();
+                    found = true;
+                }
+            }
+        }
+    }
+
+    return found;
+}
+
+/**
+ * @brief The offset every graft reference carries, in the time codes of the layer authoring it,
+ * which are Main's. USD itself scales a reference by the referenced layer's time codes per second
+ * over the referencing stack's, so the offset adds no scale of its own.
+ **/
+PXR_NS::SdfLayerOffset
+getFrameLayerOffset(int mode,
+                    double frameOffset,
+                    double framesPerSecond,
+                    double firstFrame,
+                    const PXR_NS::UsdStageRefPtr& sourceStage,
+                    const PXR_NS::UsdStageRefPtr& mainStage,
+                    const std::vector<PXR_NS::SdfPath>& sourcePaths)
+{
+    const double rate = (framesPerSecond > 0.) ? framesPerSecond : 24.;
+    const double mainRate = mainStage ? mainStage->GetTimeCodesPerSecond() : rate;
+    const double framesToTimeCodes = mainRate / rate;
+    double shift = 0.;
+
+    if ((mode == (int)USDGraft::eFrameOffsetModeMatchStartTimes) || (mode == (int)USDGraft::eFrameOffsetModeMatchAndOffset)) {
+        double sourceStart = 0.;
+        bool hasSource = getAuthoredStartTimeCode(sourceStage, &sourceStart);
+
+        if (!hasSource) {
+            hasSource = getEarliestSample(sourceStage, sourcePaths, &sourceStart);
+        }
+        if (hasSource) {
+            double mainStart = firstFrame * framesToTimeCodes;
+
+            if (mainStage) {
+                getAuthoredStartTimeCode(mainStage, &mainStart);
+            }
+            shift = mainStart - sourceStart * mainRate / sourceStage->GetTimeCodesPerSecond();
+        }
+    }
+    if ((mode == (int)USDGraft::eFrameOffsetModeOffset) || (mode == (int)USDGraft::eFrameOffsetModeMatchAndOffset)) {
+        shift += frameOffset * framesToTimeCodes;
+    }
+
+    return PXR_NS::SdfLayerOffset(shift, 1.);
+}
 } // anonymous namespace
 
 struct USDGraft::Knobs {
@@ -335,6 +426,8 @@ struct USDGraft::Knobs {
     int parentType = (int)eParentTypeXform;
     int parentSpecifier = (int)eParentSpecifierDefine;
     bool makeUnique = false;
+    int frameOffsetMode = (int)eFrameOffsetModeOffset;
+    double frameOffset = 0.;
     // The enabled rows with a Source Path, in row order.
     std::vector<Row> rows;
     // What the graft memo keys the rows' grafts by.
@@ -402,6 +495,8 @@ struct USDGraft::Implementation {
     KnobChoiceWPtr parentSpecifier;
     KnobBoolWPtr makeUnique;
     KnobBoolWPtr destinationAsParent;
+    KnobChoiceWPtr frameOffsetMode;
+    KnobDoubleWPtr frameOffset;
     SceneGraftMemo graftMemo;
     GraftMemo grafts;
 
@@ -514,6 +609,31 @@ USDGraft::initializeKnobs()
                                            "grafts as <Prim Path>/new/sphere. Off, the prim takes the Destination Path itself, "
                                            "<Prim Path>/new."));
 
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("matchStartTimes", tr("Match Start Times").toStdString(),
+                                       tr("Moves Source's start time onto Main's. Source's is its start time code, or else the "
+                                          "earliest time sample on the grafted prims, and Main's is its start time code, or "
+                                          "else the project's first frame. Without either, nothing moves.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("offset", tr("Offset").toStdString(), tr("Moves the samples by Frame Offset.").toStdString()));
+        options.push_back(ChoiceOption("matchAndOffset", tr("Match And Offset").toStdString(),
+                                       tr("Matches the start times, then moves the samples by Frame Offset.").toStdString()));
+        _imp->frameOffsetMode = addChoice(tr("Frame Offset Mode"), kUSDGraftParamFrameOffsetMode,
+                                          tr("How the time samples of the grafted prims are moved in time, all rows alike."), options,
+                                          (int)eFrameOffsetModeOffset);
+    }
+    {
+        KnobDoublePtr frameOffset = createKnob<KnobDouble>(tr("Frame Offset"));
+        frameOffset->setName(kUSDGraftParamFrameOffset);
+        frameOffset->setHintToolTip(tr("Frames, at the project frame rate, added to the time of every sample of the grafted prims: "
+                                       "10 shows what Source has at frame f at frame f + 10. Ignored by Match Start Times."));
+        frameOffset->setDefaultValue(0.);
+        frameOffset->setAnimationEnabled(false);
+        page->addKnob(frameOffset);
+        _imp->frameOffset = frameOffset;
+    }
+
     _imp->rows.create(this, page);
 } // USDGraft::initializeKnobs
 
@@ -573,6 +693,12 @@ USDGraft::readKnobs(double time,
     knobs->parentSpecifier = choiceValue(_imp->parentSpecifier, (int)eParentSpecifierDefine);
     knobs->makeUnique = boolValue(_imp->makeUnique, false);
     const bool destinationAsParent = boolValue(_imp->destinationAsParent, true);
+    knobs->frameOffsetMode = choiceValue(_imp->frameOffsetMode, (int)eFrameOffsetModeOffset);
+    {
+        KnobDoublePtr frameOffset = _imp->frameOffset.lock();
+
+        knobs->frameOffset = frameOffset ? frameOffset->getValueAtTime(time, 0, view) : 0.;
+    }
 
     knobs->rows.clear();
     const int count = _imp->rows.getBlockCount();
@@ -605,6 +731,7 @@ USDGraft::readKnobs(double time,
     }
 
     knobs->key = std::string(knobs->makeUnique ? "u" : "c");
+    knobs->key += '\n' + std::to_string(knobs->frameOffsetMode) + '\t' + std::to_string(knobs->frameOffset);
     for (const Knobs::Row& row : knobs->rows) {
         knobs->key += '\n' + row.sourcePath.GetString() + '\t' + row.graftedPath.GetString();
     }
@@ -789,6 +916,25 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
         graft.graftedPath = grafted;
         toGraft.push_back(graft);
         graftRows.push_back(row.number);
+    }
+    {
+        std::vector<PXR_NS::SdfPath> sourcePaths;
+        double firstFrame = 1.;
+        double lastFrame = 1.;
+        const AppInstancePtr project = getApp();
+
+        for (const SceneGraftPrim& graft : toGraft) {
+            sourcePaths.push_back(graft.sourcePath);
+        }
+        if (project) {
+            project->getProject()->getFrameRange(&firstFrame, &lastFrame);
+        }
+        const PXR_NS::SdfLayerOffset offset = getFrameLayerOffset(knobs.frameOffsetMode, knobs.frameOffset,
+                                                                  project ? project->getProject()->getProjectFrameRate() : 24.,
+                                                                  firstFrame, sourceStage, mainStage, sourcePaths);
+        for (SceneGraftPrim& graft : toGraft) {
+            graft.layerOffset = offset;
+        }
     }
     if (sourceContext.reach) {
         sourceContext.reach->add(sourceReach);

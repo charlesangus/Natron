@@ -492,7 +492,9 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * are written, in primitive order, to one content-addressed file under the volume directory
  * (geoEnsureVDBFile()), which every field's filePath names. The file stores each grid under, and
  * its field's fieldName names it by, the grid's name, else the field it was read through, else
- * "field"; fieldIndex tells same-named grids of the file apart and is 0 for the others. Grids
+ * "field"; fieldIndex tells same-named grids of the file apart and is 0 for the others. Last
+ * in the file, no field binding it, comes geoVDBOnesGrid() of the volume's grids, stored as
+ * kGeoVDBOnesGridName, which MoonRay binds as the emission of a Blackbody material. Grids
  * are carried into the volume prim's space as points are into a mesh's, a copy sharing the tree
  * whenever that changes the grid's transform, so a volume read from USD goes back un-baked like
  * any other gprim. Packed geometry holding volumes becomes a point

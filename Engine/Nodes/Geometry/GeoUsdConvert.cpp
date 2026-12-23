@@ -816,9 +816,17 @@ ensureVolumeFile(const GeoDetail& d,
                  const GeoVDBAbortFunc& aborted)
 {
     std::vector<GeoVDBStoredGrid> grids;
-    grids.reserve(primitives.size());
+    grids.reserve(primitives.size() + 1);
+    std::vector<const openvdb::GridBase*> bases;
+    bases.reserve(primitives.size());
     for (std::size_t i = 0; i < primitives.size(); ++i) {
         grids.push_back(GeoVDBStoredGrid { primGrids[i].get(), volumeStoredName(d, recorded, GeoOffset(primitives[i])) });
+        bases.push_back(primGrids[i] ? primGrids[i]->grid().get() : nullptr);
+    }
+    // Last, as readers that name no grid take the file's first.
+    const GeoVDBGridConstPtr ones = geoVDBOnesGrid(bases);
+    if (ones) {
+        grids.push_back(GeoVDBStoredGrid { ones.get(), kGeoVDBOnesGridName });
     }
 
     return geoEnsureVDBFile(grids, directory, file, error, aborted);

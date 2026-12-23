@@ -58,6 +58,7 @@
 #include <pxr/usdImaging/usdImaging/sceneIndices.h>
 #include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 
@@ -661,4 +662,29 @@ TEST(StormVolumeDefaultMaterial, TheEmissionMaterialGlowsThroughTheFireRamp)
     EXPECT_EQ(0.f, black[0] + black[1] + black[2]);
     EXPECT_GT(hottest[0], hottest[2]);
     EXPECT_GT(hottest[1], hottest[2]);
+}
+
+// The grid of ones served volume files carry for MoonRay is never bound, and its name and type
+// could never make it glow if it were.
+TEST(StormVolumeDefaultMaterial, TheMoonRayOnesGridNeverGlows)
+{
+    const std::vector<StormVolumeDefaultMaterial::Field> fields = {
+        { TfToken("density"), TfToken("float") },
+        { TfToken(kGeoVDBOnesGridName), TfToken("float") },
+        { TfToken(kGeoVDBOnesGridName), TfToken() },
+    };
+    EXPECT_TRUE(StormVolumeDefaultMaterial::chooseEmissionField(fields, StormVolumeDefaultMaterial::chooseField(fields)).IsEmpty());
+
+    openvdb::initialize();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    openvdb::Vec3SGrid::Ptr ones = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    ones->setName(kGeoVDBOnesGridName);
+    ones->fill(openvdb::CoordBBox(openvdb::Coord(0), openvdb::Coord(7)), openvdb::Vec3s(1.f), true);
+    const std::string file = writeVdb(dir, "served.vdb", openvdb::GridPtrVec { halfFloat("density"), ones });
+    const HdSceneIndexBaseRefPtr filter = volumeReading(file, { "density" });
+
+    EXPECT_EQ(StormVolumeDefaultMaterial::getMaterialPath(), boundMaterial(filter, SdfPath("/V")));
+    EXPECT_EQ(SdfPath("/V/density"), defaultField(filter, SdfPath("/V")));
+    EXPECT_TRUE(emissionField(filter, SdfPath("/V")).IsEmpty());
 }

@@ -126,7 +126,7 @@ them under, its `field:<name>` relationships, as USDVolume's Field Name. An
 empty Emission Grid uses the density grid, so the volume glows where it is
 dense. MoonRay reads fixed field names: density from `field:density`, and
 emission from `field:emission` when the volume binds one, else from the density
-field. The grid names on this node do not change what it reads.
+field; the Blackbody mode binds its own emission field. The grid names on this node do not change what it reads.
 
 **Emission Color Field** names an RGB (vec3) field holding the emission's
 colour and brightness together, such as the emission volume PyroBakeVolume
@@ -165,8 +165,18 @@ Normalize on its positions run from 0 to 1; with it off they are the
 temperatures themselves, coolest first, so a field below Kelvin Min or above
 Kelvin Max takes the colour at that end. MoonRay's `BaseVolume` multiplies
 `emission_color` by the field bound as `field:emission` and gives off nothing
-where the volume has none, so the blackbody glows in MoonRay only on a volume
-with an emission field of ones over it.
+where the volume has none, and it reads every field from one file. So that the
+blackbody glows on any volume, a MoonRay render binds a vec3 grid that is one
+wherever any of the volume's grids is active and zero elsewhere, so nothing
+outside the volume glows, as `field:emission` of each volume with a
+Blackbody material, in place of any emission field the volume binds. A volume
+made in the graph carries that grid, named `__natronMoonRayOnes`, in the file it
+is served from. For a volume read from `.vdb` files the render writes one file
+holding the volume's grids and the grid of ones to the geometry cache, once per
+file and frame, and reads every field from it. No field of the scene binds the
+grid, so Storm and Cycles never see it. USDWrite references a served volume's
+file in the cache as it is; with Export Live Textures on it copies the file
+beside the layer, without the grid.
 
 ## Storm
 

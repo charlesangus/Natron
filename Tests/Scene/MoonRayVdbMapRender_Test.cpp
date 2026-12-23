@@ -73,14 +73,16 @@ using namespace MoonRayShaderTestUtils;
  * volume's diffuse colour is black, so the colour channels hold its emission alone and alpha its
  * density.
  *
- * The volume file, written here: a sphere of radius kRadius at the origin with density 1, an
- * emission grid of (1, 1, 1) over it, which MoonRay multiplies the emission colour by (BaseVolume
- * emits nothing on a volume without one), and a temperature rising from 0 at x = 0 to 1 at
- * x = kRadius, absent where x < 0. Emission therefore sits on the +x half of the density, which is
+ * The volume file, written here: a sphere of radius kRadius at the origin with density 1 and a
+ * temperature rising from 0 at x = 0 to 1 at x = kRadius, absent where x < 0. The builder's network
+ * also needs an emission grid of (1, 1, 1) over it, which MoonRay multiplies the emission colour by
+ * (BaseVolume emits nothing on a volume without one); a Blackbody USDVolumeMaterial needs none, as
+ * the render brings its own. Emission therefore sits on the +x half of the density, which is
  * what the map sampling the volume in the volume's own space gives wherever the volume is moved.
  */
 namespace {
 const char* const kVolume = "/geo/volume_0";
+const char* const kFileVolume = "/World/Smoke";
 const int kFrame = 64;
 const double kRadius = 0.5;
 const double kVoxelSize = 0.05;
@@ -170,7 +172,8 @@ emissionIn(const RenderedPlane& plane,
 }
 
 void
-writeVolume(const std::string& path)
+writeVolume(const std::string& path,
+            bool withEmission)
 {
     geoInitializeOpenVDB();
     const openvdb::math::Transform::Ptr transform = openvdb::math::Transform::createLinearTransform(kVoxelSize);
@@ -207,14 +210,20 @@ writeVolume(const std::string& path)
             }
         }
     }
-    openvdb::GridPtrVec grids { density, temperature, glow };
+    openvdb::GridPtrVec grids { density, temperature };
+    if (withEmission) {
+        grids.push_back(glow);
+    }
     openvdb::io::File file(path);
     file.write(grids);
     file.close();
 }
 
+// With a volume file, the scene also holds a Volume at kFileVolume whose density and temperature
+// fields read it.
 void
-writeCamera(const std::string& path)
+writeCamera(const std::string& path,
+            const std::string& volumeFile = std::string())
 {
     std::ofstream out(path.c_str());
     out << "#usda 1.0\n";
@@ -226,7 +235,21 @@ writeCamera(const std::string& path)
     out << "        float2 clippingRange = (0.1, 100)\n";
     out << "        double3 xformOp:translate = (0, 0, " << kDistance << ")\n";
     out << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
-    out << "    }\n}\n";
+    out << "    }\n";
+    if (!volumeFile.empty()) {
+        out << "    def Volume \"Smoke\"\n    {\n";
+        out << "        rel field:density = </World/Smoke/density>\n";
+        out << "        rel field:temperature = </World/Smoke/temperature>\n";
+        const char* const fields[] = { "density", "temperature" };
+        for (const char* field : fields) {
+            out << "        def OpenVDBAsset \"" << field << "\"\n        {\n";
+            out << "            asset filePath = @" << volumeFile << "@\n";
+            out << "            token fieldName = \"" << field << "\"\n";
+            out << "        }\n";
+        }
+        out << "    }\n";
+    }
+    out << "}\n";
 }
 
 // When the gate records goldens, the render goes next to them for review, as EXR and as an sRGB
@@ -275,9 +298,10 @@ saveForReview(const RenderedPlane& plane,
 // GeoToUSD binds every grid of the file as a field and MoonRay renders no temperature field, so the
 // render reports that one skipped even though the map samples it; any other warning is a failure.
 void
-expectOnlyTheTemperatureSkip(const std::string& warning)
+expectOnlyTheTemperatureSkip(const std::string& warning,
+                             const char* volume = kVolume)
 {
-    const std::string skipped = std::string(kVolume) + " (temperature)";
+    const std::string skipped = std::string(volume) + " (temperature)";
     std::istringstream lines(warning);
     std::string line;
     while (std::getline(lines, line)) {
@@ -307,12 +331,20 @@ expectEmissionOnTheHotHalf(const RenderedPlane& plane,
     const Footprint glow = footprint(plane, emission, 0.02f * brightest);
     ASSERT_GT(glow.weight, 0.);
 
-    // Outside the density's bounds, past one pixel of filter spread, nothing glows.
+    // Where no density covers a pixel or its neighbours, nothing glows: the bounds alone would pass
+    // an emission that fills the corners of the volume's box around the sphere.
     int glowingOutside = 0;
     float brightestOutside = 0.f;
     for (int y = 0; y < kFrame; ++y) {
         for (int x = 0; x < kFrame; ++x) {
-            const bool outside = (x < density.x0 - 1) || (x > density.x1 + 1) || (y < density.y0 - 1) || (y > density.y1 + 1);
+            bool outside = true;
+            for (int ny = std::max(0, y - 1); outside && (ny <= std::min(kFrame - 1, y + 1)); ++ny) {
+                for (int nx = std::max(0, x - 1); nx <= std::min(kFrame - 1, x + 1); ++nx) {
+                    if (!(pixel(plane, nx, ny)[3] < kAlphaCovered)) {
+                        outside = false;
+                    }
+                }
+            }
             if (outside && !(emission(pixel(plane, x, y)) < 0.01f)) {
                 ++glowingOutside;
                 brightestOutside = std::max(brightestOutside, emission(pixel(plane, x, y)));
@@ -361,12 +393,12 @@ protected:
 
     // VDBRead -> GeoToUSD over the camera's USDRead -> USDEditTransform of the volume -> the
     // builder's material assigned to the volume -> USDRenderSettings -> USDRender.
-    void buildScene()
+    void buildScene(bool withEmission = true)
     {
         ASSERT_TRUE(_tmp.isValid());
         const std::string volumeFile = _tmp.filePath(QString::fromUtf8("sphere.vdb")).toStdString();
         const std::string cameraFile = _tmp.filePath(QString::fromUtf8("camera.usda")).toStdString();
-        writeVolume(volumeFile);
+        writeVolume(volumeFile, withEmission);
         writeCamera(cameraFile);
 
         _vdbRead = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBREAD));
@@ -394,6 +426,18 @@ protected:
         ASSERT_TRUE(_toUSD->connectInput(_read, kGeoToUSDInputScene));
         ASSERT_TRUE(_transform->connectInput(_toUSD, 0));
         ASSERT_TRUE(assign->replaceInput(_transform, kUSDAssignMaterialInputScene));
+    }
+
+    // The scene's USDRead holds the camera and a Volume reading the file, with no emission grid, and
+    // the builder's material is assigned to that volume.
+    void buildFileScene()
+    {
+        ASSERT_TRUE(_tmp.isValid());
+        const std::string volumeFile = _tmp.filePath(QString::fromUtf8("sphere.vdb")).toStdString();
+        const std::string sceneFile = _tmp.filePath(QString::fromUtf8("scene.usda")).toStdString();
+        writeVolume(volumeFile, false);
+        writeCamera(sceneFile, volumeFile);
+        ASSERT_TRUE(buildGraph(sceneFile.c_str(), kFileVolume));
     }
 
     // OpenVdbMap(temperature) -> RgbToFloatMap(r) -> RampMap(input) -> BaseVolume.emission_color on
@@ -600,7 +644,7 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyBrightensAndWhitensWithTemperature)
     if (!moonRayOrSkip()) {
         return;
     }
-    buildScene();
+    buildScene(false);
     useTheBlackbody();
     if (HasFatalFailure()) {
         return;
@@ -655,7 +699,7 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyFollowsTheTemperatureRamp)
     if (!moonRayOrSkip()) {
         return;
     }
-    buildScene();
+    buildScene(false);
     useTheBlackbody();
     setBlackbody(kUSDVolumeMaterialParamKelvinMin, 1000.);
     setBlackbody(kUSDVolumeMaterialParamKelvinMax, 6500.);
@@ -679,4 +723,34 @@ TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyFollowsTheTemperatureRamp)
     EXPECT_GT(warm.luminance(), cold.luminance());
     EXPECT_GT(hot.luminance(), warm.luminance());
     EXPECT_GT(hot.b / hot.r, cold.b / cold.r + 0.1) << "the hot third is no whiter than the cold one";
+}
+
+// A volume read from a file of the scene, whose file holds no emission grid, glows on its hot half
+// under the Blackbody, and a second render reuses the file the first one wrote.
+TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyGlowsOnAVolumeReadFromAFile)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildFileScene();
+    useTheBlackbody();
+    setBlackbody(kUSDVolumeMaterialParamKelvinMin, 1000.);
+    setBlackbody(kUSDVolumeMaterialParamKelvinMax, 6500.);
+    setBlackbody(kUSDVolumeMaterialParamIntensity, 1. / USDVolumeMaterial::getBlackbodyLuminance(4000.));
+    if (HasFatalFailure()) {
+        return;
+    }
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    saveForReview(rendered.rgba, "blackbody-file");
+    expectOnlyTheTemperatureSkip(rendered.warning, kFileVolume);
+    expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
+
+    MoonRayRender again;
+    ASSERT_TRUE(render(&again));
+    expectOnlyTheTemperatureSkip(again.warning, kFileVolume);
+    const Glow first = glowIn(rendered.rgba, 0, kFrame - 1);
+    const Glow second = glowIn(again.rgba, 0, kFrame - 1);
+    ASSERT_GT(first.luminance(), 0.);
+    EXPECT_NEAR(1., second.luminance() / first.luminance(), 0.05);
 }

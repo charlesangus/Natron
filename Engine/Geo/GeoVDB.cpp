@@ -29,11 +29,13 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -44,6 +46,13 @@
 #include <unistd.h>
 
 #include "Engine/Geo/GeoOpenVDB.h"
+#pragma push_macro("foreach")
+#pragma push_macro("emit")
+#undef foreach
+#undef emit
+#include <openvdb/tools/Prune.h>
+#pragma pop_macro("emit")
+#pragma pop_macro("foreach")
 
 #include "Engine/AppManager.h"
 #include "Engine/CacheDiskTier.h"
@@ -619,6 +628,86 @@ geoVDBGridBounds(const openvdb::GridBase& grid)
 
     return GeoBounds { { world.min().x(), world.min().y(), world.min().z() },
                        { world.max().x(), world.max().y(), world.max().z() } };
+}
+
+namespace {
+// The voxels of transform's index space that the index box of a grid in other overlaps.
+openvdb::CoordBBox
+overlappedVoxels(const openvdb::CoordBBox& box,
+                 const openvdb::math::Transform& other,
+                 const openvdb::math::Transform& transform)
+{
+    const openvdb::BBoxd world = other.indexToWorld(openvdb::BBoxd(box.min().asVec3d() - openvdb::Vec3d(0.5), box.max().asVec3d() + openvdb::Vec3d(0.5)));
+    const openvdb::BBoxd index = transform.worldToIndex(world);
+    openvdb::Coord low, high;
+    for (int axis = 0; axis < 3; ++axis) {
+        low[axis] = int(std::floor(index.min()[axis] + 0.5));
+        high[axis] = std::max(low[axis], int(std::ceil(index.max()[axis] - 0.5)));
+    }
+
+    return openvdb::CoordBBox(low, high);
+}
+
+// Activates in ones every voxel that an active value of iter, in other's index space, overlaps.
+template <typename IterT>
+void
+activateOverlapped(IterT iter,
+                   const openvdb::math::Transform& other,
+                   openvdb::Vec3SGrid& ones)
+{
+    const openvdb::Vec3s zero(0.f);
+    openvdb::Vec3SGrid::Accessor accessor = ones.getAccessor();
+    for (; iter; ++iter) {
+        const openvdb::CoordBBox box = overlappedVoxels(iter.getBoundingBox(), other, ones.transform());
+        if (box.volume() <= openvdb::Index64(8)) {
+            for (openvdb::CoordBBox::Iterator<true> ijk(box); ijk; ++ijk) {
+                accessor.setValueOn(*ijk, zero);
+            }
+        } else {
+            ones.tree().sparseFill(box, zero, true);
+            accessor.clear();
+        }
+    }
+}
+} // namespace
+
+GeoVDBGridConstPtr
+geoVDBOnesGrid(const std::vector<const openvdb::GridBase*>& grids)
+{
+    openvdb::Vec3SGrid::Ptr ones;
+    for (const openvdb::GridBase* grid : grids) {
+        if (!grid || grid->evalActiveVoxelBoundingBox().empty()) {
+            continue;
+        }
+        if (!ones) {
+            ones = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+            ones->setTransform(grid->transform().copy());
+        }
+        const bool sameSpace = (grid->transform() == ones->transform());
+        const bool typed = grid->apply<HashedGridTypes>([&](const auto& source) {
+            if (sameSpace) {
+                ones->tree().topologyUnion(source.tree());
+            } else {
+                activateOverlapped(source.cbeginValueOn(), source.transform(), *ones);
+            }
+        });
+        if (!typed) {
+            const openvdb::CoordBBox box = overlappedVoxels(grid->evalActiveVoxelBoundingBox(), grid->transform(), ones->transform());
+            ones->tree().sparseFill(box, openvdb::Vec3s(0.f), true);
+        }
+    }
+    if (!ones) {
+        return GeoVDBGridConstPtr();
+    }
+    const openvdb::Vec3s one(1.f);
+    for (openvdb::Vec3SGrid::ValueOnIter value = ones->beginValueOn(); value; ++value) {
+        value.setValue(one);
+    }
+    // Inside a uniformly active region every leaf collapses to one tile, so the grid stays small
+    // however dense the volume is.
+    openvdb::tools::prune(ones->tree());
+
+    return std::make_shared<const GeoVDBGrid>(std::move(ones));
 }
 
 std::string

@@ -289,7 +289,7 @@ TEST(GeoVDBBridge, AVolumesGridsShareOneFile)
     std::vector<std::string> names;
     std::string err;
     ASSERT_TRUE(geoVDBFileGridNames(file, &names, &err)) << err;
-    EXPECT_EQ(names, (std::vector<std::string> { "density", "temperature" }));
+    EXPECT_EQ(names, (std::vector<std::string> { "density", "temperature", kGeoVDBOnesGridName }));
     std::size_t files = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir.path().toStdString())) {
         (void)entry;
@@ -566,7 +566,64 @@ TEST(GeoVDBBridge, AnUnnamedGridIsStoredAndNamedAsItsField)
     std::vector<std::string> names;
     std::string err;
     ASSERT_TRUE(geoVDBFileGridNames(fieldFile(stage, fields.begin()->second), &names, &err)) << err;
-    EXPECT_EQ(names, std::vector<std::string> { "field" });
+    EXPECT_EQ(names, (std::vector<std::string> { "field", kGeoVDBOnesGridName }));
+}
+
+// The served file ends with a grid of ones no field binds: vec3 (1, 1, 1) wherever a grid of the
+// volume is active and inactive 0 elsewhere, the hollow inside of the level sets included, so that
+// an emission it drives never reaches outside the volume.
+TEST(GeoVDBBridge, AServedVolumeFileHoldsAnUnboundGridOfOnes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const openvdb::FloatGrid::Ptr small = makeSphere(1.f);
+    const openvdb::FloatGrid::Ptr large = makeSphere(2.f);
+    const GeoUsdConvert convert(makeVolume({ { small, "density" }, { large, "temperature" } }), optionsIn(dir));
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdPrim volume = stage->GetPrimAtPath(volumePath(convert));
+    const UsdVolVolume::FieldMap fields = UsdVolVolume(volume).GetFieldPaths();
+    ASSERT_EQ(fields.size(), 2u);
+    EXPECT_TRUE(fields.find(TfToken(kGeoVDBOnesGridName)) == fields.end());
+    for (const UsdPrim& child : volume.GetChildren()) {
+        TfToken fieldName;
+        UsdVolOpenVDBAsset(child).GetFieldNameAttr().Get(&fieldName);
+        EXPECT_NE(fieldName, TfToken(kGeoVDBOnesGridName)) << child.GetPath().GetString();
+    }
+
+    GeoVDBGridBaseConstPtr grid;
+    std::string err;
+    ASSERT_TRUE(geoReadVDBGrid(fieldFile(stage, fields.begin()->second), kGeoVDBOnesGridName, &grid, &err)) << err;
+    const openvdb::Vec3SGrid::ConstPtr ones = openvdb::GridBase::constGrid<openvdb::Vec3SGrid>(grid);
+    ASSERT_TRUE(ones != nullptr);
+    EXPECT_EQ(ones->background(), openvdb::Vec3s(0.f));
+    const openvdb::Vec3s one(1.f, 1.f, 1.f);
+    const openvdb::Vec3s zero(0.f);
+    const openvdb::CoordBBox bounds = large->evalActiveVoxelBoundingBox();
+    EXPECT_EQ(ones->evalActiveVoxelBoundingBox(), bounds);
+    openvdb::CoordBBox around = bounds;
+    around.expand(1);
+    std::size_t active = 0;
+    std::size_t inactive = 0;
+    std::size_t mismatches = 0;
+    for (openvdb::CoordBBox::XYZIterator ijk(around); ijk; ++ijk) {
+        const bool on = small->tree().isValueOn(*ijk) || large->tree().isValueOn(*ijk);
+        if (on) {
+            ++active;
+        } else {
+            ++inactive;
+        }
+        if ((ones->tree().isValueOn(*ijk) != on) || (ones->tree().getValue(*ijk) != (on ? one : zero))) {
+            if (mismatches++ < 5) {
+                ADD_FAILURE() << *ijk << (on ? " is active in the volume" : " is outside the volume");
+            }
+        }
+    }
+    EXPECT_EQ(mismatches, std::size_t(0));
+    EXPECT_GT(active, std::size_t(0));
+    EXPECT_GT(inactive, std::size_t(0));
+    EXPECT_FALSE(ones->tree().isValueOn(openvdb::Coord(0, 0, 0)));
+    EXPECT_EQ(ones->tree().getValue(openvdb::Coord(0, 0, 0)), zero);
 }
 
 TEST(GeoVDBBridge, ReauthoredFieldsIndexTheirOwnFile)

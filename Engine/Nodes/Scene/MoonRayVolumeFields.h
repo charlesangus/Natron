@@ -62,6 +62,19 @@ NATRON_NAMESPACE_ENTER
  * changes, and never deletes a map, so the copy keeps its path and its maps' texture, which they
  * do not read from a geometry, is set to a key of the volume's grids and transform and of the
  * maps' parameters: a change of any of them dirties the copy and reloads its maps in place.
+ *
+ * MoonRay gives off its emission grid times emission_color, and a Blackbody USDVolumeMaterial
+ * colours the emission from the temperature, so its volumes need an emission grid of ones
+ * (geoVDBOnesGrid()); hdMoonray reads every field of a volume from one file. A volume bound to
+ * such a material has its emission bound to an openvdbAsset child named kGeoVDBOnesGridName.
+ * When its other kept fields all read one file holding that grid, as those of a volume served
+ * from geometry do, the child reads it there. Otherwise each kept field is rebound to a child,
+ * __natronMoonRayField_<binding>, reading its grid from a combined file of the volume's grids,
+ * each under its binding name (the density picked once, under its own), followed by their ones
+ * grid. That file is written to geoVDBCacheDirectory() when hdMoonray first syncs one of the
+ * children, on the render thread, once per set of source files, grids and file versions, so
+ * each frame of a volume gets one; a cancelled render leaves none. Volumes whose fields cannot
+ * be read keep their bindings.
  **/
 namespace MoonRayVolumeFields {
 const PXR_NS::SdfPath& getEmissionMaterialPath();

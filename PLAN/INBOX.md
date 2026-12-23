@@ -13,3 +13,8 @@
 - From the /cat-plan inbox drain of 2026-12-23 (nightly investigation flake, refs none): scheduled Nightly run 51029321573 (main a7513106c6, before M958 landed) failed both jobs on MoonRay tests that also failed their serial retry. Release: `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` (USDRenderMoonRay_Test.cpp:3658/3659, worstDeep 0.0667 vs bound 0.0231 on retry); `USDShaderTweakMoonRayTest` passed on retry. GPU-off: `USDRenderMoonRayDeepTest.VolumeCompressionResMergesFogSamples` (:3764) and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly`; `USDRenderMoonRayDeepTest` passed on retry. PR CI on main run 51204130608 (debug ctest, after M958): `USDRenderMoonRayTest` failed on retry too, USDRenderMoonRay_Test.cpp:680, abort took 1.66 s against a 1 s bound (AbortOfALargeFrameReturnsPromptly). M857 covered the deep variant of this timing flake; this is the flat one. Add these to M906 - Gate Flakes Round 2.
 
 - **2026-12-22 · flake · refs M916, M906** — F33 - Graph Diff And Merge PR CI 51198126321 (822d93bcfb): release `Tests/Tests` link OOM again (signal 9); debug `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed including ctest retry (same as M563 - USDSetAttribute Tweak Modes run 50890285510); F33 touches no MoonRay code. Re-ran failed jobs.
+
+### 2026-12-22T23:45:00Z — info
+- refs: M908
+- Flake report (natron-executor-4, M906 - Gate Flakes Round 2): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed once (53664 ms) and passed on ctest retry in release run 51227265996 (main 93424c738d, shard 2, under a WarpChain repeat load). Evidence for M908 - MoonRay First Pass Blocks Cancel.
+

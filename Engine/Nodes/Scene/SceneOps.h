@@ -37,6 +37,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -153,6 +154,19 @@ struct SceneUnmappedLink {
     std::string propertyPath;
     // The target as the input names it.
     std::string targetPath;
+};
+
+/**
+ * @brief A relationship or attribute connection whose targets a list of moves changes, as it reads
+ * after the moves: the property at its moved path, and its whole target list, each target moved.
+ **/
+struct SceneMoveRetarget {
+    PXR_NS::SdfPath property;
+    bool isConnection = false;
+    bool custom = false;
+    PXR_NS::SdfVariability variability = PXR_NS::SdfVariabilityVarying;
+    PXR_NS::SdfValueTypeName typeName;
+    std::vector<PXR_NS::SdfPath> targets;
 };
 
 /**
@@ -322,6 +336,42 @@ void mapWrapReach(const std::string& wrappedPath,
                   const std::string& movedPath,
                   const std::vector<std::string>& in,
                   std::vector<std::string>* out);
+
+/**
+ * @brief Where path, a prim or property path of a scene, lands after moves, each a (source,
+ * target) pair moving the source prim and its subtree to the target path. The moves apply in
+ * order, each to the path the ones before it left, so a nested move must come after the move of
+ * its ancestor and name its source by the path that move gave it: /a to /x/a, then /x/a/b to /y/b
+ * takes /a/b/c to /y/b/c.
+ **/
+PXR_NS::SdfPath mapMovedPath(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                             const PXR_NS::SdfPath& path);
+
+/**
+ * @brief Sets *retargets to the links of stage that moves, ordered as mapMovedPath() takes them,
+ * change: a target under a move's source, from a property outside it, which the move would leave
+ * dangling; and a target outside a move's source from a property under it, which the reference
+ * standing for the move does not carry. Each is listed whole, with its property and targets as
+ * mapMovedPath() moves them. Reads every prim of stage.
+ **/
+void gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
+                         const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                         std::vector<SceneMoveRetarget>* retargets);
+
+/**
+ * @brief Authors moves, ordered as mapMovedPath() takes them, into layer by reference: each
+ * target is defined with an internal reference to its source, which is deactivated, and
+ * retargets, as gatherMoveRetargets() lists them, are authored as explicit target lists. The
+ * reference composes the source from the whole layer stack, layer's deactivation of it included,
+ * so a target stays inactive unless reactivateTargets authors it active. A target's missing
+ * ancestors get "over" specs; defining them is the caller's. Returns false with *errorMessage set
+ * when a spec cannot be authored.
+ **/
+bool authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
+                 const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                 const std::vector<SceneMoveRetarget>& retargets,
+                 bool reactivateTargets,
+                 std::string* errorMessage);
 
 /**
  * @brief The load set the scene a reference or payload arc at targetPath points into, at

@@ -6907,6 +6907,124 @@ mapWrapReach(const std::string& wrappedPath,
     }
 }
 
+PXR_NS::SdfPath
+mapMovedPath(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+             const PXR_NS::SdfPath& path)
+{
+    PXR_NS::SdfPath moved = path;
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+        if (moved.HasPrefix(move.first)) {
+            moved = moved.ReplacePrefix(move.first, move.second);
+        }
+    }
+
+    return moved;
+}
+
+void
+gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
+                    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                    std::vector<SceneMoveRetarget>* retargets)
+{
+    retargets->clear();
+    if (!stage || moves.empty()) {
+        return;
+    }
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        for (const PXR_NS::UsdProperty& property : prim.GetAuthoredProperties()) {
+            SceneMoveRetarget retarget;
+            if (property.Is<PXR_NS::UsdRelationship>()) {
+                const PXR_NS::UsdRelationship relationship = property.As<PXR_NS::UsdRelationship>();
+                relationship.GetTargets(&retarget.targets);
+                retarget.custom = relationship.IsCustom();
+            } else if (property.Is<PXR_NS::UsdAttribute>()) {
+                const PXR_NS::UsdAttribute attribute = property.As<PXR_NS::UsdAttribute>();
+                if (!attribute.HasAuthoredConnections()) {
+                    continue;
+                }
+                attribute.GetConnections(&retarget.targets);
+                retarget.isConnection = true;
+                retarget.custom = attribute.IsCustom();
+                retarget.variability = attribute.GetVariability();
+                retarget.typeName = attribute.GetTypeName();
+            } else {
+                continue;
+            }
+            // Move by move, as the references compose them: one carries the targets under its
+            // source for a property under it and drops the rest, and none re-points a property
+            // outside it.
+            PXR_NS::SdfPath propertyPath = property.GetPath();
+            bool changes = false;
+            for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+                const bool inside = propertyPath.HasPrefix(move.first);
+                for (PXR_NS::SdfPath& target : retarget.targets) {
+                    if (target.HasPrefix(move.first)) {
+                        target = target.ReplacePrefix(move.first, move.second);
+                        changes = changes || !inside;
+                    } else {
+                        changes = changes || inside;
+                    }
+                }
+                if (inside) {
+                    propertyPath = propertyPath.ReplacePrefix(move.first, move.second);
+                }
+            }
+            if (changes) {
+                retarget.property = propertyPath;
+                retargets->push_back(retarget);
+            }
+        }
+    }
+} // gatherMoveRetargets
+
+bool
+authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
+            const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+            const std::vector<SceneMoveRetarget>& retargets,
+            bool reactivateTargets,
+            std::string* errorMessage)
+{
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+        const PXR_NS::SdfPrimSpecHandle targetSpec = PXR_NS::SdfCreatePrimInLayer(layer, move.second);
+        const PXR_NS::SdfPrimSpecHandle sourceSpec = PXR_NS::SdfCreatePrimInLayer(layer, move.first);
+        if (!targetSpec || !sourceSpec) {
+            *errorMessage = EffectInstance::tr("USD could not author the move of %1 to %2.").arg(QString::fromStdString(move.first.GetString()), QString::fromStdString(move.second.GetString())).toStdString();
+
+            return false;
+        }
+        targetSpec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+        targetSpec->GetReferenceList().Prepend(PXR_NS::SdfReference(std::string(), move.first));
+        if (reactivateTargets) {
+            targetSpec->SetActive(true);
+        }
+        sourceSpec->SetActive(false);
+    }
+    // An explicit list, stronger than the reference, stands in for the property's whole list.
+    for (const SceneMoveRetarget& retarget : retargets) {
+        const PXR_NS::SdfPrimSpecHandle owner = PXR_NS::SdfCreatePrimInLayer(layer, retarget.property.GetPrimPath());
+        const std::string name = retarget.property.GetName();
+        bool authored = false;
+        if (owner && retarget.isConnection) {
+            authored = layer->GetAttributeAtPath(retarget.property) || PXR_NS::SdfAttributeSpec::New(owner, name, retarget.typeName, retarget.variability, retarget.custom);
+            if (authored) {
+                layer->SetField(retarget.property, PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::SdfPathListOp::CreateExplicit(retarget.targets));
+            }
+        } else if (owner) {
+            authored = layer->GetRelationshipAtPath(retarget.property) || PXR_NS::SdfRelationshipSpec::New(owner, name, retarget.custom);
+            if (authored) {
+                layer->SetField(retarget.property, PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit(retarget.targets));
+            }
+        }
+        if (!authored) {
+            *errorMessage = EffectInstance::tr("USD could not retarget %1.").arg(QString::fromStdString(retarget.property.GetString())).toStdString();
+
+            return false;
+        }
+    }
+
+    return true;
+} // authorMoves
+
 SceneLoadSetPtr
 mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
                     const std::string& targetPath,

@@ -155,6 +155,20 @@ gpu::GpuStatus sparseTileBlurGpu(gpu::GpuRecordContext& ctx,
                                  const float* background,
                                  const SparseTileBlurSettings& settings);
 
+/**
+ * @brief As sparseTileBlurGpu() above, ping-ponging through @p a and @p b, each at least as large
+ * as @p data, instead of scratch buffers of its own.
+ **/
+gpu::GpuStatus sparseTileBlurGpu(gpu::GpuRecordContext& ctx,
+                                 const SparseTileFieldGpu& device,
+                                 bool velocity,
+                                 const gpu::GpuBuffer& data,
+                                 int stride,
+                                 const float* background,
+                                 const SparseTileBlurSettings& settings,
+                                 const gpu::GpuBuffer& a,
+                                 const gpu::GpuBuffer& b);
+
 /** @brief Records sparseTileSharpen() of @p data in place, as sparseTileBlurGpu(). */
 gpu::GpuStatus sparseTileSharpenGpu(gpu::GpuRecordContext& ctx,
                                     const SparseTileFieldGpu& device,

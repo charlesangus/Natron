@@ -353,6 +353,23 @@ case "${SUBCOMMAND}" in
                 echo "${stall_logs}"
             fi
         }
+        # A crashed render process (MoonRay's mcrt, run by execComp) leaves its core only where
+        # the kernel's core_pattern says. In a container that setting is the host's and read-only,
+        # so a pattern that pipes to a host handler loses the core: say so.
+        ulimit -c 2097152 2>/dev/null || true
+        core_pattern_file=/proc/sys/kernel/core_pattern
+        if [[ -w "${core_pattern_file}" ]]; then
+            echo "${NATRON_TEST_STALL_LOG_DIR}/core.%e.%p" > "${core_pattern_file}" 2>/dev/null || true
+        fi
+        echo "test.sh: core size limit $(ulimit -c) KiB, core_pattern: $(cat "${core_pattern_file}" 2>/dev/null || echo unknown)"
+        list_cores() {
+            local cores
+            cores=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name 'core.*' -newer "${STALL_LOGS_SINCE}" -print | sort)
+            if [[ -n "${cores}" ]]; then
+                echo "test.sh: core files of crashed processes:"
+                echo "${cores}"
+            fi
+        }
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
@@ -365,6 +382,7 @@ case "${SUBCOMMAND}" in
             rc=$?
             set -e
             list_stall_logs
+            list_cores
             exit "${rc}"
         fi
 
@@ -455,6 +473,7 @@ case "${SUBCOMMAND}" in
             fi
         fi
         list_stall_logs
+        list_cores
         exit "${rc}"
         ;;
 

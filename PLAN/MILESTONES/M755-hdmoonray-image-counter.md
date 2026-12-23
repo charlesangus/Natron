@@ -101,4 +101,6 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
   - verify: dev-image build green; gate with `ProgressiveRenderTest` repeated 10 times shows no "shows what frame N did".
   - size: L
 
+- P2.T5 notes: hdMoonray 5b0d3e19a638 (natron/m755-image-count, on c11abc3); openmoonray f995909beb43 (natron/m755-image-count, on e9e2126); snapshot uploaded (sha256 274ef4b6…); lane commit b0be7ad8d9; dev-image.yml run 51364589547.
+
 **Verification gate:** build; ctest `USDRenderMoonRayTest.*`, `ProgressiveRenderTest.*` (MoonRay cases), `MoonRayDelegate.*`, `RenderDelegates.*`, with the new image in the build; a remote PR CI run green (release and debug-assert legs). The remote GUI gate runs `Tests/gui/usdrender_moonray_refine.py`; Xvfb screenshots of the USDRender viewer mid-refinement go to the user before sign-off.

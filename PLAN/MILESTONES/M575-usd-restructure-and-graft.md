@@ -158,7 +158,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtest grafting a 100–200 source into a 200–300 Main. Match Start Times puts the first sample at 200, Offset −10 puts it at 90, and Match And Offset 5 puts it at 205. Different time codes per second convert correctly.
   - size: M
 
-- [ ] M575.P3.T3 — Keep Position
+- [x] M575.P3.T3 — Keep Position (0a7643dd01; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDGraft.{h,cpp}`, `Tests/Scene/USDGraft_Test.cpp`
   - approach: Add `keepPosition<i>`, which authors the compensating `xformOp:transform:graftKeep` per the Edge-cases rule using `UsdGeomXformCache` on both stages, sampled over the project range when time-varying.
   - verify: gtest grafting a prim from under a translated, rotated parent to under a scaled parent. Its world matrix matches the source within 1e-9, and with an animated source parent it matches at three frames.

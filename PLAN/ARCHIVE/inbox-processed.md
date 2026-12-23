@@ -3901,3 +3901,7 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 ### 2026-12-22T23:45:00Z — info
 - refs: M908
 - Flake report (natron-executor-4, M906 - Gate Flakes Round 2): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed once (53664 ms) and passed on ctest retry in release run 51227265996 (main 93424c738d, shard 2, under a WarpChain repeat load). Evidence for M908 - MoonRay First Pass Blocks Cancel.
+
+### 2026-12-22T23:59:00Z — change-request
+- refs: M488, M490
+- From the /cat-plan inbox drain of 2026-12-22 (natron-executor-5's entries of 2026-12-22T11:40:01Z and 21:40:00Z): apply the Curve Network rename (user, 2026-12-21) to your two claimed milestone files. M488: heading `# M488 - Curve Operators And Curve VOP`, and "channel" becomes "curve" wherever it means the concept (keep it for image channels). M490: heading `# M490 - Curve Sources From Images`, the same rename, and remove the Audio File source work, which is now M1005 - Curve Audio File Source (a stub blocked on FFmpeg support, outside F32 - Curve Networks). The board name cells, M490's Deps (now M486, M487), F32 - Curve Networks, E26 - Curve Networks, M486, M489, M453 and the decision file are already updated.

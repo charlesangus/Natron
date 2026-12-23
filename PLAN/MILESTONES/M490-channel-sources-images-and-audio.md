@@ -1,11 +1,11 @@
 # M490 - Curve Sources From Images
 
-Two more curve sources for F32 - Curve Networks. **Image Sample** (`curve_ImageSample`) renders an image node named by path at each sample frame of its range, through the normal render path (`renderNodeImageOverWindow()`, `Engine/NodeColorSampler.h`). It turns either one pixel, or a region's mean, minimum or maximum, into one curve per layer channel, or into one luminance curve. Its cook can be cancelled and reports progress. A cook that the user cancels keeps the previous set published and cached. Audio File is deferred until the fork has FFmpeg support (user, 2026-12-22). M486 supplies the pieces: `CurveNetNode` (cook contract, `sampleKnob()`), `CurveNetCookScheduler` (background cooks, the cancel flag, progress), Fetch's node scoping and cycle search (`CurveNetFetch.cpp:298-490`, `643-680`), `CurveNetSampleSet` (min/max summaries for dense curves), and `CurveNetCurveGui` (band plots).
+One more curve source for F32 - Curve Networks. **Image Sample** (`curve_ImageSample`) renders an image node named by path at each sample frame of its range, through the normal render path (`renderNodeImageOverWindow()`, `Engine/NodeColorSampler.h`). It turns either one pixel, or a region's mean, minimum or maximum, into one curve per layer channel, or into one luminance curve. Its cook can be cancelled and reports progress. A cook that the user cancels keeps the previous set published and cached. Audio File is deferred until the fork has FFmpeg support (user, 2026-12-22). M486 supplies the pieces: `CurveNetNode` (cook contract, `sampleKnob()`), `CurveNetCookScheduler` (background cooks, the cancel flag, progress), Fetch's node scoping and cycle search (`CurveNetFetch.cpp:298-490`, `643-680`), `CurveNetSampleSet` (min/max summaries for dense curves), and `CurveNetCurveGui` (band plots).
 
 ## Scope
 
 **Out:**
-- Audio File (`curve_AudioFile`): deferred until the fork has FFmpeg support (user, 2026-12-22); filed as a follow-up.
+- Audio File (`curve_AudioFile`): deferred until the fork has FFmpeg support (user, 2026-12-22); now M1005 - Curve Audio File Source.
 
 **Edge cases:**
 - An Image Sample whose input depends on a knob the same network drives: a cycle, refused.
@@ -15,7 +15,7 @@ Two more curve sources for F32 - Curve Networks. **Image Sample** (`curve_ImageS
 
 ## Decisions
 
-- 2026-12-22 — Audio File is deferred until the fork has FFmpeg support (user). This milestone ships Image Sample only; Audio File is a follow-up.
+- 2026-12-22 — Audio File is deferred until the fork has FFmpeg support (user). This milestone ships Image Sample only; Audio File is M1005 - Curve Audio File Source.
 - 2026-12-21 — Renamed Channel Network to Curve Network (user). Natron's channels are image channels. Types are `CurveNet*`, the port type is `curves`, plugin ids are `curve_*`, and the nodes go in the Other menu's curve network tab menu.
 - 2026-12-22 — The Scope assumption above is refuted (planner). The fork bundles no FFmpeg: `tools/ci/local/fetch-assets.sh:693-694` says "FFmpeg is deliberately absent (ASWF ships none)", and Native Read excludes OIIO's ffmpeg reader (`Engine/Nodes/IO/OiioReadSupport.cpp:925`). The decoder library is a user decision. P3.T1 is written for the recommended option, vendored `dr_wav` and `dr_flac`, and waits for that answer.
 - 2026-12-22 — The image source is named by a node path (planner, pending user confirmation). The `source` text knob is resolved by Fetch's scoping rules: the enclosing group first, then outward, `app.` for project-only. The Curve Network container keeps "no image input" (`CurveNetwork.h`).

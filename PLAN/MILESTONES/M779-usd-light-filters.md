@@ -77,7 +77,7 @@ Acceptance sketch:
   - size: M
 
 ## Phase 4.1: Render check, docs, GUI
-- [ ] M779.P4.T1 — Node-authored filters render per the probe
+- [ ] M779.P4.T1 — Node-authored filters render per the probe (2114fb4104, awaiting gate)
   - files: Tests/Scene/USDLightFilterDelegates_Test.cpp
   - approach: USDLight + USDLightFilter through the nodes. Honouring delegates change the lit region and an Excludes keeps the excluded ball unchanged. Ignoring ones match the unfiltered render within kSamePixel. A live knob edit matches a fresh render.
   - verify: the suite passes in the remote gate
@@ -87,7 +87,7 @@ Acceptance sketch:
   - approach: Follow USDLightLink's files from e327d55d06. Never name other applications.
   - verify: the KnobLabel test and usd_toolbar_menu.py pass
   - size: M
-- [ ] M779.P4.T3 — Xvfb GUI script with panel screenshots
+- [ ] M779.P4.T3 — Xvfb GUI script with panel screenshots (76c0af59fa, awaiting gate and screenshot OK)
   - files: Tests/gui/m779_usd_light_filters.py (new)
   - approach: Ground card, spot USDLight, and USDLightFilter merged into the Viewer at 1920x1080. Per type, only its own knobs show. Filters and warnings appear. Screenshots m779_panel_<type> and m779_light_filters_panel.
   - verify: the script passes via remote --gui

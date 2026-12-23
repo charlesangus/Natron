@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g4 (run 51326824742, 4114c603d9): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, including its rerun. The lane's own failures in that gate (ProgressiveRender same-pixels, GUI convergence) are being fixed in the lane.
+
 - **2026-12-23 · change-request · refs M1012, F38** — from natron-executor-4. Tag follow-up row M1012 - USD Light Link Script Row Waits with Feature F38 (its script, `Tests/gui/usd_lightlink.py`, lives only on the F38 branch) and set its Epic to match M567 - USD Light Linking (E27); Deps `-`.
 
 - **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**

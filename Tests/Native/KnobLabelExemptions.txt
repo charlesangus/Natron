@@ -262,6 +262,11 @@ VectorBlur enableMask_Mask reason: the knob is generated per mask input, so its 
 ZDefocus enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 ShaderParameter ParameterPage reason: a shader network node names each page <page>Page so it never collides with the attribute knobs, which other shader nodes name after their renderer's input tokens; the label is the page title
 preferences usdNodeStyle reason: the name keeps the lowercase camelCase of its siblings imageNodeStyle and geometryNodeStyle, and the label spells the acronym USD
+USDLight shapingAndShadowPage reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
+USDLight shapeGroup reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
+USDLight colorTemperatureGroup reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
+USDLight contributionGroup reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
+USDLight transformGroup reason: a panel page or group is named <words>Page or <words>Group, so it never collides with the light's own knobs, one of which is colorTemperature, and its label is the plain heading
 USDCamera lensPage reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
 USDCamera shutterAndExposurePage reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading
 USDCamera fileGroup reason: a panel page or group is named <words>Page or <words>Group, because the camera's own knobs already use file, shutter and exposure, and its label is the plain heading

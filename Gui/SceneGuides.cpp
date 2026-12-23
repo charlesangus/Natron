@@ -42,6 +42,9 @@
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdLux/domeLight_1.h>
+#include <pxr/usd/usdLux/portalLight.h>
+#include <pxr/usd/usdLux/shapingAPI.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
 #include <pxr/usd/usdVol/volume.h>
 
@@ -118,6 +121,23 @@ namespace {
               std::vector<GfVec3d>* segments)
     {
         addArc(m, centre, u, v, radius, 0., 2. * M_PI, segments);
+    }
+
+    // A circle drawn as dashes, each covering half of its step.
+    void
+    addDashedCircle(const GfMatrix4d& m,
+                    const GfVec3d& centre,
+                    const GfVec3d& u,
+                    const GfVec3d& v,
+                    double radius,
+                    std::vector<GfVec3d>* segments)
+    {
+        const int dashes = 8;
+        const double step = 2. * M_PI / dashes;
+
+        for (int i = 0; i < dashes; ++i) {
+            addArc(m, centre, u, v, radius, i * step, i * step + step * 0.5, segments);
+        }
     }
 
     // An arrow from start along the unit vector direction, with a four-sided head.
@@ -225,6 +245,8 @@ getGuideKindName(GuideKindEnum kind)
         return "sphereLight";
     case eGuideKindRectLight:
         return "rectLight";
+    case eGuideKindPortalLight:
+        return "portalLight";
     case eGuideKindDiskLight:
         return "diskLight";
     case eGuideKindCylinderLight:
@@ -263,11 +285,13 @@ getGuideKind(const UsdPrim& prim,
         *kind = eGuideKindSphereLight;
     } else if (prim.IsA<UsdLuxRectLight>()) {
         *kind = eGuideKindRectLight;
+    } else if (prim.IsA<UsdLuxPortalLight>()) {
+        *kind = eGuideKindPortalLight;
     } else if (prim.IsA<UsdLuxDiskLight>()) {
         *kind = eGuideKindDiskLight;
     } else if (prim.IsA<UsdLuxCylinderLight>()) {
         *kind = eGuideKindCylinderLight;
-    } else if (prim.IsA<UsdLuxDomeLight>()) {
+    } else if (prim.IsA<UsdLuxDomeLight>() || prim.IsA<UsdLuxDomeLight_1>()) {
         *kind = eGuideKindDomeLight;
     } else {
         *kind = eGuideKindOtherLight;
@@ -814,6 +838,22 @@ buildLightLines(const UsdPrim& prim,
         addArrow(m, o, -z, std::max(std::min(w, h), length * 0.25), segments);
         break;
     }
+    case eGuideKindPortalLight: {
+        const UsdLuxPortalLight light(prim);
+        const double w = std::max(attributeValue<float>(light.GetWidthAttr(), time, 1.), minSize) * 0.5;
+        const double h = std::max(attributeValue<float>(light.GetHeightAttr(), time, 1.), minSize) * 0.5;
+        const GfVec3d lb(-w, -h, 0.), rb(w, -h, 0.), rt(w, h, 0.), lt(-w, h, 0.);
+        addSegment(m, lb, rb, segments);
+        addSegment(m, rb, rt, segments);
+        addSegment(m, rt, lt, segments);
+        addSegment(m, lt, lb, segments);
+        const double tick = std::min(w, h) * 0.4;
+        addSegment(m, GfVec3d(0., -h, 0.), GfVec3d(0., -h + tick, 0.), segments);
+        addSegment(m, GfVec3d(0., h, 0.), GfVec3d(0., h - tick, 0.), segments);
+        addSegment(m, GfVec3d(-w, 0., 0.), GfVec3d(-w + tick, 0., 0.), segments);
+        addSegment(m, GfVec3d(w, 0., 0.), GfVec3d(w - tick, 0., 0.), segments);
+        break;
+    }
     case eGuideKindDiskLight: {
         const double r = std::max(attributeValue<float>(UsdLuxDiskLight(prim).GetRadiusAttr(), time, 0.5), minSize);
         addCircle(m, o, x, y, r, segments);
@@ -849,6 +889,26 @@ buildLightLines(const UsdPrim& prim,
         break;
     }
     } // switch
+
+    if (prim.HasAPI<UsdLuxShapingAPI>()) {
+        const UsdLuxShapingAPI shaping(prim);
+        const double angle = attributeValue<float>(shaping.GetShapingConeAngleAttr(), time, 90.);
+        if ((angle >= 0.) && (angle < 90.)) {
+            const double softness = std::min(std::max(attributeValue<float>(shaping.GetShapingConeSoftnessAttr(), time, 0.), 0.), 1.);
+            const GfVec3d centre = -z * length;
+            const double radius = length * std::tan(angle * M_PI / 180.);
+            addCircle(m, centre, x, y, radius, segments);
+            for (int i = 0; i < 4; ++i) {
+                const double a = i * M_PI * 0.5;
+                addSegment(m, o, centre + (x * std::cos(a) + y * std::sin(a)) * radius, segments);
+            }
+            // The light falls off between the cone angle scaled by one less the softness, and the angle.
+            const double inner = length * std::tan(angle * (1. - softness) * M_PI / 180.);
+            if ((softness > 0.) && (inner > 0.)) {
+                addDashedCircle(m, centre, x, y, inner, segments);
+            }
+        }
+    }
 } // buildLightLines
 
 std::vector<Guide>

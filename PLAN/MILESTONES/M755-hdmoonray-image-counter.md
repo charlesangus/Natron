@@ -44,6 +44,7 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
 - 2026-12-23 — Fold the USDRender node's MoonRay partial-pass fix into this milestone rather than a separate row (user): one trigger for the viewer and the node, and no colour compare is added to the node path only to be deleted here.
 - 2026-12-04 — The pin bump of this milestone and M763's are separate commits on the same fork branch: whichever lands second bases its super-repo bump on the first's. The fork branches are append-only (never force-push or rebase), per `tools/ci/local/README.md`.
 - 2026-12-23 — Review round 1 (Claude opus; Codex out of quota): 1 major, 6 minor, 1 nit. Seven fixed in 4114c603d9, including the viewer stale frame after a resize that P2.T4 had left open (the viewer worker now also waits for the new size). Two declined: AOVs from one image would need an hdMoonray change, and the held partial must stay a copy because the same request still reads those planes.
+- 2026-12-23 — (user) The gate g3 mid-refinement viewer screenshots are approved.
 
 ## Phase 755.1: The counter in the fork
 
@@ -80,7 +81,7 @@ The USDRender node's refinement path gets the same trigger (user, 2026-12-23). T
   - size: L
   - notes: implemented in 01d886d219, test USDRenderMoonRayTest.ARefiningRequestReturnsEachNewImage. The partial condition also requires `moonRayProgressed(stats)`, so a fresh session (imageCount 0 before any image) never returns a blank partial. Verify pending the phase gate.
 
-- [ ] M755.P2.T3 — GUI check of USDRender MoonRay refinement in the viewer
+- [x] M755.P2.T3 — GUI check of USDRender MoonRay refinement in the viewer
   - files: `Tests/gui/usdrender_moonray_refine.py` (new), its fixture under `Tests/gui/` as the neighbouring USDRender GUI scripts keep theirs
   - approach: mirror an existing USDRender progressive GUI script (grep `Tests/gui` for `refinementProgress` / `pauseRefinement`, from M748 - USDRender Progressive Viewer). Build a small MoonRay scene through a USDRender node with Progressive on, view it in the 2D viewer, and record each refinement step the node reports (its Python-exposed refinement progress) and a hash of the displayed image at each step until converged. The script fails unless at least three distinct displayed images come before convergence and at least two of them share a sample count. 2D values use `.set(x, y)`. Return early with a PASS-skip line when MoonRay is unavailable.
   - verify: a remote GUI check via `build.sh --gui Tests/gui/usdrender_moonray_refine.py` passes, and the same script fails against current main (record both run ids in the task notes).

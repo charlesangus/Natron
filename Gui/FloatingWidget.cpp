@@ -36,12 +36,13 @@
 #include <QScreen>
 #include <QWindow>
 
-#include <QScrollArea>
 #include "Engine/Project.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/Splitter.h"
 #include "Gui/TabWidget.h"
+#include <QScrollArea>
 
 NATRON_NAMESPACE_ENTER
 
@@ -115,7 +116,9 @@ FloatingWidget::setWidget(QWidget* w, const QSize& minSize)
         return;
     }
     _embeddedWidget = w;
+    FloatPaneTrace::Laps trace;
     _scrollArea->setWidget(w);
+    trace.lap("FloatingWidget-reparent");
     w->setVisible(true);
     w->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
@@ -153,7 +156,9 @@ FloatingWidget::setWidget(QWidget* w, const QSize& minSize)
         topLeft.setY(std::max(geom.top() + frameH, std::min(topLeft.y(), geom.bottom() + 1 - outer.height() + frameH)));
         move(topLeft);
     }
+    trace.lap("FloatingWidget-geometry");
     show();
+    trace.lap("FloatingWidget-show");
 }
 
 void

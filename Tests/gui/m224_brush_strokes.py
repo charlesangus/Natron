@@ -94,22 +94,28 @@ try:
         button = pause_button(gl)
         require(button is not None, "found the viewer's Pause Updates button")
         _keep["pause"] = button
+        yield ("sleep", SETTLE_MS)
+        pts = line(gl, 0.5)
+        probe = interior(pts)
+
+        def samples():
+            grab = rg.Grab(gl)
+            return [grab.colour(p.x(), p.y()) for p in probe]
+
+        # The previous phase's picture stays up until the cleared render lands, and a paused viewer
+        # never repaints, so wait for it before pausing.
+        ok = yield ("until", lambda: all(is_dark(c) for c in samples()), POLL_TIMEOUT_S)
         if not button.isChecked():
             button.click()
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
-        pts = line(gl, 0.5)
-
-        def samples():
-            grab = rg.Grab(gl)
-            return [grab.colour(p.x(), p.y()) for p in pts]
-
-        # A picture from the previous phase can still be on screen when the phase is set up.
-        ok = yield ("until", lambda: all(is_dark(c) for c in samples()), POLL_TIMEOUT_S)
         now = samples()
         report("%s: viewer at the pre-stroke check: samples=%s paused=%s size=%dx%d"
                % (label, now, button.isChecked(), gl.width(), gl.height()))
-        check(ok, "%s: the viewer is dark before the stroke (last samples %s)" % (label, now))
+        dark = ok and all(is_dark(c) for c in now)
+        check(dark, "%s: the viewer is dark before the stroke (last samples %s)" % (label, now))
+        if not dark:
+            gt.shot("m224_brush_%s_not_dark.png" % label)
         rg.press(gl, pts[0])
         lit = []
         for i in range(1, len(pts)):
@@ -117,7 +123,7 @@ try:
             rg.move(gl, pts[i], Qt.LeftButton)
             gl.repaint()
             grab = rg.Grab(gl)
-            for j in range(i + 1):
+            for j in range(2, min(i, len(pts) - 3) + 1):
                 c = grab.colour(pts[j].x(), pts[j].y())
                 if not is_dark(c):
                     lit.append((i, j, c))

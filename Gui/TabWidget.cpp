@@ -62,6 +62,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/GeoSpreadsheetPanel.h"
 #include "Gui/Gui.h"
@@ -718,20 +719,29 @@ TabWidget::floatPane(QPoint* position)
 
     // Read the size before closing the splitter: the relayout can shrink this pane below its toolbars.
     const QSize dockedSize = size();
+    FloatPaneTrace::Laps trace;
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
+    trace.lap("FloatingWidget-construct");
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
     //setParent(0);
     if (parentSplitter) {
         closeSplitterAndMoveOtherSplitToParent(parentSplitter);
     }
+    trace.lap("closeSplitterAndMoveOtherSplitToParent");
 
     floatingW->setWidget(this, dockedSize);
+    trace.lap("setWidget");
 
     if (position) {
         floatingW->move(*position);
     }
     _imp->gui->registerFloatingWindow(floatingW);
     _imp->gui->checkNumberOfNonFloatingPanes();
+    trace.lap("register-and-count");
+    trace.total("floatPane-total");
+    if (FloatPaneTrace::enabled() && qApp) {
+        qApp->setProperty("natronFloatPaneTrace", trace.summary());
+    }
 }
 
 void

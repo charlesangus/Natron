@@ -23,6 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include "Gui/FloatPaneTrace.h"
 #include "ViewerGL.h"
 #include "ViewerGLPrivate.h"
 
@@ -1523,6 +1524,7 @@ ViewerGL::drawPersistentMessage()
 void
 ViewerGL::initializeGL()
 {
+    FloatPaneTrace::Scope trace("ViewerGL-initializeGL");
     // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
     // always running in the main thread

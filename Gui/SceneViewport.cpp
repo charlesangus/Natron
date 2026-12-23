@@ -23,6 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include "Gui/FloatPaneTrace.h"
 #include "SceneViewport.h"
 
 #include <algorithm>
@@ -14040,6 +14041,7 @@ struct SceneViewport::Implementation {
      **/
     void releaseGLResources(QOpenGLContext* context)
     {
+        FloatPaneTrace::Scope trace("SceneViewport-releaseGLResources");
         {
             std::lock_guard<std::mutex> lock(rebuildShareMutex);
             rebuildShare = nullptr;
@@ -19358,6 +19360,7 @@ SceneViewport::releaseDeviceUpload()
 void
 SceneViewport::initializeGL()
 {
+    FloatPaneTrace::Scope trace("SceneViewport-initializeGL");
     // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
     GLContextLoss::watch(this, [this]() {
@@ -19403,9 +19406,13 @@ SceneViewport::paintEvent(QPaintEvent* e)
         // screen: the scene and overlays would be drawn on the main thread for a framebuffer
         // nobody sees. Framebuffer grabs do not come through here and still draw.
         update();
+        if (FloatPaneTrace::enabled()) {
+            std::fprintf(stderr, "[float-trace] SceneViewport-paint skipped-not-exposed 0\n");
+        }
 
         return;
     }
+    FloatPaneTrace::Scope trace("SceneViewport-paint");
     QOpenGLWidget::paintEvent(e);
 }
 

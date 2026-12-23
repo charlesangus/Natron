@@ -42,6 +42,10 @@ HELD_S = 2.0
 BUDGET_MS = 100.0
 TICK_MS = 10
 
+# Read by Natron when the first pane floats, so setting it here is early enough. The main-thread
+# heartbeat is read at startup and has to come from the launcher.
+os.environ.setdefault("NATRON_FLOAT_PANE_TRACE", "1")
+
 try:
     from PySide6.QtCore import QObject, Qt, QTimer
     from PySide6.QtGui import QAction
@@ -201,6 +205,8 @@ try:
         app.getTabWidget(split_name).floatPane()
         float_ms = (time.perf_counter() - started) * 1000.0
         check(float_ms < BUDGET_MS, "context loss: floatPane returns within %d ms (%.1f ms)" % (BUDGET_MS, float_ms))
+        if float_ms >= BUDGET_MS:
+            report("NOTE floatPane timings: %s" % (QApplication.instance().property("natronFloatPaneTrace") or "none"))
         ok = yield ("until", view_floating, POLL_TIMEOUT_S)
         require(ok, "context loss: the scene view is in a floating window")
         ok = yield ("until", lambda: buried() > 0, POLL_TIMEOUT_S)

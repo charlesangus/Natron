@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906** — F38 main-sync gate4 rerun (run 51231222598, 4761b9f6e9): `USDRenderMoonRayTest` passed only on retry (fourth time in two days, openmoonray 0dd733a1).
+- **2026-12-23 · flake · refs M906** — F38 main-sync gate4 rerun (run 51231222598, 4761b9f6e9): `NatronUtilityGoldenTest` passed only on retry.
+
 - **2026-12-23 · flake · refs M916** — F38 main-sync gate4 (run 51231222598, sync/f38-main-2026-12-22 at 4761b9f6e9): release `Tests/Tests` link OOM (ld signal 9) on the first try; rerun --failed.
 
 - 2026-12-22 — flake: F11 - Texture Painting release gate (run 51224338280, at 04d6f34e14) failed `m709_unthreaded_viewer_close` floatPane at 137.5 ms against 100 ms (evidence for M983 - Viewer Float Slowdown), and `node_icons_present` again on main's iconless USDMaterialSettings and USDRenderGeometrySettings. refs: M983, M981

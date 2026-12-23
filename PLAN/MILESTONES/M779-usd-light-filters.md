@@ -70,7 +70,7 @@ Acceptance sketch:
   - approach: PrimSelector `filters` ("Filters") at the top of the Shaping And Shadow page, shown for every type. Resolved like resolvePortals (USDLight.cpp:136), skipping non-UsdLuxLightFilter prims with a warning. Set through UsdLuxLightAPI CreateFiltersRel.
   - verify: the unit test covers plain, skipped and blank cases; the m778 GUI script's tab-fit check still passes
   - size: M
-- [ ] M779.P3.T2 — Warn naming the delegates that ignore filters
+- [ ] M779.P3.T2 — Warn naming the delegates that ignore filters (11c7ab0e02, awaiting gate)
   - files: USDLightFilter.cpp, USDLight.cpp, RenderDelegates.{h,cpp}
   - approach: A shared helper modelled on describeRenderers (USDLightLink.cpp:450) over honoursLightFilters/honoursFilterLinks. USDLightFilter always shows it; USDLight shows it when Filters is non-blank.
   - verify: the unit tests check the warning text lists the probe's ignoring delegates

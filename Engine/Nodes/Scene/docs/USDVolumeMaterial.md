@@ -65,7 +65,7 @@ says what it is.
 | Color | 0.5 grey | `color` | `diffuse_color`, Color divided by the extinction colour | luminance only, plus a fill glow of the colour |
 | Absorption Color | black | `absorption_color` | `attenuation_color`, the extinction colour | luminance only |
 | Anisotropy | 0 | `anisotropy` | `anisotropy` | Henyey-Greenstein phase |
-| Emission Mode | Grid | Grid: grid x Emission Color; Ramp: colour from the ramp; Blackbody: `blackbody` | Grid and Ramp: Emission Color; Blackbody: Emission Strength x Emission Color | as Cycles, Blackbody by the Planck function |
+| Emission Mode | Grid | Grid: grid x Emission Color; Ramp: colour from the ramp; Blackbody: `blackbody` | Grid and Ramp: Emission Color; Blackbody: `RampMap` of the Planck colour into `emission_color` | as Cycles, Blackbody by the Planck function |
 | Emission Strength | 0 | `emission_strength`, times the emission grid in the Grid mode | `emission_intensity` | scales the emission |
 | Emission Color | white | `emission_color` | `emission_color` | emission colour |
 | Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | ignored | 16 evenly spaced stops |
@@ -73,11 +73,11 @@ says what it is.
 | Density Grid | `density` | `density_attribute` | always the field bound as `field:density` | the field read |
 | Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read |
 | Emission Color Field | empty | the attribute whose colour is `emission_color` | ignored: the field bound as `field:emission` | the colour field read |
-| Temperature Field | `temperature` | the attribute read in the Blackbody mode | ignored | the field read in the Blackbody mode |
-| Kelvin Min | 0 | `map_range` `to_min` | ignored | the kelvin of 0 |
-| Kelvin Max | 3000 | `map_range` `to_max` | ignored | the kelvin of 1 |
-| Intensity | 1 | times the blackbody's luminance | ignored | scales the blackbody's light |
-| Normalize | on | writes or leaves out `CyclesKelvin` | ignored | `blackbodyNormalize` |
+| Temperature Field | `temperature` | the attribute read in the Blackbody mode | `OpenVdbMap` `grid_name` | the field read in the Blackbody mode |
+| Kelvin Min | 0 | `map_range` `to_min` | the ramp's first colour | the kelvin of 0 |
+| Kelvin Max | 3000 | `map_range` `to_max` | the ramp's last colour | the kelvin of 1 |
+| Intensity | 1 | times the blackbody's luminance | `emission_intensity` | scales the blackbody's light |
+| Normalize | on | writes or leaves out `CyclesKelvin` | the ramp's positions, 0 to 1 or kelvin | `blackbodyNormalize` |
 
 **Density** multiplies the density grid's values: 0 leaves only the emission.
 
@@ -118,8 +118,8 @@ channel over 0 to 1, with the ramp's colours drawn behind them; its default
 runs from black through dark red, orange and yellow-orange to a yellowish
 white. Cycles is given the ramp as a table of 256 colours and Storm as 16, each
 interpolated linearly, so a ramp with sharper detail than that is smoothed.
-The ramp applies to Cycles and Storm only: MoonRay's maps cannot read a
-volume's own grids, so MoonRay keeps Emission Color whatever the ramp says.
+The ramp applies to Cycles and Storm only: MoonRay keeps Emission Color
+whatever the ramp says.
 
 **Density Grid** and **Emission Grid** name fields by the name the volume binds
 them under, its `field:<name>` relationships, as USDVolume's Field Name. An
@@ -152,8 +152,21 @@ its own blackbody node and gives it the same luminance through a fit within 3%
 of the spectrum's from 500 K to 12000 K. Below 800 K and above 12000 K Cycles'
 colour stops changing while Storm's keeps following the spectrum. A Blackbody
 with an empty Temperature Field gives off no light in any renderer, and the
-node warns. MoonRay is not given the blackbody: it keeps Emission Strength
-and Emission Color. Emission Color Field is ignored in this mode.
+node warns. Emission Color Field is ignored in this mode.
+
+MoonRay's maps read the volume's temperature grid directly: an `OpenVdbMap`
+named `MoonRayTemperature` samples the grid called Temperature Field in the
+file of the volume the material is bound to, `RgbToFloatMap` takes its value,
+and a `RampMap` named `MoonRayBlackbody` turns that into the Planck colour,
+brightness included, for `emission_color`, with Intensity as
+`emission_intensity`. The ramp holds the colour at 20 evenly spaced
+temperatures from Kelvin Min to Kelvin Max, interpolated linearly. With
+Normalize on its positions run from 0 to 1; with it off they are the
+temperatures themselves, coolest first, so a field below Kelvin Min or above
+Kelvin Max takes the colour at that end. MoonRay's `BaseVolume` multiplies
+`emission_color` by the field bound as `field:emission` and gives off nothing
+where the volume has none, so the blackbody glows in MoonRay only on a volume
+with an emission field of ones over it.
 
 ## Storm
 

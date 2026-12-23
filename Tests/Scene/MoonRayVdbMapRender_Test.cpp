@@ -57,6 +57,7 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/VdbMapStore.h"
 
 #include "Scene/MoonRayShaderTestUtils.h"
@@ -349,6 +350,7 @@ protected:
 
     virtual void TearDown() OVERRIDE
     {
+        _volumeMaterial.reset();
         _map.reset();
         _transform.reset();
         _toUSD.reset();
@@ -428,6 +430,41 @@ protected:
         ASSERT_TRUE(_builder->connectInput(_vdbRead, 0));
     }
 
+    // A USDVolumeMaterial in its Blackbody mode takes the builder's place on the assign, reading the
+    // fixture's temperature grid, which runs 0 to 1, normalized. Its Color is black so the colour
+    // channels hold the emission alone.
+    void useTheBlackbody()
+    {
+        const NodePtr settings = _render->getInput(0);
+        const NodePtr assign = settings ? settings->getInput(0) : NodePtr();
+        ASSERT_TRUE(assign != nullptr);
+        _volumeMaterial = createNode(QString::fromUtf8(PLUGINID_NATRON_USDVOLUMEMATERIAL));
+        ASSERT_TRUE(_volumeMaterial != nullptr);
+        ASSERT_TRUE(assign->replaceInput(_volumeMaterial, kUSDAssignMaterialInputMaterial));
+        const KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionMode));
+        const KnobStringBasePtr field = std::dynamic_pointer_cast<KnobStringBase>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamTemperatureField));
+        const KnobBoolPtr normalize = std::dynamic_pointer_cast<KnobBool>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamNormalize));
+        const KnobColorPtr color = std::dynamic_pointer_cast<KnobColor>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamColor));
+        ASSERT_TRUE(mode != nullptr);
+        ASSERT_TRUE(field != nullptr);
+        ASSERT_TRUE(normalize != nullptr);
+        ASSERT_TRUE(color != nullptr);
+        mode->setValue((int)eUSDVolumeMaterialEmissionModeBlackbody);
+        field->setValue(std::string("temperature"));
+        normalize->setValue(true);
+        for (int c = 0; c < 3; ++c) {
+            color->setValue(0., ViewSpec::all(), c);
+        }
+    }
+
+    void setBlackbody(const char* name,
+                      double value)
+    {
+        const KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(_volumeMaterial->getKnobByName(name));
+        ASSERT_TRUE(knob != nullptr) << name;
+        knob->setValue(value);
+    }
+
     void moveVolume(double x,
                     double y,
                     double scale)
@@ -446,6 +483,7 @@ protected:
     NodePtr _toUSD;
     NodePtr _transform;
     NodePtr _map;
+    NodePtr _volumeMaterial;
 };
 
 // The bound-volume map follows a moved and scaled volume: the glow lands on the hot half of where
@@ -520,4 +558,125 @@ TEST_F(MoonRayVdbMapRenderTest, GoldenAGraphVdbThroughABuilderInputGlows)
     saveForReview(rendered.rgba, "graph-vdb");
     expectOnlyTheTemperatureSkip(rendered.warning);
     expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
+}
+
+namespace {
+struct Glow {
+    double r = 0.;
+    double g = 0.;
+    double b = 0.;
+
+    double luminance() const
+    {
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+};
+
+// The emission summed over columns x0 to x1.
+Glow
+glowIn(const RenderedPlane& plane,
+       int x0,
+       int x1)
+{
+    Glow sum;
+    for (int y = 0; y < kFrame; ++y) {
+        for (int x = std::max(0, x0); x <= std::min(kFrame - 1, x1); ++x) {
+            const float* p = pixel(plane, x, y);
+            sum.r += p[0];
+            sum.g += p[1];
+            sum.b += p[2];
+        }
+    }
+
+    return sum;
+}
+} // anon namespace
+
+// With Kelvin Min and Kelvin Max equal the whole volume is at one temperature, and its glow grows
+// brighter and bluer with it, in step with the Planck luminance the ramp is tabulated from. Without a
+// temperature field it gives off nothing.
+TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyBrightensAndWhitensWithTemperature)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildScene();
+    useTheBlackbody();
+    if (HasFatalFailure()) {
+        return;
+    }
+    const double temperatures[] = { 1500., 2000., 3000., 4500. };
+    setBlackbody(kUSDVolumeMaterialParamIntensity, 1. / USDVolumeMaterial::getBlackbodyLuminance(temperatures[2]));
+    double firstLuminance = 0.;
+    double previousLuminance = 0.;
+    double previousBlue = -1.;
+    double firstBlue = 0.;
+    for (std::size_t i = 0; i < sizeof(temperatures) / sizeof(temperatures[0]); ++i) {
+        const double t = temperatures[i];
+        setBlackbody(kUSDVolumeMaterialParamKelvinMin, t);
+        setBlackbody(kUSDVolumeMaterialParamKelvinMax, t);
+        MoonRayRender rendered;
+        ASSERT_TRUE(render(&rendered));
+        if (i + 1 == sizeof(temperatures) / sizeof(temperatures[0])) {
+            saveForReview(rendered.rgba, "blackbody-hot");
+        }
+        expectOnlyTheTemperatureSkip(rendered.warning);
+        const Glow glow = glowIn(rendered.rgba, 0, kFrame - 1);
+        ASSERT_GT(glow.r, 0.) << t << " K";
+        EXPECT_GT(glow.luminance(), previousLuminance) << t << " K";
+        EXPECT_GE(glow.b / glow.r, previousBlue) << t << " K";
+        if (i == 0) {
+            firstLuminance = glow.luminance();
+        } else {
+            const double expected = USDVolumeMaterial::getBlackbodyLuminance(t) / USDVolumeMaterial::getBlackbodyLuminance(temperatures[0]);
+            EXPECT_NEAR(1., (glow.luminance() / firstLuminance) / expected, 0.1) << t << " K";
+        }
+        if (i == 0) {
+            firstBlue = glow.b / glow.r;
+        }
+        previousLuminance = glow.luminance();
+        previousBlue = glow.b / glow.r;
+    }
+    EXPECT_GT(previousBlue, firstBlue + 0.1) << "the glow does not whiten";
+
+    const KnobStringBasePtr field = std::dynamic_pointer_cast<KnobStringBase>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamTemperatureField));
+    ASSERT_TRUE(field != nullptr);
+    field->setValue(std::string());
+    MoonRayRender dark;
+    ASSERT_TRUE(render(&dark));
+    const Glow none = glowIn(dark.rgba, 0, kFrame - 1);
+    EXPECT_LT(none.luminance(), 1e-3 * previousLuminance) << "the volume glows without a temperature field";
+}
+
+// Across the fixture's temperature ramp, 0 on the -x half rising to 1 at the +x edge, normalized
+// to 1000 K to 6500 K, the glow brightens and whitens from the cold left third to the hot right one.
+TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyFollowsTheTemperatureRamp)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildScene();
+    useTheBlackbody();
+    setBlackbody(kUSDVolumeMaterialParamKelvinMin, 1000.);
+    setBlackbody(kUSDVolumeMaterialParamKelvinMax, 6500.);
+    setBlackbody(kUSDVolumeMaterialParamIntensity, 1. / USDVolumeMaterial::getBlackbodyLuminance(4000.));
+    if (HasFatalFailure()) {
+        return;
+    }
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    saveForReview(rendered.rgba, "blackbody-ramp");
+    expectOnlyTheTemperatureSkip(rendered.warning);
+
+    const Footprint density = footprint(rendered.rgba, [](const float* p) { return p[3]; }, kAlphaCovered);
+    ASSERT_GT(density.weight, 0.) << "the volume is not in the render";
+    const int third = (int)std::floor((density.x1 - density.x0 + 1) / 3.);
+    ASSERT_GT(third, 0);
+    const Glow cold = glowIn(rendered.rgba, density.x0, density.x0 + third - 1);
+    const Glow warm = glowIn(rendered.rgba, density.x0 + third, density.x1 - third);
+    const Glow hot = glowIn(rendered.rgba, density.x1 - third + 1, density.x1);
+    ASSERT_GT(cold.r, 0.) << "the cold third gives off nothing at 1000 K";
+    EXPECT_GT(warm.luminance(), cold.luminance());
+    EXPECT_GT(hot.luminance(), warm.luminance());
+    EXPECT_GT(hot.b / hot.r, cold.b / cold.r + 0.1) << "the hot third is no whiter than the cold one";
 }

@@ -77,6 +77,9 @@
 #define kUSDVolumeMaterialCyclesLuminanceExponent "CyclesLuminanceExponent"
 #define kUSDVolumeMaterialCyclesLuminance "CyclesLuminance"
 #define kUSDVolumeMaterialMoonRayShader "MoonRayVolume"
+#define kUSDVolumeMaterialMoonRayTemperature "MoonRayTemperature"
+#define kUSDVolumeMaterialMoonRayTemperatureChannel "MoonRayTemperatureChannel"
+#define kUSDVolumeMaterialMoonRayBlackbody "MoonRayBlackbody"
 #define kUSDVolumeMaterialStormShader "StormVolume"
 #define kUSDVolumeMaterialStormDensityField "StormDensityField"
 #define kUSDVolumeMaterialStormEmissionField "StormEmissionField"
@@ -153,6 +156,9 @@ public:
     static constexpr int kStormRampStops = 16;
     // The length of the table Cycles' rgb_ramp is given, evenly spaced as Storm's stops are.
     static constexpr int kCyclesRampStops = 256;
+    // The stops of the Planck table MoonRay's RampMap is given in the Blackbody mode, evenly spaced
+    // from Kelvin Min to Kelvin Max; RampMap takes no more than 20.
+    static constexpr int kMoonRayBlackbodyStops = 20;
 
     // The default emission colour ramp's colour at position, 0 to 1: black through red and
     // orange to a yellowish white, as a fire's colours run with its temperature.

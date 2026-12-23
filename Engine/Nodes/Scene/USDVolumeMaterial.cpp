@@ -30,6 +30,7 @@
 #include <cmath>
 #include <functional>
 #include <string>
+#include <utility>
 
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
@@ -452,7 +453,7 @@ USDVolumeMaterial::initializeKnobs()
                                        0., 0., DBL_MAX, 10.);
     _emissionColor = makeColorKnob(this, page, tr("Emission Color"), kUSDVolumeMaterialParamEmissionColor,
                                    tr("The colour of the light the volume gives off, in the project working space, "
-                                      "in the Grid emission mode; MoonRay always uses it. Cycles and MoonRay: "
+                                      "in the Grid emission mode; MoonRay uses it in every mode but Blackbody. Cycles and MoonRay: "
                                       "emission_color."),
                                    1.);
     {
@@ -470,9 +471,10 @@ USDVolumeMaterial::initializeKnobs()
                                 "Blackbody: the light a blackbody gives off at the temperature Temperature Field holds, "
                                 "times Intensity, its colour and brightness both following the temperature (see Kelvin "
                                 "Min and Normalize). Cycles: a blackbody node into emission_color and math nodes for the "
-                                "brightness. Storm: the Planck spectrum summed in the shader. Emission Grid and Emission "
-                                "Color Field do not apply, nor do Emission Strength and Emission Color but in MoonRay, "
-                                "which is not given the blackbody and keeps them.")
+                                "brightness. Storm: the Planck spectrum summed in the shader. MoonRay: an OpenVdbMap of the "
+                                "bound volume's temperature grid through a RampMap tabulating the Planck colour into "
+                                "emission_color, which MoonRay multiplies by the field bound as emission. Emission Grid, "
+                                "Emission Color Field, Emission Strength and Emission Color do not apply.")
                                  .arg(kStormRampStops));
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("grid", tr("Grid").toStdString(), ""));
@@ -530,22 +532,25 @@ USDVolumeMaterial::initializeKnobs()
     _temperatureField = makeGridKnob(this, page, tr("Temperature Field"), kUSDVolumeMaterialParamTemperatureField,
                                      tr("The field the Blackbody emission mode reads the temperature from, by the name the "
                                         "volume binds it under. Empty, the volume gives off no light and the node warns. "
-                                        "Cycles: the attribute read. Storm: the field read."),
+                                        "Cycles: the attribute read. Storm: the field read. MoonRay: OpenVdbMap's grid_name, "
+                                        "the grid of that name in the bound volume's file."),
                                      "temperature");
     _kelvinMin = makeDoubleKnob(this, page, tr("Kelvin Min"), kUSDVolumeMaterialParamKelvinMin,
                                 tr("With Normalize on, the temperature in kelvin a Temperature Field value of 0 stands "
                                    "for; values between 0 and 1 run linearly to Kelvin Max, and values past them carry "
-                                   "on along the same line. Cycles: map_range's to_min."),
+                                   "on along the same line. Cycles: map_range's to_min. MoonRay tabulates the Planck colour "
+                                   "from Kelvin Min to Kelvin Max, whether Normalize is on or not, and holds the colour at "
+                                   "the nearer end past them."),
                                 0., 0., DBL_MAX, 10000.);
     _kelvinMax = makeDoubleKnob(this, page, tr("Kelvin Max"), kUSDVolumeMaterialParamKelvinMax,
                                 tr("With Normalize on, the temperature in kelvin a Temperature Field value of 1 stands "
-                                   "for. Cycles: map_range's to_max."),
+                                   "for. Cycles: map_range's to_max. MoonRay: the hot end of its Planck table."),
                                 3000., 0., DBL_MAX, 10000.);
     _intensity = makeDoubleKnob(this, page, tr("Intensity"), kUSDVolumeMaterialParamIntensity,
                                 tr("Scales the Blackbody emission. At 1 a point at %1 K gives off light of luminance 1 "
                                    "per unit of length; a hotter one is much brighter, as a blackbody is, and a colder "
                                    "one dimmer, down to nothing well below 1000 K. Cycles: the emission_strength the "
-                                   "brightness nodes give, times Intensity. Storm: emissionStrength.")
+                                   "brightness nodes give, times Intensity. Storm: emissionStrength. MoonRay: emission_intensity.")
                                     .arg(kBlackbodyReferenceKelvin),
                                 1., 0., DBL_MAX, 10.);
     {
@@ -553,7 +558,8 @@ USDVolumeMaterial::initializeKnobs()
         normalize->setName(kUSDVolumeMaterialParamNormalize);
         normalize->setHintToolTip(tr("On, the default, Temperature Field holds values from 0 to 1, as the pyro solver "
                                      "writes them, mapped onto Kelvin Min to Kelvin Max. Off, it holds kelvin, read as "
-                                     "they are, and Kelvin Min and Kelvin Max do not apply."));
+                                     "they are, and Kelvin Min and Kelvin Max do not apply, but in MoonRay, where they bound "
+                                     "the temperatures its Planck table covers."));
         normalize->setDefaultValue(true);
         normalize->setAnimationEnabled(false);
         page->addKnob(normalize);
@@ -888,13 +894,79 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     }
 
     // MoonRay reads its volume's density and emission fields by their fixed names, so neither grid
-    // name reaches it. Nor does the emission ramp: its maps cannot read a volume's own grids, only
-    // a .vdb file by its path.
+    // name reaches its BaseVolume, which gives off the field bound as emission times emission_color.
     {
         PXR_NS::UsdShadeShader volume = defineShader(kUSDVolumeMaterialMoonRayShader, "BaseVolume", std::string());
+        // An OpenVdbMap reading from OpenVdbGeometry samples the volume the material is bound to
+        // (MoonRayVolumeFields.h), and RampMap holds the Planck colour, brightness included, at
+        // evenly spaced temperatures. Its positions are the grid's own values: 0 to 1 normalized,
+        // else kelvin, from the cooler of Kelvin Min and Kelvin Max to the hotter.
+        const auto blackbodyOk = [&]() {
+            PXR_NS::UsdShadeShader temperature = defineShader(kUSDVolumeMaterialMoonRayTemperature, "OpenVdbMap", std::string());
+            PXR_NS::UsdShadeShader channel = defineShader(kUSDVolumeMaterialMoonRayTemperatureChannel, "RgbToFloatMap", std::string());
+            PXR_NS::UsdShadeShader ramp = defineShader(kUSDVolumeMaterialMoonRayBlackbody, "RampMap", std::string());
+            if (!temperature || !channel || !ramp) {
+                return false;
+            }
+            const auto kelvinAt = [&kelvinMin, &kelvinMax, normalize](double frame,
+                                                                      int i) {
+                double low = kelvinMin->getValueAtTime(frame, 0);
+                double high = kelvinMax->getValueAtTime(frame, 0);
+                if (!normalize && (high < low)) {
+                    std::swap(low, high);
+                }
+
+                return low + (high - low) * (double(i) / (kMoonRayBlackbodyStops - 1));
+            };
+            const auto positionsAt = [&kelvinAt, normalize](double frame) {
+                PXR_NS::VtFloatArray positions(kMoonRayBlackbodyStops);
+                for (int i = 0; i < kMoonRayBlackbodyStops; ++i) {
+                    positions[i] = normalize ? (float)(double(i) / (kMoonRayBlackbodyStops - 1)) : (float)kelvinAt(frame, i);
+                }
+                // Equal kelvin bounds would give RampMap knots at one position.
+                for (int i = 1; i < kMoonRayBlackbodyStops; ++i) {
+                    positions[i] = (std::max)(positions[i], std::nextafter(positions[i - 1], FLT_MAX));
+                }
+
+                return positions;
+            };
+            const auto colorsAt = [&kelvinAt](double frame) {
+                PXR_NS::VtVec3fArray colors(kMoonRayBlackbodyStops);
+                for (int i = 0; i < kMoonRayBlackbodyStops; ++i) {
+                    const RampColor rgb = getBlackbodyEmission(kelvinAt(frame, i));
+                    colors[i] = PXR_NS::GfVec3f(rgb[0], rgb[1], rgb[2]);
+                }
+
+                return colors;
+            };
+            const bool kelvinAnimated = isAnimated(kelvinMin) || isAnimated(kelvinMax);
+            const PXR_NS::UsdShadeInput positions = ramp.CreateInput(PXR_NS::TfToken("positions"), PXR_NS::SdfValueTypeNames->FloatArray);
+            const PXR_NS::UsdShadeInput colors = ramp.CreateInput(PXR_NS::TfToken("colors"), PXR_NS::SdfValueTypeNames->Color3fArray);
+            const PXR_NS::UsdShadeInput interpolations = ramp.CreateInput(PXR_NS::TfToken("interpolations"), PXR_NS::SdfValueTypeNames->IntArray);
+            const int kLinear = 1;
+
+            return setToken(temperature, "vdb_source", "from OpenVdbGeometry")
+                && setString(temperature, "grid_name", temperatureField)
+                && connect(channel, "input", PXR_NS::SdfValueTypeNames->Color3f, temperature.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Token))
+                && setToken(channel, "mode", "r")
+                && connect(ramp, "input", PXR_NS::SdfValueTypeNames->Float, channel.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Token))
+                && setToken(ramp, "ramp_type", "input")
+                && positions && authorValue(positions.GetAttr(), edit, kelvinAnimated && !normalize, positionsAt)
+                && colors && authorValue(colors.GetAttr(), edit, kelvinAnimated, colorsAt)
+                && interpolations && interpolations.Set(PXR_NS::VtIntArray(kMoonRayBlackbodyStops, kLinear))
+                && connect(volume, "emission_color", PXR_NS::SdfValueTypeNames->Color3f, ramp.CreateOutput(PXR_NS::TfToken("out"), PXR_NS::SdfValueTypeNames->Token))
+                && setFloat(volume, "emission_intensity", intensity);
+        };
         const auto emissionOk = [&]() {
-            if (kind == eEmissionKindNone) {
+            switch (kind) {
+            case eEmissionKindNone:
                 return setConstant(volume, "emission_intensity", 0.);
+            case eEmissionKindBlackbody:
+                return blackbodyOk();
+            case eEmissionKindGrid:
+            case eEmissionKindRamp:
+            case eEmissionKindColorField:
+                break;
             }
 
             return setFloat(volume, "emission_intensity", emissionStrength)

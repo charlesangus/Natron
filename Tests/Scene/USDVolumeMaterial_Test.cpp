@@ -857,7 +857,7 @@ childShader(const PXR_NS::UsdStageRefPtr& stage,
 }
 
 // The Blackbody mode reads the temperature into Cycles' blackbody node for the colour and into the
-// luminance fit for the brightness, and into Storm's Planck function; MoonRay keeps its own emission.
+// luminance fit for the brightness, and into Storm's Planck function.
 TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForCyclesAndStorm)
 {
     NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
@@ -963,10 +963,6 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForCyclesAndStorm)
     EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialStormUseEmissionColorField))));
     EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialStormUseEmissionRamp))));
 
-    const PXR_NS::UsdShadeShader moonRay = volumeShaderOf(shadeMaterial, kMoonRayContext);
-    ASSERT_TRUE(bool(moonRay));
-    EXPECT_FLOAT_EQ(2.f, inputOf<float>(moonRay, "emission_intensity"));
-
     // Off, the temperature is in kelvin as it is.
     normalize->setValue(false);
     shadeMaterial = materialOf(material, &stage);
@@ -979,6 +975,134 @@ TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForCyclesAndStorm)
               sourceOf(childShader(stage, shadeMaterial, kUSDVolumeMaterialCyclesKelvinFloor), "value1").GetPath());
     storm = volumeShaderOf(shadeMaterial, kStormContext);
     EXPECT_FLOAT_EQ(0.f, inputOf<float>(storm, kUSDVolumeMaterialStormBlackbodyNormalize));
+}
+
+// MoonRay's BaseVolume takes its emission colour from the volume's own temperature grid, read by an
+// OpenVdbMap through RgbToFloatMap into a RampMap that holds the Planck colour from Kelvin Min to
+// Kelvin Max, brightness included, so it runs from a dim red to a bright white.
+TEST_F(USDVolumeMaterialTest, TheBlackbodyIsAuthoredForMoonRay)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+    ASSERT_NE(material, nullptr);
+    KnobChoice* mode = knob<KnobChoice>(material, kUSDVolumeMaterialParamEmissionMode);
+    KnobBool* normalize = knob<KnobBool>(material, kUSDVolumeMaterialParamNormalize);
+    ASSERT_NE(mode, nullptr);
+    ASSERT_NE(normalize, nullptr);
+    mode->setValue((int)eUSDVolumeMaterialEmissionModeBlackbody);
+    setString(material, kUSDVolumeMaterialParamTemperatureField, "heat");
+    setDouble(material, kUSDVolumeMaterialParamKelvinMin, 1000.);
+    setDouble(material, kUSDVolumeMaterialParamKelvinMax, 6500.);
+    setDouble(material, kUSDVolumeMaterialParamIntensity, 3.);
+    setDouble(material, kUSDVolumeMaterialParamEmissionStrength, 2.);
+    setColor(material, kUSDVolumeMaterialParamEmissionColor, 0.1, 0.2, 0.3);
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    EXPECT_FALSE(material->hasPersistentMessage());
+
+    PXR_NS::TfToken outputName;
+    const PXR_NS::UsdShadeShader volume = volumeShaderOf(shadeMaterial, kMoonRayContext);
+    ASSERT_TRUE(bool(volume));
+    EXPECT_EQ(PXR_NS::TfToken("BaseVolume"), idOf(volume));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(volume, "emission_intensity"));
+    const PXR_NS::UsdShadeShader ramp = sourceOf(volume, "emission_color", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("RampMap"), idOf(ramp));
+    EXPECT_EQ(PXR_NS::TfToken("out"), outputName);
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialMoonRayBlackbody)), ramp.GetPath());
+    EXPECT_EQ(PXR_NS::TfToken("input"), inputOf<PXR_NS::TfToken>(ramp, "ramp_type"));
+    const PXR_NS::UsdShadeShader channel = sourceOf(ramp, "input", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("RgbToFloatMap"), idOf(channel));
+    EXPECT_EQ(PXR_NS::TfToken("out"), outputName);
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialMoonRayTemperatureChannel)), channel.GetPath());
+    EXPECT_EQ(PXR_NS::TfToken("r"), inputOf<PXR_NS::TfToken>(channel, "mode"));
+    const PXR_NS::UsdShadeShader temperature = sourceOf(channel, "input", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("OpenVdbMap"), idOf(temperature));
+    EXPECT_EQ(PXR_NS::TfToken("out"), outputName);
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialMoonRayTemperature)), temperature.GetPath());
+    EXPECT_EQ(PXR_NS::TfToken("from OpenVdbGeometry"), inputOf<PXR_NS::TfToken>(temperature, "vdb_source"));
+    EXPECT_EQ(std::string("heat"), inputOf<std::string>(temperature, "grid_name"));
+    // Left unset, the map is pointed at whichever volume the material is bound to.
+    EXPECT_FALSE(bool(temperature.GetInput(PXR_NS::TfToken("openvdb_geometry"))));
+    EXPECT_FALSE(bool(temperature.GetInput(PXR_NS::TfToken("texture"))));
+
+    const int stops = USDVolumeMaterial::kMoonRayBlackbodyStops;
+    EXPECT_LE(stops, 20);
+    const auto expectTheTable = [&](double low,
+                                    double high,
+                                    double firstPosition,
+                                    double lastPosition) {
+        const PXR_NS::VtFloatArray positions = inputOf<PXR_NS::VtFloatArray>(ramp, "positions");
+        const PXR_NS::VtVec3fArray colors = inputOf<PXR_NS::VtVec3fArray>(ramp, "colors");
+        const PXR_NS::VtIntArray interpolations = inputOf<PXR_NS::VtIntArray>(ramp, "interpolations");
+        ASSERT_EQ((std::size_t)stops, positions.size());
+        ASSERT_EQ((std::size_t)stops, colors.size());
+        ASSERT_EQ((std::size_t)stops, interpolations.size());
+        double previousLuminance = -1.;
+        double previousBlue = -1.;
+        for (int i = 0; i < stops; ++i) {
+            const double fraction = double(i) / (stops - 1);
+            const double kelvin = low + (high - low) * fraction;
+            EXPECT_NEAR(firstPosition + (lastPosition - firstPosition) * fraction, positions[i], 1e-3 * (std::max)(1., std::fabs(lastPosition))) << i;
+            const USDVolumeMaterial::RampColor expected = USDVolumeMaterial::getBlackbodyEmission(kelvin);
+            expectNear(PXR_NS::GfVec3f(expected[0], expected[1], expected[2]), colors[i], "stop colour");
+            EXPECT_EQ(1, interpolations[i]) << i;
+            const double luminance = 0.2126 * colors[i][0] + 0.7152 * colors[i][1] + 0.0722 * colors[i][2];
+            EXPECT_GT(luminance, previousLuminance) << kelvin << " K";
+            ASSERT_GT(colors[i][0], 0.f) << kelvin << " K";
+            // Below about 2000 K the blue falls outside Rec.709 and stays at nothing.
+            const double blue = (double)colors[i][2] / colors[i][0];
+            EXPECT_GE(blue, previousBlue) << kelvin << " K";
+            previousLuminance = luminance;
+            previousBlue = blue;
+        }
+        const PXR_NS::GfVec3f cool = colors[0];
+        const PXR_NS::GfVec3f hot = colors[stops - 1];
+        EXPECT_GT(cool[0], 5.f * cool[1]) << "the cool end is not red";
+        EXPECT_GT(hot[2] / hot[0], cool[2] / cool[0]) << "the table does not whiten";
+        EXPECT_NEAR(1., hot[1] / hot[0], 0.1) << "the hot end is not white";
+        EXPECT_NEAR(1., hot[2] / hot[0], 0.1) << "the hot end is not white";
+    };
+
+    // Normalized, the grid's 0 to 1 is the table's.
+    expectTheTable(1000., 6500., 0., 1.);
+
+    // Off, the grid is read in kelvin, so the table is laid out in kelvin, cool end first whichever
+    // way round Kelvin Min and Kelvin Max are.
+    normalize->setValue(false);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    expectTheTable(1000., 6500., 1000., 6500.);
+    setDouble(material, kUSDVolumeMaterialParamKelvinMin, 6500.);
+    setDouble(material, kUSDVolumeMaterialParamKelvinMax, 1000.);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    expectTheTable(1000., 6500., 1000., 6500.);
+
+    // One temperature throughout still gives RampMap positions in order.
+    setDouble(material, kUSDVolumeMaterialParamKelvinMin, 3000.);
+    setDouble(material, kUSDVolumeMaterialParamKelvinMax, 3000.);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    const PXR_NS::VtFloatArray positions = inputOf<PXR_NS::VtFloatArray>(childShader(stage, shadeMaterial, kUSDVolumeMaterialMoonRayBlackbody), "positions");
+    ASSERT_EQ((std::size_t)stops, positions.size());
+    EXPECT_FLOAT_EQ(3000.f, positions[0]);
+    for (int i = 1; i < stops; ++i) {
+        EXPECT_GT(positions[i], positions[i - 1]) << i;
+        EXPECT_NEAR(3000.f, positions[i], 0.01f) << i;
+    }
+
+    // Another mode drops the network and gives MoonRay back Emission Strength and Emission Color.
+    mode->setValue((int)eUSDVolumeMaterialEmissionModeGrid);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialMoonRayBlackbody))).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialMoonRayTemperature))).IsValid());
+    const PXR_NS::UsdShadeShader gridVolume = volumeShaderOf(shadeMaterial, kMoonRayContext);
+    ASSERT_TRUE(bool(gridVolume));
+    EXPECT_FALSE(bool(sourceOf(gridVolume, "emission_color")));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(gridVolume, "emission_intensity"));
+    expectNear(PXR_NS::GfVec3f(0.1f, 0.2f, 0.3f), inputOf<PXR_NS::GfVec3f>(gridVolume, "emission_color"), "emission colour");
 }
 
 // A blackbody with no temperature field gives off no light anywhere, and the material warns.
@@ -1020,6 +1144,9 @@ TEST_F(USDVolumeMaterialTest, ABlackbodyWithoutATemperatureFieldGivesOffNoLightA
     const PXR_NS::UsdShadeShader moonRay = volumeShaderOf(shadeMaterial, kMoonRayContext);
     ASSERT_TRUE(bool(moonRay));
     EXPECT_FLOAT_EQ(0.f, inputOf<float>(moonRay, "emission_intensity"));
+    EXPECT_FALSE(bool(sourceOf(moonRay, "emission_color")));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialMoonRayTemperature));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialMoonRayBlackbody));
 
     setString(material, kUSDVolumeMaterialParamTemperatureField, "temperature");
     shadeMaterial = materialOf(material, &stage);

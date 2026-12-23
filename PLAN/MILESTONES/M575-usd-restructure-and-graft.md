@@ -132,7 +132,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtest of the reference's `/Geometry/orig/lamp` example with Promote on and off and Promote Source on, plus the customData array contents.
   - size: M
 
-- [ ] M575.P2.T6 — Remove Arcs operation
+- [x] M575.P2.T6 — Remove Arcs operation (da1a0299ee; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDRestructure.{h,cpp}`, `Tests/Scene/USDRestructure_Test.cpp`
   - approach: Add `removeReferences`, `removePayloads`, `removeInherits` and `removeSpecializes`, each authoring an explicit empty list op on the matches in the node's layer. For each match, read the composition (the SceneOps `ScenePrimArc` walk) and warn for arcs of a chosen type that are introduced from outside the local stack.
   - verify: gtests check that a local reference and an inherits are cleared (the prim composes without them), a payload is cleared without loading it, and an arc inside a referenced asset stays, with the warning naming it.

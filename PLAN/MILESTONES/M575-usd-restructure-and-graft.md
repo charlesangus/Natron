@@ -152,7 +152,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtests cover grafting `/geo/sphere` to `/new/ball` with Destination As Parent on and off, two rows on one destination with Make Unique on (`_1`) and off (composed), a missing source (a warning), a link between two grafted rows following, and a binding into `/materials` carried over.
   - size: L
 
-- [ ] M575.P3.T2 — Frame offsets
+- [x] M575.P3.T2 — Frame offsets (c662d17302; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDGraft.{h,cpp}`, `Tests/Scene/USDGraft_Test.cpp`
   - approach: Add `frameOffsetMode` and `frameOffset`, which compute one `SdfLayerOffset` for all rows per the Edge-cases rules, passed in the `graftPrims` args.
   - verify: gtest grafting a 100–200 source into a 200–300 Main. Match Start Times puts the first sample at 200, Offset −10 puts it at 90, and Match And Offset 5 puts it at 205. Different time codes per second convert correctly.

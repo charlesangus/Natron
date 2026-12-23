@@ -107,7 +107,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: a new gtest case in `Tests/Scene/NatronUtilityRaster_Test.cpp` makes two GPU-backend renderers on one device. It asserts the second one's construction triggers no compute compile, through the cache's `Stats` or a counter. It uses `INSTANTIATE_TEST_CASE_P` only if parameterised; no `GTEST_SKIP`; no `ASSERT_TRUE(ptr)`. Part3 and Part4 serial times drop, measured in a fast gate's ctest log.
   - size: L
 
-- [ ] M906.P3.T2 — Give the NatronUtility suites the timeout the project's rule gives them
+- [x] M906.P3.T2 — Give the NatronUtility suites the timeout the project's rule gives them
   - files: `Tests/SuiteProperties.cmake` (`_natron_long_suite_timeouts` ~32-70 and its "three times the slower ... run" rule; `Backends/NatronUtilityReflect 900` is the precedent), possibly `Tests/Scene/NatronUtilityRaster_Test.cpp` (`NatronUtilityRasterPart3/Part4` fixtures ~937-938)
   - approach:
     - After P3.T1, read the serial release and debug times of Part3, Part4 and `NatronUtilityAovFilm` from a fast gate and a debug repeat.
@@ -139,7 +139,7 @@ Moved to M958 - MoonRay Deep Fog Test Flakes (user, 2026-12-20): the suite now f
   - verify: Decisions names the RasterFilm failure's assertion and the repeat's FAILED count.
   - size: M
 
-- [ ] M906.P4.T2 — Fix what P4.T1 found
+- [x] M906.P4.T2 — Fix what P4.T1 found
   - files: as P4.T1 names: the raster backend's stop path in `Engine/Nodes/Scene/Utility/` (find it from `UtilityRenderParam::stop` in `UtilityRenderDelegate.cpp`), or `Tests/SuiteProperties.cmake`
   - approach:
     - **A stop over 500 ms on RasterFilm:** find the unchecked span, as M835.P2 did for Embree, and add a stop check per chunk of work, never per element.
@@ -622,3 +622,4 @@ Every inbox report filed against these tests, by run id. "retry" means it passed
 - 2026-12-23 — P7.T2 fix (code 3074183711): `injectFault(DeviceLost, 4)` marks the device lost on its 4th counted submit while the earlier uploads still run on the (healthy) lavapipe device; `~GpuRuntime` skipped `waitIdle` on a lost device, and `teardown()` freed the pool, caches and registry before `~GpuTransfer` drained the queues, so a late copy wrote freed memory under load. `teardown()` now drains the device's queues after `finishRetiring()` and before the resets, matching what `recreate()` already did. No regression test: whether a destroy under a pending lavapipe copy crashes depends on driver memory reuse. Left alone (noted for review): after a loss `GpuRuntime::wait/upload/download` return at once, so callers can free host memory a pending imported copy still uses; waiting on lost-but-not-abandoned values would cost a 60 s stall when a dependent submit was refused. `NativeGpuParity.cpp` `Impl::buffers` is destroyed before its runtime drains.
 - 2026-12-23 — P6.T1 negative control: with `renderGuarded`'s `if (skipped) return false;` removed (scratch branch, deleted), fast run 51283454688 `--ctest-regex USDComponentThumbnail`: `ACancelAfterTheLastAbortCheckStartsNoRender` failed at USDComponentThumbnail_Test.cpp:1298 and on rerun; every other case passed. With release and debug 50/50, **P6.T1 done**.
 - 2026-12-23 — P4.T2 release: `--repeat-test NatronUtilityCancelLatencyMeshes:30 --repeat-parallel 3` on 112d185f79, run 51277448994: passed 30 of 30. Full release ctest: Meshes 130 s, Points 106 s, PixelPoints 54 s; only retry `USDRenderMoonRayTest` (M908's). Fast gate 1 (51274367697) had no CancelLatency retry; gate 2 pending.
+- 2026-12-23 — Fast gate 2 on 3074183711 (P3 split/timeouts, P9.T1 phases, P7.T2 teardown), run 51291789549: 1585 entries green; only retry `USDRenderMoonRayTest` (M908's). No NatronUtility, CancelLatency, EdgePolicyMatrix, Golden, GeoWrangleGpu or USDRenderNode retry. Times: CancelLatency Meshes 124 / Points 143 / PixelPoints 50, Deep 154, Projection 120, EdgePolicyMatrix 168, Golden 135 (passed, where the old 120 s stop would have fired), GpuPhase 14, Part1-6 49/77/72/79/45/33 s. With gate 1, **P3.T2 and P4.T2 done**. P3.T3 still needs its debug PR CI run (at the PR).

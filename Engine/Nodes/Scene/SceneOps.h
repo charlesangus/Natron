@@ -37,6 +37,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -144,7 +145,7 @@ struct SceneRootGraft {
 
 /**
  * @brief A relationship target or attribute connection a graft could not carry: it lies under no
- * root prim its input grafts, so no grafted path stands for it. The grafted property is authored
+ * prim its input grafts, so no grafted path stands for it. The grafted property is authored
  * without it.
  **/
 struct SceneUnmappedLink {
@@ -153,6 +154,62 @@ struct SceneUnmappedLink {
     std::string propertyPath;
     // The target as the input names it.
     std::string targetPath;
+};
+
+/**
+ * @brief One prim SceneOps::graftPrims grafts: sourcePath of input inputIndex, referenced at
+ * graftedPath with layerOffset applied to its time samples. The offset is in the time codes of
+ * the layer authoring the reference, the graft layer, whose rate the result's stage sets.
+ **/
+struct SceneGraftPrim {
+    std::size_t inputIndex = 0;
+    PXR_NS::SdfPath sourcePath;
+    PXR_NS::SdfPath graftedPath;
+    PXR_NS::SdfLayerOffset layerOffset;
+};
+
+/**
+ * @brief What SceneOps::graftPrims grafts, and onto what.
+ **/
+struct SceneGraftPrimsArgs {
+    std::vector<ScenePayload> inputs;
+    // Applied input by input, weakest first; within an input, two grafts at one path compose.
+    std::vector<SceneGraftPrim> grafts;
+    // The scene the graft layers are stacked on, empty for a payload of their own. It defines the
+    // grafted paths' ancestors: the graft layers author only "over" specs above each graft.
+    ScenePayload base;
+    // A root prim name, such as the project's materials scope, that an input keeps at its own
+    // path, /<name>, when a grafted relationship or connection points into it, the links
+    // re-pointed there. Empty passes nothing through.
+    std::string passThroughRoot;
+    // Pass passThroughRoot through, when an input defines it, even where no grafted prim links
+    // into it: for a caller that authors targets there itself.
+    bool passThroughForced = false;
+    // Whether each graft layer authors its input's stage metadata, so the result's follows the
+    // strongest input. Off keeps base's, each graft layer authoring base's timeCodesPerSecond: a
+    // reference scales its input's time samples from the input's rate to the graft layer's on its
+    // own, so a graft's layer offset is in base's time codes.
+    bool carryInputMetadata = false;
+    // Names the authored layers, for debugging.
+    std::string layerTag;
+    // The node grafting, which every graft layer's entry records as its author.
+    NodePtr author;
+    // The context each input was evaluated on, index for index with inputs. Empty:
+    // SceneEvaluationContext::current() for every input.
+    std::vector<SceneEvaluationContext> inputContexts;
+};
+
+/**
+ * @brief A relationship or attribute connection whose targets a list of moves changes, as it reads
+ * after the moves: the property at its moved path, and its whole target list, each target moved.
+ **/
+struct SceneMoveRetarget {
+    PXR_NS::SdfPath property;
+    bool isConnection = false;
+    bool custom = false;
+    PXR_NS::SdfVariability variability = PXR_NS::SdfVariabilityVarying;
+    PXR_NS::SdfValueTypeName typeName;
+    std::vector<PXR_NS::SdfPath> targets;
 };
 
 /**
@@ -277,6 +334,66 @@ bool reparentRoots(const SceneReparentArgs& args,
                    std::string* errorMessage);
 
 /**
+ * @brief Grafts the prims args.grafts lists, the layers memoized in memo per evaluation context as
+ * reparentRoots() memoizes its own. Sets *output to args.base with one graft layer per input that
+ * grafts a prim, in input order. A graft layer defines each graftedPath with an internal reference
+ * to its sourcePath, carrying its layer offset, in the input's stack layer (createStackLayer()).
+ * The payload holds the stack layers and input stacks itself.
+ *
+ * A graft whose source the input's stage, composed on its context's load set, does not define is
+ * skipped and left out of grafts; the stage's reach over each source is added to the context's.
+ *
+ * A reference drops the relationship targets and attribute connections that leave its source.
+ * For each property under a grafted source with such a target, the graft layer authors an explicit
+ * target list at the property's grafted path: a target under the property's own source moves with
+ * it, one under another prim the same input grafts moves to where that prim landed (the deepest
+ * grafted source holding it wins), and one under
+ * /<passThroughRoot> stays there, that root then grafted at its own path. The rest are left out
+ * and listed in unmappedLinks, when given.
+ *
+ * When grafts is given, it receives where each grafted prim landed, as SceneRootGraft entries.
+ * Returns false with *errorMessage set when a graft names an input that args lacks, a source or
+ * grafted path is not an absolute prim path or is /, or authoring fails.
+ **/
+bool graftPrims(const SceneGraftPrimsArgs& args,
+                SceneGraftMemo* memo,
+                ScenePayload* output,
+                std::vector<SceneRootGraft>* grafts,
+                std::vector<SceneUnmappedLink>* unmappedLinks,
+                std::string* errorMessage);
+
+/**
+ * @brief Whether moving source to target on stage, composed from payload, can be authored as a
+ * relocate (authorRelocates()). It can when source is neither / nor a root prim, target is an
+ * absolute prim path off source's subtree, no layer of payload's stack (getLayers() and their
+ * sublayers) holds a spec at source or in a variant at its path, so the prim comes only through a
+ * reference or payload arc, and the prim is defined and neither an instance proxy nor a prototype
+ * or inside one. Sets *reason, when given, to why not.
+ **/
+bool canRelocate(const ScenePayload& payload,
+                 const PXR_NS::UsdStageRefPtr& stage,
+                 const PXR_NS::SdfPath& source,
+                 const PXR_NS::SdfPath& target,
+                 std::string* reason);
+
+/**
+ * @brief The identifiers of the layers of payload's local stack: getLayers() and every layer they
+ * sublayer, as far as they are open, plus stage's own root stack. An arc authored in one of them
+ * can be overridden by a layer stacked on payload; any other arc comes from a layer a reference,
+ * payload or file read brought in.
+ **/
+std::set<std::string> getLocalStackIdentifiers(const ScenePayload& payload,
+                                               const PXR_NS::UsdStageRefPtr& stage);
+
+/**
+ * @brief Authors relocates, each a (source, target) pair canRelocate() accepts, as layer's
+ * relocates metadata, replacing any it holds. Every layer of a stack contributes its relocates to
+ * the stack's composition, and a reference to the stack through createStackLayer() keeps them.
+ **/
+void authorRelocates(const PXR_NS::SdfLayerRefPtr& layer,
+                     const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& relocates);
+
+/**
  * @brief The load set an input of a graft under destinationPath is read with, for an output
  * evaluated on loadSet: what loadSet includes under destinationPath/<C> for the input root C,
  * under /<passThroughRoot> for that root, and destinationPath's rule for every other root. With
@@ -305,23 +422,70 @@ void mapGraftReach(SceneGraftMemo* memo,
                    std::vector<std::string>* out);
 
 /**
- * @brief The load set the input of a wrap moving wrappedPath to movedPath is read with, for an
- * output evaluated on loadSet: what loadSet includes under movedPath, under wrappedPath instead,
- * and the rest as it is. Null stays null.
+ * @brief The load set the input of a scene applying moves, each a (source, target) pair as
+ * mapMovedPath() takes them, is read with, for an output evaluated on loadSet: what loadSet
+ * includes under a move's target, under its source instead, and the rest as it is. Null stays null.
  **/
-SceneLoadSetPtr mapWrapLoadSet(const SceneLoadSetPtr& loadSet,
-                               const std::string& wrappedPath,
-                               const std::string& movedPath);
+SceneLoadSetPtr mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
+                                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves);
 
 /**
- * @brief Sets *out to the reach in, on the paths of the input of a wrap moving wrappedPath to
- * movedPath, as paths of its output: a path at or under wrappedPath moves under movedPath, an
- * ancestor of wrappedPath stays and adds movedPath, the rest stays.
+ * @brief Sets *out to the reach in, on the paths of the input of a scene applying moves, ordered
+ * as mapMovedPath() takes them, as paths of its output: a path at or under a move's source moves
+ * under its target, an ancestor of a source stays and adds the target, the rest stays.
  **/
-void mapWrapReach(const std::string& wrappedPath,
-                  const std::string& movedPath,
-                  const std::vector<std::string>& in,
-                  std::vector<std::string>* out);
+void mapMovesReach(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                   const std::vector<std::string>& in,
+                   std::vector<std::string>* out);
+
+/**
+ * @brief Where path, a prim or property path of a scene, lands after moves, each a (source,
+ * target) pair moving the source prim and its subtree to the target path. The moves apply in
+ * order, each to the path the ones before it left, so a nested move must come after the move of
+ * its ancestor and name its source by the path that move gave it: /a to /x/a, then /x/a/b to /y/b
+ * takes /a/b/c to /y/b/c.
+ **/
+PXR_NS::SdfPath mapMovedPath(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                             const PXR_NS::SdfPath& path);
+
+/**
+ * @brief Where outputPath, a path of a scene after moves, was in the scene before them: the
+ * inverse of mapMovedPath(), undoing the moves in reverse order. Empty for a path a move vacated,
+ * at or under the source of a move no later move puts back.
+ **/
+PXR_NS::SdfPath mapMovedPathToInput(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                                    const PXR_NS::SdfPath& outputPath);
+
+/**
+ * @brief Sets *retargets to the links of stage that moves, ordered as mapMovedPath() takes them,
+ * change: a target under a move's source, from a property outside it, which the move would leave
+ * dangling; and a target outside a move's source from a property under it, which the reference
+ * standing for the move does not carry. Each is listed whole, with its property and targets as
+ * mapMovedPath() moves them. Reads every prim of stage.
+ *
+ * relocated, when not empty, has one entry per move, true for a move authored as a USD relocate.
+ * USD remaps every target across a relocate, wherever its property lies, so a relocate alone
+ * lists nothing: a property is listed only when another move changes one of its targets.
+ **/
+void gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
+                         const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                         std::vector<SceneMoveRetarget>* retargets,
+                         const std::vector<bool>& relocated = std::vector<bool>());
+
+/**
+ * @brief Authors moves, ordered as mapMovedPath() takes them, into layer by reference: each
+ * target is defined with an internal reference to its source, which is deactivated, and
+ * retargets, as gatherMoveRetargets() lists them, are authored as explicit target lists. The
+ * reference composes the source from the whole layer stack, layer's deactivation of it included,
+ * so a target stays inactive unless reactivateTargets authors it active. A target's missing
+ * ancestors get "over" specs; defining them is the caller's. Returns false with *errorMessage set
+ * when a spec cannot be authored.
+ **/
+bool authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
+                 const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                 const std::vector<SceneMoveRetarget>& retargets,
+                 bool reactivateTargets,
+                 std::string* errorMessage);
 
 /**
  * @brief The load set the scene a reference or payload arc at targetPath points into, at

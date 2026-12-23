@@ -52,7 +52,7 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
-#include "Engine/Nodes/Scene/SceneReparentNode.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
@@ -413,8 +413,8 @@ primPathOf(const NodePtr& node)
 
 /**
  * @brief The USDCamera node upstream of node whose prim ends up at primPath in node's scene. A
- * reparenting node moves its inputs' prims, so the path is looked for in its inputs where it
- * came from (SceneReparentNode::mapToInputPath()).
+ * node that moves its inputs' prims maps the path to each input
+ * it came from (ScenePathMapping::mapToInputPath()).
  **/
 NodePtr
 findCameraNode(const NodePtr& node,
@@ -425,23 +425,22 @@ findCameraNode(const NodePtr& node,
         return NodePtr();
     }
     const bool disabled = node->isNodeDisabled();
-    std::string inputPath = primPath;
-    int inputs = node->getNInputs();
+    const ScenePathMapping* mapping = nullptr;
     if (!disabled) {
         if (node->getPluginID() == PLUGINID_NATRON_USDCAMERA) {
             return (primPathOf(node) == primPath) ? node : NodePtr();
         }
-        if (const SceneReparentNode* reparent = dynamic_cast<const SceneReparentNode*>(node->getEffectInstance().get())) {
-            inputPath = reparent->mapToInputPath(primPath);
+        mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
+    }
+    const int inputs = node->getNInputs();
+    for (int i = 0; i < inputs; ++i) {
+        std::string inputPath = primPath;
+        if (mapping) {
+            inputPath = mapping->mapToInputPath(i, primPath);
             if (inputPath.empty()) {
-                return NodePtr();
-            }
-            if (reparent->isWrapping()) {
-                inputs = std::min(inputs, 1);
+                continue;
             }
         }
-    }
-    for (int i = 0; i < inputs; ++i) {
         NodePtr found = findCameraNode(node->getInput(i), inputPath, visited);
         if (found) {
             return found;

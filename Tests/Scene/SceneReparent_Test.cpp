@@ -37,9 +37,17 @@
 #include <pxr/base/tf/weakBase.h>
 #include <pxr/base/tf/weakPtr.h>
 
+#include "BaseTest.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePathMapping.h"
+#include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
+#include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
@@ -765,4 +773,165 @@ TEST(SceneReparentTest, PassedThroughRootMayBeTheDestination)
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/materials/M")).IsValid());
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/materials/Other")).IsValid());
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/materials/materials")).IsValid());
+}
+
+namespace {
+ScenePayload
+graft(const SceneGraftPrimsArgs& args,
+      SceneGraftMemo* memo,
+      std::vector<SceneRootGraft>* grafts = NULL,
+      std::vector<SceneUnmappedLink>* unmappedLinks = NULL)
+{
+    ScenePayload output;
+    std::string error;
+
+    EXPECT_TRUE(SceneOps::graftPrims(args, memo, &output, grafts, unmappedLinks, &error)) << error;
+
+    return output;
+}
+
+SceneGraftPrim
+graftOf(std::size_t inputIndex,
+        const std::string& sourcePath,
+        const std::string& graftedPath,
+        double offset = 0.)
+{
+    SceneGraftPrim prim;
+
+    prim.inputIndex = inputIndex;
+    prim.sourcePath = PXR_NS::SdfPath(sourcePath);
+    prim.graftedPath = PXR_NS::SdfPath(graftedPath);
+    prim.layerOffset = PXR_NS::SdfLayerOffset(offset);
+
+    return prim;
+}
+
+SceneGraftPrimsArgs
+graftOntoShot(const std::vector<ScenePayload>& inputs,
+              const std::vector<SceneGraftPrim>& grafts)
+{
+    SceneGraftPrimsArgs args;
+
+    args.inputs = inputs;
+    args.grafts = grafts;
+    args.base = stack({ makeLayer("def Xform \"Shot\"\n{\n}\n") });
+    args.layerTag = "SceneReparentTest";
+
+    return args;
+}
+} // anonymous namespace
+
+TEST(SceneReparentTest, GraftedNonRootPrimShiftsItsSamplesByItsOffset)
+{
+    const ScenePayload input = stack({ makeLayer("def Xform \"World\"\n{\n" + std::string(kCard) + "}\n") });
+    SceneGraftMemo memo;
+    std::vector<SceneRootGraft> grafts;
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(graft(graftOntoShot({ input }, { graftOf(0, "/World/Card1", "/Shot/Card", 5.) }), &memo, &grafts));
+
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot")).IsDefined());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).IsValid());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot/Card/Geo")).IsDefined());
+    const PXR_NS::UsdGeomXformable card(stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot/Card")));
+    ASSERT_TRUE(static_cast<bool>(card));
+    bool resetsXformStack = false;
+    const std::vector<PXR_NS::UsdGeomXformOp> ops = card.GetOrderedXformOps(&resetsXformStack);
+    ASSERT_EQ(1u, ops.size());
+    std::vector<double> times;
+    EXPECT_TRUE(ops[0].GetTimeSamples(&times));
+    EXPECT_EQ(std::vector<double>({ 6., 15. }), times);
+    EXPECT_DOUBLE_EQ(9., card.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(15.)).ExtractTranslation()[0]);
+    EXPECT_DOUBLE_EQ(4., card.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(10.)).ExtractTranslation()[0]);
+
+    ASSERT_EQ(1u, grafts.size());
+    EXPECT_EQ(0u, grafts[0].inputIndex);
+    EXPECT_EQ("/World/Card1", grafts[0].sourcePath);
+    EXPECT_EQ("/Shot/Card", grafts[0].graftedPath);
+    EXPECT_FALSE(grafts[0].passedThrough);
+}
+
+TEST(SceneReparentTest, GraftedPrimsLinkingEachOtherKeepTheirLinks)
+{
+    const ScenePayload input = stack({ makeLayer("def Xform \"World\"\n{\n"
+                                                 "    def Xform \"geo\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                                 "        rel material:binding = </World/looks/M>\n"
+                                                 "        rel back = </World/geo>\n"
+                                                 "        rel away = </World/other>\n    }\n"
+                                                 "    def Scope \"looks\"\n    {\n"
+                                                 "        def Material \"M\"\n        {\n            rel user = </World/geo>\n        }\n    }\n"
+                                                 "    def Xform \"other\"\n    {\n    }\n}\n") });
+    SceneGraftMemo memo;
+    std::vector<SceneUnmappedLink> unmapped;
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(graft(graftOntoShot({ input }, { graftOf(0, "/World/geo", "/Shot/geo"), graftOf(0, "/World/looks", "/Shot/mtl") }), &memo, NULL, &unmapped));
+
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_EQ(PXR_NS::SdfPath("/Shot/mtl/M"), boundMaterial(stage, "/Shot/geo"));
+    std::vector<PXR_NS::SdfPath> targets;
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot/mtl/M")).GetRelationship(PXR_NS::TfToken("user")).GetTargets(&targets);
+    EXPECT_EQ(std::vector<PXR_NS::SdfPath>({ PXR_NS::SdfPath("/Shot/geo") }), targets);
+    targets.clear();
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot/geo")).GetRelationship(PXR_NS::TfToken("back")).GetTargets(&targets);
+    EXPECT_EQ(std::vector<PXR_NS::SdfPath>({ PXR_NS::SdfPath("/Shot/geo") }), targets);
+
+    ASSERT_EQ(1u, unmapped.size());
+    EXPECT_EQ(0u, unmapped[0].inputIndex);
+    EXPECT_EQ("/Shot/geo.away", unmapped[0].propertyPath);
+    EXPECT_EQ("/World/other", unmapped[0].targetPath);
+    targets.clear();
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot/geo")).GetRelationship(PXR_NS::TfToken("away")).GetTargets(&targets);
+    EXPECT_TRUE(targets.empty());
+}
+
+TEST(SceneReparentTest, GraftPrimsRejectsTheAbsoluteRoot)
+{
+    SceneGraftMemo memo;
+    ScenePayload output;
+    std::string error;
+
+    EXPECT_FALSE(SceneOps::graftPrims(graftOntoShot({ stack({ makeLayer(kCard) }) }, { graftOf(0, "/", "/Shot/All") }), &memo, &output, NULL, NULL, &error));
+    EXPECT_FALSE(error.empty());
+    error.clear();
+    EXPECT_FALSE(SceneOps::graftPrims(graftOntoShot({ stack({ makeLayer(kCard) }) }, { graftOf(1, "/Card1", "/Shot/Card") }), &memo, &output, NULL, NULL, &error));
+    EXPECT_FALSE(error.empty());
+}
+
+class ScenePathMappingTest
+    : public BaseTest {
+};
+
+TEST_F(ScenePathMappingTest, EveryInputMapsInGraftModeAndInputZeroAloneInWrapMode)
+{
+    NodePtr xform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDXFORMPRIM));
+    ASSERT_TRUE(bool(xform));
+    KnobString* primPath = dynamic_cast<KnobString*>(xform->getKnobByName(kSceneParamPrimPath).get());
+    KnobString* wrapName = dynamic_cast<KnobString*>(xform->getKnobByName(kSceneReparentParamWrapName).get());
+    KnobChoice* mode = dynamic_cast<KnobChoice*>(xform->getKnobByName(kSceneReparentParamMode).get());
+    ASSERT_TRUE(primPath != nullptr);
+    ASSERT_TRUE(wrapName != nullptr);
+    ASSERT_TRUE(mode != nullptr);
+    const ScenePathMapping* mapping = dynamic_cast<const ScenePathMapping*>(xform->getEffectInstance().get());
+    ASSERT_TRUE(mapping != nullptr);
+
+    mode->setValue((int)eSceneReparentModeGraft);
+    primPath->setValue(std::string("/Grp"));
+    EXPECT_EQ(std::string("/Grp"), mapping->getDefinedPrimPath());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(std::string("/Box/Geo"), mapping->mapToInputPath(i, "/Grp/Box/Geo")) << i;
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/Grp")) << i;
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/Other/Box")) << i;
+        EXPECT_TRUE(mapping->contributesFromInput(i)) << i;
+    }
+
+    mode->setValue((int)eSceneReparentModeWrap);
+    primPath->setValue(std::string("/World/Box"));
+    wrapName->setValue(std::string("Wrap1"));
+    EXPECT_EQ(std::string("/World/Wrap1"), mapping->getDefinedPrimPath());
+    EXPECT_EQ(std::string("/World/Box/Geo"), mapping->mapToInputPath(0, "/World/Wrap1/Box/Geo"));
+    EXPECT_EQ(std::string("/World/Ball"), mapping->mapToInputPath(0, "/World/Ball"));
+    for (int i = 1; i < 3; ++i) {
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/World/Wrap1/Box/Geo")) << i;
+        EXPECT_EQ(std::string(), mapping->mapToInputPath(i, "/World/Ball")) << i;
+        EXPECT_FALSE(mapping->contributesFromInput(i)) << i;
+    }
+    EXPECT_TRUE(mapping->contributesFromInput(0));
 }

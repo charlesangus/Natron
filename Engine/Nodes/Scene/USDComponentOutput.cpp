@@ -1607,13 +1607,18 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
     LiveTextureSource source;
     source.node = node;
     source.nodeName = node->getFullyQualifiedName();
-    source.layer = "thumbnail";
-    source.contentHash = effect->getHash();
+    source.layer = "rgba";
+    // The URI does not name the window, so a scene texture of this node, rendered over its
+    // format and overscan, must not be served for the thumbnail, rendered over the image.
+    ContentHasher thumbnailHash;
+    thumbnailHash.appendU64(effect->getHash());
+    thumbnailHash.appendString("thumbnail");
+    source.contentHash = thumbnailHash.finalize();
     // Varying, so the URI names the frame: the content hash does not.
     source.varying = true;
     source.firstFrame = frame;
     source.lastFrame = frame;
-    source.windows.push_back(LiveTextureWindow { window, window });
+    source.windows = std::make_shared<const std::vector<LiveTextureWindow>>(1, LiveTextureWindow { window, window });
 
     LiveTextureStore& store = LiveTextureStore::instance();
     const std::string uri = source.getUri(frame);

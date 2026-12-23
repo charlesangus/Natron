@@ -239,8 +239,8 @@ private:
 
     void resolveUVChannels(double time, ViewIdx view, UVChannel* u, UVChannel* v);
 
-    // The stored alpha channel of the layer U is read from (V's when U has none), the map's
-    // validity; invalid when that layer stores no alpha.
+    // The alpha of the layer U is read from (V's when U has none), the map's validity: the stored
+    // A of a colour layer, or the fourth channel of any other 4-channel layer; invalid otherwise.
     static UVChannel uvAlphaChannel(const UVChannel& u, const UVChannel& v);
 
     // The Source rectangle U and V are normalized to and wrap in, in pixels at scale: its

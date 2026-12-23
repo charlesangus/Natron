@@ -1539,6 +1539,10 @@ through `runCompositeStep<Op>` (`Kernels/compositestep.slang`): it is dispatched
 once per further input, folding it into the result so far between two scratch
 buffers, and a finishing pass then blends and passes through. A Passes op names
 its GPU work in `PassList::gpu`; the placement test is `canRecordPassesGpu()`.
+A Passes op that produces a plane of its own from the source's colour (an edge
+mask, say) maps that plane to the colour layer with `opPassesSourceLayer()`; its
+recorder then sees the plane in `PassGpuIO::plane` and the source's component
+count in `PassGpuIO::sourceNComps`, and writes the plane whole, with no finish.
 
 GPU work that can tell its own result is not to be shown, a loop cut off by its
 iteration budget say, registers a status buffer and a reason from `renderGpu()`

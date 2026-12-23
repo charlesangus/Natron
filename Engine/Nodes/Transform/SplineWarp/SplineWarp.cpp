@@ -50,6 +50,7 @@
 #include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobChannelSet.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -423,6 +424,64 @@ SplineWarp::initializeKnobs()
     // The mask is written to a layer of the output, not read from an input.
     getNode()->declareLayerKnob(outputMask, -1, LayerKnobSpec::eRoleTarget);
 
+    KnobBoolPtr outputUV = createKnob<KnobBool>(tr("Output UV"));
+    outputUV->setName(kSplineWarpParamOutputUV);
+    outputUV->setHintToolTip(tr("Also write where each output pixel samples the Source from, as coordinates "
+                                "normalised to the Source's format, to the Output UV Layer: U and V from 0 to 1 "
+                                "across the format, origin at the bottom left, then B = 0 and A. A is 0 where Crop To "
+                                "Format sends the pixel outside the format under the Black edge mode, and 1 elsewhere. "
+                                "Feeding that layer to an STMap's UV input over the same Source rebuilds this warp. "
+                                "Amount, Invert, the boundaries, the Map and Crop To Format shape it; the mask and mix "
+                                "do not, and motion blur averages it over the shutter."));
+    outputUV->setDefaultValue(false);
+    outputUV->setAnimationEnabled(false);
+    outputUV->setIsMetadataSlave(true);
+    page->addKnob(outputUV);
+    _outputUV = outputUV;
+
+    KnobLayerSelectPtr outputUVLayer = createKnob<KnobLayerSelect>(tr("Output UV Layer"));
+    outputUVLayer->setName(kSplineWarpParamOutputUVLayer);
+    outputUVLayer->setWithChannelButtons(false);
+    outputUVLayer->setAnimationEnabled(false);
+    outputUVLayer->setIsMetadataSlave(true);
+    outputUVLayer->setDefaultValue(outputUVLayer->encode(kSplineWarpOutputUVLayer, std::vector<std::string>()));
+    outputUVLayer->setHintToolTip(tr("The layer Output UV writes to, SplineWarpUV by default: U, V, B and A go to its "
+                                     "first four channels. A layer other than the colour layer; it is added to the "
+                                     "output whether or not the Source has it. Choosing \"New layer...\" creates a "
+                                     "project layer. Enabled while Output UV is on."));
+    page->addKnob(outputUVLayer);
+    _outputUVLayer = outputUVLayer;
+    getNode()->declareLayerKnob(outputUVLayer, -1, LayerKnobSpec::eRoleTarget);
+
+    KnobBoolPtr outputVector = createKnob<KnobBool>(tr("Output Vector"));
+    outputVector->setName(kSplineWarpParamOutputVector);
+    outputVector->setHintToolTip(tr("Also write, to the Output Vector Layer, how far each output pixel samples the "
+                                    "Source from its own centre, in full-resolution pixels: X then Y. Feeding that "
+                                    "layer to an IDistort's UV input over the same Source rebuilds this warp; IDistort "
+                                    "has no alpha to black out what Crop To Format leaves outside the format. Amount, "
+                                    "Invert, the boundaries, the Map and Crop To Format shape it; the mask and mix do "
+                                    "not, and motion blur averages it over the shutter."));
+    outputVector->setDefaultValue(false);
+    outputVector->setAnimationEnabled(false);
+    outputVector->setIsMetadataSlave(true);
+    page->addKnob(outputVector);
+    _outputVector = outputVector;
+
+    KnobLayerSelectPtr outputVectorLayer = createKnob<KnobLayerSelect>(tr("Output Vector Layer"));
+    outputVectorLayer->setName(kSplineWarpParamOutputVectorLayer);
+    outputVectorLayer->setWithChannelButtons(false);
+    outputVectorLayer->setAnimationEnabled(false);
+    outputVectorLayer->setIsMetadataSlave(true);
+    outputVectorLayer->setDefaultValue(outputVectorLayer->encode(kSplineWarpOutputVectorLayer, std::vector<std::string>()));
+    outputVectorLayer->setHintToolTip(tr("The layer Output Vector writes to, SplineWarpVector by default: X and Y go to "
+                                         "its first two channels and any further channel gets 0. A layer other than the "
+                                         "colour layer, and other than Output UV's; it is added to the output whether or "
+                                         "not the Source has it. Choosing \"New layer...\" creates a project layer. "
+                                         "Enabled while Output Vector is on."));
+    page->addKnob(outputVectorLayer);
+    _outputVectorLayer = outputVectorLayer;
+    getNode()->declareLayerKnob(outputVectorLayer, -1, LayerKnobSpec::eRoleTarget);
+
     KnobGroupPtr mapGroup = createKnob<KnobGroup>(tr("Map"));
     mapGroup->setName("map");
     mapGroup->setHintToolTip(tr("How the Map input scales the warp per pixel.").toStdString());
@@ -677,6 +736,8 @@ SplineWarp::initializeKnobs()
     updateSmoothnessVisibility();
     updateCookieKnobsEnabled();
     registerOutputMaskLayer();
+    updateDataKnobsEnabled();
+    registerOutputDataLayers();
 } // SplineWarp::initializeKnobs
 
 void
@@ -753,6 +814,43 @@ SplineWarp::registerOutputMaskLayer()
     }
     std::string error;
     project->addLayer(layer, LayerRegistryEntry::eOriginPlugin, &error);
+}
+
+void
+SplineWarp::registerOutputDataLayers()
+{
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    if (!project) {
+        return;
+    }
+    const std::pair<KnobLayerSelectPtr, DataPlaneEnum> selectors[] = {
+        std::make_pair(_outputUVLayer.lock(), eDataPlaneUV),
+        std::make_pair(_outputVectorLayer.lock(), eDataPlaneVector),
+    };
+    for (const std::pair<KnobLayerSelectPtr, DataPlaneEnum>& selector : selectors) {
+        const ImageLayerDesc layer = defaultOutputDataLayer(selector.second);
+        if (!selector.first || (selector.first->getLayer() != layer.getLayerID())) {
+            continue;
+        }
+        std::string error;
+        project->addLayer(layer, LayerRegistryEntry::eOriginPlugin, &error);
+    }
+}
+
+void
+SplineWarp::updateDataKnobsEnabled()
+{
+    const std::pair<KnobBoolPtr, KnobLayerSelectPtr> pairs[] = {
+        std::make_pair(_outputUV.lock(), _outputUVLayer.lock()),
+        std::make_pair(_outputVector.lock(), _outputVectorLayer.lock()),
+    };
+    for (const std::pair<KnobBoolPtr, KnobLayerSelectPtr>& pair : pairs) {
+        if (pair.first && pair.second) {
+            pair.second->setAllDimensionsEnabled(pair.first->getValue());
+        }
+    }
 }
 
 namespace {
@@ -1040,6 +1138,8 @@ SplineWarp::onKnobsLoaded()
     syncTransformKnobs();
     updateCookieKnobsEnabled();
     registerOutputMaskLayer();
+    updateDataKnobsEnabled();
+    registerOutputDataLayers();
     selectDefaultTool();
     if (_vectorFollow) {
         _vectorFollow->onKnobsLoaded();
@@ -1056,6 +1156,16 @@ SplineWarp::knobChanged(KnobI* k,
     KnobChannelSelectPtr outputMask = _outputMask.lock();
     if (outputMask && (k == outputMask.get())) {
         registerOutputMaskLayer();
+    }
+    KnobBoolPtr outputUV = _outputUV.lock();
+    KnobBoolPtr outputVector = _outputVector.lock();
+    if ((outputUV && (k == outputUV.get())) || (outputVector && (k == outputVector.get()))) {
+        updateDataKnobsEnabled();
+    }
+    KnobLayerSelectPtr outputUVLayer = _outputUVLayer.lock();
+    KnobLayerSelectPtr outputVectorLayer = _outputVectorLayer.lock();
+    if ((outputUVLayer && (k == outputUVLayer.get())) || (outputVectorLayer && (k == outputVectorLayer.get()))) {
+        registerOutputDataLayers();
     }
 
     KnobChoicePtr filter = _filter.lock();
@@ -1453,6 +1563,98 @@ SplineWarp::isOutputMaskPlane(const ImageLayerDesc& plane,
     return getOutputMaskLayer(time, view, &layer) && (plane.getLayerID() == layer.getLayerID());
 }
 
+ImageLayerDesc
+SplineWarp::defaultOutputDataLayer(DataPlaneEnum kind)
+{
+    if (kind == eDataPlaneVector) {
+        const char* channels[] = { "X", "Y" };
+
+        return ImageLayerDesc(kSplineWarpOutputVectorLayer, channels, 2);
+    }
+    const char* channels[] = { "U", "V", "B", "A" };
+
+    return ImageLayerDesc(kSplineWarpOutputUVLayer, channels, 4);
+}
+
+bool
+SplineWarp::getOutputDataLayer(DataPlaneEnum kind,
+                               double time,
+                               ViewIdx view,
+                               ImageLayerDesc* layer) const
+{
+    if (kind == eDataPlaneNone) {
+        return false;
+    }
+    KnobBoolPtr enabled = (kind == eDataPlaneUV) ? _outputUV.lock() : _outputVector.lock();
+    KnobLayerSelectPtr selector = (kind == eDataPlaneUV) ? _outputUVLayer.lock() : _outputVectorLayer.lock();
+    NodePtr node = getNode();
+    if (!enabled || !selector || !node || !enabled->getValueAtTime(time, 0, view)) {
+        return false;
+    }
+    std::list<ImageLayerDesc> registered;
+    node->listLayersForKnob(selector, time, view, &registered);
+    ResolvedLayer resolved;
+    ImageLayerDesc desc;
+    if (selector->resolve(registered, &resolved)) {
+        desc = resolved.desc;
+    } else if (selector->getLayer() == defaultOutputDataLayer(kind).getLayerID()) {
+        // Not registered yet, as in a project being loaded.
+        desc = defaultOutputDataLayer(kind);
+    } else {
+        return false;
+    }
+    if ((desc.getNumComponents() == 0) || desc.isColorLayer()) {
+        return false;
+    }
+    // One plane can hold one output: outputMask's comes first, then the UVs.
+    ImageLayerDesc taken;
+    if (getOutputMaskLayer(time, view, &taken) && (taken.getLayerID() == desc.getLayerID())) {
+        return false;
+    }
+    if ((kind == eDataPlaneVector) && getOutputDataLayer(eDataPlaneUV, time, view, &taken) && (taken.getLayerID() == desc.getLayerID())) {
+        return false;
+    }
+    *layer = desc;
+
+    return true;
+}
+
+SplineWarp::DataPlaneEnum
+SplineWarp::getDataPlaneKind(const ImageLayerDesc& plane,
+                             double time,
+                             ViewIdx view) const
+{
+    ImageLayerDesc layer;
+
+    if (getOutputDataLayer(eDataPlaneUV, time, view, &layer) && (layer.getLayerID() == plane.getLayerID())) {
+        return eDataPlaneUV;
+    }
+    if (getOutputDataLayer(eDataPlaneVector, time, view, &layer) && (layer.getLayerID() == plane.getLayerID())) {
+        return eDataPlaneVector;
+    }
+
+    return eDataPlaneNone;
+}
+
+bool
+SplineWarp::hasDataPlane(double time,
+                         ViewIdx view) const
+{
+    ImageLayerDesc layer;
+
+    return getOutputDataLayer(eDataPlaneUV, time, view, &layer) || getOutputDataLayer(eDataPlaneVector, time, view, &layer);
+}
+
+bool
+SplineWarp::isDataOutputOn(double time,
+                           ViewIdx view) const
+{
+    KnobBoolPtr outputUV = _outputUV.lock();
+    KnobBoolPtr outputVector = _outputVector.lock();
+
+    return (outputUV && outputUV->getValueAtTime(time, 0, view)) || (outputVector && outputVector->getValueAtTime(time, 0, view));
+}
+
 void
 SplineWarp::addProducedPlanes(double time,
                               ViewIdx view,
@@ -1462,6 +1664,25 @@ SplineWarp::addProducedPlanes(double time,
 
     if (getOutputMaskLayer(time, view, &layer)) {
         planes->push_back(layer);
+    }
+    if (getOutputDataLayer(eDataPlaneUV, time, view, &layer)) {
+        planes->push_back(layer);
+    }
+    if (getOutputDataLayer(eDataPlaneVector, time, view, &layer)) {
+        planes->push_back(layer);
+    }
+}
+
+void
+SplineWarp::addProducedPlanesChannels(double time,
+                                      ViewIdx view,
+                                      const std::list<ImageLayerDesc>& outputPlanes,
+                                      ProcessChannelsPerPlaneMap* processChannelsPerPlane)
+{
+    for (const ImageLayerDesc& plane : outputPlanes) {
+        if (isDataPlane(plane, time, view)) {
+            (*processChannelsPerPlane)[plane].set();
+        }
     }
 }
 
@@ -1481,6 +1702,32 @@ SplineWarp::getSourceBounds(double time,
     }
 
     return rod;
+}
+
+RectI
+SplineWarp::getUVDomain(double time,
+                        ViewIdx view,
+                        const RenderScale& scale)
+{
+    RectI domain;
+    EffectInstancePtr source = getInput(kSplineWarpInputSource);
+    const NodeMetadataConstPtr sourceMetadata = source ? source->getRenderMetadata(time, view) : NodeMetadataConstPtr();
+    const RectI format = sourceMetadata ? sourceMetadata->getOutputFormat() : RectI();
+    const OfxPointD s = scale.toOfxPointD();
+
+    if (!format.isNull()) {
+        domain.x1 = (int)std::floor(format.x1 * s.x);
+        domain.y1 = (int)std::floor(format.y1 * s.y);
+        domain.x2 = (int)std::ceil(format.x2 * s.x);
+        domain.y2 = (int)std::ceil(format.y2 * s.y);
+    } else if (sourceMetadata) {
+        const RectD rod = getSourceBounds(time, view);
+        if (!rod.isNull()) {
+            domain = rod.toPixelEnclosing(scale, sourceMetadata->getPixelAspectRatio(-1));
+        }
+    }
+
+    return domain;
 }
 
 std::shared_ptr<const SplineWarpSampleSet>
@@ -2023,7 +2270,7 @@ SplineWarp::canOfferInverseWarp(double time,
         }
     }
     ImageLayerDesc maskLayer;
-    if (getOutputMaskLayer(time, view, &maskLayer)) {
+    if (getOutputMaskLayer(time, view, &maskLayer) || isDataOutputOn(time, view)) {
         return false;
     }
     if (inputNb) {
@@ -2356,7 +2603,7 @@ SplineWarp::isOpIdentity(double time,
     Settings settings;
     readSettings(time, view, &settings, isDraftRender());
     ImageLayerDesc maskLayer;
-    if (getOutputMaskLayer(time, view, &maskLayer)) {
+    if (getOutputMaskLayer(time, view, &maskLayer) || isDataOutputOn(time, view)) {
         return false;
     }
     if (!settings.cropFormat.isNull() && !settings.cropFormat.contains(getSourceBounds(time, view))) {
@@ -2462,6 +2709,8 @@ SplineWarp::renderOp(const RenderActionArgs& args,
         bool chained = false;
         // The outputMask plane, which warps the cookie mask instead of the Source.
         bool maskPlane = false;
+        // A data plane writes the warp's source coordinates instead of sampling the Source.
+        DataPlaneEnum dataKind = eDataPlaneNone;
         Mat3 inverse;
         std::shared_ptr<Image::ReadAccess> srcAccess;
         std::shared_ptr<Image::WriteAccess> dstAccess;
@@ -2472,8 +2721,15 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         std::unique_ptr<Plane> plane(new Plane());
         plane->dst = it->second;
+        plane->dataKind = plane->dst ? getDataPlaneKind(it->first, args.time, args.view) : eDataPlaneNone;
         if (plane->dst && isOutputMaskPlane(it->first, args.time, args.view)) {
             plane->maskPlane = true;
+            plane->nComps = (int)plane->dst->getComponentsCount();
+            plane->channels.set();
+            if (!PassExec::isFloatImage(plane->dst)) {
+                return eStatusFailed;
+            }
+        } else if (plane->dataKind != eDataPlaneNone) {
             plane->nComps = (int)plane->dst->getComponentsCount();
             plane->channels.set();
             if (!PassExec::isFloatImage(plane->dst)) {
@@ -2506,9 +2762,12 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     }
 
     bool anyMaskPlane = false;
+    bool anyUVPlane = false;
     for (std::size_t p = 0; p < planes.size(); ++p) {
         anyMaskPlane = anyMaskPlane || planes[p]->maskPlane;
+        anyUVPlane = anyUVPlane || (planes[p]->dataKind == eDataPlaneUV);
     }
+    const RectI uvDomain = anyUVPlane ? getUVDomain(args.time, args.view, args.mappedScale) : RectI();
     SplineWarpCookieMaskConstPtr cookie;
     if (anyMaskPlane) {
         cookie = computeCookieMask(args.time, settings, args.mappedScale, par);
@@ -2589,9 +2848,74 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     }
 
     RenderCancellation cancel(this);
+    // A data plane's band: each pixel's source through the field, the Map and the crop, averaged
+    // over the sub-frames, unmasked and unmixed. Under the Black crop A is 1 only where the
+    // averaged coordinate lies in the format's half-open pixel rect, where an impulse resample of
+    // the cropped Source reads a pixel: a consumer gating on A > 0 then never reads a coordinate
+    // the crop blacks out, which a fractional average over the sub-frames would let through.
+    const auto renderDataBand = [&](const Plane& plane, const RectI& band) {
+        const int nComps = plane.nComps;
+        const bool uv = plane.dataKind == eDataPlaneUV;
+        const bool blackCrop = crop && ((settings.edgeMode == EdgeMode::Black) || formatPixels.isNull());
+        const double domainWidth = uvDomain.width();
+        const double domainHeight = uvDomain.height();
+        const double count = (double)fields.size();
+        std::vector<float> sx(width);
+        std::vector<float> sy(width);
+        // Per pixel, the sums of the source coordinates.
+        std::vector<double> sums((std::size_t)width * 2);
+        for (int y = band.y1; y < band.y2; ++y) {
+            if ((((y - band.y1) % PassExec::kAbortCheckLines) == 0) && cancel.check()) {
+                return;
+            }
+            float* dstPix = (float*)plane.dstAccess->pixelAt(roi.x1, y);
+            if (!dstPix) {
+                continue;
+            }
+            std::fill(sums.begin(), sums.end(), 0.);
+            for (std::size_t f = 0; f < fields.size(); ++f) {
+                fields[f]->getRow(y, roi.x1, roi.x2, sx.data(), sy.data(), (float*)NULL);
+                if (mapped) {
+                    scaleRowByMap(mapPlane, roi.x1, y, width, sx.data(), sy.data(), (float*)NULL);
+                }
+                for (int i = 0; i < width; ++i) {
+                    double px = sx[i];
+                    double py = sy[i];
+                    if (crop && !blackCrop && !((px >= formatPixels.x1) && (px <= formatPixels.x2) && (py >= formatPixels.y1) && (py <= formatPixels.y2))) {
+                        px = std::min(std::max(px, formatPixels.x1 + 0.5), formatPixels.x2 - 0.5);
+                        py = std::min(std::max(py, formatPixels.y1 + 0.5), formatPixels.y2 - 0.5);
+                    }
+                    sums[(std::size_t)i * 2] += px;
+                    sums[(std::size_t)i * 2 + 1] += py;
+                }
+            }
+            for (int i = 0; i < width; ++i, dstPix += nComps) {
+                const double px = sums[(std::size_t)i * 2] / count;
+                const double py = sums[(std::size_t)i * 2 + 1] / count;
+                double values[4] = { 0., 0., 0., 0. };
+                if (uv) {
+                    values[0] = (domainWidth > 0.) ? (px - uvDomain.x1) / domainWidth : 0.;
+                    values[1] = (domainHeight > 0.) ? (py - uvDomain.y1) / domainHeight : 0.;
+                    const bool inside = (px >= formatPixels.x1) && (px < formatPixels.x2) && (py >= formatPixels.y1) && (py < formatPixels.y2);
+                    values[3] = (blackCrop && !inside) ? 0. : 1.;
+                } else {
+                    values[0] = (px - (roi.x1 + i + 0.5)) / s.x;
+                    values[1] = (py - (y + 0.5)) / s.y;
+                }
+                for (int c = 0; c < nComps; ++c) {
+                    dstPix[c] = (float)((c < 4) ? values[c] : 0.);
+                }
+            }
+        }
+    };
     const std::function<void(int)> renderBand = [&](int bandIndex) {
         const Plane& plane = *planes[bands[bandIndex].first];
         const RectI& band = bands[bandIndex].second;
+        if (plane.dataKind != eDataPlaneNone) {
+            renderDataBand(plane, band);
+
+            return;
+        }
         const int nComps = plane.nComps;
         const bool hasSource = plane.source.isValid();
         const std::size_t rowSize = (std::size_t)width * nComps;
@@ -2774,16 +3098,26 @@ bool
 SplineWarp::canRenderOpOnGpu(const GpuQuery& query) const
 {
 #ifdef NATRON_HAVE_GPU
-    const StagePlan plan = resolveGpuPlan(query);
-    if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query)) {
-        return false;
+    const bool dataPlane = isDataPlane(query.plane, query.time, query.view);
+    // A data plane reads no Source and is neither divided, masked nor mixed, so only the plane's
+    // own shape and the Map limit it.
+    StagePlan plan;
+    if (dataPlane) {
+        if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps < 1) || (query.nComps > 4)) {
+            return false;
+        }
+    } else {
+        plan = resolveGpuPlan(query);
+        if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query)) {
+            return false;
+        }
     }
     ImageLayerDesc mapLayer;
     int mapChannel = -1;
     if (!resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel)) {
         return false;
     }
-    if (!query.hasConcatenatedInput) {
+    if (dataPlane || !query.hasConcatenatedInput) {
         return true;
     }
     // The finishing stages would blend against the Source upstream of the concatenated nodes,
@@ -2839,6 +3173,10 @@ SplineWarp::readsGpuInput(int inputNb,
 
         return resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, &layer, &channel) && (channel >= 0);
     }
+    // A data plane is neither sampled from the Source nor masked.
+    if (isDataPlane(plane, time, view)) {
+        return false;
+    }
 
     return (inputNb != kSplineWarpInputSource) || !isOutputMaskPlane(plane, time, view);
 }
@@ -2885,8 +3223,18 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
 
     gpu::GpuRecordContext& ctx = args.context;
     const bool maskPlane = isOutputMaskPlane(query.plane, query.time, query.view);
+    const DataPlaneEnum dataKind = getDataPlaneKind(query.plane, query.time, query.view);
+    const bool dataPlane = dataKind != eDataPlaneNone;
     const bool crop = !settings.cropFormat.isNull();
     const RectI formatPixels = crop ? settings.cropFormat.toPixelEnclosing(query.mappedScale, par) : RectI();
+    if (dataPlane) {
+        const bool uv = dataKind == eDataPlaneUV;
+        const RectI uvDomain = uv ? getUVDomain(query.time, query.view, query.mappedScale) : RectI();
+        const bool blackCrop = crop && ((settings.edgeMode == EdgeMode::Black) || formatPixels.isNull());
+        // The coordinates are written whatever the filter, which only a sample would apply.
+        params.flags &= ~kSplineWarpGpuJacobian;
+        setSplineWarpGpuData(uv, uvDomain, crop, formatPixels, blackCrop, s.x, s.y, &params);
+    }
     SplineWarpCookieMaskConstPtr cookie;
     if (maskPlane) {
         cookie = computeCookieMask(query.time, settings, query.mappedScale, par);
@@ -2912,11 +3260,18 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
     StagePlan plan = resolveGpuPlan(query);
     // The output reaches past the Source, where the blend reads it as the CPU does.
     plan.blendSourceFollowsEdgeMode = true;
+    if (dataPlane) {
+        // Every channel is written as computed: no Source to divide by or blend with, no mask, no mix.
+        plan.sourceInput = -1;
+        plan.applyMask = false;
+        plan.mix = 1.;
+        plan.processChannels.set();
+    }
     GpuRenderArgs cropped = args;
     const int sourceInput = plan.sourceInput;
-    // The cookie mask plane never reads the Source.
-    const GpuInputChain* chain = maskPlane ? nullptr : args.chainOf(sourceInput);
-    if (!maskPlane && !chain && query.concatenatedStepsOf(sourceInput)) {
+    // The cookie mask plane and the data planes never read the Source.
+    const GpuInputChain* chain = (maskPlane || dataPlane) ? nullptr : args.chainOf(sourceInput);
+    if (!maskPlane && !dataPlane && !chain && query.concatenatedStepsOf(sourceInput)) {
         return eStatusFailed;
     }
     GpuImageView sampleView;
@@ -2944,7 +3299,7 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
 
     GpuImageView fieldView;
     GpuImageView chainView;
-    if (params.flags & kSplineWarpGpuSample) {
+    if ((params.flags & kSplineWarpGpuSample) || dataPlane) {
         std::vector<TimedWarp> warps;
         computeShutterWarps(query.time, query.view, settings, &warps);
         const bool subFrames = warps.size() > 1;

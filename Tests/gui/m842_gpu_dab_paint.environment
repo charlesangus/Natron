@@ -1,0 +1,3 @@
+# The remote GUI jobs have only lavapipe, which the GPU compute's Auto mode refuses.
+NATRON_GPU=force
+NATRON_GPU_DEVICE=llvmpipe

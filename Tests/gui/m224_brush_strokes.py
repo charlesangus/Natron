@@ -2,7 +2,7 @@
 
   - Clone and eraser under a paused viewer: no render can reach the screen, so anything drawn under
     the pen comes from the overlay. Their result cannot be previewed, so after each pen move every
-    sample of the stroke must stay dark (no white footprint).
+    sample of the stroke, its ends aside, must stay dark (no white footprint).
   - Multi-Stroke off: a red solid brush paints several strokes in quick succession, some with no
     pause between them. After every pen move, each sample of the strokes painted so far must be red
     on screen: an earlier stroke that vanishes, flickers, turns black or shows half-drawn fails.
@@ -126,7 +126,7 @@ try:
             for j in range(2, min(i, len(pts) - 3) + 1):
                 c = grab.colour(pts[j].x(), pts[j].y())
                 if not is_dark(c):
-                    lit.append((i, j, c))
+                    lit.append((i, k + 2, c))
         rg.release(gl, pts[-1])
         check(not lit, "%s: nothing is drawn under the pen (lit samples: %s)" % (label, lit[:5]))
         if lit:

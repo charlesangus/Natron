@@ -49,10 +49,13 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
@@ -143,6 +146,7 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamFractionPercent,
     kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
+    kViewerParamView3D,
     kViewerParamSdfAdaptivity,
 };
 
@@ -527,6 +531,23 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->firstRowLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     _imp->mainLayout->addWidget(_imp->firstSettingsRow);
 
+    const int pixmapIconSize = TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE);
+    const QSize buttonSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
+    const QSize buttonIconSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_ICON_SIZE));
+
+    QIcon view3DIcon;
+    appPTR->getIcon(NATRON_PIXMAP_3D_GROUPING, pixmapIconSize, &view3DIcon);
+
+    _imp->view3DButton = new Button(view3DIcon, QString(), _imp->firstSettingsRow);
+    _imp->view3DButton->setObjectName(QString::fromUtf8("viewer3DButton"));
+    _imp->view3DButton->setFocusPolicy(Qt::NoFocus);
+    _imp->view3DButton->setCheckable(true);
+    _imp->view3DButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("View 3D: show the 3D scene of the viewed node in the viewer, instead of its image. Disabled for nodes without one."), NATRON_NAMESPACE::WhiteSpaceNormal));
+    _imp->view3DButton->setFixedSize(buttonSize);
+    _imp->view3DButton->setIconSize(buttonIconSize);
+    QObject::connect(_imp->view3DButton, SIGNAL(clicked(bool)), this, SLOT(onView3DButtonClicked(bool)));
+    _imp->firstRowLayout->addWidget(_imp->view3DButton);
+
     _imp->layerChoice = new ComboBox(_imp->firstSettingsRow);
     _imp->layerChoice->setToolTip( QString::fromUtf8("<p><b>") + tr("Layer:") + QString::fromUtf8("</b></p><p>")
                                    + tr("The layer that the Viewer node will fetch upstream in the tree. "
@@ -599,9 +620,6 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     _imp->firstRowLayout->addWidget(_imp->zoomCombobox);
 
-    const int pixmapIconSize = TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE);
-    const QSize buttonSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
-    const QSize buttonIconSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_ICON_SIZE));
     QIcon lockIcon;
     appPTR->getIcon(NATRON_PIXMAP_UNLOCKED, NATRON_PIXMAP_LOCKED, pixmapIconSize, &lockIcon);
 
@@ -1662,6 +1680,73 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
+    // The texture paint node whose settings panel was opened last, unless a GeoAttribPaint panel was opened after it.
+    const std::function<NodePtr()> paintNode = [this]() -> NodePtr {
+        Gui* gui = getGui();
+        if (!gui) {
+            return NodePtr();
+        }
+        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+        for (DockablePanel* dockable : panels) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT)) {
+                return NodePtr();
+            }
+            if (panelNode && panelNode->isActivated() && dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
+                return panelNode;
+            }
+        }
+
+        return NodePtr();
+    };
+    _imp->sceneViewport->setPaintNodeProvider(paintNode);
+    // The GeoAttribPaint whose settings panel was opened last, unless a texture paint panel was opened after it.
+    _imp->sceneViewport->setAttribPaintNodeProvider([this]() -> NodePtr {
+        Gui* gui = getGui();
+        if (!gui) {
+            return NodePtr();
+        }
+        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+        for (DockablePanel* dockable : panels) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated() && dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
+                return NodePtr();
+            }
+            if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT)) {
+                return panelNode;
+            }
+        }
+
+        return NodePtr();
+    });
+    if (Gui* gui = getGui()) {
+        if (GuiAppInstancePtr guiApp = gui->getApp()) {
+            QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
+            // The viewer shows a GeoTexturePaint's binding on the geometry feeding it while its
+            // panel is open. While that applies, edits of that node re-render the viewer through
+            // the downstream walks, as the viewer registers itself with the node.
+            const auto refreshPreview = [this, paintNode]() {
+                if (!_imp->viewerNode) {
+                    return;
+                }
+                NodePtr previewNode = paintNode();
+                if (previewNode && !dynamic_cast<GeoTexturePaint*>(previewNode->getEffectInstance().get())) {
+                    previewNode.reset();
+                }
+                const NodePtr appliedBefore = _imp->viewerNode->getAppliedGeometryPaintPreview();
+                _imp->viewerNode->setGeometryPaintPreview(previewNode);
+                if (_imp->viewerNode->getAppliedGeometryPaintPreview() != appliedBefore) {
+                    _imp->viewerNode->renderCurrentFrame(true);
+                }
+            };
+            QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, this, refreshPreview);
+            refreshPreview();
+        }
+    }
     const auto budgetNode = [this]() -> NodePtr {
         return _imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr();
     };
@@ -1761,6 +1846,9 @@ ViewerTab::createSceneViewport()
     _imp->sceneToolBar->setViewport(_imp->sceneViewport);
     _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
     _imp->groupList = new GeoGroupList(_imp->sceneViewport);
+    // Native, so that it shows above the scene view's present window rather than under it; its
+    // parent is native already, so no widget outside the view turns native with it.
+    _imp->groupList->setAttribute(Qt::WA_NativeWindow);
     _imp->groupList->setHighlightColours(_imp->bars.groupColours);
     _imp->groupList->setHighlightCallback([this]() {
         _imp->bars.groupColours = _imp->groupList->highlightColours();
@@ -1799,8 +1887,8 @@ ViewerTab::onActiveInputDataKindChanged()
 
     refreshCompositingOperatorFromKnob();
 
-    const DataKindEnum kind = node->getActiveInputDataKind();
-    const bool scene = (kind == eDataKindScene) || (kind == eDataKindGeometry);
+    const bool scene = node->getActiveInputDisplay() != ViewerInstance::eActiveDisplayImage;
+    refreshView3DButton();
     if (!scene && isShowingScene() && !getSceneViewedNode()) {
         // An empty input keeps the scene view and its stage: showing the image viewer builds its GL
         // context on the main thread, and a reconnect would flip straight back and reload.
@@ -1827,6 +1915,7 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneViewport->hide();
         refreshSceneOverlays();
         // Lets go of the scene's layers; the viewport keeps its stage and engine for the next one.
+        _imp->sceneHandedOver = ScenePayload();
         _imp->sceneViewport->clearScene();
         _imp->viewer->show();
     }
@@ -1843,11 +1932,38 @@ ViewerTab::getSceneViewedNode() const
     if (!_imp->viewerNode) {
         return NodePtr();
     }
+    // The scene tools belong to the scene the image node reads: an edit cannot land downstream of the image node.
+    NodePtr sceneNode;
+    if (_imp->viewerNode->getActiveDisplaySceneNode(&sceneNode)) {
+        return sceneNode;
+    }
     int a = -1, b = -1;
     _imp->viewerNode->getActiveInputs(a, b);
     EffectInstancePtr input = (a >= 0) ? _imp->viewerNode->getInput(a) : EffectInstancePtr();
 
     return input ? input->getNode() : NodePtr();
+}
+
+void
+ViewerTab::onView3DButtonClicked(bool checked)
+{
+    editViewerKnobs(tr("View 3D"), [this, checked]() {
+        _imp->setViewerValue<bool>(kViewerParamView3D, checked);
+    });
+    refreshView3DButton();
+}
+
+void
+ViewerTab::refreshView3DButton()
+{
+    if (!_imp->view3DButton || !_imp->viewerNode) {
+        return;
+    }
+    const bool shown = _imp->viewerNode->getActiveInputDisplay() != ViewerInstance::eActiveDisplayImage;
+    QSignalBlocker blocker(_imp->view3DButton);
+    _imp->view3DButton->setChecked(shown);
+    _imp->view3DButton->setDown(shown);
+    _imp->view3DButton->setEnabled(_imp->viewerNode->canSwitchTo3D());
 }
 
 void
@@ -1937,6 +2053,13 @@ ViewerTab::showEvaluatedScene(int frame,
     SceneLoadSetPtr loadSet;
     SceneLoadReachPtr reach;
     const bool ok = _imp->viewerNode->getLastEvaluatedScene(0, &scene, &error, &loadSet, &reach);
+    {
+        std::string renderCamera;
+        if (_imp->viewerNode->getActiveInputDisplay() == ViewerInstance::eActiveDisplayImageScene) {
+            _imp->viewerNode->getLastEvaluatedSceneDisplay(0, &renderCamera, NULL);
+        }
+        _imp->sceneViewport->setRenderCameraPath(QString::fromStdString(renderCamera));
+    }
     if (!ok && error.empty()) {
         // Not evaluated yet: the evaluation the kind change started reports back here.
         return;
@@ -1952,16 +2075,24 @@ ViewerTab::showEvaluatedScene(int frame,
         _imp->infoWidget[0]->setShowingKeptSimulationFrame(keptFrame);
     }
     if (!ok) {
+        _imp->sceneHandedOver = ScenePayload();
         _imp->sceneViewport->setError(QString::fromStdString(error));
         _imp->sceneCookErrorShown = true;
 
         return;
     }
+    QStringList messages;
+    for (const std::string& message : _imp->viewerNode->getLastEvaluatedSceneMessages(0)) {
+        messages << QString::fromStdString(message);
+    }
+    _imp->sceneViewport->setHudMessages(messages);
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
-        // A failed cook took the scene off the view, and the good cook after it may serve the
-        // very detail shown before the failure, from the cache: it is new to the view all the same.
-        if (!changed && onlyNewGeometry && !_imp->sceneCookErrorShown) {
+        // The geometry layer refreshes in place, but the layers stacked over it, such as a texture
+        // paint preview's binding, change the stack without changing the geometry. A failed cook
+        // took the scene off the view, and the good cook after it may serve the very detail shown
+        // before the failure, from the cache: it is new to the view all the same.
+        if (!changed && onlyNewGeometry && scene.isSameStack(_imp->sceneHandedOver) && !_imp->sceneCookErrorShown) {
             return;
         }
     }
@@ -1974,6 +2105,7 @@ ViewerTab::showEvaluatedScene(int frame,
         _imp->sceneViewport->cancelPendingLoads();
     }
     _imp->sceneViewport->setSceneEvaluatedFor(loadSet, reach);
+    _imp->sceneHandedOver = scene;
     _imp->sceneViewport->setScene(scene, frame, fps);
     _imp->sceneCookErrorShown = false;
 }
@@ -2072,6 +2204,8 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         }
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
+    } else if (name == kViewerParamView3D) {
+        refreshView3DButton();
     }
 }
 
@@ -2094,6 +2228,7 @@ ViewerTab::refreshAllFromViewerKnobs()
         _imp->sceneViewport->refreshPolygonBudget();
     }
     refreshMapSiblingOverlaysFromKnob();
+    refreshView3DButton();
 }
 
 void
@@ -2373,7 +2508,11 @@ ViewerTab::refreshRefineSamplesLabel()
         return;
     }
     if (_imp->sceneViewport->getRenderer().getActiveRendererId() == kRenderDelegateStormId) {
-        _imp->refineSamplesLabel->clear();
+        // Unlike setText(), clear() repaints and relayouts the bar even on an empty label, and
+        // this runs on every frame the view shows.
+        if (!_imp->refineSamplesLabel->text().isEmpty()) {
+            _imp->refineSamplesLabel->clear();
+        }
 
         return;
     }

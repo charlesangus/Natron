@@ -114,7 +114,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtest of `computeRenamedName` on every row of the reference table (new_name@index, prefix, suffix, replace prefix, `char_*_left` → `char_*_right`), and a stage test renaming a camera and a bound mesh. The binding still resolves and the old paths are gone.
   - size: M
 
-- [ ] M575.P2.T3 — Duplicate operation
+- [x] M575.P2.T3 — Duplicate operation (398f146f14; build-verified at the phase gate)
   - files: `Engine/Nodes/Scene/USDRestructure.{h,cpp}`, `Tests/Scene/USDRestructure_Test.cpp`
   - approach: Add `sourceMode`, `totalNumber`, `separateDestination`, `destination`, `duplicateName` (the tokens in Scope), `referenceType` (Reference/Inherits/Specializes), `instanceable` and `parentKind` (Automatic picks group, or assembly when the children are models). Each copy is defined at its name, with the chosen arc to the source and `active` or `visibility` authored per Source Mode as the reference's Duplicate describes. Links inside the source subtree follow through the arc. Links from a copy to outside the subtree keep their targets.
   - verify: gtests cover each of the six Source Modes (counts and active/visibility per prim), Separate Destination under a missing parent, Inherits arcs, Instanceable copies sharing one prototype, and a duplicate name collision error.
@@ -206,3 +206,11 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
 - 2026-12-23 — **Relocates survive grafting (implementer, P1.T4):** checked with usd-core 26.8: relocates in any sublayer apply to the whole stack and survive a later `reparentRoots` graft. `canRelocate` also follows sublayers and variant opinions, since USD drops any local opinion at a relocate source. `reparentRoots` shares `graftPrims`' internal steps rather than calling it, to keep its exact layer and read counts.
 - 2026-12-23 — **USDRestructure blank and default choices (implementer, P2.T1):** a blank Prim Pattern or New Parent passes the scene through silently, and a pattern matching nothing passes it through with a warning. Defaults are Create Parents on, Parent Type Xform (Scope, None), Parent Specifier Define, Only Define Missing on, Method Auto and Invalid Relocate Warning. A non-literal pattern learns which prims it moves only after its first render, so until then load sets and reach pass through. The node has no icon yet, like USDConstraint.
 - 2026-12-23 — **Rename semantics (implementer, P2.T2):** Old Name defaults to `*` and New Name to `@name`, which leaves names unchanged. Each `*` captures the shortest run, leftmost first, and the k-th `*` in New Name takes the k-th capture. `@index` counts from 0 over every Prim Pattern match in traversal order. A swap onto an existing prim is a collision error.
+- 2026-12-23 — **Duplicate Source Modes (implementer, P2.T3):**
+  - Deactivate deactivates the sources, and Hide makes them invisible.
+  - First Duplicate counts the source as copy 0.
+  - Classes turns the sources into `class` specifiers.
+  - Deactivated and Hidden assume the sources are already inactive or hidden, and make the copies active or visible.
+  - Links are not retargeted, because the arcs remap them.
+  - Parent Kind Automatic keeps an existing kind; otherwise it picks assembly when every source is a model, else group.
+  - Copies are not mapped back to their sources in ScenePathMapping.

@@ -36,6 +36,7 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 - 2026-12-23 — (user) Unbounded generators: generators default to an Unbounded range and cook only the frames consumers demand (pull-based demand pass, demand in the cook key). Where an unbounded curve needs a start (Shift Absolute/End Position, Lag, Spring, Area), it starts at the project range start.
 - 2026-12-23 — (user) The Curve Editor's visible range adds to the demand, rounded to blocks, so panning shows real values past the project range.
 - 2026-12-23 — (user) Curve Editor view: try both approaches for comparison in UAT. (A) a Viewed flag on one curve node per network (default Output); (B) a Curve Viewer node inside curve networks with numbered inputs, number keys switch the shown input like the image viewer. When a network has a Curve Viewer node it drives the editor; otherwise the Viewed flag does. Either way panels opening/closing and node add/delete no longer change what is shown or the zoom; reframe only on F/A or when the viewed node/input changes; curve colours are stable per name.
+- 2026-12-23 — (user) Wide Curve Editor views: past the project range, a wide view cooks unbounded curves at about one sample per pixel instead of every frame, so cost stays bounded at any zoom; where individual frames are visible, values are per frame and exact.
 ## Phase 488.1: Operator Foundation
 
 - [x] M488.P1.T1 — Shared operator attributes and a per-curve cook helper

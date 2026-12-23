@@ -1,0 +1,913 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "USDGraft.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <list>
+#include <mutex>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <QStringList>
+
+#include "Engine/AppInstance.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
+#include "Engine/SceneLoadSet.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+typedef std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> GraftList;
+typedef std::vector<std::pair<std::string, std::string>> GraftTextList;
+
+const int kMaxRows = 1024;
+const std::size_t kGraftMemoSlots = 4;
+
+QString
+rowName(int row)
+{
+    return EffectInstance::tr("Source %1").arg(row);
+}
+
+/**
+ * @brief Reads Prim Path: "/" or an absolute prim path, blank reading as "/". False with
+ * *errorMessage set for anything else.
+ **/
+bool
+parsePrimPath(const std::string& value,
+              PXR_NS::SdfPath* path,
+              std::string* errorMessage)
+{
+    if (PrimSelector::isBlank(value)) {
+        *path = PXR_NS::SdfPath::AbsoluteRootPath();
+
+        return true;
+    }
+    if (PXR_NS::SdfPath::IsValidPathString(value)) {
+        const PXR_NS::SdfPath parsed(value);
+        if (parsed.IsAbsoluteRootPath() || (parsed.IsAbsolutePath() && parsed.IsPrimPath())) {
+            *path = parsed;
+
+            return true;
+        }
+    }
+    *errorMessage = EffectInstance::tr("Prim Path \"%1\" is not / or an absolute prim path such as /World/Group.").arg(QString::fromStdString(value)).toStdString();
+
+    return false;
+}
+
+/**
+ * @brief Reads a row's Source Path: an absolute prim path other than /, or blank, which sets
+ * *path empty. False with *errorMessage set for anything else.
+ **/
+bool
+parseSourcePath(const std::string& value,
+                int row,
+                PXR_NS::SdfPath* path,
+                std::string* errorMessage)
+{
+    *path = PXR_NS::SdfPath();
+    if (PrimSelector::isBlank(value)) {
+        return true;
+    }
+    if (PXR_NS::SdfPath::IsValidPathString(value)) {
+        const PXR_NS::SdfPath parsed(value);
+        if (parsed.IsAbsolutePath() && parsed.IsPrimPath() && !parsed.IsAbsoluteRootPath()) {
+            *path = parsed;
+
+            return true;
+        }
+    }
+    *errorMessage = EffectInstance::tr("%1: Source Path \"%2\" is not an absolute prim path such as /geo/sphere.").arg(rowName(row), QString::fromStdString(value)).toStdString();
+
+    return false;
+}
+
+/**
+ * @brief The prim a row's Destination Path names under primPath: primPath itself for a blank
+ * value, else the value, leading slashes and all, appended to it. False with *errorMessage set
+ * when the value is no prim path or leaves primPath.
+ **/
+bool
+parseDestinationPath(const std::string& value,
+                     const PXR_NS::SdfPath& primPath,
+                     int row,
+                     PXR_NS::SdfPath* path,
+                     std::string* errorMessage)
+{
+    std::string relative = QString::fromStdString(value).trimmed().toStdString();
+    const std::size_t first = relative.find_first_not_of('/');
+    relative = (first == std::string::npos) ? std::string() : relative.substr(first);
+    if (relative.empty()) {
+        *path = primPath;
+
+        return true;
+    }
+    if (PXR_NS::SdfPath::IsValidPathString(relative)) {
+        const PXR_NS::SdfPath parsed(relative);
+        if (!parsed.IsAbsolutePath() && parsed.IsPrimPath()) {
+            const PXR_NS::SdfPath appended = primPath.AppendPath(parsed);
+            if (!appended.IsEmpty() && appended.HasPrefix(primPath) && (appended != primPath)) {
+                *path = appended;
+
+                return true;
+            }
+        }
+    }
+    *errorMessage = EffectInstance::tr("%1: Destination Path \"%2\" is not a prim path under Prim Path, such as new/ball.").arg(rowName(row), QString::fromStdString(value)).toStdString();
+
+    return false;
+}
+
+PXR_NS::TfToken
+getKindToken(int kind)
+{
+    switch ((USDGraft::KindEnum)kind) {
+    case USDGraft::eKindGroup:
+        return PXR_NS::KindTokens->group;
+    case USDGraft::eKindAssembly:
+        return PXR_NS::KindTokens->assembly;
+    case USDGraft::eKindComponent:
+        return PXR_NS::KindTokens->component;
+    case USDGraft::eKindSubcomponent:
+        return PXR_NS::KindTokens->subcomponent;
+    case USDGraft::eKindNone:
+        break;
+    }
+
+    return PXR_NS::TfToken();
+}
+
+std::string
+getParentTypeName(int type)
+{
+    switch ((USDGraft::ParentTypeEnum)type) {
+    case USDGraft::eParentTypeXform:
+        return "Xform";
+    case USDGraft::eParentTypeScope:
+        return "Scope";
+    case USDGraft::eParentTypeNone:
+        break;
+    }
+
+    return std::string();
+}
+
+/**
+ * @brief The first of path, then path's parent's child "<name>_<n>" for n from 1, that taken
+ * does not hold and, given a stage, the stage has no prim at.
+ **/
+PXR_NS::SdfPath
+uniquePath(const PXR_NS::SdfPath& path,
+           const std::set<PXR_NS::SdfPath>& taken,
+           const PXR_NS::UsdStageRefPtr& stage)
+{
+    const auto isFree = [&taken, &stage](const PXR_NS::SdfPath& candidate) {
+        return !taken.count(candidate) && !(stage && stage->GetPrimAtPath(candidate));
+    };
+    if (isFree(path)) {
+        return path;
+    }
+    const PXR_NS::SdfPath parent = path.GetParentPath();
+    const std::string name = path.GetName();
+    for (U64 n = 1;; ++n) {
+        const PXR_NS::SdfPath candidate = parent.AppendChild(PXR_NS::TfToken(name + "_" + std::to_string(n)));
+        if (isFree(candidate)) {
+            return candidate;
+        }
+    }
+}
+
+struct ParentSpec {
+    PXR_NS::SdfPath path;
+    PXR_NS::TfToken kind;
+};
+
+bool
+authorParents(const PXR_NS::SdfLayerRefPtr& layer,
+              const std::vector<ParentSpec>& parents,
+              PXR_NS::SdfSpecifier specifier,
+              const std::string& typeName,
+              std::string* error)
+{
+    for (const ParentSpec& parent : parents) {
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, parent.path);
+        if (!spec) {
+            *error = EffectInstance::tr("USD could not author the parent %1.").arg(QString::fromStdString(parent.path.GetString())).toStdString();
+
+            return false;
+        }
+        spec->SetSpecifier(specifier);
+        if (!typeName.empty()) {
+            spec->SetTypeName(typeName);
+        }
+        if (!parent.kind.IsEmpty()) {
+            spec->SetKind(parent.kind);
+        }
+    }
+
+    return true;
+}
+
+GraftTextList
+toGraftText(const GraftList& grafts)
+{
+    GraftTextList text;
+    text.reserve(grafts.size());
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& graft : grafts) {
+        text.push_back(std::make_pair(graft.first.GetString(), graft.second.GetString()));
+    }
+
+    return text;
+}
+
+GraftList
+toGraftList(const GraftTextList& text)
+{
+    GraftList grafts;
+    grafts.reserve(text.size());
+    for (const std::pair<std::string, std::string>& graft : text) {
+        grafts.push_back(std::make_pair(PXR_NS::SdfPath(graft.first), PXR_NS::SdfPath(graft.second)));
+    }
+
+    return grafts;
+}
+
+RepeatedBlockSpec
+sourceRows()
+{
+    RepeatedBlockSpec spec;
+    spec.countName = kUSDGraftParamSourceCount;
+    spec.countLabel = EffectInstance::tr("Source Count").toStdString();
+    spec.countHint = EffectInstance::tr("How many prims of the Source scene the node grafts, one per row, in row order.").toStdString();
+    spec.countDefault = 1;
+    spec.countMinimum = 0;
+    spec.countMaximum = kMaxRows;
+    spec.groupStem = "source";
+    spec.groupLabel = EffectInstance::tr("Source").toStdString();
+    spec.rowButtons = true;
+
+    RepeatedKnobSpec enable;
+    enable.type = RepeatedKnobSpec::Type::Bool;
+    enable.stem = kUSDGraftRowEnable;
+    enable.label = EffectInstance::tr("Enable").toStdString();
+    enable.hint = EffectInstance::tr("Off, the row grafts nothing, as if it were not there.").toStdString();
+    enable.defaults = { 1. };
+    enable.animates = false;
+    spec.knobs.push_back(enable);
+
+    RepeatedKnobSpec source;
+    source.type = RepeatedKnobSpec::Type::String;
+    source.stem = kUSDGraftRowSourcePath;
+    source.label = EffectInstance::tr("Source Path").toStdString();
+    source.hint = EffectInstance::tr("The prim of the Source scene the row grafts, with everything under it, such as /geo/sphere. "
+                                     "Blank, the row grafts nothing; a path Source has no prim at grafts nothing and warns.")
+                      .toStdString();
+    source.animates = false;
+    source.configure = [](const KnobIPtr& knob, int /*block*/) {
+        if (const KnobStringPtr text = std::dynamic_pointer_cast<KnobString>(knob)) {
+            text->setPrimPathHint(KnobString::ePrimPathHintPath);
+        }
+    };
+    spec.knobs.push_back(source);
+
+    RepeatedKnobSpec destination;
+    destination.type = RepeatedKnobSpec::Type::String;
+    destination.stem = kUSDGraftRowDestinationPath;
+    destination.label = EffectInstance::tr("Destination Path").toStdString();
+    destination.hint = EffectInstance::tr("Where the row grafts, appended to Prim Path, such as new/ball; a leading / is the same as "
+                                          "none. With Destination As Parent, the prim keeps its name under this path; off, it takes "
+                                          "this path. Blank stands for Prim Path itself.")
+                           .toStdString();
+    destination.animates = false;
+    spec.knobs.push_back(destination);
+
+    return spec;
+} // sourceRows
+} // anonymous namespace
+
+struct USDGraft::Knobs {
+    struct Row {
+        int number = 0;
+        PXR_NS::SdfPath sourcePath;
+        // Where the row grafts before Make Unique moves it off a taken path.
+        PXR_NS::SdfPath graftedPath;
+    };
+
+    PXR_NS::SdfPath primPath;
+    int kind = (int)eKindNone;
+    int parentType = (int)eParentTypeXform;
+    int parentSpecifier = (int)eParentSpecifierDefine;
+    bool makeUnique = false;
+    // The enabled rows with a Source Path, in row order.
+    std::vector<Row> rows;
+    // What the graft memo keys the rows' grafts by.
+    std::string key;
+};
+
+struct USDGraft::Implementation {
+    struct GraftMemo {
+        struct Entry {
+            U64 context = 0;
+            std::string key;
+            GraftTextList grafts;
+        };
+
+        mutable std::mutex mutex;
+        // Most recently stored first, at most kGraftMemoSlots.
+        std::list<Entry> entries;
+
+        void store(const Entry& entry)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (std::list<Entry>::iterator it = entries.begin(); it != entries.end(); ++it) {
+                if (it->context == entry.context) {
+                    entries.erase(it);
+                    break;
+                }
+            }
+            entries.push_front(entry);
+            if (entries.size() > kGraftMemoSlots) {
+                entries.pop_back();
+            }
+        }
+
+        bool find(U64 context,
+                  const std::string& key,
+                  GraftTextList* grafts) const
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const Entry* fallback = nullptr;
+            for (const Entry& entry : entries) {
+                if (entry.key != key) {
+                    continue;
+                }
+                if (entry.context == context) {
+                    *grafts = entry.grafts;
+
+                    return true;
+                }
+                if (!fallback) {
+                    fallback = &entry;
+                }
+            }
+            if (fallback) {
+                *grafts = fallback->grafts;
+            }
+
+            return fallback != nullptr;
+        }
+    };
+
+    NativeKnobRepeat rows;
+    KnobStringWPtr primPath;
+    KnobChoiceWPtr kind;
+    KnobChoiceWPtr parentType;
+    KnobChoiceWPtr parentSpecifier;
+    KnobBoolWPtr makeUnique;
+    KnobBoolWPtr destinationAsParent;
+    SceneGraftMemo graftMemo;
+    GraftMemo grafts;
+
+    Implementation()
+        : rows(sourceRows())
+    {
+    }
+};
+
+USDGraft::USDGraft(NodePtr node)
+    : NativeEffectBase(node)
+    , _imp(new Implementation)
+{
+}
+
+USDGraft::~USDGraft()
+{
+}
+
+const NodeSpec*
+USDGraft::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+void
+USDGraft::initializeKnobs()
+{
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+
+    const auto addChoice = [this, &page](const QString& label,
+                                         const char* name,
+                                         const QString& toolTip,
+                                         const std::vector<ChoiceOption>& options,
+                                         int defaultValue) {
+        KnobChoicePtr knob = createKnob<KnobChoice>(label);
+        knob->setName(name);
+        knob->setHintToolTip(toolTip);
+        knob->populateChoices(options);
+        knob->setDefaultValue(defaultValue);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    const auto addBool = [this, &page](const QString& label,
+                                       const char* name,
+                                       bool defaultValue,
+                                       const QString& toolTip) {
+        KnobBoolPtr knob = createKnob<KnobBool>(label);
+        knob->setName(name);
+        knob->setHintToolTip(toolTip);
+        knob->setDefaultValue(defaultValue);
+        knob->setAnimationEnabled(false);
+        page->addKnob(knob);
+
+        return knob;
+    };
+
+    {
+        KnobStringPtr primPath = createKnob<KnobString>(tr("Prim Path"));
+        primPath->setName(kUSDGraftParamPrimPath);
+        primPath->setPrimPathHint(KnobString::ePrimPathHintPath);
+        primPath->setHintToolTip(tr("The prim every row's Destination Path is appended to; / or blank grafts at the root. The "
+                                    "node creates it, and the ancestors of each graft, where the Main scene has none."));
+        primPath->setDefaultValue("/");
+        primPath->setAnimationEnabled(false);
+        page->addKnob(primPath);
+        _imp->primPath = primPath;
+    }
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("none", tr("None").toStdString(), ""));
+        options.push_back(ChoiceOption("group", "group", ""));
+        options.push_back(ChoiceOption("assembly", "assembly", ""));
+        options.push_back(ChoiceOption("component", "component", ""));
+        options.push_back(ChoiceOption("subcomponent", "subcomponent", ""));
+        _imp->kind = addChoice(tr("Kind"), kUSDGraftParamKind,
+                               tr("The model kind the Prim Path prim is created with, when the Main scene has no such prim. A "
+                                  "prim the Main scene has keeps its own. None authors no kind."),
+                               options, (int)eKindNone);
+    }
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("Xform", "Xform", ""));
+        options.push_back(ChoiceOption("Scope", "Scope", ""));
+        options.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Typeless prims.").toStdString()));
+        _imp->parentType = addChoice(tr("Parent Type"), kUSDGraftParamParentType,
+                                     tr("The schema type of the missing ancestors of the grafts the node creates, Prim Path "
+                                        "included."),
+                                     options, (int)eParentTypeXform);
+    }
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("define", tr("Define").toStdString(), tr("Defines the ancestors, so they and the grafts are on the stage.").toStdString()));
+        options.push_back(ChoiceOption("over", tr("Over").toStdString(),
+                                       tr("Authors the ancestors as overrides only: unless a stronger or later layer defines them, "
+                                          "they and the grafts under them are not drawn or rendered.")
+                                           .toStdString()));
+        _imp->parentSpecifier = addChoice(tr("Parent Specifier"), kUSDGraftParamParentSpecifier,
+                                          tr("The specifier the missing ancestors of the grafts are created with."), options,
+                                          (int)eParentSpecifierDefine);
+    }
+    _imp->makeUnique = addBool(tr("Make Unique"), kUSDGraftParamMakeUnique, false,
+                               tr("Renames a graft whose path the Main scene, or an earlier row, already holds, adding the first "
+                                  "free _1, _2... to its name. Off, the graft and that prim compose into one, the Main "
+                                  "scene's own opinions winning."));
+    _imp->destinationAsParent = addBool(tr("Destination As Parent"), kUSDGraftParamDestinationAsParent, true,
+                                        tr("Grafts each prim under its Destination Path, keeping its name: /geo/sphere to new "
+                                           "grafts as <Prim Path>/new/sphere. Off, the prim takes the Destination Path itself, "
+                                           "<Prim Path>/new."));
+
+    _imp->rows.create(this, page);
+} // USDGraft::initializeKnobs
+
+void
+USDGraft::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization)
+{
+    _imp->rows.onKnobsAboutToBeLoaded(serialization);
+}
+
+void
+USDGraft::onKnobsLoaded()
+{
+    _imp->rows.onKnobsLoaded();
+}
+
+bool
+USDGraft::knobChanged(KnobI* k,
+                      ValueChangedReasonEnum /*reason*/,
+                      ViewSpec /*view*/,
+                      double /*time*/,
+                      bool /*originatedFromMainThread*/)
+{
+    return _imp->rows.onKnobChanged(k);
+}
+
+std::string
+USDGraft::getDefinedPrimPath() const
+{
+    return std::string();
+}
+
+bool
+USDGraft::readKnobs(double time,
+                    ViewIdx view,
+                    Knobs* knobs,
+                    std::string* errorMessage) const
+{
+    const auto choiceValue = [time, view](const KnobChoiceWPtr& weak,
+                                          int defaultValue) {
+        KnobChoicePtr knob = weak.lock();
+
+        return knob ? knob->getValueAtTime(time, 0, view) : defaultValue;
+    };
+    const auto boolValue = [time, view](const KnobBoolWPtr& weak,
+                                        bool defaultValue) {
+        KnobBoolPtr knob = weak.lock();
+
+        return knob ? (bool)knob->getValueAtTime(time, 0, view) : defaultValue;
+    };
+
+    KnobStringPtr primPathKnob = _imp->primPath.lock();
+    if (!parsePrimPath(primPathKnob ? primPathKnob->getValueAtTime(time, 0, view) : std::string("/"), &knobs->primPath, errorMessage)) {
+        return false;
+    }
+    knobs->kind = choiceValue(_imp->kind, (int)eKindNone);
+    knobs->parentType = choiceValue(_imp->parentType, (int)eParentTypeXform);
+    knobs->parentSpecifier = choiceValue(_imp->parentSpecifier, (int)eParentSpecifierDefine);
+    knobs->makeUnique = boolValue(_imp->makeUnique, false);
+    const bool destinationAsParent = boolValue(_imp->destinationAsParent, true);
+
+    knobs->rows.clear();
+    const int count = _imp->rows.getBlockCount();
+    for (int row = 1; row <= count; ++row) {
+        const KnobBoolPtr enable = _imp->rows.getKnob<KnobBool>(row, kUSDGraftRowEnable);
+        if (!enable || !enable->getValueAtTime(time, 0, view)) {
+            continue;
+        }
+        const KnobStringPtr sourceKnob = _imp->rows.getKnob<KnobString>(row, kUSDGraftRowSourcePath);
+        const KnobStringPtr destinationKnob = _imp->rows.getKnob<KnobString>(row, kUSDGraftRowDestinationPath);
+        Knobs::Row parsed;
+        parsed.number = row;
+        if (!parseSourcePath(sourceKnob ? sourceKnob->getValueAtTime(time, 0, view) : std::string(), row, &parsed.sourcePath, errorMessage)) {
+            return false;
+        }
+        if (parsed.sourcePath.IsEmpty()) {
+            continue;
+        }
+        PXR_NS::SdfPath destination;
+        if (!parseDestinationPath(destinationKnob ? destinationKnob->getValueAtTime(time, 0, view) : std::string(), knobs->primPath, row, &destination, errorMessage)) {
+            return false;
+        }
+        parsed.graftedPath = destinationAsParent ? destination.AppendChild(parsed.sourcePath.GetNameToken()) : destination;
+        if (parsed.graftedPath.IsAbsoluteRootPath()) {
+            *errorMessage = tr("%1 would graft %2 at /: give it a Destination Path, a Prim Path, or turn on Destination As Parent.").arg(rowName(row), QString::fromStdString(parsed.sourcePath.GetString())).toStdString();
+
+            return false;
+        }
+        knobs->rows.push_back(parsed);
+    }
+
+    knobs->key = std::string(knobs->makeUnique ? "u" : "c");
+    for (const Knobs::Row& row : knobs->rows) {
+        knobs->key += '\n' + row.sourcePath.GetString() + '\t' + row.graftedPath.GetString();
+    }
+
+    return true;
+} // USDGraft::readKnobs
+
+bool
+USDGraft::getGrafts(double time,
+                    ViewIdx view,
+                    U64 context,
+                    std::vector<std::pair<std::string, std::string>>* grafts) const
+{
+    grafts->clear();
+    Knobs knobs;
+    std::string error;
+    if (!readKnobs(time, view, &knobs, &error) || knobs.rows.empty()) {
+        return false;
+    }
+    if (_imp->grafts.find(context, knobs.key, grafts)) {
+        return !grafts->empty();
+    }
+    std::set<PXR_NS::SdfPath> taken;
+    GraftList resolved;
+    for (const Knobs::Row& row : knobs.rows) {
+        const PXR_NS::SdfPath grafted = knobs.makeUnique ? uniquePath(row.graftedPath, taken, PXR_NS::UsdStageRefPtr()) : row.graftedPath;
+        taken.insert(grafted);
+        resolved.push_back(std::make_pair(row.sourcePath, grafted));
+    }
+    *grafts = toGraftText(resolved);
+
+    return !grafts->empty();
+}
+
+std::string
+USDGraft::mapToInputPath(int inputNb,
+                         const std::string& outputPath) const
+{
+    if (((inputNb != 0) && (inputNb != 1)) || !PXR_NS::SdfPath::IsValidPathString(outputPath)) {
+        return std::string();
+    }
+    const PXR_NS::SdfPath path(outputPath);
+    if (!path.IsAbsolutePath()) {
+        return std::string();
+    }
+    GraftTextList text;
+    getGrafts(getCurrentTime(), ViewIdx(0), SceneEvaluationContext::current().id, &text);
+    // The deepest graft holding the path wins, the first row among equals.
+    const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>* holder = nullptr;
+    const GraftList grafts = toGraftList(text);
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& graft : grafts) {
+        if (path.HasPrefix(graft.second) && (!holder || (graft.second.GetPathElementCount() > holder->second.GetPathElementCount()))) {
+            holder = &graft;
+        }
+    }
+    if (!holder) {
+        return (inputNb == 0) ? outputPath : std::string();
+    }
+    if (inputNb == 0) {
+        return std::string();
+    }
+
+    return path.ReplacePrefix(holder->second, holder->first).GetString();
+}
+
+SceneEvaluationContext
+USDGraft::getSceneInputContext(int inputNb,
+                               const SceneEvaluationContext& ctx,
+                               double time,
+                               ViewIdx view) const
+{
+    GraftTextList grafts;
+    if ((inputNb != 1) || !getGrafts(time, view, ctx.id, &grafts)) {
+        return ctx;
+    }
+    // One move per row, united: the rows are no nested moves, and two may share a source.
+    SceneLoadSetPtr loadSet;
+    bool first = true;
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& graft : toGraftList(grafts)) {
+        const SceneLoadSetPtr mapped = SceneOps::mapMovesLoadSet(ctx.loadSet, GraftList(1, graft));
+        loadSet = first ? mapped : SceneLoadSet::unite(loadSet, mapped);
+        first = false;
+    }
+
+    return SceneEvaluationContext(ctx.id, loadSet);
+}
+
+void
+USDGraft::mapSceneInputReach(int inputNb,
+                             double time,
+                             ViewIdx view,
+                             const std::vector<std::string>& in,
+                             std::vector<std::string>* out) const
+{
+    GraftTextList grafts;
+    if ((inputNb != 1) || !getGrafts(time, view, SceneEvaluationContext::current().id, &grafts)) {
+        *out = in;
+
+        return;
+    }
+    std::set<std::string> united;
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& graft : toGraftList(grafts)) {
+        std::vector<std::string> mapped;
+        SceneOps::mapMovesReach(GraftList(1, graft), in, &mapped);
+        united.insert(mapped.begin(), mapped.end());
+    }
+    out->assign(united.begin(), united.end());
+}
+
+StatusEnum
+USDGraft::renderScene(const SceneRenderActionArgs& args,
+                      ScenePayload* outputScene,
+                      std::string* errorMessage)
+{
+    const auto fail = [this, errorMessage]() {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    };
+
+    Knobs knobs;
+    if (!readKnobs(args.time, args.view, &knobs, errorMessage)) {
+        return fail();
+    }
+    const ScenePayload main = args.getInputScene(0);
+    const ScenePayload source = args.getInputScene(1);
+    Implementation::GraftMemo::Entry memoEntry;
+    memoEntry.context = args.context.id;
+    memoEntry.key = knobs.key;
+    if (knobs.rows.empty() || source.isEmpty()) {
+        *outputScene = main;
+        _imp->grafts.store(memoEntry);
+        clearPersistentMessage(false);
+
+        return eStatusOK;
+    }
+
+    const SceneEvaluationContext& mainContext = args.getInputContext(0);
+    const SceneEvaluationContext& sourceContext = args.getInputContext(1);
+    SceneQueryPool::Lease sourceLease = SceneQueryPool::instance().borrow(source, sourceContext.loadSet, errorMessage);
+    const PXR_NS::UsdStageRefPtr sourceStage = sourceLease.isValid() ? sourceLease.getStage() : PXR_NS::UsdStageRefPtr();
+    if (!sourceStage) {
+        if (errorMessage->empty()) {
+            *errorMessage = tr("USD could not compose the Source scene.").toStdString();
+        }
+
+        return fail();
+    }
+    SceneQueryPool::Lease mainLease;
+    PXR_NS::UsdStageRefPtr mainStage;
+    if (!main.isEmpty()) {
+        mainLease = SceneQueryPool::instance().borrow(main, mainContext.loadSet, errorMessage);
+        mainStage = mainLease.isValid() ? mainLease.getStage() : PXR_NS::UsdStageRefPtr();
+        if (!mainStage) {
+            if (errorMessage->empty()) {
+                *errorMessage = tr("USD could not compose the Main scene.").toStdString();
+            }
+
+            return fail();
+        }
+    }
+
+    QStringList warnings;
+    std::set<PXR_NS::SdfPath> taken;
+    std::vector<SceneGraftPrim> toGraft;
+    std::vector<int> graftRows;
+    std::vector<std::string> sourceReach;
+    std::vector<std::string> mainReach;
+    for (const Knobs::Row& row : knobs.rows) {
+        sourceReach.push_back(row.sourcePath.GetString());
+        const PXR_NS::UsdPrim prim = sourceStage->GetPrimAtPath(row.sourcePath);
+        if (!prim || !prim.IsDefined()) {
+            warnings.push_back(tr("%1: the Source scene has no prim at %2, so the row grafts nothing.").arg(rowName(row.number), QString::fromStdString(row.sourcePath.GetString())));
+            continue;
+        }
+        const PXR_NS::SdfPath grafted = knobs.makeUnique ? uniquePath(row.graftedPath, taken, mainStage) : row.graftedPath;
+        taken.insert(grafted);
+        mainReach.push_back(grafted.GetParentPath().GetString());
+        SceneGraftPrim graft;
+        graft.inputIndex = 0;
+        graft.sourcePath = row.sourcePath;
+        graft.graftedPath = grafted;
+        toGraft.push_back(graft);
+        graftRows.push_back(row.number);
+    }
+    if (sourceContext.reach) {
+        sourceContext.reach->add(sourceReach);
+    }
+    if (mainContext.reach && !mainReach.empty()) {
+        mainContext.reach->add(mainReach);
+    }
+
+    // The ancestors each graft lacks, up to the first one the Main scene or another graft holds.
+    std::vector<ParentSpec> parents;
+    std::set<PXR_NS::SdfPath> parentPaths;
+    const PXR_NS::TfToken kindToken = getKindToken(knobs.kind);
+    for (const SceneGraftPrim& graft : toGraft) {
+        std::vector<ParentSpec> chain;
+        bool unknown = false;
+        for (PXR_NS::SdfPath above = graft.graftedPath.GetParentPath(); !above.IsEmpty() && !above.IsAbsoluteRootPath(); above = above.GetParentPath()) {
+            const bool grafted = std::any_of(toGraft.begin(), toGraft.end(), [&above](const SceneGraftPrim& other) {
+                return above.HasPrefix(other.graftedPath);
+            });
+            if (grafted || parentPaths.count(above)) {
+                break;
+            }
+            if (const PXR_NS::UsdPrim existing = mainStage ? mainStage->GetPrimAtPath(above) : PXR_NS::UsdPrim()) {
+                // A prim inside a payload that is not loaded is not on the stage at all, so the
+                // ancestor may well exist there.
+                unknown = !existing.IsLoaded();
+                break;
+            }
+            ParentSpec spec;
+            spec.path = above;
+            if (above == knobs.primPath) {
+                spec.kind = kindToken;
+            }
+            chain.insert(chain.begin(), spec);
+        }
+        if (unknown) {
+            continue;
+        }
+        for (const ParentSpec& spec : chain) {
+            parentPaths.insert(spec.path);
+            parents.push_back(spec);
+        }
+    }
+
+    ScenePayload base = main;
+    if (!parents.empty()) {
+        const PXR_NS::SdfSpecifier specifier = (knobs.parentSpecifier == (int)eParentSpecifierOver) ? PXR_NS::SdfSpecifierOver : PXR_NS::SdfSpecifierDef;
+        const std::string typeName = getParentTypeName(knobs.parentType);
+        ContentHasher facts;
+        SceneNodeAuthoring::appendUpstreamMetadata(main, &facts);
+        facts.appendI64((std::int64_t)specifier);
+        facts.appendString(typeName);
+        facts.appendU64(parents.size());
+        for (const ParentSpec& parent : parents) {
+            facts.appendString(parent.path.GetString());
+            facts.appendString(parent.kind.GetString());
+        }
+        SceneLayerMemo::AuthorFunc author = [parents, specifier, typeName](const SceneLayerEdit& edit,
+                                                                           std::string* error) {
+            SceneNodeAuthoring::authorLayerMetadata(edit);
+
+            return authorParents(edit.layer, parents, specifier, typeName, error);
+        };
+        SceneLayerReads reads;
+        reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+        reads.factsDigest = facts.finalize();
+        reads.frameRange = false;
+        if (!emitSceneLayer(main, reads, author, &base, errorMessage)) {
+            return fail();
+        }
+    }
+
+    const AppInstancePtr app = getApp();
+    SceneGraftPrimsArgs graftArgs;
+    graftArgs.inputs.push_back(source);
+    graftArgs.grafts = toGraft;
+    graftArgs.base = base;
+    graftArgs.passThroughRoot = app ? app->getProject()->getProjectMaterialsScope(args.time, args.view) : std::string();
+    graftArgs.carryInputMetadata = false;
+    graftArgs.layerTag = getScriptName_mt_safe();
+    graftArgs.author = getNode();
+    graftArgs.inputContexts.push_back(sourceContext);
+    std::vector<SceneRootGraft> grafted;
+    std::vector<SceneUnmappedLink> unmapped;
+    if (toGraft.empty()) {
+        *outputScene = base;
+    } else if (!SceneOps::graftPrims(graftArgs, &_imp->graftMemo, outputScene, &grafted, &unmapped, errorMessage)) {
+        if (errorMessage->empty()) {
+            *errorMessage = tr("Could not graft the Source prims.").toStdString();
+        }
+
+        return fail();
+    }
+
+    GraftList authored;
+    for (std::size_t i = 0; i < toGraft.size(); ++i) {
+        const SceneGraftPrim& graft = toGraft[i];
+        const bool found = std::any_of(grafted.begin(), grafted.end(), [&graft](const SceneRootGraft& root) {
+            return !root.passedThrough && (root.sourcePath == graft.sourcePath.GetString()) && (root.graftedPath == graft.graftedPath.GetString());
+        });
+        if (found) {
+            authored.push_back(std::make_pair(graft.sourcePath, graft.graftedPath));
+        } else {
+            warnings.push_back(tr("%1: the Source scene has no prim at %2, so the row grafts nothing.").arg(rowName(graftRows[i]), QString::fromStdString(graft.sourcePath.GetString())));
+        }
+    }
+    for (const SceneUnmappedLink& link : unmapped) {
+        warnings.push_back(tr("%1 points to %2, which no row grafts, so the link is dropped.").arg(QString::fromStdString(link.propertyPath), QString::fromStdString(link.targetPath)));
+    }
+    memoEntry.grafts = toGraftText(authored);
+    _imp->grafts.store(memoEntry);
+
+    if (!warnings.isEmpty()) {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+    } else {
+        clearPersistentMessage(false);
+    }
+
+    return eStatusOK;
+} // USDGraft::renderScene
+
+NATRON_NAMESPACE_EXIT

@@ -68,7 +68,6 @@ makeSerialization()
     Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
 
     serialization->scriptName = "Vanished1";
-    serialization->label = "Vanished1";
     serialization->pluginID = "com.example.NotInstalled";
     serialization->pluginMajorVersion = 3;
     serialization->pluginMinorVersion = 7;

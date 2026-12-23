@@ -439,8 +439,8 @@ protected:
         NodeGroup* group = groupOf(graph);
         ASSERT_TRUE(group != nullptr);
         EXPECT_EQ(2, group->getNInputs());
-        EXPECT_EQ("Input 0", group->getInputLabel(0));
-        EXPECT_EQ("Input 1", group->getInputLabel(1));
+        EXPECT_EQ("Input0", group->getInputLabel(0));
+        EXPECT_EQ("Input1", group->getInputLabel(1));
         for (int i = 0; i < 2; ++i) {
             const NodePtr input = group->getGroupInputNode(i);
             ASSERT_TRUE(input != NULL) << i;

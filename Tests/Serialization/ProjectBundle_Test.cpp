@@ -113,7 +113,6 @@ makeRotoNode()
 {
     Serialization::NodeSerializationPtr node = std::make_shared<Serialization::NodeSerialization>();
     node->scriptName = "RotoPaint1";
-    node->label = "RotoPaint1";
     node->pluginID = "RotoPaint";
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;
@@ -150,7 +149,6 @@ makeTrackerNode()
 {
     Serialization::NodeSerializationPtr node = std::make_shared<Serialization::NodeSerialization>();
     node->scriptName = "Tracker1";
-    node->label = "Tracker1";
     node->pluginID = "Tracker";
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;

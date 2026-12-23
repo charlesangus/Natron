@@ -47,11 +47,13 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
@@ -873,6 +875,27 @@ TEST_F(SceneGizmoDragTest, OnlyTheNodeHandleToolDrawsTheNodesHandles)
     });
     _viewport->setTransformTool(SceneTransform::eToolNodeHandle);
     EXPECT_EQ(int(SceneTransform::eToolSelect), _viewport->getTransformTool());
+
+    // A paint node's painting is its node handle, which has no transform handles.
+    NodePtr usdPaint = create(PLUGINID_NATRON_USDTEXTUREPAINT);
+    NodePtr geoPaint = create(PLUGINID_NATRON_GEOTEXTUREPAINT);
+    ASSERT_TRUE(usdPaint && geoPaint);
+    EXPECT_TRUE(_viewport->drawsHandleOf(usdPaint));
+    EXPECT_TRUE(_viewport->drawsHandleOf(geoPaint));
+    _viewport->setTransformNodeProvider([usdPaint]() {
+        return usdPaint;
+    });
+    EXPECT_TRUE(_viewport->offersTransformTool(SceneTransform::eToolNodeHandle));
+    _viewport->setTransformTool(SceneTransform::eToolNodeHandle);
+    EXPECT_EQ(int(SceneTransform::eToolNodeHandle), _viewport->getTransformTool());
+    _viewport->refreshTransformHandles();
+    EXPECT_FALSE(_viewport->getRenderer().hasTransformHandles());
+
+    // A USDTexturePaint paints a stage, which geometry is not shown as.
+    _viewport->setGeometryContext(true);
+    EXPECT_FALSE(_viewport->drawsHandleOf(usdPaint));
+    EXPECT_TRUE(_viewport->drawsHandleOf(geoPaint));
+    _viewport->setGeometryContext(false);
 }
 
 TEST_F(SceneGizmoDragTest, NoHandlesWithoutAMatchOrANode)

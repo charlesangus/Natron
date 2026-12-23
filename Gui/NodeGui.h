@@ -131,6 +131,9 @@ public:
 
     void refreshPosition(const QPointF & center);
 
+    // Whether the badge is shown and its disc, rim included, holds scenePos.
+    bool containsScenePos(const QPointF& scenePos) const;
+
     // The badge's ellipse, in the decorations item's coordinates.
     QRectF rect() const;
 
@@ -629,6 +632,22 @@ public:
 
     void setOverlayLocked(bool locked);
 
+    /**
+     * @brief Shows the merge conflict badge while count, the project's unresolved merge conflicts
+     * about this node, is not zero.
+     **/
+    void setMergeConflictCount(std::size_t count);
+    bool isMergeConflictBadgeShown() const;
+    bool isLinkedNodeBadgeShown() const;
+    // Hides the merge conflict badge while the Gui shows a graph comparison, shows it again after.
+    void refreshMergeConflictBadge();
+    bool isMergeConflictBadgeAt(const QPointF& scenePos) const;
+
+    // The marker on a node the graph comparison shows as changed, clicked to review the changes.
+    void setChangeMarkerShown(bool shown);
+    bool isChangeMarkerShown() const;
+    bool isChangeMarkerAt(const QPointF& scenePos) const;
+
     virtual void refreshStateIndicator();
     virtual void exportGroupAsPythonScript() OVERRIDE FINAL;
 
@@ -848,6 +867,8 @@ protected:
         eNodeBadgeLinkedNode,
         eNodeBadgePassThrough,
         eNodeBadgeTemplate,
+        eNodeBadgeMergeConflict,
+        eNodeBadgeChangeMarker,
         eNodeBadgeForcedFallback,
     };
 
@@ -1191,9 +1212,9 @@ private:
 
     void refreshAttachedEdgesAndLinks(bool refreshEdgesNow = true);
 
-    void setNameItemHtml(const QString & name, const QString & label);
+    void setNameItemHtml(const QString& label);
 
-    void setNameItemHtmlNow(const QString& name, const QString& label);
+    void setNameItemHtmlNow(const QString& label);
 
     void togglePreview_internal(bool refreshPreview = true);
 
@@ -1259,8 +1280,6 @@ private:
     bool _selected;
     mutable QMutex _selectedMutex;
 
-    /*A pointer to the graphical text displaying the name.*/
-    bool _settingNameFromGui;
     bool _panelOpenedBeforeDeactivate;
     NodeGraphPixmapItem* _pluginIcon;
     QGraphicsRectItem* _pluginIconFrame;
@@ -1320,7 +1339,7 @@ private:
     // their end, from the last name and label it was given.
     bool _initializingGui = false;
     bool _nameItemHtmlDeferred = false;
-    QString _deferredName, _deferredLabel;
+    QString _deferredLabel;
     NodeGuiIndicatorPtr _streamIssuesWarning;
     NodeGuiDisabledCross* _disabledCross;
     NodeGuiDecorations* _indicatorLayer;
@@ -1434,6 +1453,9 @@ private:
     bool _overlayLocked;
     NodeGuiIndicatorPtr _availableViewsIndicator;
     NodeGuiIndicatorPtr _passThroughIndicator;
+    NodeGuiIndicatorPtr _mergeConflictIndicator;
+    std::size_t _mergeConflictCount;
+    NodeGuiIndicatorPtr _changeMarkerIndicator;
     NodeWPtr _identityInput;
     bool identityStateSet;
     NATRON_PYTHON_NAMESPACE::PyModalDialog* _activeNodeCustomModalDialog;

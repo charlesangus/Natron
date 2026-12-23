@@ -180,9 +180,10 @@ try:
             return None
         return ys[0] - (ys[1] - ys[0]) / 2.0
 
-    def check_title(graph, node, name, label, zoom):
-        node.setLabel(label)
+    def check_title(graph, node, parent_name, label, zoom):
+        check(node.setScriptName(label), "zoom %g: renamed the node to %r" % (zoom, label))
         QApplication.processEvents()
+        name = "%s.%s" % (parent_name, node.getScriptName())
         titles = items_of(graph, "title", name)
         if not check(len(titles) == 1, "zoom %g: the node has one title item" % zoom):
             return None
@@ -285,13 +286,13 @@ try:
         graph = graph_of(builder)
         bsdf, bsdf_id, bsdf_manifest = shaders[0]
         bsdf_name = "%s.%s" % (builder.getScriptName(), bsdf.getScriptName())
-        original_label = bsdf.getLabel()
+        original_name = bsdf.getScriptName()
 
         gt.section("title")
         for zoom in ZOOMS:
             set_zoom(graph, zoom)
             frame(graph, bsdf)
-            text = check_title(graph, bsdf, bsdf_name, LONG_LABEL, zoom)
+            text = check_title(graph, bsdf, builder.getScriptName(), LONG_LABEL, zoom)
             yield ("sleep", SETTLE_MS)
             gt.shot("shader_graph_nodes_long_title_%g.png" % zoom)
             if text is not None:
@@ -299,10 +300,10 @@ try:
                       "zoom %g: the long label is elided (drawn %r)" % (zoom, text))
         set_zoom(graph, 1.0)
         long_width = node_rect(bsdf)[2]
-        text = check_title(graph, bsdf, bsdf_name, SHORT_LABEL, 1.0)
+        text = check_title(graph, bsdf, builder.getScriptName(), SHORT_LABEL, 1.0)
         check(text == SHORT_LABEL, "a short label is drawn whole (drawn %r)" % text)
         check(node_rect(bsdf)[2] <= long_width, "renaming to a short label does not widen the node")
-        bsdf.setLabel(original_label)
+        bsdf.setScriptName(original_name)
         QApplication.processEvents()
 
         gt.section("label")

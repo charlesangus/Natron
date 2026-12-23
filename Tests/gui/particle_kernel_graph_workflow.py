@@ -237,8 +237,8 @@ try:
         inputs = children(builder, PARTICLE_INPUT)
         require(len(inputs) == 2, "the graph holds two particle Input nodes (got %d)" % len(inputs))
         labels = [n.getLabel() for n in inputs]
-        require(sorted(labels) == ["Input 0", "Input 1"], "the graph's Inputs are Input 0 and Input 1 (got %r)" % labels)
-        context = inputs[labels.index("Input 0")]
+        require(sorted(labels) == ["Input0", "Input1"], "the graph's Inputs are Input0 and Input1 (got %r)" % labels)
+        context = inputs[labels.index("Input0")]
         check(not children(builder, PARTICLE_CONTEXT), "the new graph holds no Context")
         check(not children(builder, "kernel_Output"), "the graph holds no geometry Output")
         rects = [node_rect(n) for n in inputs + [output]]

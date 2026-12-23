@@ -1,0 +1,135 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Pyro_PyroFieldWrangle_h
+#define Engine_Nodes_Pyro_PyroFieldWrangle_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Kernel/KernelLexer.h"
+#include "Engine/Kernel/KernelTypes.h"
+#include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
+
+#define PLUGINID_NATRON_PYROFIELDWRANGLE "PyroFieldWrangle"
+
+#define kPyroFieldWrangleParamGroup "group"
+#define kPyroFieldWrangleParamSnippet "snippet"
+#define kPyroFieldWrangleParamWritableFields "writableFields"
+#define kPyroFieldWrangleParamCreateParameters "createParameters"
+
+NATRON_NAMESPACE_ENTER
+
+struct PyroFieldKernelLayout;
+
+inline constexpr int kPyroFieldWrangleSideInput = 1;
+
+inline constexpr InputSpec kPyroFieldWrangleInputs[] = {
+    InputSpec { .label = "Input", .kind = eDataKindNetwork, .optional = true },
+    InputSpec { .label = "Side Input", .kind = eDataKindGeometry, .optional = true },
+};
+
+constexpr NodeSpec
+pyroFieldWrangleSpec()
+{
+    NodeSpec spec = PyroMicrosolverNode::makeSpec(PLUGINID_NATRON_PYROFIELDWRANGLE, "PyroFieldWrangle",
+                                                  "Runs a geometry kernel language snippet once per active voxel each substep, "
+                                                  "reading and writing the simulation's fields by name. Chain it on the Forces "
+                                                  "input of a PyroSolver.");
+    spec.inputs = kPyroFieldWrangleInputs;
+
+    return spec;
+}
+
+class PyroFieldWrangle
+    : public PyroMicrosolverNode {
+public:
+    static constexpr NodeSpec kNodeSpec = pyroFieldWrangleSpec();
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new PyroFieldWrangle(node);
+    }
+
+    explicit PyroFieldWrangle(NodePtr node);
+
+    virtual ~PyroFieldWrangle();
+
+    /**
+     * @brief Null for a blank snippet. Throws std::runtime_error with the line and column of a
+     * snippet that does not compile against the fields of inputs.field, after posting it on the node.
+     **/
+    virtual PyroMicrosolverStepConstPtr makeStep(double substepTime,
+                                                 ViewIdx view,
+                                                 const PyroMicrosolverInputs& inputs) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual std::vector<int> sideInputs() const OVERRIDE FINAL;
+
+    /** @brief As geoWrangleCreateParameters() for the node's snippet. Main thread only. */
+    std::vector<std::string> createParameters();
+
+private:
+    struct Compiled {
+        std::shared_ptr<const KernelProgram> program;
+        KernelCompileError error;
+    };
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    std::shared_ptr<const Compiled> compile(const std::string& snippet,
+                                            const PyroFieldKernelLayout& layout,
+                                            const GeoKernelParameters& parameters) const;
+    void postError(const std::string& message) const;
+    void clearError() const;
+
+    KnobStringWPtr _group;
+    KnobStringWPtr _snippet;
+    KnobStringWPtr _writableFields;
+    KnobButtonWPtr _createParameters;
+
+    // One entry per layout key: the layout changes as the snippet's new fields become resident.
+    mutable std::mutex _compiledLock;
+    mutable std::vector<std::pair<std::string, std::shared_ptr<const Compiled>>> _compiled;
+
+    // Whether makeStep() posted the message on the node, so that a good compile clears only its own.
+    mutable std::atomic<bool> _errorPosted { false };
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Pyro_PyroFieldWrangle_h

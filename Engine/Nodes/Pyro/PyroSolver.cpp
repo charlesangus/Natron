@@ -3285,6 +3285,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                     const std::string& name = chained.name;
                     PyroMicrosolverInputs inputs;
                     inputs.secondsPerFrame = secondsPerFrame;
+                    inputs.field = &field;
                     inputs.geometry.resize((std::size_t)microsolver->getNInputs());
                     inputs.tiles.resize(inputs.geometry.size());
                     for (const int side : microsolver->sideInputs()) {

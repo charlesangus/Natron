@@ -86,6 +86,15 @@ public:
     virtual std::optional<KernelVariable> builtinVariable(std::string_view name) const = 0;
 
     virtual KernelBindResult bindAttribute(const KernelAttributeRequest& request) const = 0;
+    /**
+     * @brief The type an @ name written without a type prefix takes when the context knows it, such
+     * as that of a field it holds; nothing leaves it to the language's well-known names.
+     **/
+    virtual std::optional<KernelType> attributeType(std::string_view /*name*/,
+                                                    std::int32_t /*input*/) const
+    {
+        return std::nullopt;
+    }
 
     /**
      * @brief Appends the overloads of the function name the context provides, if any. Overloads

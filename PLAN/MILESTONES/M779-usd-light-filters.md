@@ -42,7 +42,7 @@ Acceptance sketch:
   - size: M
 
 ## Phase 2.1: USDLightFilter node
-- [ ] M779.P2.T1 — USDLightFilter node: prim path, generic type, transform
+- [ ] M779.P2.T1 — USDLightFilter node: prim path, generic type, transform (committed, awaiting gate)
   - files: Engine/Nodes/Scene/USDLightFilter.{h,cpp,reg.inc} (new), Tests/Scene/USDLightFilter_Test.cpp (new)
   - approach: A scene source like USDLight: PLUGIN_GROUP_USD_LIGHTS, Prim Path defaulting to `/USDLightFilter1` and following renames (USDLight.cpp:197-218), Transform group as in USDLight, Type choice starting with "Light Filter" (UsdLuxLightFilter). Labels equal readable script names.
   - verify: the unit test authors the prim, the transform and a rename-follow

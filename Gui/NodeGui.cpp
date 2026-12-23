@@ -138,6 +138,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
+#include "Serialization/Merge/MergeConflict.h"
 #include "Serialization/NodeSerialization.h"
 
 #define NATRON_STATE_INDICATOR_OFFSET 5
@@ -201,6 +202,47 @@ makeChainLinkIcon(double diameter)
     rotation.rotate(-45.);
 
     return rotation.map(icon);
+}
+
+/**
+ * @brief An exclamation mark centred on (0,0), sized for a badge of the given diameter and meant to
+ * be stroked with round caps, which turn its zero-length lower stroke into the dot.
+ **/
+static QPainterPath
+makeWarningIcon(double diameter)
+{
+    const double rad = diameter / 2.;
+    QPainterPath icon;
+    icon.moveTo(0., -0.5 * rad);
+    icon.lineTo(0., 0.1 * rad);
+    icon.moveTo(0., 0.45 * rad);
+    icon.lineTo(0., 0.45 * rad);
+
+    return icon;
+}
+
+// Where the merge conflict badge sits: on the top edge, left of the expression badge at the
+// top-right corner.
+static QPointF
+mergeConflictBadgeCenter(const QPointF& topRight)
+{
+    const double offset = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2. + TO_DPIX(NATRON_LINK_BADGE_DIAMETER) / 2. + TO_DPIX(2);
+
+    return QPointF(topRight.x() - offset, topRight.y());
+}
+
+// A delta, for what changed.
+static QPainterPath
+makeChangeIcon(double diameter)
+{
+    const double rad = diameter / 2.;
+    QPainterPath icon;
+    icon.moveTo(0., -0.42 * rad);
+    icon.lineTo(0.42 * rad, 0.32 * rad);
+    icon.lineTo(-0.42 * rad, 0.32 * rad);
+    icon.closeSubpath();
+
+    return icon;
 }
 
 /**
@@ -427,7 +469,6 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _graph(NULL)
     , _internalNode()
     , _selected(false)
-    , _settingNameFromGui(false)
     , _panelOpenedBeforeDeactivate(false)
     , _pluginIcon(NULL)
     , _pluginIconFrame(NULL)
@@ -490,6 +531,9 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _overlayLocked(false)
     , _availableViewsIndicator()
     , _passThroughIndicator()
+    , _mergeConflictIndicator()
+    , _mergeConflictCount(0)
+    , _changeMarkerIndicator()
     , identityStateSet(false)
 {
 }
@@ -512,7 +556,7 @@ NodeGui::initialize(NodeGraph* dag,
 
     internalNode->setNodeGuiPointer(thisAsShared);
 
-    QObject::connect( internalNode.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInternalNameChanged(QString)) );
+    QObject::connect(internalNode.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInternalNameChanged(QString)));
     QObject::connect( internalNode.get(), SIGNAL(refreshEdgesGUI()), this, SLOT(refreshEdges()) );
     QObject::connect( internalNode.get(), SIGNAL(knobsInitialized()), this, SLOT(initializeKnobs()) );
     QObject::connect( internalNode.get(), SIGNAL(inputsInitialized()), this, SLOT(initializeInputs()) );
@@ -644,7 +688,7 @@ NodeGui::initialize(NodeGraph* dag,
 
     _initializingGui = false;
     if (_nameItemHtmlDeferred) {
-        setNameItemHtml(_deferredName, _deferredLabel);
+        setNameItemHtml(_deferredLabel);
     }
 } // initialize
 
@@ -904,7 +948,7 @@ NodeGui::restoreStateAfterCreation()
         replaceLineBreaksWithHtmlParagraph(_nodeLabel);
     }
     ///Refresh the name in the line edit
-    onInternalNameChanged( QString::fromUtf8( internalNode->getLabel().c_str() ) );
+    onInternalNameChanged(QString::fromUtf8(internalNode->getScriptName().c_str()));
     onLayerSelectionChanged();
     internalNode->refreshIdentityState();
     onPersistentMessageChanged();
@@ -1323,7 +1367,7 @@ NodeGui::createGui()
 
 
     _nameItem = new NodeGraphTextItem(getDagGui(), this, false);
-    _nameItem->setPlainText( QString::fromUtf8( node->getLabel().c_str() ) );
+    _nameItem->setPlainText(QString::fromUtf8(node->getScriptName().c_str()));
     // setNameItemHtml() re-picks this against the real body colour as soon as the category
     // colour is known; until then, fall back to black against the still-undetermined body.
     QColor initialCategoryColor;
@@ -1401,6 +1445,26 @@ NodeGui::createGui()
                                                                             NATRON_NAMESPACE::WhiteSpaceNormal));
     _linkedNodeIndicator->setActive(false);
 
+    _mergeConflictIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeWarningIcon(linkDiam), mergeConflictBadgeCenter(bbox.topRight()), linkDiam,
+                                                       QColor(232, 160, 20), QColor(30, 30, 30)));
+    _mergeConflictIndicator->setActive(false);
+    _changeMarkerIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeChangeIcon(linkDiam), mergeConflictBadgeCenter(bbox.topRight()), linkDiam,
+                                                      QColor(255, 176, 30), QColor(30, 30, 30)));
+    _changeMarkerIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("This node differs from the compared version. Click to review the changes."),
+                                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
+    _changeMarkerIndicator->setActive(false);
+    {
+        const std::string nodeId = node->getNodeId();
+        std::size_t conflicts = 0;
+        if (!nodeId.empty()) {
+            for (const Serialization::MergeConflict& conflict : node->getApp()->getProject()->getMergeConflicts()) {
+                if (conflict.nodeId == nodeId) {
+                    ++conflicts;
+                }
+            }
+        }
+        setMergeConflictCount(conflicts);
+    }
     if (node->hasTemplateDisplayKnob()) {
         const double ringDiam = templateBadgeDiameter();
         _templateIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeRingIcon(ringDiam), bbox.bottomLeft(), ringDiam,
@@ -2800,6 +2864,8 @@ NodeGui::badgeDiameter(NodeBadgeEnum badge)
         return TO_DPIX(NATRON_MESSAGE_BADGE_DIAMETER);
     case eNodeBadgeLinkedNode:
     case eNodeBadgeTemplate:
+    case eNodeBadgeMergeConflict:
+    case eNodeBadgeChangeMarker:
         return TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
     case eNodeBadgeForcedFallback:
         return placementBadgeDiameter();
@@ -2838,6 +2904,9 @@ NodeGui::badgeCenter(NodeBadgeEnum badge,
         return bbox.bottomLeft();
     case eNodeBadgePassThrough:
         return bbox.bottomRight();
+    case eNodeBadgeMergeConflict:
+    case eNodeBadgeChangeMarker:
+        return mergeConflictBadgeCenter(bbox.topRight());
     case eNodeBadgeForcedFallback:
         return placementBadgeCenter(bbox, placementBadgeDiameter(), 0);
     case eNodeBadgeTemplate:
@@ -2862,6 +2931,10 @@ NodeGui::badgeIndicator(NodeBadgeEnum badge) const
         return _passThroughIndicator.get();
     case eNodeBadgeTemplate:
         return _templateIndicator.get();
+    case eNodeBadgeMergeConflict:
+        return _mergeConflictIndicator.get();
+    case eNodeBadgeChangeMarker:
+        return _changeMarkerIndicator.get();
     case eNodeBadgeForcedFallback:
         return _forcedFallbackBadge.get();
     case eNodeBadgeMessage:
@@ -2892,6 +2965,8 @@ NodeGui::placeIndicators(const QRectF& bbox,
         eNodeBadgeLinkedNode,
         eNodeBadgePassThrough,
         eNodeBadgeTemplate,
+        eNodeBadgeMergeConflict,
+        eNodeBadgeChangeMarker,
         eNodeBadgeForcedFallback,
     };
     for (NodeBadgeEnum badge : badges) {
@@ -2939,6 +3014,8 @@ NodeGui::getDecorationSceneRects() const
         { "badge:linkedNode", &_linkedNodeIndicator },
         { "badge:passThrough", &_passThroughIndicator },
         { "badge:template", &_templateIndicator },
+        { "badge:mergeConflict", &_mergeConflictIndicator },
+        { "badge:changeMarker", &_changeMarkerIndicator },
         { "badge:forcedFallback", &_forcedFallbackBadge },
     };
     for (const auto& indicator : indicators) {
@@ -4780,6 +4857,20 @@ NodeGuiIndicator::isActive() const
     return _layer->badge(_index).active;
 }
 
+bool
+NodeGuiIndicator::containsScenePos(const QPointF& scenePos) const
+{
+    const NodeGuiDecorations::Badge& b = _layer->badge(_index);
+    if (!b.active || !_layer->isVisible()) {
+        return false;
+    }
+    const QPointF local = _layer->mapFromScene(scenePos);
+    const double rad = b.ellipseRect.width() / 2. + b.ellipsePen.widthF();
+    const QPointF d = local - b.ellipseRect.center();
+
+    return (d.x() * d.x() + d.y() * d.y()) <= rad * rad;
+}
+
 QRectF
 NodeGuiIndicator::rect() const
 {
@@ -5352,7 +5443,7 @@ void
 NodeGui::runDeferredRefreshes(int refreshes)
 {
     if ((refreshes & NodeGraph::eDeferredRefreshName) && _nameItemHtmlDeferred) {
-        setNameItemHtmlNow(_deferredName, _deferredLabel);
+        setNameItemHtmlNow(_deferredLabel);
     }
     if (refreshes & NodeGraph::eDeferredRefreshEdgeLines) {
         for (std::vector<Edge*>::iterator it = _inputEdges.begin(); it != _inputEdges.end(); ++it) {
@@ -5370,27 +5461,26 @@ NodeGui::runDeferredRefreshes(int refreshes)
 }
 
 void
-NodeGui::setNameItemHtml(const QString & name,
-                         const QString & label)
+NodeGui::setNameItemHtml(const QString& label)
 {
     if (_initializingGui || (_graph && _graph->deferNodeRefresh(this, NodeGraph::eDeferredRefreshName))) {
-        _deferredName = name;
         _deferredLabel = label;
         _nameItemHtmlDeferred = true;
 
         return;
     }
-    setNameItemHtmlNow(name, label);
+    setNameItemHtmlNow(label);
 }
 
 void
-NodeGui::setNameItemHtmlNow(const QString& name,
-                            const QString& label)
+NodeGui::setNameItemHtmlNow(const QString& label)
 {
     _nameItemHtmlDeferred = false;
-    if ( !_graph->getGui() || !_nameItem) {
+    NodePtr node = getNode();
+    if (!_graph->getGui() || !_nameItem || !node) {
         return;
     }
+    const QString name = QString::fromUtf8(node->getScriptName().c_str());
 
     NameItemInputs inputs;
     inputs.name = name;
@@ -5569,7 +5659,7 @@ NodeGui::onLayerSelectionChanged()
         return;
     }
     _channelsExtraLabel = extraLayerStr;
-    setNameItemHtml(QString::fromUtf8(internalNode->getLabel().c_str()), _nodeLabel);
+    setNameItemHtml(_nodeLabel);
 }
 
 void
@@ -5591,7 +5681,7 @@ NodeGui::refreshNodeText(const QString & label)
         _nodeLabel = KnobGuiString::removeNatronHtmlTag(_nodeLabel);
     }
     replaceLineBreaksWithHtmlParagraph(_nodeLabel); ///< maybe we should do this in the knob itself when the user writes ?
-    setNameItemHtml(QString::fromUtf8( node->getLabel().c_str() ), _nodeLabel);
+    setNameItemHtml(_nodeLabel);
 
     // For the merge nodes, set its operator icon
     if (node->getPlugin()->getPluginID() == QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE)) {
@@ -5638,6 +5728,10 @@ NodeGui::setCurrentColor(const QColor & c)
     Q_EMIT colorChanged(c);
     refreshCurrentBrush();
     refreshPanelColorIndicator();
+    // A template's hull takes its template node's colour.
+    if (_graph && (QThread::currentThread() == qApp->thread())) {
+        _graph->scheduleLoopBlockRefresh(false);
+    }
 }
 
 void
@@ -5949,11 +6043,7 @@ NodeGui::onParentMultiInstancePositionChanged(int x,
 void
 NodeGui::onInternalNameChanged(const QString & s)
 {
-    if (_settingNameFromGui) {
-        return;
-    }
-
-    setNameItemHtml(s, _nodeLabel);
+    setNameItemHtml(_nodeLabel);
 
     if (_settingsPanel) {
         _settingsPanel->setName(s);
@@ -5973,19 +6063,14 @@ NodeGui::setName(const QString & newName)
     if (!node) {
         return;
     }
-    std::string oldScriptName = node->getScriptName();
     try {
         node->setScriptName(stdName);
     } catch (const std::exception& e) {
         Notifications::error(tr("Rename").toStdString(), tr("Could not set node script-name to ").toStdString() + stdName + ": " + e.what());
         return;
     }
-
-    _settingNameFromGui = true;
-    node->setLabel( newName.toStdString() );
-    _settingNameFromGui = false;
-
-    onInternalNameChanged(newName);
+    // The panel's name field still holds the typed text when it made no rename (same name after sanitising).
+    onInternalNameChanged(QString::fromUtf8(node->getScriptName().c_str()));
 }
 
 void
@@ -6358,6 +6443,69 @@ NodeGui::setOverlayLocked(bool locked)
 {
     assert( QThread::currentThread() == qApp->thread() );
     _overlayLocked = locked;
+}
+
+bool
+NodeGui::isMergeConflictBadgeShown() const
+{
+    return _mergeConflictIndicator && _mergeConflictIndicator->isActive();
+}
+
+bool
+NodeGui::isLinkedNodeBadgeShown() const
+{
+    return _linkedNodeIndicator && _linkedNodeIndicator->isActive();
+}
+
+void
+NodeGui::setMergeConflictCount(std::size_t count)
+{
+    _mergeConflictCount = count;
+    refreshMergeConflictBadge();
+}
+
+void
+NodeGui::refreshMergeConflictBadge()
+{
+    if (!_mergeConflictIndicator) {
+        return;
+    }
+    NodeGraph* graph = getDagGui();
+    Gui* gui = graph ? graph->getGui() : 0;
+    const bool comparing = gui && gui->getGraphComparison();
+    if ((_mergeConflictCount == 0) || comparing) {
+        setIndicatorActive(eNodeBadgeMergeConflict, false);
+
+        return;
+    }
+    const QString tooltip = (_mergeConflictCount == 1) ? tr("This node has an unresolved merge conflict. Click to resolve.")
+                                                       : tr("This node has %1 unresolved merge conflicts. Click to resolve.").arg(_mergeConflictCount);
+    _mergeConflictIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tooltip, NATRON_NAMESPACE::WhiteSpaceNormal));
+    setIndicatorActive(eNodeBadgeMergeConflict, true);
+}
+
+bool
+NodeGui::isMergeConflictBadgeAt(const QPointF& scenePos) const
+{
+    return _mergeConflictIndicator && _mergeConflictIndicator->containsScenePos(scenePos);
+}
+
+void
+NodeGui::setChangeMarkerShown(bool shown)
+{
+    setIndicatorActive(eNodeBadgeChangeMarker, shown);
+}
+
+bool
+NodeGui::isChangeMarkerShown() const
+{
+    return _changeMarkerIndicator && _changeMarkerIndicator->isActive();
+}
+
+bool
+NodeGui::isChangeMarkerAt(const QPointF& scenePos) const
+{
+    return _changeMarkerIndicator && _changeMarkerIndicator->containsScenePos(scenePos);
 }
 
 void

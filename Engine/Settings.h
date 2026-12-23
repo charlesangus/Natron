@@ -121,9 +121,7 @@ public:
 
     // The point of the moved objects that lands on a snap target.
     enum Viewer3DSnapContactEnum {
-        // The middle of the bottom of their combined bounds, along their up axis.
         eViewer3DSnapContactBoundsBottom = 0,
-        // The handles' pivot.
         eViewer3DSnapContactPivot
     };
 

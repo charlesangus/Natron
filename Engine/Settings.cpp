@@ -1493,13 +1493,13 @@ Settings::initializeKnobsViewers()
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption("none", "None", tr("Moves snap only as the Viewer 3D Snap Mode says.").toStdString()));
         entries.push_back(ChoiceOption("surface", "Surface", tr("A move lands on the drawn surface under the pointer.").toStdString()));
-        entries.push_back(ChoiceOption("vertex", "Vertex", tr("A move lands on the drawn mesh point nearest the pointer, within 10 pixels.").toStdString()));
-        entries.push_back(ChoiceOption("edge", "Edge", tr("A move lands on the nearest point of the drawn mesh edge nearest the pointer, within 10 pixels.").toStdString()));
+        entries.push_back(ChoiceOption("vertex", "Vertex", tr("A move lands on the drawn mesh point nearest the pointer, within 10 pixels. Instances are not landed on.").toStdString()));
+        entries.push_back(ChoiceOption("edge", "Edge", tr("A move lands on the nearest point of the drawn mesh edge nearest the pointer, within 10 pixels. Instances are not landed on.").toStdString()));
         _viewer3DSnapTarget->populateChoices(entries);
     }
     _viewer3DSnapTarget->setHintToolTip(tr("What of the scene's drawn geometry moves of the 3D view's transform handles land on while snapping is on. "
                                            "The moved objects' Viewer 3D Snap Contact point goes there; an arrow keeps the move along its axis. "
-                                           "The moved objects themselves are never landed on. Where there is nothing to land on, a move snaps to the grid "
+                                           "The moved objects themselves are never landed on, and Vertex and Edge pass over point instances. Where there is nothing to land on, a move snaps to the grid "
                                            "if the Viewer 3D Snap Mode is Grid, and is free otherwise. Turns and scales are not affected."));
     _viewersTab->addKnob(_viewer3DSnapTarget);
     _viewer3DSnapAlignToNormal = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Snap Align To Normal"));

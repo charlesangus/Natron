@@ -388,6 +388,23 @@ SelectionEngine::getDrawnMesh(const SdfPath& path,
     return true;
 }
 
+std::vector<HdInstancerContext>
+SelectionEngine::instancerContexts(const HdxPickHitVector& hits) const
+{
+    const HdSceneIndexBaseRefPtr scene = sceneInput();
+    if (!scene || hits.empty()) {
+        return std::vector<HdInstancerContext>(hits.size());
+    }
+    std::vector<HdInstancerContext> contexts;
+    contexts.reserve(hits.size());
+    for (const HdxPrimOriginInfo& origin : HdxPrimOriginInfo::FromPickHits(scene, hits)) {
+        contexts.push_back(origin.ComputeInstancerContext());
+    }
+    contexts.resize(hits.size());
+
+    return contexts;
+}
+
 HdSceneIndexBaseRefPtr
 SelectionEngine::sceneInput() const
 {

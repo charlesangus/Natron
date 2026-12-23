@@ -110,6 +110,12 @@ public:
                                    const PXR_NS::SdfPathVector& excluded = PXR_NS::SdfPathVector());
 
     /**
+     * @brief For each of hits, the instancers drawing it, outermost first, each with the instance
+     * hit; empty for a prim drawn once, and for every hit without the selection pass.
+     **/
+    std::vector<PXR_NS::HdInstancerContext> instancerContexts(const PXR_NS::HdxPickHitVector& hits) const;
+
+    /**
      * @brief The mesh drawn at the render index path of a pick hit, as the renderer was given it:
      * its points placed in the world by its prim's transform and those above it, and its faces'
      * point counts and indices. False for any other prim, and without the selection pass.

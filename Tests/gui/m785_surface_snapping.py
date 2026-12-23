@@ -15,6 +15,9 @@ squares) and the box's frame from natronSceneTransformFrame (origin, then X, Y a
 axes) in Local Space. What a move landed on is natronSceneSnapMarker: kind, world point, normal.
 World points are put on screen through natronSceneDrawnView.
 
+Mid-drag, before the marker shot, the drawn image must show the box where the handles are: in the
+framebuffer the box's old place is cleared and the sphere under its new place is covered.
+
 Writes m785-snap-menu.png and m785-surface-marker.png to $NATRON_GUI_TEST_OUT.
 """
 import math
@@ -46,7 +49,7 @@ DRAG_STEPS = 12
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
+    from PySide6.QtGui import QAction, QGuiApplication, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QApplication, QWidget
     from pxr import Gf, Usd, UsdGeom, Vt
 
@@ -287,6 +290,80 @@ try:
         yield settle()
         return ok
 
+    def framebuffer():
+        v = view()
+        image = v.grab().toImage()
+        if image.isNull():
+            origin = v.mapToGlobal(QPoint(0, 0))
+            image = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), v.width(), v.height()).toImage()
+        return image
+
+    def box_rect(f):
+        """The screen rectangle of the unit box with frame f, shrunk about its middle to where the
+        box's silhouette surely covers it, and the whole rectangle."""
+        corners = []
+        for sx in (-0.5, 0.5):
+            for sy in (-0.5, 0.5):
+                for sz in (-0.5, 0.5):
+                    world = [f[i] + sx * unit(f[3:6])[i] + sy * unit(f[6:9])[i] + sz * unit(f[9:12])[i] for i in range(3)]
+                    p = on_screen(world)
+                    if p is None:
+                        return None, None
+                    corners.append(p)
+        xs, ys = [p.x() for p in corners], [p.y() for p in corners]
+        whole = (min(xs), min(ys), max(xs), max(ys))
+        cx, cy = 0.5 * (whole[0] + whole[2]), 0.5 * (whole[1] + whole[3])
+        hw, hh = 0.3 * (whole[2] - whole[0]), 0.3 * (whole[3] - whole[1])
+        return (cx - hw, cy - hh, cx + hw, cy + hh), whole
+
+    def inside(rect, x, y):
+        return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+
+    def rect_pixels(image, rect, skip=None):
+        """The pixels of image in a widget rectangle, outside skip, as (x, y, (r, g, b))."""
+        scale = float(image.width()) / max(1, view().width())
+        out = []
+        y = rect[1]
+        while y <= rect[3]:
+            x = rect[0]
+            while x <= rect[2]:
+                if skip is None or not inside(skip, x, y):
+                    px, py = int(x * scale), int(y * scale)
+                    if 0 <= px < image.width() and 0 <= py < image.height():
+                        c = image.pixelColor(px, py)
+                        out.append((px, py, (c.redF(), c.greenF(), c.blueF())))
+                x += 2.0
+            y += 2.0
+        return out
+
+    def sphere_blue(c):
+        return c[2] > 0.15 and c[2] > 1.3 * c[0] and c[2] > 1.15 * c[1]
+
+    def preview_drawn(before, old_frame):
+        """How the drawn image shows the box mid-drag: the share of its old place that changed
+        since the press, and how much of the sphere under its new place it hides."""
+        f, landed = frame(), marker()
+        if not f or landed is None or not scene_drawn():
+            return None
+        # Placed from where the move landed, so that a drawn box lagging the snap is caught
+        # whatever the handles publish.
+        centre = [p + 0.5 * n for p, n in zip(landed[1], unit(landed[2]))]
+        new_inner, new_whole = box_rect(centre + f[3:12])
+        old_inner, _ = box_rect(old_frame)
+        if new_inner is None or old_inner is None:
+            return None
+        now = framebuffer()
+        old_now = rect_pixels(now, old_inner, new_whole)
+        changed = sum(1 for x, y, c in old_now
+                      if max(abs(a - b) for a, b in zip(c, (before.pixelColor(x, y).redF(), before.pixelColor(x, y).greenF(),
+                                                            before.pixelColor(x, y).blueF()))) > 0.08)
+        blue_before = sum(1 for x, y, c in rect_pixels(before, new_inner) if sphere_blue(c))
+        new_now = rect_pixels(now, new_inner)
+        blue_now = sum(1 for x, y, c in new_now if sphere_blue(c))
+        cleared = float(changed) / len(old_now) if old_now else 1.0
+        covered = float(blue_before - blue_now) / len(new_now) if new_now else 0.0
+        return cleared, covered
+
     def plane_handle():
         pixels = handles()
         if PLANE_Y in pixels:
@@ -401,10 +478,19 @@ try:
         end = on_screen(target[1])
         require(end is not None, "the sphere point is on screen")
         start = plane_handle()
+        old_frame = frame()
+        before = framebuffer()
         press_and_move(v, start, end)
         ok = yield ("until", lambda: marker() is not None and marker()[0] == "surface", POLL_TIMEOUT_S)
         check(ok, "the move over the sphere lands on its surface (%r)" % (marker(),))
-        yield settle()
+
+        def preview_follows():
+            seen = preview_drawn(before, old_frame)
+            return seen is not None and seen[0] >= 0.5 and seen[1] >= 0.3
+
+        ok = yield ("until", preview_follows, POLL_TIMEOUT_S)
+        check(ok, "mid-drag the box is drawn where the handles are: its old place cleared and the sphere "
+              "under its new place hidden (%r)" % (preview_drawn(before, old_frame),))
         shot("m785-surface-marker.png")
         landed = marker()
         release(v, end)

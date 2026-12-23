@@ -1165,8 +1165,9 @@ public:
      * @brief What of the drawn scene a move to the pixel (x, y) of the drag under way lands on, of
      * snap.target's kind, into snap's hit fields: for Surface the nearest surface drawn under the
      * pixel, for Vertex or Edge the drawn mesh point or edge point projected nearest the pixel
-     * within 10 pixels, on a face drawn near it. The prims the drag moves are not landed on.
-     * False, leaving hitKind 0, when nothing is there or the drag is no move of the stage's prims.
+     * within 10 pixels, on a face drawn near it, never on an instance. What the drag moves, its
+     * prims or what setDragSnapExclusion() gives, is not landed on. False, leaving hitKind 0, when
+     * nothing is there or the drag is no translate.
      **/
     bool findSnapTarget(double x, double y, int width, int height, TransformSnap* snap, bool* busy = nullptr);
 
@@ -1183,6 +1184,19 @@ public:
      * xyz, and its axes, row after row. Prims' drags measure their own at beginTransformDrag().
      **/
     void setDragSnapShape(const std::vector<double>& corners, const double axes[9]);
+
+    /**
+     * @brief Whether a snap passes over a pick hit, as what the drag moves: the drawn prim's
+     * path, its face, and the instancers drawing it, outermost first, with the instance of each.
+     **/
+    typedef std::function<bool(const std::string& path, int face, const std::vector<std::pair<std::string, int>>& instancers)> SnapHitFilter;
+
+    /**
+     * @brief For a drag of geometry components or a geometry node's handle, what of the drawn
+     * scene its snaps leave out: the stage paths, with all beneath them, and the pick hits that
+     * rejects returns true for. Set after beginTransformDrag(), which clears it.
+     **/
+    void setDragSnapExclusion(const std::vector<std::string>& paths, const SnapHitFilter& rejects);
 
     // The spacing of the grid as drawn when the drag under way began, in scene units; 0 with none.
     double getDragGridSpacing() const;

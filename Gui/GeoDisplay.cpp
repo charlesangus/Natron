@@ -5071,6 +5071,14 @@ GeoDisplay::setFalloff(std::vector<std::pair<GeoIndex, float>> weights)
 }
 
 bool
+GeoDisplay::isGuidePath(const std::string& path)
+{
+    const std::string root = guideRootPath().GetString();
+
+    return (path.compare(0, root.size(), root) == 0) && ((path.size() == root.size()) || (path[root.size()] == '/'));
+}
+
+bool
 GeoDisplay::isTemplatePath(const std::string& path)
 {
     const std::string prefix = guideRootPath().AppendChild(TfToken(kTemplatePrefix)).GetString();

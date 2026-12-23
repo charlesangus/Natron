@@ -1681,8 +1681,17 @@ ViewerTab::createSceneViewport()
         actions.createFromSelection = [this](const QStringList& paths) {
             SceneSelectionActions::createFromSelection(getGui(), getSceneViewedNode(), paths);
         };
-        actions.pickedInstances = [this](const QStringList& selection) {
-            SceneSelectionActions::setInstancesOnCurrentNode(getGui(), selection);
+        actions.pickedInstances = [this](const QStringList& picked, SceneViewport::SelectionModeEnum mode) {
+            SceneSelectionActions::InstancePickEnum pick = SceneSelectionActions::eInstancePickReplace;
+            if (mode == SceneViewport::eSelectionModeAdd) {
+                pick = SceneSelectionActions::eInstancePickAdd;
+            } else if (mode == SceneViewport::eSelectionModeToggle) {
+                pick = SceneSelectionActions::eInstancePickToggle;
+            }
+            SceneSelectionActions::setInstancesOnCurrentNode(getGui(), picked, pick);
+        };
+        actions.instanceIndexFrame = [this]() {
+            return SceneSelectionActions::instanceIndexFrame(getGui());
         };
         actions.createFromComponents = [this](const GeoDetailConstPtr& detail, const GeoComponentSelection& selection) {
             SceneSelectionActions::createFromComponents(getGui(), getSceneViewedNode(), detail, selection);

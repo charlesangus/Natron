@@ -914,6 +914,10 @@ struct SceneGraphModel::Implementation {
     std::map<SdfPath, std::size_t> owedFetches;
     // Reads of the instances of point instancers that found the stage busy: by instancer, up to how many.
     std::map<SdfPath, std::size_t> owedInstanceFetches;
+    // The project frame and rate instance rows count indices at; no rate counts them at the
+    // instancer's first sample.
+    double instanceIndexFrame = 0.;
+    double instanceIndexRate = 0.;
     bool settleOwed = false;
     // Set while deferred: what refresh(), settleLoads() and refreshDrawStates() were asked for.
     bool deferred = false;
@@ -1286,6 +1290,33 @@ struct SceneGraphModel::Implementation {
         model->endRemoveRows();
     }
 
+    // Reads the protoIndices of the point instancer at path at the instance index frame, and the
+    // leaf names of its prototypes. False when an edit holds the stage.
+    bool readInstancer(const SdfPath& path,
+                       VtIntArray* protoIndices,
+                       std::vector<QString>* prototypeNames)
+    {
+        return source->tryReadStage([&](const SceneStage* sceneStage) {
+            if (!sceneStage || !isListened(sceneStage->getStage())) {
+                return;
+            }
+            const UsdGeomPointInstancer pointInstancer(sceneStage->getStage()->GetPrimAtPath(path));
+            if (!pointInstancer) {
+                return;
+            }
+            const UsdTimeCode time = (instanceIndexRate > 0.)
+                ? UsdTimeCode(SceneOps::frameToTimeCode(sceneStage->getPayload(), instanceIndexFrame, instanceIndexRate))
+                : UsdTimeCode::EarliestTime();
+            pointInstancer.GetProtoIndicesAttr().Get(protoIndices, time);
+            SdfPathVector prototypes;
+            pointInstancer.GetPrototypesRel().GetForwardedTargets(&prototypes);
+            prototypeNames->reserve(prototypes.size());
+            for (const SdfPath& prototype : prototypes) {
+                prototypeNames->push_back(QString::fromStdString(prototype.GetName()));
+            }
+        });
+    }
+
     // Shows the rows of the instances of group up to upTo, a batch at least, reading the
     // instancer first. False, with the read owed, when an edit holds the stage.
     bool fetchInstances(Item* group,
@@ -1299,24 +1330,7 @@ struct SceneGraphModel::Implementation {
         if (!group->instancesRead) {
             VtIntArray protoIndices;
             std::vector<QString> prototypeNames;
-            const bool read = source->tryReadStage([&](const SceneStage* sceneStage) {
-                if (!sceneStage || !isListened(sceneStage->getStage())) {
-                    return;
-                }
-                const UsdGeomPointInstancer pointInstancer(sceneStage->getStage()->GetPrimAtPath(instancer->path));
-                if (!pointInstancer) {
-                    return;
-                }
-                // Indices count from the first time, as an instance selector's do.
-                pointInstancer.GetProtoIndicesAttr().Get(&protoIndices, UsdTimeCode::EarliestTime());
-                SdfPathVector prototypes;
-                pointInstancer.GetPrototypesRel().GetForwardedTargets(&prototypes);
-                prototypeNames.reserve(prototypes.size());
-                for (const SdfPath& prototype : prototypes) {
-                    prototypeNames.push_back(QString::fromStdString(prototype.GetName()));
-                }
-            });
-            if (!read) {
+            if (!readInstancer(instancer->path, &protoIndices, &prototypeNames)) {
                 std::size_t& owed = owedInstanceFetches[instancer->path];
                 owed = std::max(owed, upTo);
                 if (busy) {
@@ -1342,8 +1356,10 @@ struct SceneGraphModel::Implementation {
         return true;
     }
 
-    // Reads the instances of item's Instances row again after an edit of item, keeping as many
-    // rows as showed; drops the Instances row of a prim that is no longer a point instancer.
+    // Reads the instances of item's Instances row again after an edit of item; drops the
+    // Instances row of a prim that is no longer a point instancer. Rows that still have an
+    // instance stay, selection and all, so an edit that leaves the instances as they were costs
+    // a read and a compare.
     void refreshInstances(Item* item)
     {
         if (!item->instancesRow) {
@@ -1355,21 +1371,57 @@ struct SceneGraphModel::Implementation {
             return;
         }
         Item* group = item->instancesRow.get();
-        if (!group->instancesRead) {
+        if (!group->instancesRead || !source) {
             return;
         }
         const std::size_t shown = group->instanceRows;
-        if (shown > 0) {
+        VtIntArray protoIndices;
+        std::vector<QString> prototypeNames;
+        if (!readInstancer(item->path, &protoIndices, &prototypeNames)) {
+            if (shown > 0) {
+                ChangeScope scope(this);
+                model->beginRemoveRows(indexOf(group), 0, (int)shown - 1);
+                group->instanceRows = 0;
+                model->endRemoveRows();
+            }
+            group->instancesRead = false;
+            group->protoIndices = VtIntArray();
+            group->prototypeNames.clear();
+            if (shown > 0) {
+                std::size_t& owed = owedInstanceFetches[item->path];
+                owed = std::max(owed, shown);
+            }
+
+            return;
+        }
+        if ((protoIndices == group->protoIndices) && (prototypeNames == group->prototypeNames)) {
+            return;
+        }
+        const std::size_t kept = std::min(shown, protoIndices.size());
+        if (kept < shown) {
             ChangeScope scope(this);
-            model->beginRemoveRows(indexOf(group), 0, (int)shown - 1);
-            group->instanceRows = 0;
+            model->beginRemoveRows(indexOf(group), (int)kept, (int)shown - 1);
+            group->instanceRows = kept;
             model->endRemoveRows();
         }
-        group->instancesRead = false;
-        group->protoIndices = VtIntArray();
-        group->prototypeNames.clear();
-        if (shown > 0) {
-            fetchInstances(group, shown);
+        group->protoIndices = std::move(protoIndices);
+        group->prototypeNames = std::move(prototypeNames);
+        const QModelIndex groupIndex = indexOf(group);
+        Q_EMIT model->dataChanged(groupIndex, groupIndex.sibling(groupIndex.row(), eColumnCount - 1));
+        if (kept > 0) {
+            Q_EMIT model->dataChanged(model->createIndex(0, 0, group->instanceRow.get()),
+                                      model->createIndex((int)kept - 1, eColumnCount - 1, group->instanceRow.get()));
+        }
+    }
+
+    // refreshInstances() of every point instancer whose instances have been read, under item.
+    void refreshAllInstances(Item* item)
+    {
+        if (item->instancesRow) {
+            refreshInstances(item);
+        }
+        for (const std::unique_ptr<Item>& child : item->children) {
+            refreshAllInstances(child.get());
         }
     }
 
@@ -2464,6 +2516,20 @@ SceneGraphModel::indexOfPath(const QString& path,
     return _imp->indexOf(item);
 }
 
+void
+SceneGraphModel::setInstanceIndexFrame(double frame,
+                                       double framesPerSecond)
+{
+    if ((frame == _imp->instanceIndexFrame) && (framesPerSecond == _imp->instanceIndexRate)) {
+        return;
+    }
+    _imp->instanceIndexFrame = frame;
+    _imp->instanceIndexRate = framesPerSecond;
+    if (!_imp->changing) {
+        _imp->refreshAllInstances(&_imp->root);
+    }
+}
+
 QModelIndex
 SceneGraphModel::indexOfInstance(const QString& path,
                                  bool populate,
@@ -2490,7 +2556,7 @@ SceneGraphModel::indexOfInstance(const QString& path,
     if (!group) {
         return QModelIndex();
     }
-    if (populate && ((std::size_t)instance >= group->instanceRows)) {
+    if (populate && ((std::size_t)instance >= group->instanceRows) && ((std::size_t)instance < group->instanceRows + (std::size_t)kInstanceRowReach)) {
         _imp->fetchInstances(group, (std::size_t)instance + 1, busy);
     }
     if ((std::size_t)instance >= group->instanceRows) {

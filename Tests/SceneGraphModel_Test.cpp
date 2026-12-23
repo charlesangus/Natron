@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -1046,13 +1047,20 @@ TEST(SceneGraphModel, AMillionInstancesShowAPageAtATime)
     EXPECT_EQ(instancer, model.parent(group));
     EXPECT_FALSE(model.hasChildren(fifth));
 
-    // The viewer's selection of one instance finds its row, reading the rows up to it.
+    // The viewer's selection of one instance finds its row, reading the rows up to it when they are
+    // near; a far one leaves the rows paged.
     EXPECT_EQ(fifth, model.indexOfPath(QString::fromUtf8("/inst<5>"), false));
-    const QModelIndex far = model.indexOfPath(QString::fromUtf8("/inst<999999>"), true);
-    ASSERT_TRUE(far.isValid());
-    EXPECT_EQ(kInstances - 1, far.row());
-    EXPECT_EQ(QString::fromUtf8("[999999] ball"), far.data().toString());
-    EXPECT_FALSE(model.canFetchMore(group));
+    timer.restart();
+    EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<999999>"), true).isValid());
+    EXPECT_LT(timer.elapsed(), 50) << "looking up a far instance took " << timer.elapsed() << " ms";
+    EXPECT_EQ(2 * SceneGraphModel::kFetchBatchSize, model.rowCount(group));
+    const int nearRow = 2 * SceneGraphModel::kFetchBatchSize + SceneGraphModel::kInstanceRowReach - 1;
+    const QModelIndex near = model.indexOfPath(QString::fromUtf8("/inst<%1>").arg(nearRow), true);
+    ASSERT_TRUE(near.isValid());
+    EXPECT_EQ(nearRow, near.row());
+    EXPECT_EQ(QString::fromUtf8("[%1] ball").arg(nearRow), near.data().toString());
+    EXPECT_EQ(nearRow + 1, model.rowCount(group));
+    EXPECT_TRUE(model.canFetchMore(group));
     EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<1000000>"), true).isValid());
     EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<1 2>"), true).isValid());
 }
@@ -1101,6 +1109,77 @@ TEST(SceneGraphModel, InstanceRowsAreOwedOnABusyStageAndFollowEdits)
     EXPECT_EQ(QString::fromUtf8("[3] ball"), model.index(3, SceneGraphModel::eColumnName, groupAfter).data().toString());
     EXPECT_FALSE(model.indexOfPath(QString::fromUtf8("/inst<5>"), true).isValid());
     EXPECT_TRUE(model.indexOfPath(QString::fromUtf8("/inst<3>"), true).isValid());
+
+    EXPECT_TRUE(modelTestMessages.isEmpty()) << modelTestMessages.join(QLatin1Char('\n')).toStdString();
+}
+
+TEST(SceneGraphModel, InstanceRowsStayThroughEditsThatKeepThemAndCountAtTheIndexFrame)
+{
+    ModelTestMessageScope messages;
+    std::shared_ptr<TestStageSource> source = std::make_shared<TestStageSource>();
+    source->sync(SceneOps::appendLayer(ScenePayload(), instancerLayer(6), 15));
+    SceneGraphModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::Warning);
+    model.setSource(source);
+    model.fetchMore(QModelIndex());
+    const QModelIndex instancer = model.indexOfPath(QString::fromUtf8("/inst"), true);
+    ASSERT_TRUE(instancer.isValid());
+    model.fetchMore(instancer);
+    const QPersistentModelIndex group = childNamed(model, instancer, QString::fromUtf8("Instances"));
+    ASSERT_TRUE(group.isValid());
+    model.fetchMore(group);
+    ASSERT_EQ(6, model.rowCount(group));
+    const QPersistentModelIndex third(model.index(3, SceneGraphModel::eColumnName, group));
+    int removed = 0;
+    int inserted = 0;
+    QObject::connect(&model, &QAbstractItemModel::rowsRemoved, [&]() { ++removed; });
+    QObject::connect(&model, &QAbstractItemModel::rowsInserted, [&]() { ++inserted; });
+    const auto edit = [&](const std::function<void(const PXR_NS::UsdPrim& prim)>& change) {
+        source->readStage([&](const SceneStage* stage) {
+            change(stage->getStage()->GetPrimAtPath(PXR_NS::SdfPath("/inst")));
+        });
+        model.refresh();
+    };
+    const PXR_NS::TfToken protoIndices("protoIndices");
+
+    // An edit of the instancer that leaves its instances as they were keeps every row.
+    edit([](const PXR_NS::UsdPrim& prim) {
+        prim.CreateAttribute(PXR_NS::TfToken("userProperties:tag"), PXR_NS::SdfValueTypeNames->Int).Set(1);
+    });
+    EXPECT_EQ(0, removed);
+    EXPECT_EQ(0, inserted);
+    EXPECT_EQ(6, model.rowCount(group));
+    EXPECT_TRUE(third.isValid());
+
+    // Fewer instances remove the rows past the last only; the others read their new prototypes.
+    edit([&](const PXR_NS::UsdPrim& prim) {
+        prim.GetAttribute(protoIndices).Set(PXR_NS::VtIntArray { 1, 1, 1, 1 });
+    });
+    EXPECT_EQ(1, removed);
+    EXPECT_EQ(0, inserted);
+    EXPECT_EQ(4, model.rowCount(group));
+    ASSERT_TRUE(third.isValid());
+    EXPECT_EQ(3, third.row());
+    EXPECT_EQ(QString::fromUtf8("[2] ball"), model.index(2, SceneGraphModel::eColumnName, group).data().toString());
+
+    // The rows count at the frame instance selectors count at, the first sample until it is set.
+    double timeCodesPerSecond = 24.;
+    edit([&](const PXR_NS::UsdPrim& prim) {
+        timeCodesPerSecond = prim.GetStage()->GetTimeCodesPerSecond();
+        prim.GetAttribute(protoIndices).Set(PXR_NS::VtIntArray { 0, 0 }, PXR_NS::UsdTimeCode(1.));
+        prim.GetAttribute(protoIndices).Set(PXR_NS::VtIntArray { 1, 1, 1 }, PXR_NS::UsdTimeCode(10.));
+    });
+    EXPECT_EQ(2, model.rowCount(group));
+    EXPECT_EQ(QString::fromUtf8("[1] cube"), model.index(1, SceneGraphModel::eColumnName, group).data().toString());
+    model.setInstanceIndexFrame(10., timeCodesPerSecond);
+    EXPECT_EQ(2, model.rowCount(group));
+    EXPECT_EQ(QString::fromUtf8("[1] ball"), model.index(1, SceneGraphModel::eColumnName, group).data().toString());
+    EXPECT_TRUE(model.canFetchMore(group));
+    model.fetchMore(group);
+    EXPECT_EQ(3, model.rowCount(group));
+    model.setInstanceIndexFrame(1., timeCodesPerSecond);
+    EXPECT_EQ(2, model.rowCount(group));
+    EXPECT_EQ(QString::fromUtf8("[0] cube"), model.index(0, SceneGraphModel::eColumnName, group).data().toString());
 
     EXPECT_TRUE(modelTestMessages.isEmpty()) << modelTestMessages.join(QLatin1Char('\n')).toStdString();
 }

@@ -1226,6 +1226,49 @@ TEST(SceneDrawBoxes, DemotedInstancesTooSmallToSeeApartShareABudgetBox)
     EXPECT_FALSE(hit.clustered);
 }
 
+TEST(SceneDrawBoxes, AClickOnAClusterBoxSaysItStandsForMoreThanItsFirstInstance)
+{
+    std::shared_ptr<SceneDrawBoxes::Instances> instances = std::make_shared<SceneDrawBoxes::Instances>();
+    SceneDrawBoxes::Prototype prototype;
+    prototype.path = SdfPath("/World/Instancer/Prototypes/Box");
+    prototype.min = GfVec3f(-1, -1, -1);
+    prototype.max = GfVec3f(1, 1, 1);
+    prototype.bounded = true;
+    prototype.faces = 6;
+    instances->prototypes.push_back(prototype);
+    for (int i = 0; i < 100; ++i) {
+        instances->protoIndices.push_back(0);
+        instances->positions.push_back(GfVec3f(0.01f * float(i), 0, -3000));
+    }
+    SceneDrawBoxes::Unit unit;
+    unit.path = SdfPath("/World/Instancer");
+    unit.bounded = true;
+    unit.faces = 6 * 100;
+    unit.instances = instances;
+    const std::vector<SceneDrawBoxes::Unit> units { unit };
+    SceneViewBudget::Result result;
+    result.valid = true;
+    SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
+    record.demoted.assign(100, true);
+    record.demotedCount = 100;
+
+    SceneDrawBoxes::BudgetBoxSet set;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), []() { return false; }, &set));
+    ASSERT_FALSE(set.clusters.empty());
+
+    SceneDrawBoxes::BudgetBoxHit hit;
+    ASSERT_TRUE(SceneDrawBoxes::pickBudgetBox(set, viewProjection(), 100, 100, GfVec2d(50, 50), 4., false, &hit));
+    EXPECT_TRUE(hit.isInstance);
+    EXPECT_TRUE(hit.clustered);
+    EXPECT_EQ(hit.instancer, unit.path);
+    EXPECT_EQ(hit.path, prototype.path);
+    bool fromACluster = false;
+    for (const SceneDrawBoxes::BudgetBoxCluster& cluster : set.clusters) {
+        fromACluster = fromACluster || (cluster.instance == hit.instance);
+    }
+    EXPECT_TRUE(fromACluster);
+}
+
 TEST(SceneDrawBoxes, TheOrderPutsWhatCoversMoreOfTheViewFirstAndTheNearerOfTwoThatCoverNothing)
 {
     SceneDrawBoxes::List list;

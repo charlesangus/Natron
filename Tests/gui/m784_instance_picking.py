@@ -14,9 +14,11 @@ Checks:
     two in the selection colour, unlike the other instances;
   - with the USDPrune's settings open, a click on instance 3 and a Shift+click on instance 7 set
     its Prim Pattern to /World/inst<3 7> in one undo step each, the panel's field shows it, and the
-    view stops drawing them;
+    view stops drawing them; a click on empty space leaves the Prim Pattern as it is; Undo takes it
+    back to /World/inst<3>, then to empty;
   - the Scene Graph lists an Instances group under /World/inst with rows "[i] cube", and the rows of
-    the selected instances are selected.
+    the selected instances are selected; selecting the row of instance 5 selects /World/inst<5> in
+    the viewer, which draws it in the selection colour.
 
 Mouse and key events are sent to the SceneViewport (synthesized window-system events do not reach
 Natron's widgets under Xvfb). Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go
@@ -43,17 +45,18 @@ PATTERN = "/World/inst<3 7>"
 SAMPLE_RADIUS = 3
 HIGHLIGHT_DIFFERENCE = 60
 UNSELECTED = 4
+ROW_PICKED = 5
 
 try:
     import NatronEngine
     from pxr import Gf, Sdf, Usd, UsdGeom, Vt
-    from PySide6.QtCore import QEvent, QModelIndex, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QTreeView
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QMainWindow, QTreeView
 
-    from guitest import (OUT, check, class_name, fetch_rows, finish, node_error, plugin_problem, report, require, run,
-                         section, shot, viewer_up, widgets_of)
+    from guitest import (OUT, check, class_name, fetch_rows, finish, menu_of, node_error, plugin_problem, report, require,
+                         run, section, shot, viewer_up, widgets_of)
 
     PATH_ROLE = Qt.UserRole + 1
     CTRL, SHIFT = Qt.ControlModifier, Qt.ShiftModifier
@@ -224,6 +227,25 @@ try:
             except RuntimeError:
                 continue
         return None
+
+    def edit_menu_action(prefix):
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and class_name(w) == "Gui" and w.menuBar() is not None:
+                for act in w.menuBar().actions():
+                    menu = menu_of(act)
+                    if menu is not None and act.text().lower().startswith("edit"):
+                        for a in menu.actions():
+                            if a.text().lower().startswith(prefix):
+                                return a
+        return None
+
+    def undo():
+        a = edit_menu_action("undo")
+        if not check(a is not None and a.isEnabled(), "an enabled Undo action is in the Edit menu"):
+            return False
+        a.trigger()
+        QApplication.processEvents()
+        return True
 
     def nearest(points, target):
         return min(points, key=lambda p: (p - target).manhattanLength())
@@ -445,6 +467,26 @@ try:
         yield ("sleep", SETTLE_MS)
         save_view("m784-viewer-instance-selection.png")
 
+        section("undo")
+        check(click(v, empty) == [], "a click on empty space clears the selection (got %r)" % (selection(),))
+        check(pattern.getValue() == PATTERN, "the click on empty space leaves the Prim Pattern %s (%r)" % (PATTERN, pattern.getValue()))
+        undo()
+        ok = yield ("until", lambda: pattern.getValue() == "%s<%d>" % (INSTANCER, PICKED[0]), POLL_TIMEOUT_S)
+        check(ok, "Undo takes the Prim Pattern back to %s<%d> (%r)" % (INSTANCER, PICKED[0], pattern.getValue()))
+        undo()
+        ok = yield ("until", lambda: pattern.getValue() == "", POLL_TIMEOUT_S)
+        check(ok, "a second Undo empties the Prim Pattern (%r)" % (pattern.getValue(),))
+        ok = yield ("until", lambda: scene_drawn() and all(red_at(crop(), centres[i]) for i in range(9)), POLL_TIMEOUT_S)
+        check(ok, "the view draws every instance again")
+        v = view()
+        click(v, centres[PICKED[0]])
+        both = click(v, centres[PICKED[1]], SHIFT)
+        ok = yield ("until", lambda: pattern.getValue() == PATTERN, POLL_TIMEOUT_S)
+        check(ok and both == sorted("%s<%d>" % (INSTANCER, i) for i in PICKED), "picking instances %r again writes %s (%r, %r)"
+              % (PICKED, PATTERN, both, pattern.getValue()))
+        ok = yield ("until", pruned_drawn, POLL_TIMEOUT_S)
+        check(ok, "the view again no longer draws instances %r" % (PICKED,))
+
         section("scene graph")
         home = ancestor_of_class(v, "TabWidget")
         require(home is not None, "the scene view is in a pane")
@@ -468,6 +510,25 @@ try:
         check(ok, "the rows of the selected instances are selected (%r)" % (selected_tree_paths(),))
         yield ("sleep", SETTLE_MS)
         shot("m784-scene-graph-instances.png")
+
+        section("scene graph row to viewer")
+        row = rows(instances_group())
+        require(len(row) == 9, "the Instances group still lists nine rows")
+        tree = graph_tree()
+        tree.selectionModel().select(row[ROW_PICKED], QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        QApplication.processEvents()
+        wanted = "%s<%d>" % (INSTANCER, ROW_PICKED)
+        ok = yield ("until", lambda: selection() == [wanted], POLL_TIMEOUT_S)
+        check(ok, "selecting the row of instance %d selects %s in the viewer (%r)" % (ROW_PICKED, wanted, selection()))
+
+        def row_highlighted():
+            image = crop()
+            return colour_difference(mean_colour(image, centres[ROW_PICKED]), mean_colour(image, centres[UNSELECTED])) > HIGHLIGHT_DIFFERENCE
+        ok = yield ("until", row_highlighted, POLL_TIMEOUT_S)
+        image = crop()
+        check(ok, "instance %d is drawn in the selection colour (%r) unlike instance %d (%r)"
+              % (ROW_PICKED, mean_colour(image, centres[ROW_PICKED]), UNSELECTED, mean_colour(image, centres[UNSELECTED])))
+        check(pattern.getValue() == PATTERN, "selecting a row leaves the Prim Pattern %s (%r)" % (PATTERN, pattern.getValue()))
 
         level.setValue(original_level)
         navigation.setValue(original_navigation)

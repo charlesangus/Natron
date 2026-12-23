@@ -1238,6 +1238,14 @@ public:
     bool getInstancePicking() const;
 
     /**
+     * @brief The project frame instance indices count at, the first of the project's frame range
+     * as for an instance selector. pick() and pickRect() renumber the instances they hit at the
+     * shown frame as positions at this one, leaving out those it does not have, and
+     * setSelectedPrims() takes indices counted there. Any thread.
+     **/
+    void setInstanceIndexFrame(double frame);
+
+    /**
      * @brief The paths of the prims and guides drawn in the rectangle with corners (x0, y0) and
      * (x1, y1), pixels of a width x height view counted from the top left, sorted. Needs the context of
      * render() current.
@@ -2067,8 +2075,10 @@ public:
         std::function<void()> reselect;
         std::function<void(const GeoComponentSelection& selection)> commitReselect;
         std::function<void()> cancelReselect;
-        // A click or marquee picked at the Instances selection level; selection is the one it left.
-        std::function<void(const QStringList& selection)> pickedInstances;
+        // A click or marquee picked these at the Instances selection level, selecting them as mode says.
+        std::function<void(const QStringList& picked, SelectionModeEnum mode)> pickedInstances;
+        // The project frame the current node's instance selection counts indices at.
+        std::function<double()> instanceIndexFrame;
     };
 
     void setSelectionActions(const SelectionActions& actions);

@@ -29,6 +29,7 @@
 #include <iterator>
 #include <map>
 #include <numeric>
+#include <unordered_map>
 
 #include <QString>
 
@@ -868,5 +869,70 @@ InstanceSelector::resolveOverTime(const PXR_NS::UsdStageRefPtr& stage,
 
     return true;
 } // InstanceSelector::resolveOverTime
+
+bool
+InstanceSelector::mapPositions(const PXR_NS::UsdStageRefPtr& stage,
+                               const PXR_NS::SdfPath& path,
+                               PXR_NS::UsdTimeCode from,
+                               PXR_NS::UsdTimeCode to,
+                               std::vector<std::int64_t>* positions,
+                               std::string* errorMessage)
+{
+    const QString name = QString::fromStdString(path.GetString());
+    const PXR_NS::UsdPrim prim = stage ? stage->GetPrimAtPath(path) : PXR_NS::UsdPrim();
+    if (!prim || !prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
+        return fail(EffectInstance::tr("%1 is not a point instancer.").arg(name), errorMessage);
+    }
+    const PXR_NS::UsdGeomPointInstancer instancer(prim);
+    const PXR_NS::UsdAttributeQuery protoIndicesQuery(instancer.GetProtoIndicesAttr());
+    const PXR_NS::UsdAttributeQuery idsQuery(instancer.GetIdsAttr());
+    std::int64_t fromCount = 0;
+    PXR_NS::VtInt64Array fromIds;
+    if (!readInstances(protoIndicesQuery, idsQuery, name, from, &fromCount, &fromIds, errorMessage)) {
+        return false;
+    }
+    const bool varying = (from != to) && (protoIndicesQuery.ValueMightBeTimeVarying() || idsQuery.ValueMightBeTimeVarying());
+    std::int64_t toCount = fromCount;
+    PXR_NS::VtInt64Array toIds = fromIds;
+    if (varying && !readInstances(protoIndicesQuery, idsQuery, name, to, &toCount, &toIds, errorMessage)) {
+        return false;
+    }
+    const bool sameIds = (fromIds.empty() && toIds.empty()) || (fromIds == toIds);
+    const auto idAt = [&fromIds](std::int64_t position) {
+        return fromIds.empty() ? position : fromIds.cdata()[position];
+    };
+    // A few picks are found by a scan; a large selection pays for the lookup table once.
+    const bool scan = positions->size() <= 16;
+    std::unordered_map<std::int64_t, std::int64_t> positionOf;
+    if (!sameIds && !toIds.empty() && !scan) {
+        positionOf.reserve(toIds.size());
+        for (std::size_t i = 0; i < toIds.size(); ++i) {
+            positionOf.emplace(toIds.cdata()[i], (std::int64_t)i);
+        }
+    }
+    for (std::int64_t& position : *positions) {
+        if ((position < 0) || (position >= fromCount)) {
+            position = -1;
+            continue;
+        }
+        if (sameIds) {
+            position = (position < toCount) ? position : -1;
+            continue;
+        }
+        const std::int64_t id = idAt(position);
+        if (toIds.empty()) {
+            position = ((id >= 0) && (id < toCount)) ? id : -1;
+        } else if (scan) {
+            const std::int64_t* begin = toIds.cdata();
+            const std::int64_t* found = std::find(begin, begin + toIds.size(), id);
+            position = (found == begin + toIds.size()) ? -1 : (std::int64_t)(found - begin);
+        } else {
+            const std::unordered_map<std::int64_t, std::int64_t>::const_iterator found = positionOf.find(id);
+            position = (found == positionOf.end()) ? -1 : found->second;
+        }
+    }
+
+    return true;
+} // InstanceSelector::mapPositions
 
 NATRON_NAMESPACE_EXIT

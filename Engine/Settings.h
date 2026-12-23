@@ -113,9 +113,10 @@ public:
 
     // What a click or marquee in the 3D viewer selects when it hits an instance of a point instancer.
     enum Viewer3DSelectionLevelEnum {
-        // The prim hit, as for any other prim.
+        // The outermost point instancer drawing the instance hit; any other prim hit itself.
         eViewer3DSelectionLevelPrims = 0,
-        // The single instance hit, written /instancer<index>.
+        // The single instance hit, written /instancer<index> with the index counted at the first
+        // frame of the project's frame range.
         eViewer3DSelectionLevelInstances
     };
 

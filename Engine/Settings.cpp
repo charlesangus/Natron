@@ -1491,11 +1491,17 @@ Settings::initializeKnobsViewers()
     _viewer3DSelectionLevel->setName("viewer3DSelectionLevel");
     {
         std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("prims", "Prims", tr("A click on an instance of a point instancer selects the prim hit.").toStdString()));
+        entries.push_back(ChoiceOption("prims", "Prims", tr("A click on an instance of a point instancer selects the outermost point "
+                                                            "instancer drawing it, never the prototype prim.")
+                                                             .toStdString()));
         entries.push_back(ChoiceOption("instances", "Instances", tr("A click on an instance of a point instancer selects that instance alone, "
-                                                                    "written as the instancer's path with the instance's index in angle "
-                                                                    "brackets, such as /World/inst<3>. Picks are also written into the "
-                                                                    "instance selection of the current node.")
+                                                                    "written as the innermost instancer's path with the instance's index in "
+                                                                    "angle brackets, such as /World/inst<3>. The index is the instance's "
+                                                                    "position in protoIndices at the first frame of the project's frame range, "
+                                                                    "whichever frame is shown, as the instance selection of a node counts it; "
+                                                                    "an instance the instancer does not have at that frame cannot be picked "
+                                                                    "alone. Picks also change the instance selection of the current node, "
+                                                                    "for the instancers picked only.")
                                                                      .toStdString()));
         _viewer3DSelectionLevel->populateChoices(entries);
     }

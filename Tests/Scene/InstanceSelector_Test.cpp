@@ -546,3 +546,58 @@ TEST(InstanceSelector, AMillionChangingInstancesAreUnitedOverManyTimes)
     EXPECT_EQ(count - 1, ids.perTime.front().size());
     EXPECT_EQ(count + 8, ids.perTime.back().size());
 }
+
+namespace {
+// mapPositions() of positions of /World/inst from time from to time to, expected to succeed.
+Ids
+mapped(const PXR_NS::UsdStageRefPtr& stage,
+       double from,
+       double to,
+       const Ids& positions)
+{
+    Ids result = positions;
+    std::string error;
+    EXPECT_TRUE(InstanceSelector::mapPositions(stage, PXR_NS::SdfPath("/World/inst"), PXR_NS::UsdTimeCode(from), PXR_NS::UsdTimeCode(to), &result, &error)) << error;
+
+    return result;
+}
+} // anonymous namespace
+
+TEST(InstanceSelector, PositionsFollowTheirIdsFromOneTimeToAnother)
+{
+    // Id 5 dies at 2, id 8 is born there and 5 comes back at 3, in another place.
+    const PXR_NS::UsdStageRefPtr stage = makeVaryingStage({ { 5, 6, 7 }, { 8, 6, 7 }, { 6, 7, 5 } });
+    EXPECT_EQ(Ids({ 1, 2, -1 }), mapped(stage, 1., 2., { 1, 2, 0 }));
+    EXPECT_EQ(Ids({ -1, 1, 2 }), mapped(stage, 2., 1., { 0, 1, 2 }));
+    EXPECT_EQ(Ids({ 2, 0, 1 }), mapped(stage, 1., 3., { 0, 1, 2 }));
+    EXPECT_EQ(Ids({ 2, 0 }), mapped(stage, 3., 1., { 1, 2 }));
+    EXPECT_EQ(Ids({ -1, -1 }), mapped(stage, 1., 2., { -1, 3 })) << "positions the first time does not have";
+
+    // The lookup table a large selection uses gives what the scan gives.
+    Ids many;
+    for (int i = 0; i < 40; ++i) {
+        many.push_back(i % 3);
+    }
+    const Ids manyMapped = mapped(stage, 1., 3., many);
+    for (std::size_t i = 0; i < many.size(); ++i) {
+        EXPECT_EQ(Ids({ 2, 0, 1 })[(std::size_t)many[i]], manyMapped[i]);
+    }
+}
+
+TEST(InstanceSelector, PositionsWithoutIdsStayWhileTheInstancerHasThem)
+{
+    const PXR_NS::UsdStageRefPtr stage = makeStage(0);
+    const PXR_NS::UsdAttribute protoIndices = PXR_NS::UsdGeomPointInstancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst"))).GetProtoIndicesAttr();
+    protoIndices.Set(PXR_NS::VtIntArray(4, 0), PXR_NS::UsdTimeCode(1.));
+    protoIndices.Set(PXR_NS::VtIntArray(2, 0), PXR_NS::UsdTimeCode(2.));
+    EXPECT_EQ(Ids({ 0, 1, -1 }), mapped(stage, 1., 2., { 0, 1, 3 }));
+    EXPECT_EQ(Ids({ 1, -1 }), mapped(stage, 2., 1., { 1, 2 }));
+
+    const PXR_NS::UsdStageRefPtr fixed = makeStage(3, { 9, 4, 7 });
+    EXPECT_EQ(Ids({ 2, 0, -1 }), mapped(fixed, 1., 5., { 2, 0, 3 }));
+
+    std::string error;
+    Ids positions = { 0 };
+    EXPECT_FALSE(InstanceSelector::mapPositions(stage, PXR_NS::SdfPath("/World/Box"), PXR_NS::UsdTimeCode(1.), PXR_NS::UsdTimeCode(2.), &positions, &error));
+    EXPECT_FALSE(error.empty());
+}

@@ -137,20 +137,41 @@ bool setOnCurrentNode(Gui* gui, const QStringList& paths);
  **/
 KnobStringPtr instanceKnob(const NodePtr& node);
 
-/**
- * @brief The text of an instance knob holding current once it selects the point instances in
- * selection: current's prims and patterns are kept, and its instance entries are replaced by those
- * of selection, one per instancer with its indices merged, such as /World/inst<3 7>. Paths of
- * selection without indices are left out.
- **/
-std::string instanceSelectionText(const std::string& current, const QStringList& selection);
+// How a pick changes the instance entries of a knob, as the viewer's selection modes change its
+// selection.
+enum InstancePickEnum {
+    eInstancePickReplace = 0,
+    eInstancePickAdd,
+    eInstancePickToggle
+};
 
 /**
- * @brief Writes the point instances in selection into instanceKnob(currentNode(gui)), as
- * instanceSelectionText() gives them, as one undo step. False when there is no such knob, it
- * can't be edited, or its text would not change.
+ * @brief In *text, the text of an instance knob holding current once a pick of picked changes it.
+ * Only the entries of the instancers picked change: they become picked's with
+ * eInstancePickReplace, gain picked's indices with eInstancePickAdd, and with eInstancePickToggle
+ * lose the picked indices they hold and gain the others; an entry of every instance, <*>, stays
+ * so when toggled. current's prims, patterns and other entries are kept, and paths of picked
+ * without indices are left out, so a pick of nothing changes nothing. Indices are merged into
+ * ranges, such as /World/inst<3 7>.
+ *
+ * False, with *errorMessage set, when current does not parse, so its entries can't be told from
+ * the rest.
  **/
-bool setInstancesOnCurrentNode(Gui* gui, const QStringList& selection);
+bool instanceSelectionText(const std::string& current, const QStringList& picked, InstancePickEnum pick, std::string* text, std::string* errorMessage);
+
+/**
+ * @brief The project frame the instance indices of instanceKnob(currentNode(gui)) count at: the
+ * first of the project's frame range, or the Frame of an extraction frozen there. Viewer picks
+ * and Scene Graph instance rows number instances at this frame.
+ **/
+double instanceIndexFrame(Gui* gui);
+
+/**
+ * @brief Changes instanceKnob(currentNode(gui)) by a pick of picked, as instanceSelectionText()
+ * does, as one undo step. False when there is no such knob, it can't be edited, or its text would
+ * not change; when its text does not parse it is left as it is, with a notification saying why.
+ **/
+bool setInstancesOnCurrentNode(Gui* gui, const QStringList& picked, InstancePickEnum pick);
 
 /**
  * @brief Why an expression can't be applied to the current node now, or empty when it can: the

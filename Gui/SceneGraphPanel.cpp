@@ -788,6 +788,12 @@ struct SceneGraphPanel::Implementation {
         return app ? app->getProjectFrameRate() : 24.;
     }
 
+    // Has the instance rows count at the frame the current node's instance selection counts at.
+    void syncInstanceIndexFrame()
+    {
+        model->setInstanceIndexFrame(SceneSelectionActions::instanceIndexFrame(gui), framesPerSecond());
+    }
+
     bool hasScene() const
     {
         return model->hasChildren(QModelIndex());
@@ -945,6 +951,7 @@ struct SceneGraphPanel::Implementation {
         setSwitching(false);
         holdTopPath = true;
         model->setSource(wanted);
+        syncInstanceIndexFrame();
         inspectorRefresh.start();
         // The edit it was waiting out belongs to the stage just left.
         if (filterDeferred) {
@@ -2302,6 +2309,7 @@ struct SceneGraphPanel::Implementation {
         QSet<QString> selected;
         QModelIndex current;
 
+        syncInstanceIndexFrame();
         syncingSelection = true;
         restoringExpansion = true;
         treeSelectionOwed = false;
@@ -2871,6 +2879,10 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         // of a node the viewer may not be showing.
         if (app) {
             QObject::connect(app.get(), &AppInstance::nodeEvaluated, &_imp->editSettle, qOverload<>(&QTimer::start));
+            QObject::connect(app.get(), &AppInstance::nodeEvaluated, this, [this]() { _imp->syncInstanceIndexFrame(); });
+        }
+        if (app && app->getProject()) {
+            QObject::connect(app->getProject().get(), &Project::frameRangeChanged, this, [this]() { _imp->syncInstanceIndexFrame(); });
         }
         if (app && app->getTimeLine()) {
             QObject::connect(app->getTimeLine().get(), &TimeLine::frameChanged, this, [this]() { _imp->inspectorRefresh.start(); });

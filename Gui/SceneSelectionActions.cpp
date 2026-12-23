@@ -133,7 +133,9 @@ private:
     void set(const std::string& value)
     {
         if (KnobStringPtr knob = _knob.lock()) {
-            knob->setValue(value, ViewSpec::all(), 0, eValueChangedReasonUserEdited, nullptr);
+            // A user-edited reason makes KnobGui skip refreshing its widget, which only fits writes
+            // typed into that widget; these come from the viewer and the Scene Graph.
+            knob->setValue(value, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
         }
     }
 

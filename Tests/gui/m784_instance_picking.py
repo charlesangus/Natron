@@ -10,8 +10,11 @@ Checks:
   - the scene tool bar has the Prims and Instances buttons, Prims checked at first;
   - in Prims a click on a cube selects /World/inst, in Instances it selects /World/inst<i>, with
     no settings panel open, so no parameter is written;
+  - with no settings panel open, a click on instance 3 and a Shift+click on instance 7 draw those
+    two in the selection colour, unlike the other instances;
   - with the USDPrune's settings open, a click on instance 3 and a Shift+click on instance 7 set
-    its Prim Pattern to /World/inst<3 7> in one undo step each, and the view stops drawing them;
+    its Prim Pattern to /World/inst<3 7> in one undo step each, the panel's field shows it, and the
+    view stops drawing them;
   - the Scene Graph lists an Instances group under /World/inst with rows "[i] cube", and the rows of
     the selected instances are selected.
 
@@ -38,6 +41,8 @@ INSTANCER = "/World/inst"
 PICKED = [3, 7]
 PATTERN = "/World/inst<3 7>"
 SAMPLE_RADIUS = 3
+HIGHLIGHT_DIFFERENCE = 60
+UNSELECTED = 4
 
 try:
     import NatronEngine
@@ -45,7 +50,7 @@ try:
     from PySide6.QtCore import QEvent, QModelIndex, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QTreeView
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QTreeView
 
     from guitest import (OUT, check, class_name, fetch_rows, finish, node_error, plugin_problem, report, require, run,
                          section, shot, viewer_up, widgets_of)
@@ -167,6 +172,53 @@ try:
                     if c.red() > 150 and c.green() < 110 and c.blue() < 110:
                         red += 1
         return total > 0 and red * 2 > total
+
+    def mean_colour(image, p):
+        """The mean (r, g, b) of the pixels around p."""
+        if image is None:
+            return None
+        sums = [0, 0, 0]
+        total = 0
+        for dy in range(-SAMPLE_RADIUS, SAMPLE_RADIUS + 1):
+            for dx in range(-SAMPLE_RADIUS, SAMPLE_RADIUS + 1):
+                x, y = p.x() + dx, p.y() + dy
+                if 0 <= x < image.width() and 0 <= y < image.height():
+                    c = image.pixelColor(x, y)
+                    sums[0] += c.red()
+                    sums[1] += c.green()
+                    sums[2] += c.blue()
+                    total += 1
+        return tuple(int(v / total) for v in sums) if total else None
+
+    def colour_difference(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b)) if a is not None and b is not None else 0
+
+    def panel_of(node):
+        label = node.getLabel()
+        for panel in widgets_of("NodeSettingsPanel"):
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return hold(panel)
+                except RuntimeError:
+                    continue
+        return None
+
+    def knob_field_text(node, script_name):
+        """The text of the visible line edit of the knob script_name in node's settings panel,
+        found by the knob's script name in bold in its tooltip."""
+        panel = panel_of(node)
+        if panel is None:
+            return None
+        tag = "<b>%s</b>" % script_name
+        edits = panel.findChildren(QLineEdit)
+        for w in edits:
+            try:
+                if w.isVisible() and tag in (w.toolTip() or ""):
+                    return w.text()
+            except RuntimeError:
+                continue
+        return None
 
     def nearest(points, target):
         return min(points, key=lambda p: (p - target).manhattanLength())
@@ -323,6 +375,23 @@ try:
         before = crop()
         check(all(red_at(before, centres[i]) for i in range(9)), "every instance is drawn before the prune")
 
+        first = click(v, centres[PICKED[0]])
+        both = click(v, centres[PICKED[1]], SHIFT)
+        check(both == sorted("%s<%d>" % (INSTANCER, i) for i in PICKED), "a click on instance %d and a Shift+click on "
+              "instance %d select both (got %r, then %r)" % (PICKED[0], PICKED[1], first, both))
+
+        def highlighted():
+            image = crop()
+            plain = mean_colour(image, centres[UNSELECTED])
+            return all(colour_difference(mean_colour(image, centres[i]), plain) > HIGHLIGHT_DIFFERENCE for i in PICKED)
+        ok = yield ("until", highlighted, POLL_TIMEOUT_S)
+        image = crop()
+        check(ok, "instances %r are drawn in the selection colour (%r) unlike instance %d (%r)"
+              % (PICKED, [mean_colour(image, centres[i]) for i in PICKED], UNSELECTED, mean_colour(image, centres[UNSELECTED])))
+        yield ("sleep", SETTLE_MS)
+        save_view("m784-viewer-instance-highlight.png")
+        check(click(v, empty) == [], "a click on empty space clears the instance selection (got %r)" % (selection(),))
+
         section("prune")
         props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
         prune = app.createNode("USDPrune", -1, None, props)
@@ -350,6 +419,9 @@ try:
         ok = yield ("until", lambda: pattern.getValue() == PATTERN, POLL_TIMEOUT_S)
         check(ok, "the Prim Pattern reads %s (%r)" % (PATTERN, pattern.getValue()))
         check(node_error(prune) == "", "USDPrune shows no error or warning (%r)" % node_error(prune))
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: knob_field_text(prune, "primPattern") == PATTERN, POLL_TIMEOUT_S)
+        check(ok, "the Prim Pattern field of the USDPrune panel shows %s (%r)" % (PATTERN, knob_field_text(prune, "primPattern")))
 
         def pruned_drawn():
             image = crop()

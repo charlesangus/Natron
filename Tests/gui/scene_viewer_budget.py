@@ -528,7 +528,7 @@ try:
         if check(len(boxes) > 0, "budget boxes are drawn with every unit over the limit"):
             budget_box_paths = set(p for p, _, _, _ in boxes)
             pickable = set(p for p in budget_box_paths if not p.startswith(INSTANCER + "["))
-            pickable.add(PROTOTYPE)
+            pickable.add(INSTANCER)
             target = tallest_budget_box("budgetBox")
             if check(target is not None, "a mesh budget box is drawn"):
                 click(view(), QPoint(int(round(target[1])), int(round(target[2]))))

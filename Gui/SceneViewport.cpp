@@ -10130,6 +10130,18 @@ instanceEntryText(const HdInstancerContext& context)
 
     return InstanceSelector::format(entry);
 }
+
+// What a pick selects at the Prims level: the outermost point instancer of a hit on a point
+// instance, since a prototype is not drawn where it sits, and otherwise the prim hit.
+std::string
+pickedPrimText(const UsdImagingGLEngine::IntersectionResult& result)
+{
+    if (!result.instancerContext.empty()) {
+        return result.instancerContext.front().first.GetString();
+    }
+
+    return result.hitPrimPath.GetString();
+}
 } // anonymous namespace
 
 void
@@ -10256,7 +10268,7 @@ SceneViewportRenderer::pick(int x,
     double nearest = 0.;
     GfVec3d nearestPoint;
     if (hitPrim) {
-        path = results.front().hitPrimPath.GetString();
+        path = pickedPrimText(results.front());
         if (_imp->instancePicking) {
             const std::string instance = instanceEntryText(results.front().instancerContext);
             if (!instance.empty()) {
@@ -10381,7 +10393,7 @@ SceneViewportRenderer::pickRect(int x0,
     // one leaves the others.
     for (const UsdImagingGLEngine::IntersectionResult& result : results) {
         const std::string instance = instances ? instanceEntryText(result.instancerContext) : std::string();
-        const std::string path = instance.empty() ? result.hitPrimPath.GetString() : instance;
+        const std::string path = instance.empty() ? pickedPrimText(result) : instance;
         if (!path.empty() && (std::find(paths.begin(), paths.end(), path) == paths.end())) {
             paths.push_back(path);
         }

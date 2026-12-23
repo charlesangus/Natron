@@ -52,3 +52,4 @@ Covers what remains of PyroPostProcess (`Engine/Geo/Pyro/PyroPost.h:52-90`) with
 - VDBConvert precision "16" sits between Same and 32 (enum values shift; no backward compatibility).
 - `Tests/gui/m547_pyro_look.py` now uses 16-bit VDBConvert where it used PyroPostProcess; `Tests/gui/f22_vdb_menu.py` VDB_IDS gained the three new nodes.
 - 2026-12-23: Review round 1 (Claude opus; Codex exhausted): 1 medium, 9 low, all fixed in b4b4003fd5. The cull's clipToRegion stays serial and the node has no abort check (`apply()` has no abort hook).
+- 2026-12-23: Gate 3 (run 51265965594 at b4b4003fd5) failed VDBActivateTest.ClippedSdfInteriorKeepsItsSignThroughThePrune: `pruneLevelSet` after a clip picks each fully inactive node's sign from its first value. 88ecb56295 uses a zero-tolerance `tools::prune` for SDFs instead. GUI m547 96/96 and f22 33/33 passed; gate 4 is ctest only.

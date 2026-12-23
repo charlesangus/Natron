@@ -1,5 +1,8 @@
 ## Pending
 
+- [ ] 2026-12-23 change-request (natron-executor-3) refs: M916
+  F11 - Texture Painting PR CI 51416133064 (51f9bd172a): Build · release failed with `collect2: fatal error: ld terminated with signal 9 [Killed]` (runner OOM linking); "Build and test" failed only as its aggregate. Rerunning failed jobs.
+
 - **2026-12-23 · flake · refs M906, M908** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 5 (run 51420134262, 78262f9ea0): ctest failed first try then passed on retry: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (41 s), USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory (91 s), GeoWrangleGpuTest. GUI node_icons_present.py failed its two known main-side checks (PLUGINID_KERNEL_* scanner miss; iconless CardProject25D).
 - **2026-12-23 · flake · refs M916 · from natron-executor-6**
   F38 main-sync gate (run 51399425633, ab55f6956f): release build died linking `Tests/Tests` (`ld terminated with signal 9`); rerun of the failed jobs started.

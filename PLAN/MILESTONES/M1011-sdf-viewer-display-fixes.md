@@ -44,26 +44,26 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 
 ## Phase 1011.2: Show the right mesh
 
-- [ ] M1011.P2.T4 — Hand Storm each isosurface as one consistent snapshot
+- [x] M1011.P2.T4 — Hand Storm each isosurface as one consistent snapshot
   - files: Gui/GeoDisplay.cpp (`SurfacePrimSource` ~2382, `authorSurface` ~2639), Tests/GeoDisplayMarkers_Test.cpp
   - approach: Do this if 1011.1.T2 places the divergence at the overlay hand-off or in Storm. Stop mutating a served data source's arrays in place. Hold the arrays in an immutable `shared_ptr<const SurfaceArrays>`, and on a mesh change build a new `SurfacePrimSource` and re-add the prim (`PrimsAdded` on an existing path replaces its source), so every `Get` reads one snapshot. The transform-only change can stay a dirty notice on the xform locator. Check the guide prims edited in place the same way (`GuidePrimSource`) and apply the same fix if they carry topology. If 1011.1.T2 places the fault elsewhere, record that and cancel this task.
   - verify: gtest: swap the meshes of a served isosurface many times while another thread reads its primvars and topology through the scene index; every read pair is consistent (indices below the point count, counts summing to the index count). 1011.1.T2's script shows no junk.
   - notes: ab01d14df6. Each isosurface and guide mesh change builds a fresh immutable source and re-adds the prim, so Storm resyncs from one snapshot. Tests NewIsosurfaceMeshIsAddedAgainAsAFreshSource and IsosurfaceReadsStayPairedWhileItsMeshIsSwapped. Verify at gate g4.
 
-- [ ] M1011.P2.T1 — Fix the lost-request race in the display mesher
+- [x] M1011.P2.T1 — Fix the lost-request race in the display mesher
   - files: Engine/Geo/GeoVDBDisplayMesh.cpp, Engine/Geo/GeoVDBDisplayMesh.h, Tests/GeoVDBDisplayMesh_Test.cpp
   - approach: In `GeoVDBDisplayMesher::request` (~339-346), a request that excludes the in-flight key K1 sets `_abort`. A later request that includes K1 again drops it from the queue as "current", but leaves `_abort` set, so the worker aborts K1 (~409-413) and never re-queues it. When a request names the in-flight key, clear the pending abort, or re-queue the key once the abort is taken; choose whichever keeps the existing ordering semantics. Add a gtest modelled on `LaterRequestsReplaceEarlierOnes` (~233): hold K1 in the start hook, request {K2} and then {K1}, release, and expect K1 to land and the landed count to advance.
   - verify: the new gtest passes and fails with the fix reverted; the existing GeoVDBDisplayMesh tests pass.
   - size: M
   - notes: 65835cdf27, test RequestNamingTheMeshInProgressKeepsIt. A narrower race remains, where the worker has already taken the abort before the re-request arrives: the first request legitimately aborted K1, so it was left. Verify pending the phase gate.
 
-- [ ] M1011.P2.T2 — Never show another node's mesh while a new one is pending
+- [x] M1011.P2.T2 — Never show another node's mesh while a new one is pending
   - files: Gui/GeoDisplay.cpp, Tests/GeoDisplayMarkers_Test.cpp
   - approach: At ~4646-4654, a volume waiting for new meshes keeps drawing the meshes it already has, matched by prim path. First confirm that VDB From Polygons and VDB Combine outputs share a path. Then track which source node (or detail identity) the held mesh belongs to. Keep showing it only while the pending request is for the same source node; when the viewed node changes, drop it and draw nothing for that volume until its mesh lands. Keep the refresh gates (~3820, ~4140) firing when the mesh lands.
   - verify: gtest: display node A's SDF, switch to node B with the same prim path while B's mesh is held, and nothing is drawn for that path until B lands; a same-node edit keeps the old mesh until the new one lands.
   - notes: ab01d14df6. VDBFromPolygons and VDBCombine outputs are both `/geo/volume_0`. A held mesh records its source node (readDetail gains an optional NodeWPtr*). Tests AnotherNodesIsosurfaceIsNotShownWhileItsOwnIsMeshed and AnEditOfTheSameNodeKeepsItsIsosurfaceWhileTheNewOneIsMeshed. Verify at gate g4.
 
-- [ ] M1011.P2.T3 — Match VDB Convert's adaptivity in the viewer
+- [x] M1011.P2.T3 — Match VDB Convert's adaptivity in the viewer
   - files: Engine/Geo/GeoVDBDisplayMesh.h, Engine/Geo/GeoVDBDisplayMesh.cpp, Tests/GeoVDBDisplayMesh_Test.cpp
   - approach: Set the display adaptivity to 0 (~48-51) and remove the raise to at least 0.3 above 10M active voxels (~189-199), so the viewer shows exactly VDB Convert's output (user, 2026-12-22). Update or remove the adaptivity tests that assert the old values. Keep the cache key's adaptivity component, so cached meshes from before the change aren't reused.
   - verify: GeoVDBDisplayMesh tests pass; the 1011.1.T1 comparison holds at the viewer's default adaptivity.
@@ -85,7 +85,7 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 
 ## Phase 1011.4: GUI regression
 
-- [ ] M1011.P4.T1 — GUI script for SDF combine display
+- [x] M1011.P4.T1 — GUI script for SDF combine display
   - files: Tests/gui/m1011_sdf_combine_display.py (extend 1011.1.T2's repro script into the regression, or fold it in)
   - approach: Keep 1011.1.T2's edit-while-meshing steps and its consistency checks. Sphere → VDBFromPolygons, then VDBCombine union, intersection and difference with a second, offset sphere. For each node, view it, wait for the mesher to go idle, and compare the drawn point count and bounds with VDBConvert → polygons of the same node. Then toggle the viewer quickly between the nodes several times, wait for idle, and repeat the comparison. Follow the PySide wrapper-lifetime rules (no parentItem()) and pre-seed checkForUpdates=false.
   - verify: the script passes in a remote `--gui` gate.
@@ -95,6 +95,8 @@ The scene viewer draws native SDF (level-set) VDB volumes wrongly: after VDB Fro
 **Verification gate:** all GeoVDBDisplayMesh, GeoDisplayMarkers and GeoSceneIndex gtests pass in full ctest; a remote gate with `--gui Tests/gui/m1011_sdf_combine_display.py Tests/gui/f22_sdf_display.py` passes; Xvfb screenshots of union, intersection and difference next to their VDB Convert polygon output, taken after the edit-while-meshing steps, show no junk and are shared with the user and approved; PR CI green.
 
 ## Decisions
+
+- 2026-12-23 — Gate g6 on 562b46e4e2 is green apart from a known MoonRay abort flake, which went to the inbox for M906 - Gate Flakes Round 2. The GUI regression passed 176 of 176 checks, every step shows "DIVERGENCE: none", and f22_sdf_display passed 29 of 29. Gates g2 and g5 died on the Tests link OOM (M916 - Tests Link Runner OOM). PR #772 is open as a draft.
 
 - 2026-12-23 — P3 checks found no bugs; guard tests were added instead.
   - **P3.T1:** VDBCombine's output is already clean. It builds from input 0 (`VDBCombine.cpp:681`), swaps the result into A's prim (:405/:425), and deletes the combined B prims when B is unconnected (:432-436). Guarded by `SdfDifferenceIsOneLevelSetDrawnAsConvertMeshesIt`.

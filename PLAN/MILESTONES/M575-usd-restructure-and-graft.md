@@ -170,7 +170,7 @@ Two new Edit nodes for the scene's namespace. **USDRestructure** moves, renames 
   - verify: gtests cover an inherited binding under `/materials` being kept, the same with Keep Material off (falls back to Main's ancestor binding), and a material outside both giving the warning.
   - size: M
 
-- [ ] M575.P3.T5 — USDGraft docs
+- [x] M575.P3.T5 — USDGraft docs (efdbb1d3c5)
   - files: `Engine/Nodes/Scene/docs/USDGraft.md`
   - approach: In the style of `docs/USDXformPrim.md`, cover the inputs, destination resolution with examples, rows, Make Unique, frame offsets, Keep Position and Keep Material, link rules, composing with Main's opinions, and errors. Add "Tolerance: none recorded." and no reference-app names.
   - verify: a reviewer checks every knob in `USDGraft.cpp` is described, and the reference-app-name grep finds nothing.

@@ -1483,6 +1483,8 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<bool> shown;
     std::atomic<U64> stageEditCount { 0 };
     std::atomic<U64> stageLoadEditCount { 0 };
+    // The stage's preview generation, as of the last change of it under the exclusive lock.
+    std::atomic<U64> stagePreviewGeneration { 0 };
     // What serviceStageLoads() evaluates a batch's scene with. Under loadSetMutex too: the load
     // set the stage last committed, what the next sync's payload was evaluated for, and what the
     // payload on the stage was evaluated for. A null reach is for nothing in particular, and for
@@ -1500,6 +1502,7 @@ struct SceneViewportRenderer::Implementation {
     // The counts the engine last took in, by whichever render.
     std::atomic<U64> absorbedEditCount { 0 };
     std::atomic<U64> absorbedLoadEditCount { 0 };
+    std::atomic<U64> absorbedPreviewGeneration { 0 };
     std::atomic<std::size_t> absorbedParamsKey { 0 };
 
     // Draw state deltas from the main thread, queued because applying one sends Hydra notices that
@@ -3382,6 +3385,7 @@ struct SceneViewportRenderer::Implementation {
         if (sceneStage) {
             absorbedEditCount = sceneStage->getEditCount();
             absorbedLoadEditCount = sceneStage->getLoadEditCount();
+            absorbedPreviewGeneration = sceneStage->getPreviewGeneration();
         }
         absorbedParamsKey = paramsKey(params);
         drawAbsorbed = drawApplied.load();
@@ -4985,6 +4989,7 @@ struct SceneViewportRenderer::Implementation {
         previewClearAfter = kNoPreviewClear;
         if (sceneStage && sceneStage->hasPreviewTransforms()) {
             sceneStage->clearPreviewTransforms();
+            stagePreviewGeneration = sceneStage->getPreviewGeneration();
             guidesValid = false;
             progressive->invalidate();
         }
@@ -7390,6 +7395,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         _imp->timeCodesPerSecond = metadata.timeCodesPerSecond;
         _imp->shown = !payload.isEmpty();
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
+        _imp->stagePreviewGeneration = _imp->sceneStage->getPreviewGeneration();
     }
     if (restart) {
         _imp->progressive->invalidate();
@@ -7447,6 +7453,7 @@ SceneViewportRenderer::refreshStageEdits()
         }
         _imp->sceneStage->noteLayerEdit();
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
+        _imp->stagePreviewGeneration = _imp->sceneStage->getPreviewGeneration();
         renderChanged = renderChanged || editedOutside;
     }
     if (renderChanged) {
@@ -7647,7 +7654,9 @@ SceneViewportRenderer::needsStageFrame() const
         return false;
     }
 
+    // A drag's preview edits the stage without counting as an edit, and the frame must show it.
     return !_imp->engineHeld || (_imp->absorbedEditCount != _imp->stageEditCount) || (_imp->absorbedLoadEditCount != _imp->stageLoadEditCount)
+        || (_imp->absorbedPreviewGeneration != _imp->stagePreviewGeneration)
         || (_imp->absorbedParamsKey != Implementation::paramsKey(_imp->currentRenderParams()))
         || (_imp->drawAbsorbed != _imp->drawPosted) || ((_imp->drawRevealing || _imp->drawFilling) && _imp->drawRevealStepDue && !_imp->yieldsToCamera()) || _imp->texturesOwed
         || _imp->budgetOwed();
@@ -8556,6 +8565,7 @@ SceneViewportRenderer::serviceStageLoads(const std::function<bool()>& cancelled)
                 imp->timeCodesPerSecond = metadata.timeCodesPerSecond;
                 imp->shown = !payload.isEmpty();
                 imp->stageEditCount = imp->sceneStage->getEditCount();
+                imp->stagePreviewGeneration = imp->sceneStage->getPreviewGeneration();
             };
         };
     }
@@ -10082,7 +10092,9 @@ SceneViewportRenderer::previewTransformDrag(const SceneTransform::Change& change
         return false;
     }
     _imp->guidesValid = false;
-    if (!_imp->sceneStage->setPreviewTransforms(deltas, _imp->timeCode())) {
+    const bool previewed = _imp->sceneStage->setPreviewTransforms(deltas, _imp->timeCode());
+    _imp->stagePreviewGeneration = _imp->sceneStage->getPreviewGeneration();
+    if (!previewed) {
         return false;
     }
     _imp->progressive->invalidate();

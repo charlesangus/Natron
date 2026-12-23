@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**
+  M1011 - SDF Viewer Display Fixes gate g8 (4f4642c805): `USDRenderMoonRayTest` and `USDRenderMoonRayDeepTest` passed only on retry.
+
 - **2026-12-23 · test failure · refs M575 · from natron-executor-6**
   M575 - USD Restructure And Graft gate3 (run 51299782029, 10a4a6ee02): `USDGraftTest` (USDGraft_Test.cpp:763/765/767 frame values, :946 Keep Position world match) and `USDRestructureTest` (:836) failed, including the rerun; GUI `usd_restructure_graft.py` 101/102 ("the node graph is on screen"). Lane regressions from the review fixes; a fixer is on it in the lane.
 

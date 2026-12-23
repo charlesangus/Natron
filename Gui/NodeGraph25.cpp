@@ -51,6 +51,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewerInstance.h"
@@ -662,6 +663,9 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         toggleGpuRegionOverlay();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTemplateDisplay, modifiers, key)) {
         toggleTemplateDisplayForSelection();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCurveViewed, modifiers, key)
+               && dynamic_cast<CurveNetwork*>(getGroup().get())) {
+        toggleCurveViewedForSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoPreview, modifiers, key)) {
         toggleAutoPreview();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoTurbo, modifiers, key)) {
@@ -686,6 +690,9 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         } else {
             accept = false;
         }
+    } else if (((viewerInput = viewerInputForKey(kShortcutGroupGlobal, kViewerInputAKeys, modifiers, digitKey)) != -1)
+               && showCurveViewerInput(viewerInput)) {
+        // A curve network's Curve Viewer took the key.
     } else if ((viewerInput = viewerInputForKey(kShortcutGroupGlobal, kViewerInputAKeys, modifiers, digitKey)) != -1) {
         connectCurrentViewerToSelection(viewerInput, true);
     } else if ((viewerInput = viewerInputForKey(kShortcutGroupGlobal, kViewerInputBKeys, modifiers, digitKey)) != -1) {

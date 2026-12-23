@@ -96,7 +96,7 @@ public:
             return;
         }
         if (_samples.empty()) {
-            addSegment(_geometry->extendLines, -kPlotMargin, row(_sampled.defaultValue()),
+            addSegment(extensionLines(), -kPlotMargin, row(_sampled.defaultValue()),
                        _view.columns + kPlotMargin, row(_sampled.defaultValue()));
 
             return;
@@ -125,6 +125,13 @@ private:
         Cycle,
         Mirror,
     };
+
+    // An unbounded curve has no ends of its own, so past its samples is no extension of it to tell
+    // apart: the frames there are only not cooked yet.
+    std::vector<float>& extensionLines() const
+    {
+        return _sampled.isUnbounded() ? _geometry->lines : _geometry->extendLines;
+    }
 
     double indexAtColumn(double column) const
     {
@@ -188,7 +195,7 @@ private:
                       CurveNetExtend mode,
                       bool left)
     {
-        std::vector<float>& lines = _geometry->extendLines;
+        std::vector<float>& lines = extensionLines();
         const double joinIndex = left ? 0. : _last;
         const double joinValue = left ? _samples.front() : _samples.back();
         const bool joinInView = left ? (to == joinIndex) : (from == joinIndex);
@@ -211,7 +218,7 @@ private:
             break;
         case CurveNetExtend::Cycle:
         case CurveNetExtend::Mirror:
-            addCurve(lines, _geometry->extendBands, from, to, (mode == CurveNetExtend::Cycle) ? Mapping::Cycle : Mapping::Mirror,
+            addCurve(lines, _sampled.isUnbounded() ? _geometry->bands : _geometry->extendBands, from, to, (mode == CurveNetExtend::Cycle) ? Mapping::Cycle : Mapping::Mirror,
                      (joinInView && !left) ? &joinValue : nullptr, (joinInView && left) ? &joinValue : nullptr);
             break;
         }

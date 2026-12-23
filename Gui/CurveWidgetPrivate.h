@@ -183,6 +183,9 @@ public:
     GLuint savedTexture;
     QSize sizeH;
     bool zoomOrPannedSinceLastFit;
+    QRectF lastFit; //< null until the first fit; x is the frame, y the value
+    double paintedLeft; //< the frames the last paint showed, for visibleFramesChanged()
+    double paintedRight;
 
 private:
 

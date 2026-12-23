@@ -1,14 +1,67 @@
 """The curve editor's rows of a node's curves, for the curve GUI scripts.
 
+A node inside a Curve Network has no rows of its own: the network's row shows the curves of the
+node it views. So the helpers read a node inside a network off the network's row, and only while
+the network views it; view() makes it do so.
+
 Rows are read as model indexes, which are values. A QTreeWidgetItem's wrapper is deleted with its
 parent item's, so one that a helper returns is already dead.
 """
+import NatronEngine
 from PySide6.QtCore import QItemSelectionModel, QModelIndex
 from PySide6.QtWidgets import QApplication, QTreeWidget
 
 import guitest as gt
 
+CURVE_NETWORK_ID = "CurveNetwork"
+CURVE_OUTPUT_ID = "curve_Output"
+VIEWED_PARAM = "viewedNode"
+
 _keepalive = []
+
+
+def _curve_networks(group):
+    found = []
+    for child in group.getChildren():
+        if child.getPluginID() == CURVE_NETWORK_ID:
+            found.append(child)
+        found.extend(_curve_networks(child))
+    return found
+
+
+def network_of(node):
+    """The Curve Network node is inside, None for a node outside one."""
+    app = NatronEngine.natron.getActiveInstance()
+    node_id = node.getNodeId()
+    for network in _curve_networks(app):
+        child = network.getNode(node.getScriptName())
+        if child is not None and child.getNodeId() == node_id:
+            return network
+    return None
+
+
+def viewed_name(network):
+    """The script name of the node network views; empty for its Output."""
+    param = network.getParam(VIEWED_PARAM)
+    return str(param.getValue()) if param is not None else ""
+
+
+def is_viewed(network, node):
+    name = viewed_name(network)
+    if not name:
+        return node.getPluginID() == CURVE_OUTPUT_ID
+    return name == node.getScriptName()
+
+
+def view(node):
+    """Makes the network node is in view it, as its Viewed flag does. Returns whether it does."""
+    network = network_of(node)
+    if network is None:
+        return False
+    name = "" if node.getPluginID() == CURVE_OUTPUT_ID else node.getScriptName()
+    network.getParam(VIEWED_PARAM).setValue(name)
+    QApplication.processEvents()
+    return is_viewed(network, node)
 
 
 def _tree_and_model():
@@ -32,9 +85,15 @@ def _text(index):
 
 
 def _curves_index(model, node):
-    """The Curves row under the node's row, None when there is none."""
+    """The Curves row under the node's row, None when there is none. A node inside a network has
+    the network's while the network views it, and none otherwise."""
     if model is None:
         return None
+    network = network_of(node)
+    if network is not None:
+        if not is_viewed(network, node):
+            return None
+        node = network
     label = node.getLabel()
     for top in _children(model, QModelIndex()):
         if _text(top) != label:

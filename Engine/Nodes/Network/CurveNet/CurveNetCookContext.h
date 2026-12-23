@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -37,6 +38,73 @@ NATRON_NAMESPACE_ENTER
 
 // A cook polls CurveNetCookContext::isCancelled() at least once per this many samples.
 #define kCurveNetCookCancelInterval 1024
+
+/**
+ * @brief A closed range of frames a cook is asked for: a curve must hold the values of every frame
+ * from startFrame to endFrame. Empty when endFrame is less than startFrame, which asks for nothing.
+ **/
+struct CurveNetDemand {
+    double startFrame = 0.;
+    double endFrame = -1.;
+
+    static CurveNetDemand frames(double start,
+                                 double end)
+    {
+        CurveNetDemand ret;
+        ret.startFrame = start;
+        ret.endFrame = end;
+
+        return ret;
+    }
+
+    bool isEmpty() const { return !(endFrame >= startFrame); }
+
+    /// The smallest range holding both; an empty range adds nothing.
+    CurveNetDemand united(const CurveNetDemand& other) const
+    {
+        if (other.isEmpty()) {
+            return *this;
+        }
+        if (isEmpty()) {
+            return other;
+        }
+
+        return frames(std::min(startFrame, other.startFrame), std::max(endFrame, other.endFrame));
+    }
+
+    CurveNetDemand shifted(double offset) const
+    {
+        return isEmpty() ? *this : frames(startFrame + offset, endFrame + offset);
+    }
+
+    /// before frames more at the start and after more at the end; negative amounts are taken as 0.
+    CurveNetDemand widened(double before,
+                           double after) const
+    {
+        return isEmpty() ? *this : frames(startFrame - std::max(0., before), endFrame + std::max(0., after));
+    }
+
+    /**
+     * @brief The range grown out to whole blocks of blockFrames frames counted from frame 0, so
+     * that a view scrolled by less than a block asks for the same frames and reuses the cook.
+     * blockFrames of 0 or less leaves the range as it is.
+     **/
+    CurveNetDemand roundedToBlocks(double blockFrames) const
+    {
+        if (isEmpty() || !(blockFrames > 0.)) {
+            return *this;
+        }
+
+        return frames(std::floor(startFrame / blockFrames) * blockFrames, std::ceil(endFrame / blockFrames) * blockFrames);
+    }
+
+    bool operator==(const CurveNetDemand& other) const
+    {
+        return (isEmpty() && other.isEmpty()) || (startFrame == other.startFrame && endFrame == other.endFrame);
+    }
+
+    bool operator!=(const CurveNetDemand& other) const { return !(*this == other); }
+};
 
 /**
  * @brief What a curve node's Curve page and the project come to, resolved once before the cook
@@ -71,6 +139,20 @@ struct CurveNetCookSettings {
     bool extendLeftFromInput = true;
     bool extendRightFromInput = true;
     bool defaultValueFromInput = true;
+
+    /// The curves the node makes have no ends of their own (CurveNetDescription::unbounded): the
+    /// range above is the nominal one, the project range, until the scheduler narrows or widens it
+    /// to the frames asked of the node (CurveNetNode::applyDemand()).
+    bool unbounded = false;
+
+    /// The node makes its curves over a range of its own that no demand changes: a generator
+    /// whose range is not Unbounded.
+    bool ownRange = false;
+
+    /// The project frame range, where a curve with no ends is taken to start and end when a rule
+    /// needs its interval.
+    double projectStartFrame = 1.;
+    double projectEndFrame = 1.;
 };
 
 /**
@@ -149,6 +231,7 @@ public:
         description.extendLeft = _settings.extendLeft;
         description.extendRight = _settings.extendRight;
         description.defaultValue = _settings.defaultValue;
+        description.unbounded = _settings.unbounded;
 
         return description;
     }

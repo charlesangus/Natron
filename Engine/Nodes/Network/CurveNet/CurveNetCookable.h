@@ -29,6 +29,41 @@
 NATRON_NAMESPACE_ENTER
 
 /**
+ * @brief What a node knows, on the main thread, when it says which frames of an input it reads
+ * (CurveNetCookable::inputDemand()).
+ **/
+struct CurveNetDemandContext {
+    /// The node's resolved settings; null when they could not be resolved.
+    const CurveNetCookSettings* settings = nullptr;
+
+    /// The project frame rate and frame range.
+    double fps = 24.;
+    double projectStartFrame = 1.;
+    double projectEndFrame = 1.;
+
+    /// The lowest and highest sample rates the curves of the input may have.
+    double inputMinimumRate = 24.;
+    double inputMaximumRate = 24.;
+
+    /// The most frames n samples of the input cover.
+    double framesOfSamples(double n) const
+    {
+        return (inputMinimumRate > 0.) ? n * fps / inputMinimumRate : n;
+    }
+
+    /// The fewest frames n samples of the input cover.
+    double fewestFramesOfSamples(double n) const
+    {
+        return (inputMaximumRate > 0.) ? n * fps / inputMaximumRate : n;
+    }
+
+    CurveNetDemand projectRange() const
+    {
+        return CurveNetDemand::frames(projectStartFrame, projectEndFrame);
+    }
+};
+
+/**
  * @brief An effect of a curve network that cooks a CurveNetSampleSet over a range of frames: every
  * CurveNetNode, and the builders a curve network hosts. CurveNetCookScheduler cooks whatever
  * effect implements it.
@@ -57,6 +92,11 @@ NATRON_NAMESPACE_ENTER
  * while holding it.
  *
  * An effect that passesFirstInputThrough() is not cooked: its set is its first input's, shared.
+ *
+ * Before cooking, the scheduler asks every effect, from the curves it is asked for down to the
+ * generators, which frames of each input it reads (inputDemand()). A generator whose curves are
+ * unbounded is cooked over the frames asked of it, and a cook is kept per content hash and frames
+ * asked whenever those frames change what it makes.
  *
  * An expression that fails at some frames only changes its validity, which the content hash covers,
  * during every cook. Whoever schedules cooks must not start over for that alone: a failed cook
@@ -106,6 +146,21 @@ public:
      * expression.
      **/
     virtual bool dependsOnProjectFrameRange() const = 0;
+
+    /**
+     * @brief The frames of input the cook reads when it is asked for the frames of output, which
+     * is never empty. The default reads the same frames, as a node that works frame by frame does.
+     * Main thread.
+     **/
+    virtual CurveNetDemand inputDemand(const CurveNetDemand& output,
+                                       int input,
+                                       const CurveNetDemandContext& context) const
+    {
+        (void)input;
+        (void)context;
+
+        return output;
+    }
 };
 
 NATRON_NAMESPACE_EXIT

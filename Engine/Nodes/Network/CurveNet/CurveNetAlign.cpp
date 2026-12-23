@@ -102,6 +102,7 @@ CurveNetAlignment::describeCurve(std::size_t curve) const
     description.extendLeft = input.extendLeft();
     description.extendRight = input.extendRight();
     description.defaultValue = input.defaultValue();
+    description.unbounded = unbounded;
     description.startFrame = startFrame;
     description.sampleRate = sampleRate;
     description.fps = fps;
@@ -138,7 +139,8 @@ alignInputs(const std::vector<const CurveNetSampleSet::SampledCurve*>& inputs,
             CurveNetAlign align,
             CurveNetRateMatch rateMatch,
             CurveNetAlignment* aligned,
-            std::string* error)
+            std::string* error,
+            const CurveNetCookSettings* settings)
 {
     if (inputs.empty()) {
         *error = "There are no input curves to align";
@@ -173,19 +175,48 @@ alignInputs(const std::vector<const CurveNetSampleSet::SampledCurve*>& inputs,
         }
     }
 
-    double earliestStart = first.startFrame(), latestStart = first.startFrame();
-    double earliestEnd = first.endFrame(), latestEnd = first.endFrame();
+    bool anyUnbounded = false, allUnbounded = true;
+    for (const CurveNetSampleSet::SampledCurve* input : inputs) {
+        const bool unbounded = settings && input->isUnbounded();
+        anyUnbounded = anyUnbounded || unbounded;
+        allUnbounded = allUnbounded && unbounded;
+    }
+    bool unboundedResult = false;
+    switch (align) {
+    case CurveNetAlign::ExtendToMinMax:
+        unboundedResult = anyUnbounded;
+        break;
+    case CurveNetAlign::TrimToFirstInterval:
+        unboundedResult = settings && first.isUnbounded();
+        break;
+    case CurveNetAlign::TrimToSmallestInterval:
+        unboundedResult = allUnbounded;
+        break;
+    default:
+        break;
+    }
+    // The frames an unbounded input holds are those asked of this cook, not ends of its own, so
+    // only an unbounded result may follow them.
+    const auto startOf = [&](const CurveNetSampleSet::SampledCurve& input) {
+        return (settings && !unboundedResult) ? CurveNetOperator::intervalStart(input, *settings) : input.startFrame();
+    };
+    const auto endOf = [&](const CurveNetSampleSet::SampledCurve& input) {
+        return (settings && !unboundedResult) ? CurveNetOperator::intervalEnd(input, *settings) : input.endFrame();
+    };
+
+    double earliestStart = startOf(first), latestStart = startOf(first);
+    double earliestEnd = endOf(first), latestEnd = endOf(first);
     double longest = 0.;
     for (const CurveNetSampleSet::SampledCurve* input : inputs) {
-        earliestStart = std::min(earliestStart, input->startFrame());
-        latestStart = std::max(latestStart, input->startFrame());
-        earliestEnd = std::min(earliestEnd, input->endFrame());
-        latestEnd = std::max(latestEnd, input->endFrame());
-        longest = std::max(longest, input->endFrame() - input->startFrame());
+        earliestStart = std::min(earliestStart, startOf(*input));
+        latestStart = std::max(latestStart, startOf(*input));
+        earliestEnd = std::min(earliestEnd, endOf(*input));
+        latestEnd = std::max(latestEnd, endOf(*input));
+        longest = std::max(longest, endOf(*input) - startOf(*input));
     }
 
-    double start = first.startFrame();
-    double end = first.endFrame();
+    double start = startOf(first);
+    double end = endOf(first);
     switch (align) {
     case CurveNetAlign::ExtendToMinMax:
     case CurveNetAlign::StretchToMinMax:
@@ -221,6 +252,7 @@ alignInputs(const std::vector<const CurveNetSampleSet::SampledCurve*>& inputs,
     ret.endFrame = end;
     ret.sampleRate = rate;
     ret.fps = first.fps();
+    ret.unbounded = unboundedResult;
 
     // An empty curve does the conversion, so that the count agrees to the last bit with where a
     // curve on this frame places endFrame.
@@ -256,7 +288,7 @@ alignInputs(const std::vector<const CurveNetSampleSet::SampledCurve*>& inputs,
             break;
         case CurveNetAlign::ShiftToMaximum:
             curve._sameFrames = false;
-            curve._sourceAnchor = input->endFrame();
+            curve._sourceAnchor = endOf(*input);
             curve._targetAnchor = end;
             break;
         case CurveNetAlign::ShiftToMinimum:
@@ -265,12 +297,12 @@ alignInputs(const std::vector<const CurveNetSampleSet::SampledCurve*>& inputs,
         case CurveNetAlign::StretchToFirstInterval:
         case CurveNetAlign::StretchToSmallestInterval:
             curve._sameFrames = false;
-            curve._sourceAnchor = input->startFrame();
+            curve._sourceAnchor = startOf(*input);
             curve._targetAnchor = start;
             break;
         }
         if (isStretch(align)) {
-            curve._scale = (length > 0.) ? (input->endFrame() - input->startFrame()) / length : 0.;
+            curve._scale = (length > 0.) ? (endOf(*input) - startOf(*input)) / length : 0.;
         }
         ret.curves.push_back(curve);
     }

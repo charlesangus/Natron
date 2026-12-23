@@ -150,6 +150,22 @@ CurveNetSwitch::refreshSwitchEnabled()
     }
 }
 
+CurveNetDemand
+CurveNetSwitch::inputDemand(const CurveNetDemand& output,
+                            int input,
+                            const CurveNetDemandContext& context) const
+{
+    double firstIsIndex = 0.;
+    if ((CurveNetOperator::portOfInput(getPorts(), input) == 0) && readValue(kCurveNetSwitchParamFirstInputIsIndex, &firstIsIndex, nullptr) && (firstIsIndex != 0.)) {
+        // The index is the first curve's value at frame 1.
+        (void)context;
+
+        return CurveNetDemand::frames(1., 1.);
+    }
+
+    return output;
+}
+
 bool
 CurveNetSwitch::cook(const CurveNetCookContext& context,
                      CurveNetSampleSet* out,

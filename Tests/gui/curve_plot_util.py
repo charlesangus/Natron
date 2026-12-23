@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import guitest as gt
 import shader_graph_util as sgu
-from curve_editor_rows import select_row
+from curve_editor_rows import network_of, select_row, view
 
 WAIT_S = 20.0
 TOLERANCE_PX = 3
@@ -136,10 +136,12 @@ def draws(view, value_at, frames=FRAMES):
 
 
 def show(node, row, value_at, first, last, frames=FRAMES):
-    """Frames row's plot and waits for it to be drawn at value_at at each of frames. A generator
-    for gt.run(); returns (drawn, whether a plot shifted by a tenth of the height is told apart,
-    the frames missed)."""
-    selected = select_row(node, row)
+    """Frames row's plot and waits for it to be drawn at value_at at each of frames; a node inside
+    a curve network is viewed first. A generator for gt.run(); returns (drawn, whether a plot
+    shifted by a tenth of the height is told apart, the frames missed)."""
+    if network_of(node) is not None:
+        view(node)
+    selected = yield ("until", lambda: select_row(node, row), WAIT_S)
     view = sample_view(value_at, first, last)
 
     def framed():

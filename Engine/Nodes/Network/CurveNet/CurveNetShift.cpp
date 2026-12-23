@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -170,6 +171,93 @@ CurveNetShift::refreshShiftEnabled()
     }
 }
 
+struct CurveNetShift::Placement {
+    bool byEnd = false;
+    bool relative = false;
+    CurveNetUnits units = CurveNetUnits::Seconds;
+    double start = 0.;
+    double end = 0.;
+    double scroll = 0.;
+};
+
+bool
+CurveNetShift::readPlacement(Placement* placement,
+                             std::string* error) const
+{
+    double referenceIndex = 0., unitValuesIndex = 0., unitsIndex = 0.;
+    const std::pair<const char*, double*> wholeCook[] = {
+        { kCurveNetShiftParamReference, &referenceIndex },
+        { kCurveNetShiftParamUnitValues, &unitValuesIndex },
+        { kCurveNetShiftParamStart, &placement->start },
+        { kCurveNetShiftParamEnd, &placement->end },
+        { kCurveNetShiftParamScrollOffset, &placement->scroll },
+        { kCurveNetOperatorParamUnits, &unitsIndex },
+    };
+    for (const std::pair<const char*, double*>& read : wholeCook) {
+        if (!readValue(read.first, read.second, error)) {
+            return false;
+        }
+    }
+    if (!std::isfinite(placement->start) || !std::isfinite(placement->end) || !std::isfinite(placement->scroll)) {
+        if (error) {
+            *error = "Start, End and Scroll Offset must be numbers";
+        }
+
+        return false;
+    }
+    placement->byEnd = std::clamp((int)referenceIndex, 0, (int)CurveNetShiftReference::EndPosition) == (int)CurveNetShiftReference::EndPosition;
+    placement->relative = CurveNetOperator::unitValuesFromChoice(unitValuesIndex) == CurveNetUnitValues::RelativeToStartEnd;
+    placement->units = CurveNetOperator::unitsFromChoice(unitsIndex);
+
+    return true;
+}
+
+CurveNetDemand
+CurveNetShift::inputDemand(const CurveNetDemand& output,
+                           int input,
+                           const CurveNetDemandContext& context) const
+{
+    const CurveNetDemand projectRange = context.projectRange();
+    const std::vector<std::string> ports = getPorts();
+    const int port = CurveNetOperator::portOfInput(ports, input);
+    if (port != 0) {
+        return projectRange;
+    }
+    Placement placement;
+    if (!readPlacement(&placement, nullptr)) {
+        return output;
+    }
+    const int referencePort = (int)(std::find(ports.begin(), ports.end(), CurveNetOperator::inputName(1)) - ports.begin());
+    const NodePtr node = getNode();
+    if (placement.relative && node && (referencePort < (int)ports.size()) && networkInputOf(*node, referencePort)) {
+        return projectRange;
+    }
+
+    // A time in Samples is a span of frames that depends on the rate of each curve.
+    CurveNetDemand ret;
+    const double rates[] = { context.inputMinimumRate, context.inputMaximumRate };
+    for (double rate : rates) {
+        if (!(rate > 0.)) {
+            continue;
+        }
+        const double by = CurveNetOperator::toFrames(placement.byEnd ? placement.end : placement.start, placement.units, rate, context.fps);
+        double offset = by + CurveNetOperator::toFrames(placement.scroll, placement.units, rate, context.fps);
+        if (!placement.relative) {
+            double anchor = context.projectStartFrame;
+            if (placement.byEnd) {
+                const double length = std::max(0., context.projectEndFrame - context.projectStartFrame);
+                anchor += (rate == context.fps) ? std::ceil(length - 1e-9) : std::ceil(length * rate / context.fps - 1e-9) * context.fps / rate;
+            }
+            offset -= anchor;
+        }
+        ret = ret.united(output.shifted(-offset));
+    }
+    // A move by part of a sample reads between samples, cubically two on either side.
+    const double margin = context.framesOfSamples(2.);
+
+    return ret.isEmpty() ? output : ret.widened(margin, margin);
+}
+
 bool
 CurveNetShift::cook(const CurveNetCookContext& context,
                     CurveNetSampleSet* out,
@@ -179,28 +267,14 @@ CurveNetShift::cook(const CurveNetCookContext& context,
     if (!readText(kCurveNetOperatorParamScope, &scope, error)) {
         return false;
     }
-    double referenceIndex = 0., unitValuesIndex = 0., unitsIndex = 0., start = 0., end = 0., scroll = 0.;
-    const std::pair<const char*, double*> wholeCook[] = {
-        { kCurveNetShiftParamReference, &referenceIndex },
-        { kCurveNetShiftParamUnitValues, &unitValuesIndex },
-        { kCurveNetShiftParamStart, &start },
-        { kCurveNetShiftParamEnd, &end },
-        { kCurveNetShiftParamScrollOffset, &scroll },
-        { kCurveNetOperatorParamUnits, &unitsIndex },
-    };
-    for (const std::pair<const char*, double*>& read : wholeCook) {
-        if (!readValue(read.first, read.second, error)) {
-            return false;
-        }
-    }
-    if (!std::isfinite(start) || !std::isfinite(end) || !std::isfinite(scroll)) {
-        *error = "Start, End and Scroll Offset must be numbers";
-
+    Placement placement;
+    if (!readPlacement(&placement, error)) {
         return false;
     }
-    const bool byEnd = std::clamp((int)referenceIndex, 0, (int)CurveNetShiftReference::EndPosition) == (int)CurveNetShiftReference::EndPosition;
-    const bool relative = CurveNetOperator::unitValuesFromChoice(unitValuesIndex) == CurveNetUnitValues::RelativeToStartEnd;
-    const CurveNetUnits units = CurveNetOperator::unitsFromChoice(unitsIndex);
+    const bool byEnd = placement.byEnd;
+    const bool relative = placement.relative;
+    const CurveNetUnits units = placement.units;
+    const CurveNetCookSettings& settings = context.settings();
 
     const std::vector<CurveNetSampleSetConstPtr> inputs = CurveNetOperator::inputsByPort(context, getPorts(), 2);
     bool hasReference = false;
@@ -208,24 +282,33 @@ CurveNetShift::cook(const CurveNetCookContext& context,
     if (const CurveNetSampleSetConstPtr reference = inputs[1]) {
         for (std::size_t c = 0; c < reference->curveCount(); ++c) {
             const CurveNetSampleSet::SampledCurve& curve = reference->curve(c);
-            referenceStart = hasReference ? std::min(referenceStart, curve.startFrame()) : curve.startFrame();
-            referenceEnd = hasReference ? std::max(referenceEnd, curve.endFrame()) : curve.endFrame();
+            const double curveStart = CurveNetOperator::intervalStart(curve, settings);
+            const double curveEnd = CurveNetOperator::intervalEnd(curve, settings);
+            referenceStart = hasReference ? std::min(referenceStart, curveStart) : curveStart;
+            referenceEnd = hasReference ? std::max(referenceEnd, curveEnd) : curveEnd;
             hasReference = true;
         }
     }
+    CurveNetSampleSetConstPtr source = inputs[0];
+    if (relative && hasReference && !CurveNetOperator::boundedInput(context, inputs[0], &source, error)) {
+        return false;
+    }
 
     const CurveNetOperator::CurveFunction fn = [&](const CurveNetSampleSet::SampledCurve& in, CurveNetDescription* outCurve, std::string* curveError) {
-        const double length = in.endFrame() - in.startFrame();
+        const double inStart = CurveNetOperator::intervalStart(in, settings);
+        const double inEnd = CurveNetOperator::intervalEnd(in, settings);
         double newStart = 0.;
         if (byEnd) {
-            const double from = hasReference ? referenceEnd : in.endFrame();
-            const double newEnd = (relative ? from : 0.) + CurveNetOperator::toFrames(end, units, in);
-            newStart = newEnd - length;
+            const double from = hasReference ? referenceEnd : inEnd;
+            const double newEnd = (relative ? from : 0.) + CurveNetOperator::toFrames(placement.end, units, in);
+            newStart = newEnd - (inEnd - inStart);
         } else {
-            const double from = hasReference ? referenceStart : in.startFrame();
-            newStart = (relative ? from : 0.) + CurveNetOperator::toFrames(start, units, in);
+            const double from = hasReference ? referenceStart : inStart;
+            newStart = (relative ? from : 0.) + CurveNetOperator::toFrames(placement.start, units, in);
         }
-        newStart += CurveNetOperator::toFrames(scroll, units, in);
+        newStart += CurveNetOperator::toFrames(placement.scroll, units, in);
+        // An unbounded curve moves by as much as its interval does.
+        newStart += in.startFrame() - inStart;
         if (!std::isfinite(newStart)) {
             *curveError = "The new start of the curve " + in.name() + " is too large for a number";
 
@@ -236,7 +319,7 @@ CurveNetShift::cook(const CurveNetCookContext& context,
         return !context.isCancelled();
     };
 
-    return CurveNetOperator::cookScopedCurves(context, inputs[0], scope, fn, out, error);
+    return CurveNetOperator::cookScopedCurves(context, source, scope, fn, out, error);
 }
 
 void

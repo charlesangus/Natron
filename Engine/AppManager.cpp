@@ -198,6 +198,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
@@ -2404,6 +2405,7 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetLayerMixPlugin();
     registerCurveNetWranglePlugin();
     registerCurveNetExpressionPlugin();
+    registerCurveNetViewerPlugin();
     (void)registerBuiltinKernelPlugins();
     registerKernelContextPlugins(GeoKernelContext::instance());
     CurveKernelGraph::registerOutputPlugin();

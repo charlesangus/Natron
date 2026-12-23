@@ -419,6 +419,16 @@ CurveNetCycle::refreshCycleEnabled()
     }
 }
 
+CurveNetDemand
+CurveNetCycle::inputDemand(const CurveNetDemand& output,
+                           int input,
+                           const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::withInterval(output, context);
+}
+
 bool
 CurveNetCycle::cook(const CurveNetCookContext& context,
                     CurveNetSampleSet* out,
@@ -466,7 +476,11 @@ CurveNetCycle::cook(const CurveNetCookContext& context,
     const bool step = stepValue != 0.;
     const CurveNetUnits units = CurveNetOperator::unitsFromChoice(unitsIndex);
 
-    const CurveNetSampleSetConstPtr input = context.input(0);
+    // The interval of an unbounded curve, the project range, is the cycle.
+    CurveNetSampleSetConstPtr input;
+    if (!CurveNetOperator::boundedInput(context, context.input(0), &input, error)) {
+        return false;
+    }
     std::set<std::string> stepped;
     if (step && input) {
         std::vector<std::string> names;

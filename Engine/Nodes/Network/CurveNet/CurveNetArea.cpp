@@ -143,6 +143,42 @@ CurveNetArea::initializeKnobs()
     }
 }
 
+CurveNetDemand
+CurveNetArea::inputDemand(const CurveNetDemand& output,
+                          int input,
+                          const CurveNetDemandContext& context) const
+{
+    (void)input;
+    if (output.isEmpty()) {
+        return output;
+    }
+    double unitValuesIndex = 0., start = 0., unitsIndex = 0.;
+    const std::pair<const char*, double*> wholeCook[] = {
+        { kCurveNetAreaParamUnitValues, &unitValuesIndex },
+        { kCurveNetAreaParamStart, &start },
+        { kCurveNetOperatorParamUnits, &unitsIndex },
+    };
+    for (const std::pair<const char*, double*>& read : wholeCook) {
+        if (!readValue(read.first, read.second, nullptr) || !std::isfinite(*read.second)) {
+            return CurveNetOperator::fromIntervalStart(output, context);
+        }
+    }
+    const bool relative = std::clamp((int)unitValuesIndex, 0, (int)CurveNetAreaUnitValues::RelativeToStartEnd) == (int)CurveNetAreaUnitValues::RelativeToStartEnd;
+    const CurveNetUnits units = CurveNetOperator::unitsFromChoice(unitsIndex);
+    // Every value sums the curve from Start on.
+    CurveNetDemand ret = output;
+    const double rates[] = { context.inputMinimumRate, context.inputMaximumRate };
+    for (double rate : rates) {
+        if (!(rate > 0.)) {
+            continue;
+        }
+        const double from = (relative ? context.projectStartFrame : 0.) + CurveNetOperator::toFrames(start, units, rate, context.fps);
+        ret = ret.united(CurveNetDemand::frames(from, from).widened(context.fps / rate, 0.));
+    }
+
+    return ret;
+}
+
 bool
 CurveNetArea::cook(const CurveNetCookContext& context,
                    CurveNetSampleSet* out,
@@ -185,7 +221,11 @@ CurveNetArea::cook(const CurveNetCookContext& context,
             return true;
         }
         std::size_t first = 0, last = 0;
-        if (relative) {
+        if (relative && in.isUnbounded()) {
+            const CurveNetCookSettings& settings = context.settings();
+            first = clampedIndex(in.indexAtFrame(CurveNetOperator::intervalStart(in, settings)) + CurveNetOperator::toSamples(start, units, in), n);
+            last = clampedIndex(in.indexAtFrame(CurveNetOperator::intervalEnd(in, settings)) + CurveNetOperator::toSamples(end, units, in), n);
+        } else if (relative) {
             first = clampedIndex(CurveNetOperator::toSamples(start, units, in), n);
             last = clampedIndex((double)(n - 1) + CurveNetOperator::toSamples(end, units, in), n);
         } else {

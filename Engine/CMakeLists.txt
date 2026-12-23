@@ -246,6 +246,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetRename.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetDelete.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSwitch.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetViewer.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetMerge.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetMath.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetBlend.md
@@ -333,6 +334,7 @@ set_source_files_properties("${nodeDocDir}/CurveNetCycle.md" PROPERTIES QT_RESOU
 set_source_files_properties("${nodeDocDir}/CurveNetRename.md" PROPERTIES QT_RESOURCE_ALIAS curve_Rename.md)
 set_source_files_properties("${nodeDocDir}/CurveNetDelete.md" PROPERTIES QT_RESOURCE_ALIAS curve_Delete.md)
 set_source_files_properties("${nodeDocDir}/CurveNetSwitch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Switch.md)
+set_source_files_properties("${nodeDocDir}/CurveNetViewer.md" PROPERTIES QT_RESOURCE_ALIAS curve_Viewer.md)
 set_source_files_properties("${nodeDocDir}/CurveNetMerge.md" PROPERTIES QT_RESOURCE_ALIAS curve_Merge.md)
 set_source_files_properties("${nodeDocDir}/CurveNetMath.md" PROPERTIES QT_RESOURCE_ALIAS curve_Math.md)
 set_source_files_properties("${nodeDocDir}/CurveNetBlend.md" PROPERTIES QT_RESOURCE_ALIAS curve_Blend.md)

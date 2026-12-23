@@ -90,6 +90,10 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual CurveNetDemand inputDemand(const CurveNetDemand& output,
+                                       int input,
+                                       const CurveNetDemandContext& context) const OVERRIDE FINAL;
+
     /// The numbers from first to last, both included, in steps of step; first may be above last.
     struct NumberRange {
         std::size_t first = 0;

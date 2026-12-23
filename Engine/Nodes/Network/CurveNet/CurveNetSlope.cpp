@@ -149,6 +149,23 @@ CurveNetSlope::initializeKnobs()
     disableAnimation(kCurveNetOperatorParamUnits);
 }
 
+CurveNetDemand
+CurveNetSlope::inputDemand(const CurveNetDemand& output,
+                           int input,
+                           const CurveNetDemandContext& context) const
+{
+    (void)input;
+    double typeIndex = 0.;
+    if (!readValue(kCurveNetSlopeParamType, &typeIndex, nullptr)) {
+        typeIndex = (double)CurveNetSlopeType::AccelerationOfSlope;
+    }
+    // Each pass reads a sample on either side; one more covers where the ends of what is asked lie
+    // between samples.
+    const double frames = context.framesOfSamples(2. + (double)std::clamp((int)typeIndex, 0, (int)CurveNetSlopeType::AccelerationOfSlope));
+
+    return output.widened(frames, frames);
+}
+
 bool
 CurveNetSlope::cook(const CurveNetCookContext& context,
                     CurveNetSampleSet* out,

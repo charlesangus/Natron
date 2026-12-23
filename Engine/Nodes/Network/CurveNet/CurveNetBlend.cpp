@@ -278,6 +278,7 @@ describeOnFrame(const CurveNetSampleSet::SampledCurve& base,
     description.extendLeft = base.extendLeft();
     description.extendRight = base.extendRight();
     description.defaultValue = base.defaultValue();
+    description.unbounded = frameCurve.isUnbounded();
 
     return description;
 }
@@ -479,6 +480,16 @@ CurveNetBlend::refreshBlendEnabled()
         setAttributeEnabled(kCurveNetBlendParamUseRotationHint, shortestPath);
         setAttributeEnabled(kCurveNetBlendParamRotationHint, shortestPath && (useHint != 0.));
     }
+}
+
+CurveNetDemand
+CurveNetBlend::inputDemand(const CurveNetDemand& output,
+                           int input,
+                           const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::withInterval(output, context);
 }
 
 bool

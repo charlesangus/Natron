@@ -1,11 +1,11 @@
 """The curve editor shows what a curve node makes.
 
 Builds Wave -> Noise -> Output inside a Curve Network and checks, on the pixels of the curve
-editor: the rows of a node's curves, the drawn values against the wave's own formula at ten
-frames, a knob edit redrawing the plot in place with no viewer connected, a rename keeping the
-selected row, the network showing its Output's curves, an error keeping the last plot, dragging
-over a plot changing nothing, a spike of one sample in 100000, and the closed panel letting go of
-the node.
+editor: the rows of the viewed node's curves in the network's row, the drawn values against the
+wave's own formula at ten frames, a knob edit redrawing the plot in place with no viewer
+connected, a rename keeping the selected row, the network showing its Output's curves, an error
+keeping the last plot, dragging over a plot changing nothing, a spike of one sample in 100000, and
+viewing another node letting go of the node.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_net_view.py <Natron binary>
 """
@@ -35,7 +35,7 @@ try:
 
     import guitest as gt
     import shader_graph_util as sgu
-    from curve_editor_rows import curve_rows, curves_text, has_curves, is_row_selected, select_row
+    from curve_editor_rows import curve_rows, curves_text, has_curves, is_row_selected, select_row, view
     from guitest import check, report
 
     import faulthandler
@@ -224,10 +224,12 @@ try:
         open_panel(network, wave)
         open_panel(network, noise, only=False)
         gt.require(make_curve_editor_current(), "brought the curve editor's tab to the front")
-        ok = yield ("until", lambda: curve_rows(wave) == ["wave"], WAIT_S)
-        check(ok, "Wave shows its curve (%r)" % (curve_rows(wave),))
+        gt.require(view(noise), "the network views Noise")
         ok = yield ("until", lambda: sorted(curve_rows(noise) or []) == ["noise", "wave"], WAIT_S)
         check(ok, "Noise shows its curve and the one it passes on (%r)" % (curve_rows(noise),))
+        gt.require(view(wave), "the network views Wave")
+        ok = yield ("until", lambda: curve_rows(wave) == ["wave"], WAIT_S)
+        check(ok, "Wave shows its curve (%r)" % (curve_rows(wave),))
 
         gt.section("values")
         unit = View(FIRST, LAST, -1.0, 1.0)
@@ -267,7 +269,11 @@ try:
 
         gt.section("noise")
         wave.getParam("amplitude").setValue(1.0)
+        gt.require(view(noise), "the network views Noise")
+        ok = yield ("until", lambda: sorted(curve_rows(noise) or []) == ["noise", "wave"], WAIT_S)
+        gt.require(ok, "Noise's rows are shown (%r)" % (curve_rows(noise),))
         gt.require(select_row(noise, "wave"), "selected the wave's row under Noise")
+        press_frame_selected()
         ok = yield ("until", lambda: draws(unit, sine(1.0)), WAIT_S)
         check(ok, "Noise's plot of the wave follows an edit of the node above it")
         gt.require(select_row(noise, "noise"), "selected the noise's row")
@@ -279,6 +285,7 @@ try:
         gt.section("network")
         open_panel(None, network)
         gt.require(make_curve_editor_current(), "the curve editor's tab is at the front")
+        gt.require(view(outputs[0]), "the network views its Output")
         ok = yield ("until", lambda: sorted(curve_rows(network) or []) == ["noise", "wave"], WAIT_S)
         check(ok, "the network shows its Output's curves (%r)" % (curve_rows(network),))
         gt.require(select_row(network, "wave"), "selected the wave's row under the network")
@@ -290,6 +297,7 @@ try:
         gt.section("error")
         open_panel(network, lone)
         gt.require(make_curve_editor_current(), "the curve editor's tab is at the front")
+        gt.require(view(lone), "the network views the unconnected Wave")
         ok = yield ("until", lambda: curve_rows(lone) == ["wave"], WAIT_S)
         gt.require(ok, "the unconnected Wave shows its curve")
         gt.require(select_row(lone, "wave"), "selected its row")
@@ -308,15 +316,18 @@ try:
 
         # A node only keeps its error message while something asks for its curves.
         gt.section("subscription")
-        check(bool(gt.node_error(lone)), "the node shows its error while its panel is open")
+        check(bool(gt.node_error(lone)), "the node shows its error while the network views it")
         gt.close_all_panels()
-        ok = yield ("until", lambda: not has_curves(lone), WAIT_S)
-        check(ok, "closing the panel removes the node's rows")
+        QApplication.processEvents()
+        check(has_curves(lone) and bool(gt.node_error(lone)), "closing the panels keeps the network's rows and the cook")
+        gt.require(view(wave), "the network views Wave")
+        ok = yield ("until", lambda: curves_text(wave) == "Curves" and curve_rows(wave) == ["wave"], WAIT_S)
+        check(ok, "viewing another node shows that node's rows instead (%r)" % curves_text(wave))
         ok = yield ("until", lambda: not gt.node_error(lone), WAIT_S)
-        check(ok, "closing the panel ends the node's cooking")
-        open_panel(network, lone)
+        check(ok, "viewing another node ends the node's cooking")
+        gt.require(view(lone), "the network views the unconnected Wave again")
         ok = yield ("until", lambda: bool(gt.node_error(lone)), WAIT_S)
-        check(ok, "opening the panel cooks the node again")
+        check(ok, "viewing the node again cooks it again")
 
         gt.section("spike")
         period = SPIKE_SAMPLES / FPS

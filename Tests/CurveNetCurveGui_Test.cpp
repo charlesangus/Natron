@@ -61,6 +61,7 @@
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 #include "Gui/CurveNetCurveGui.h"
 #include "Gui/CurveNetEditorContext.h"
@@ -221,6 +222,21 @@ allSegments(const CurveNetPlotGeometry& geometry)
     }
 
     return all;
+}
+
+// The segments of allSegments() in an order that does not depend on which vector holds them.
+std::vector<std::vector<float>>
+sortedSegments(const CurveNetPlotGeometry& geometry)
+{
+    const std::vector<float> all = allSegments(geometry);
+    std::vector<std::vector<float>> segments;
+
+    for (std::size_t i = 0; i + 3 < all.size(); i += 4) {
+        segments.push_back({ all[i], all[i + 1], all[i + 2], all[i + 3] });
+    }
+    std::sort(segments.begin(), segments.end());
+
+    return segments;
 }
 
 std::vector<double>
@@ -465,6 +481,77 @@ TEST(CurveNetPlot, DotsShowOnlyWhenSamplesAreApart)
     EXPECT_TRUE(geometry.points.empty());
     EXPECT_TRUE(geometry.lines.empty());
     EXPECT_EQ(std::size_t(4), geometry.extendLines.size());
+}
+
+TEST(CurveNetPlot, UnboundedCurvesDrawNoExtension)
+{
+    // Ten pixels per frame, and about ten samples per column, each past both ends of the curve.
+    const CurveNetPlotView views[] = { makeView(-30., 40., -2., 2., 700, 400), makeView(-1499., 2500., -1., 1., 400, 200) };
+
+    for (const CurveNetPlotView& view : views) {
+        for (CurveNetExtend extend : kExtends) {
+            CurveNetDescription description = describe("c", unevenSamples(view.right > 100. ? 1000 : 9));
+            description.extendLeft = extend;
+            description.extendRight = extend;
+            description.unbounded = true;
+            const CurveNetSampleSetConstPtr unbounded = makeSet({ description });
+            description.unbounded = false;
+            const CurveNetSampleSetConstPtr bounded = makeSet({ description });
+            CurveNetPlotGeometry boundedGeometry;
+            buildCurveNetPlot(bounded->curve(0), view, &boundedGeometry);
+            CurveNetPlotGeometry geometry;
+            buildCurveNetPlot(unbounded->curve(0), view, &geometry);
+
+            EXPECT_FALSE(boundedGeometry.extendLines.empty() && boundedGeometry.extendBands.vertices.empty()) << "extend " << (int)extend;
+            EXPECT_TRUE(geometry.extendLines.empty()) << "extend " << (int)extend;
+            EXPECT_TRUE(geometry.extendBands.vertices.empty()) << "extend " << (int)extend;
+            EXPECT_EQ(sortedSegments(boundedGeometry), sortedSegments(geometry)) << "extend " << (int)extend;
+        }
+    }
+
+    CurveNetDescription emptyUnbounded = describe("empty", {});
+    emptyUnbounded.unbounded = true;
+    CurveNetPlotGeometry geometry;
+    buildCurveNetPlot(makeSet({ emptyUnbounded })->curve(0), makeView(-10., 10., -1., 1., 400, 200), &geometry);
+    EXPECT_TRUE(geometry.extendLines.empty());
+    EXPECT_EQ(std::size_t(4), geometry.lines.size());
+}
+
+TEST(CurveNetViewDemand, ViewsPastTheProjectRangeAskForWholeBlocks)
+{
+    const CurveNetDemand project = CurveNetDemand::frames(1., 100.);
+
+    EXPECT_TRUE(curveNetViewDemand(CurveNetDemand::frames(5., 90.), project, CurveNetDemand()).isEmpty());
+    EXPECT_TRUE(curveNetViewDemand(CurveNetDemand(), project, CurveNetDemand()).isEmpty());
+
+    const CurveNetDemand past = curveNetViewDemand(CurveNetDemand::frames(400., 500.), project, CurveNetDemand());
+    EXPECT_EQ(CurveNetDemand::frames(256., 512.), past);
+    EXPECT_EQ(CurveNetDemand::frames(-256., 0.), curveNetViewDemand(CurveNetDemand::frames(-200., -100.), project, CurveNetDemand()));
+
+    // Showing only frames already asked for, or in the project range, asks for nothing new.
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(410., 505.), project, past));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(50., 480.), project, past));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(450., 460.), project, past));
+
+    EXPECT_EQ(CurveNetDemand::frames(768., 1280.), curveNetViewDemand(CurveNetDemand::frames(1000., 1100.), project, past));
+    EXPECT_EQ(CurveNetDemand::frames(0., 4096.), curveNetViewDemand(CurveNetDemand::frames(500., 3500.), project, past));
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(nan, 600.), project, past));
+    EXPECT_EQ(past, curveNetViewDemand(CurveNetDemand::frames(-inf, inf), project, past));
+
+    // Two blocks hold any view, so at any zoom the frames asked for stay within four times those shown.
+    for (double span = 1.; span < 1e12; span *= 3.7) {
+        for (double start : { 150., 1e6 + 0.5, -3. * span }) {
+            const CurveNetDemand view = CurveNetDemand::frames(start, start + span);
+            const CurveNetDemand demand = curveNetViewDemand(view, project, CurveNetDemand());
+            ASSERT_FALSE(demand.isEmpty()) << span << " from " << start;
+            EXPECT_LE(demand.startFrame, view.startFrame) << span << " from " << start;
+            EXPECT_GE(demand.endFrame, view.endFrame) << span << " from " << start;
+            EXPECT_LE(demand.endFrame - demand.startFrame, std::max(4. * span, 2. * kCurveNetViewMinBlockFrames)) << span << " from " << start;
+        }
+    }
 }
 
 namespace {
@@ -859,4 +946,53 @@ TEST_F(CurveNetEditorContextTest, ProgressTextChangesAtMostTenTimesASecond)
 
     publish(set);
     EXPECT_FALSE(curvesItem()->text(0).contains(QLatin1String("%")));
+}
+
+TEST_F(CurveNetEditorContextTest, TheViewAsksForRealValuesPastTheProjectRange)
+{
+    const double fps = 24.;
+    KnobInt* const range = dynamic_cast<KnobInt*>(_app->getProject()->getKnobByName("frameRange").get());
+    KnobDouble* const frameRate = dynamic_cast<KnobDouble*>(_app->getProject()->getKnobByName("frameRate").get());
+    ASSERT_TRUE(range != nullptr);
+    ASSERT_TRUE(frameRate != nullptr);
+    range->setValue(1, ViewSpec::all(), 0);
+    range->setValue(100, ViewSpec::all(), 1);
+    frameRate->setValue(fps);
+    const NodePtr container = create(PLUGINID_NATRON_CURVENETWORK, _app->getProject());
+    ASSERT_TRUE(bool(container));
+    const NodePtr wave = create(PLUGINID_CURVE_WAVE, std::dynamic_pointer_cast<NodeCollection>(container->getEffectInstance()));
+    ASSERT_TRUE(bool(wave));
+    CurveNetCookScheduler* const scheduler = _app->getCurveNetCookScheduler();
+    ASSERT_TRUE(scheduler != nullptr);
+    const auto waveAt = [&](double frame) { return std::sin(2. * std::acos(-1.) * frame / fps); };
+
+    makeContext(wave);
+    ASSERT_TRUE(pumpUntil([&]() { return curvesItem()->childCount() == 1; }));
+    const CurveNetCurveGuiPtr curve = select(curvesItem()->child(0));
+    ASSERT_TRUE(bool(curve));
+    EXPECT_TRUE(curve->getSampledCurve().isUnbounded());
+
+    _curves->setViewFrames(400., 500.);
+    EXPECT_EQ(CurveNetDemand::frames(256., 512.), _curves->viewDemand());
+    ASSERT_TRUE(pumpUntil([&]() { return curve->getSampledCurve().endFrame() >= 500. && !scheduler->published(wave).cooking; }));
+    for (double frame = 400.; frame <= 500.; frame += 7.) {
+        EXPECT_NEAR(waveAt(frame), curve->evaluate(false, frame), 1e-9) << frame;
+    }
+    EXPECT_NEAR(waveAt(13.), curve->evaluate(false, 13.), 1e-9);
+
+    // Panning and zooming within the frames cooked asks for nothing and cooks nothing.
+    const CurveNetSampleSetConstPtr cooked = curve->sampleSet();
+    _curves->setViewFrames(410., 505.);
+    _curves->setViewFrames(450., 460.);
+    _curves->setViewFrames(20., 300.);
+    EXPECT_EQ(CurveNetDemand::frames(256., 512.), _curves->viewDemand());
+    EXPECT_FALSE(scheduler->published(wave).cooking);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(scheduler->published(wave).cooking);
+    EXPECT_EQ(cooked, curve->sampleSet());
+
+    _curves->setViewFrames(1000., 1100.);
+    EXPECT_EQ(CurveNetDemand::frames(768., 1280.), _curves->viewDemand());
+    ASSERT_TRUE(pumpUntil([&]() { return curve->getSampledCurve().endFrame() >= 1100. && !scheduler->published(wave).cooking; }));
+    EXPECT_NEAR(waveAt(1050.), curve->evaluate(false, 1050.), 1e-9);
 }

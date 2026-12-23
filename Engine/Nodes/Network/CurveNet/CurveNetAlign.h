@@ -91,7 +91,8 @@ private:
                             CurveNetAlign,
                             CurveNetRateMatch,
                             CurveNetAlignment*,
-                            std::string*);
+                            std::string*,
+                            const CurveNetCookSettings*);
 
     const CurveNetSampleSet::SampledCurve* _curve = nullptr;
 
@@ -118,6 +119,8 @@ struct CurveNetAlignment {
     double sampleRate = 24.;
     double fps = 24.;
     std::size_t sampleCount = 1;
+    /// The curves made are unbounded, as CurveNetDescription::unbounded.
+    bool unbounded = false;
     std::vector<CurveNetAlignedCurve> curves;
 
     double frame(std::size_t index) const;
@@ -140,12 +143,19 @@ CurveNetAlign alignFromChoice(double index);
  * null, when Error finds two rates that differ (naming both curves and rates), when a Smallest
  * Interval choice finds curves that do not overlap, or when the range holds too many samples.
  * Pure; any thread.
+ *
+ * An unbounded input counts with its interval, from settings, except where every frame of the
+ * common frame reads the inputs at that same frame and the common frame follows that input's
+ * ends: Extend To Min Max with any unbounded input, Trim To First Interval with an unbounded first
+ * input, and Trim To Smallest Interval with only unbounded inputs. Those keep the inputs' frames
+ * and make unbounded curves. Without settings, every input counts as bounded.
  **/
 bool alignInputs(const std::vector<const CurveNetSampleSet::SampledCurve*>& inputs,
                  CurveNetAlign align,
                  CurveNetRateMatch rateMatch,
                  CurveNetAlignment* aligned,
-                 std::string* error);
+                 std::string* error,
+                 const CurveNetCookSettings* settings = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

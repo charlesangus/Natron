@@ -372,6 +372,16 @@ CurveNetLag::refreshLagEnabled()
     }
 }
 
+CurveNetDemand
+CurveNetLag::inputDemand(const CurveNetDemand& output,
+                         int input,
+                         const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::fromIntervalStart(output, context);
+}
+
 bool
 CurveNetLag::cook(const CurveNetCookContext& context,
                   CurveNetSampleSet* out,
@@ -391,7 +401,12 @@ CurveNetLag::cook(const CurveNetCookContext& context,
     settings.clampAcceleration = clampAcceleration != 0.;
     settings.units = CurveNetOperator::unitsFromChoice(unitsIndex);
 
-    const CurveNetSampleSetConstPtr input = context.input(0);
+    // Each value follows from those before it, so an unbounded curve starts where its interval,
+    // the project range, does, whatever frames are asked.
+    CurveNetSampleSetConstPtr input;
+    if (!CurveNetOperator::startAtInterval(context, context.input(0), &input, error)) {
+        return false;
+    }
     LagKnobs knobs;
     const std::pair<const char*, CurveNetOperator::CurveKnobValues*> reads[] = {
         { kCurveNetLagParamLag, knobs.lag },

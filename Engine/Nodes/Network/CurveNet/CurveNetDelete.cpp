@@ -318,6 +318,16 @@ CurveNetDelete::parseNumbers(const std::string& text,
     return true;
 } // CurveNetDelete::parseNumbers
 
+CurveNetDemand
+CurveNetDelete::inputDemand(const CurveNetDemand& output,
+                            int input,
+                            const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::withInterval(output, context);
+}
+
 bool
 CurveNetDelete::cook(const CurveNetCookContext& context,
                      CurveNetSampleSet* out,
@@ -374,13 +384,24 @@ CurveNetDelete::cook(const CurveNetCookContext& context,
         } else {
             selected = named.count(curve.name()) > 0;
         }
+        // An unbounded curve is tested over its interval, the project range, so that the frames
+        // asked do not change which curves are deleted.
+        CurveNetDescription interval;
+        const std::vector<double>* tested = &curve.samples();
+        if (selected && curve.isUnbounded() && ((valueTest != CurveNetDeleteValue::Off) || selectConstant)) {
+            const CurveNetCookSettings& settings = context.settings();
+            if (!CurveNetOperator::window(context, curve, CurveNetOperator::intervalStart(curve, settings), CurveNetOperator::intervalEnd(curve, settings), &interval, error)) {
+                return false;
+            }
+            tested = &interval.samples;
+        }
         if (selected && (valueTest != CurveNetDeleteValue::Off)) {
-            if (!valueSelects(context, curve.samples(), valueTest, low, high, &selected)) {
+            if (!valueSelects(context, *tested, valueTest, low, high, &selected)) {
                 return false;
             }
         }
         if (selected && selectConstant) {
-            if (!isConstant(context, curve.samples(), &selected)) {
+            if (!isConstant(context, *tested, &selected)) {
                 return false;
             }
         }

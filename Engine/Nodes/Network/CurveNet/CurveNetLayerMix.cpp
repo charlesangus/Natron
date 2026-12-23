@@ -245,6 +245,16 @@ CurveNetLayerMix::knobChanged(KnobI* k,
     return CurveNetNode::knobChanged(k, reason, view, time, originatedFromMainThread);
 }
 
+CurveNetDemand
+CurveNetLayerMix::inputDemand(const CurveNetDemand& output,
+                              int input,
+                              const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::withInterval(output, context);
+}
+
 bool
 CurveNetLayerMix::cook(const CurveNetCookContext& context,
                        CurveNetSampleSet* out,

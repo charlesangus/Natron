@@ -111,10 +111,11 @@ const double kCurveNetPlotSolidStrokePixels = 4.;
  * successive pairs of a lines vector make one segment.
  **/
 struct CurveNetPlotGeometry {
-    /// Between the first and the last sample.
+    /// Between the first and the last sample, and outside of them too for an unbounded curve
+    /// (CurveNetSampleSet::SampledCurve::isUnbounded()).
     std::vector<float> lines;
 
-    /// Outside of them.
+    /// Outside of them, for a curve that is not unbounded; drawn tinted.
     std::vector<float> extendLines;
 
     /// The samples themselves, filled only while they are far enough apart to be told from each
@@ -125,7 +126,7 @@ struct CurveNetPlotGeometry {
     /// column, between the first and the last sample.
     CurveNetPlotBands bands;
 
-    /// The same outside of them.
+    /// The same outside of them, as for extendLines.
     CurveNetPlotBands extendBands;
 
     void clear()

@@ -259,6 +259,21 @@ CurveNetLimit::refreshLimitEnabled()
     }
 }
 
+CurveNetDemand
+CurveNetLimit::inputDemand(const CurveNetDemand& output,
+                           int input,
+                           const CurveNetDemandContext& context) const
+{
+    (void)input;
+    double normalizeValue = 1., quantizeIndexIndex = 1.;
+    if (!readValue(kCurveNetLimitParamNormalize, &normalizeValue, nullptr) || !readValue(kCurveNetLimitParamQuantizeIndex, &quantizeIndexIndex, nullptr)
+        || (normalizeValue != 0.) || (std::clamp((int)quantizeIndexIndex, 0, (int)CurveNetQuantize::Round) != (int)CurveNetQuantize::Off)) {
+        return CurveNetOperator::withInterval(output, context);
+    }
+
+    return output;
+}
+
 bool
 CurveNetLimit::cook(const CurveNetCookContext& context,
                     CurveNetSampleSet* out,
@@ -297,7 +312,12 @@ CurveNetLimit::cook(const CurveNetCookContext& context,
         return false;
     }
 
-    const CurveNetSampleSetConstPtr input = context.input(0);
+    // Normalize reads the whole curve and Quantize Index counts from its first sample, so an
+    // unbounded curve is cut to its interval, the project range, for them.
+    CurveNetSampleSetConstPtr input = context.input(0);
+    if ((normalize || (quantizeIndex != CurveNetQuantize::Off)) && !CurveNetOperator::boundedInput(context, context.input(0), &input, error)) {
+        return false;
+    }
     CurveNetOperator::CurveKnobValues maximum, minimum, valueStep, valueOffset;
     const std::pair<const char*, CurveNetOperator::CurveKnobValues*> reads[] = {
         { kCurveNetLimitParamMaximum, &maximum },

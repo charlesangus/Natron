@@ -496,6 +496,16 @@ CurveNetMath::combine(CurveNetMathCombine combine,
     return ret;
 } // CurveNetMath::combine
 
+CurveNetDemand
+CurveNetMath::inputDemand(const CurveNetDemand& output,
+                          int input,
+                          const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::withInterval(output, context);
+}
+
 bool
 CurveNetMath::cook(const CurveNetCookContext& context,
                    CurveNetSampleSet* out,
@@ -585,7 +595,7 @@ CurveNetMath::cook(const CurveNetCookContext& context,
             curves.insert(curves.end(), group.begin(), group.end());
         }
         CurveNetAlignment aligned;
-        if (!alignInputs(curves, settings.align, settings.rateMatch, &aligned, &errors[p])) {
+        if (!alignInputs(curves, settings.align, settings.rateMatch, &aligned, &errors[p], &context.settings())) {
             stopped = true;
 
             return;

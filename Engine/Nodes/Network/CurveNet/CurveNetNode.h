@@ -56,6 +56,7 @@ NATRON_NAMESPACE_ENTER
 enum class CurveNetRangeMode {
     ProjectRange,
     Custom,
+    Unbounded,
 };
 
 /**
@@ -122,6 +123,27 @@ public:
      **/
     static bool checkCookSettings(CurveNetCookSettings* settings,
                                   std::string* error);
+
+    /**
+     * @brief Moves the range of the settings of an unbounded cook onto demand: the samples run
+     * from the last sample position at or before demand's start to the first at or after its end,
+     * on the grid of positions the nominal range starts, so that a frame lands on the same sample
+     * whatever is asked. An empty demand keeps the nominal range. Settings that are not unbounded
+     * are left as they are. False, with *error (may be null) set, as for checkCookSettings().
+     * Any thread.
+     **/
+    static bool applyDemand(CurveNetCookSettings* settings,
+                            const CurveNetDemand& demand,
+                            std::string* error);
+
+    /**
+     * @brief The frames of input that the node reads for output: a generator whose range is its
+     * own reads that range, whatever is asked of it, and other nodes read the frames asked of
+     * them. Operators that read other frames override it. Main thread.
+     **/
+    virtual CurveNetDemand inputDemand(const CurveNetDemand& output,
+                                       int input,
+                                       const CurveNetDemandContext& context) const OVERRIDE;
 
     /**
      * @brief True when the node's set is the one its first input reads, or an empty one with

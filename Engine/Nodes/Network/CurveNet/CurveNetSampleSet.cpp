@@ -299,6 +299,7 @@ CurveNetSampleSet::addCurve(CurveNetDescription&& description,
     curve->_extendLeft = description.extendLeft;
     curve->_extendRight = description.extendRight;
     curve->_defaultValue = description.defaultValue;
+    curve->_unbounded = description.unbounded;
     curve->_samples = std::move(description.samples);
 
     const std::vector<double>& samples = curve->_samples;

@@ -64,6 +64,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWrangle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
@@ -155,6 +156,7 @@ TEST_F(CurveNetwork, EveryKnobHasHintAndDocEntry)
     expectKnobsDocumented(PLUGINID_CURVE_RENAME, "curve_Rename.md");
     expectKnobsDocumented(PLUGINID_CURVE_DELETE, "curve_Delete.md");
     expectKnobsDocumented(PLUGINID_CURVE_SWITCH, "curve_Switch.md");
+    expectKnobsDocumented(PLUGINID_CURVE_VIEWER, "curve_Viewer.md");
     expectKnobsDocumented(PLUGINID_CURVE_MERGE, "curve_Merge.md");
     expectKnobsDocumented(PLUGINID_CURVE_MATH, "curve_Math.md");
     expectKnobsDocumented(PLUGINID_CURVE_BLEND, "curve_Blend.md");

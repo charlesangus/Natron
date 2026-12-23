@@ -43,7 +43,7 @@ try:
     import port_graph_util as pg
     import shader_graph_util as sgu
     import curve_plot_util as cp
-    from curve_editor_rows import curve_rows
+    from curve_editor_rows import curve_rows, view
     from guitest import check, report, require
 
     import faulthandler
@@ -203,6 +203,7 @@ try:
         check(cp.open_panel(app, S.network, S.layer_mix, only=False), "opened Layer Mix's panel")
         check(cp.make_curve_editor_current(), "brought the curve editor to the front")
         for node, label in ((S.lag, "Lag"), (S.math_node, "Math"), (S.layer_mix, "Layer Mix")):
+            check(view(node), "the network views %s" % label)
             ok = yield ("until", lambda: curve_rows(node) == ["wave"], cp.WAIT_S)
             check(ok, "%s shows one curve row, wave (%r)" % (label, curve_rows(node)))
         lag_values = lagged(wave())

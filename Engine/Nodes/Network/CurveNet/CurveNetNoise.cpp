@@ -495,6 +495,37 @@ CurveNetNoise::refreshNoiseEnabled()
 }
 
 bool
+CurveNetNoise::resolveCookSettings(CurveNetCookSettings* settings,
+                                   std::string* error) const
+{
+    if (!CurveNetNode::resolveCookSettings(settings, error)) {
+        return false;
+    }
+    if (!settings->unbounded) {
+        return true;
+    }
+    double type = 0., integrals = 0., normalize = 0., constraint = 0.;
+    const std::pair<const char*, double*> reads[] = {
+        { kCurveNetNoiseParamNoiseType, &type },
+        { kCurveNetNoiseParamIntegrals, &integrals },
+        { kCurveNetNoiseParamNormalize, &normalize },
+        { kCurveNetNoiseParamConstraint, &constraint },
+    };
+    for (const std::pair<const char*, double*>& read : reads) {
+        if (!readValue(read.first, read.second, error)) {
+            return false;
+        }
+    }
+    const bool wholeCurve = ((int)type == (int)CurveNetNoiseType::Brownian) || (integrals >= 1.) || (normalize != 0.) || ((int)constraint != (int)CurveNetNoiseConstraint::None);
+    if (wholeCurve) {
+        settings->unbounded = false;
+        settings->ownRange = true;
+    }
+
+    return true;
+}
+
+bool
 CurveNetNoise::cook(const CurveNetCookContext& context,
                     CurveNetSampleSet* out,
                     std::string* error)

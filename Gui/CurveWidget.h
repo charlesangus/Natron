@@ -29,15 +29,17 @@
 #include "Global/Macros.h"
 
 #include <set>
+#include <string>
 
 #include "Global/GLIncludes.h" //!<must be included before QGlWidget because of gl.h and glew.h
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QByteArray>
+#include <QDialog>
 #include <QMetaType>
 #include <QSize>
-#include <QDialog>
-#include <QByteArray>
+#include <QVariantList>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -88,6 +90,17 @@ public:
 
     void addCurveAndSetColor(const CurveGuiPtr& curve);
 
+    /**
+     * @brief Adds curve in colourForName(name).
+     **/
+    void addCurveWithNamedColor(const CurveGuiPtr& curve,
+                                const std::string& name);
+
+    /**
+     * @brief The same colour for the same name, in every session.
+     **/
+    static QColor colourForName(const std::string& name);
+
     void removeCurve(CurveGui* curve);
 
     void centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRange);
@@ -95,6 +108,20 @@ public:
     void showCurvesAndHideOthers(const std::vector<CurveGuiPtr> & curves);
 
     void getVisibleCurves(std::vector<CurveGuiPtr>* curves) const;
+
+    // Test hooks for GUI scripts: the curve-space rect the widget shows (left, bottom, right,
+    // top), and "name=#rrggbb" for each curve drawn.
+    Q_INVOKABLE QVariantList shownRect() const;
+    Q_INVOKABLE QVariantList drawnCurves() const;
+
+    // Test hook for GUI scripts: pans and zooms to show frames left to right, as a drag would.
+    Q_INVOKABLE void showFrames(double left, double right);
+
+    /**
+     * @brief The frames the widget shows from its left to its right edge. False while it has no
+     * size yet.
+     **/
+    bool visibleFrames(double* left, double* right) const;
 
     void setSelectedKeys(const SelectedKeys & keys);
 
@@ -176,6 +203,13 @@ public:
      **/
     void setBackgroundKnob(const KnobParametricPtr& knob);
     OfxParamOverlayInteractPtr getCustomInteract() const;
+
+Q_SIGNALS:
+
+    /**
+     * @brief The frames shown, visibleFrames(), changed since the last paint: emitted as it paints.
+     **/
+    void visibleFramesChanged();
 
 public Q_SLOTS:
 

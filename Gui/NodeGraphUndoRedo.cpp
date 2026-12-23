@@ -44,6 +44,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/GroupOutput.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLayer.h"
@@ -225,10 +226,8 @@ AddMultipleNodesCommand::undo()
     {
         Node::InputEditBatch batch(_graph->getGui()->getApp());
         std::optional<Node::PythonDeclarationBatch> pythonBatch;
-        std::optional<CurveEditor::RemovalBatch> curveEditorBatch;
         if (_nodes.size() > 1) {
             pythonBatch.emplace();
-            curveEditorBatch.emplace(_graph->getGui()->getCurveEditor());
         }
         for (std::list<NodeGuiWPtr>::const_iterator it = _nodes.begin(); it != _nodes.end(); ++it) {
             NodeGuiPtr node = it->lock();
@@ -477,10 +476,8 @@ RemoveMultipleNodesCommand::redo()
         }
         Node::InputEditBatch batch(_graph->getGui()->getApp());
         std::optional<Node::PythonDeclarationBatch> pythonBatch;
-        std::optional<CurveEditor::RemovalBatch> curveEditorBatch;
         if (_nodes.size() > 1) {
             pythonBatch.emplace();
-            curveEditorBatch.emplace(_graph->getGui()->getCurveEditor());
         }
         for (std::list<NodeToRemove>::iterator it = _nodes.begin();
              it != _nodes.end();
@@ -2047,6 +2044,46 @@ TemplateDisplayUndoRedoCommand::redo()
         return;
     }
     group->setTemplateNode(_newTemplate.lock());
+}
+
+CurveViewedUndoRedoCommand::CurveViewedUndoRedoCommand(const EffectInstancePtr& network,
+                                                       const NodePtr& viewed,
+                                                       const NodePtr& previous)
+    : QUndoCommand()
+    , _network(network)
+    , _viewed(viewed)
+    , _previous(previous)
+{
+    setText(tr("Curve Viewed"));
+}
+
+CurveViewedUndoRedoCommand::~CurveViewedUndoRedoCommand()
+{
+}
+
+void
+CurveViewedUndoRedoCommand::undo()
+{
+    flag(_previous);
+}
+
+void
+CurveViewedUndoRedoCommand::redo()
+{
+    flag(_viewed);
+}
+
+void
+CurveViewedUndoRedoCommand::flag(const NodeWPtr& node)
+{
+    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(_network.lock().get());
+
+    if (!network) {
+        setObsolete(true);
+
+        return;
+    }
+    network->setViewedNode(node.lock());
 }
 
 static void

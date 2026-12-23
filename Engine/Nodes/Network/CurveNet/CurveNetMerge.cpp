@@ -193,6 +193,16 @@ CurveNetMerge::initializeKnobs()
     disableAnimation(kCurveNetOperatorParamRateMatch);
 }
 
+CurveNetDemand
+CurveNetMerge::inputDemand(const CurveNetDemand& output,
+                           int input,
+                           const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::withInterval(output, context);
+}
+
 bool
 CurveNetMerge::cook(const CurveNetCookContext& context,
                     CurveNetSampleSet* out,
@@ -215,7 +225,7 @@ CurveNetMerge::cook(const CurveNetCookContext& context,
         curves.push_back(merged.curve);
     }
     CurveNetAlignment aligned;
-    if (!alignInputs(curves, alignFromChoice(alignIndex), CurveNetOperator::rateMatchFromChoice(rateIndex), &aligned, error)) {
+    if (!alignInputs(curves, alignFromChoice(alignIndex), CurveNetOperator::rateMatchFromChoice(rateIndex), &aligned, error, &context.settings())) {
         return false;
     }
 

@@ -351,8 +351,11 @@ CurveNetNode::addCurvePage(NetworkNodeLayout* layout,
         return;
     }
 
-    layout->attributes.push_back(choiceAttribute(kCurveNetNodeParamRange, { "projectRange", "custom" }, (int)CurveNetRangeMode::ProjectRange,
-                                                 "The frames the curves are computed over: the project's frame range, or Start to End."));
+    layout->attributes.push_back(choiceAttribute(kCurveNetNodeParamRange, { "projectRange", "custom", "unbounded" }, (int)CurveNetRangeMode::Unbounded,
+                                                 "The frames the curves are computed over: the project's frame range, Start to End, "
+                                                 "or, for Unbounded, whatever frames the nodes below and the views ask for, so that "
+                                                 "a curve moved in time still has values where it lands. Where a node needs an "
+                                                 "Unbounded curve's start or end, they are the project's."));
     layout->attributes.push_back(numberAttribute(kCurveNetNodeParamStart, 1., 0., 100.,
                                                  "The frame of the first sample, when Curve Range is Custom."));
     layout->attributes.push_back(numberAttribute(kCurveNetNodeParamEnd, 100., 0., 100.,
@@ -413,6 +416,8 @@ CurveNetNode::resolveCookSettings(CurveNetCookSettings* settings,
     }
     ret.sampleRate = ret.fps;
     project->getFrameRange(&ret.startFrame, &ret.endFrame);
+    ret.projectStartFrame = ret.startFrame;
+    ret.projectEndFrame = ret.endFrame;
 
     if (findAttribute(kCurveNetNodeParamRange)) {
         double range = 0., overrideRate = 0., interpolation = 0., extendLeft = 0., extendRight = 0.;
@@ -429,11 +434,14 @@ CurveNetNode::resolveCookSettings(CurveNetCookSettings* settings,
                 return false;
             }
         }
-        if (choiceOf(range, CurveNetRangeMode::Custom) == CurveNetRangeMode::Custom) {
+        const CurveNetRangeMode rangeMode = choiceOf(range, CurveNetRangeMode::Unbounded);
+        if (rangeMode == CurveNetRangeMode::Custom) {
             if (!readValue(kCurveNetNodeParamStart, &ret.startFrame, error) || !readValue(kCurveNetNodeParamEnd, &ret.endFrame, error)) {
                 return false;
             }
         }
+        ret.unbounded = (rangeMode == CurveNetRangeMode::Unbounded);
+        ret.ownRange = !ret.unbounded;
         if ((overrideRate != 0.) && !readValue(kCurveNetNodeParamSampleRate, &ret.sampleRate, error)) {
             return false;
         }
@@ -541,7 +549,63 @@ CurveNetNode::dependsOnProjectFrameRange() const
         return true;
     }
 
-    return choiceOf(NumericKnob(knob).valueAt(kWholeCookFrame, 0), CurveNetRangeMode::Custom) != CurveNetRangeMode::Custom;
+    return choiceOf(NumericKnob(knob).valueAt(kWholeCookFrame, 0), CurveNetRangeMode::Unbounded) != CurveNetRangeMode::Custom;
+}
+
+bool
+CurveNetNode::applyDemand(CurveNetCookSettings* settings,
+                          const CurveNetDemand& demand,
+                          std::string* error)
+{
+    CurveNetCookSettings& ret = *settings;
+
+    if (!ret.unbounded || demand.isEmpty()) {
+        return true;
+    }
+    if (!std::isfinite(demand.startFrame) || !std::isfinite(demand.endFrame)) {
+        setError(error, "The frames asked for must be finite");
+
+        return false;
+    }
+    if (!std::isfinite(ret.fps) || (ret.fps <= 0.) || !std::isfinite(ret.sampleRate) || (ret.sampleRate <= 0.)) {
+        setError(error, "The sample rate and the project frame rate must be above 0");
+
+        return false;
+    }
+    // The probe places the grid exactly as the curves cooked over it will.
+    CurveNetCookSettings grid = ret;
+    grid.startFrame = ret.projectStartFrame;
+    CurveNetDescription description = CurveNetCookContext(grid).describeCurve("grid");
+    CurveNetSampleSet probe;
+    if (!probe.addCurve(std::move(description), error)) {
+        return false;
+    }
+    const CurveNetSampleSet::SampledCurve& curve = probe.curve(0);
+    const double tolerance = 1e-9;
+    const double first = std::floor(curve.indexAtFrame(demand.startFrame) + tolerance);
+    const double last = std::ceil(curve.indexAtFrame(demand.endFrame) - tolerance);
+    if (!std::isfinite(first) || !std::isfinite(last) || !(std::fabs(first) < kMaxSampleIndex) || !(last - first < kMaxSampleIndex)) {
+        setError(error, "The frames asked for hold too many samples");
+
+        return false;
+    }
+    ret.startFrame = curve.frameAtIndex(first);
+    ret.endFrame = std::max(ret.startFrame, curve.frameAtIndex(last));
+
+    return checkCookSettings(&ret, error);
+}
+
+CurveNetDemand
+CurveNetNode::inputDemand(const CurveNetDemand& output,
+                          int input,
+                          const CurveNetDemandContext& context) const
+{
+    (void)input;
+    if (context.settings && context.settings->ownRange) {
+        return CurveNetDemand::frames(context.settings->startFrame, context.settings->endFrame);
+    }
+
+    return output;
 }
 
 void
@@ -708,7 +772,7 @@ CurveNetNode::refreshCurvePageEnabled()
     double value = 0.;
 
     if (readValue(kCurveNetNodeParamRange, &value, nullptr)) {
-        const bool custom = choiceOf(value, CurveNetRangeMode::Custom) == CurveNetRangeMode::Custom;
+        const bool custom = choiceOf(value, CurveNetRangeMode::Unbounded) == CurveNetRangeMode::Custom;
         setAttributeEnabled(kCurveNetNodeParamStart, custom);
         setAttributeEnabled(kCurveNetNodeParamEnd, custom);
     }

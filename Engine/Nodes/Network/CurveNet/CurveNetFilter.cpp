@@ -229,6 +229,33 @@ CurveNetFilter::refreshFilterEnabled()
     }
 }
 
+CurveNetDemand
+CurveNetFilter::inputDemand(const CurveNetDemand& output,
+                            int input,
+                            const CurveNetDemandContext& context) const
+{
+    (void)input;
+    double typeIndex = 0., width = 0., passesValue = 1., unitsIndex = 0.;
+    if (!readValue(kCurveNetFilterParamType, &typeIndex, nullptr) || !readValue(kCurveNetFilterParamFilterWidth, &width, nullptr)
+        || !readValue(kCurveNetFilterParamPasses, &passesValue, nullptr) || !readValue(kCurveNetOperatorParamUnits, &unitsIndex, nullptr)
+        || !std::isfinite(width) || (width < 0.) || !(context.inputMinimumRate > 0.)) {
+        return output;
+    }
+    const CurveNetUnits units = CurveNetOperator::unitsFromChoice(unitsIndex);
+    // A width in time is the most samples on the slowest curve; in samples it is the most frames.
+    const double w = std::max(CurveNetOperator::toSamples(width, units, context.inputMinimumRate, context.fps),
+                              CurveNetOperator::toSamples(width, units, context.inputMaximumRate, context.fps));
+    if (!std::isfinite(w)) {
+        return output;
+    }
+    // Each pass reads its radius of samples on either side, and one more covers where the ends of
+    // what is asked lie between samples.
+    const double radius = std::max(1., std::ceil(w / 2.));
+    const double frames = context.framesOfSamples(1. + radius * (double)std::max(1, (int)passesValue));
+
+    return output.widened(frames, frames);
+}
+
 bool
 CurveNetFilter::cook(const CurveNetCookContext& context,
                      CurveNetSampleSet* out,

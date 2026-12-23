@@ -35,6 +35,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCache.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 
 NATRON_NAMESPACE_ENTER
@@ -110,6 +111,15 @@ class CurveNetCookable;
  *    keep coming back, the running one is left to finish.
  *  - An exception thrown by a cook, running out of memory included, is a failure.
  *  - A node downstream of a failed one is not cooked, and reports that node's error.
+ *
+ * Frames asked for
+ *  - Each refresh first works out the frames asked of every node, from the subscribed nodes, which
+ *    ask for the project range and their subscription's extra frames, up through each node's
+ *    CurveNetCookable::inputDemand(). It visits each node once.
+ *  - A generator whose curves are unbounded cooks those frames. It, and every node it feeds whose
+ *    range is not its own, is cached under its content hash and the frames asked of it, so that
+ *    asking for other frames cooks again and asking for the same ones does not.
+ *  - Their newest set is also cached under the content hash alone, which is what lookup() finds.
  **/
 class CurveNetCookScheduler {
 public:
@@ -147,6 +157,17 @@ public:
         Subscription(const Subscription&) = delete;
         Subscription& operator=(const Subscription&) = delete;
 
+        /**
+         * @brief Asks for demand on top of the project range, such as the frames a view shows.
+         * The node and everything upstream of it cook again when that changes the frames they are
+         * asked for; an empty range asks for the project range alone. Round a view's frames with
+         * CurveNetDemand::roundedToBlocks() so that scrolling does not cook at every step. Main
+         * thread.
+         **/
+        void setExtraDemand(const CurveNetDemand& demand);
+
+        CurveNetDemand extraDemand() const WARN_UNUSED_RETURN;
+
     private:
         friend class CurveNetCookScheduler;
 
@@ -174,10 +195,12 @@ public:
      * @brief Keeps node cooked for as long as the result lives, starting now. callback runs on the
      * main thread, from the event loop, each time published() changes for node; it may subscribe,
      * unsubscribe, edit and delete nodes. A node that is not a CurveNetCookable publishes nothing. The
-     * node is held weakly, and is cooked again when its deletion is undone. Main thread.
+     * node is held weakly, and is cooked again when its deletion is undone. extraDemand is as
+     * for Subscription::setExtraDemand(). Main thread.
      **/
     std::unique_ptr<Subscription> subscribe(const NodePtr& node,
-                                            const Callback& callback) WARN_UNUSED_RETURN;
+                                            const Callback& callback,
+                                            const CurveNetDemand& extraDemand = CurveNetDemand()) WARN_UNUSED_RETURN;
 
     /**
      * @brief What node has to show now. Without a subscription that involves it, only the set cached
@@ -186,7 +209,8 @@ public:
     Published published(const NodePtr& node) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The set cooked for the node's current state, null when there is none. It never cooks
+     * @brief The set cooked for the node's current state, null when there is none; for a node
+     * whose cook depends on the frames asked of it, the newest set cooked for that state. It never cooks
      * and never waits for a cook. Any thread.
      **/
     CurveNetSampleSetConstPtr lookup(const NodePtr& node) const WARN_UNUSED_RETURN;

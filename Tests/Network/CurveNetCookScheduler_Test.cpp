@@ -898,3 +898,87 @@ TEST_F(CurveNetCookSchedulerTest, CooksNonNodeCookable)
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_EQ(std::string("plain warning"), message.toStdString());
 }
+
+TEST_F(CurveNetCookSchedulerTest, NewDemandRecooksWithTheSameHash)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && bool(scheduler().published(node).set); }));
+    const CurveNetSampleSetConstPtr projectSet = scheduler().published(node).set;
+    ASSERT_EQ(1, gate->started());
+    EXPECT_TRUE(projectSet->curve(0).isUnbounded());
+    EXPECT_EQ(1., projectSet->curve(0).startFrame());
+    EXPECT_EQ(10u, projectSet->curve(0).sampleCount());
+
+    const U64 hash = node->getContentHash();
+    subscription->setExtraDemand(CurveNetDemand::frames(-5., 30.));
+    EXPECT_TRUE(subscription->extraDemand() == CurveNetDemand::frames(-5., 30.));
+    ASSERT_TRUE(pumpUntil([&]() { return gate->started() == 2 && isIdle(node); }));
+    EXPECT_EQ(hash, node->getContentHash());
+    const CurveNetSampleSetConstPtr wideSet = scheduler().published(node).set;
+    ASSERT_TRUE(wideSet != nullptr);
+    EXPECT_EQ(-5., wideSet->curve(0).startFrame());
+    EXPECT_EQ(36u, wideSet->curve(0).sampleCount());
+    EXPECT_EQ(1., wideSet->curve(0).samples().front());
+
+    // The same demand again is the same cook.
+    subscription->setExtraDemand(CurveNetDemand::frames(-5., 30.));
+    pumpPosted();
+    EXPECT_TRUE(isIdle(node));
+    EXPECT_EQ(2, gate->started());
+    EXPECT_EQ(wideSet, scheduler().published(node).set);
+
+    // Back to the project range, whose cook is still cached.
+    subscription->setExtraDemand(CurveNetDemand());
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && (scheduler().published(node).set == projectSet); }));
+    EXPECT_EQ(2, gate->started());
+}
+
+TEST_F(CurveNetCookSchedulerTest, CustomRangeIgnoresDemand)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    KnobChoice* const range = dynamic_cast<KnobChoice*>(effectOf(node)->getAttributeKnob(kCurveNetNodeParamRange).get());
+    KnobDouble* const start = dynamic_cast<KnobDouble*>(effectOf(node)->getAttributeKnob(kCurveNetNodeParamStart).get());
+    KnobDouble* const end = dynamic_cast<KnobDouble*>(effectOf(node)->getAttributeKnob(kCurveNetNodeParamEnd).get());
+    ASSERT_TRUE(range != nullptr && start != nullptr && end != nullptr);
+    range->setValue((int)CurveNetRangeMode::Custom);
+    start->setValue(3.);
+    end->setValue(7.);
+    const std::shared_ptr<CookGate> gate = effectOf(node)->gate;
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && bool(scheduler().published(node).set); }));
+    const CurveNetSampleSetConstPtr set = scheduler().published(node).set;
+    ASSERT_EQ(1, gate->started());
+    EXPECT_FALSE(set->curve(0).isUnbounded());
+    EXPECT_EQ(5u, set->curve(0).sampleCount());
+
+    subscription->setExtraDemand(CurveNetDemand::frames(-50., 50.));
+    pumpPosted();
+    EXPECT_TRUE(isIdle(node));
+    EXPECT_EQ(1, gate->started());
+    EXPECT_EQ(set, scheduler().published(node).set);
+}
+
+TEST_F(CurveNetCookSchedulerTest, DemandReachesUpstream)
+{
+    const NodePtr top = makeNode();
+    const NodePtr bottom = makeNode();
+    ASSERT_TRUE(effectOf(top) && effectOf(bottom));
+    connectNodes(top, bottom, 0, true);
+    const SubscriptionPtr subscription = scheduler().subscribe(bottom, nullptr, CurveNetDemand::frames(20., 25.));
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(bottom) && bool(scheduler().published(bottom).set); }));
+    const CurveNetSampleSetConstPtr bottomSet = scheduler().published(bottom).set;
+    EXPECT_EQ(1., bottomSet->curve(0).startFrame());
+    EXPECT_EQ(25., bottomSet->curve(0).endFrame());
+    // Top is cooked out to frame 25 too, so the last sample reads it: 1 + 1.
+    EXPECT_EQ(2., bottomSet->curve(0).samples().back());
+    const CurveNetSampleSetConstPtr topSet = scheduler().lookup(top);
+    ASSERT_TRUE(topSet != nullptr);
+    EXPECT_LE(topSet->curve(0).startFrame(), 1.);
+    EXPECT_GE(topSet->curve(0).endFrame(), 25.);
+    EXPECT_EQ(1, effectOf(top)->gate->started());
+    EXPECT_EQ(1, effectOf(bottom)->gate->started());
+}

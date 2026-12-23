@@ -65,6 +65,11 @@ enum class CurveNetShiftReference {
  * Start from the earliest first sample among them and End from the latest last sample. Times in
  * Units are turned into frames with each scoped curve's own rate. Every knob is one value for the
  * cook.
+ *
+ * An unbounded curve stays unbounded, moved by as much as a curve over its interval, the project
+ * range, would be: by Start or End from frame 0 for Absolute, so that its values are those of the
+ * curve at the frames it is moved from. Relative to the in1 curves, it is first cut to that
+ * interval, as their own interval is known only once they are cooked.
  **/
 class CurveNetShift
     : public CurveNetNode {
@@ -79,6 +84,10 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual CurveNetDemand inputDemand(const CurveNetDemand& output,
+                                       int input,
+                                       const CurveNetDemandContext& context) const OVERRIDE FINAL;
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
@@ -91,6 +100,11 @@ protected:
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
+    struct Placement;
+
+    bool readPlacement(Placement* placement,
+                       std::string* error) const;
+
     void refreshShiftEnabled();
 };
 

@@ -27,6 +27,7 @@
 
 #include <algorithm> // find, none_of
 #include <cmath> // floor
+#include <cstdint>
 #include <limits>
 #include <sstream> // stringstream
 #include <stdexcept>
@@ -229,6 +230,30 @@ CurveWidget::addCurveAndSetColor(const CurveGuiPtr& curve)
     curve->setColor(_imp->_nextCurveAddedColor);
     _imp->_nextCurveAddedColor.setHsv( _imp->_nextCurveAddedColor.hsvHue() + 60,
                                        _imp->_nextCurveAddedColor.hsvSaturation(), _imp->_nextCurveAddedColor.value() );
+}
+
+void
+CurveWidget::addCurveWithNamedColor(const CurveGuiPtr& curve,
+                                    const std::string& name)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+
+    _imp->_curves.push_back(curve);
+    curve->setColor(colourForName(name));
+}
+
+QColor
+CurveWidget::colourForName(const std::string& name)
+{
+    // FNV-1a rather than std::hash, whose values may change between library versions.
+    std::uint32_t hash = 2166136261u;
+    for (const char c : name) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+    }
+    QColor colour;
+    colour.setHsv(static_cast<int>(hash % 360u), 255, 255);
+
+    return colour;
 }
 
 void
@@ -482,6 +507,49 @@ CurveWidget::getVisibleCurves(std::vector<CurveGuiPtr>* curves) const
     }
 }
 
+QVariantList
+CurveWidget::shownRect() const
+{
+    const QPointF bottomLeft = toZoomCoordinates(0, height() - 1);
+    const QPointF topRight = toZoomCoordinates(width() - 1, 0);
+
+    return QVariantList { bottomLeft.x(), bottomLeft.y(), topRight.x(), topRight.y() };
+}
+
+QVariantList
+CurveWidget::drawnCurves() const
+{
+    QVariantList drawn;
+    for (const CurveGuiPtr& curve : _imp->_curves) {
+        if (curve->isVisible()) {
+            drawn.push_back(QString(curve->getName() + QLatin1Char('=') + curve->getColor().name()));
+        }
+    }
+
+    return drawn;
+}
+
+void
+CurveWidget::showFrames(double left,
+                        double right)
+{
+    _imp->zoomOrPannedSinceLastFit = true;
+    centerOn(left, right);
+}
+
+bool
+CurveWidget::visibleFrames(double* left,
+                           double* right) const
+{
+    if (!(_imp->zoomCtx.screenWidth() > 0) || !(_imp->zoomCtx.factor() > 0)) {
+        return false;
+    }
+    *left = _imp->zoomCtx.left();
+    *right = _imp->zoomCtx.right();
+
+    return true;
+}
+
 void
 CurveWidget::centerOn(double xmin,
                       double xmax,
@@ -496,7 +564,7 @@ CurveWidget::centerOn(double xmin,
         _imp->zoomCtx.fill(xmin, xmax, ymin, ymax);
     }
     _imp->zoomOrPannedSinceLastFit = false;
-
+    _imp->lastFit = QRectF(QPointF(xmin, ymin), QPointF(xmax, ymax));
 
     refreshDisplayedTangents();
     update();
@@ -680,8 +748,16 @@ CurveWidget::resizeGL(int width,
         return;
     }
 
-    if (!_imp->zoomOrPannedSinceLastFit) {
+    if (_imp->zoomOrPannedSinceLastFit) {
+        return;
+    }
+    // Refitting the curves would move the view whenever a cook gives them new bounds; the
+    // rect framed last is what the user chose to look at.
+    const QRectF fit = _imp->lastFit;
+    if (fit.isNull()) {
         centerOn(std::vector<CurveGuiPtr>(), true);
+    } else {
+        centerOn(fit.left(), fit.right(), fit.top(), fit.bottom());
     }
 }
 
@@ -771,6 +847,11 @@ CurveWidget::paintGL()
     zoomRight = _imp->zoomCtx.right();
     zoomBottom = _imp->zoomCtx.bottom();
     zoomTop = _imp->zoomCtx.top();
+    if ((zoomLeft != _imp->paintedLeft) || (zoomRight != _imp->paintedRight)) {
+        _imp->paintedLeft = zoomLeft;
+        _imp->paintedRight = zoomRight;
+        Q_EMIT visibleFramesChanged();
+    }
 
     double bgR, bgG, bgB;
     appPTR->getCurrentSettings()->getCurveEditorBGColor(&bgR, &bgG, &bgB);
@@ -1734,6 +1815,9 @@ CurveWidget::keyPressEvent(QKeyEvent* e)
         }
     }
 
+    if (!accept && ce && ce->showCurveViewerInputForKey(e)) {
+        accept = true;
+    }
     if (accept) {
         if (ce) {
             ce->onInputEventCalled();

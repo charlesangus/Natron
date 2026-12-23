@@ -1,5 +1,5 @@
 """A GUI test that inside a curve network the left toolbar and the Tab menu offer curve nodes
-only: the toolbar has a Generators, a Filters, a Timing, a Combine and a Kernels button, each with an
+only: the toolbar has a Generators, a Filters, a Timing, a Combine, a Kernels and a Viewers button, each with an
 icon of its own rather than the target's colour swatch and listing its curve nodes with an icon, and one button for Backdrop and Dot, without Input; the Tab menu lists
 the same node types and no shader, image or kernel_* node; and the main graph's toolbar has its
 groupings again. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
@@ -28,6 +28,7 @@ CATEGORIES = {
     "Combine": ("curve_Rename", "curve_Delete", "curve_Switch", "curve_Merge", "curve_Math", "curve_Blend",
                 "curve_LayerMix"),
     "Kernels": ("curve_Wrangle", "curve_Expression", "curve_KernelGraph"),
+    "Viewers": ("curve_Viewer",),
 }
 CURVE_NODES = tuple(pid for ids in CATEGORIES.values() for pid in ids)
 BUTTON_COUNT = len(CATEGORIES) + 1

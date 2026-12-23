@@ -110,6 +110,7 @@ CurveNetOutput::cook(const CurveNetCookContext& context,
         curve.extendLeft = from.extendLeft();
         curve.extendRight = from.extendRight();
         curve.defaultValue = from.defaultValue();
+        curve.unbounded = from.isUnbounded();
         curve.samples.reserve(samples.size());
         for (std::size_t first = 0; first < samples.size(); first += kCurveNetCookCancelInterval) {
             if (context.isCancelled()) {

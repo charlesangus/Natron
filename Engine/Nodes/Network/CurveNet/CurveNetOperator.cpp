@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <exception>
 #include <map>
 #include <mutex>
@@ -380,6 +381,7 @@ namespace {
         description.extendLeft = curve.extendLeft();
         description.extendRight = curve.extendRight();
         description.defaultValue = curve.defaultValue();
+        description.unbounded = curve.isUnbounded();
 
         return description;
     }
@@ -508,6 +510,175 @@ cookScopedCurves(const CurveNetCookContext& context,
 
     return true;
 } // cookScopedCurves
+
+double
+intervalStart(const CurveNetSampleSet::SampledCurve& curve,
+              const CurveNetCookSettings& settings)
+{
+    return curve.isUnbounded() ? settings.projectStartFrame : curve.startFrame();
+}
+
+double
+intervalEnd(const CurveNetSampleSet::SampledCurve& curve,
+            const CurveNetCookSettings& settings)
+{
+    if (!curve.isUnbounded()) {
+        return curve.endFrame();
+    }
+    const double start = settings.projectStartFrame;
+    const double length = std::max(0., settings.projectEndFrame - start);
+    if (curve.sampleRate() == curve.fps()) {
+        return start + std::ceil(length - 1e-9);
+    }
+    const double steps = std::ceil(length * curve.sampleRate() / curve.fps() - 1e-9);
+
+    return start + steps * curve.fps() / curve.sampleRate();
+}
+
+bool
+window(const CurveNetCookContext& context,
+       const CurveNetSampleSet::SampledCurve& curve,
+       double start,
+       double end,
+       CurveNetDescription* out,
+       std::string* error)
+{
+    const double first = std::ceil(curve.indexAtFrame(start) - 1e-9);
+    const double last = std::max(first, std::ceil(curve.indexAtFrame(end) - 1e-9));
+    if (!std::isfinite(first) || !std::isfinite(last) || !(last - first < 9007199254740992.)) {
+        *error = "The curve " + curve.name() + " is too long to cut";
+
+        return false;
+    }
+    *out = describeSettings(curve);
+    out->unbounded = false;
+    out->startFrame = curve.frameAtIndex(first);
+    const std::size_t count = (std::size_t)(last - first) + 1;
+    out->samples.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if ((i % kCurveNetCookCancelInterval == 0) && context.isCancelled()) {
+            return false;
+        }
+        out->samples[i] = curve.sampleAtIndex(first + (double)i);
+    }
+
+    return true;
+}
+
+namespace {
+    // input with each unbounded curve replaced by cut(curve, &description), and the others copied.
+    bool
+    cutUnbounded(const CurveNetCookContext& context,
+                 const CurveNetSampleSetConstPtr& input,
+                 const std::function<bool(const CurveNetSampleSet::SampledCurve&, CurveNetDescription*, std::string*)>& cut,
+                 CurveNetSampleSetConstPtr* out,
+                 std::string* error)
+    {
+        *out = input;
+        if (!input) {
+            return true;
+        }
+        bool any = false;
+        for (std::size_t c = 0; c < input->curveCount(); ++c) {
+            any = any || input->curve(c).isUnbounded();
+        }
+        if (!any) {
+            return true;
+        }
+        const std::shared_ptr<CurveNetSampleSet> set = std::make_shared<CurveNetSampleSet>();
+        for (std::size_t c = 0; c < input->curveCount(); ++c) {
+            const CurveNetSampleSet::SampledCurve& curve = input->curve(c);
+            CurveNetDescription description;
+            if (curve.isUnbounded()) {
+                if (!cut(curve, &description, error)) {
+                    return false;
+                }
+            } else if (!describe(context, curve, &description)) {
+                return false;
+            }
+            if (!set->addCurve(std::move(description), error)) {
+                return false;
+            }
+        }
+        *out = set;
+
+        return true;
+    }
+} // namespace
+
+bool
+boundedInput(const CurveNetCookContext& context,
+             const CurveNetSampleSetConstPtr& input,
+             CurveNetSampleSetConstPtr* out,
+             std::string* error)
+{
+    return cutUnbounded(context, input, [&context](const CurveNetSampleSet::SampledCurve& curve, CurveNetDescription* description, std::string* cutError) { return window(context, curve, intervalStart(curve, context.settings()), intervalEnd(curve, context.settings()), description, cutError); }, out, error);
+}
+
+bool
+startAtInterval(const CurveNetCookContext& context,
+                const CurveNetSampleSetConstPtr& input,
+                CurveNetSampleSetConstPtr* out,
+                std::string* error)
+{
+    return cutUnbounded(context, input, [&context](const CurveNetSampleSet::SampledCurve& curve, CurveNetDescription* description, std::string* cutError) {
+        const double start = intervalStart(curve, context.settings());
+        if (!window(context, curve, start, std::max(start, curve.endFrame()), description, cutError)) {
+            return false;
+        }
+        description->unbounded = true;
+
+        return true; }, out, error);
+}
+
+int
+portOfInput(const std::vector<std::string>& ports,
+            int input)
+{
+    if ((input < 0) || ((std::size_t)input >= ports.size())) {
+        return -1;
+    }
+    const std::string& port = ports[(std::size_t)input];
+    if (port == inputName(0)) {
+        return 0;
+    }
+    const std::string prefix = kCurveNetOperatorParamInput;
+    if ((port.size() <= prefix.size()) || (port.compare(0, prefix.size(), prefix) != 0)) {
+        return -1;
+    }
+    int k = 0;
+    for (std::size_t i = prefix.size(); i < port.size(); ++i) {
+        if ((port[i] < '0') || (port[i] > '9') || (k > 1000000)) {
+            return -1;
+        }
+        k = k * 10 + (port[i] - '0');
+    }
+
+    return (inputName(k) == port) ? k : -1;
+}
+
+CurveNetDemand
+fromIntervalStart(const CurveNetDemand& output,
+                  const CurveNetDemandContext& context)
+{
+    if (output.isEmpty()) {
+        return output;
+    }
+    const double start = context.projectStartFrame;
+
+    return CurveNetDemand::frames(start, std::max(start, output.endFrame));
+}
+
+CurveNetDemand
+withInterval(const CurveNetDemand& output,
+             const CurveNetDemandContext& context)
+{
+    // Inputs read at another curve's frames fall between their own samples, and a cubic read
+    // takes two on either side.
+    const double margin = context.framesOfSamples(2.);
+
+    return output.united(context.projectRange()).widened(margin, margin);
+}
 } // namespace CurveNetOperator
 
 NATRON_NAMESPACE_EXIT

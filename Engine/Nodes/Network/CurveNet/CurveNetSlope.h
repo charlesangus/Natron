@@ -79,6 +79,10 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual CurveNetDemand inputDemand(const CurveNetDemand& output,
+                                       int input,
+                                       const CurveNetDemandContext& context) const OVERRIDE FINAL;
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 };

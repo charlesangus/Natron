@@ -122,6 +122,46 @@ CurveNetTrim::initializeKnobs()
     }
 }
 
+CurveNetDemand
+CurveNetTrim::inputDemand(const CurveNetDemand& output,
+                          int input,
+                          const CurveNetDemandContext& context) const
+{
+    (void)input;
+    double unitValuesIndex = 0., unitsIndex = 0., discardIndex = 0., start = 0., end = 0.;
+    const std::pair<const char*, double*> wholeCook[] = {
+        { kCurveNetTrimParamUnitValues, &unitValuesIndex },
+        { kCurveNetTrimParamStart, &start },
+        { kCurveNetTrimParamEnd, &end },
+        { kCurveNetTrimParamDiscard, &discardIndex },
+        { kCurveNetOperatorParamUnits, &unitsIndex },
+    };
+    for (const std::pair<const char*, double*>& read : wholeCook) {
+        if (!readValue(read.first, read.second, nullptr) || !std::isfinite(*read.second)) {
+            return CurveNetOperator::withInterval(output, context);
+        }
+    }
+    const CurveNetDemand projectRange = context.projectRange();
+    if (std::clamp((int)discardIndex, 0, (int)CurveNetTrimDiscard::Interior) == (int)CurveNetTrimDiscard::Interior) {
+        return CurveNetOperator::withInterval(output, context);
+    }
+    const bool relative = CurveNetOperator::unitValuesFromChoice(unitValuesIndex) == CurveNetUnitValues::RelativeToStartEnd;
+    const CurveNetUnits units = CurveNetOperator::unitsFromChoice(unitsIndex);
+    // The kept piece is read whatever is asked of the output, as the output has ends of its own.
+    CurveNetDemand ret;
+    const double rates[] = { context.inputMinimumRate, context.inputMaximumRate };
+    for (double rate : rates) {
+        if (!(rate > 0.)) {
+            continue;
+        }
+        const double startFrame = (relative ? projectRange.startFrame : 0.) + CurveNetOperator::toFrames(start, units, rate, context.fps);
+        const double endFrame = (relative ? projectRange.endFrame + context.fps / rate : 0.) + CurveNetOperator::toFrames(end, units, rate, context.fps);
+        ret = ret.united(CurveNetDemand::frames(startFrame, std::max(startFrame, endFrame)).widened(context.fps / rate, context.fps / rate));
+    }
+
+    return ret;
+}
+
 bool
 CurveNetTrim::cook(const CurveNetCookContext& context,
                    CurveNetSampleSet* out,
@@ -152,14 +192,21 @@ CurveNetTrim::cook(const CurveNetCookContext& context,
     const bool relative = CurveNetOperator::unitValuesFromChoice(unitValuesIndex) == CurveNetUnitValues::RelativeToStartEnd;
     const bool interior = std::clamp((int)discardIndex, 0, (int)CurveNetTrimDiscard::Interior) == (int)CurveNetTrimDiscard::Interior;
     const CurveNetUnits units = CurveNetOperator::unitsFromChoice(unitsIndex);
+    const CurveNetCookSettings& settings = context.settings();
+    // Cutting a piece out joins the frames on either side, so the curve needs ends of its own.
+    CurveNetSampleSetConstPtr source = context.input(0);
+    if (interior && !CurveNetOperator::boundedInput(context, context.input(0), &source, error)) {
+        return false;
+    }
 
     const CurveNetOperator::CurveFunction fn = [&](const CurveNetSampleSet::SampledCurve& in, CurveNetDescription* outCurve, std::string* curveError) {
         const std::size_t n = in.sampleCount();
         if (n == 0) {
             return true;
         }
-        const double startFrame = (relative ? in.startFrame() : 0.) + CurveNetOperator::toFrames(start, units, in);
-        const double endFrame = (relative ? in.endFrame() : 0.) + CurveNetOperator::toFrames(end, units, in);
+        outCurve->unbounded = false;
+        const double startFrame = (relative ? CurveNetOperator::intervalStart(in, settings) : 0.) + CurveNetOperator::toFrames(start, units, in);
+        const double endFrame = (relative ? CurveNetOperator::intervalEnd(in, settings) : 0.) + CurveNetOperator::toFrames(end, units, in);
         const double first = std::round(in.indexAtFrame(startFrame));
         const double last = std::round(in.indexAtFrame(endFrame));
         if (!(std::abs(first) <= kLargestIndex) || !(std::abs(last) <= kLargestIndex) || !(last - first < kLargestIndex)) {
@@ -206,7 +253,7 @@ CurveNetTrim::cook(const CurveNetCookContext& context,
         return !context.isCancelled();
     };
 
-    return CurveNetOperator::cookScopedCurves(context, context.input(0), scope, fn, out, error);
+    return CurveNetOperator::cookScopedCurves(context, source, scope, fn, out, error);
 }
 
 void

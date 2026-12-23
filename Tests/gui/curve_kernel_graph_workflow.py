@@ -49,7 +49,7 @@ try:
     import port_graph_util as pg
     import shader_graph_util as sgu
     import curve_plot_util as cp
-    from curve_editor_rows import curve_rows
+    from curve_editor_rows import curve_rows, view
     from guitest import check, report, require
 
     import faulthandler
@@ -152,6 +152,7 @@ try:
 
         check(cp.open_panel(app, S.network, S.wrangle), "opened the Curve Wrangle's panel")
         check(cp.make_curve_editor_current(), "brought the curve editor to the front")
+        check(view(S.wrangle), "the network views the Curve Wrangle")
         ok = yield ("until", lambda: curve_rows(S.wrangle) == ["wave"], cp.WAIT_S)
         check(ok, "the Curve Wrangle shows one curve row, wave (%r)" % (curve_rows(S.wrangle),))
         yield from check_plot(S.wrangle, "the Curve Wrangle")
@@ -228,6 +229,7 @@ try:
         check(cp.open_panel(app, S.network, S.kernel), "opened the Curve Kernel Graph's panel")
         check(cp.open_panel(app, S.network, S.wrangle, only=False), "opened the Curve Wrangle's panel")
         check(cp.make_curve_editor_current(), "brought the curve editor to the front")
+        check(view(S.kernel), "the network views the Curve Kernel Graph")
         ok = yield ("until", lambda: curve_rows(S.kernel) == ["wave"], cp.WAIT_S)
         check(ok, "the Curve Kernel Graph shows one curve row, wave (%r)" % (curve_rows(S.kernel),))
         yield from check_plot(S.kernel, "the Curve Kernel Graph")

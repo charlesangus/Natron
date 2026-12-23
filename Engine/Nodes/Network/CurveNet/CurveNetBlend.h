@@ -97,6 +97,10 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual CurveNetDemand inputDemand(const CurveNetDemand& output,
+                                       int input,
+                                       const CurveNetDemandContext& context) const OVERRIDE FINAL;
+
     /// The rotation of angles in degrees, X applied first, then Y, then Z.
     static CurveNetQuaternion fromEuler(const double degrees[3]);
 

@@ -833,6 +833,11 @@ public Q_SLOTS:
     // Whether the template display ring is drawn on the node.
     bool isTemplateRingShown() const;
 
+    // Whether the eye of the curve network's viewed node is drawn on the node.
+    bool isCurveViewedShown() const;
+
+    void refreshCurveViewedIndicator();
+
     // Test hook: while set, refreshRenderingIndicator() lights every input edge and ignores the render state.
     void setRenderingIndicatorForced(bool forced);
 
@@ -908,6 +913,7 @@ protected:
 
 private:
     void buildPanel(bool reselect);
+    void unwatchCurveViewed();
     void connectSettingsPanel();
     void runPanelViewerStep();
     void showViewerInterfaceIfPanelShown();
@@ -1193,6 +1199,9 @@ private:
     NodeGuiIndicatorPtr _expressionIndicator;
     NodeGuiIndicatorPtr _linkedNodeIndicator;
     NodeGuiIndicatorPtr _templateIndicator;
+    NodeGuiIndicatorPtr _curveViewedIndicator;
+    EffectInstanceWPtr _curveViewedNetwork; //< the CurveNetwork holding the node, while it can be viewed
+    int _curveViewedWatch;
     QPoint _magnecEnabled; //<enabled in X or/and Y
     QPointF _magnecDistance; //for x and for  y
     QPoint _updateDistanceSinceLastMagnec; //for x and for y

@@ -227,6 +227,16 @@ CurveNetSpring::refreshSpringEnabled()
     }
 }
 
+CurveNetDemand
+CurveNetSpring::inputDemand(const CurveNetDemand& output,
+                            int input,
+                            const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::fromIntervalStart(output, context);
+}
+
 bool
 CurveNetSpring::cook(const CurveNetCookContext& context,
                      CurveNetSampleSet* out,
@@ -248,7 +258,12 @@ CurveNetSpring::cook(const CurveNetCookContext& context,
     const bool force = std::clamp((int)inputEffectIndex, 0, (int)CurveNetSpringInputEffect::Force) == (int)CurveNetSpringInputEffect::Force;
     const bool initialFromCurve = initialFromCurveValue != 0.;
 
-    const CurveNetSampleSetConstPtr input = context.input(0);
+    // Each value follows from those before it, so an unbounded curve starts where its interval,
+    // the project range, does, whatever frames are asked.
+    CurveNetSampleSetConstPtr input;
+    if (!CurveNetOperator::startAtInterval(context, context.input(0), &input, error)) {
+        return false;
+    }
     CurveNetOperator::CurveKnobValues springConstant, mass, damping;
     const std::pair<const char*, CurveNetOperator::CurveKnobValues*> reads[] = {
         { kCurveNetSpringParamSpringConstant, &springConstant },

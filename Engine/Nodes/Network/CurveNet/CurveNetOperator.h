@@ -249,6 +249,65 @@ bool cookScopedCurves(const CurveNetCookContext& context,
                       const CurveFunction& fn,
                       CurveNetSampleSet* out,
                       std::string* error);
+
+/**
+ * @brief Where a rule that needs the interval of curve takes it to start and end: its own first
+ * and last sample frames, or, for an unbounded curve (CurveNetDescription::unbounded), the
+ * project range of settings, ending on the first sample at or after the project's last frame
+ * of samples at the curve's rate from the project's first frame.
+ **/
+double intervalStart(const CurveNetSampleSet::SampledCurve& curve,
+                     const CurveNetCookSettings& settings);
+double intervalEnd(const CurveNetSampleSet::SampledCurve& curve,
+                   const CurveNetCookSettings& settings);
+
+/**
+ * @brief A bounded copy of curve from its first sample at or after frame start to its first at or
+ * after frame end, on its own samples, read past its ends per its extend modes. False when
+ * context is cancelled, or with *error set.
+ **/
+bool window(const CurveNetCookContext& context,
+            const CurveNetSampleSet::SampledCurve& curve,
+            double start,
+            double end,
+            CurveNetDescription* out,
+            std::string* error);
+
+/**
+ * @brief input with each unbounded curve cut down to a bounded one over its interval
+ * (intervalStart() to intervalEnd()), for a node that reads a curve as a whole: input itself when
+ * none is unbounded. False when context is cancelled, or with *error set.
+ **/
+bool boundedInput(const CurveNetCookContext& context,
+                  const CurveNetSampleSetConstPtr& input,
+                  CurveNetSampleSetConstPtr* out,
+                  std::string* error);
+
+/**
+ * @brief input with each unbounded curve starting at intervalStart(), for a node whose every
+ * sample depends on the ones before it: the curve stays unbounded on the right, and the frames
+ * before the project's first are its extend modes'. input itself when none is unbounded. False
+ * when context is cancelled, or with *error set.
+ **/
+bool startAtInterval(const CurveNetCookContext& context,
+                     const CurveNetSampleSetConstPtr& input,
+                     CurveNetSampleSetConstPtr* out,
+                     std::string* error);
+
+/**
+ * @brief The k of the addInputAttributes() input that node input number input is, -1 for none.
+ * ports are as for inputsByPort().
+ **/
+int portOfInput(const std::vector<std::string>& ports,
+                int input);
+
+/// What a history operator reads of its input for output: from the project's first frame on.
+CurveNetDemand fromIntervalStart(const CurveNetDemand& output,
+                                 const CurveNetDemandContext& context);
+
+/// What an operator that cuts unbounded inputs to their interval reads for output.
+CurveNetDemand withInterval(const CurveNetDemand& output,
+                            const CurveNetDemandContext& context);
 } // namespace CurveNetOperator
 
 NATRON_NAMESPACE_EXIT

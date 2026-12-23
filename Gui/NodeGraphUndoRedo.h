@@ -637,6 +637,34 @@ private:
     std::list<NodeWPtr> _previous;
 };
 
+/**
+ * @brief Moves the Viewed flag of a curve network to a node.
+ **/
+class CurveViewedUndoRedoCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(CurveViewedUndoRedoCommand)
+
+public:
+    /**
+     * @param network The CurveNetwork.
+     * @param viewed The node to flag, or null for the Output node.
+     **/
+    CurveViewedUndoRedoCommand(const EffectInstancePtr& network,
+                               const NodePtr& viewed,
+                               const NodePtr& previous);
+
+    virtual ~CurveViewedUndoRedoCommand();
+    virtual void undo();
+    virtual void redo();
+
+private:
+    void flag(const NodeWPtr& node);
+
+    EffectInstanceWPtr _network;
+    NodeWPtr _viewed;
+    NodeWPtr _previous;
+};
+
 struct ExtractedOutput
 {
     NodeGuiWPtr node;

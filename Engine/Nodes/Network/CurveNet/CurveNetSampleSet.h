@@ -90,6 +90,9 @@ struct CurveNetDescription {
     CurveNetExtend extendLeft = CurveNetExtend::Hold;
     CurveNetExtend extendRight = CurveNetExtend::Hold;
     double defaultValue = 0.;
+    /// The curve has no ends of its own: it holds the frames a cook asked for, and where a rule
+    /// needs the curve's interval it takes its nominal range, the project range.
+    bool unbounded = false;
 
     /// Finite values only; an empty curve is valid.
     std::vector<double> samples;
@@ -123,6 +126,7 @@ public:
         CurveNetExtend extendLeft() const { return _extendLeft; }
         CurveNetExtend extendRight() const { return _extendRight; }
         double defaultValue() const { return _defaultValue; }
+        bool isUnbounded() const { return _unbounded; }
         std::size_t sampleCount() const { return _samples.size(); }
         const std::vector<double>& samples() const { return _samples; }
 
@@ -168,6 +172,7 @@ public:
         CurveNetExtend _extendLeft = CurveNetExtend::Hold;
         CurveNetExtend _extendRight = CurveNetExtend::Hold;
         double _defaultValue = 0.;
+        bool _unbounded = false;
         std::vector<double> _samples;
 
         /// Level k holds a (min, max) pair per block of 32^(k+1) samples, the last block possibly

@@ -137,6 +137,16 @@ CurveNetResample::initializeKnobs()
     }
 }
 
+CurveNetDemand
+CurveNetResample::inputDemand(const CurveNetDemand& output,
+                              int input,
+                              const CurveNetDemandContext& context) const
+{
+    (void)input;
+
+    return CurveNetOperator::withInterval(output, context);
+}
+
 bool
 CurveNetResample::cook(const CurveNetCookContext& context,
                        CurveNetSampleSet* out,
@@ -249,7 +259,13 @@ CurveNetResample::cook(const CurveNetCookContext& context,
         return true;
     };
 
-    return CurveNetOperator::cookScopedCurves(context, context.input(0), scope, fn, out, error);
+    // The interval of an unbounded curve, the project range, is what is resampled.
+    CurveNetSampleSetConstPtr source;
+    if (!CurveNetOperator::boundedInput(context, context.input(0), &source, error)) {
+        return false;
+    }
+
+    return CurveNetOperator::cookScopedCurves(context, source, scope, fn, out, error);
 }
 
 void

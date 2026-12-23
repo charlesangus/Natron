@@ -4660,8 +4660,7 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     // Before rendering we check that all mandatory inputs in the graph are connected else we fail.
     // An unconnected display scene is reported by the scene evaluation instead.
     const bool missingDisplayScene = outArgs->displaySource && !outArgs->displaySceneConnected;
-    if (!outArgs->activeInputToRender || isNetworkInput(outArgs->activeInputToRender) ||
-        (!missingDisplayScene && !checkTreeCanRender(outArgs->activeInputToRender->getNode().get()))) {
+    if (!outArgs->activeInputToRender || isNetworkInput(outArgs->activeInputToRender) || (!missingDisplayScene && !checkTreeCanRender(outArgs->activeInputToRender->getNode().get()))) {
         return eViewerRenderRetCodeFail;
     }
 

@@ -45,7 +45,7 @@ Projector::resolve(const PXR_NS::UsdStageRefPtr& stage,
         return false;
     }
     const HydraRender::FitModeEnum hydraFit = (fit == eFitModeHorizontal) ? HydraRender::eFitModeHorizontal : (fit == eFitModeVertical) ? HydraRender::eFitModeVertical
-                                                                                                                                         : HydraRender::eFitModeFill;
+                                                                                                                                        : HydraRender::eFitModeFill;
     PXR_NS::GfVec4f origin;
     std::string message;
     if (!SceneProjectionCameras::computeProjector(stage, cameraPath, time, inputAspect, hydraFit, &_worldToProjector, &origin, &message)) {

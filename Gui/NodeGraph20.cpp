@@ -37,6 +37,7 @@
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
 #include <QMouseEvent>
 #include <QPainterPath>
 #include <QPolygonF>
@@ -59,6 +60,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/NodeGraphKiss.h"
+#include "Gui/NodeGraphPickUp.h"
 #include "Gui/NodeGraphSplice.h"
 #include "Gui/NodeGui.h"
 #include "Gui/RadialLayout.h"
@@ -1141,16 +1143,21 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
     QPointF newPos = mapToScene( e->pos() );
     QPointF lastMousePosScene = mapToScene(_imp->_lastMousePos.x(), _imp->_lastMousePos.y());
 
-    _imp->_hasMovedOnce = true;
+    const bool hadMovedBefore = _imp->_hasMovedOnce;
+    // A press on a node becomes a drag only past the drag distance, so a click with a slight hand
+    // wobble neither nudges the selection nor counts as a drag on release.
+    if ((_imp->_evtState != eEventStateDraggingNode)
+        || isDragDistance((e->pos() - _imp->_pressPos).manhattanLength(), TO_DPIX(QApplication::startDragDistance()))) {
+        _imp->_hasMovedOnce = true;
+    }
 
     bool mustUpdate = true;
     NodeCollectionPtr collection = getGroup();
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
     bool isGroupEditable = true;
-    bool groupEdited = true;
+    const bool groupEdited = isGroupEdited();
     if (isGroup) {
         isGroupEditable = isGroup->isSubGraphEditable();
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
     }
     if (!groupEdited && isGroupEditable) {
         ///check if user is nearby unlock
@@ -1193,6 +1200,13 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
         // The moved items repaint their own old and new rectangles, and the navigator is redrawn
         // only if growNodesBoundsForDrag() widened what it frames.
         mustUpdate = false;
+        if (!_imp->_hasMovedOnce) {
+            break;
+        }
+        // The moves held back under the drag distance are applied in one step.
+        if (!hadMovedBefore) {
+            lastMousePosScene = mapToScene(_imp->_pressPos);
+        }
         bool controlDown = modifierHasControl(e);
         bool shiftdown = modifierHasShift(e);
         moveSelectedNodesBy(shiftdown, controlDown, lastMousePosScene, newPos, sceneR, true);
@@ -1296,33 +1310,10 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
                 hoverEdge = nearbyEdge;
             }
 
-            switch (nearbyItemCode) {
-            case eNearbyItemNode:
-            case eNearbyItemBackdropFrame:
-            case eNearbyItemEdgeBendPoint: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::OpenHandCursor) );
-                break;
-            }
-            case eNearbyItemBackdropResizeHandle: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::SizeFDiagCursor) );
-                break;
-            }
-            case eNearbyItemNone: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::CrossCursor) );
-                break;
-            }
-            case eNearbyItemNodeEdge:
-            default: {
-                if (_imp->cursorSet) {
-                    _imp->cursorSet = false;
-                    unsetCursor();
-                }
-                break;
-            }
-            }
+            // Hovering keeps the crosshair except over a backdrop's resize handle, where the diagonal
+            // arrow says which gesture a press starts.
+            _imp->cursorSet = true;
+            setCursor(QCursor(nearbyItemCode == eNearbyItemBackdropResizeHandle ? Qt::SizeFDiagCursor : Qt::CrossCursor));
         }
         break;
     }

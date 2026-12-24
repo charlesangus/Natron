@@ -190,6 +190,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelCatalogue_Test.cpp
     KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
@@ -574,6 +575,8 @@ set(GuiTests_SOURCES
     NearestMemberLines_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
+    NodeGraphClickSelect_Test.cpp
+    NodeGraphViewerKeyPick_Test.cpp
     NodeGraphItemGrid_Test.cpp
     QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp

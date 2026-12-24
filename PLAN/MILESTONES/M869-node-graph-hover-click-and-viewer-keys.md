@@ -45,7 +45,7 @@ Three node graph interaction fixes from user feedback (2026-12-09): the cursor s
 
 ## Phase 869.3: Viewer keys on a multi-selection
 
-- [ ] M869.P3.T1 — Pick the topologically lowest selected node for the viewer keys
+- [x] M869.P3.T1 — Pick the topologically lowest selected node for the viewer keys
   - files: `Gui/NodeGraph30.cpp` (`getSelectionForViewerInput` ~204-216 returns null unless `_selection.size() == 1`; `connectCurrentViewerToSelection` ~273-296; `pipeViewerInput` ~218-235), `Gui/NodeGraph.h`, a new `Tests/NodeGraphViewerKeyPick_Test.cpp` modelled on `Tests/NodeGraphConnect_Test.cpp`
   - approach: replace the single-selection check with a pick over the selection per this milestone's Scope edge cases: drop viewers and nodes that cannot be connected to; the candidates are the nodes with no other remaining selected node downstream of them (walk outputs with a visited set, as `walkDownstreamUntil` in `Engine/Node.cpp` ~5506 does); break ties by the greatest scene y of the node's graphics item, then the smallest x. Write the pick as a static helper taking the node list and positions so the test can call it without mouse events. `getSelectionForViewerInput` keeps its signature, so the A, B and lock variants all get the pick.
   - verify: the new gtest builds Read → Blur → Grade with a side Constant; selecting all four and pressing `1` pipes Grade to input 1; selecting Read and Constant (unconnected) pipes whichever sits lower on the graph; two equal-y unconnected nodes pick the left one; a selection holding only a viewer does nothing, as today; Shift+2 pipes the pick to B.

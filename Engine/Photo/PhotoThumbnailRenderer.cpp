@@ -33,6 +33,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
 #include <QtCore/QDebug>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
@@ -67,6 +68,53 @@ struct PhotoThumbnailRenderer::Worker {
     QLocalServer* server = nullptr;
     QLocalSocket* socket = nullptr;
     QByteArray input;
+    QByteArray errorPending;
+    QStringList errorLines;
+
+    void drainErrors()
+    {
+        if (!process) {
+            return;
+        }
+        errorPending += process->readAllStandardError();
+        int newline;
+        while ((newline = errorPending.indexOf('\n')) >= 0) {
+            addErrorLine(errorPending.left(newline));
+            errorPending.remove(0, newline + 1);
+        }
+        if (errorPending.size() > kMaxErrorLineBytes) {
+            addErrorLine(errorPending);
+            errorPending.clear();
+        }
+    }
+
+    // Text still waiting for its newline when the child ended is part of what it said.
+    QString errorText()
+    {
+        drainErrors();
+        if (!errorPending.isEmpty()) {
+            addErrorLine(errorPending);
+            errorPending.clear();
+        }
+
+        return errorLines.join(QLatin1Char('\n'));
+    }
+
+private:
+    static constexpr int kMaxErrorLines = 20;
+    static constexpr int kMaxErrorLineBytes = 400;
+
+    void addErrorLine(const QByteArray& raw)
+    {
+        const QString line = QString::fromUtf8(raw.left(kMaxErrorLineBytes)).trimmed();
+        if (line.isEmpty()) {
+            return;
+        }
+        errorLines.push_back(line);
+        while (errorLines.size() > kMaxErrorLines) {
+            errorLines.pop_front();
+        }
+    }
 };
 
 namespace {
@@ -755,6 +803,24 @@ PhotoThumbnailRenderer::resolveExecutable() const
     if (!_executable.isEmpty()) {
         return _executable;
     }
+
+    return locateWorkerExecutable();
+}
+
+QStringList
+PhotoThumbnailRenderer::workerArguments(const QString& serverName, int renderThreads)
+{
+    QStringList arguments;
+    arguments << QStringLiteral("--") + QString::fromUtf8(kPhotoThumbnailWorkerSwitch) << serverName
+              << QStringLiteral("--setting") << QStringLiteral("renderThreads=%1").arg(renderThreads)
+              << QStringLiteral("--setting") << QStringLiteral("GPUComputeMode=\"off\"");
+
+    return arguments;
+}
+
+QString
+PhotoThumbnailRenderer::locateWorkerExecutable()
+{
     const QString dir = QCoreApplication::applicationDirPath();
     const QStringList candidates = { dir + QStringLiteral("/NatronRenderer"), dir + QStringLiteral("/../Renderer/NatronRenderer") };
     for (const QString& candidate : candidates) {
@@ -800,9 +866,7 @@ PhotoThumbnailRenderer::startWorker()
         arguments << QStringLiteral("-n") << QStringLiteral("19") << executable;
     }
     const int threads = std::max(1, QThread::idealThreadCount() - 1);
-    arguments << QStringLiteral("--") + QString::fromUtf8(kPhotoThumbnailWorkerSwitch) << serverName
-              << QStringLiteral("--setting") << QStringLiteral("renderThreads=%1").arg(threads)
-              << QStringLiteral("--setting") << QStringLiteral("GPUComputeMode=\"off\"");
+    arguments << workerArguments(serverName, threads) << _extraArguments;
 
     worker->process = new QProcess(this);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -812,7 +876,8 @@ PhotoThumbnailRenderer::startWorker()
     environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
     worker->process->setProcessEnvironment(environment);
     worker->process->setStandardOutputFile(QProcess::nullDevice());
-    worker->process->setStandardErrorFile(QProcess::nullDevice());
+    Worker* rawWorker = worker.get();
+    connect(worker->process, &QProcess::readyReadStandardError, this, [rawWorker]() { rawWorker->drainErrors(); });
     connect(worker->process, &QProcess::finished, this, [this, serial](int, QProcess::ExitStatus) {
         onWorkerGone(serial, QStringLiteral("The thumbnail renderer stopped while rendering this take"));
     });
@@ -884,7 +949,11 @@ PhotoThumbnailRenderer::dispatch()
         return true;
     }
     if (!_worker && startsSuspended()) {
-        failActive("The thumbnail renderer failed to start several times in a row", false, true);
+        std::string message = "The thumbnail renderer failed to start several times in a row";
+        if (!_lastStartError.isEmpty()) {
+            message += ": " + _lastStartError.toStdString();
+        }
+        failActive(message, false, true);
 
         return true;
     }
@@ -937,6 +1006,7 @@ PhotoThumbnailRenderer::onWorkerConnection(std::uint64_t serial)
     _worker->server->close();
     _startFailures = 0;
     _startFailureClock.invalidate();
+    _lastStartError.clear();
     connect(_worker->socket, &QLocalSocket::readyRead, this, [this, serial]() { onWorkerData(serial); });
     connect(_worker->socket, &QLocalSocket::disconnected, this, [this, serial]() {
         onWorkerGone(serial, QStringLiteral("The thumbnail renderer stopped while rendering this take"));
@@ -1029,9 +1099,18 @@ PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason
     }
     const bool hadJob = _stage == eWaitingForWorker || _stage == eRendering;
     const bool connected = _worker->socket != nullptr;
+    const QString childError = _worker->errorText();
     retireWorker(true);
     if (!connected) {
         noteStartFailure();
+        _lastStartError = childError;
+    }
+    QString message = reason;
+    if (!childError.isEmpty()) {
+        message += QStringLiteral(": ") + childError;
+        if (appPTR) {
+            appPTR->writeToErrorLog_mt_safe(QStringLiteral("Photo thumbnails"), QDateTime::currentDateTime(), message);
+        }
     }
     if (!hadJob) {
         return;
@@ -1040,7 +1119,7 @@ PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason
     // been killed from outside, so only a second death is held against the take's content.
     if (!connected) {
         if (startsSuspended()) {
-            failActive(reason.toStdString(), false, true);
+            failActive(message.toStdString(), false, true);
         } else {
             retry(_activeRequest, kBusyRetryMs);
         }
@@ -1054,7 +1133,7 @@ PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason
 
         return;
     }
-    failActive(reason.toStdString(), true);
+    failActive(message.toStdString(), true);
 }
 
 qint64

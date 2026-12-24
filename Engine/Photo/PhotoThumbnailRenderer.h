@@ -43,6 +43,7 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
 
@@ -154,6 +155,17 @@ public:
     /// The NatronRenderer to start; by default the one beside the running executable or in the
     /// build tree's Renderer folder.
     void setWorkerExecutable(const QString& path) { _executable = path; }
+
+    /// Arguments added after the production ones; for starting a child that fails.
+    void setExtraWorkerArguments(const QStringList& arguments) { _extraArguments = arguments; }
+
+    /// The NatronRenderer beside the running executable or in the build tree's Renderer folder;
+    /// empty when there is none.
+    static QString locateWorkerExecutable();
+
+    /// The child's command line after its program: the worker switch with the name of the local
+    /// server it connects to, and the settings it runs with. Every setting named here must exist.
+    static QStringList workerArguments(const QString& serverName, int renderThreads);
 
     /// The cache key of a take file, "viewedTake:" followed by the SHA-1 of its content. False, with
     /// *error set, when the file cannot be read.
@@ -300,6 +312,8 @@ private:
     int _watchdogRemainingMs = 0;
     int _idleMs = kDefaultIdleTimeoutMs;
     QString _executable;
+    QStringList _extraArguments;
+    QString _lastStartError;
 
     std::unique_ptr<Worker> _worker;
     std::unique_ptr<QTemporaryDir> _outputDir;

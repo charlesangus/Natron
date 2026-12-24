@@ -45,9 +45,13 @@
 
 #include <QByteArray>
 #include <QColor>
+#include <QCoreApplication>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QImage>
+#include <QLocalServer>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QTemporaryDir>
 #include <QThread>
@@ -407,6 +411,65 @@ TEST_F(ThumbnailRendererFixture, RendersTheTakeThroughItsGraphAndCachesIt)
 
     renderer.setCatalog(nullptr);
     getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
+
+TEST_F(ThumbnailRendererFixture, AChildThatFailsAtStartupReportsItsErrorInTheFailure)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setExtraWorkerArguments(QStringList() << QStringLiteral("--setting") << QStringLiteral("noSuchSetting=1"));
+    renderer.setCatalog(library.catalog.get());
+
+    const Outcome outcome = renderOnce(renderer, library.imageId);
+    EXPECT_TRUE(outcome.failed);
+    EXPECT_FALSE(outcome.ready);
+    EXPECT_TRUE(outcome.error.contains(QStringLiteral("noSuchSetting"))) << outcome.error.toStdString();
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, TheChildStartsWithTheProductionArguments)
+{
+    const QString executable = PhotoThumbnailRenderer::locateWorkerExecutable();
+    ASSERT_FALSE(executable.isEmpty());
+
+    const QString serverName = QStringLiteral("natron-photo-thumbnails-test-%1").arg(QCoreApplication::applicationPid());
+    QLocalServer::removeServer(serverName);
+    QLocalServer server;
+    ASSERT_TRUE(server.listen(serverName));
+
+    QProcess child;
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("NATRON_CACHE_DISK_TIER"), QStringLiteral("off"));
+    environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
+    child.setProcessEnvironment(environment);
+    child.setStandardOutputFile(QProcess::nullDevice());
+    child.start(executable, PhotoThumbnailRenderer::workerArguments(serverName, 1));
+
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    bool connected = false;
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    QObject::connect(&server, &QLocalServer::newConnection, &loop, [&]() {
+        connected = true;
+        loop.quit();
+    });
+    QObject::connect(&child, &QProcess::finished, &loop, &QEventLoop::quit);
+    timeout.start(120000);
+    loop.exec();
+
+    const QString childError = QString::fromUtf8(child.readAllStandardError());
+    child.kill();
+    child.waitForFinished(5000);
+    EXPECT_TRUE(connected) << "the child did not start with the production arguments: " << childError.toStdString();
 }
 
 TEST_F(ThumbnailRendererFixture, ATakeThatCannotLoadReportsItsErrorOncePerContent)

@@ -40,6 +40,7 @@ Code (2026-12-03):
   camera as action creates a baked camera node, node outputs usd camera which user can merge into a
   stream or manipulate at will").
 - 2026-12-24 — Claimed stacked on M740 - GeoPin Object Solve's branch while that milestone is in review/gate (work-ahead rule, user 2026-10-27); its PR is retargeted to the Feature branch once the parent merges there.
+- 2026-12-24 — Output camera path is a new `outputCameraPath` knob (default `/cameras/geopin_cam`); `cameraPath` stays M740's input-camera selector, so the object solve is untouched. Camera mode is solvable in the viewer: `Gui/GeoPinTool` joins P1.T2 so drags key the camera knobs and undo covers them.
 
 ## Phase 741.1: Camera solve
 
@@ -53,7 +54,7 @@ Code (2026-12-03):
 
 - [ ] M741.P1.T2 — Camera mode in GeoPin
   - files: `Engine/Nodes/Geometry/GeoPin.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoPin.md`,
-    `Tests/GeoPin_Test.cpp`
+    `Gui/GeoPinTool.{h,cpp}`, `Tests/GeoPin_Test.cpp`
   - approach: enable Mode = Camera: solves write keyed camera transform and focal knobs; output kind
     becomes scene, authoring a camera prim at Camera Path (aperture copied from the input camera) at each
     frame; the interact keeps looking through the solved camera.

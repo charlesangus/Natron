@@ -150,6 +150,7 @@ Existing pieces:
     - Each command is one undo step.
   - verify: syntax-check. Behaviour is in P3.T1.
   - size: M
+- 2026-12-24 — Deleting a node that feeds a Link or Local Link disconnects the link instead of bridging it to the deleted node's input (`Node::deactivate`, mirrored in `ProjectMerge::removeAddedOperations`), so the link warns and can be re-adopted; undo restores the connection.
 
 ## Phase 900.3: GUI check
 

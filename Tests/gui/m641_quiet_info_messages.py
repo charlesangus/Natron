@@ -1,7 +1,7 @@
 """A node's warning is replaced by a quiet info report once its input renders cleanly, and no
 informational dialog opens while USDToGeo and USDRender cook.
 
-Graph: USDRead1 (a scene written to the work dir: the mesh /World/A, a typeless prim /World/Plain
+Graph: USDRead1 (a scene written to the work dir: the mesh /World/A, a camera /World/Cam, a typeless prim /World/Plain
 that USDToGeo skips and reports) -> USDToGeo1 -> GeoToUSD1 (Scene input from USDRead1) ->
 USDRender1; Viewer1 on USDToGeo1, then on USDRender1.
 
@@ -41,6 +41,15 @@ def Xform "World"
 
     def "Plain"
     {
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 18
+        float horizontalAperture = 20.955
+        float verticalAperture = 20.955
+        double3 xformOp:translate = (0, 0, 6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
     }
 }
 """

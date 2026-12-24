@@ -28,7 +28,7 @@ WATCHDOG_S = 280
 ANCHOR_ID = "fr.inria.built-in.Anchor"
 LINK_ID = "fr.inria.built-in.Link"
 LOCAL_LINK_ID = "fr.inria.built-in.LocalLink"
-DOT_ID = "fr.inria.built-in.Dot"
+DOT_ID = "Dot"
 GROUP_ID = "fr.inria.built-in.Group"
 
 PLATE_STEM = "plate"

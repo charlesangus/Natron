@@ -28,13 +28,16 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QColor>
 #include <QCoreApplication>
 #include <QPointF>
+#include <QRectF>
 #include <QSize>
 #include <QUndoCommand>
 CLANG_DIAG_ON(deprecated)
@@ -43,6 +46,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Anchor.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Link.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -52,6 +56,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/NodeGraphAnchorCycle.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
 
@@ -271,6 +276,48 @@ nameValidator(const NodeCollectionPtr& group,
     };
 }
 
+bool
+isLinkNode(const NodeGuiPtr& node)
+{
+    return node && node->getNode()->getPluginID() == PLUGINID_NATRON_LINK;
+}
+
+QRectF
+sceneRectOf(const NodeGuiPtr& node)
+{
+    const QSize size = node->getSize();
+    const QPointF pos = node->mapToScene(node->mapFromParent(node->getPos_mt_safe()));
+
+    return QRectF(pos.x(), pos.y(), size.width(), size.height());
+}
+
+// The rectangle of the node and everything upstream of it, in its group, that has a node graph item.
+QRectF
+upstreamBounds(const NodePtr& start)
+{
+    QRectF bounds;
+    std::unordered_set<const Node*> visited;
+    std::vector<NodePtr> pending(1, start);
+
+    while (!pending.empty()) {
+        const NodePtr node = pending.back();
+        pending.pop_back();
+        if (!node || !visited.insert(node.get()).second) {
+            continue;
+        }
+        const NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+        if (gui && gui->isVisible()) {
+            bounds = bounds.isNull() ? sceneRectOf(gui) : bounds.united(sceneRectOf(gui));
+        }
+        const int nInputs = node->getNInputs();
+        for (int i = 0; i < nInputs; ++i) {
+            pending.push_back(node->getRealInput(i));
+        }
+    }
+
+    return bounds;
+}
+
 void
 showDialog(AnchorDialog* dialog)
 {
@@ -413,6 +460,123 @@ NodeGraph::createLocalLink()
     pushUndoCommand(new AddMultipleNodesCommand(this, link), NodesGuiList(1, link));
     clearSelection();
     selectNode(link, false);
+}
+
+void
+NodeGraph::jumpToNode(const NodeGuiPtr& node)
+{
+    if (!node) {
+        return;
+    }
+    const NodePtr effectNode = node->getNode();
+    bool centerOnly = true;
+
+    if (isAnchorNode(node)) {
+        KnobBoolPtr only = std::dynamic_pointer_cast<KnobBool>(effectNode->getKnobByName(kAnchorParamJumpToAnchorOnly));
+        centerOnly = only && only->getValue();
+    }
+
+    pushViewHistory();
+    if (centerOnly) {
+        setTransform(QTransform());
+        centerOn(sceneRectOf(node).center());
+    } else {
+        QRectF bounds = upstreamBounds(effectNode);
+        const QRectF limit = sceneRect();
+
+        // A scene rect that does not reach the node would leave nothing to fit.
+        if (limit.intersects(bounds)) {
+            bounds = bounds.intersected(limit);
+        }
+        fitInView(bounds, Qt::KeepAspectRatio);
+        const double zoom = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+        if (zoom > 1.) {
+            scale(1. / zoom, 1. / zoom);
+        }
+    }
+    refreshDetailLevel();
+    refreshOverlays();
+    clearSelection();
+    selectNode(node, false);
+}
+
+void
+NodeGraph::jumpToAnchor()
+{
+    const NodesGuiList& selection = getSelectedNodes();
+
+    if ((selection.size() != 1) || !isLinkNode(selection.front())) {
+        Notifications::error(tr("Jump To Anchor").toStdString(), tr("You must select exactly 1 link to jump to its anchor.").toStdString());
+
+        return;
+    }
+    const NodePtr source = selection.front()->getNode()->getRealInput(0);
+    const NodeGuiPtr anchor = source ? std::dynamic_pointer_cast<NodeGui>(source->getNodeGui()) : NodeGuiPtr();
+
+    if (!anchor || !isAnchorNode(anchor)) {
+        Notifications::error(tr("Jump To Anchor").toStdString(), tr("The link has no anchor.").toStdString());
+
+        return;
+    }
+    jumpToNode(anchor);
+}
+
+void
+NodeGraph::cycleAnchorLinks()
+{
+    const QString title = tr("Cycle Anchor Links");
+    const NodesGuiList& selection = getSelectedNodes();
+
+    if ((selection.size() != 1) || !(isAnchorNode(selection.front()) || isLinkNode(selection.front()))) {
+        Notifications::error(title.toStdString(), tr("You must select exactly 1 anchor or link.").toStdString());
+
+        return;
+    }
+    const NodeGuiPtr selected = selection.front();
+    NodePtr anchorNode = selected->getNode();
+
+    if (isLinkNode(selected)) {
+        anchorNode = anchorNode->getRealInput(0);
+    }
+    if (!anchorNode || (anchorNode->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+        Notifications::error(title.toStdString(), tr("The link has no anchor.").toStdString());
+
+        return;
+    }
+
+    std::vector<NodeGuiPtr> links;
+    std::vector<AnchorCyclePoint> points;
+    const NodesList nodes = getGroup()->getNodes();
+
+    for (const NodePtr& candidate : nodes) {
+        if (!candidate->isActivated() || (candidate->getPluginID() != PLUGINID_NATRON_LINK) || (candidate->getRealInput(0) != anchorNode)) {
+            continue;
+        }
+        const NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(candidate->getNodeGui());
+        if (gui) {
+            const QPointF pos = sceneRectOf(gui).topLeft();
+            AnchorCyclePoint point;
+            point.x = pos.x();
+            point.y = pos.y();
+            links.push_back(gui);
+            points.push_back(point);
+        }
+    }
+
+    const std::vector<std::size_t> order = anchorCycleOrder(points);
+    std::vector<NodeGuiPtr> stops(1, std::dynamic_pointer_cast<NodeGui>(anchorNode->getNodeGui()));
+    for (std::size_t index : order) {
+        stops.push_back(links[index]);
+    }
+
+    std::size_t current = 0;
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        if (stops[i] == selected) {
+            current = i;
+            break;
+        }
+    }
+    jumpToNode(stops[anchorCycleNext(current, stops.size())]);
 }
 
 NATRON_NAMESPACE_EXIT

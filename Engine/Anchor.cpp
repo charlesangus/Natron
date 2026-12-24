@@ -187,6 +187,15 @@ Anchor::initializeKnobs()
     id->setSecretByDefault(true);
     id->setSecret(true);
     page->addKnob(id);
+
+    KnobBoolPtr jumpOnly = AppManager::createKnob<KnobBool>(this, std::string("Jump To Anchor Only"));
+    jumpOnly->setName(kAnchorParamJumpToAnchorOnly);
+    jumpOnly->setHintToolTip("When checked, jumping to this anchor centres on the anchor alone. Otherwise the view fits the anchor "
+                             "together with everything upstream of it.");
+    jumpOnly->setDefaultValue(false);
+    jumpOnly->setAnimationEnabled(false);
+    jumpOnly->setEvaluateOnChange(false);
+    page->addKnob(jumpOnly);
 }
 
 bool

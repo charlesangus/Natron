@@ -695,6 +695,10 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         createAnchorLink();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink, modifiers, key)) {
         createLocalLink();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphJumpToAnchor, modifiers, key)) {
+        jumpToAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, modifiers, key)) {
+        cycleAnchorLinks();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExtractNode, modifiers, key)) {
         pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTogglePreview, modifiers, key)) {

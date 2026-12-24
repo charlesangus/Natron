@@ -596,6 +596,17 @@ public Q_SLOTS:
 
     void createLocalLink();
 
+    // Centres, or frames with its upstream tree, the node, selecting it and recording the view
+    // being left.
+    void jumpToNode(const NodeGuiPtr& node);
+
+    // With a Link selected, jumps to the anchor it reads.
+    void jumpToAnchor();
+
+    // With an anchor or one of its links selected, jumps to the next of the anchor's links, in
+    // graph order, then back to the anchor.
+    void cycleAnchorLinks();
+
     void onFindNodeDialogFinished();
 
     void refreshAllKnobsGui();

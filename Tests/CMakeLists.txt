@@ -573,6 +573,7 @@ set(GuiTests_SOURCES
     LayerChannelRow_Test.cpp
     MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
+    NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphItemGrid_Test.cpp

@@ -559,11 +559,11 @@ GeoUVPicker::GeoUVPicker(const GeoDetail& detail,
 {
     const GeoAttribute* uv = detail.findAttribute(eGeoAttribClassVertex, uvAttribute);
     bool onPoints = false;
-    if (!uv || !isFloatTuple(*uv, 2, 4)) {
+    if (!uv || !geoIsUVAttribute(*uv)) {
         uv = detail.findAttribute(eGeoAttribClassPoint, uvAttribute);
         onPoints = true;
     }
-    if (!uv || !isFloatTuple(*uv, 2, 4)) {
+    if (!uv || !geoIsUVAttribute(*uv)) {
         return;
     }
 

@@ -61,7 +61,7 @@ One machine-readable catalogue of the kernel language: every builtin function (c
   - verify: coverage cases (a) and (e) for geometry pass with `-DKERNEL_CATALOGUE_COMPLETE`; case (d) passes for every geometry entry.
   - size: M
 
-- [ ] M952.P2.T3 — Catalogue the volume functions and switch the coverage test on
+- [x] M952.P2.T3 — Catalogue the volume functions and switch the coverage test on
   - files: `Engine/Kernel/KernelCatalogue.json`, `Tests/CMakeLists.txt` (or the test's CMake block), `Tests/KernelCatalogue_Test.cpp`
   - approach: entries for `volumesample`, `volumegradient`, `volumeindex`, `volumeres`, the volume `ch*` set and the volume builtin variables (`ix`, `iy`, `iz`, `resx/y/z`, `dPdx/y/z`, `center`, …) from `GeoVolumeKernelBinding.cpp`. Then set `KERNEL_CATALOGUE_COMPLETE` for the test target permanently and delete the gating `#ifdef`s, so every coverage case runs in CI.
   - verify: `ctest -R KernelCatalogue` passes with every case active; temporarily commenting out one catalogue entry makes case (a), (b) or (c) fail naming it (checked locally, not committed).

@@ -141,6 +141,7 @@
 #include "Engine/GpuDeviceList.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
+#include "Engine/Icc/IccBakeService.h"
 #include "Engine/JoinViewsNode.h"
 #include "Engine/LibraryBinary.h"
 #include "Engine/Log.h"
@@ -931,6 +932,9 @@ AppManager::~AppManager()
     // runs whole, while the plug-ins and statics they use still exist.
     setTeardownStage("stopping the texture paint bakers");
     USDTexturePaintBaker::shutdownAll();
+    // Its callbacks belong to the viewers closed above.
+    setTeardownStage("stopping the ICC cube bakes");
+    IccBakeService::global().shutdown();
     // Overlay map fetches run on the global pool and use the app TLS and the plugins.
     setTeardownStage("waiting for overlay map fetches");
     OverlayMapFetch::abortAllFetches(true);

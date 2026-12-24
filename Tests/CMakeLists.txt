@@ -57,6 +57,7 @@ set(Tests_SOURCES
     IccProfile_Test.cpp
     IccTransform_Test.cpp
     IccCube_Test.cpp
+    IccBakeService_Test.cpp
     ContentHasher_Test.cpp
     Curve_Test.cpp
     CurveHost_Test.cpp

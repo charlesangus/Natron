@@ -116,6 +116,7 @@ joined(const std::vector<std::string>& lines)
 
 VolumeWrangle::VolumeWrangle(NodePtr node)
     : NativeEffectBase(node)
+    , _cookError(this, [this](std::string* message) { return recheckSnippet(message); })
 {
 }
 
@@ -336,6 +337,7 @@ VolumeWrangle::route(double time,
         return Route::none();
     }
     // renderGeometry(), which clears a compile error once the snippet compiles, does not run.
+    _cookError.forget();
     clearPersistentMessage(false);
 
     return Route::input(0, time);
@@ -433,7 +435,7 @@ VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
         const std::shared_ptr<const Compiled> compiled = compile(snippet, layout, parameters);
         if (!compiled->program) {
             const std::string message = compileErrorText(compiled->error);
-            setPersistentMessage(eMessageTypeError, message);
+            _cookError.post(message, true, getContextFreeRenderHash());
             *errorMessage = message;
 
             return eStatusFailed;
@@ -443,13 +445,14 @@ VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
             return eStatusFailed;
         }
         if (result.status == KernelRunStatus::eFailed) {
-            setPersistentMessage(eMessageTypeError, result.error);
+            _cookError.post(result.error, false, getContextFreeRenderHash());
             *errorMessage = result.error;
 
             return eStatusFailed;
         }
     }
 
+    _cookError.forget();
     if (notes.empty()) {
         clearPersistentMessage(false);
     } else {
@@ -458,6 +461,39 @@ VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = std::make_shared<const GeoDetail>(builder.finish());
 
     return eStatusOK;
+}
+
+bool
+VolumeWrangle::recheckSnippet(std::string* message) const
+{
+    KnobStringPtr snippetKnob = _snippet.lock();
+    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
+    if (isBlank(snippet)) {
+        return true;
+    }
+    std::vector<GeoVolumeKernelLayout> layouts;
+    {
+        std::lock_guard<std::mutex> lock(_cookedLayoutsLock);
+        layouts = _cookedLayouts;
+    }
+    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    for (const GeoVolumeKernelLayout& layout : layouts) {
+        const std::shared_ptr<const Compiled> compiled = compile(snippet, layout, parameters);
+        if (!compiled->program) {
+            *message = compileErrorText(compiled->error);
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+VolumeWrangle::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    _cookError.onNodeHashChanged();
 }
 
 NATRON_NAMESPACE_EXIT

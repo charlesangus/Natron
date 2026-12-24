@@ -41,6 +41,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QMenu>
 #include <QScrollArea>
 #include <QStyle>
+#include <QTimer>
 #include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -433,6 +434,8 @@ KnobGuiString::KnobGuiString(KnobIPtr knob,
     , _kernelEdit(0)
     , _kernelHandle(0)
     , _kernelFind(0)
+    , _kernelStatus(0)
+    , _kernelMirrorTimer(0)
     , _richTextOptions(0)
     , _richTextOptionsLayout(0)
     , _fontCombo(0)
@@ -469,6 +472,7 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
             _kernelHandle = new KernelCodeResizeHandle(_kernelEdit, _container);
             _mainLayout->addWidget(_kernelHandle);
             QLabel* status = new QLabel(_container);
+            _kernelStatus = status;
             status->setObjectName(QString::fromUtf8("kernelCodeStatus"));
             status->setStyleSheet(QString::fromUtf8("color: rgb(235, 60, 60);"));
             status->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -687,19 +691,61 @@ KnobGuiString::onKernelExpandRequested()
     _kernelWindow->setWindowTitle(QString::fromUtf8(node ? node->getLabel_mt_safe().c_str() : "") + QLatin1String(": ") + QString::fromUtf8(knob->getLabel().c_str()));
     popout->setCodeText(_kernelEdit->toPlainText());
     syncKernelWindowState();
-    QObject::connect(_kernelEdit, &KernelCodeEdit::userTextChanged, popout, [this, popout]() {
-        popout->setCodeText(_kernelEdit->toPlainText());
+    if (!_kernelMirrorTimer) {
+        // Copying the whole text on every keystroke would cost the length of the code per key.
+        _kernelMirrorTimer = new QTimer(this);
+        _kernelMirrorTimer->setSingleShot(true);
+        _kernelMirrorTimer->setInterval(150);
+        QObject::connect(_kernelMirrorTimer, &QTimer::timeout, this, [this]() { flushKernelMirror(); });
+    }
+    QObject::connect(_kernelEdit, &KernelCodeEdit::userTextChanged, popout, [this]() {
+        queueKernelMirror(_kernelEdit);
     });
     QObject::connect(popout, &KernelCodeEdit::userTextChanged, this, [this, popout]() {
-        _kernelEdit->setCodeText(popout->toPlainText());
+        queueKernelMirror(popout);
     });
+    // Each editor diagnoses only what is typed in it; the other one shows the same mark.
+    QObject::connect(_kernelEdit, &KernelCodeEdit::diagnosticStatusChanged, popout, [this, popout]() {
+        popout->copyDiagnosis(*_kernelEdit);
+    });
+    QObject::connect(popout, &KernelCodeEdit::diagnosticStatusChanged, this, [this, popout]() {
+        _kernelEdit->copyDiagnosis(*popout);
+    });
+    QObject::connect(_kernelEdit, &KernelCodeEdit::focusEntered, popout, [this]() { flushKernelMirror(); });
+    QObject::connect(popout, &KernelCodeEdit::focusEntered, this, [this]() { flushKernelMirror(); });
     QObject::connect(popout, &KernelCodeEdit::editingFinished, this, [this, popout]() {
+        flushKernelMirror();
         _kernelEdit->setCodeText(popout->toPlainText());
         onTextChanged();
     });
     _kernelWindow->show();
     _kernelWindow->raise();
     _kernelWindow->activateWindow();
+}
+
+void
+KnobGuiString::queueKernelMirror(KernelCodeEdit* from)
+{
+    if (_kernelMirrorFrom && (_kernelMirrorFrom != from)) {
+        flushKernelMirror();
+    }
+    _kernelMirrorFrom = from;
+    _kernelMirrorTimer->start();
+}
+
+void
+KnobGuiString::flushKernelMirror()
+{
+    if (_kernelMirrorTimer) {
+        _kernelMirrorTimer->stop();
+    }
+    KernelCodeEdit* const from = _kernelMirrorFrom.data();
+    _kernelMirrorFrom.clear();
+    if (!from || !_kernelEdit || !_kernelWindow) {
+        return;
+    }
+    KernelCodeEdit* const to = (from == _kernelEdit) ? _kernelWindow->editor() : _kernelEdit;
+    to->mirrorText(*from);
 }
 
 void
@@ -1660,6 +1706,10 @@ KnobGuiString::updateGUI(int /*dimension*/)
     std::string value = knob->getValue(0);
 
     if (_kernelEdit) {
+        if (_kernelMirrorTimer) {
+            _kernelMirrorTimer->stop();
+        }
+        _kernelMirrorFrom.clear();
         _kernelEdit->setCodeText(QString::fromUtf8(value.c_str()));
         if (_kernelWindow) {
             _kernelWindow->editor()->setCodeText(_kernelEdit->toPlainText());
@@ -1719,6 +1769,7 @@ KnobGuiString::_hide()
         _kernelEdit->hide();
         _kernelFind->hide();
         _kernelHandle->hide();
+        _kernelStatus->hide();
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         _textEdit->hide();
@@ -1752,6 +1803,9 @@ KnobGuiString::_show()
     if (_kernelEdit) {
         KnobGui::showWidget(_kernelEdit);
         KnobGui::showWidget(_kernelHandle);
+        if (!_kernelStatus->text().isEmpty()) {
+            KnobGui::showWidget(_kernelStatus);
+        }
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         KnobGui::showWidget(_textEdit);

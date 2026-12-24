@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -91,6 +92,53 @@ GeoKernelParameters geoWrangleReadParameters(const KnobHolder& holder,
  **/
 std::vector<std::string> geoWrangleCreateParameters(EffectInstance& effect,
                                                     const std::string& snippet);
+
+/**
+ * @brief The error a wrangle's cook showed on its node, kept with the node hash it describes.
+ *
+ * The geometry cache serves a result cooked before, under its own hash, without a cook, so an
+ * error from another hash would outlive the edit that fixed it, as an undo back to a good snippet
+ * does. When the hash moves, a runtime error is taken back and a compile error is checked again on
+ * a worker thread, whose verdict is applied only while the hash is still the one it checked.
+ **/
+class GeoWrangleCookError {
+public:
+    /**
+     * @brief True when the node's current snippet compiles or is blank; otherwise false with the
+     * message a cook would show. Runs on a worker thread.
+     **/
+    typedef std::function<bool(std::string* message)> Recheck;
+
+    GeoWrangleCookError(EffectInstance* effect,
+                        const Recheck& recheck);
+
+    /** @brief Shows message as the node's error and remembers the hash it describes. */
+    void post(const std::string& message,
+              bool compileError,
+              U64 hash);
+
+    /** @brief Forgets the error without touching the node's message. */
+    void forget();
+
+    /** @brief Call from the effect's onNodeHashChanged(). */
+    void onNodeHashChanged();
+
+private:
+    void takeBack();
+    void startRecheck();
+    void applyRecheck(U64 hash,
+                      bool compiles,
+                      const std::string& message);
+
+    EffectInstance* const _effect;
+    const Recheck _recheck;
+    std::recursive_mutex _lock;
+    std::string _text;
+    U64 _hash = 0;
+    bool _posted = false;
+    bool _compile = false;
+    std::atomic<bool> _refreshPending { false };
+};
 
 inline constexpr InputSpec kGeoWrangleInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = true },
@@ -192,17 +240,6 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
-    /** @brief Shows message as the node's error and remembers the hash it describes. */
-    void postCookError(const std::string& message,
-                       bool compileError,
-                       U64 hash);
-
-    /** @brief Clears the node's error when it is still the one postCookError() showed. */
-    void takeBackCookError();
-
-    /** @brief Recompiles the current snippet and shows or clears its compile error. Main thread only. */
-    void refreshCompileError();
-
     GeoAttribClassEnum runOver() const;
     std::shared_ptr<const GeoKernelCook::Compiled> setupKernel(double time,
                                                                ViewIdx view,
@@ -215,16 +252,7 @@ private:
 
     GeoKernelCook _cook;
 
-    struct CookError {
-        std::string text;
-        U64 hash = 0;
-        bool posted = false;
-        bool compile = false;
-    };
-
-    std::recursive_mutex _cookErrorLock;
-    CookError _cookError;
-    std::atomic<bool> _compileRefreshPending { false };
+    GeoWrangleCookError _cookError;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -35,6 +35,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QSet>
 #include <QString>
 #include <QSyntaxHighlighter>
+#include <QTextBlock>
 #include <QTextCharFormat>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -81,6 +82,9 @@ public:
     virtual ~KernelSyntaxHighlighter();
 
     void setFormats(const KernelHighlightFormats& formats);
+
+    /// True when the highlighter left block ending inside a /* */ comment.
+    static bool endsInComment(const QTextBlock& block);
 
 protected:
     virtual void highlightBlock(const QString& text) OVERRIDE FINAL;

@@ -122,7 +122,6 @@ splitLines(const std::string& text)
     return lines;
 }
 
-// code with its line ends made '\n' and its trailing blank space dropped.
 std::string
 codeBody(const std::string& code)
 {

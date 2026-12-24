@@ -97,6 +97,18 @@ public:
     void setCodeText(const QString& text);
 
     /**
+     * @brief Takes source's text as setCodeText() does and shows source's error mark instead of
+     * diagnosing the text again.
+     **/
+    void mirrorText(const KernelCodeEdit& source);
+
+    /**
+     * @brief Shows source's error mark when both editors hold the same text; does nothing
+     * otherwise.
+     **/
+    void copyDiagnosis(const KernelCodeEdit& source);
+
+    /**
      * @brief Raises editingFinished() now when the user changed the text since the last commit.
      **/
     void commitNow()
@@ -119,6 +131,12 @@ public:
     }
 
     void setExplicitHeight(int height);
+
+    /**
+     * @brief Sizes the editor to height as setExplicitHeight() does without raising
+     * explicitHeightChanged(), for the steps of a drag; setExplicitHeight() reports the end.
+     **/
+    void previewExplicitHeight(int height);
 
     /**
      * @brief The height the editor takes without an explicit one: its line count held between the
@@ -228,6 +246,8 @@ Q_SIGNALS:
 
     void explicitHeightChanged(int height);
 
+    void focusEntered();
+
 protected:
     virtual bool event(QEvent* e) OVERRIDE FINAL;
     virtual void changeEvent(QEvent* e) OVERRIDE FINAL;
@@ -246,6 +266,7 @@ private:
     void applyEditorFont();
     void commitIfChanged();
     bool autoIndentOnReturn();
+    bool indentOnTab(bool unindent);
     bool autoCloseOnKey(const QString& typed);
     bool deleteEmptyPair();
     void toggleLineComment();
@@ -276,7 +297,9 @@ private:
     bool _dirty;
     bool _hasChanged;
     bool _settingText;
+    bool _mirroring;
     int _explicitHeight;
+    int _notifiedHeight;
     QToolButton* _expandButton;
     int _matchedBracket;
     int _matchedPartner;
@@ -285,6 +308,8 @@ private:
     QTimer* _diagnosisTimer;
     quint64 _diagnosisGeneration;
     QTextCursor _errorRange;
+    int _diagnosticLine;
+    int _diagnosticColumn;
     QString _diagnosticMessage;
     QString _diagnosticStatus;
     QString _findPattern;

@@ -75,6 +75,9 @@ private:
     void updateCount();
     void setReplaceVisible(bool visible);
 
+    /** @brief Replaces the selected match, or every match, and commits the edit to the knob. */
+    void replace(bool all);
+
 private:
     QPointer<KernelCodeEdit> _editor;
     QLineEdit* _find;

@@ -232,6 +232,12 @@ KernelSyntaxHighlighter::loadWords(const std::string& contextId)
     }
 }
 
+bool
+KernelSyntaxHighlighter::endsInComment(const QTextBlock& block)
+{
+    return block.isValid() && block.userState() == eStateInComment;
+}
+
 void
 KernelSyntaxHighlighter::highlightBlock(const QString& text)
 {

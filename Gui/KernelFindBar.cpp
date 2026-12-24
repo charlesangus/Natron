@@ -121,21 +121,9 @@ KernelFindBar::KernelFindBar(KernelCodeEdit* editor,
             _editor->findNext(false);
         }
     });
-    QObject::connect(_replace, &QLineEdit::returnPressed, this, [this]() {
-        if (_editor) {
-            _editor->replaceCurrent(_replace->text());
-        }
-    });
-    QObject::connect(replaceOne, &QPushButton::clicked, this, [this]() {
-        if (_editor) {
-            _editor->replaceCurrent(_replace->text());
-        }
-    });
-    QObject::connect(replaceAll, &QPushButton::clicked, this, [this]() {
-        if (_editor) {
-            _editor->replaceAll(_replace->text());
-        }
-    });
+    QObject::connect(_replace, &QLineEdit::returnPressed, this, [this]() { replace(false); });
+    QObject::connect(replaceOne, &QPushButton::clicked, this, [this]() { replace(false); });
+    QObject::connect(replaceAll, &QPushButton::clicked, this, [this]() { replace(true); });
 
     QObject::connect(editor, &KernelCodeEdit::findRequested, this, [this](bool withReplace) {
         openBar(withReplace);
@@ -151,6 +139,19 @@ KernelFindBar::KernelFindBar(KernelCodeEdit* editor,
 
 KernelFindBar::~KernelFindBar()
 {
+}
+
+void
+KernelFindBar::replace(bool all)
+{
+    if (!_editor) {
+        return;
+    }
+    const bool replaced = all ? (_editor->replaceAll(_replace->text()) > 0) : _editor->replaceCurrent(_replace->text());
+    // Focus stays in the bar, so the editor never sees the focus-out that would commit the edit.
+    if (replaced) {
+        _editor->commitNow();
+    }
 }
 
 void

@@ -31,35 +31,33 @@
 #include <QDialog>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QTextEdit>
+
+#include <string>
 
 #include "Engine/EngineFwd.h"
 #include "Gui/GuiFwd.h"
+#include "Gui/ScriptTextEdit.h"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief A read-only code view with a line-number gutter.
+ * @brief A read-only code view with a line-number gutter, highlighted for one kernel catalogue
+ * context.
  **/
 class KernelCodeView
-    : public QPlainTextEdit {
+    : public LineNumberedPlainTextEdit {
     Q_OBJECT
 
 public:
-    explicit KernelCodeView(QWidget* parent);
+    KernelCodeView(const std::string& contextId,
+                   QWidget* parent);
 
-    int gutterWidth() const;
-    void paintGutter(QPaintEvent* event);
-
-protected:
-    virtual void resizeEvent(QResizeEvent* event) OVERRIDE FINAL;
-
-private Q_SLOTS:
-
-    void updateGutterWidth();
-    void updateGutter(const QRect& rect, int dy);
+    /** @brief Sets the line marks the view keeps across cursor moves. */
+    void setLineMarks(const QList<QTextEdit::ExtraSelection>& marks);
 
 private:
-    QWidget* _gutter;
+    QList<QTextEdit::ExtraSelection> _marks;
 };
 
 /**

@@ -143,16 +143,52 @@ TEST(KernelCodeEditEditing, MatchedBracketIgnoresStringsAndComments)
 
 TEST(KernelCodeEditEditing, FontSizeIsSharedByEveryEditor)
 {
+    const int stored = KernelCodeEdit::sharedFontSize();
+    KernelCodeEdit::setSharedFontSize(12);
     KernelCodeEdit a(KnobGuiPtr(), 0);
     KernelCodeEdit b(KnobGuiPtr(), 0);
-    const int before = a.font().pointSize();
+    EXPECT_EQ(12, a.font().pointSize());
 
     QTest::keyClick(&a, Qt::Key_Equal, Qt::ControlModifier);
-    EXPECT_EQ(before + 1, a.font().pointSize());
-    EXPECT_EQ(before + 1, b.font().pointSize());
+    EXPECT_EQ(13, a.font().pointSize());
+    EXPECT_EQ(13, b.font().pointSize());
     QTest::keyClick(&b, Qt::Key_Minus, Qt::ControlModifier);
-    EXPECT_EQ(before, a.font().pointSize());
-    KernelCodeEdit::setSharedFontSize(0);
+    EXPECT_EQ(12, a.font().pointSize());
+    KernelCodeEdit::setSharedFontSize(stored);
+}
+
+TEST(KernelCodeEditEditing, TabInsertsSpacesToTheNextStop)
+{
+    KernelCodeEdit edit(KnobGuiPtr(), 0);
+
+    QTest::keyClick(&edit, Qt::Key_Tab);
+    EXPECT_EQ(QString::fromUtf8("    "), text(edit));
+    QTest::keyClicks(&edit, QString::fromUtf8("ab"));
+    QTest::keyClick(&edit, Qt::Key_Tab);
+    EXPECT_EQ(QString::fromUtf8("    ab  "), text(edit));
+    EXPECT_FALSE(text(edit).contains(QLatin1Char('\t')));
+
+    QTest::keyClick(&edit, Qt::Key_Backtab, Qt::ShiftModifier);
+    EXPECT_EQ(QString::fromUtf8("ab  "), text(edit));
+}
+
+TEST(KernelCodeEditEditing, TabShiftsEverySelectedLine)
+{
+    KernelCodeEdit edit(KnobGuiPtr(), 0);
+
+    edit.setPlainText(QString::fromUtf8("a;\n\n  b;"));
+    QTextCursor cursor = edit.textCursor();
+    cursor.setPosition(0);
+    cursor.setPosition(edit.toPlainText().size(), QTextCursor::KeepAnchor);
+    edit.setTextCursor(cursor);
+
+    QTest::keyClick(&edit, Qt::Key_Tab);
+    EXPECT_EQ(QString::fromUtf8("    a;\n\n      b;"), text(edit));
+    EXPECT_EQ(text(edit).size(), edit.textCursor().selectionEnd() - edit.textCursor().selectionStart());
+
+    QTest::keyClick(&edit, Qt::Key_Backtab, Qt::ShiftModifier);
+    QTest::keyClick(&edit, Qt::Key_Backtab, Qt::ShiftModifier);
+    EXPECT_EQ(QString::fromUtf8("a;\n\nb;"), text(edit));
 }
 
 namespace {

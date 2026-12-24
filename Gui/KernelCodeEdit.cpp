@@ -91,18 +91,27 @@ enum CharClass {
     eCharComment
 };
 
-// Mirrors the highlighter's lexing: strings end at the end of the line, comments are // or a block.
+// Mirrors the highlighter's lexing of one line: strings end at the end of the line, comments are
+// // or a block, and startsInComment says the line opens inside a block comment.
 QVector<char>
-classifyText(const QString& text)
+classifyLine(const QString& text,
+             bool startsInComment)
 {
     const int size = text.size();
     QVector<char> classes(size, eCharCode);
     int i = 0;
 
+    if (startsInComment) {
+        int end = text.indexOf(QLatin1String("*/"));
+        end = end < 0 ? size : end + 2;
+        while (i < end) {
+            classes[i++] = eCharComment;
+        }
+    }
     while (i < size) {
         const QChar c = text.at(i);
         if (c == QLatin1Char('/') && i + 1 < size && text.at(i + 1) == QLatin1Char('/')) {
-            while (i < size && text.at(i) != QLatin1Char('\n')) {
+            while (i < size) {
                 classes[i++] = eCharComment;
             }
         } else if (c == QLatin1Char('/') && i + 1 < size && text.at(i + 1) == QLatin1Char('*')) {
@@ -113,13 +122,13 @@ classifyText(const QString& text)
             }
         } else if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
             classes[i++] = eCharString;
-            while (i < size && text.at(i) != QLatin1Char('\n')) {
+            while (i < size) {
                 const QChar d = text.at(i);
                 classes[i++] = eCharString;
                 if (d == c) {
                     break;
                 }
-                if (d == QLatin1Char('\\') && i < size && text.at(i) != QLatin1Char('\n')) {
+                if (d == QLatin1Char('\\') && i < size) {
                     classes[i++] = eCharString;
                 }
             }
@@ -129,6 +138,18 @@ classifyText(const QString& text)
     }
 
     return classes;
+}
+
+bool
+startsInComment(const QTextBlock& block)
+{
+    return KernelSyntaxHighlighter::endsInComment(block.previous());
+}
+
+QVector<char>
+classifyBlock(const QTextBlock& block)
+{
+    return classifyLine(block.text(), startsInComment(block));
 }
 
 QChar
@@ -170,26 +191,34 @@ isWordChar(QChar c)
     return c.isLetterOrNumber() || c == QLatin1Char('_');
 }
 
-// The position of the bracket matching the one at pos, or -1.
+// The position of the bracket matching the one at pos, or -1. Only the lines between the two are
+// classified, so the cost follows the distance to the partner, not the document.
 int
-findPartner(const QString& text,
-            const QVector<char>& classes,
+findPartner(const QTextDocument* doc,
             int pos)
 {
-    const QChar bracket = text.at(pos);
+    QTextBlock block = doc->findBlock(pos);
+    const QChar bracket = doc->characterAt(pos);
     const QChar partner = partnerOf(bracket);
     const int step = isOpener(bracket) ? 1 : -1;
     int depth = 0;
+    int column = pos - block.position();
 
-    for (int i = pos; i >= 0 && i < text.size(); i += step) {
-        if (classes.at(i) != eCharCode) {
-            continue;
+    while (block.isValid()) {
+        const QString text = block.text();
+        const QVector<char> classes = classifyBlock(block);
+        for (int i = column; i >= 0 && i < text.size(); i += step) {
+            if (classes.at(i) != eCharCode) {
+                continue;
+            }
+            if (text.at(i) == bracket) {
+                ++depth;
+            } else if (text.at(i) == partner && --depth == 0) {
+                return block.position() + i;
+            }
         }
-        if (text.at(i) == bracket) {
-            ++depth;
-        } else if (text.at(i) == partner && --depth == 0) {
-            return i;
-        }
+        block = step > 0 ? block.next() : block.previous();
+        column = step > 0 ? 0 : block.length() - 2;
     }
 
     return -1;
@@ -215,13 +244,17 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _dirty(false)
     , _hasChanged(false)
     , _settingText(false)
+    , _mirroring(false)
     , _explicitHeight(0)
+    , _notifiedHeight(0)
     , _expandButton(0)
     , _matchedBracket(-1)
     , _matchedPartner(-1)
     , _dnd(KnobWidgetDnD::create(knob, 0, this))
     , _diagnosisTimer(new QTimer(this))
     , _diagnosisGeneration(0)
+    , _diagnosticLine(0)
+    , _diagnosticColumn(0)
     , _findCaseSensitive(false)
     , _findBarShown(false)
 {
@@ -235,7 +268,11 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
             _hasChanged = true;
             Q_EMIT userTextChanged();
         }
-        if (!_effect.expired() && !isReadOnly()) {
+        // A diagnosis still running was started for the text before this change.
+        ++_diagnosisGeneration;
+        if (_mirroring) {
+            _diagnosisTimer->stop();
+        } else if (!_effect.expired() && !isReadOnly()) {
             _diagnosisTimer->start();
         }
     });
@@ -321,25 +358,27 @@ void
 KernelCodeEdit::updateBracketMatch()
 {
     QList<QTextEdit::ExtraSelection> selections = extraSelections();
-    const QString text = toPlainText();
-    const int pos = textCursor().position();
+    const QTextCursor cursor = textCursor();
+    const QTextBlock block = cursor.block();
+    const QString blockText = block.text();
+    const int column = cursor.positionInBlock();
 
     _matchedBracket = -1;
     _matchedPartner = -1;
-    if (!textCursor().hasSelection() && !text.isEmpty()) {
-        const QVector<char> classes = classifyText(text);
-        const int candidates[2] = { pos - 1, pos };
+    if (!cursor.hasSelection() && !blockText.isEmpty()) {
+        const QVector<char> classes = classifyBlock(block);
+        const int candidates[2] = { column - 1, column };
         for (int candidate : candidates) {
-            if (candidate < 0 || candidate >= text.size() || classes.at(candidate) != eCharCode) {
+            if (candidate < 0 || candidate >= blockText.size() || classes.at(candidate) != eCharCode) {
                 continue;
             }
-            const QChar c = text.at(candidate);
+            const QChar c = blockText.at(candidate);
             if (!isOpener(c) && !isCloser(c)) {
                 continue;
             }
-            const int partner = findPartner(text, classes, candidate);
+            const int partner = findPartner(document(), block.position() + candidate);
             if (partner >= 0) {
-                _matchedBracket = candidate;
+                _matchedBracket = block.position() + candidate;
                 _matchedPartner = partner;
                 break;
             }
@@ -536,9 +575,8 @@ KernelCodeEdit::autoCloseOnKey(const QString& typed)
     if (cursor.hasSelection()) {
         return false;
     }
-    const QVector<char> classes = classifyText(toPlainText());
-    const int pos = cursor.position();
-    const bool inComment = pos > 0 && classes.at(pos - 1) == eCharComment;
+    const QVector<char> classes = classifyLine(blockText, startsInComment(cursor.block()));
+    const bool inComment = column > 0 ? classes.at(column - 1) == eCharComment : startsInComment(cursor.block());
     if (inComment) {
         return false;
     }
@@ -569,7 +607,7 @@ KernelCodeEdit::autoCloseOnKey(const QString& typed)
         if (!next.isNull() && !next.isSpace() && !isCloser(next) && next != QLatin1Char(';') && next != QLatin1Char(',')) {
             return false;
         }
-        if (pos > 0 && classes.at(pos - 1) == eCharString) {
+        if (column > 0 && classes.at(column - 1) == eCharString) {
             return false;
         }
     } else {
@@ -729,13 +767,22 @@ KernelCodeEdit::updateHeight()
 void
 KernelCodeEdit::setExplicitHeight(int height)
 {
+    previewExplicitHeight(height);
+    if (_explicitHeight != _notifiedHeight) {
+        _notifiedHeight = _explicitHeight;
+        Q_EMIT explicitHeightChanged(_explicitHeight);
+    }
+}
+
+void
+KernelCodeEdit::previewExplicitHeight(int height)
+{
     height = qMax(height, 0);
     if (height == _explicitHeight) {
         return;
     }
     _explicitHeight = height;
     updateHeight();
-    Q_EMIT explicitHeightChanged(_explicitHeight);
 }
 
 void
@@ -775,6 +822,8 @@ KernelCodeEdit::setReadOnlyNatron(bool ro)
             _diagnosisTimer->stop();
             ++_diagnosisGeneration;
             clearDiagnosis();
+        } else if (!_effect.expired()) {
+            _diagnosisTimer->start();
         }
         highlightCurrentLine();
         updateBracketMatch();
@@ -845,6 +894,8 @@ KernelCodeEdit::applyDiagnosis(bool hasError,
 
         return;
     }
+    _diagnosticLine = line;
+    _diagnosticColumn = column;
     QTextDocument* doc = document();
     const QTextBlock block = doc->findBlockByNumber(std::max(line, 1) - 1);
     const QTextBlock target = block.isValid() ? block : doc->lastBlock();
@@ -897,12 +948,9 @@ KernelCodeEdit::viewportEvent(QEvent* e)
         const int hit = cursorForPosition(help->pos()).position();
         if (hit >= _errorRange.selectionStart() && hit <= _errorRange.selectionEnd()) {
             QToolTip::showText(help->globalPos(), _diagnosticMessage, this);
-        } else {
-            QToolTip::hideText();
-            e->ignore();
-        }
 
-        return true;
+            return true;
+        }
     }
 
     return LineNumberedPlainTextEdit::viewportEvent(e);
@@ -943,6 +991,30 @@ KernelCodeEdit::setCodeText(const QString& text)
     cursor.setPosition(qMin(selectionEnd, size), QTextCursor::KeepAnchor);
     setTextCursor(cursor);
     verticalScrollBar()->setValue(scroll);
+}
+
+void
+KernelCodeEdit::mirrorText(const KernelCodeEdit& source)
+{
+    _mirroring = true;
+    setCodeText(source.toPlainText());
+    _mirroring = false;
+    copyDiagnosis(source);
+}
+
+void
+KernelCodeEdit::copyDiagnosis(const KernelCodeEdit& source)
+{
+    if (toPlainText() != source.toPlainText()) {
+        return;
+    }
+    _diagnosisTimer->stop();
+    ++_diagnosisGeneration;
+    if (source._diagnosticStatus.isEmpty()) {
+        clearDiagnosis();
+    } else {
+        applyDiagnosis(true, source._diagnosticLine, source._diagnosticColumn, source._diagnosticMessage);
+    }
 }
 
 void
@@ -1040,6 +1112,64 @@ KernelCodeEdit::autoIndentOnReturn()
     return true;
 }
 
+bool
+KernelCodeEdit::indentOnTab(bool unindent)
+{
+    if (isReadOnly()) {
+        return false;
+    }
+    QTextDocument* doc = document();
+    QTextCursor cursor = textCursor();
+    QTextBlock first = doc->findBlock(cursor.selectionStart());
+    QTextBlock last = doc->findBlock(cursor.selectionEnd());
+    const bool lines = cursor.hasSelection() && first != last;
+    if (!unindent && !lines) {
+        const int column = cursor.selectionStart() - first.position();
+        cursor.insertText(QString(kIndentWidth - column % kIndentWidth, QLatin1Char(' ')));
+        setTextCursor(cursor);
+        ensureCursorVisible();
+
+        return true;
+    }
+    // A selection that ends at the very start of a line does not take that line.
+    if (lines && cursor.selectionEnd() == last.position()) {
+        last = last.previous();
+    }
+    cursor.beginEditBlock();
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString t = b.text();
+        QTextCursor edit(b);
+        if (unindent) {
+            int remove = 0;
+            if (t.startsWith(QLatin1Char('\t'))) {
+                remove = 1;
+            } else {
+                while (remove < kIndentWidth && remove < t.size() && t.at(remove) == QLatin1Char(' ')) {
+                    ++remove;
+                }
+            }
+            if (remove > 0) {
+                edit.setPosition(b.position() + remove, QTextCursor::KeepAnchor);
+                edit.removeSelectedText();
+            }
+        } else if (!t.trimmed().isEmpty()) {
+            edit.insertText(QString(kIndentWidth, QLatin1Char(' ')));
+        }
+        if (b == last) {
+            break;
+        }
+    }
+    cursor.endEditBlock();
+    if (lines) {
+        QTextCursor selection = textCursor();
+        selection.setPosition(first.position());
+        selection.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+        setTextCursor(selection);
+    }
+
+    return true;
+}
+
 void
 KernelCodeEdit::keyPressEvent(QKeyEvent* e)
 {
@@ -1087,6 +1217,13 @@ KernelCodeEdit::keyPressEvent(QKeyEvent* e)
         }
     }
     const Qt::KeyboardModifiers typing = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+    const bool isTab = (e->key() == Qt::Key_Tab) || (e->key() == Qt::Key_Backtab);
+    if (isTab && (typing == Qt::NoModifier)
+        && indentOnTab((e->key() == Qt::Key_Backtab) || (e->modifiers() & Qt::ShiftModifier))) {
+        e->accept();
+
+        return;
+    }
     if (typing == Qt::NoModifier) {
         if (e->key() == Qt::Key_Backspace && deleteEmptyPair()) {
             e->accept();
@@ -1114,6 +1251,7 @@ KernelCodeEdit::focusInEvent(QFocusEvent* e)
 {
     _dnd->focusIn();
     QPlainTextEdit::focusInEvent(e);
+    Q_EMIT focusEntered();
 }
 
 void
@@ -1256,14 +1394,17 @@ KernelCodeResizeHandle::mouseMoveEvent(QMouseEvent* e)
 
         return;
     }
-    _editor->setExplicitHeight(_pressHeight + e->globalPosition().toPoint().y() - _pressGlobalY);
+    _editor->previewExplicitHeight(_pressHeight + e->globalPosition().toPoint().y() - _pressGlobalY);
     e->accept();
 }
 
 void
 KernelCodeResizeHandle::mouseReleaseEvent(QMouseEvent* e)
 {
-    _dragging = false;
+    if (_dragging) {
+        _dragging = false;
+        _editor->setExplicitHeight(_editor->explicitHeight());
+    }
     QFrame::mouseReleaseEvent(e);
 }
 

@@ -56,6 +56,9 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/LineEdit.h"
 #include "Gui/SceneSelectionActions.h"
 
+class QLabel;
+class QTimer;
+
 NATRON_NAMESPACE_ENTER
 
 class KernelCodeEdit;
@@ -233,10 +236,8 @@ public Q_SLOTS:
     ///if the knob is multiline
     void onTextChanged();
 
-    /// if the knob is kernel code
     void onKernelEditHeightChanged(int height);
 
-    /// if the knob is kernel code
     void onKernelExpandRequested();
 
     ///if the knob is multiline
@@ -289,6 +290,8 @@ private:
     virtual bool shouldAddStretch() const OVERRIDE { return false; }
 
     void syncKernelWindowState();
+    void queueKernelMirror(KernelCodeEdit* from);
+    void flushKernelMirror();
 
     virtual void createWidget(QHBoxLayout* layout) OVERRIDE FINAL;
     virtual void _hide() OVERRIDE FINAL;
@@ -333,6 +336,9 @@ private:
     KernelCodeResizeHandle* _kernelHandle; //< under _kernelEdit
     KernelFindBar* _kernelFind; //< between _kernelEdit and _kernelHandle
     QPointer<KernelCodeWindow> _kernelWindow; //< the pop-out of _kernelEdit while open
+    QLabel* _kernelStatus; //< the error line under _kernelHandle
+    QTimer* _kernelMirrorTimer; //< copies the edited text to the other editor after a pause
+    QPointer<KernelCodeEdit> _kernelMirrorFrom; //< the editor whose text the timer copies
     QWidget* _richTextOptions;
     QHBoxLayout* _richTextOptionsLayout;
     QFontComboBox* _fontCombo;

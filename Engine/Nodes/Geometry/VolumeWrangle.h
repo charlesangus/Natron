@@ -42,6 +42,7 @@
 #include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
+#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_VOLUMEWRANGLE "VolumeWrangle"
@@ -124,6 +125,10 @@ private:
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    /** @brief As GeoWrangleCookError::Recheck, against the runs of the last cook. */
+    bool recheckSnippet(std::string* message) const;
 
     GeoVolumeKernelSelection selection() const;
     std::shared_ptr<const Compiled> compile(const std::string& snippet,
@@ -151,6 +156,8 @@ private:
     // Bumped by every edit, which stops a run started before it even when the render carries no
     // abort information.
     std::atomic<std::uint64_t> _editGeneration { 0 };
+
+    GeoWrangleCookError _cookError;
 };
 
 NATRON_NAMESPACE_EXIT

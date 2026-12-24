@@ -20,6 +20,10 @@ set(_natron_serial_suites
     TrimapPublishBenchTest
     # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
     NatronUtilityGpuPhase
+    # Each holds a one-second abort bound that includes MoonRay's out-of-process session start, which
+    # a loaded runner starves; it holds only without parallel load.
+    USDRenderMoonRayTest
+    USDRenderMoonRayDeepTest
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of

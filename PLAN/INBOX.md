@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 1 (run 51541197526, bfb0f07381): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (third time today).
 
 ### 2026-12-24 — test-failure: M779 gate5 failures
 - type: test-failure

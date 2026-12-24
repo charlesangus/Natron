@@ -1,0 +1,374 @@
+"""Selecting and transforming UVs with the UV view's handle.
+
+Graph: GeoPrimitive card (4 x 4 faces) into GeoUVProject (orthographic, so the card's uvs fill the 0..1
+tile as a 4 x 4 lattice of quarter-unit squares) into GeoUVEdit into Viewer1, which stays in UV mode
+with GeoUVEdit's settings panel open. The view exposes its selection and handle state as properties
+and its picking as invokables; the edits themselves are read from GeoUVEdit's edits parameter, whose
+text lists a (du, dv) offset per edited vertex number. Checks:
+  - the view reports the GeoUVEdit it edits and the class of the uv attribute (vertex);
+  - Faces mode (pick mode Primitives): a box around the centres of the lower-left 2 x 2 faces selects
+    exactly 4 faces, and the handle shows its translate, rotate and scale parts;
+  - a real mouse drag of the translate handle by a known pixel offset moves exactly the 16 vertices of
+    those 4 faces by the matching uv offset, and no other vertex;
+  - Islands mode (pick mode Objects): a click picks the one island, a pivot set in the middle of the
+    tile is reported, and a real drag of the rotate handle round that pivot turns every vertex of the
+    island by 90 degrees about it: the positions recovered from the added offsets, less the offsets
+    made before, are the original lattice, corner by corner;
+  - Edit > Undo takes back the rotation, restoring the edits text exactly, and a second undo takes
+    back the translation, leaving no edits.
+
+Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m736-uv-edit-*.png) and results.txt go
+to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
+"""
+import math
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+POLL_TIMEOUT_S = 30.0
+SETTLE_MS = 500
+QUIET_MS = 1500
+STARTUP_TIMEOUT_S = 60.0
+VIEW = "sceneViewControl"
+SEGMENTS = 4
+FACES = SEGMENTS * SEGMENTS
+VERTICES = 4 * FACES
+ORTHOGRAPHIC = 0
+SELECTED_FACES = 4
+TRANSLATE_UV = (0.1, 0.05)
+UV_TOLERANCE = 0.01
+ROTATE_TOLERANCE = 0.03
+DRAG_STEPS = 12
+ARC_STEPS = 18
+PICK_TIMEOUT_S = 10.0
+
+try:
+    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
+
+    import guitest as gt
+    from guitest import check, class_name, finish, menu_of, plugin_problem, report, require, run, section, shot, widgets_of
+
+    import NatronEngine
+
+    _held = []
+
+    def make(plugin, x, y, panel=False):
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(panel)}
+        node = app.createNode(plugin, -1, None, props)
+        require(node is not None, "create " + plugin, plugin_problem(plugin))
+        node.setPosition(x, y)
+        return node
+
+    def param(node, name):
+        p = node.getParam(name)
+        require(p is not None, "%s has a %s parameter" % (node.getPluginID(), name))
+        return p
+
+    card = make("GeoPrimitive", 0, 0)
+    param(card, "type").setValue(0)
+    param(card, "cardRows").setValue(SEGMENTS)
+    param(card, "cardColumns").setValue(SEGMENTS)
+    project = make("GeoUVProject", 0, 120)
+    require(project.connectInput(0, card), "connect GeoUVProject")
+    param(project, "projection").setValue(ORTHOGRAPHIC)
+    edit = make("GeoUVEdit", 0, 240, True)
+    require(edit.connectInput(0, project), "connect GeoUVEdit")
+    edits_knob = param(edit, "edits")
+
+    viewer = app.getNode("Viewer1")
+    if viewer is None:
+        viewer = app.createNode("Viewer")
+    require(viewer is not None, "a Viewer exists")
+    viewer.setPosition(0, 380)
+
+    def hold(w):
+        if w is not None and not any(x is w for x in _held):
+            _held.append(w)
+        return w
+
+    def view():
+        views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
+        return hold(views[0]) if views else None
+
+    def prop(name, default=None):
+        v = view()
+        value = v.property(name) if v is not None else None
+        return default if value is None else value
+
+    def call(name, *args):
+        v = view()
+        require(v is not None, "the scene view is up for " + name)
+        method = getattr(v, name)
+        return method(*args)
+
+    def scene_drawn():
+        v = view()
+        return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
+                and not v.property("natronSceneError"))
+
+    def control():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        hold(tabs[0])
+        top = tabs[0].findChild(QWidget, "sceneTopBar")
+        if top is None:
+            return None
+        found = [w for w in top.findChildren(QWidget) if w.objectName() == VIEW]
+        return hold(found[0]) if found else None
+
+    def pick_view(text):
+        c = control()
+        menu = c.menu() if c is not None else None
+        require(menu is not None, "the view control has a menu")
+        hold(menu)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.text().replace("&", "") == text:
+                hold(action)
+                action.trigger()
+                QApplication.processEvents()
+                return
+        require(False, "the view control's menu has %s" % text)
+
+    def key(k, modifiers=Qt.NoModifier):
+        v = view()
+        v.activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, k, modifiers)
+        QApplication.processEvents()
+
+    def settle():
+        v = view()
+        if v is not None:
+            v.update()
+        return ("sleep", SETTLE_MS)
+
+    def uv_ready():
+        return (prop("natronSceneUVMode") is True and prop("natronSceneViewMode") == "uv"
+                and prop("natronSceneUVPending") is False)
+
+    def panel_open():
+        for panel in widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            try:
+                if edit.getLabel() in [w.text() for w in panel.findChildren(QWidget) if hasattr(w, "text")]:
+                    return True
+            except RuntimeError:
+                continue
+        return False
+
+    def mouse(kind, pos, button, buttons):
+        v = view()
+        QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(QPointF(pos))),
+                                              button, buttons, Qt.NoModifier))
+
+    def drag_path(points):
+        """Presses at the first point, moves through the rest and releases on the last."""
+        mouse(QEvent.MouseButtonPress, points[0], Qt.LeftButton, Qt.LeftButton)
+        QApplication.processEvents()
+        for p in points[1:]:
+            mouse(QEvent.MouseMove, p, Qt.NoButton, Qt.LeftButton)
+            QApplication.processEvents()
+        mouse(QEvent.MouseButtonRelease, points[-1], Qt.LeftButton, Qt.NoButton)
+        QApplication.processEvents()
+
+    def pixel_of(handle):
+        got = call("uvHandlePixel", handle)
+        return QPointF(float(got[0]), float(got[1])) if got and len(got) == 2 else None
+
+    def to_pixel(u, v):
+        got = call("uvToPixel", u, v)
+        return QPointF(float(got[0]), float(got[1]))
+
+    def decode(text):
+        """The offsets of an edits text as {vertex number: (du, dv)}."""
+        records = [r for r in str(text).split(";") if r.strip()]
+        offsets = {}
+        for record in records[2:]:
+            n, du, dv = record.split()
+            offsets[int(n)] = (float(du), float(dv))
+        return offsets
+
+    def edits_text():
+        return str(edits_knob.getValue())
+
+    def edit_undo():
+        for win in QApplication.topLevelWidgets():
+            if not isinstance(win, QMainWindow) or class_name(win) != "Gui" or win.menuBar() is None:
+                continue
+            for act in win.menuBar().actions():
+                menu = menu_of(act)
+                if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                    for a in menu.actions():
+                        if a.text().replace("&", "").lower().startswith("undo") and a.isEnabled():
+                            report("NOTE undoing %r" % (a.text(),))
+                            a.trigger()
+                            QApplication.processEvents()
+                            return True
+        return False
+
+    def pick_mode(shortcut, name):
+        key(shortcut)
+        return ("until", lambda: prop("natronGeoPickMode") == name, PICK_TIMEOUT_S)
+
+    def lattice_error(points):
+        """The largest distance of the points to the lattice of quarter units, and whether each lattice
+        point is met as often as the faces meeting there: 4 inside, 2 on an edge, 1 in a corner."""
+        worst = 0.
+        counts = {}
+        for x, y in points:
+            gx, gy = round(x * SEGMENTS), round(y * SEGMENTS)
+            worst = max(worst, abs(x * SEGMENTS - gx) / SEGMENTS, abs(y * SEGMENTS - gy) / SEGMENTS)
+            counts[(gx, gy)] = counts.get((gx, gy), 0) + 1
+        expected = {}
+        for gx in range(SEGMENTS + 1):
+            for gy in range(SEGMENTS + 1):
+                expected[(gx, gy)] = (1 if gx in (0, SEGMENTS) else 2) * (1 if gy in (0, SEGMENTS) else 2)
+        return worst, counts == expected
+
+    def steps():
+        require(viewer.connectInput(0, edit), "connect the Viewer to GeoUVEdit")
+        ok = yield ("until", lambda: gt.viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the scene view shows the geometry (%r)" % (prop("natronSceneError"),))
+        yield settle()
+        if not panel_open():
+            app.selectNode(edit, True)
+            graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
+            if graphs:
+                hold(graphs[0])
+                QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+        ok = yield ("until", panel_open, POLL_TIMEOUT_S)
+        require(ok, "GeoUVEdit's settings panel is open")
+        pick_view("UV View")
+        yield ("sleep", QUIET_MS)
+        ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        require(ok, "the UV view reads the layout (%r)" % (prop("natronSceneUVPending"),))
+        yield settle()
+        key(Qt.Key_F)
+        yield settle()
+        yield settle()
+
+        section("Edited node")
+        ok = yield ("until", lambda: prop("natronSceneUVEditNode") == edit.getScriptName(), POLL_TIMEOUT_S)
+        check(ok, "the view names the node it edits (%r, expected %r)" % (prop("natronSceneUVEditNode"), edit.getScriptName()))
+        check(prop("natronSceneUVEditClass") == "vertex", "the uv attribute is on vertices (%r)" % (prop("natronSceneUVEditClass"),))
+        initial = edits_text()
+        check(not decode(initial), "no edits are held to begin with (%r)" % (initial,))
+
+        section("Faces")
+        ok = yield pick_mode(Qt.Key_F11, "primitives")
+        check(ok, "F11 picks primitives (%r)" % (prop("natronGeoPickMode"),))
+        check(call("uvSelectBox", 0.02, 0.02, 0.48, 0.48, "replace"), "the box select is taken by the edited node")
+        yield settle()
+        check(prop("natronSceneUVSelectionType") == "faces", "the selection is of faces (%r)" % (prop("natronSceneUVSelectionType"),))
+        check(int(prop("natronSceneUVSelectionCount", 0)) == SELECTED_FACES,
+              "the box selects %d faces (%r)" % (SELECTED_FACES, prop("natronSceneUVSelection")))
+        check(int(prop("natronSceneUVMovedCount", 0)) == 4 * SELECTED_FACES,
+              "the selected faces move %d vertices (%r)" % (4 * SELECTED_FACES, prop("natronSceneUVMovedCount")))
+        check(prop("natronSceneUVHandleVisible") is True, "the handle is shown on the selection")
+        handles = [str(h) for h in prop("natronSceneUVHandles", [])]
+        check(all(h in handles for h in ("translate", "rotate", "scale")), "the handle offers translate, rotate and scale (%r)" % (handles,))
+        shot("m736-uv-edit-select.png")
+
+        section("Translate")
+        start = pixel_of("translate")
+        check(start is not None, "the translate handle has a pixel")
+        require(start is not None, "translate handle pixel")
+        pivot = prop("natronSceneUVHandlePivot")
+        pivot_uv = (float(pivot[0]), float(pivot[1]))
+        base = to_pixel(*pivot_uv)
+        target = to_pixel(pivot_uv[0] + TRANSLATE_UV[0], pivot_uv[1] + TRANSLATE_UV[1])
+        offset = target - base
+        path = [start + offset * (float(i) / DRAG_STEPS) for i in range(DRAG_STEPS + 1)]
+        drag_path(path)
+        yield settle()
+        after_translate = edits_text()
+        offsets = decode(after_translate)
+        check(len(offsets) == 4 * SELECTED_FACES, "exactly %d vertices are edited (%d)" % (4 * SELECTED_FACES, len(offsets)))
+        check(all(0 <= n < VERTICES for n in offsets), "the edited vertex numbers exist (%r)" % (sorted(offsets),))
+        faces_hit = sorted(set(n // 4 for n in offsets))
+        check(len(faces_hit) == SELECTED_FACES and all(sum(1 for n in offsets if n // 4 == f) == 4 for f in faces_hit),
+              "the edited vertices are the corners of %d whole faces (%r)" % (SELECTED_FACES, faces_hit))
+        worst = max([max(abs(du - TRANSLATE_UV[0]), abs(dv - TRANSLATE_UV[1])) for du, dv in offsets.values()] or [1.])
+        check(worst <= UV_TOLERANCE, "every edited vertex moved by (%.3f, %.3f) (worst error %.4f)" % (TRANSLATE_UV[0], TRANSLATE_UV[1], worst))
+        check(prop("natronSceneUVHandleDragging") in ("", None), "the drag has ended (%r)" % (prop("natronSceneUVHandleDragging"),))
+        check(int(prop("natronSceneUVSelectionCount", 0)) == SELECTED_FACES, "the selection is kept (%r)" % (prop("natronSceneUVSelectionCount"),))
+        shot("m736-uv-edit-translate.png")
+
+        section("Rotate")
+        ok = yield pick_mode(Qt.Key_F8, "objects")
+        check(ok, "F8 picks objects, which are islands in the UV view (%r)" % (prop("natronGeoPickMode"),))
+        check(call("uvClearSelection"), "the selection is cleared")
+        check(call("uvSelectAt", 0.9, 0.9, "replace"), "the click select is taken by the edited node")
+        yield settle()
+        check(prop("natronSceneUVSelectionType") == "islands", "the selection is of islands (%r)" % (prop("natronSceneUVSelectionType"),))
+        check(int(prop("natronSceneUVSelectionCount", 0)) == 1, "the click selects the one island (%r)" % (prop("natronSceneUVSelection"),))
+        check(int(prop("natronSceneUVMovedCount", 0)) == VERTICES,
+              "the island moves all %d vertices (%r)" % (VERTICES, prop("natronSceneUVMovedCount")))
+        check(call("setUVPivot", 0.5, 0.5), "the pivot is placed")
+        yield settle()
+        placed = prop("natronSceneUVHandlePivot")
+        check(prop("natronSceneUVHandlePivotSet") is True and placed and abs(float(placed[0]) - 0.5) < 1e-6 and abs(float(placed[1]) - 0.5) < 1e-6,
+              "the handle's pivot is the one placed (%r)" % (placed,))
+        before_rotate = edits_text()
+        before = decode(before_rotate)
+        grip = pixel_of("rotate")
+        check(grip is not None, "the rotate handle has a pixel")
+        require(grip is not None, "rotate handle pixel")
+        centre = to_pixel(0.5, 0.5)
+        radius = grip - centre
+        arc = []
+        for i in range(ARC_STEPS + 1):
+            a = math.radians(90. * i / ARC_STEPS)
+            arc.append(QPointF(centre.x() + radius.x() * math.cos(a) - radius.y() * math.sin(a),
+                               centre.y() + radius.x() * math.sin(a) + radius.y() * math.cos(a)))
+        drag_path(arc)
+        yield settle()
+        after_rotate = edits_text()
+        after = decode(after_rotate)
+        check(after_rotate != before_rotate, "the rotation changes the edits")
+        best = None
+        for sign in (1., -1.):
+            recovered = []
+            for n in range(VERTICES):
+                a = after.get(n, (0., 0.))
+                b = before.get(n, (0., 0.))
+                dx, dy = a[0] - b[0], a[1] - b[1]
+                qx = 0.5 * (-dx + sign * dy)
+                qy = 0.5 * (-sign * dx - dy)
+                recovered.append((0.5 + qx - b[0], 0.5 + qy - b[1]))
+            worst, covers = lattice_error(recovered)
+            if best is None or worst < best[0]:
+                best = (worst, covers, sign)
+        report("NOTE rotation sense %+d, worst lattice error %.4f" % (int(best[2]), best[0]))
+        check(best[0] <= ROTATE_TOLERANCE,
+              "the island turned 90 degrees about the pivot: every vertex's original position is on the lattice (worst error %.4f)" % best[0])
+        check(best[1], "the original positions meet every lattice point as often as the faces there")
+        shot("m736-uv-edit-rotate.png")
+
+        section("Undo")
+        check(edit_undo(), "Edit > Undo is available after the rotation")
+        ok = yield ("until", lambda: edits_text() == before_rotate, POLL_TIMEOUT_S)
+        check(ok, "one undo restores the edits from before the rotation")
+        check(edit_undo(), "Edit > Undo is available after the translation")
+        ok = yield ("until", lambda: edits_text() == initial, POLL_TIMEOUT_S)
+        check(ok, "a second undo restores the edits from before the translation (%r)" % (edits_text(),))
+
+    run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

@@ -9,8 +9,6 @@
   M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
 
 - **2026-12-23 · test failure · refs M864** — from natron-executor-5. M785 - Viewer Surface Snapping gate 1 (run 51354787610, F50-based 5a30659731): `Tests/gui/m602_viewer_toolbars.py` 134/2 — `[tool options] the node handle tool draws the USDEditTransform's handles on /geo/mesh_0` and `[panel closed mid-drag] the node handle tool draws the handles to drag`. Same as M864 - USDEditTransform Handles After Rename (GeoToUSD Path Prefix default makes the mesh /GeoToUSD1/mesh_0); not caused by M785.
-- **2026-12-23 · test failure · refs none** — from natron-executor-5. M488 - Curve Operators And Curve VOP gate 15 (run 51389386373, F32-based bcccb59659): `Tests/gui/node_icons_present.py` fails on pre-existing issues unrelated to M488: [native plug-ins] PLUGINID_KERNEL_* and PLUGINID_NATRON_GEOKERNELGRAPH are registered via layout.pluginId, not NodeSpec, and the script doesn't exempt them; [menu icons] CardProject25D and Cryptomatte have no menu icon. Needs a fix milestone or an owner.
-
 ### 2026-12-23 — change-request (M785 - Viewer Surface Snapping follow-up)
 - refs: none (new milestone for F50 - Set Dressing Tools; came from M785)
 - from: natron-executor-5

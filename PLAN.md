@@ -1124,6 +1124,7 @@ future core work has solid ground to build on.
 | M1060 | ncnn And OpenVINO Mirror Checksums | todo |  |  |  |  |  | [M1060-ncnn-openvino-mirror-checksums.md](PLAN/MILESTONES/M1060-ncnn-openvino-mirror-checksums.md) |
 | M1061 | Lens Maps In Mesh Texture Bake | todo |  |  |  |  |  | [M1061-lens-maps-in-mesh-texture-bake.md](PLAN/MILESTONES/M1061-lens-maps-in-mesh-texture-bake.md) |
 | M1062 | ImageWrangle Code Editor | todo |  |  |  |  |  | [M1062-imagewrangle-code-editor.md](PLAN/MILESTONES/M1062-imagewrangle-code-editor.md) |
+| M1063 | Pipe Hint Colour Check After Drag Preview | todo |  |  |  |  |  | [M1063-pipe-hint-colour-check-after-drag-preview.md](PLAN/MILESTONES/M1063-pipe-hint-colour-check-after-drag-preview.md) |
 
 # Epics
 

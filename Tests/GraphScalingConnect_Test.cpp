@@ -632,8 +632,12 @@ TEST_F(GraphScalingConnectTest, AWholeProjectRefreshRefreshesAPaintTreeOnceAfter
     NodesList nodes;
     app->getProject()->getNodes_recursive(nodes, true);
 
+    // The paint tree's nodes are created in the project's collection, so the project lists them.
     std::vector<NodePtr> all(nodes.begin(), nodes.end());
-    all.insert(all.end(), tree.begin(), tree.end());
+    for (const NodePtr& node : tree) {
+        EXPECT_EQ((std::ptrdiff_t)1, std::count(all.begin(), all.end(), node)) << node->getScriptName_mt_safe();
+    }
+    EXPECT_EQ(tree.size() + 2, all.size());
     // The tree is dirtied again by the RotoPaint's refresh and refreshed once after it.
     EXPECT_EQ((U64)all.size(), refreshesOfAWholeProjectRefresh(app, all));
 }

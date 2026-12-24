@@ -58,6 +58,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/EdgeGeometry.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/NodeGraphHoverCursor.h"
 #include "Gui/NodeGraphKiss.h"
 #include "Gui/NodeGraphSplice.h"
 #include "Gui/NodeGui.h"
@@ -1296,33 +1297,29 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
                 hoverEdge = nearbyEdge;
             }
 
+            HoverCursorTargetEnum target = eHoverCursorTargetNone;
             switch (nearbyItemCode) {
             case eNearbyItemNode:
+                target = eHoverCursorTargetNode;
+                break;
             case eNearbyItemBackdropFrame:
-            case eNearbyItemEdgeBendPoint: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::OpenHandCursor) );
+                target = eHoverCursorTargetBackdropFrame;
                 break;
-            }
-            case eNearbyItemBackdropResizeHandle: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::SizeFDiagCursor) );
+            case eNearbyItemEdgeBendPoint:
+                target = eHoverCursorTargetEdgeBendPoint;
                 break;
-            }
-            case eNearbyItemNone: {
-                _imp->cursorSet = true;
-                setCursor( QCursor(Qt::CrossCursor) );
+            case eNearbyItemBackdropResizeHandle:
+                target = eHoverCursorTargetBackdropResizeHandle;
                 break;
-            }
             case eNearbyItemNodeEdge:
-            default: {
-                if (_imp->cursorSet) {
-                    _imp->cursorSet = false;
-                    unsetCursor();
-                }
+                target = eHoverCursorTargetNodeEdge;
+                break;
+            case eNearbyItemNone:
+            default:
                 break;
             }
-            }
+            _imp->cursorSet = true;
+            setCursor(QCursor(hoverCursorShape(target)));
         }
         break;
     }

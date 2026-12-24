@@ -58,6 +58,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 
+#include "Engine/NodeGroup.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/ConnectorCycle.h"
 #include "Gui/Edge.h"
@@ -2037,8 +2038,15 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
     _imp->_nodesWithinBDAtPenDown.clear();
     _imp->_dragPickupPositions.clear();
 
-    _imp->cursorSet = false;
-    unsetCursor();
+    // The viewport's default cursor is the arrow, so a release over the canvas must restore the crosshair.
+    NodeGroup* releasedGroup = dynamic_cast<NodeGroup*>(getGroup().get());
+    if (!releasedGroup || releasedGroup->getNode()->hasPyPlugBeenEdited()) {
+        _imp->cursorSet = true;
+        setCursor(QCursor(Qt::CrossCursor));
+    } else {
+        _imp->cursorSet = false;
+        unsetCursor();
+    }
     update();
 } // mouseReleaseEvent
 

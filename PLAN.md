@@ -832,7 +832,7 @@ future core work has solid ground to build on.
 | M732 | Tab Menu Shows Generators | done | - | bosley-executor-2 | E10 | F44 | | [M732-tab-menu-shows-generators.md](PLAN/MILESTONES/M732-tab-menu-shows-generators.md) |
 | M733 | Pointer-Routed Shortcuts | done | - | bosley-executor-2 | E10 | F44 | | [M733-pointer-routed-shortcuts.md](PLAN/MILESTONES/M733-pointer-routed-shortcuts.md) |
 | M734 | Viewer Camera Controls | done | M602 | natron-executor-2 | E28 |  | | [M734-viewer-camera-controls.md](PLAN/MILESTONES/M734-viewer-camera-controls.md) |
-| M735 | UV View Display | doing | M734, M428, M430 | natron-executor-1 | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
+| M735 | UV View Display | done | M734, M428, M430 | natron-executor-1 | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
 | M736 | GeoUVEdit Select And Transform | doing | M735, M605 | natron-executor-1 | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |
 | M737 | UV Pins And Interactive Flatten | todo | M736 |  | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
 | M738 | UV Align Straighten And Snap | todo | M736, M606 |  | E28 | F46 | | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |

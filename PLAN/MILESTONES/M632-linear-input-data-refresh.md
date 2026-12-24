@@ -34,3 +34,7 @@ Input-data refresh scales badly on long chains. `AppManager::clearAllCaches` →
   - size: S
 
 **Verification gate:** full build and ctest green at -j4; GUI bench (Engine/Node* rule) shows no regression.
+
+## Decisions
+
+- 2026-12-24 — T1 profiles by static analysis plus the call-count scaling test, not eu-stack (PM): this host has no Docker, so the container profiling recipe is unavailable; the remote gate's test measures calls-per-node and timing instead. T1-T3 go to one opus implementer since they share Node.cpp.

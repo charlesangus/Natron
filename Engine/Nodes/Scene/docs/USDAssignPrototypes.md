@@ -32,7 +32,8 @@ of its instances in angle brackets, entries separated by spaces:
   stays the same instance at every frame when others come and go.
 
 For Native Instances, write the paths of the instanceable prims, or a pattern such as
-`/World/tree*`. A prim that is not instanceable is skipped with a warning.
+`/World/tree*`, which matches only instanceable prims. A path to a prim that is not
+instanceable is skipped with a warning.
 
 An empty selection passes the scene through without a warning.
 
@@ -59,14 +60,16 @@ the end of the instancer's `prototypes`. `Prototypes` is defined as a Scope when
 instancer has no such child. Prototype Name is the name of the referenced prim when
 it is empty; a name another prim already has gets `_1`, `_2` and so on after it.
 When one of the instancer's prototypes already references the same prim with the same
-offset, the instances switch to it and no new prototype is made.
+offset, the instances switch to it and no new prototype is made. A prototype from the
+Prototype Source input is always new.
 
 For native instances, the new reference replaces the prim's references and payloads,
 and the prim stays instanceable.
 
 Frame Offset and Time Scale retime the new prototype: they become the layer offset of
 its reference. A Frame Offset of 10 plays the prototype's animation 10 frames later,
-and a Time Scale of 2 plays it at half speed. The other instances keep their timing.
+and a Time Scale of 2 plays it at half speed. Time Scale must be above 0. The other
+instances keep their timing.
 
 Modify Source Primitive applies when Source is First Input. Hide Source Primitive
 makes the prim at Primitive Path invisible, so that it is only drawn as the
@@ -76,5 +79,7 @@ scene that reference it are hidden with it.
 ## Animation
 
 When the input's `protoIndices`, or for By Instance its `ids`, change over time, the
-node writes `protoIndices` as a time sample at every frame of the project's frame
-range. Otherwise it writes a single value.
+node writes `protoIndices` as time samples at the input's own sample times within the
+project's frame range, and at its first frame. A sample that would repeat the one
+before it is left out, since the value holds until the next sample. Otherwise, or when
+every sample is the same, it writes a single value.

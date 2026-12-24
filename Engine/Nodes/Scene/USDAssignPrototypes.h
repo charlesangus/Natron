@@ -61,14 +61,15 @@ NATRON_NAMESPACE_ENTER
  * @brief Switches point instances, or native instances, to another prototype. Point instances are
  * every instance of one prototype of the instancers Instancer Path names, or the instances an
  * InstanceSelector entry names; their protoIndices are rewritten in the node's layer, time-sampled
- * over the project's frames when the input's vary. Native instances are instanceable prims, whose
- * references the node replaces.
+ * at the input's own sample times in the project's frame range when the input's vary. Native
+ * instances are instanceable prims, whose references the node replaces.
  *
  * The replacement is an existing prototype, by index, or a new one: a reference to a prim of the
  * scene, to the single root prim of the Prototype Source input, or to a prim of a file, with Frame
  * Offset and Time Scale as its layer offset. A new prototype of a point instancer is defined at
  * <instancer>/Prototypes/<Prototype Name> and appended to its prototypes, unless one of them
- * already references the same prim with the same offset, which is then used instead.
+ * already references the same prim with the same offset, which is then used instead. A prototype
+ * of the Prototype Source input is always new.
  **/
 class USDAssignPrototypes
     : public NativeEffectBase {

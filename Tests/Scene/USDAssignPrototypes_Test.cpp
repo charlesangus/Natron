@@ -236,6 +236,32 @@ authoredReferencesOf(const PXR_NS::UsdStageRefPtr& stage,
 
     return std::vector<PXR_NS::SdfReference>();
 }
+
+// The times the strongest opinion on the instancer's protoIndices samples it at.
+std::vector<double>
+protoIndicesSampleTimesOf(const PXR_NS::UsdStageRefPtr& stage,
+                          const char* path)
+{
+    const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+    EXPECT_TRUE(bool(instancer)) << path;
+    std::vector<double> times;
+    if (instancer) {
+        instancer.GetProtoIndicesAttr().GetTimeSamples(&times);
+    }
+
+    return times;
+}
+
+PXR_NS::TfToken
+visibilityOf(const PXR_NS::UsdStageRefPtr& stage,
+             const char* path,
+             double time = 1.)
+{
+    const PXR_NS::UsdGeomImageable imageable(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+    EXPECT_TRUE(bool(imageable)) << path;
+
+    return imageable ? imageable.ComputeVisibility(PXR_NS::UsdTimeCode(time)) : PXR_NS::TfToken();
+}
 } // anonymous namespace
 
 class USDAssignPrototypesTest
@@ -646,20 +672,21 @@ TEST_F(USDAssignPrototypesTest, AnIdenticalPrototypeIsReused)
     EXPECT_EQ(PXR_NS::SdfPath("/World/inst/Prototypes/Cone_1"), prototypes[2]);
 }
 
-TEST_F(USDAssignPrototypesTest, VaryingProtoIndicesAreWrittenAsTimeSamples)
+TEST_F(USDAssignPrototypesTest, VaryingProtoIndicesAreWrittenAtTheInputSampleTimes)
 {
-    setProjectRange(1, 3);
+    setProjectRange(1, 10);
     NodePtr node = assign(readUsda("def Xform \"World\"\n{\n"
                                    "    def PointInstancer \"inst\"\n    {\n"
-                                   "        rel prototypes = [</World/Ball>, </World/Box>]\n"
+                                   "        rel prototypes = [</World/Ball>, </World/Box>, </World/Cone>]\n"
                                    "        int[] protoIndices.timeSamples = {\n"
-                                   "            1: [0, 0, 1],\n"
-                                   "            3: [1, 0, 0],\n"
+                                   "            1: [0, 1, 2],\n"
+                                   "            3: [2, 1, 0],\n"
                                    "        }\n"
                                    "        point3f[] positions = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]\n"
                                    "    }\n"
                                    "    def Sphere \"Ball\"\n    {\n    }\n"
                                    "    def Cube \"Box\"\n    {\n    }\n"
+                                   "    def Cone \"Cone\"\n    {\n    }\n"
                                    "}\n"));
     ASSERT_TRUE(node != nullptr);
     setString(node, kUSDAssignPrototypesParamInstancerPath, "/World/inst");
@@ -668,6 +695,192 @@ TEST_F(USDAssignPrototypesTest, VaryingProtoIndicesAreWrittenAsTimeSamples)
 
     const PXR_NS::UsdStageRefPtr stage = composed(node);
     ASSERT_TRUE(bool(stage));
-    EXPECT_EQ(std::vector<int>({ 0, 0, 0 }), protoIndicesOf(stage, "/World/inst", 1.));
-    EXPECT_EQ(std::vector<int>({ 0, 0, 0 }), protoIndicesOf(stage, "/World/inst", 3.));
+    EXPECT_EQ(std::vector<int>({ 0, 0, 2 }), protoIndicesOf(stage, "/World/inst", 1.));
+    EXPECT_EQ(std::vector<int>({ 0, 0, 2 }), protoIndicesOf(stage, "/World/inst", 2.));
+    EXPECT_EQ(std::vector<int>({ 2, 0, 0 }), protoIndicesOf(stage, "/World/inst", 3.));
+    EXPECT_EQ(std::vector<int>({ 2, 0, 0 }), protoIndicesOf(stage, "/World/inst", 10.));
+    // Only where the input has samples, not at every frame of the range.
+    EXPECT_EQ(std::vector<double>({ 1., 3. }), protoIndicesSampleTimesOf(stage, "/World/inst"));
+}
+
+TEST_F(USDAssignPrototypesTest, ASampleEqualToTheOneBeforeIsLeftOut)
+{
+    setProjectRange(1, 10);
+    NodePtr node = assign(readUsda("def Xform \"World\"\n{\n"
+                                   "    def PointInstancer \"inst\"\n    {\n"
+                                   "        rel prototypes = [</World/Ball>, </World/Box>, </World/Cone>]\n"
+                                   "        int[] protoIndices.timeSamples = {\n"
+                                   "            1: [0, 1, 2],\n"
+                                   "            3: [0, 0, 2],\n"
+                                   "            5: [2, 1, 0],\n"
+                                   "        }\n"
+                                   "        point3f[] positions = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]\n"
+                                   "    }\n"
+                                   "    def PointInstancer \"still\"\n    {\n"
+                                   "        rel prototypes = [</World/Ball>, </World/Box>, </World/Cone>]\n"
+                                   "        int[] protoIndices.timeSamples = {\n"
+                                   "            1: [0, 1],\n"
+                                   "            4: [1, 0],\n"
+                                   "        }\n"
+                                   "        point3f[] positions = [(0, 5, 0), (1, 5, 0)]\n"
+                                   "    }\n"
+                                   "    def Sphere \"Ball\"\n    {\n    }\n"
+                                   "    def Cube \"Box\"\n    {\n    }\n"
+                                   "    def Cone \"Cone\"\n    {\n    }\n"
+                                   "}\n"));
+    ASSERT_TRUE(node != nullptr);
+    setString(node, kUSDAssignPrototypesParamInstancerPath, "/World/inst /World/still");
+    setInt(node, kUSDAssignPrototypesParamPrototypeIndex, 1);
+    setInt(node, kUSDAssignPrototypesParamNewPrototypeIndex, 0);
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(std::vector<int>({ 0, 0, 2 }), protoIndicesOf(stage, "/World/inst", 1.));
+    EXPECT_EQ(std::vector<int>({ 0, 0, 2 }), protoIndicesOf(stage, "/World/inst", 4.));
+    EXPECT_EQ(std::vector<int>({ 2, 0, 0 }), protoIndicesOf(stage, "/World/inst", 5.));
+    EXPECT_EQ(std::vector<double>({ 1., 5. }), protoIndicesSampleTimesOf(stage, "/World/inst"));
+    // Every sample switches to the same array, which becomes a single value.
+    EXPECT_EQ(std::vector<int>({ 0, 0 }), protoIndicesOf(stage, "/World/still", 1.));
+    EXPECT_EQ(std::vector<int>({ 0, 0 }), protoIndicesOf(stage, "/World/still", 4.));
+    EXPECT_TRUE(protoIndicesSampleTimesOf(stage, "/World/still").empty());
+}
+
+TEST_F(USDAssignPrototypesTest, ByInstanceFollowsTheIdsOfAnInstanceOverTime)
+{
+    setProjectRange(1, 10);
+    NodePtr node = assign(readUsda("def Xform \"World\"\n{\n"
+                                   "    def PointInstancer \"inst\"\n    {\n"
+                                   "        rel prototypes = [</World/Ball>, </World/Box>]\n"
+                                   "        int[] protoIndices = [0, 0, 0]\n"
+                                   "        int64[] ids.timeSamples = {\n"
+                                   "            1: [10, 11, 12],\n"
+                                   "            3: [12, 10, 11],\n"
+                                   "        }\n"
+                                   "        point3f[] positions = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]\n"
+                                   "    }\n"
+                                   "    def Sphere \"Ball\"\n    {\n    }\n"
+                                   "    def Cube \"Box\"\n    {\n    }\n"
+                                   "}\n"));
+    ASSERT_TRUE(node != nullptr);
+    setChoice(node, kUSDAssignPrototypesParamType, "pointInstancerByInstance");
+    setString(node, kUSDAssignPrototypesParamInstances, "/World/inst<0>");
+    setInt(node, kUSDAssignPrototypesParamNewPrototypeIndex, 1);
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(std::vector<int>({ 1, 0, 0 }), protoIndicesOf(stage, "/World/inst", 1.));
+    EXPECT_EQ(std::vector<int>({ 1, 0, 0 }), protoIndicesOf(stage, "/World/inst", 2.));
+    EXPECT_EQ(std::vector<int>({ 0, 1, 0 }), protoIndicesOf(stage, "/World/inst", 3.));
+    EXPECT_EQ(std::vector<int>({ 0, 1, 0 }), protoIndicesOf(stage, "/World/inst", 10.));
+    EXPECT_EQ(std::vector<double>({ 1., 3. }), protoIndicesSampleTimesOf(stage, "/World/inst"));
+}
+
+TEST_F(USDAssignPrototypesTest, HideSourcePrimitiveHidesOnlyTheSource)
+{
+    NodePtr instancers = assign(readUsda(kScene));
+    ASSERT_TRUE(instancers != nullptr);
+    setString(instancers, kUSDAssignPrototypesParamInstancerPath, "/World/inst");
+    setChoice(instancers, kUSDAssignPrototypesParamReplaceWith, "primitives");
+    setString(instancers, kUSDAssignPrototypesParamPrimitivePath, "/World/Cone");
+    setChoice(instancers, kUSDAssignPrototypesParamModifySourcePrimitive, "hideSourcePrimitive");
+
+    PXR_NS::UsdStageRefPtr stage = composed(instancers);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, visibilityOf(stage, "/World/Cone"));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityOf(stage, "/World/inst/Prototypes/Cone"));
+    EXPECT_EQ(std::vector<int>({ 1, 1, 1, 1, 1 }), protoIndicesOf(stage, "/World/inst"));
+
+    NodePtr natives = assign(readUsda(kNativeScene));
+    ASSERT_TRUE(natives != nullptr);
+    setChoice(natives, kUSDAssignPrototypesParamType, "nativeInstances");
+    setString(natives, kUSDAssignPrototypesParamInstances, "/World/i0 /World/i1");
+    setChoice(natives, kUSDAssignPrototypesParamReplaceWith, "primitives");
+    setString(natives, kUSDAssignPrototypesParamPrimitivePath, "/World/Protos/C");
+    setChoice(natives, kUSDAssignPrototypesParamModifySourcePrimitive, "hideSourcePrimitive");
+
+    stage = composed(natives);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, visibilityOf(stage, "/World/Protos/C"));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityOf(stage, "/World/Protos/A"));
+    for (const char* path : { "/World/i0", "/World/i1" }) {
+        EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityOf(stage, path)) << path;
+        EXPECT_EQ("Cone", typeOf(stage, path)) << path;
+    }
+}
+
+TEST_F(USDAssignPrototypesTest, HideSourcePrimitiveKeepsTheSourceVisibilityOnTheFrameOffset)
+{
+    setProjectRange(1, 10);
+    NodePtr node = assign(readUsda("def Xform \"World\"\n{\n"
+                                   "    def PointInstancer \"inst\"\n    {\n"
+                                   "        rel prototypes = </World/Ball>\n"
+                                   "        int[] protoIndices = [0, 0]\n"
+                                   "        point3f[] positions = [(0, 0, 0), (1, 0, 0)]\n"
+                                   "    }\n"
+                                   "    def Sphere \"Ball\"\n    {\n    }\n"
+                                   "    def Cone \"Cone\"\n    {\n"
+                                   "        token visibility.timeSamples = {\n"
+                                   "            1: \"inherited\",\n"
+                                   "            5: \"invisible\",\n"
+                                   "        }\n"
+                                   "    }\n"
+                                   "}\n"));
+    ASSERT_TRUE(node != nullptr);
+    setString(node, kUSDAssignPrototypesParamInstancerPath, "/World/inst");
+    setChoice(node, kUSDAssignPrototypesParamReplaceWith, "primitives");
+    setString(node, kUSDAssignPrototypesParamPrimitivePath, "/World/Cone");
+    setDouble(node, kUSDAssignPrototypesParamFrameOffset, 2.);
+    setChoice(node, kUSDAssignPrototypesParamModifySourcePrimitive, "hideSourcePrimitive");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, visibilityOf(stage, "/World/Cone", 1.));
+    // Two frames later than the source, as its animation is.
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->inherited, visibilityOf(stage, "/World/inst/Prototypes/Cone", 6.));
+    EXPECT_EQ(PXR_NS::UsdGeomTokens->invisible, visibilityOf(stage, "/World/inst/Prototypes/Cone", 7.));
+}
+
+TEST_F(USDAssignPrototypesTest, AChangedPrototypeSourceInputIsReadAgain)
+{
+    NodePtr node = assign(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    NodePtr single = readUsda("def Cube \"Rock\"\n{\n}\n", "Rock");
+    ASSERT_TRUE(single != nullptr);
+    EXPECT_TRUE(node->connectInput(single, 1));
+    setString(node, kUSDAssignPrototypesParamInstancerPath, "/World/inst");
+    setChoice(node, kUSDAssignPrototypesParamReplaceWith, "primitives");
+    setChoice(node, kUSDAssignPrototypesParamSource, "secondInput");
+    const std::shared_ptr<USDAssignPrototypes> effect = std::dynamic_pointer_cast<USDAssignPrototypes>(node->getEffectInstance());
+    ASSERT_TRUE(effect != nullptr);
+
+    PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("Cube", typeOf(stage, "/World/inst/Prototypes/Rock"));
+    const U64 reads = effect->getReadCount();
+    EXPECT_LT(0u, reads);
+
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(reads, effect->getReadCount());
+
+    const KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(single->getKnobByName(kUSDReadParamFile));
+    ASSERT_TRUE(file != nullptr);
+    file->setValue(writeUsda("def Sphere \"Rock\"\n{\n}\n", "Rock"));
+    stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("Sphere", typeOf(stage, "/World/inst/Prototypes/Rock"));
+    EXPECT_LT(reads, effect->getReadCount());
+}
+
+TEST_F(USDAssignPrototypesTest, ATimeScaleNotAboveZeroIsAnError)
+{
+    NodePtr node = assign(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    setString(node, kUSDAssignPrototypesParamInstancerPath, "/World/inst");
+    setChoice(node, kUSDAssignPrototypesParamReplaceWith, "primitives");
+    setString(node, kUSDAssignPrototypesParamPrimitivePath, "/World/Cone");
+    setDouble(node, kUSDAssignPrototypesParamTimeScale, 0.);
+
+    const std::string error = errorOf(node);
+    EXPECT_TRUE(contains(error, "Time Scale 0 is not above 0")) << error;
 }

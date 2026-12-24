@@ -351,8 +351,6 @@ try:
         shapes = dict((i, "green" if mostly(image, centres[i], green) else "red" if mostly(image, centres[i], red) else "other")
                       for i in range(9))
         check(ok, "instances %r are drawn as green spheres and every other instance as a red cube (%r)" % (PICKED, shapes))
-        check(not any(mostly(image, centres[i], green) for i in range(9) if i not in PICKED),
-              "no unpicked instance is drawn green")
         check(mostly(image, centres[4], red), "the hidden source sphere is not drawn over instance 4")
         check(node_error(assign) == "", "USDAssignPrototypes shows no error or warning (%r)" % node_error(assign))
         yield ("sleep", SETTLE_MS)

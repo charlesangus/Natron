@@ -425,7 +425,8 @@ USDAssignPrototypes::initializeKnobs()
                          "every one. The first instance is 0, counted at the first frame of the project's frame range and "
                          "followed by its id at other frames. An instancer without angle brackets gives all of its "
                          "instances. For native instances, write the paths of the instanceable prims, or a pattern such as "
-                         "/World/tree*; other prims are skipped with a warning."));
+                         "/World/tree*, which matches only instanceable prims; a path to another prim is skipped with a "
+                         "warning."));
     _instances.getKnob()->setInstanceSelectorHint(true);
     _replaceWith = addChoice(tr("Replace With"), kUSDAssignPrototypesParamReplaceWith,
                              { ChoiceOption("existingPrototype", tr("Existing Prototype").toStdString(),
@@ -484,7 +485,8 @@ USDAssignPrototypes::initializeKnobs()
                              tr("How many frames later the new prototype's animation plays, without moving that of the other "
                                 "instances."));
     _timeScale = addDouble(tr("Time Scale"), kUSDAssignPrototypesParamTimeScale, 1., 0., 4.,
-                           tr("How much slower the new prototype's animation plays: 2 plays it at half speed."));
+                           tr("How much slower the new prototype's animation plays: 2 plays it at half speed. It must be "
+                              "above 0."));
     _modifySourcePrimitive = addChoice(tr("Modify Source Primitive"), kUSDAssignPrototypesParamModifySourcePrimitive,
                                        { ChoiceOption("doNotModify", tr("Do Not Modify Source Primitive").toStdString(),
                                                       tr("Leaves it as it is.").toStdString()),
@@ -680,6 +682,10 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
     if (primitives && (sourceKind == eSourceFirstInput) && primitivePath.IsEmpty()) {
         return failWith(tr("Primitive Path is empty. Set it to the prim the new prototype references."));
     }
+    const double timeScale = timeScaleKnob->getValue();
+    if (primitives && !(timeScale > 0.)) {
+        return failWith(tr("Time Scale %1 is not above 0. Set it above 0: 1 keeps the new prototype's speed, 2 plays it at half speed.").arg(timeScale));
+    }
     std::string assetPath;
     if (primitives && (sourceKind == eSourceReferenceFile)) {
         assetPath = SceneNodeAuthoring::getAnchoredFilePath(referenceFileKnob);
@@ -701,20 +707,17 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
     const double framesPerSecond = layerKey.framesPerSecond;
     // Frames become time codes of the Scene input, which the reference's offset is in.
     const double offset = SceneOps::frameToTimeCode(upstream, frameOffsetKnob->getValue(), framesPerSecond) - SceneOps::frameToTimeCode(upstream, 0., framesPerSecond);
-    const PXR_NS::SdfLayerOffset layerOffset(offset, timeScaleKnob->getValue());
+    const PXR_NS::SdfLayerOffset layerOffset(offset, timeScale);
     SceneLayerEdit range;
     range.firstFrame = layerKey.firstFrame;
     range.lastFrame = layerKey.lastFrame;
     const std::vector<double> frames = SceneNodeAuthoring::getSampleFrames(range);
     std::vector<double> times;
-    std::vector<PXR_NS::UsdTimeCode> timeCodes;
     for (double frame : frames) {
         times.push_back(SceneOps::frameToTimeCode(upstream, frame, framesPerSecond));
-        timeCodes.push_back(PXR_NS::UsdTimeCode(times.back()));
     }
     if (times.empty()) {
         times.push_back(0.);
-        timeCodes.push_back(PXR_NS::UsdTimeCode(0.));
     }
     const std::function<bool()> abortedFunc = [this]() {
         return aborted();
@@ -803,10 +806,16 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
             }
         } else if (hasPattern) {
             SceneNodeAuthoring::PatternMatches found;
-            // Of a pattern for native instances, all other matches are reported.
-            const SceneNodeAuthoring::PatternFilter filter = native ? SceneNodeAuthoring::PatternFilter() : [](const PXR_NS::UsdPrim& prim) {
-                return prim.IsA<PXR_NS::UsdGeomPointInstancer>();
-            };
+            SceneNodeAuthoring::PatternFilter filter;
+            if (native) {
+                filter = [](const PXR_NS::UsdPrim& prim) {
+                    return prim.IsInstanceable();
+                };
+            } else {
+                filter = [](const PXR_NS::UsdPrim& prim) {
+                    return prim.IsA<PXR_NS::UsdGeomPointInstancer>();
+                };
+            }
             PrimPatternCache* cache = (type == eTypeByPrototype) ? &_instancerMatches : &_instanceMatches;
             if (!SceneNodeAuthoring::matchPattern(cache, upstream, pattern, args.context, native ? 1 : 0, filter, &lease, &found, errorMessage)) {
                 return fail();
@@ -856,8 +865,11 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
                 return failWith(tr("No loaded prim is at Primitive Path %1.").arg(QString::fromStdString(primitivePath.GetString())));
             }
             if (fresh->hidesSource) {
-                const std::function<PXR_NS::TfToken(double)> visibilityAt = [&sourcePrim](double time) {
-                    return getVisibility(sourcePrim, time);
+                // Restored where the source is seen through the new reference, so read at the
+                // source time the reference's offset maps each time from.
+                const PXR_NS::SdfLayerOffset toSource = layerOffset.GetInverse();
+                const std::function<PXR_NS::TfToken(double)> visibilityAt = [&sourcePrim, &toSource](double time) {
+                    return getVisibility(sourcePrim, toSource * time);
                 };
                 fresh->sourceVisibility = readTimed<PXR_NS::TfToken>(times, visibilityAt);
                 fresh->usesFrames = fresh->usesFrames || !fresh->sourceVisibility.samples.empty();
@@ -931,7 +943,7 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
                 PXR_NS::SdfPathVector targets;
                 instancer.GetPrototypesRel().GetTargets(&targets);
                 const int prototypeCount = (int)targets.size();
-                if ((type == eTypeByPrototype) && (prototypeIndex >= prototypeCount)) {
+                if ((type == eTypeByPrototype) && ((prototypeIndex < 0) || (prototypeIndex >= prototypeCount))) {
                     return failWith(tr("Prototype Index %1 is out of range: %2 has %3 prototypes.")
                                         .arg(prototypeIndex)
                                         .arg(QString::fromStdString(entry.path))
@@ -943,7 +955,7 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
                 int targetIndex = newPrototypeIndex;
                 PXR_NS::SdfPath prototypePath;
                 if (!primitives) {
-                    if (targetIndex >= prototypeCount) {
+                    if ((targetIndex < 0) || (targetIndex >= prototypeCount)) {
                         return failWith(tr("New Prototype Index %1 is out of range: %2 has %3 prototypes.")
                                             .arg(targetIndex)
                                             .arg(QString::fromStdString(entry.path))
@@ -986,22 +998,41 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
 
                 const PXR_NS::UsdAttribute protoIndicesAttr = instancer.GetProtoIndicesAttr();
                 const PXR_NS::UsdAttribute idsAttr = instancer.GetIdsAttr();
+                const bool byInstance = type == eTypeByInstance;
+                const bool varies = (times.size() > 1)
+                    && (protoIndicesAttr.ValueMightBeTimeVarying() || (byInstance && idsAttr.ValueMightBeTimeVarying()));
+                // Arrays of ints hold between their samples, so what the instancer selects and
+                // its rewritten protoIndices can only change at the input's own sample times.
+                std::vector<double> sampleTimes(1, times.front());
+                if (varies) {
+                    const PXR_NS::GfInterval interval(times.front(), times.back());
+                    std::vector<double> authored;
+                    protoIndicesAttr.GetTimeSamplesInInterval(interval, &authored);
+                    sampleTimes.insert(sampleTimes.end(), authored.begin(), authored.end());
+                    if (byInstance) {
+                        idsAttr.GetTimeSamplesInInterval(interval, &authored);
+                        sampleTimes.insert(sampleTimes.end(), authored.begin(), authored.end());
+                    }
+                    std::sort(sampleTimes.begin(), sampleTimes.end());
+                    sampleTimes.erase(std::unique(sampleTimes.begin(), sampleTimes.end()), sampleTimes.end());
+                }
+                std::vector<PXR_NS::UsdTimeCode> sampleCodes;
+                for (double time : sampleTimes) {
+                    sampleCodes.push_back(PXR_NS::UsdTimeCode(time));
+                }
                 InstanceSelector::Selection selection;
                 InstanceSelector::TimedIds ids;
-                if (type == eTypeByInstance) {
-                    if (!InstanceSelector::resolveOverTime(stage, entry, InstanceSelector::eInstanceSetSelected, timeCodes, true, abortedFunc, &selection, &ids, errorMessage)) {
+                if (byInstance) {
+                    if (!InstanceSelector::resolveOverTime(stage, entry, InstanceSelector::eInstanceSetSelected, sampleCodes, true, abortedFunc, &selection, &ids, errorMessage)) {
                         return fail();
                     }
                     fresh->warnings.insert(fresh->warnings.end(), selection.warnings.begin(), selection.warnings.end());
                 }
-                const bool varies = protoIndicesAttr.ValueMightBeTimeVarying()
-                    || ((type == eTypeByInstance) && (idsAttr.ValueMightBeTimeVarying() || !ids.perTime.empty()));
                 const int fromIndex = prototypeIndex;
-                const auto switchedAt = [&](std::size_t timeIndex) {
-                    const PXR_NS::UsdTimeCode time = timeCodes[timeIndex];
-                    PXR_NS::VtIntArray indices;
-                    protoIndicesAttr.Get(&indices, time);
-                    if (type == eTypeByPrototype) {
+                const auto switched = [&](PXR_NS::VtIntArray indices,
+                                          PXR_NS::VtInt64Array authoredIds,
+                                          std::size_t sampleIndex) {
+                    if (!byInstance) {
                         for (std::size_t i = 0; i < indices.size(); ++i) {
                             if (indices.cdata()[i] == fromIndex) {
                                 indices[i] = targetIndex;
@@ -1010,15 +1041,13 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
 
                         return indices;
                     }
-                    PXR_NS::VtInt64Array authoredIds;
-                    idsAttr.Get(&authoredIds, time);
                     if (!authoredIds.empty() && (authoredIds.size() != indices.size())) {
                         authoredIds.clear();
                     }
                     const std::vector<std::int64_t>* selected = &ids.all;
                     std::vector<std::int64_t> atTime;
                     if (!ids.perTime.empty()) {
-                        atTime.assign(ids.perTime[timeIndex].cbegin(), ids.perTime[timeIndex].cend());
+                        atTime.assign(ids.perTime[sampleIndex].cbegin(), ids.perTime[sampleIndex].cend());
                         selected = &atTime;
                     }
                     for (std::size_t i = 0; i < indices.size(); ++i) {
@@ -1030,18 +1059,40 @@ USDAssignPrototypes::renderScene(const SceneRenderActionArgs& args,
 
                     return indices;
                 };
-                edit.protoIndices.value = switchedAt(0);
-                if (varies) {
-                    for (std::size_t i = 0; i < timeCodes.size(); ++i) {
-                        if (abortedFunc()) {
-                            errorMessage->clear();
+                std::vector<std::pair<double, PXR_NS::VtIntArray>> samples;
+                PXR_NS::VtIntArray lastIndices;
+                PXR_NS::VtInt64Array lastIds;
+                for (std::size_t i = 0; i < sampleCodes.size(); ++i) {
+                    if (abortedFunc()) {
+                        errorMessage->clear();
 
-                            return eStatusFailed;
-                        }
-                        edit.protoIndices.samples.push_back(std::make_pair(times[i], switchedAt(i)));
+                        return eStatusFailed;
                     }
-                    fresh->usesFrames = true;
+                    PXR_NS::VtIntArray indices;
+                    protoIndicesAttr.Get(&indices, sampleCodes[i]);
+                    PXR_NS::VtInt64Array authoredIds;
+                    if (byInstance) {
+                        idsAttr.Get(&authoredIds, sampleCodes[i]);
+                    }
+                    if ((i > 0) && (indices == lastIndices) && (authoredIds == lastIds)
+                        && (ids.perTime.empty() || (ids.perTime[i] == ids.perTime[i - 1]))) {
+                        continue;
+                    }
+                    lastIndices = indices;
+                    lastIds = authoredIds;
+                    PXR_NS::VtIntArray result = switched(indices, authoredIds, i);
+                    // A sample equal to the one before it would only repeat what USD holds.
+                    if (!samples.empty() && (result == samples.back().second)) {
+                        continue;
+                    }
+                    samples.push_back(std::make_pair(sampleTimes[i], result));
                 }
+                if (samples.size() > 1) {
+                    edit.protoIndices.samples.swap(samples);
+                } else if (!samples.empty()) {
+                    edit.protoIndices.value = samples.front().second;
+                }
+                fresh->usesFrames = fresh->usesFrames || varies;
                 fresh->instancers.push_back(edit);
             }
         }

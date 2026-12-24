@@ -63,6 +63,23 @@ elif [[ -n "${NATRON_STAGE_SYMBOLS_DIR:-}" ]]; then
     SYMBOLS_DIR="$(cd "$NATRON_STAGE_SYMBOLS_DIR" && pwd)"
 fi
 
+# GCC 14 emits DWARF 5, whose split units GNU dwp (binutils) cannot package; it crashes or
+# rejects them. llvm-dwp handles DWARF 5 and compressed .dwo sections, and ships beside
+# clang and ld.lld when it is not on PATH.
+DWP=""
+if [[ -n "$SYMBOLS_DIR" ]]; then
+    DWP="$(command -v llvm-dwp || true)"
+    for sibling in clang ld.lld; do
+        [[ -z "$DWP" ]] || break
+        sibling="$(command -v "$sibling" || true)"
+        if [[ -n "$sibling" && -x "$(dirname "$(readlink -f "$sibling")")/llvm-dwp" ]]; then
+            DWP="$(dirname "$(readlink -f "$sibling")")/llvm-dwp"
+        fi
+    done
+    [[ -n "$DWP" ]] || DWP="$(command -v dwp || true)"
+    echo "  split-DWARF packager: ${DWP:-none found (no llvm-dwp or dwp; .dwo debug info is not kept)}"
+fi
+
 if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
     echo "error: $BUILD_DIR does not look like a CMake build directory (no CMakeCache.txt)" >&2
     exit 1
@@ -214,7 +231,7 @@ STRIP_BYTES_AFTER=0
 # also gets SYMBOLS_DIR/<name>.bin.syms, nm's address-sorted listing, which
 # heavy_scene_stack_window.py --symbols applies to frames by absolute address.
 keep_symbols() {
-    local target="$1" build_id name notes header
+    local target="$1" build_id name notes header dwp_file dwp_err dwp_rc
 
     # Each reader gets the whole output before it looks at it: an awk that
     # exits, or a grep -q that stops, on the first match closes the pipe while
@@ -226,6 +243,20 @@ keep_symbols() {
         mkdir -p "$SYMBOLS_DIR/.build-id/${build_id:0:2}"
         objcopy --only-keep-debug --strip-debug "$target" "$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug" \
             || echo "  warning: no symbol file for ${target#"$STAGE_DIR"/}" >&2
+        # -gsplit-dwarf keeps the line tables and address index in the binary's skeleton units; the
+        # type and variable DIEs sit in .dwo files that a tarball of the symbols dir would not otherwise carry. gdb reads the
+        # package next to the debug file.
+        if [[ -n "$DWP" ]] \
+            && [[ "$(LC_ALL=C readelf --debug-dump=info "$target" 2>/dev/null | grep -c 'DW_AT_GNU_dwo_name\|DW_AT_dwo_name' || true)" -gt 0 ]]; then
+            dwp_file="$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug.dwp"
+            dwp_rc=0
+            dwp_err="$("$DWP" -e "$target" -o "$dwp_file" 2>&1)" || dwp_rc=$?
+            if [[ "$dwp_rc" -ne 0 ]]; then
+                rm -f -- "$dwp_file"
+                echo "  warning: no dwp for ${target#"$STAGE_DIR"/} ($DWP exited $dwp_rc):" >&2
+                head -20 <<< "$dwp_err" | sed 's/^/    /' >&2
+            fi
+        fi
     fi
     if [[ "$(dirname "$target")" == "$STAGE_DIR/bin" && "$target" != *.bin ]] \
         && header="$(LC_ALL=C readelf -h "$target" 2>/dev/null || true)" \

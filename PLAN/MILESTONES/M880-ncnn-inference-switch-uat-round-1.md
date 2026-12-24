@@ -57,7 +57,14 @@ Fixes the F49 - ncnn Inference Switch UAT feedback from 2026-12-18, given by the
   - verify: a test with a saturated ACEScg green and values above 1, upscaled with the default settings, gives finite output within a tolerance of a cubic upscale; the user's EXR repro (`.local/tmp/m880-p4/run.sh`) gives a clean image; NativeNeuralUpscaleTest passes.
   - size: L
 
+- [ ] M880.P2.T3 — Download button state follows the selected model
+  - files: the model knob / download button code (`Engine/Ai/ModelKnob.cpp` and its GUI side), a GUI script under `Tests/gui/`
+  - approach: (user, 2026-12-24 UAT round 3) with no models downloaded, download one, then switch to a model that is not downloaded: the download button stays greyed out. Recompute the button's enabled state whenever the selected model changes and when a download finishes, from whether the selected model is present.
+  - verify: a GUI script that downloads (or fakes the presence of) one model, switches to an absent one, and asserts the button is enabled, then back to the present one and asserts it is disabled. No further UAT (user): verified mechanically.
+  - size: M
+
 ## Decisions
+- 2026-12-24 — UAT round 3 accepted (user): only the download button greying is wrong; fix it as P2.T3, verified mechanically, no further UAT.
 - 2026-12-18 — Diagnosis (opus consultant), recorded as tasks above.
   - **Abort:** the viewer's Pause and Stop never abort the oldest render, because `keepOldestRender` defaults to true.
   - **Download button:** nothing ever disables it.

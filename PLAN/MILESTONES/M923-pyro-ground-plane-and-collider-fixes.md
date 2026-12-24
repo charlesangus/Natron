@@ -29,19 +29,19 @@ Three follow-ups from M545 - Pyro Collisions' review (PR #655, e1f5af1cbe; inbox
 
 ## Phase 923.1: Ground plane and collider fixes
 
-- [ ] M923.P1.T1 — Close only cells wholly past the plane
+- [x] M923.P1.T1 — Close only cells wholly past the plane
   - files: `Engine/Geo/Pyro/PyroCollision.cpp` (`pyroGroundPlaneWalls`), `Tests/Native/PyroCollision_Test.cpp`
   - approach: change the two rounding lines as above, with a comment on why the cut cell is left to the SDF. Update the three tests named in Scope to the new faces. Add a test with a plane at index 3.2 on a smoke column: the cut cell's face is not fully solid (the pressure solve sees the SDF's partial face), and the total mass above the plane is conserved to the test's existing tolerance.
   - verify: the PyroCollision and PyroPressure tests pass. The bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - size: M
 
-- [ ] M923.P1.T2 — Reset velocity faces past a plane where no scalar tile exists
+- [x] M923.P1.T2 — Reset velocity faces past a plane where no scalar tile exists
   - files: `Engine/Geo/Pyro/PyroCollision.cpp` (`pyroApplyGroundPlanes` ~860 or a new `pyroClearVelocityPastPlanes`), `Engine/Geo/Pyro/PyroStep.cpp` (~375, ~411), `Engine/Geo/Pyro/PyroCollision.h`, the GPU counterpart if the plane application is mirrored there (`Engine/Gpu/Kernels/`, grep for `groundPlane`)
   - approach: iterate velocity tiles (`forEachVelocityTile`) as well as scalar tiles; for each velocity face whose world position is past a closed plane (the face index at or beyond the wall written by P1.T1), set its velocity to zero. Keep the CPU and GPU results identical.
   - verify: new test: a velocity tile with no scalar tile beside a floor, seeded with tangential velocity below the plane; after a step the faces past the plane are zero and smoke above the plane advects as before. `StepWithAColliderGpuMatchesCpu` still passes.
   - size: M
 
-- [ ] M923.P1.T3 — Test: a scalar VDB under the velocity name is rejected
+- [x] M923.P1.T3 — Test: a scalar VDB under the velocity name is rejected
   - files: `Tests/Native/PyroCollision_Test.cpp` (beside `MissingNamedGridIsANote` ~440)
   - approach: build a collider geometry with a float VDB named as `settings.velocityName` with `type = PyroCollisionType::eSdfVolumeVelocity`; rasterise; check the note text, and that the collision velocity field is all zero (no diagonal velocity).
   - verify: the test passes against current code (it documents existing behaviour).
@@ -54,3 +54,4 @@ Three follow-ups from M545 - Pyro Collisions' review (PR #655, e1f5af1cbe; inbox
 
 - 2026-12-13 — From M545's review; no user decision. The planner default follows the reviewer's proposal (close only wholly-past cells, `lo = floor(index + 0.5)`).
 - 2dda58a8f5 (not yet compiled): P1.T1–T3. Open question answered: half-snap per plane, falling back to the old snap when the cut cell is not covered by an active scalar tile (walls are one integer per axis, so the choice can't be per tile). P1.T2 sits in the projection velocity update rather than pyroApplyGroundPlanes: a face between two vacuum cells with weight 0 (only a closed wall makes one) takes its fixed flux 0; CPU PyroPressure.cpp and GPU pyro_pressure.slang alike, since ground planes are host-built and both paths share the weights. Gate 1 running.
+- Gate 1 (run 51617137852): ctest 1764/1764 incl. all new ground-plane tests and StepWithAColliderGpuMatchesCpu. Draft PR #802; review round 1 running.

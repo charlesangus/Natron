@@ -4045,3 +4045,45 @@ TEST_F(SceneDisplayOverrideTest, APrimOutOfHydraIsNotDirtiedAndComesBackOverridd
     EXPECT_EQ(SceneDisplayOverride::getMaterialPath(), boundMaterial(filter->GetPrim(mesh).dataSource));
     EXPECT_EQ(SceneDisplayOverride::getMaterialPath(), boundMaterial(filter->GetPrim(subset).dataSource));
 }
+
+TEST(SceneDisplayOverrideChecker, TheCheckerCopyReadsThreeComponentAndDoubleCoordinatesAsFloat2)
+{
+    const VtVec3fArray uv3 { GfVec3f(0.25f, 0.5f, 7.f), GfVec3f(0.75f, 1.f, 9.f) };
+    const VtVec2dArray uv2d { GfVec2d(0.125, 0.375) };
+    const VtIntArray indices { 0, 0, 0 };
+    const TfToken uvName("uv");
+    const TfToken stName("st");
+    const HdDataSourceBaseHandle primvars[] = {
+        HdPrimvarSchema::Builder()
+            .SetPrimvarValue(HdRetainedTypedSampledDataSource<VtVec3fArray>::New(uv3))
+            .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->vertex))
+            .Build(),
+        HdPrimvarSchema::Builder()
+            .SetIndexedPrimvarValue(HdRetainedTypedSampledDataSource<VtVec2dArray>::New(uv2d))
+            .SetIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(indices))
+            .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->faceVarying))
+            .Build()
+    };
+    const TfToken names[] = { uvName, stName };
+    const HdContainerDataSourceHandle primData = HdRetainedContainerDataSource::New(HdPrimvarsSchema::GetSchemaToken(), HdRetainedContainerDataSource::New(2, names, primvars));
+
+    SceneDisplayOverride fromUV;
+    fromUV.checkerPrimvar = uvName;
+    const HdPrimvarSchema copy = HdPrimvarsSchema::GetFromParent(fromUV.applyTo(HdPrimTypeTokens->mesh, primData)).GetPrimvar(TfToken("natronViewerCheckerUV"));
+    ASSERT_TRUE(copy.GetPrimvarValue() != nullptr);
+    const VtValue value = copy.GetPrimvarValue()->GetValue(0.f);
+    ASSERT_TRUE(value.IsHolding<VtVec2fArray>());
+    EXPECT_EQ((VtVec2fArray { GfVec2f(0.25f, 0.5f), GfVec2f(0.75f, 1.f) }), value.UncheckedGet<VtVec2fArray>());
+    ASSERT_TRUE(copy.GetInterpolation() != nullptr);
+    EXPECT_EQ(HdPrimvarSchemaTokens->vertex, copy.GetInterpolation()->GetTypedValue(0.f));
+
+    SceneDisplayOverride fromST;
+    fromST.checkerPrimvar = stName;
+    const HdPrimvarSchema indexed = HdPrimvarsSchema::GetFromParent(fromST.applyTo(HdPrimTypeTokens->mesh, primData)).GetPrimvar(TfToken("natronViewerCheckerUV"));
+    ASSERT_TRUE(indexed.GetIndexedPrimvarValue() != nullptr);
+    const VtValue indexedValue = indexed.GetIndexedPrimvarValue()->GetValue(0.f);
+    ASSERT_TRUE(indexedValue.IsHolding<VtVec2fArray>());
+    EXPECT_EQ(VtVec2fArray { GfVec2f(0.125f, 0.375f) }, indexedValue.UncheckedGet<VtVec2fArray>());
+    ASSERT_TRUE(indexed.GetIndices() != nullptr);
+    EXPECT_EQ(indices, indexed.GetIndices()->GetTypedValue(0.f));
+}

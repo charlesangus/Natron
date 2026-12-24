@@ -26,6 +26,7 @@
 #include "SceneToolBar.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QButtonGroup>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
@@ -189,6 +190,119 @@ SceneToolBar::SceneToolBar(QWidget* parent)
 
     layout->addWidget(SceneBar::makeSeparator(this, true));
     layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
+
+    layout->addWidget(SceneBar::makeSeparator(this, true));
+    _uvAttribute = SceneBar::makeIconButton(this, "sceneUVAttribute", "natron/checkerboard.svg", false);
+    _uvAttribute->setToolTip(tr("UV Attribute: the uv attribute or texcoord primvar the UV view draws, "
+                                "and whether it shows the points. Acts in the UV view."));
+    QMenu* uvMenu = new QMenu(_uvAttribute);
+    uvMenu->setObjectName(QString::fromUtf8("sceneUVAttributeMenu"));
+    _uvAttribute->setMenu(uvMenu);
+    _uvAttribute->setPopupMode(QToolButton::InstantPopup);
+    QObject::connect(uvMenu, &QMenu::aboutToShow, this, [this, uvMenu]() {
+        if (_viewport) {
+            _viewport->populateUVAttributeMenu(uvMenu);
+        } else {
+            uvMenu->clear();
+        }
+    });
+    layout->addWidget(_uvAttribute, 0, Qt::AlignHCenter);
+
+    _uvTexture = SceneBar::makeIconButton(this, "sceneUVTexture", "lucide/image.svg", false);
+    _uvTexture->setToolTip(tr("UV Texture: the viewer input whose image the UV view shows on the 0-1 tile under the "
+                              "wireframe, and how opaque it is. Acts in the UV view."));
+    QMenu* uvTextureMenu = new QMenu(_uvTexture);
+    uvTextureMenu->setObjectName(QString::fromUtf8("sceneUVTextureMenu"));
+    _uvTexture->setMenu(uvTextureMenu);
+    _uvTexture->setPopupMode(QToolButton::InstantPopup);
+    // Parented to the button, so clearing the menu keeps it.
+    QWidget* opacityRow = new QWidget(_uvTexture);
+    QFormLayout* opacityForm = new QFormLayout(opacityRow);
+    _uvTextureOpacity = new QDoubleSpinBox(opacityRow);
+    _uvTextureOpacity->setObjectName(QString::fromUtf8("sceneUVTextureOpacity"));
+    _uvTextureOpacity->setRange(0., 1.);
+    _uvTextureOpacity->setDecimals(2);
+    _uvTextureOpacity->setSingleStep(0.05);
+    _uvTextureOpacity->setKeyboardTracking(false);
+    opacityForm->addRow(tr("Opacity"), _uvTextureOpacity);
+    QObject::connect(_uvTextureOpacity, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        if (_viewport) {
+            _viewport->setUVTextureOpacity(value);
+        }
+    });
+    QWidgetAction* opacityAction = new QWidgetAction(_uvTexture);
+    opacityAction->setDefaultWidget(opacityRow);
+    QObject::connect(uvTextureMenu, &QMenu::aboutToShow, this, [this, uvTextureMenu, opacityAction]() {
+        uvTextureMenu->clear();
+        if (!_viewport) {
+            return;
+        }
+        const int current = _viewport->getUVTextureInput();
+        const int count = _viewport->getUVTextureInputCount();
+        for (int input = 0; input <= count; ++input) {
+            QAction* action = uvTextureMenu->addAction((input == 0) ? tr("None") : QString::number(input));
+            action->setCheckable(true);
+            action->setChecked(input == current);
+            QObject::connect(action, &QAction::triggered, this, [this, input]() {
+                if (_viewport) {
+                    _viewport->setUVTextureInput(input);
+                }
+            });
+        }
+        uvTextureMenu->addSeparator();
+        {
+            const QSignalBlocker blocker(_uvTextureOpacity);
+            _uvTextureOpacity->setValue(_viewport->getUVTextureOpacity());
+        }
+        uvTextureMenu->addAction(opacityAction);
+    });
+    layout->addWidget(_uvTexture, 0, Qt::AlignHCenter);
+
+    _uvStretch = SceneBar::makeIconButton(this, "sceneUVStretch", "lucide/palette.svg", false);
+    _uvStretch->setToolTip(tr("Stretch: colours the faces by how much the uv layout distorts the surface. "
+                              "Area is blue where uv area is squeezed and red where it is stretched, against the mesh average; "
+                              "Angle is white where corner angles match the surface and red where they differ. "
+                              "In the 3D view each face takes the colour of its worst triangle."));
+    QMenu* uvStretchMenu = new QMenu(_uvStretch);
+    uvStretchMenu->setObjectName(QString::fromUtf8("sceneUVStretchMenu"));
+    _uvStretch->setMenu(uvStretchMenu);
+    _uvStretch->setPopupMode(QToolButton::InstantPopup);
+    QObject::connect(uvStretchMenu, &QMenu::aboutToShow, this, [this, uvStretchMenu]() {
+        uvStretchMenu->clear();
+        if (!_viewport) {
+            return;
+        }
+        QActionGroup* group = new QActionGroup(uvStretchMenu);
+        const QString current = _viewport->getUVStretchMode();
+        const struct {
+            const char* label;
+            const char* mode;
+        } entries[] = { { "Off", "off" }, { "Area", "area" }, { "Angle", "angle" } };
+        for (const auto& entry : entries) {
+            QAction* action = uvStretchMenu->addAction(tr(entry.label));
+            action->setCheckable(true);
+            action->setChecked(current == QLatin1String(entry.mode));
+            action->setActionGroup(group);
+            const QString mode = QString::fromLatin1(entry.mode);
+            QObject::connect(action, &QAction::triggered, this, [this, mode]() {
+                if (_viewport) {
+                    _viewport->setUVStretchMode(mode);
+                }
+            });
+        }
+    });
+    layout->addWidget(_uvStretch, 0, Qt::AlignHCenter);
+
+    _uvChecker = SceneBar::makeIconButton(this, "sceneUVChecker", "lucide/table.svg", true);
+    _uvChecker->setToolTip(tr("Checker: shades the meshes in the 3D view with a grey checker, 8 by 8 squares to each uv tile, "
+                              "over the uv attribute chosen for the UV view, to show how the layout lies on the surface. "
+                              "A Stretch heat map shown at the same time wins over it. Acts in the 3D view only."));
+    QObject::connect(_uvChecker, &QToolButton::toggled, this, [this](bool on) {
+        if (_viewport) {
+            _viewport->setUVChecker(on);
+        }
+    });
+    layout->addWidget(_uvChecker, 0, Qt::AlignHCenter);
     layout->addStretch();
 
     setActive(false, false);
@@ -348,6 +462,14 @@ SceneToolBar::refreshTools()
     SceneBar::showActionChecked(_nodeHandle, nodeHandleAction);
     const QList<QAction*> snapActions = _viewport ? _viewport->getSnapActions() : QList<QAction*>();
     SceneBar::showActionChecked(_snap, snapActions.isEmpty() ? nullptr : snapActions[0]);
+    _uvAttribute->setEnabled(_shown && _viewport && _viewport->isUVMode());
+    _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
+    _uvStretch->setEnabled(_shown && _viewport);
+    _uvChecker->setEnabled(_shown && _viewport && !_viewport->isUVMode());
+    {
+        const QSignalBlocker blocker(_uvChecker);
+        _uvChecker->setChecked(_viewport && _viewport->getUVChecker());
+    }
     refreshNodeHandle();
 }
 

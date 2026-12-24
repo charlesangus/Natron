@@ -55,6 +55,7 @@
 #include "Engine/ScenePayload.h"
 
 #include "Gui/SceneHover.h"
+#include "Gui/SceneUVView.h"
 #include "Gui/StaleCueLook.h"
 
 // Free of USD: the viewer tab includes it, and USD's headers need the full Python API. Everything
@@ -88,6 +89,7 @@ struct SceneDrawChange;
 class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
+struct SceneUVOverrides;
 struct GeoDisplayOptions;
 struct GeoVisualiserPaint;
 struct GeoLabelPaint;
@@ -628,7 +630,20 @@ public:
     };
     DrawFilterStats getDrawFilterStats() const;
 
-    // The gprims the stage editor's display overrides colour in the draw that shows the view, by path.
+    /**
+     * @brief Display overrides the stretch heat map colours meshes with, which win over the stage
+     * editor's at the paths they share; null shows the editor's alone again. Never reaches a
+     * layer or a render. Any thread.
+     **/
+    void setStretchOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides);
+    /**
+     * @brief Display overrides the uv checker shades meshes with, which win over the stage
+     * editor's and give way to the stretch heat map's at the paths they share; null takes them
+     * away. Never reaches a layer or a render. Any thread.
+     **/
+    void setCheckerOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides);
+
+    // The gprims the display overrides colour in the draw that shows the view, by path.
     std::vector<std::string> getShownOverridePaths() const;
     std::size_t getShownOverrideCount() const;
 
@@ -917,6 +932,10 @@ public:
     // Whether render() goes through OpenColorIO rather than the sRGB encoding.
     bool isUsingOpenColorIO() const;
 
+    // The processor render() applies, built once per change of config, colour space, display, view
+    // or look; null when the sRGB encoding is applied instead.
+    OCIO_NAMESPACE::ConstProcessorRcPtr getDisplayProcessor() const;
+
     // The ground grid, drawn over the scene by default.
     void setShowGrid(bool show);
 
@@ -1056,6 +1075,20 @@ public:
     std::vector<std::string> getStageCameraPaths() const;
 
     /**
+     * @brief The uv layouts of the stage's meshes at the current time, instances included, read
+     * from the texcoord primvar sceneUVSourceAttribute() picks of @p chosen among those the meshes
+     * have, while other sources offer @p otherNames. Meshes at or under @p skipUnder are left out.
+     * When no change notice that could touch what @p previous read has come since, nor a new time
+     * for values that vary with time, the read is marked unchanged and walks nothing. Takes the
+     * viewer lock shared only to copy the arrays, so a heavy stage holds up syncs no longer than
+     * reading them takes. Not for the main thread.
+     **/
+    SceneUVStageRead readUVMeshes(const std::string& chosen,
+                                  const std::vector<std::string>& otherNames,
+                                  const std::string& skipUnder,
+                                  const SceneUVStageRead& previous) const;
+
+    /**
      * @brief Looks through the UsdGeomCamera prim at path, or through the free camera if path is
      * empty or not a camera of the stage. Moving the free camera looks through it again.
      **/
@@ -1092,6 +1125,13 @@ public:
     void setSelectedPrims(const std::vector<std::string>& paths);
 
     const std::vector<std::string>& getSelectedPrims() const;
+
+    /**
+     * @brief getSelectedPrims() as paths of @p convert's own: mapped out of the namespace the
+     * viewer serves it under when it serves this convert, as they are otherwise. A selected
+     * ancestor of all of it maps to the absolute root.
+     **/
+    std::vector<std::string> getSelectedPrimsIn(const std::shared_ptr<const GeoUsdConvert>& convert) const;
 
     // The values of an op whose handles the viewer draws over the scene: a translate, rotate
     // (degrees, in rotateOrder, a SceneRotateOrderEnum), scale and pivot, authored as opName on
@@ -2207,9 +2247,34 @@ public:
 
     /**
      * @brief Empties menu and fills it with the free view, each camera of the stage to look
-     * through, and the axis views, one of them checked: what the view stands at now.
+     * through, the axis views and the UV view, one of them checked: what the view stands at now.
      **/
     void populateViewControlMenu(QMenu* menu);
+
+    // Whether the view shows the uv layout of the geometry shown in place of the scene.
+    bool isUVMode() const;
+
+    // The uv attribute or texcoord primvar asked for, empty for the default one.
+    QString getUVAttribute() const;
+
+    bool getShowUVPoints() const;
+
+    // The stretch metric the UV view colours faces by: "off", "area" or "angle".
+    QString getUVStretchMode() const;
+
+    // Whether the meshes in 3D show a checker over their texture coordinates.
+    bool getUVChecker() const;
+
+    // How many inputs the viewer has to choose a UV texture from; 0 before the view has one.
+    int getUVTextureInputCount() const;
+    int getUVTextureInput() const;
+    double getUVTextureOpacity() const;
+
+    /**
+     * @brief Empties menu and fills it with the uv attributes and texcoord primvars the geometry
+     * shown offers, the one drawn checked, then Show Points.
+     **/
+    void populateUVAttributeMenu(QMenu* menu);
 
     /**
      * @brief The view in words: "Free", the path of the camera looked through, or the axis view's
@@ -2412,6 +2477,22 @@ public Q_SLOTS:
     // holds the bounds it framed.
     void frameScene();
 
+    // Slots, so that scripts reach them through the meta object. natronSceneViewMode reads "uv"
+    // in UV mode, and natronSceneUVAttribute the name drawn.
+    void setUVMode(bool on);
+    void setUVAttribute(const QString& name);
+    void setShowUVPoints(bool show);
+    Q_INVOKABLE void setUVStretchMode(const QString& mode);
+    // natronSceneUVChecker holds the state.
+    Q_INVOKABLE void setUVChecker(bool on);
+    // Fits the occupied UDIM tiles, or the 0-1 tile when none is.
+    void frameUVTiles();
+
+    // The viewer input whose image the UV view lays on the 0-1 tile, 1 to getUVTextureInputCount(); 0 for none.
+    Q_INVOKABLE void setUVTextureInput(int input);
+    // From 0, hidden, to 1.
+    Q_INVOKABLE void setUVTextureOpacity(double opacity);
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2584,6 +2665,26 @@ private:
     bool paintOverlayImage();
     // The overlays of overlayContent eOverlayContentFull: labels, HUD, paint previews and the rest.
     void paintOverlay(QPainter& painter);
+    // What the view shows in UV mode, in place of the scene.
+    void paintUV();
+    // Reads the uv layouts again, off the main thread, when the geometry or the attribute changed;
+    // in UV mode, and in 3D while a stretch heat map or the checker is shown.
+    void refreshUVSource();
+    // Colours the meshes in 3D from the uv layouts read, off the main thread, while a stretch heat map is shown.
+    void refreshStretchOverrides();
+    // Shades the meshes read in 3D with the checker over the attribute they were read with, while the checker is on.
+    void refreshCheckerOverrides();
+    void publishUVState();
+    // Fetches the chosen input's image again, off the main thread, when its node, the frame, the display transform or its upstream changed.
+    void refreshUVTexture();
+    // The UV mode's pan, zoom and framing; true when the event was taken.
+    bool uvMousePress(QMouseEvent* e);
+    bool uvMouseMove(QMouseEvent* e);
+    bool uvMouseRelease(QMouseEvent* e);
+    bool uvWheel(QWheelEvent* e);
+    bool uvKeyPress(QKeyEvent* e);
+    // What natronSceneViewMode reads.
+    QString viewModeProperty() const;
     // The last compose with the overlays over it, as the window shows them, at the view's device
     // pixel ratio; null without one.
     QImage readComposed();

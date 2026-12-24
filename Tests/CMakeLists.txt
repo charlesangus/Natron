@@ -156,6 +156,7 @@ set(Tests_SOURCES
     GeoUVLayout_Test.cpp
     GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
+    GeoUVView_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
     VDBConvert_Test.cpp

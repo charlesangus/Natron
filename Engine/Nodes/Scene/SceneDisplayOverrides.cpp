@@ -26,13 +26,30 @@
 #include "Engine/Nodes/Scene/SceneDisplayOverrides.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <mutex>
+#include <string>
 #include <unordered_set>
+#include <vector>
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QString>
+
+#include "Engine/StandardPaths.h"
 
 #ifdef emit
 #define NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/vec2d.h>
+#include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec2h.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec3h.h>
+#include <pxr/base/gf/vec4f.h>
+#include <pxr/base/vt/types.h>
 #include <pxr/imaging/hd/basisCurvesSchema.h>
 #include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
@@ -50,6 +67,8 @@
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hio/image.h>
+#include <pxr/usd/sdf/assetPath.h>
 #ifdef NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
 #undef NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
 #define emit
@@ -76,32 +95,50 @@ connection(const SdfPath& node,
         .Build();
 }
 
-HdContainerDataSourceHandle
-buildMaterialData()
+HdDataSourceBaseHandle
+tokenParameter(const char* value)
 {
-    const SdfPath& material = SceneDisplayOverride::getMaterialPath();
-    const SdfPath surface = material.AppendChild(TfToken("surface"));
-    const SdfPath reader = material.AppendChild(TfToken("displayColorReader"));
+    return parameter(VtValue(TfToken(value)));
+}
 
-    const HdDataSourceBaseHandle readerResult = connection(reader, TfToken("result"));
-    const HdDataSourceBaseHandle diffuseColor = HdRetainedSmallVectorDataSource::New(1, &readerResult);
+HdDataSourceBaseHandle
+nodeData(const char* identifier,
+         const HdContainerDataSourceHandle& parameters,
+         const HdContainerDataSourceHandle& inputs)
+{
+    return HdMaterialNodeSchema::Builder()
+        .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken(identifier)))
+        .SetParameters(parameters)
+        .SetInputConnections(inputs)
+        .Build();
+}
+
+// A UsdPreviewSurface, its diffuseColor read from output of node. Nodes are keyed by their full
+// path, as the connections and the surface terminal name them.
+HdDataSourceBaseHandle
+surfaceNode(const SdfPath& node,
+            const TfToken& output)
+{
+    const HdDataSourceBaseHandle result = connection(node, output);
+    const HdDataSourceBaseHandle diffuseColor = HdRetainedSmallVectorDataSource::New(1, &result);
     // An ior of 1 gives the metallic workflow no reflectance at all, so the surface shows its
-    // displayColor without a highlight.
-    const TfToken surfaceNames[] = { TfToken("roughness"), TfToken("metallic"), TfToken("useSpecularWorkflow"), TfToken("ior") };
-    const HdDataSourceBaseHandle surfaceValues[] = { parameter(VtValue(1.f)), parameter(VtValue(0.f)), parameter(VtValue(0)), parameter(VtValue(1.f)) };
-    const HdDataSourceBaseHandle surfaceNode = HdMaterialNodeSchema::Builder()
-                                                   .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("UsdPreviewSurface")))
-                                                   .SetParameters(HdRetainedContainerDataSource::New(4, surfaceNames, surfaceValues))
-                                                   .SetInputConnections(HdRetainedContainerDataSource::New(TfToken("diffuseColor"), diffuseColor))
-                                                   .Build();
-    const HdDataSourceBaseHandle readerNode = HdMaterialNodeSchema::Builder()
-                                                  .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("UsdPrimvarReader_float3")))
-                                                  .SetParameters(HdRetainedContainerDataSource::New(TfToken("varname"), parameter(VtValue(HdTokens->displayColor))))
-                                                  .Build();
+    // colour without a highlight.
+    const TfToken names[] = { TfToken("roughness"), TfToken("metallic"), TfToken("useSpecularWorkflow"), TfToken("ior") };
+    const HdDataSourceBaseHandle values[] = { parameter(VtValue(1.f)), parameter(VtValue(0.f)), parameter(VtValue(0)), parameter(VtValue(1.f)) };
 
+    return nodeData("UsdPreviewSurface", HdRetainedContainerDataSource::New(4, names, values), HdRetainedContainerDataSource::New(TfToken("diffuseColor"), diffuseColor));
+}
+
+HdContainerDataSourceHandle
+materialData(const SdfPath& material,
+             std::size_t count,
+             const TfToken* names,
+             const HdDataSourceBaseHandle* nodes)
+{
+    const SdfPath surface = material.AppendChild(TfToken("surface"));
     const TfToken& terminal = HdMaterialTerminalTokens->surface;
     const HdDataSourceBaseHandle network = HdMaterialNetworkSchema::Builder()
-                                               .SetNodes(HdRetainedContainerDataSource::New(surface.GetToken(), surfaceNode, reader.GetToken(), readerNode))
+                                               .SetNodes(HdRetainedContainerDataSource::New(count, names, nodes))
                                                .SetTerminals(HdRetainedContainerDataSource::New(terminal, connection(surface, terminal)))
                                                .Build();
     const TfToken context = HdMaterialSchemaTokens->universalRenderContext;
@@ -109,17 +146,125 @@ buildMaterialData()
     return HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(), HdMaterialSchema::BuildRetained(1, &context, &network));
 }
 
+HdContainerDataSourceHandle
+buildMaterialData()
+{
+    const SdfPath& material = SceneDisplayOverride::getMaterialPath();
+    const SdfPath reader = material.AppendChild(TfToken("displayColorReader"));
+    const TfToken names[] = { material.AppendChild(TfToken("surface")).GetToken(), reader.GetToken() };
+    const HdDataSourceBaseHandle nodes[] = {
+        surfaceNode(reader, TfToken("result")),
+        nodeData("UsdPrimvarReader_float3", HdRetainedContainerDataSource::New(TfToken("varname"), parameter(VtValue(HdTokens->displayColor))), HdContainerDataSourceHandle())
+    };
+
+    return materialData(material, 2, names, nodes);
+}
+
+const TfToken&
+checkerPrimvarName()
+{
+    static const TfToken name("natronViewerCheckerUV");
+
+    return name;
+}
+
+// Eight squares a side, so that a uv tile holds 8x8 of them under the repeat wrap.
+std::string
+writeCheckerImage()
+{
+    QString directory = StandardPaths::writableLocation(StandardPaths::eStandardLocationCache);
+    if (directory.isEmpty() || !QDir().mkpath(directory)) {
+        directory = QDir::tempPath();
+    }
+    const QDir dir(directory);
+    const std::string path = QDir::cleanPath(dir.absoluteFilePath(QString::fromUtf8("NatronViewerChecker-1.png"))).toStdString();
+    // Written under a name of this process's own and renamed over, so that another process
+    // reading the image never sees half of it. Hio picks the writer by the extension.
+    const std::string partial = QDir::cleanPath(dir.absoluteFilePath(QString::fromUtf8("NatronViewerChecker-1.%1.png").arg(QCoreApplication::applicationPid()))).toStdString();
+
+    const int size = 256;
+    const int square = size / 8;
+    const unsigned char dark = 128;
+    const unsigned char light = 204;
+    std::vector<unsigned char> bytes(std::size_t(size) * size * 4);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            unsigned char* texel = &bytes[(std::size_t(y) * size + x) * 4];
+            const unsigned char value = (((x / square) + (y / square)) % 2 == 0) ? dark : light;
+            texel[0] = value;
+            texel[1] = value;
+            texel[2] = value;
+            texel[3] = 255;
+        }
+    }
+    HioImage::StorageSpec spec;
+    spec.width = size;
+    spec.height = size;
+    spec.depth = 1;
+    spec.format = HioFormatUNorm8Vec4;
+    spec.flipped = false;
+    spec.data = bytes.data();
+    const HioImageSharedPtr image = HioImage::OpenForWriting(partial);
+    if (!image || !image->Write(spec) || (std::rename(partial.c_str(), path.c_str()) != 0)) {
+        std::remove(partial.c_str());
+    }
+
+    return path;
+}
+
+HdContainerDataSourceHandle
+buildCheckerMaterialData()
+{
+    const std::string file = writeCheckerImage();
+    const SdfPath& material = SceneDisplayOverride::getCheckerMaterialPath();
+    const SdfPath texture = material.AppendChild(TfToken("checker"));
+    const SdfPath reader = material.AppendChild(TfToken("uvReader"));
+
+    const TfToken textureNames[] = { TfToken("file"), TfToken("wrapS"), TfToken("wrapT"), TfToken("fallback") };
+    const HdDataSourceBaseHandle textureValues[] = {
+        HdMaterialNodeParameterSchema::Builder()
+            .SetValue(HdRetainedSampledDataSource::New(VtValue(SdfAssetPath(file, file))))
+            .SetColorSpace(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("sRGB")))
+            .Build(),
+        tokenParameter("repeat"),
+        tokenParameter("repeat"),
+        // An image that could not be written shows as an even grey rather than black.
+        parameter(VtValue(GfVec4f(0.35f, 0.35f, 0.35f, 1.f)))
+    };
+    const HdDataSourceBaseHandle st = connection(reader, TfToken("result"));
+    const TfToken names[] = { material.AppendChild(TfToken("surface")).GetToken(), texture.GetToken(), reader.GetToken() };
+    const HdDataSourceBaseHandle nodes[] = {
+        surfaceNode(texture, TfToken("rgb")),
+        nodeData("UsdUVTexture", HdRetainedContainerDataSource::New(4, textureNames, textureValues), HdRetainedContainerDataSource::New(TfToken("st"), HdRetainedSmallVectorDataSource::New(1, &st))),
+        nodeData("UsdPrimvarReader_float2", HdRetainedContainerDataSource::New(TfToken("varname"), parameter(VtValue(checkerPrimvarName()))), HdContainerDataSourceHandle())
+    };
+
+    return materialData(material, 3, names, nodes);
+}
+
+HdContainerDataSourceHandle
+bindingsTo(const SdfPath& material)
+{
+    const TfToken purpose = HdMaterialBindingsSchemaTokens->allPurpose;
+    const HdDataSourceBaseHandle binding = HdMaterialBindingSchema::Builder()
+                                               .SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(material))
+                                               .Build();
+
+    return HdMaterialBindingsSchema::BuildRetained(1, &purpose, &binding);
+}
+
+const HdContainerDataSourceHandle&
+checkerBindings()
+{
+    static const HdContainerDataSourceHandle bindings = bindingsTo(SceneDisplayOverride::getCheckerMaterialPath());
+
+    return bindings;
+}
+
 const HdContainerDataSourceHandle&
 privateBindings()
 {
-    static const HdContainerDataSourceHandle bindings = [] {
-        const TfToken purpose = HdMaterialBindingsSchemaTokens->allPurpose;
-        const HdDataSourceBaseHandle binding = HdMaterialBindingSchema::Builder()
-                                                   .SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(SceneDisplayOverride::getMaterialPath()))
-                                                   .Build();
-
-        return HdMaterialBindingsSchema::BuildRetained(1, &purpose, &binding);
-    }();
+    static const HdContainerDataSourceHandle bindings = bindingsTo(SceneDisplayOverride::getMaterialPath());
 
     return bindings;
 }
@@ -286,12 +431,139 @@ private:
     bool _fits = false;
     std::once_flag _checked;
 };
+
+template <class Vec>
+VtVec2fArray
+firstTwo(const VtArray<Vec>& values)
+{
+    VtVec2fArray result(values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        result[i] = GfVec2f(float(values[i][0]), float(values[i][1]));
+    }
+
+    return result;
+}
+
+// Storm declares the checker's primvar reader as reading a float2, and refuses to compile the
+// gprim's shader when the primvar it reads has another type; uv attributes often carry three
+// components or doubles, so the copy hands Storm their first two components as floats.
+VtValue
+asTexCoord2f(const VtValue& value)
+{
+    if (value.IsHolding<VtVec2fArray>()) {
+        return value;
+    }
+    if (value.IsHolding<VtVec3fArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec3fArray>()));
+    }
+    if (value.IsHolding<VtVec2dArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec2dArray>()));
+    }
+    if (value.IsHolding<VtVec3dArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec3dArray>()));
+    }
+    if (value.IsHolding<VtVec2hArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec2hArray>()));
+    }
+    if (value.IsHolding<VtVec3hArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec3hArray>()));
+    }
+    if (value.IsHolding<GfVec2f>()) {
+        return value;
+    }
+    if (value.IsHolding<GfVec3f>()) {
+        const GfVec3f& v = value.UncheckedGet<GfVec3f>();
+
+        return VtValue(GfVec2f(v[0], v[1]));
+    }
+    if (value.IsHolding<GfVec2d>()) {
+        return VtValue(GfVec2f(value.UncheckedGet<GfVec2d>()));
+    }
+    if (value.IsHolding<GfVec3d>()) {
+        const GfVec3d& v = value.UncheckedGet<GfVec3d>();
+
+        return VtValue(GfVec2f(float(v[0]), float(v[1])));
+    }
+
+    // Any other type would break the shader too, so the reader's fallback shows instead.
+    return VtValue();
+}
+
+class TexCoord2fValueDataSource : public HdSampledDataSource {
+public:
+    HD_DECLARE_DATASOURCE(TexCoord2fValueDataSource);
+
+    VtValue GetValue(Time shutterOffset) override
+    {
+        return asTexCoord2f(_input->GetValue(shutterOffset));
+    }
+
+    bool GetContributingSampleTimesForInterval(Time startTime,
+                                               Time endTime,
+                                               std::vector<Time>* outSampleTimes) override
+    {
+        return _input->GetContributingSampleTimesForInterval(startTime, endTime, outSampleTimes);
+    }
+
+private:
+    explicit TexCoord2fValueDataSource(const HdSampledDataSourceHandle& input)
+        : _input(input)
+    {
+    }
+
+    const HdSampledDataSourceHandle _input;
+};
+
+// The input's primvar with its values, indexed or not, read as float2 texture coordinates.
+class TexCoord2fPrimvarDataSource : public HdContainerDataSource {
+public:
+    HD_DECLARE_DATASOURCE(TexCoord2fPrimvarDataSource);
+
+    TfTokenVector GetNames() override
+    {
+        return _input->GetNames();
+    }
+
+    HdDataSourceBaseHandle Get(const TfToken& name) override
+    {
+        const HdDataSourceBaseHandle child = _input->Get(name);
+        if ((name == HdPrimvarSchemaTokens->primvarValue) || (name == HdPrimvarSchemaTokens->indexedPrimvarValue)) {
+            const HdSampledDataSourceHandle value = HdSampledDataSource::Cast(child);
+
+            return value ? TexCoord2fValueDataSource::New(value) : HdDataSourceBaseHandle();
+        }
+        if (name == HdPrimvarSchemaTokens->role) {
+            return HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->textureCoordinate);
+        }
+
+        return child;
+    }
+
+private:
+    explicit TexCoord2fPrimvarDataSource(const HdContainerDataSourceHandle& input)
+        : _input(input)
+    {
+    }
+
+    const HdContainerDataSourceHandle _input;
+};
 } // anon namespace
 
 HdContainerDataSourceHandle
 SceneDisplayOverride::applyTo(const TfToken& primType,
                               const HdContainerDataSourceHandle& primData) const
 {
+    if (isChecker()) {
+        // The copy is the input's primvar whole, indices and interpolation with it, read when the
+        // delegate reads it.
+        const HdContainerDataSourceHandle input = HdContainerDataSource::Cast(HdContainerDataSource::Get(primData, HdPrimvarsSchema::GetDefaultLocator().Append(checkerPrimvar)));
+        const HdDataSourceBaseHandle coordinates = input ? TexCoord2fPrimvarDataSource::New(input) : HdDataSourceBaseHandle();
+
+        return HdContainerDataSourceEditor(primData)
+            .Set(getCheckerPrimvarLocator(), coordinates)
+            .Set(HdMaterialBindingsSchema::GetDefaultLocator(), checkerBindings())
+            .Finish();
+    }
     const HdContainerDataSourceHandle primvar = HdPrimvarSchema::Builder()
                                                     .SetPrimvarValue(HdRetainedTypedSampledDataSource<VtVec3fArray>::New(displayColor))
                                                     .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(interpolation))
@@ -306,10 +578,10 @@ SceneDisplayOverride::applyTo(const TfToken& primType,
 }
 
 HdContainerDataSourceHandle
-SceneDisplayOverride::bindSubset(const HdContainerDataSourceHandle& subsetData)
+SceneDisplayOverride::bindSubset(const HdContainerDataSourceHandle& subsetData) const
 {
     return HdContainerDataSourceEditor(subsetData)
-        .Set(HdMaterialBindingsSchema::GetDefaultLocator(), privateBindings())
+        .Set(HdMaterialBindingsSchema::GetDefaultLocator(), isChecker() ? checkerBindings() : privateBindings())
         .Finish();
 }
 
@@ -335,6 +607,30 @@ SceneDisplayOverride::getMaterialData()
     static const HdContainerDataSourceHandle data = buildMaterialData();
 
     return data;
+}
+
+const SdfPath&
+SceneDisplayOverride::getCheckerMaterialPath()
+{
+    static const SdfPath path = getRootPath().AppendChild(TfToken("uvChecker"));
+
+    return path;
+}
+
+const HdContainerDataSourceHandle&
+SceneDisplayOverride::getCheckerMaterialData()
+{
+    static const HdContainerDataSourceHandle data = buildCheckerMaterialData();
+
+    return data;
+}
+
+const HdDataSourceLocator&
+SceneDisplayOverride::getCheckerPrimvarLocator()
+{
+    static const HdDataSourceLocator locator = HdPrimvarsSchema::GetDefaultLocator().Append(checkerPrimvarName());
+
+    return locator;
 }
 
 const HdDataSourceLocator&
@@ -364,7 +660,7 @@ SceneDisplayOverride::getBindingLocators()
 const HdDataSourceLocatorSet&
 SceneDisplayOverride::getGprimLocators()
 {
-    static const HdDataSourceLocatorSet locators { getDisplayColorLocator(), HdMaterialBindingsSchema::GetDefaultLocator() };
+    static const HdDataSourceLocatorSet locators { getDisplayColorLocator(), getCheckerPrimvarLocator(), HdMaterialBindingsSchema::GetDefaultLocator() };
 
     return locators;
 }
@@ -390,6 +686,12 @@ SceneDisplayOverride::takesOverride(const TfToken& primType)
     };
 
     return types.count(primType) != 0;
+}
+
+bool
+SceneDisplayOverrides::hasChecker() const
+{
+    return std::any_of(begin(), end(), [](const value_type& entry) { return entry.second.isChecker(); });
 }
 
 NATRON_NAMESPACE_EXIT

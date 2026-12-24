@@ -1,0 +1,174 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Geo_GeoUVView_h
+#define Engine_Geo_GeoUVView_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "Engine/GeoDetail.h"
+
+NATRON_NAMESPACE_ENTER
+
+/** @brief How a texcoord primvar maps onto a mesh. */
+enum GeoUVInterpolationEnum {
+    // One value per face corner (USD faceVarying); indexed by corner position.
+    eGeoUVInterpolationFaceVarying = 0,
+    // One value per point (USD vertex and varying); indexed by the corner's point index.
+    eGeoUVInterpolationPoint,
+};
+
+/**
+ * @brief A mesh read as plain arrays, so no pxr type is needed. Values are stride floats each
+ * (2 or 3, only the first two are used). When indices is not empty it maps a corner (face
+ * varying) or a point (point) to a row of values.
+ **/
+struct GeoUVMeshInput {
+    std::span<const std::int32_t> faceVertexCounts;
+    std::span<const std::int32_t> faceVertexIndices;
+    std::span<const float> values;
+    int stride = 2;
+    std::span<const std::int32_t> indices;
+    GeoUVInterpolationEnum interpolation = eGeoUVInterpolationFaceVarying;
+    // Optional point positions, three floats per point, indexed by faceVertexIndices. Needed for
+    // the stretch metrics; a corner whose point is out of range makes its triangles degenerate.
+    std::span<const float> positions;
+};
+
+// Stretch metric ramps. Area ratio is log2-mapped: kStretchAreaLog2Range (+-1, i.e. 2x or 0.5x the
+// mesh average) is full red (stretched) or full blue (compressed). Angle distortion in degrees
+// goes white to full red at kStretchAngleFullDegrees.
+constexpr float kStretchAreaLog2Range = 1.f;
+constexpr float kStretchAngleFullDegrees = 45.f;
+// Stored for a triangle that is degenerate in 3D (area ratio), or in either space (angle).
+constexpr float kStretchDegenerateAreaRatio = 1024.f;
+constexpr float kStretchDegenerateAngleDegrees = 180.f;
+
+struct GeoStretchColor {
+    float r = 1.f;
+    float g = 1.f;
+    float b = 1.f;
+};
+
+/** @brief Blue (compressed) - white (1) - red (stretched); a non-positive or non-finite ratio is full blue or red as it tends. */
+GeoStretchColor geoStretchAreaColor(float areaRatio);
+
+/** @brief White (0) to red (kStretchAngleFullDegrees and above). */
+GeoStretchColor geoStretchAngleColor(float angleDegrees);
+
+/**
+ * @brief The UDIM tiles uTile, vFirst to vLast of one column (u in [0, 10)), inclusive. A list of
+ * them is ascending by uTile then vFirst, and runs of a column neither overlap nor abut.
+ **/
+struct GeoUDIMSpan {
+    int uTile = 0;
+    int vFirst = 0;
+    int vLast = 0;
+
+    bool operator==(const GeoUDIMSpan& other) const = default;
+};
+
+// The highest v tile a UDIM number held in an int32 can name.
+constexpr int kGeoUDIMMaxVTile = (2147483647 - 1010) / 10;
+
+/** @brief @p spans merged into one list as GeoUDIMSpan describes, whatever their order and overlaps. */
+std::vector<GeoUDIMSpan> geoMergeUDIMSpans(std::vector<GeoUDIMSpan> spans);
+
+/** @brief The UDIM numbers of every tile of @p spans, ascending. */
+std::vector<std::int32_t> geoUDIMTileNumbers(const std::vector<GeoUDIMSpan>& spans);
+
+/**
+ * @brief The uv layout of a mesh, ready to upload. Faces with fewer than three corners, with a
+ * corner whose uv or index is out of range, or with a non-finite uv are left out. A face id is
+ * the primitive offset for a detail and the face index for a GeoUVMeshInput.
+ **/
+struct GeoUVViewData {
+    // Four floats per segment: u0 v0 u1 v1. An edge whose two uv endpoints repeat, in either
+    // order, anywhere in the mesh is stored once; segmentFace holds the first face using it.
+    std::vector<float> segments;
+    std::vector<std::int32_t> segmentFace;
+    // Six floats per triangle, each polygon a fan from its first corner; triangleFace is its face id.
+    std::vector<float> triangles;
+    std::vector<std::int32_t> triangleFace;
+    // Per triangle, only filled when 3D positions were available (otherwise both are empty).
+    // Area ratio is (uv area / 3D area) over the mesh's total uv area / total 3D area, so 1 means
+    // no area distortion; angle distortion is the largest absolute difference in degrees between
+    // a corner angle in 3D and in uv. A triangle degenerate in 3D gets kStretchDegenerateAreaRatio,
+    // one degenerate in uv alone an area ratio of 0, fully compressed; either gets
+    // kStretchDegenerateAngleDegrees.
+    std::vector<float> triangleAreaRatio;
+    std::vector<float> triangleAngleDistortion;
+    // The UDIM tiles a face's uv bounds touch, as runs of a column, so that a face spanning many
+    // tiles costs one run per column it crosses rather than one entry per tile.
+    std::vector<GeoUDIMSpan> udimSpans;
+
+    std::size_t segmentCount() const
+    {
+        return segmentFace.size();
+    }
+
+    std::size_t triangleCount() const
+    {
+        return triangleFace.size();
+    }
+
+    bool empty() const
+    {
+        return triangleFace.empty();
+    }
+};
+
+GeoUVViewData geoExtractUVView(const GeoUVMeshInput& mesh);
+
+/**
+ * @brief Reads uv from a vertex attribute named @p uvAttribute, or from the point attribute of
+ * that name when there is no vertex one. Only live polygons are read. Empty when the attribute
+ * is missing or geoIsUVAttribute() refuses it.
+ **/
+GeoUVViewData geoExtractUVView(const GeoDetail& detail,
+                               const std::string& uvAttribute = "uv");
+
+/**
+ * @brief Whether @p attribute can hold uv: non-array float with two or three components, and none
+ * of the standard position, normal, colour and velocity attributes.
+ **/
+bool geoIsUVAttribute(const GeoAttribute& attribute);
+
+/** @brief Names of the vertex and point attributes geoIsUVAttribute() accepts, vertex ones first, each once. */
+std::vector<std::string> geoUVAttributeNames(const GeoDetail& detail);
+
+/** @brief 1001 + u_tile + 10 * v_tile, or 0 when the tile is outside the UDIM range (u in [0, 10), v >= 0). */
+std::int32_t geoUDIMTileNumber(int uTile,
+                               int vTile);
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Geo_GeoUVView_h

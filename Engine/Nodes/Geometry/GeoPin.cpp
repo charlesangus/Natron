@@ -525,6 +525,7 @@ GeoPinNode::initializeKnobs()
                                          .toStdString());
     outputCameraPath->setDefaultValue("/cameras/geopin_cam");
     outputCameraPath->setAnimationEnabled(false);
+    outputCameraPath->setPrimPathHint(KnobString::ePrimPathHintPath);
     page->addKnob(outputCameraPath);
     _outputCameraPath = outputCameraPath;
 

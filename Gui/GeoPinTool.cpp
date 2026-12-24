@@ -211,14 +211,17 @@ GeoPinTool::setTarget(const NodePtr& node)
         const auto again = [this]() { QMetaObject::invokeMethod(this, [this]() { followTarget(); }, Qt::QueuedConnection); };
         _targetConnections.push_back(QObject::connect(node.get(), &Node::settingsPanelClosed, this, again));
         _targetConnections.push_back(QObject::connect(node.get(), &Node::deactivated, this, again));
-        // The pins and the solved transform also change outside the tool's own gestures, by an
-        // undo, the panel or a script, and what the tool shows has to follow.
-        const char* const followed[] = { kGeoPinParamPins, kGeoPinParamTranslate, kGeoPinParamRotate, kGeoPinParamScale, kGeoPinParamUniformScale };
+        // The pins, the solved transform and the solved camera also change outside the tool's own
+        // gestures, by an undo, the panel or a script, and what the tool shows has to follow. The
+        // look-through follows a camera knob mid-gesture too, as a drag solves continuously.
+        const char* const followed[] = { kGeoPinParamPins, kGeoPinParamTranslate, kGeoPinParamRotate, kGeoPinParamScale, kGeoPinParamUniformScale, kGeoPinParamMode, kGeoPinParamCameraTranslate, kGeoPinParamCameraRotate, kGeoPinParamFocalLength };
         for (const char* name : followed) {
             const KnobIPtr knob = node->getKnobByName(name);
             const KnobSignalSlotHandlerPtr handler = knob ? knob->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
             if (handler) {
                 _targetConnections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, this, [this](ViewSpec, int, int) {
+                    checkSetup();
+                    syncCamera();
                     if (_gesture == eGestureNone) {
                         publish();
                         _view->update();
@@ -350,8 +353,6 @@ GeoPinTool::checkSetup()
     }
     const SetupKey key = currentKey();
     if (_keyRequested && (key == _requestedKey)) {
-        syncCamera();
-
         return;
     }
     _requestedKey = key;
@@ -827,7 +828,6 @@ GeoPinTool::onSolveDone()
             }
         }
         _lastSolve = run;
-        syncCamera();
     }
     if (_solveAgain) {
         startSolve();

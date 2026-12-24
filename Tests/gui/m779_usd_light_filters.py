@@ -26,7 +26,6 @@ $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every 
 """
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -36,9 +35,11 @@ PANEL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 600
 MANIFEST = os.path.join("Engine", "Nodes", "Scene", "Shaders", "manifest", "moonray_lightfilters.json")
-GENERIC_LABEL = "Light Filter"
+GENERIC_ID = "lightFilter"
 MOONRAY_CLASS_COUNT = 9
-SHOT_TYPES = ["Light Filter", "Decay", "Barn Door", "Cookie", "Combine"]
+# getOptions() returns the Type entry ids, not their labels; each pairs with its screenshot name.
+SHOT_TYPES = [("lightFilter", "light_filter"), ("DecayLightFilter", "decay"), ("BarnDoorLightFilter", "barn_door"),
+              ("CookieLightFilter", "cookie"), ("CombineLightFilter", "combine")]
 FILTER_PATH = "/lights/filter"
 LIGHT_PATH = "/lights/spot"
 IGNORING = "ignore light filters"
@@ -240,9 +241,6 @@ try:
     def message(node):
         return str(node.getPersistentMessage() or "")
 
-    def slug(label):
-        return re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
-
     # The knob naming of USDLightFilter: a knob is its attribute's camelCase name when every class
     # that has the attribute agrees on it, else prefixed with the class's words.
     def words_of(text):
@@ -309,38 +307,38 @@ try:
 
         gt.section("types")
         type_param = param(light_filter, "type")
-        labels = [str(o) for o in type_param.getOptions()]
-        report("NOTE Type entries %r" % (labels,))
-        check(len(labels) == 1 + MOONRAY_CLASS_COUNT,
-              "Type lists the generic filter and %d MoonRay types (%d entries)" % (MOONRAY_CLASS_COUNT, len(labels)))
-        check(labels[:1] == [GENERIC_LABEL], "the first Type is %r (%r)" % (GENERIC_LABEL, labels[:1]))
+        ids = [str(o) for o in type_param.getOptions()]
+        report("NOTE Type entries %r" % (ids,))
+        check(len(ids) == 1 + MOONRAY_CLASS_COUNT,
+              "Type lists the generic filter and %d MoonRay types (%d entries)" % (MOONRAY_CLASS_COUNT, len(ids)))
+        check(ids[:1] == [GENERIC_ID], "the first Type is %r (%r)" % (GENERIC_ID, ids[:1]))
         check(len(class_attributes) == MOONRAY_CLASS_COUNT,
               "the manifest holds %d classes (%d)" % (MOONRAY_CLASS_COUNT, len(class_attributes)))
         class_ids = sorted(class_attributes)
         expected = {c: own_knobs(c) for c in class_ids}
         universe = set().union(*expected.values())
         base = {p.getScriptName() for p in light_filter.getParams() if p.getIsVisible()}
-        for label in SHOT_TYPES:
-            check(label in labels, "Type has %r" % label)
+        for type_id, _ in SHOT_TYPES:
+            check(type_id in ids, "Type has %r" % type_id)
 
-        for index, label in enumerate(labels):
+        for index, type_id in enumerate(ids):
             type_param.setValue(index)
             QApplication.processEvents()
             yield ("sleep", 200)
             if index == 0:
                 shown = {n for n in universe if visible(n) and n not in base}
-                check(not shown, "%s shows no MoonRay knobs (%r)" % (label, sorted(shown)))
+                check(not shown, "%s shows no MoonRay knobs (%r)" % (type_id, sorted(shown)))
                 continue
-            matches = [c for c in class_ids if slug(label) == slug(" ".join(class_words(c)))]
-            check(len(matches) == 1, "the Type %r names one manifest class (%r)" % (label, matches))
+            matches = [c for c in class_ids if c == type_id]
+            check(len(matches) == 1, "the Type %r names one manifest class (%r)" % (type_id, matches))
             if len(matches) != 1:
                 continue
             want = expected[matches[0]]
-            check(bool(want), "%s has knobs of its own (%d)" % (label, len(want)))
+            check(bool(want), "%s has knobs of its own (%d)" % (type_id, len(want)))
             missing = sorted(n for n in want if not visible(n))
-            check(not missing, "%s shows its own knobs (hidden: %r)" % (label, missing))
+            check(not missing, "%s shows its own knobs (hidden: %r)" % (type_id, missing))
             leaked = sorted(n for n in universe - want if visible(n) and n not in base)
-            check(not leaked, "%s hides the knobs of the other types (shown: %r)" % (label, leaked))
+            check(not leaked, "%s hides the knobs of the other types (shown: %r)" % (type_id, leaked))
 
         gt.section("filter_panel")
         ok = yield ("until", lambda: IGNORING in message(light_filter), POLL_TIMEOUT_S)
@@ -352,14 +350,14 @@ try:
               "the USDLightFilter message is a warning")
         ok = yield from open_panel(light_filter)
         require(ok, "open the USDLightFilter's panel")
-        for label in SHOT_TYPES:
-            if label not in labels:
+        for type_id, shot in SHOT_TYPES:
+            if type_id not in ids:
                 continue
-            type_param.setValue(labels.index(label))
+            type_param.setValue(ids.index(type_id))
             QApplication.processEvents()
             yield ("sleep", SETTLE_MS)
-            check(IGNORING in message(light_filter), "the warning stays with Type %s" % label)
-            panel_shot(light_filter, "m779_panel_" + slug(label))
+            check(IGNORING in message(light_filter), "the warning stays with Type %s" % type_id)
+            panel_shot(light_filter, "m779_panel_" + shot)
         type_param.setValue(0)
         gt.close_all_panels()
 

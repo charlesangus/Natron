@@ -798,6 +798,7 @@ private:
 
     // The height in widget pixels of the banner drawPersistentMessage() draws for the messages held.
     double persistentMessageBannerHeight() const;
+    int persistentMessageBannerWidth() const;
 
     bool isOverPersistentMessageToggle(const QPointF& widgetPos) const;
     void updatePersistentMessageToggleCursor(const QPointF& widgetPos);

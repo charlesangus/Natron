@@ -246,7 +246,9 @@ struct ViewerGL::Implementation
     int persistentMessageType;
     bool displayPersistentMessage;
     bool persistentMessagesCollapsed;
-    // In widget pixels: the chevron when expanded, the whole summary line when collapsed.
+    // Collapsed banner width in widget pixels; 0 when there is none.
+    int persistentMessageCollapsedWidth = 0;
+    // In widget pixels: the chevron when expanded, the whole small banner when collapsed.
     QRect persistentMessageToggleRect;
     // Set by a press on the toggle, so that its release and any drag stay with the banner.
     bool persistentMessageToggleCapture = false;

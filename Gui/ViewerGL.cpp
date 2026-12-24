@@ -644,7 +644,7 @@ ViewerGL::paintGL()
             const double ratio = _imp->_screenPixelRatio;
             const int bannerHeight = _imp->displayPersistentMessage ? (int)std::ceil(persistentMessageBannerHeight()) : 0;
             if (bannerHeight > 0) {
-                bannerRect = QRect(0, 0, width(), bannerHeight);
+                bannerRect = QRect(0, 0, persistentMessageBannerWidth(), bannerHeight);
             }
             if (!counter.isEmpty()) {
                 const int padding = 4;
@@ -1473,6 +1473,16 @@ ViewerGL::persistentMessageBannerHeight() const
     return _imp->persistentMessages.size() * (fm.height() / _imp->_screenPixelRatio + PERSISTENT_MESSAGE_LINE_SPACING_PIXELS);
 }
 
+int
+ViewerGL::persistentMessageBannerWidth() const
+{
+    if (_imp->persistentMessagesCollapsed && _imp->persistentMessageCollapsedWidth > 0) {
+        return std::min(_imp->persistentMessageCollapsedWidth, width());
+    }
+
+    return width();
+}
+
 void
 ViewerGL::drawPersistentMessage()
 {
@@ -1489,7 +1499,7 @@ ViewerGL::drawPersistentMessage()
         double fmHeight = fm.height() / _imp->_screenPixelRatio;
         QMutexLocker l(&_imp->zoomCtxMutex);
         topLeft = _imp->zoomCtx.toZoomCoordinates(0, 0);
-        bottomRight = _imp->zoomCtx.toZoomCoordinates(_imp->zoomCtx.screenWidth(), persistentMessageBannerHeight());
+        bottomRight = _imp->zoomCtx.toZoomCoordinates(persistentMessageBannerWidth(), persistentMessageBannerHeight());
         offsetZoomCoord = _imp->zoomCtx.toZoomCoordinates(PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS, offset);
         fmHeightZoomCoord = topLeft.y() - _imp->zoomCtx.toZoomCoordinates( 0, fmHeight ).y();
     }
@@ -4378,6 +4388,7 @@ ViewerGL::updatePersistentMessageToWidth(int w)
     const int textWidth = (int)(ratio * (w - PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS));
     const double rowHeight = fm.height() / ratio + PERSISTENT_MESSAGE_LINE_SPACING_PIXELS;
     _imp->persistentMessageToggleRect = QRect();
+    _imp->persistentMessageCollapsedWidth = 0;
 
     if (_imp->persistentMessagesCollapsed && !allMessages.isEmpty()) {
         QStringList counts;
@@ -4388,28 +4399,23 @@ ViewerGL::updatePersistentMessageToWidth(int w)
             counts.push_back(errorCount == 1 ? tr("1 error") : tr("%1 errors").arg(errorCount));
         }
         const QString countsText = counts.join(QString::fromUtf8(", "));
-        const QString separator = QString::fromUtf8(" ") + QChar(0x2014) + QString::fromUtf8(" ");
-        const QString chevron = QString::fromUtf8(" ") + QChar(0x25B8);
-        const QString firstLine = allMessages.front().section(QLatin1Char('\n'), 0, 0).trimmed();
-        // The counts and the chevron are never elided; only the message gives way on a narrow viewer.
-        const int messageWidth = textWidth - fm.horizontalAdvance(countsText + separator + chevron);
-        const QString elided = messageWidth > 0 ? fm.elidedText(firstLine, Qt::ElideRight, messageWidth) : QString();
-        _imp->persistentMessages.push_back(elided.isEmpty() ? countsText + chevron : countsText + separator + elided + chevron);
-        _imp->persistentMessageToggleRect = QRect(0, 0, width(), (int)std::ceil(rowHeight));
+        const QString line = QString(QChar(0x25B8)) + QString::fromUtf8(" ") + countsText;
+        _imp->persistentMessages.push_back(line);
+        _imp->persistentMessageCollapsedWidth = (int)std::ceil(2 * PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS + fm.horizontalAdvance(line) / ratio);
+        _imp->persistentMessageToggleRect = QRect(0, 0, persistentMessageBannerWidth(), (int)std::ceil(rowHeight));
     } else {
-        const QString chevron = QString::fromUtf8(" ") + QChar(0x25BE);
+        const QString chevron = QString(QChar(0x25BE)) + QString::fromUtf8(" ");
         const int chevronWidth = fm.horizontalAdvance(chevron);
+        // Padded: the glyph alone is too small a target.
+        const double padding = 6.;
         for (int i = 0; i < allMessages.size(); ++i) {
-            // The first message wraps short enough for the chevron to fit at the end of its first row.
+            // The first message wraps short enough for the chevron to fit before its first row.
             QStringList wordWrapped = wordWrap(fm, allMessages[i], i == 0 ? std::max(1, textWidth - chevronWidth) : textWidth);
             for (int j = 0; j < wordWrapped.size(); ++j) {
                 if (_imp->persistentMessages.isEmpty()) {
-                    const double chevronLeft = PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS + fm.horizontalAdvance(wordWrapped[j]) / ratio;
-                    const double chevronRight = PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS + fm.horizontalAdvance(wordWrapped[j] + chevron) / ratio;
-                    // Padded: the glyph alone is too small a target.
-                    const double padding = 6.;
-                    _imp->persistentMessageToggleRect = QRectF(chevronLeft - padding, 0., chevronRight - chevronLeft + 2 * padding, rowHeight).toAlignedRect();
-                    _imp->persistentMessages.push_back(wordWrapped[j] + chevron);
+                    const double chevronRight = PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS + chevronWidth / ratio;
+                    _imp->persistentMessageToggleRect = QRectF(0., 0., chevronRight + padding, rowHeight).toAlignedRect();
+                    _imp->persistentMessages.push_back(chevron + wordWrapped[j]);
                 } else {
                     _imp->persistentMessages.push_back(wordWrapped[j]);
                 }
@@ -4449,13 +4455,7 @@ ViewerGL::isOverPersistentMessageToggle(const QPointF& widgetPos) const
     if (!_imp->displayPersistentMessage || _imp->persistentMessageToggleRect.isEmpty() || isOverColorSpaceInset(widgetPos)) {
         return false;
     }
-    QRectF hit(_imp->persistentMessageToggleRect);
-    if (_imp->persistentMessagesCollapsed) {
-        // A resize does not always rebuild the banner, and the collapsed line spans the viewer.
-        hit.setWidth(width());
-    }
-
-    return hit.contains(widgetPos);
+    return QRectF(_imp->persistentMessageToggleRect).contains(widgetPos);
 }
 
 bool

@@ -11,20 +11,22 @@ Steps:
      still lists all three messages; the press is followed by a left drag and a middle press and
      release before the left release, none of which may pan;
   3. while collapsed, a probe just below the one-row strip shows the image, not banner colour;
-  4. the summary line (natronPersistentMessageLines) reads "2 warnings, 1 error — <first line> ▸";
+  4. the summary line (natronPersistentMessageLines) is exactly "▸ 2 warnings, 1 error", and the
+     collapsed banner is much narrower than the viewer;
   5. while collapsed, disconnecting the Read drops the error from the summary and turns it yellow,
      and reconnecting brings it back, without expanding;
   6. a click on the collapsed line expands it again;
   7. a double click on the chevron toggles once, to collapsed;
-  8. on a narrow viewer the summary elides the message and keeps the counts and the chevron;
+  8. on a narrow viewer the summary keeps the counts and the chevron and fits the viewer;
   9. a double click on the collapsed line toggles once, to expanded;
  10. with the Viewer Messages Collapsed preference on, a newly created viewer starts collapsed.
 No click moves the image: the viewer's pixels below the expanded banner are compared before and
 after each click, after hover moves that would carry on a pan left running.
 
-The chevron's position is not published, so it is found by hovering along the banner's first row
-until the viewer shows the pointing-hand cursor it sets over the toggle. The banner's height comes
-from natronPersistentMessageRect.
+The chevron sits at the left of the banner's first row, in both states. Its position is not
+published, so it is found by hovering along that row from the left until the viewer shows the
+pointing-hand cursor it sets over the toggle. The banner's size comes from
+natronPersistentMessageRect.
 
 Screenshots: m899_expanded.png, m899_collapsed.png, m899_below_strip.png, m899_reexpanded.png,
 m899_new_viewer_collapsed.png (full window) and a _viewer.png crop of each.
@@ -56,9 +58,10 @@ NARROW_WIDTH = 260
 DRAG_STEPS = 6
 DRAG_STEP_PX = 25
 QWIDGETSIZE_MAX = 16777215
-SEPARATOR = " \u2014 "
-CHEVRON_COLLAPSED = " \u25b8"
-ELLIPSIS = "\u2026"
+CHEVRON_COLLAPSED = "\u25b8 "
+CHEVRON_EXPANDED = "\u25be "
+MAX_CHEVRON_X = 60
+MAX_COLLAPSED_WIDTH_FRACTION = 0.5
 FULL_COUNTS = "2 warnings, 1 error"
 WARNING_COUNTS = "2 warnings"
 
@@ -135,11 +138,23 @@ try:
             return 0
         return rect.height()
 
-    def colour_at(ptr, y):
+    def banner_width(ptr):
+        w = viewer_widget(ptr)
+        rect = w.property("natronPersistentMessageRect") if w is not None else None
+        if rect is None or rect.isEmpty():
+            return 0
+        return rect.width()
+
+    def colour_at(ptr, y, x=None):
+        """The colour at row y, by default inside the banner: near its right edge, which is the
+        viewer's right edge when expanded."""
         image = grab_viewer(ptr)
         if image is None or y < 0 or y >= image.height():
             return None
-        return rgb(image, image.width() - BANNER_PROBE_MARGIN_X, y)
+        if x is None:
+            bw = banner_width(ptr)
+            x = (min(bw, image.width()) if bw > 0 else image.width()) - BANNER_PROBE_MARGIN_X
+        return rgb(image, x, y)
 
     def light_text_pixels(ptr, rows):
         image = grab_viewer(ptr)
@@ -147,7 +162,7 @@ try:
             return 0
         count = 0
         for y in range(2, min(rows, image.height())):
-            for x in range(0, image.width() // 2):
+            for x in range(0, min(image.width() // 2, max(banner_width(ptr), 1))):
                 c = image.pixelColor(x, y)
                 if (c.red() + c.green() + c.blue()) / 3.0 > 170:
                     count += 1
@@ -228,19 +243,19 @@ try:
         return lines[0] if len(lines) == 1 else None
 
     def is_summary(line, counts):
-        return line is not None and (line == counts + CHEVRON_COLLAPSED or (line.startswith(counts + SEPARATOR) and line.endswith(CHEVRON_COLLAPSED)))
+        return line == CHEVRON_COLLAPSED + counts
 
     def over_toggle(w):
         return w.cursor().shape() == Qt.PointingHandCursor
 
     def find_chevron(ptr, row_y):
         """The centre of the run of first-row positions where the viewer shows the toggle's cursor,
-        scanning from the right, or None."""
+        scanning from the left, or None."""
         w = viewer_widget(ptr)
         if w is None:
             return None
         hits = []
-        for x in range(w.width() - 2, 0, -HOVER_STEP_PX):
+        for x in range(1, w.width() - 1, HOVER_STEP_PX):
             hover(w, QPoint(x, row_y))
             if over_toggle(w):
                 hits.append(x)
@@ -310,6 +325,9 @@ try:
         report("NOTE expanded: messages %r, banner height %d, colour %r" % (messages_of(ptr), expanded_h, colour_at(ptr, 4)))
         require(ok, "the banner shows %d messages in red within %gs" % (NB_MESSAGES, POLL_TIMEOUT_S))
         check(near(colour_at(ptr, expanded_h - 3), RED), "expanded: the banner colour reaches its last row (y %d: %r)" % (expanded_h - 3, colour_at(ptr, expanded_h - 3)))
+        expanded_w = banner_width(ptr)
+        check(expanded_w == viewer_widget(ptr).width(), "expanded: the banner spans the viewer (%d px vs %d px)" % (expanded_w, viewer_widget(ptr).width()))
+        check(lines_of(ptr)[:1] and lines_of(ptr)[0].startswith(CHEVRON_EXPANDED), "expanded: the first line starts with the chevron (%r)" % (lines_of(ptr)[:1],))
         check(not banner_like(colour_at(ptr, expanded_h + 4)), "expanded: below the banner is not banner colour (%r)" % (colour_at(ptr, expanded_h + 4),))
         save(ptr, "m899_expanded")
 
@@ -317,7 +335,7 @@ try:
         chevron = find_chevron(ptr, 6)
         report("NOTE chevron found at %r" % (chevron,))
         require(chevron is not None, "hovering along the first row finds the toggle (pointing-hand cursor)")
-        check(chevron.x() > BANNER_PROBE_MARGIN_X, "the chevron is past the start of the first row (x %d)" % chevron.x())
+        check(chevron.x() <= MAX_CHEVRON_X, "the chevron is at the left of the first row (x %d)" % chevron.x())
         yield ("sleep", SETTLE_MS)
         before = signature(ptr, expanded_h + 2)
         click_and_drag(ptr, chevron)
@@ -330,6 +348,11 @@ try:
         check(0 < collapsed_h <= MAX_ROW_HEIGHT, "collapsed: the banner is one row high (%d px)" % collapsed_h)
         check(expanded_h >= NB_MESSAGES * collapsed_h - NB_MESSAGES, "expanded: the banner held at least one row per message (%d px vs %d px per row)" % (expanded_h, collapsed_h))
         check(near(colour_at(ptr, collapsed_h // 2), RED), "collapsed: the strip is red (%r)" % (colour_at(ptr, collapsed_h // 2),))
+        collapsed_w = banner_width(ptr)
+        viewer_w = viewer_widget(ptr).width()
+        check(0 < collapsed_w <= viewer_w * MAX_COLLAPSED_WIDTH_FRACTION, "collapsed: the banner is much narrower than the viewer (%d px vs %d px)" % (collapsed_w, viewer_w))
+        right = colour_at(ptr, collapsed_h // 2, viewer_w - BANNER_PROBE_MARGIN_X)
+        check(not banner_like(right), "collapsed: the viewer's right side shows the image, not banner colour (%r)" % (right,))
         text = light_text_pixels(ptr, collapsed_h)
         check(text >= MIN_TEXT_PIXELS, "collapsed: the summary line has light text on it (%d text pixels)" % text)
         check(len(messages) == NB_MESSAGES, "collapsed: natronPersistentMessages still lists %d messages (got %d)" % (NB_MESSAGES, len(messages)))
@@ -348,8 +371,7 @@ try:
         section("summary text")
         summary = summary_of(ptr)
         report("NOTE collapsed lines: %r" % (lines_of(ptr),))
-        check(is_summary(summary, FULL_COUNTS), "collapsed: one line reading '%s%s<first line>%s' (%r)" % (FULL_COUNTS, SEPARATOR, CHEVRON_COLLAPSED, summary))
-        check(summary is not None and SEPARATOR in summary and len(summary.split(SEPARATOR, 1)[1]) > len(CHEVRON_COLLAPSED), "collapsed: the summary carries the first message's text (%r)" % (summary,))
+        check(is_summary(summary, FULL_COUNTS), "collapsed: one line reading exactly '%s%s' (%r)" % (CHEVRON_COLLAPSED, FULL_COUNTS, summary))
 
         section("messages change while collapsed")
         require(merge.disconnectInput(1) is not False, "disconnect the Read from the Merge")
@@ -369,7 +391,7 @@ try:
         section("expand")
         w = viewer_widget(ptr)
         before = signature(ptr, expanded_h + 2)
-        click(ptr, QPoint(w.width() // 2, collapsed_h // 2))
+        click(ptr, QPoint(banner_width(ptr) // 2, collapsed_h // 2))
         hover_away(w)
         ok = yield ("until", lambda: banner_height(ptr) >= expanded_h, POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
@@ -393,22 +415,20 @@ try:
 
         section("narrow viewer")
         w = viewer_widget(ptr)
-        wide_lines = lines_of(ptr)
         try:
             w.setMaximumWidth(NARROW_WIDTH)
-            ok = yield ("until", lambda: w.width() <= NARROW_WIDTH and lines_of(ptr) != wide_lines, POLL_TIMEOUT_S)
+            ok = yield ("until", lambda: w.width() <= NARROW_WIDTH and 0 < banner_width(ptr) <= w.width(), POLL_TIMEOUT_S)
             yield ("sleep", SETTLE_MS)
             summary = summary_of(ptr)
             report("NOTE narrow (%d px): lines %r" % (w.width(), lines_of(ptr)))
-            check(ok, "narrowing the viewer rebuilds the summary line")
+            check(ok, "narrowing the viewer keeps the banner inside it (%d px of %d px)" % (banner_width(ptr), w.width()))
             check(is_summary(summary, FULL_COUNTS), "narrow: the summary keeps the counts and the chevron (%r)" % (summary,))
-            check(summary is not None and (ELLIPSIS in summary or SEPARATOR not in summary), "narrow: the message part is elided (%r)" % (summary,))
             check(0 < banner_height(ptr) <= MAX_ROW_HEIGHT, "narrow: the banner is still one row (%d px)" % banner_height(ptr))
             save(ptr, "m899_narrow")
         finally:
             w.setMaximumWidth(QWIDGETSIZE_MAX)
-        ok = yield ("until", lambda: w.width() > NARROW_WIDTH and lines_of(ptr) == wide_lines, POLL_TIMEOUT_S)
-        check(ok, "widening the viewer again restores the summary line (%r)" % (lines_of(ptr),))
+        ok = yield ("until", lambda: w.width() > NARROW_WIDTH and is_summary(summary_of(ptr), FULL_COUNTS) and banner_width(ptr) == collapsed_w, POLL_TIMEOUT_S)
+        check(ok, "widening the viewer again restores the collapsed banner width (%d px vs %d px)" % (banner_width(ptr), collapsed_w))
 
         section("double click on the collapsed line")
         yield ("sleep", SETTLE_MS)

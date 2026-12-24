@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M908** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 4 (run 51568666813): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
 
 ### 2026-12-24 flake: USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay
 - type: change-request

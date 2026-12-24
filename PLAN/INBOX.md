@@ -1,4 +1,11 @@
 ## Pending
+
+### 2026-12-24 — test-failure: MoonRay retry flake on M411 gate4
+- type: test-failure
+- refs: M411
+- from: natron-executor-6
+
+Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USDRenderMoonRayTest passed only on retry. Same flake as earlier M779, M785, M894, F52-sync and M294 gates.
 - **2026-12-24 · flake · refs M908** — from natron-executor-2. M954 - Kernel Code Editor And Highlighting gate 4 (run 51570616843, 1e1c9cd010): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.93 s vs 1 s) failed and passed on retry.
 - **2026-12-24 · flake · refs M908** — from natron-executor-2. M922 - NetworkBuilder Panels Open On Controls gate 1 (run 51571157225, ce1a35d7a1): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.49 s vs 1 s) failed and passed on retry.
 - **2026-12-24 · test-failure · refs M641** — from natron-executor-3. M641 - Quiet Info Messages gate 51581879834 (review-round fixes): Tests/gui/m641_quiet_info_messages.py 45/47 — after the clean render USDToGeo1's info report (skipped /World/Plain) is not stored on the node (message empty). Real failure, fix in progress. ctest 1703/1703.

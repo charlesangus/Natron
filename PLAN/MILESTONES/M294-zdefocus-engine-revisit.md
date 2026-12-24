@@ -113,7 +113,7 @@ Acceptance sketch:
   - approach: mirror P2.T3 and P3.T1's occupancy mask (empty slices exit early).
   - verify: parity on every harness scene and on the traced Pupil Phase fixture.
   - size: L
-- [ ] M294.P5.T4 — VRAM budget instead of fixed GPU size limits; cancel between slices
+- [ ] M294.P5.T4 — VRAM budget instead of fixed GPU size limits; cancel between slices (608dc731c2 code; 4K wide22 GPU-vs-CPU run still to do)
   - files: `Engine/Nodes/Filter/ZDefocus.cpp` (`kGpuMaxHalo`, `kGpuMaxLensBytes`, `fitsGpu`), `Engine/Gpu/Kernels/zdefocus.slang`
   - approach: find what bounds the 256 px halo (block prefix, run tables) and raise it or tile the gather so the only limit is a VRAM budget; check abort between slice dispatches.
   - verify: a 4K wide22 traced render at Max Size 256 runs fully on the GPU and matches the CPU; an abort mid-render returns before the next slice.
@@ -121,12 +121,12 @@ Acceptance sketch:
 
 ## Phase 294.6: Debug outputs and docs
 
-- [ ] M294.P6.T1 — Edge Split output and `defocusError` plane
+- [ ] M294.P6.T1 — Edge Split output and `defocusError` plane (fa80ac496a; GUI 50/50 in gate22; screenshots re-sent 2026-12-24, awaiting user OK)
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}` (output choice), `Engine/Gpu/Kernels/zdefocus.slang`, `Tests/gui/m293_zdefocus_debug_outputs.py`, `Tests/Native/NativeZDefocus{,Gpu}_Test.cpp`
   - approach: Edge Split shows front coverage; `defocusError` holds R = filled fraction, G = clamped by Max Size; both ignore Mask and Mix like M293's outputs. Surface Edges is dropped (it only shows P/N decisions, which are not ported).
   - verify: CPU/GPU parity tests; a remote `--gui` run of the script; screenshots approved by the user.
   - size: M
-- [ ] M294.P6.T2 — Update the node docs
+- [ ] M294.P6.T2 — Update the node docs (fa80ac496a; reviewer check in the PR review)
   - files: `Engine/Nodes/Filter/docs/ZDefocus.md`, knob tooltips
   - approach: document Edge Split, Fill Behind, Auto layers and the new outputs; labels match script names; no other applications named.
   - verify: a reviewer checks the docs against the knobs.
@@ -134,12 +134,12 @@ Acceptance sketch:
 
 ## Phase 294.7: Regression bound and performance
 
-- [ ] M294.P7.T1 — Harness numbers as a ctest bound
+- [x] M294.P7.T1 — Harness numbers as a ctest bound (608dc731c2; DefocusHarnessBoundTest at 32 samples, gate22 run 51500576661 green)
   - files: `Tests/Native/DefocusHarness_Test.cpp`
   - approach: a CI mode at 256×144 with 64 samples asserts per-scene edge RMSE ≤ recorded × 1.05 for the shipped defaults, and strictly below the P1.T1 baseline in the four scenes; debug-CI runtime under 120 s.
   - verify: `ctest -R DefocusHarness` passes in PR CI's debug leg.
   - size: M
-- [ ] M294.P7.T2 — Re-record goldens with explanations
+- [x] M294.P7.T2 — Re-record goldens with explanations (gate22 --record-goldens at 0bfdd27a61 moved no ZDefocus golden; earlier re-records 50e5da97d2, 03e571d284)
   - files: `Tests/fixtures/native-golden/ZDefocus/*`
   - approach: re-record only changed goldens and explain in the PR why each moved (fill, split, layer fix, normalisation, tails).
   - verify: `NativeZDefocus`, `NativeZDefocusGpu`, `BokehKernel`, `LensTable*` pass.
@@ -168,3 +168,4 @@ Acceptance sketch:
 - 2026-12-08 — **Kernel Precision (user):** the traced-kernel quality trade-off is a node setting. `kernelPrecision` is Accurate (default, octave-step rounding that keeps faint tails, up to ~10× runs on Pupil Phase) or Fast (32-level rounding).
 - 2026-12-08 — P3.T1 and P4.T2 done (code e74ca5a3d7 + f97d3f9d94, goldens 03e571d284; gate14 run 48211813209 1350/1350). Auto: Hybrid gives whole-pixel slices up to 16 px, then 5% steps (59 per side at radius 128). Auto edge RMSE is within 2% of 64 layers (on grazingFloor, fewer layers score better). Traced kernels use octave-step rounding that keeps centroid, spread and angular harmonics m=2..6 (Accurate); runs are x9.85 the 32-level count for Pupil Phase, x3.7 coma, x3.0 cat-eye. The Kernel Precision knob (user) adds a Fast option with 32-level rounding. The ramp slope test filters a ±1% 2-px ripple from fractional slice radii (1-2-1) before comparing.
 - 2026-12-09 — P5.T1–T3 done (485a395b1a + a249e77081; gate16 run 48242658858 1350/1350 on lavapipe). The Result output now runs resident on the GPU: edge split, jump-flood fill, grouped occlusion, occupancy skip. Parity needed exact slice placement against the CPU's double centres (one flipped used-slice regroups the whole image) and a double-precision CoC load kernel where shaderFloat64 exists (ties in edge split). On devices without float64 the float kernel can differ from the CPU in rare one-ulp ties.
+- 2026-12-24 — Resumed (user). F13 synced with main (db27363a9f) and merged into the lane (0bfdd27a61). Gate22 run 51500576661 green 1735/1735 (USDRenderMoonRayTest retry-only), m293_zdefocus_debug_outputs 50/50, no ZDefocus golden moved. Code for P5.T4, P6.T1/T2 and P7.T1 was already on the branch (608dc731c2, fa80ac496a); P7.T1 runs at 32 samples, not 64. Left: P6.T1 screenshot OK, P5.T4 4K GPU check, P7.T3 bench, PR review.
